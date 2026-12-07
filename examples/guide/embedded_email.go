@@ -4,11 +4,11 @@ import (
 	"github.com/open-rails/helpers/message/email"
 	"github.com/open-rails/helpers/smtp"
 
-	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/embedded"
 )
 
 // EmbeddedEmail sends OpenRails' messages straight to an SMTP server.
-func EmbeddedEmail(deps *openrails.Deps, user, pass string) error {
+func EmbeddedEmail(deps *embedded.Deps, user, pass string) error {
 	// guide:embedded-email
 	transport, err := smtp.New(smtp.Config{Host: "smtp.example.com", Port: 587, Username: user, Password: pass, From: "Shop <billing@shop.example>"})
 	if err != nil {

@@ -41,7 +41,11 @@ func (w *PSPCatchUpWorker) Work(ctx context.Context, job *river.Job[reconcile.Ca
 		// The PSP's reads job is reading: the gap is read after it.
 		return river.JobSnooze(time.Second)
 	}
-	return w.Verifier.CatchUp(ctx, billing.MerchantID(job.Args.MerchantID), job.Args.PSPID)
+	err := w.Verifier.CatchUp(ctx, billing.MerchantID(job.Args.MerchantID), job.Args.PSPID)
+	if until, ok := reconcile.BackoffUntil(err); ok {
+		return river.JobSnooze(max(time.Until(until), time.Second))
+	}
+	return err
 }
 
 // queueCatchUps queues the catch-up of each stale PSP that has not failed a

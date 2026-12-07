@@ -1,28 +1,35 @@
 package routes
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/http/router"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/merchants"
 )
 
 // A public route takes no credential, so the request itself names the
-// merchant whose rows it reads, through a wallet's Solana Pay document.
-// That merchant replaces any pinned before the route, and opens nothing but
-// the route's own answer.
+// merchant whose rows it reads, through a wallet's Solana Pay document or a
+// merchant slug. That merchant replaces any pinned before the route, and opens
+// nothing but the route's own answer.
 
 // publicMerchant finds a public route's merchant, ahead of its connection.
 func (e *Env) publicMerchant(route Route) []router.Middleware {
-	if route.Merchant == MerchantInvoice || route.Merchant == MerchantCheckoutSession {
+	switch route.Merchant {
+	case MerchantInvoice, MerchantCheckoutSession:
 		return []router.Middleware{e.merchantByPaymentDocument(route)}
+	case MerchantSlug:
+		return []router.Middleware{e.merchantBySlug(route)}
 	}
 	return nil
 }
@@ -62,6 +69,37 @@ func (e *Env) merchantByPaymentDocument(route Route) router.Middleware {
 				r.AbortCode(billing.CodeResourceNotFound, "")
 			default:
 				pinPublic(r, billing.MerchantID(owners[0]))
+				next(r)
+			}
+		}
+	}
+}
+
+// merchantBySlug binds a public request naming {slug} to one active merchant.
+func (e *Env) merchantBySlug(route Route) router.Middleware {
+	return func(next router.Handler) router.Handler {
+		return func(r *httprequest.Request) {
+			slug := strings.TrimSpace(r.Param("slug"))
+			if slug == "" {
+				r.AbortAPIError(api.Coded(billing.CodeResourceNotFound, "merchant not found").WithParam("merchant"))
+				return
+			}
+			dir := e.directory()
+			if dir == nil {
+				r.AbortCode(billing.CodeServiceUnavailable, "")
+				return
+			}
+			row, err := dir.GetLiveMerchantBySlug(r.Request.Context(), slug)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				r.AbortAPIError(api.Coded(billing.CodeResourceNotFound, "merchant not found").WithParam("merchant"))
+			case err != nil:
+				r.Log.ErrorContext(r.Request.Context(), "openrails: merchant slug lookup failed", logx.Err(err), "route", route.Key())
+				r.AbortCode(billing.CodeInternalError, "")
+			case row.Status != string(merchants.StatusActive):
+				r.AbortAPIError(api.Coded(billing.CodeResourceNotFound, "merchant not found").WithParam("merchant"))
+			default:
+				pinPublic(r, billing.MerchantID(row.ID))
 				next(r)
 			}
 		}

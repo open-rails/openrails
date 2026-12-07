@@ -61,8 +61,8 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
       }
     }
     const low = await c.setLowBalanceLine({
-      currency: "usd",
-      amount: "25000000",
+      currency: "credits",
+      amount: "25",
     })
     const changed = await c.getAccount()
     const usage = await c.getUsage({
@@ -91,11 +91,11 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
   })
   expect(facts.customer.merchant.display_name).toBe("Alpha")
   expect(facts.account.id).toBe(facts.f.alice)
-  expect(facts.cart).toMatchObject({ status: "draft", total: "29970000" })
+  expect(facts.cart).toMatchObject({ status: "draft", total: "29.97" })
   expect(facts.cart.lines[0]).toMatchObject({
     price_id: facts.f.price,
     quantity: 3,
-    amount: "29970000",
+    amount: "29.97",
     refusal: null,
   })
   expect(facts.draft?.id).toBe(facts.cart.id)
@@ -103,26 +103,26 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
   expect(facts.session).toMatchObject({
     customer_id: facts.f.alice,
     status: "open",
-    total: "29970000",
+    total: "29.97",
     invoice_id: null,
   })
   expect(facts.foreign).toMatchObject({ status: 404 })
   expect(facts.low).toMatchObject({
-    currency: "USD",
-    amount: "25000000",
+    currency: "CREDITS",
+    amount: "25",
     source: "customer",
   })
   expect(facts.changed.low_balance_lines).toContainEqual(facts.low)
   expect(facts.usage.customer_id).toBe(facts.f.alice)
-  expect(facts.usage.rows).toMatchObject([
-    { key: "sdk-compute", amount: "20", event_count: 1 },
+  expect(facts.usage.data).toMatchObject([
+    { key: "sdk-compute", amount: "0.00002", event_count: 1 },
   ])
   const entered = await card(page)
   const paid = await page.evaluate(
     async ({ id, token }) =>
       window.billing.payCheckoutSession(id, {
         payment: { token },
-        expectedTotal: "29970000",
+        expectedTotal: "29.97",
         reusable: true,
         idempotencyKey: "sdk-oneoff",
       }),
@@ -132,7 +132,7 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
   expect(paid.session).toMatchObject({
     id: facts.session.id,
     status: "complete",
-    total: "29970000",
+    total: "29.97",
   })
   expect(paid.session.invoice_id).toMatch(/^in_/)
   const invoice = await page.evaluate(
@@ -143,22 +143,22 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
     id: paid.session.invoice_id,
     checkout_session_id: facts.session.id,
     status: "paid",
-    total: "29970000",
+    total: "29.97",
   })
   const receipt = await page.evaluate(
-    (id) => window.billing.getCheckoutSessionCollection(id, "sdk-oneoff"),
+    (id) => window.billing.getCheckoutSessionPaymentIntent(id, "sdk-oneoff"),
     facts.session.id
   )
   expect(receipt).toMatchObject({
     checkout_session_id: facts.session.id,
     customer_id: facts.f.alice,
     status: "succeeded",
-    amount: "29970000",
+    amount: "29.97",
     currency: "USD",
     payment_id: invoice.payment.payment_id,
   })
   expect(receipt.invoice_id).toBeNull()
-  expect(receipt.id).toMatch(/^pin_/)
+  expect(receipt.id).toMatch(/^pi_/)
   expect(receipt.payment_method_id).toBeTruthy()
   await page.evaluate(
     (id) => window.billing.reportCheckoutPayURLFailure(id),
@@ -259,7 +259,7 @@ test("OR-UI-05: a real expired-token refusal refreshes once before one accepted 
   expect(accepted.refreshes).toBe(2)
   expect(accepted.created).toMatchObject({
     status: "open",
-    total: "19980000",
+    total: "19.98",
   })
   expect(accepted.read.id).toBe(accepted.created.id)
   const counts = await page.evaluate(
@@ -305,7 +305,7 @@ test("OR-UI-02: bank challenges, saved cards and subscription changes", async ({
         idempotencyKey: "sdk-prepare-enrollment",
       })
       return window.billing.payCheckoutSession(session.id, {
-        expectedTotal: "10000000",
+        expectedTotal: "10",
         payment: { payment_method_id: id },
         idempotencyKey: "sdk-enrollment",
       })
@@ -349,8 +349,8 @@ test("OR-UI-02: bank challenges, saved cards and subscription changes", async ({
   expect(preview).toMatchObject({
     currency: "USD",
     effective: "now",
-    amount_due_now: "10000000",
-    next_charge_amount: "20000000",
+    amount_due_now: "10",
+    next_charge_amount: "20",
     price_id: await page.evaluate(() => window.fixture.upgradePrice),
   })
   const change = await page.evaluate(
@@ -381,12 +381,14 @@ test("OR-UI-02: bank challenges, saved cards and subscription changes", async ({
     (id) => window.billing.cancelSubscription(id),
     subscriptionID
   )
-  expect(canceled.status).toBe("canceled")
+  expect(canceled.status).toBe("active")
+  expect(canceled.cancel_at_period_end).toBe(true)
   const resumed = await page.evaluate(
     (id) => window.billing.resumeSubscription(id),
     subscriptionID
   )
   expect(resumed.status).toBe("active")
+  expect(resumed.cancel_at_period_end).toBe(false)
   expect(resumed.current_period_ends_at).toBe(original.current_period_ends_at)
   const disposable = await card(page)
   const extra = await page.evaluate(
@@ -501,14 +503,14 @@ test("OR-UI-07: double clicks and a lost response reuse the NMI card removal", a
     "Card removal could not be confirmed"
   )
   expect(removalRequests).toBe(1)
-  expect(responseStatuses).toEqual([204])
+  expect(responseStatuses).toEqual([200])
   await expect(row).toBeVisible()
   await dialog.getByRole("button", { name: "Retry removal" }).click()
   await expect(dialog).toHaveCount(0)
   await expect(row).toHaveCount(0)
   await expect(page.getByText("Card removed.")).toBeVisible()
   expect(removalRequests).toBe(2)
-  expect(responseStatuses).toEqual([204, 204])
+  expect(responseStatuses).toEqual([200, 200])
 })
 
 test("OR-UI-08: the account's cancel dialog asks no reason and still cancels", async ({
@@ -529,7 +531,8 @@ test("OR-UI-08: the account's cancel dialog asks no reason and still cancels", a
     (id) => window.billing.getSubscription(id),
     (changes[0] as { subscriptionId: string }).subscriptionId
   )
-  expect(canceled.status).toBe("canceled")
+  expect(canceled.status).toBe("active")
+  expect(canceled.cancel_at_period_end).toBe(true)
 })
 
 test("OR-UI-09: an OpenRails notice renders from its kind, keyed fields and link", async ({

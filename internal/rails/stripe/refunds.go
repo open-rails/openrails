@@ -5,21 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/internal/railresolve"
-
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
-
-var ErrStripeRefundTargetMissing = errors.New("stripe refundable transaction id is missing")
 
 // StripeRefundMetadataKey tags every refund OpenRails creates with the intent
 // ledger idempotency key, so the verifier can re-find the refund via reads
@@ -145,7 +140,7 @@ func (s *StripeRefundService) CreateRefund(ctx context.Context, params RefundPar
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return nil, fmt.Errorf("read stripe refund response: %w", err)
 	}
@@ -171,34 +166,6 @@ func StripeRefundIdempotencyKey(chargeID string, amount int64, reason string) st
 		reason = "unspecified"
 	}
 	return fmt.Sprintf("openrails-refund:%s:%d:%s", strings.TrimSpace(chargeID), amount, reason)
-}
-
-func ResolveStripeRefundTarget(payment *models.Payment) (string, error) {
-	if chargeID := strings.TrimSpace(metadataStringValue(payment.Metadata, "stripe_charge_id")); strings.HasPrefix(chargeID, "ch_") {
-		return chargeID, nil
-	}
-	if paymentIntentID := strings.TrimSpace(metadataStringValue(payment.Metadata, "stripe_payment_intent_id")); strings.HasPrefix(paymentIntentID, "pi_") {
-		return paymentIntentID, nil
-	}
-
-	transactionID := strings.TrimSpace(payment.TransactionID)
-	if strings.HasPrefix(transactionID, "ch_") || strings.HasPrefix(transactionID, "pi_") {
-		return transactionID, nil
-	}
-
-	return "", fmt.Errorf("%w: payment %s requires Stripe charge/payment_intent id (ch_... or pi_...) in metadata or transaction_id", ErrStripeRefundTargetMissing, payment.ID)
-}
-
-func metadataStringValue(metadata map[string]any, key string) string {
-	v, ok := metadata[key]
-	if !ok {
-		return ""
-	}
-	s, ok := v.(string)
-	if !ok {
-		return ""
-	}
-	return s
 }
 
 // FindRefundByIdempotencyKey re-discovers a refund via READS: lists the
@@ -337,7 +304,7 @@ func (s *StripeRefundService) get(ctx context.Context, path, secretKey, what str
 		return nil, fmt.Errorf("%s failed: %w", what, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return nil, fmt.Errorf("read %s response: %w", what, err)
 	}

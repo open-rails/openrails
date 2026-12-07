@@ -43,16 +43,16 @@ func TestLogging(t *testing.T) {
 		hostFleet(t, a.world)
 		require.Same(t, before, slog.Default(), "the engine never changes the host's default logger")
 
-		status, raw := a.request(t, http.MethodGet, "/v1/admin/customers/"+uuid.NewString(), a.alphaKey.Secret, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/customers/"+uuid.NewString(), a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusNotFound, status, string(raw))
 		var refusal map[string]any
 		for _, record := range logs.records(t) {
-			if record["code"] == "customer_not_found" {
+			if record["code"] == "resource_not_found" {
 				refusal = record
 			}
 		}
 		require.NotNil(t, refusal, "the host's logger received the refusal: %s", logs.text())
-		require.Equal(t, "/v1/admin/customers/{customer_id}", refusal["route"])
+		require.Equal(t, "/v1/customers/{customer_id}", refusal["route"])
 		require.Equal(t, a.alpha.MerchantID().String(), refusal["merchant_id"])
 		require.NotEmpty(t, refusal["request_id"])
 

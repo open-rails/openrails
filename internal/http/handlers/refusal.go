@@ -3,13 +3,11 @@ package handlers
 import (
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
-	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -18,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/service"
-	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // writeRefusal answers a refusal (Refusal) by its status and code. Any other
@@ -30,14 +27,6 @@ func writeRefusal(r *httprequest.Request, err error, internalMessage string) {
 		return
 	}
 	r.InternalError(internalMessage, err)
-}
-
-// setRetryAfter names when a destructive action the breaker refused may be
-// tried again.
-func setRetryAfter(r *httprequest.Request, err error) {
-	if errors.Is(err, destructive.ErrHeld) {
-		r.SetHeader("Retry-After", strconv.FormatInt(int64(destructive.HeldRetryAfter/time.Second), 10))
-	}
 }
 
 // Refusal is err as the API answers it, the same over HTTP and in process:
@@ -79,6 +68,8 @@ func Refusal(err error) *api.APIError {
 		return cardAttemptsBlocked(blocked.RetryAfter)
 	case errors.As(err, &refused):
 		return railPaymentRefusalError(refused.Rail, strings.TrimSpace(refused.LocalizationID), refused.Reason)
+	case errors.Is(err, payments.ErrDirectCardNotEnabled):
+		return api.Coded(billing.CodeDirectCardNotEnabled, payments.ErrDirectCardNotEnabled.Error())
 	case errors.Is(err, checkout.ErrPaymentMethodStale):
 		return paymentMethodStale()
 	case errors.Is(err, ledger.ErrIdempotencyKeyReused):
@@ -88,7 +79,7 @@ func Refusal(err error) *api.APIError {
 	case errors.Is(err, billing.ErrInsufficientCredits):
 		return api.Coded(billing.CodeInsufficientCredits, err.Error())
 	case errors.Is(err, ledger.ErrWalletGrantNotFound):
-		return api.Coded(billing.CodeWalletGrantNotFound, err.Error())
+		return api.Coded(billing.CodeResourceNotFound, err.Error()).WithParam("wallet_grant")
 	case errors.Is(err, checkout.ErrCollectionValidation):
 		return api.Coded(billing.CodeInvalidParam, err.Error())
 	case errors.Is(err, billing.ErrMerchantUnresolved):
@@ -108,45 +99,5 @@ func Refusal(err error) *api.APIError {
 // refusalOf is the answer to a typed refusal, nil for any other error. A
 // write posture refusal is retryable, never an internal failure.
 func refusalOf(err error) *api.APIError {
-	if errors.Is(err, destructive.ErrHeld) {
-		out := api.Coded(billing.CodeRateLimitExceeded, destructive.ErrHeld.Error()).WithMetadata(map[string]any{"retry_after_seconds": int64(destructive.HeldRetryAfter / time.Second)})
-		out.RetryAfter = destructive.HeldRetryAfter
-		return out
-	}
-	if errors.Is(err, destructive.ErrConflict) {
-		return api.Coded(billing.CodeIdempotencyKeyReused, "the operation identity already names another destructive action")
-	}
-
-	// A refusal a billing type answered, as its Validate does.
-	var status *billing.StatusError
-	if errors.As(err, &status) && status.Status < 500 {
-		out := api.NewAPIError(status.Status, status.Type, status.Code, status.Message)
-		if status.Param != nil {
-			out.WithParam(*status.Param)
-		}
-		return out
-	}
-
-	// A coded refusal a service already answered in the wire's terms, a
-	// provider's 502 among them.
-	var coded *api.APIError
-	if errors.As(err, &coded) {
-		return coded
-	}
-	var refusal *apperr.Error
-	if !errors.As(err, &refusal) {
-		return nil
-	}
-	out := api.NewAPIError(refusal.Status, api.ErrorTypeForStatus(refusal.Status), refusal.Code, err.Error())
-	if refusal.Status >= 500 {
-		out.Message = refusal.Error()
-		out.WithCause(err)
-	}
-	if refusal.Param != "" {
-		out.WithParam(refusal.Param)
-	}
-	if len(refusal.Metadata) > 0 {
-		out.Metadata = refusal.Metadata
-	}
-	return out
+	return service.RefusalOf(err)
 }

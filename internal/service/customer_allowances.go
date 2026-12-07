@@ -15,39 +15,36 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// allowanceReader reads the stored tiers and product allowances from the same
-// connection as the allowance grants, and the event store's usage of them.
+// allowanceReader reads product allowances and the merchant's limits from
+// the same connection as the allowance grants, and the event store's usage
+// of them.
 func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, now time.Time) (allowances.Customer, error) {
+	reg, err := s.merchantUnits(ctx)
+	if err != nil {
+		return allowances.Customer{}, err
+	}
 	l := s.ledgerService().WithDatabase(database)
-	qualifying, err := l.CustomersQualifyingTiers(ctx, []uuid.UUID{customerID})
+	settings, err := s.merchantSettings(ctx)
 	if err != nil {
 		return allowances.Customer{}, err
 	}
-	tiers := []string{merchantconfig.DefaultTrustLevel}
-	currencies := qualifying[customerID]
-	for _, set := range currencies {
-		for _, tier := range set {
-			if !slices.Contains(tiers, tier) {
-				tiers = append(tiers, tier)
-			}
-		}
-	}
-	order, err := l.TierOrder(ctx)
-	if err != nil {
-		return allowances.Customer{}, err
-	}
-	reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID,
-		Tiers: tiers, CurrencyTiers: currencies, TierOrder: order, Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
+	reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID, MerchantLimits: settings.LimitDefinitions(),
+		Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
+		Units: reg,
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			return l.PricingPeriod(ctx, q, merchantID, customerID, unit, at)
+		},
+		Charges: func(ctx context.Context) (map[string]allowances.ChargeStanding, error) {
+			standings, err := l.ChargeStandings(ctx, q, merchantID, []uuid.UUID{customerID}, now)
+			return standings[customerID], err
 		}}
 	if store := s.rt.DB.EventStore(); store != nil {
 		reader.Store = store
@@ -55,8 +52,21 @@ func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Q
 	return reader, nil
 }
 
+// ListMyAllowances is ListCustomerAllowances for the customer's own read: its
+// credit allowances issue what they owe first.
+func (s *Service) ListMyAllowances(ctx context.Context, customer billing.CustomerID) (billing.ListPage[billing.CustomerAllowance], error) {
+	if !customer.IsZero() {
+		if err := s.issueWalletCredit(ctx, customer, ""); err != nil {
+			return billing.ListPage[billing.CustomerAllowance]{}, err
+		}
+	}
+	return s.ListCustomerAllowances(ctx, customer)
+}
+
 // ListCustomerAllowances is where the customer stands on every declared allowance
-// and on balance in each currency it holds one in, by key, in one page.
+// and on balance in each currency it holds one in, by key, in one page. Its
+// balance lines count what credit allowances owe and have not issued, as
+// views do; a staff or host read issues nothing.
 func (s *Service) ListCustomerAllowances(ctx context.Context, customer billing.CustomerID) (billing.ListPage[billing.CustomerAllowance], error) {
 	var out billing.ListPage[billing.CustomerAllowance]
 	if customer.IsZero() {
@@ -139,6 +149,9 @@ func (s *Service) RefillCustomerAllowance(ctx context.Context, customer billing.
 		if !def.Balanced() {
 			return apperr.Invalidf("allowance %q must keep a balance (a named meter whose usage period is longer than a day, or anchored to a subscription or first use) to refill", key).WithParam("allowance")
 		}
+		if def.Charge() {
+			return apperr.Invalidf("allowance %q has overage charge: the usage past it is paid, and a refill would not give it back", key).WithParam("allowance")
+		}
 		// Order refills, consumptions and synced usage under the same
 		// customer lock.
 		if err := lockCustomer(ctx, q, mid.UUID(), customer.UUID()); err != nil {
@@ -152,6 +165,7 @@ func (s *Service) RefillCustomerAllowance(ctx context.Context, customer billing.
 		if err != nil {
 			return err
 		}
+		defs = slices.Concat(defs, reader.MerchantLimits)
 		// A retry answers the current standing without refilling again.
 		prior, err := q.GetAllowanceRefill(ctx, gen.GetAllowanceRefillParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), SourceID: sourceID})
 		switch {
@@ -214,11 +228,11 @@ func lockCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID uu
 // customer answers the consumption it took (created false); with other units
 // it is idempotency_key_reused. A refusal takes nothing; a request taking no
 // units is admitted with nothing recorded.
-func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.AdmitParams) (out *billing.Consumption, created bool, err error) {
+func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.AdmitParams) (out *billing.Reservation, created bool, err error) {
 	switch {
 	case p.CustomerID.IsZero():
 		return nil, false, apperr.Invalidf("customer_id is required").WithParam("customer_id")
-	case p.EstimatedAmount != 0:
+	case p.EstimatedAmount != "" && !p.EstimatedAmount.IsZero():
 		return nil, false, apperr.Invalidf("a strict admission states usage, not estimated_amount").WithParam("estimated_amount")
 	case p.Usage == nil || strings.TrimSpace(p.Usage.EventType) == "":
 		return nil, false, apperr.Invalidf("usage.event_type is required").WithParam("usage.event_type")
@@ -236,6 +250,10 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 	if err != nil {
 		return nil, false, err
 	}
+	settings, err := s.merchantSettings(ctx)
+	if err != nil {
+		return nil, false, err
+	}
 	usage := allowances.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Properties: p.Usage.Properties, Estimate: true}
 	customer := p.CustomerID.UUID()
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -249,6 +267,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 		if err != nil {
 			return err
 		}
+		defs = slices.Concat(defs, settings.LimitDefinitions())
 		counted := map[string]bool{}
 		for _, def := range defs {
 			if !def.Restriction() {
@@ -312,7 +331,16 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 			out, err = consumption(ctx, reader, defs, p.CustomerID, prior[0].ID, took, prior[0].CreatedAt, reversedAt(rows))
 			return err
 		}
-		out = &billing.Consumption{CustomerID: p.CustomerID, Units: units, Allowances: []billing.CustomerAllowance{}}
+		out = &billing.Reservation{CustomerID: p.CustomerID, Units: formatMeterUnits(units), Allowances: []billing.CustomerAllowance{}}
+		// A customer whose usage is suspended takes nothing.
+		suspended, err := q.ListCustomersUsageSuspension(ctx, gen.ListCustomersUsageSuspensionParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}})
+		if err != nil {
+			return err
+		}
+		if len(suspended) > 0 {
+			out.Refusal = &billing.Refusal{DenyCode: billing.DenyUsageSuspended}
+			return nil
+		}
 		if len(units) == 0 {
 			return nil
 		}
@@ -323,7 +351,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 		}
 		out.Allowances, out.Refusal = consumed.Lines, consumed.Refusal
 		if consumed.Refusal == nil {
-			out.ID, out.ConsumedAt, created = billing.ConsumptionID(id), &now, true
+			out.ID, out.ReservedAt, created = billing.ReservationID(id), &now, true
 		}
 		return nil
 	})
@@ -337,7 +365,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 // whose window it was taken in still lasts. It needs no event store. Reversing it again answers it
 // as reversed. The reversal commits on its own; the customer's lines are
 // then read best effort, empty when they cannot be.
-func (s *Service) ReverseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
+func (s *Service) ReverseConsumption(ctx context.Context, id billing.ReservationID) (*billing.Reservation, error) {
 	if id.IsZero() {
 		return nil, apperr.Invalidf("id is required").WithParam("id")
 	}
@@ -358,7 +386,7 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 			return err
 		}
 		if len(found) == 0 {
-			return apperr.New(http.StatusNotFound, billing.CodeConsumptionNotFound, "no consumption has this id").WithParam("id")
+			return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "no consumption has this id").WithParam("consumption")
 		}
 		customer := found[0].CustomerID
 		if err := lockCustomer(ctx, q, mid.UUID(), customer); err != nil {
@@ -376,6 +404,7 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		if err != nil {
 			return err
 		}
+		defs = slices.Concat(defs, reader.MerchantLimits)
 		var taken []allowances.Taken
 		for _, r := range rows {
 			taken = append(taken, allowances.Taken{Key: r.AllowanceKey, Meter: r.MeterKey, Units: -r.Units, At: r.CreatedAt.UTC()})
@@ -397,7 +426,7 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		}
 	}
 	customer := rows[0].CustomerID
-	out := &billing.Consumption{ID: id, CustomerID: billing.CustomerID(customer), Units: units, Allowances: []billing.CustomerAllowance{}, ConsumedAt: &consumedAt, ReversedAt: reversedAt(rows)}
+	out := &billing.Reservation{ID: id, CustomerID: billing.CustomerID(customer), Units: formatMeterUnits(units), Allowances: []billing.CustomerAllowance{}, ReservedAt: &consumedAt, ReversedAt: reversedAt(rows)}
 	database := s.rt.DB
 	_ = database.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := database.Gen(ctx)
@@ -409,6 +438,7 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		if err != nil {
 			return err
 		}
+		defs = slices.Concat(defs, reader.MerchantLimits)
 		lines, err := meterLines(ctx, reader, defs, units)
 		if err == nil {
 			out.Allowances = lines
@@ -431,12 +461,20 @@ func reversedAt(rows []gen.GetConsumptionRow) *time.Time {
 
 // consumption answers a recorded consumption with the customer's lines on
 // its meters now.
-func consumption(ctx context.Context, reader allowances.Customer, defs []allowances.Definition, customer billing.CustomerID, id uuid.UUID, units map[string]int64, consumedAt time.Time, reversedAt *time.Time) (*billing.Consumption, error) {
+func consumption(ctx context.Context, reader allowances.Customer, defs []allowances.Definition, customer billing.CustomerID, id uuid.UUID, units map[string]int64, consumedAt time.Time, reversedAt *time.Time) (*billing.Reservation, error) {
 	lines, err := meterLines(ctx, reader, defs, units)
 	if err != nil {
 		return nil, err
 	}
-	return &billing.Consumption{ID: billing.ConsumptionID(id), CustomerID: customer, Units: units, Allowances: lines, ConsumedAt: ptrTime(consumedAt.UTC()), ReversedAt: utc(reversedAt)}, nil
+	return &billing.Reservation{ID: billing.ReservationID(id), CustomerID: customer, Units: formatMeterUnits(units), Allowances: lines, ReservedAt: ptrTime(consumedAt.UTC()), ReversedAt: utc(reversedAt)}, nil
+}
+
+func formatMeterUnits(units map[string]int64) map[string]catalog.Decimal {
+	out := make(map[string]catalog.Decimal, len(units))
+	for k, v := range units {
+		out[k] = catalog.FormatQuantity(v)
+	}
+	return out
 }
 
 // meterLines are the customer's lines on the meters units names.

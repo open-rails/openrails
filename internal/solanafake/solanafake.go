@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,11 +102,41 @@ type landed struct {
 	failure   any // the on-chain error; nil when it succeeded
 	finalized bool
 	meta      map[string]any
+	memo      *string // Agave-formatted top-level SPL Memo instructions, nil when absent
 	blockTime time.Time
 	slot      uint64
 	// before holds the accounts it names as they were before it landed; nil
 	// for one that did not exist.
 	before snapshot
+}
+
+// memoProgramV1ID is the legacy SPL Memo v1 program ID; solanago.MemoProgramID
+// is v2. Agave extracts both into getSignaturesForAddress's memo field.
+var memoProgramV1ID = solanago.MustPublicKeyFromBase58("Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo")
+
+// agaveMemo formats top-level SPL Memo instructions identically to Agave's
+// getSignaturesForAddress: "[<byte-len>] <memo>" joined with "; ", or nil when
+// the transaction has no memo instructions.
+func agaveMemo(tx *solanago.Transaction) *string {
+	if tx == nil {
+		return nil
+	}
+	var parts []string
+	for _, inst := range tx.Message.Instructions {
+		programID, err := tx.ResolveProgramIDIndex(inst.ProgramIDIndex)
+		if err != nil {
+			continue
+		}
+		if !programID.Equals(solanago.MemoProgramID) && !programID.Equals(memoProgramV1ID) {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("[%d] %s", len(inst.Data), string(inst.Data)))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	joined := strings.Join(parts, "; ")
+	return &joined
 }
 
 type snapshot struct {
@@ -453,6 +484,7 @@ func (n *Node) land(tx *solanago.Transaction, blockTime time.Time, finalized boo
 	n.height++
 	n.txs[sig.String()] = &landed{
 		slot: n.height, blockTime: blockTime, raw: raw, v0: tx.Message.IsVersioned(), failure: failure, finalized: finalized,
+		memo:   agaveMemo(tx),
 		before: before,
 		meta: map[string]any{
 			"err": failure, "preBalances": []any{}, "postBalances": []any{},
@@ -926,7 +958,7 @@ func (n *Node) Pay(t Transfer) (string, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.height++
-	n.txs[sig.String()] = &landed{raw: raw, v0: t.V0, failure: meta["err"], finalized: !t.Confirmed, meta: meta, blockTime: t.BlockTime, slot: n.height}
+	n.txs[sig.String()] = &landed{raw: raw, v0: t.V0, failure: meta["err"], finalized: !t.Confirmed, meta: meta, memo: agaveMemo(tx), blockTime: t.BlockTime, slot: n.height}
 	for _, ref := range append([]string{t.Reference}, t.Also...) {
 		n.byAddr[ref] = append(n.byAddr[ref], sig.String())
 	}
@@ -1010,7 +1042,11 @@ func (n *Node) signatures(params []json.RawMessage) []any {
 		if !tx.finalized {
 			status = "confirmed"
 		}
-		out = append(out, map[string]any{"signature": sigs[i], "slot": tx.slot, "err": tx.failure, "memo": nil, "blockTime": tx.blockTime.Unix(), "confirmationStatus": status})
+		var memo any
+		if tx.memo != nil {
+			memo = *tx.memo
+		}
+		out = append(out, map[string]any{"signature": sigs[i], "slot": tx.slot, "err": tx.failure, "memo": memo, "blockTime": tx.blockTime.Unix(), "confirmationStatus": status})
 	}
 	return out
 }

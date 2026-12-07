@@ -28,12 +28,16 @@ var Periodics = []Periodic{
 	{Args: MerchantHealthArgs{}, Every: MerchantHealthInterval},
 	// The rules, for merchants whose signals moved.
 	{Args: SignalRulesArgs{}, Every: SignalRulesInterval},
+	// Fast deployment-level and short-window payment/portal outage detection.
+	{Args: FastSignalRulesArgs{}, Every: FastSignalRulesInterval},
 	// The causes work waits on: one that cleared by itself releases it.
 	{Args: HoldRecheckArgs{}, Every: HoldRecheckInterval},
 	// The replica set's incidents, as its members' disagreement stands.
 	{Args: ReplicaSetArgs{}, Every: ReplicaSetInterval},
 	// The event store's rollups, by ingest window.
 	{Args: UsageRollupArgs{}, Every: UsageRollupInterval},
+	// Asynchronous rating of decoupled raw usage telemetry into usage_events.
+	{Args: UsageRatingArgs{}, Every: UsageRatingInterval},
 	// Closed allowance windows, folded into their customers' grants.
 	{Args: AllowanceFoldsArgs{}, Every: AllowanceFoldsInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},

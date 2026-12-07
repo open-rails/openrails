@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 )
 
 // A plan sold through several PSPs is one plan: its provider prices on its
@@ -31,15 +32,15 @@ func providerVariants(t *testing.T) {
 	flex := ccbillMemberPrice(t, a.alpha)
 	read, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", flex)
 	require.NoError(t, err)
-	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: read.ProductID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
+	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: read.ProductID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000),
 		BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
 	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: read.ProductID, Key: "ccbill-monthly-b", PSP: "ccbill", FlexID: "critical-flex-b",
-		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
+		Currency: "USD", UnitAmount: ptr(decUSD(10_000_000)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	plans := func() bool {
 		t.Helper()
-		board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+		board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 		require.NoError(t, err)
 		for _, w := range board.Widgets {
 			if w.ID == "section-plans" || strings.HasPrefix(w.ID, "kpi-net-expansion") || w.ID == "entry-plans" {
@@ -52,7 +53,7 @@ func providerVariants(t *testing.T) {
 
 	// Bob joins on the first FlexForm; six days on he still holds it.
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: flex}},
-		ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-bob-member"})
+		ExpectedTotal: ptr(decUSD(10_000_000)), Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-bob-member"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	session := readCheckout(t, raw)
 	require.Nil(t, session.InvoiceID)
@@ -77,12 +78,12 @@ func providerVariants(t *testing.T) {
 	require.Equal(t, "ccbill-member:member-monthly", entry["plan"], "began on the merchant's plan, not its FlexForm")
 	require.EqualValues(t, 1, whole(t, entry["entries"]))
 	since := &billing.MetricsRange{From: now.Add(-5 * day).Format(time.RFC3339), To: now.Add(time.Hour).Format(time.RFC3339)}
-	held := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"plan_holders"}, By: []string{"from_plan"}, Range: since}))
+	held := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"plan_move_rate"}, By: []string{"from_plan"}, Range: since}))
 	require.Equal(t, "ccbill-member:member-monthly", held["from_plan"])
-	require.EqualValues(t, 1, whole(t, held["plan_holders"]))
+	require.InDelta(t, 0, fraction(t, held["plan_move_rate"]), 1e-9)
 
 	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: read.ProductID, Key: "ccbill-monthly-15", PSP: "ccbill", FlexID: "critical-flex-15",
-		Currency: "USD", UnitAmount: ptr(int64(15_000_000)), BillingIntervalHours: ptr(720)})
+		Currency: "USD", UnitAmount: ptr(decUSD(15_000_000)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	require.True(t, plans(), "a second price point is a second plan")
 }

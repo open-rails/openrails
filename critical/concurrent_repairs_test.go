@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -87,7 +87,7 @@ func TestConcurrentRepairs(t *testing.T) {
 			t.Fatal("convergence did not finish")
 		}
 
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:member"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["nmi:member"], "the repair grants from the revoked period, not the scanned one")
 		var live int
@@ -126,38 +126,38 @@ func TestConcurrentRepairs(t *testing.T) {
 	t.Run("OR-J25-S301/a-stop-naming-no-instant-after-a-replica-ahead-posted-the-charge-stops-where-it-was-posted", func(t *testing.T) {
 		w := runningChargeWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		input := billing.StartRunningChargeParams{Reference: "skewed-stop", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600}
-		_, err := w.alpha.Charges().Start(t.Context(), input)
+		input := billing.StartUsageSessionParams{Reference: "skewed-stop", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
+		_, err := w.alpha.UsageSessions().Start(t.Context(), input)
 		require.NoError(t, err)
 		w.clock.Advance(600 * time.Second)
 		// Replica one's clock runs two seconds ahead: its billing (an
 		// agreement's end) takes the charge through its own now.
-		money := embedded.Graph(w.engine).Runtime.LedgerService
-		invoice, err := money.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), "USD", w.clock.Now().Add(2*time.Second))
+		money := internalengine.Graph(w.engine).Runtime.LedgerService
+		invoice, err := money.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), walletUnit, w.clock.Now().Add(2*time.Second))
 		require.NoError(t, err)
 		require.NotNil(t, invoice)
 		require.EqualValues(t, 602, invoice.Total)
-		posted, err := w.alpha.Charges().Get(t.Context(), input.Reference)
+		posted, err := w.alpha.UsageSessions().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
-		require.EqualValues(t, 602, posted.PostedAmount)
+		require.EqualValues(t, 602, parseCredits(t, posted.PostedAmount))
 		// Replica two's host stops it at once, naming no instant.
-		stopped, err := w.alpha.Charges().Stop(t.Context(), input.Reference, billing.StopRunningChargeParams{})
+		stopped, err := w.alpha.UsageSessions().Stop(t.Context(), input.Reference, billing.StopUsageSessionParams{})
 		require.NoError(t, err, "a stop is never refused for another replica's clock")
-		require.Equal(t, billing.RunningChargeStopped, stopped.State)
-		require.EqualValues(t, 602, stopped.ChargedAmount)
+		require.Equal(t, billing.UsageSessionStopped, stopped.Status)
+		require.EqualValues(t, 602, parseCredits(t, stopped.ChargedAmount))
 		w.clock.Advance(time.Hour)
-		final, err := w.alpha.Charges().Get(t.Context(), input.Reference)
+		final, err := w.alpha.UsageSessions().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
-		require.EqualValues(t, 602, final.ChargedAmount, "a stopped charge accrues nothing more")
-		require.EqualValues(t, 602, final.PostedAmount)
+		require.EqualValues(t, 602, parseCredits(t, final.ChargedAmount), "a stopped charge accrues nothing more")
+		require.EqualValues(t, 602, parseCredits(t, final.PostedAmount))
 	})
 	t.Run("OR-J22-S301/a-spend-replayed-at-its-key-after-its-grant-emptied-draws-nothing-more", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		soon := w.clock.Now().Add(24 * time.Hour)
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
-			{CustomerID: customer, Currency: walletUnit, Amount: 100, Source: "critical", SourceID: "sooner", ExpiresAt: &soon},
-			{CustomerID: customer, Currency: walletUnit, Amount: 100, Source: "critical", SourceID: "later"},
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
+			{CustomerID: customer, Currency: walletUnit, Amount: decCredits(100), Source: "critical", SourceID: "sooner", ExpiresAt: &soon},
+			{CustomerID: customer, Currency: walletUnit, Amount: decCredits(100), Source: "critical", SourceID: "later"},
 		})
 		require.NoError(t, err)
 		database, err := producerDB(w.pool, w.schema)
@@ -179,9 +179,9 @@ func TestConcurrentRepairs(t *testing.T) {
 		// live, at a key of its own.
 		require.True(t, spend())
 		require.False(t, spend(), "a replay at the spend's key is that spend")
-		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+		b, err := invoke[*billing.CreditBalance](t.Context(), w.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: walletUnit})
 		require.NoError(t, err)
-		require.EqualValues(t, 100, b.Balance, "one spend of 100")
+		require.EqualValues(t, 100, parseCredits(t, b.Balance), "one spend of 100")
 		var legs int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "wallet_transactions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND customer_id = $2 AND type = 'spend' AND source_id = $3", w.alpha.MerchantID().UUID(), customer.UUID(), key.SourceID).Scan(&legs))
@@ -207,7 +207,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), tw.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customerOf(tw.alice)})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "the charge she paid is recorded")
-		require.EqualValues(t, 15_000_000, payments.Items[0].Amount)
+		require.EqualValues(t, 15_000_000, parseUSD(t, payments.Items[0].Amount))
 		subs := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, subs, 1, "her subscription is recorded")
 		require.Equal(t, billing.SubscriptionCanceled, subs[0].Status, "as Stripe ended it")
@@ -281,7 +281,7 @@ func TestConcurrentRepairs(t *testing.T) {
 			id := paid.SubscriptionID.UUID()
 			sub = &id
 		}
-		rt := embedded.Graph(m.a.engine).Runtime
+		rt := internalengine.Graph(m.a.engine).Runtime
 		changed, err := (&reconcile.PGLocalWriter{DB: rt.DB, Now: m.a.clock.Now}).RecordRefund(merchant.WithID(t.Context(), m.a.alpha.MerchantID()), reconcile.RecordRefundAction{
 			PspID: &psp, Rail: "stripe", TransactionID: "re_rdr_race", AmountCents: 1000, Currency: "USD", PurchasedAt: m.a.clock.Now(),
 			RefundedPaymentID: &original, SubscriptionID: sub, CustomerID: paid.CustomerID.UUID(),

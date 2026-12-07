@@ -9,8 +9,8 @@ import (
 // A catalog document's declarations as their codecs read and write them:
 // every amount a string in major units with its currency ("9.99 USD"), every
 // quantity a decimal string in its meter's unit ("1.5"), and readable
-// durations beside their hours. The catalog types hold native
-// units; documentMirrors pins each mirror's members to its type's.
+// durations beside their hours. The catalog types hold major-unit decimals
+// without currency suffixes; documentMirrors pins each mirror's members to its type's.
 
 // ApplyProduct is catalog.ApplyProduct in a document.
 type ApplyProduct struct {
@@ -89,10 +89,9 @@ type ApplyProviderPrice struct {
 // MeteredPriceDocument is catalog.MeteredPrice in a document: its rate
 // card's amounts written, and its quantities in the meter's unit.
 type MeteredPriceDocument struct {
-	Meter    string              `json:"meter"`
-	Filter   map[string][]string `json:"filter,omitempty"`
-	Included string              `json:"included,omitempty" contract:"quantity"`
-	Pricing  RatePriceDocument   `json:"pricing"`
+	Meter   string              `json:"meter"`
+	Filter  map[string][]string `json:"filter,omitempty"`
+	Pricing RatePriceDocument   `json:"pricing"`
 }
 
 // RatePriceDocument is catalog.RatePrice in a document.

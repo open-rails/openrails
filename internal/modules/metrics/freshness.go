@@ -30,6 +30,11 @@ type known struct {
 	list []billing.PSPKnownThrough
 	// held are the stale PSPs holding records in the range.
 	held []billing.PSPKnownThrough
+	// bookThrough maps stale held PSPs with no provider known-through yet to
+	// min(book.as_of, plan.AsOf) when they hold imported MRR levels. Used only
+	// for book-reconstructed MRR measures; list (result.Freshness) remains
+	// strictly provider evidence.
+	bookThrough map[billing.PSPID]time.Time
 }
 
 // heldSQL is the PSPs among $2 holding a subscription live in [$3, $4) or a
@@ -43,6 +48,26 @@ WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[]) AND (
     OR EXISTS (SELECT 1 FROM billing.payments y
                 WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL
                   AND y.occurred_at >= $3 AND y.occurred_at < $4))`
+
+// bookThroughSQL finds, among stale held PSPs with no provider evidence yet,
+// those holding imported MRR level rows from a landed book import, capped at
+// the query's as-of instant.
+const bookThroughSQL = `SELECT p.id, LEAST(bk.as_of, $3::timestamptz)
+FROM billing.psps p
+CROSS JOIN LATERAL (
+    SELECT i.as_of
+    FROM billing.imports i
+    WHERE i.merchant_id = p.merchant_id AND i.kind = 'book' AND i.status = 'landed'
+    ORDER BY i.as_of DESC
+    LIMIT 1
+) bk
+WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[])
+  AND EXISTS (
+      SELECT 1 FROM billing.mrr_log ml
+      JOIN billing.subscriptions s ON s.merchant_id = ml.merchant_id AND s.id = ml.subscription_id
+      WHERE ml.merchant_id = p.merchant_id AND ml.kind = 'level' AND ml.imported IS TRUE
+        AND s.psp_id = p.id AND s.deleted_at IS NULL
+  )`
 
 // knownAt reads the merchant's known-throughs at plan.AsOf and which stale
 // PSPs hold records in the plan's range.
@@ -78,10 +103,36 @@ func (s *Service) knownAt(ctx context.Context, plan *Plan) (*known, error) {
 		if err != nil {
 			return fmt.Errorf("known-through: records in range: %w", err)
 		}
+		var undated []uuid.UUID
 		for _, f := range list {
 			if slices.Contains(ids, f.PSPID.UUID()) {
 				k.held = append(k.held, f)
+				if f.KnownThrough == nil {
+					undated = append(undated, f.PSPID.UUID())
+				}
 			}
+		}
+		if len(undated) == 0 {
+			return nil
+		}
+		brows, err := tx.Query(ctx, bookThroughSQL, mid.UUID(), undated, plan.AsOf)
+		if err != nil {
+			return fmt.Errorf("known-through: book MRR history: %w", err)
+		}
+		defer brows.Close()
+		for brows.Next() {
+			var pspID uuid.UUID
+			var at time.Time
+			if err := brows.Scan(&pspID, &at); err != nil {
+				return fmt.Errorf("known-through: book MRR history: %w", err)
+			}
+			if k.bookThrough == nil {
+				k.bookThrough = map[billing.PSPID]time.Time{}
+			}
+			k.bookThrough[billing.PSPID(pspID)] = at.UTC()
+		}
+		if err := brows.Err(); err != nil {
+			return fmt.Errorf("known-through: book MRR history: %w", err)
 		}
 		return nil
 	})
@@ -99,15 +150,32 @@ func utcPtr(t *time.Time) *time.Time {
 // through is the earliest known-through of the held PSPs covers takes in;
 // held reports whether one does, at nil when one is undated.
 func (k *known) through(covers func(billing.PSPKnownThrough) bool) (at *time.Time, held bool) {
+	return k.throughFor(covers, false)
+}
+
+// bookMRRThrough is like through, falling back to bookThrough for held PSPs
+// with no provider evidence yet. Used strictly for fromBookMRR measures.
+func (k *known) bookMRRThrough(covers func(billing.PSPKnownThrough) bool) (at *time.Time, held bool) {
+	return k.throughFor(covers, true)
+}
+
+func (k *known) throughFor(covers func(billing.PSPKnownThrough) bool, useBook bool) (at *time.Time, held bool) {
 	for _, f := range k.held {
 		if !covers(f) {
 			continue
 		}
-		if f.KnownThrough == nil {
+		kt := f.KnownThrough
+		if kt == nil && useBook {
+			if b, ok := k.bookThrough[f.PSPID]; ok {
+				v := b
+				kt = &v
+			}
+		}
+		if kt == nil {
 			return nil, true
 		}
-		if at == nil || f.KnownThrough.Before(*at) {
-			at = f.KnownThrough
+		if at == nil || kt.Before(*at) {
+			at = kt
 		}
 		held = true
 	}
@@ -136,30 +204,40 @@ func (p *Plan) covers(row []any, offset int) func(billing.PSPKnownThrough) bool 
 
 // knownThrough is the instant the result is incomplete from: the earliest
 // known-through of the held PSPs the plan admits, when before its end.
+// When every PSP-gated measure in the plan is reconstructed from imported MRR
+// history (fromBookMRR), undated held PSPs fall back to bookThrough.
 func (k *known) knownThrough(plan *Plan) *time.Time {
-	if at, held := k.through(plan.admits); held && at != nil && at.Before(plan.To) {
+	pspCols, mrrCols := plan.splitPSPColumns(0)
+	useBook := len(mrrCols) > 0 && len(pspCols) == 0
+	if at, held := k.throughFor(plan.admits, useBook); held && at != nil && at.Before(plan.To) {
 		return at
 	}
 	return nil
 }
 
-// pspColumns are the row positions of the plan's measures of what PSPs
-// report, the row's measures starting at offset.
-func (p *Plan) pspColumns(offset int) []int {
-	var cols []int
+// splitPSPColumns partitions the row positions of the plan's PSP-gated
+// measures into non-MRR PSP columns and book-reconstructed MRR columns, the
+// row's measures starting at offset.
+func (p *Plan) splitPSPColumns(offset int) (pspCols, mrrCols []int) {
 	for i, m := range p.Measures {
-		if fromPSPs(m) {
-			cols = append(cols, offset+len(p.Dims)+i)
+		if !fromPSPs(m) {
+			continue
+		}
+		col := offset + len(p.Dims) + i
+		if fromBookMRR(m) {
+			mrrCols = append(mrrCols, col)
+		} else {
+			pspCols = append(pspCols, col)
 		}
 	}
-	return cols
+	return pspCols, mrrCols
 }
 
 // markSeries nulls each series point at or after the known-through of the
 // held PSPs its row sums, or every one when one of them is undated.
 func (k *known) markSeries(plan *Plan, rows [][]any) {
-	cols := plan.pspColumns(1)
-	if len(cols) == 0 || len(k.held) == 0 {
+	pspCols, mrrCols := plan.splitPSPColumns(1)
+	if (len(pspCols) == 0 && len(mrrCols) == 0) || len(k.held) == 0 {
 		return
 	}
 	for _, row := range rows {
@@ -167,9 +245,19 @@ func (k *known) markSeries(plan *Plan, rows [][]any) {
 		if err != nil {
 			continue
 		}
-		if at, held := k.through(plan.covers(row, 1)); held && (at == nil || !bucket.Before(*at)) {
-			for _, c := range cols {
-				row[c] = nil
+		covers := plan.covers(row, 1)
+		if len(pspCols) > 0 {
+			if at, held := k.through(covers); held && (at == nil || !bucket.Before(*at)) {
+				for _, c := range pspCols {
+					row[c] = nil
+				}
+			}
+		}
+		if len(mrrCols) > 0 {
+			if at, held := k.bookMRRThrough(covers); held && (at == nil || !bucket.Before(*at)) {
+				for _, c := range mrrCols {
+					row[c] = nil
+				}
 			}
 		}
 	}
@@ -181,13 +269,12 @@ func (k *known) markSeries(plan *Plan, rows [][]any) {
 // holds them back. Earlier buckets are whole; later ones markSeries left
 // unknown.
 func (s *Service) heldBuckets(ctx context.Context, plan *Plan, k *known, rows [][]any) error {
-	var flows []int
-	for i, m := range plan.Measures {
-		if fromPSPs(m) {
-			flows = append(flows, 1+len(plan.Dims)+i)
-		}
-	}
-	if len(flows) == 0 || len(k.held) == 0 {
+	return s.heldBucketsWith(ctx, plan, k, rows, s.figures)
+}
+
+func (s *Service) heldBucketsWith(ctx context.Context, plan *Plan, k *known, rows [][]any, figures func(context.Context, *Plan) (*Result, error)) error {
+	pspCols, mrrCols := plan.splitPSPColumns(1)
+	if (len(pspCols) == 0 && len(mrrCols) == 0) || len(k.held) == 0 {
 		return nil
 	}
 	ends := map[int64]time.Time{}
@@ -199,36 +286,58 @@ func (s *Service) heldBuckets(ctx context.Context, plan *Plan, k *known, rows []
 	}
 	key := func(row []any) string { return fmt.Sprint(row[:1+len(plan.Dims)]) }
 	cuts := map[time.Time]map[string][]any{}
+	cutAt := func(at time.Time) (map[string][]any, error) {
+		if cut, ok := cuts[at]; ok {
+			return cut, nil
+		}
+		c := plan.cutAt(at)
+		c.Compare = ""
+		c.Buckets, _ = calendarutil.Buckets(c.From, c.To, c.Grain, c.zone(), MaxBuckets)
+		res, err := figures(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		cut := map[string][]any{}
+		for _, r := range res.Rows {
+			cut[key(r)] = r
+		}
+		cuts[at] = cut
+		return cut, nil
+	}
+	applyCols := func(row []any, bucket time.Time, cols []int, at *time.Time, held bool) error {
+		if len(cols) == 0 || !held || at == nil || !bucket.Before(*at) || !at.Before(ends[bucket.UnixNano()]) {
+			return nil
+		}
+		cut, err := cutAt(*at)
+		if err != nil {
+			return err
+		}
+		known := cut[key(row)]
+		for _, c := range cols {
+			if known != nil {
+				row[c] = known[c]
+			} else {
+				row[c] = nil
+			}
+		}
+		return nil
+	}
 	for _, row := range rows {
 		bucket, err := time.Parse(time.RFC3339, row[0].(string))
 		if err != nil {
 			continue
 		}
-		at, held := k.through(plan.covers(row, 1))
-		if !held || at == nil || !bucket.Before(*at) || !at.Before(ends[bucket.UnixNano()]) {
-			continue
-		}
-		cut, ok := cuts[*at]
-		if !ok {
-			c := plan.cutAt(*at)
-			c.Compare = ""
-			c.Buckets, _ = calendarutil.Buckets(c.From, c.To, c.Grain, c.zone(), MaxBuckets)
-			res, err := s.figures(ctx, c)
-			if err != nil {
+		covers := plan.covers(row, 1)
+		if len(pspCols) > 0 {
+			at, held := k.through(covers)
+			if err := applyCols(row, bucket, pspCols, at, held); err != nil {
 				return err
 			}
-			cut = map[string][]any{}
-			for _, r := range res.Rows {
-				cut[key(r)] = r
-			}
-			cuts[*at] = cut
 		}
-		known := cut[key(row)]
-		for _, c := range flows {
-			if known != nil {
-				row[c] = known[c]
-			} else {
-				row[c] = nil
+		if len(mrrCols) > 0 {
+			at, held := k.bookMRRThrough(covers)
+			if err := applyCols(row, bucket, mrrCols, at, held); err != nil {
+				return err
 			}
 		}
 	}
@@ -239,22 +348,32 @@ func (s *Service) heldBuckets(ctx context.Context, plan *Plan, k *known, rows []
 // known-through of the held PSPs it sums when before the range's end, null
 // when one of them is undated.
 func (s *Service) lastKnown(ctx context.Context, plan *Plan, k *known, res *Result) (*Result, error) {
-	cols := plan.pspColumns(0)
-	if len(cols) == 0 || len(k.held) == 0 {
+	return s.lastKnownWith(ctx, plan, k, res, s.figures)
+}
+
+func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *Result, figures func(context.Context, *Plan) (*Result, error)) (*Result, error) {
+	pspCols, mrrCols := plan.splitPSPColumns(0)
+	if (len(pspCols) == 0 && len(mrrCols) == 0) || len(k.held) == 0 {
 		return res, nil
 	}
 	// Measures not held back keep the read's values.
 	var others []int
-	for i := range plan.Measures {
-		if c := len(plan.Dims) + i; !slices.Contains(cols, c) {
-			others = append(others, c)
+	for i, m := range plan.Measures {
+		if !fromPSPs(m) {
+			others = append(others, len(plan.Dims)+i)
 		}
 	}
 	// A range starting after the instant holds none of its flows.
-	var flows []int
+	var pspFlows, mrrFlows []int
 	for i, m := range plan.Measures {
-		if fromPSPs(m) && !snapshot(m) {
-			flows = append(flows, len(plan.Dims)+i)
+		if !fromPSPs(m) || snapshot(m) {
+			continue
+		}
+		c := len(plan.Dims) + i
+		if fromBookMRR(m) {
+			mrrFlows = append(mrrFlows, c)
+		} else {
+			pspFlows = append(pspFlows, c)
 		}
 	}
 	cuts := map[time.Time]*Result{}
@@ -262,7 +381,7 @@ func (s *Service) lastKnown(ctx context.Context, plan *Plan, k *known, res *Resu
 		if res, ok := cuts[at]; ok {
 			return res, nil
 		}
-		res, err := s.figures(ctx, plan.cutAt(at))
+		res, err := figures(ctx, plan.cutAt(at))
 		if err != nil {
 			return nil, err
 		}
@@ -279,35 +398,93 @@ func (s *Service) lastKnown(ctx context.Context, plan *Plan, k *known, res *Resu
 				return nil
 			}
 			seen[k2] = true
-			at, held := k.through(plan.covers(row, 0))
-			switch {
-			case !held || at != nil && !at.Before(plan.To):
-				out = append(out, row)
-			case at == nil:
-				for _, c := range cols {
-					row[c] = nil
+			covers := plan.covers(row, 0)
+			if len(pspCols) == 0 || len(mrrCols) == 0 {
+				cols, flows, useBook := pspCols, pspFlows, false
+				if len(pspCols) == 0 {
+					cols, flows, useBook = mrrCols, mrrFlows, true
 				}
-				out = append(out, row)
-			default:
-				cut, err := read(*at)
-				if err != nil {
-					return err
-				}
-				for _, r := range rows(cut) {
-					if key(r) != k2 {
-						continue
+				at, held := k.throughFor(covers, useBook)
+				switch {
+				case !held || at != nil && !at.Before(plan.To):
+					out = append(out, row)
+				case at == nil:
+					for _, c := range cols {
+						row[c] = nil
 					}
-					if !at.After(plan.From) {
-						for _, c := range flows {
-							r[c] = nil
+					out = append(out, row)
+				default:
+					cut, err := read(*at)
+					if err != nil {
+						return err
+					}
+					for _, r := range rows(cut) {
+						if key(r) != k2 {
+							continue
+						}
+						if !at.After(plan.From) {
+							for _, c := range flows {
+								r[c] = nil
+							}
+						}
+						for _, c := range others {
+							r[c] = row[c]
+						}
+						out = append(out, r)
+						break
+					}
+				}
+				return nil
+			}
+			merged := append([]any(nil), row...)
+			kept := len(others) > 0
+			applyGroup := func(cols, flows []int, useBook bool) error {
+				at, held := k.throughFor(covers, useBook)
+				switch {
+				case !held || at != nil && !at.Before(plan.To):
+					kept = true
+				case at == nil:
+					for _, c := range cols {
+						merged[c] = nil
+					}
+					kept = true
+				default:
+					cut, err := read(*at)
+					if err != nil {
+						return err
+					}
+					found := false
+					for _, r := range rows(cut) {
+						if key(r) != k2 {
+							continue
+						}
+						for _, c := range cols {
+							merged[c] = r[c]
+						}
+						if !at.After(plan.From) {
+							for _, c := range flows {
+								merged[c] = nil
+							}
+						}
+						found, kept = true, true
+						break
+					}
+					if !found {
+						for _, c := range cols {
+							merged[c] = nil
 						}
 					}
-					for _, c := range others {
-						r[c] = row[c]
-					}
-					out = append(out, r)
-					break
 				}
+				return nil
+			}
+			if err := applyGroup(pspCols, pspFlows, false); err != nil {
+				return err
+			}
+			if err := applyGroup(mrrCols, mrrFlows, true); err != nil {
+				return err
+			}
+			if kept {
+				out = append(out, merged)
 			}
 			return nil
 		}
@@ -319,17 +496,41 @@ func (s *Service) lastKnown(ctx context.Context, plan *Plan, k *known, res *Resu
 		// A row whose figures the range's end no longer holds, such as MRR
 		// ended since, is still the last known value.
 		for _, f := range k.held {
-			if f.KnownThrough == nil || !f.KnownThrough.Before(plan.To) || !plan.admits(f) {
+			if !plan.admits(f) {
 				continue
 			}
-			cut, err := read(*f.KnownThrough)
-			if err != nil {
-				return nil, err
+			if len(pspCols) > 0 && f.KnownThrough != nil && f.KnownThrough.Before(plan.To) {
+				cut, err := read(*f.KnownThrough)
+				if err != nil {
+					return nil, err
+				}
+				for _, r := range rows(cut) {
+					if at, held := k.through(plan.covers(r, 0)); held && at != nil && at.Equal(*f.KnownThrough) {
+						if err := take(r); err != nil {
+							return nil, err
+						}
+					}
+				}
 			}
-			for _, r := range rows(cut) {
-				if at, held := k.through(plan.covers(r, 0)); held && at != nil && at.Equal(*f.KnownThrough) {
-					if err := take(r); err != nil {
+			if len(mrrCols) > 0 {
+				mkt := f.KnownThrough
+				if mkt == nil {
+					if b, ok := k.bookThrough[f.PSPID]; ok {
+						v := b
+						mkt = &v
+					}
+				}
+				if mkt != nil && mkt.Before(plan.To) {
+					cut, err := read(*mkt)
+					if err != nil {
 						return nil, err
+					}
+					for _, r := range rows(cut) {
+						if at, held := k.bookMRRThrough(plan.covers(r, 0)); held && at != nil && at.Equal(*mkt) {
+							if err := take(r); err != nil {
+								return nil, err
+							}
+						}
 					}
 				}
 			}
@@ -363,11 +564,108 @@ func (p *Plan) cutAt(at time.Time) *Plan {
 	return &c
 }
 
+// needsFreshnessCut reports whether plan may trigger heldBuckets or lastKnown
+// cut queries given k.
+func needsFreshnessCut(plan *Plan, k *known) bool {
+	if k == nil || len(k.held) == 0 {
+		return false
+	}
+	pspCols, mrrCols := plan.splitPSPColumns(0)
+	return len(pspCols) > 0 || len(mrrCols) > 0
+}
+
+// plannedCutPlans returns the cutAt plans that heldBuckets or lastKnown will
+// read for plan when its dimensions do not split by psp or rail. Used by Batch
+// to run cache-missed MRR cut reads together in one temp-table transaction per
+// distinct cut timestamp.
+func plannedCutPlans(plan *Plan, k *known) []*Plan {
+	if !needsFreshnessCut(plan, k) {
+		return nil
+	}
+	if slices.Contains(plan.Dims, "psp") || slices.Contains(plan.Dims, "rail") {
+		return nil
+	}
+	pspCols, mrrCols := plan.splitPSPColumns(0)
+	var ats []time.Time
+	addAt := func(at *time.Time) {
+		if at == nil {
+			return
+		}
+		for _, existing := range ats {
+			if existing.Equal(*at) {
+				return
+			}
+		}
+		ats = append(ats, *at)
+	}
+	if len(pspCols) > 0 {
+		if at, held := k.through(plan.admits); held {
+			addAt(at)
+		}
+	}
+	if len(mrrCols) > 0 {
+		if at, held := k.bookMRRThrough(plan.admits); held {
+			addAt(at)
+		}
+	}
+	if !plan.HasTime {
+		for _, f := range k.held {
+			if !plan.admits(f) {
+				continue
+			}
+			if len(pspCols) > 0 && f.KnownThrough != nil && f.KnownThrough.Before(plan.To) {
+				addAt(f.KnownThrough)
+			}
+			if len(mrrCols) > 0 {
+				mkt := f.KnownThrough
+				if mkt == nil {
+					if b, ok := k.bookThrough[f.PSPID]; ok {
+						v := b
+						mkt = &v
+					}
+				}
+				if mkt != nil && mkt.Before(plan.To) {
+					addAt(mkt)
+				}
+			}
+		}
+		var out []*Plan
+		for _, at := range ats {
+			if at.Before(plan.To) {
+				out = append(out, plan.cutAt(at))
+			}
+		}
+		return out
+	}
+	// Time series: heldBuckets only cuts when at falls strictly inside a bucket.
+	var out []*Plan
+	for _, at := range ats {
+		inside := false
+		for i, b := range plan.Buckets {
+			end := plan.To
+			if i+1 < len(plan.Buckets) {
+				end = plan.Buckets[i+1]
+			}
+			if b.Before(at) && at.Before(end) {
+				inside = true
+				break
+			}
+		}
+		if inside {
+			c := plan.cutAt(at)
+			c.Compare = ""
+			c.Buckets, _ = calendarutil.Buckets(c.From, c.To, c.Grain, c.zone(), MaxBuckets)
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // snapshot reports a measure read at an instant (state, not a flow).
 func snapshot(m *Measure) bool {
 	for _, leaf := range m.components() {
 		switch leaf.Family {
-		case FamMRR, FamCommitted, FamUnconfirmed, FamMembers, FamSubsSnapshot, FamEntitlSnapshot, FamRisk, FamBalances:
+		case FamMRR, FamCommitted, FamUnconfirmed, FamMembers, FamSubsSnapshot, FamRisk, FamBalances:
 		default:
 			return false
 		}
@@ -393,6 +691,27 @@ func fromPSPs(m *Measure) bool {
 		}
 	}
 	return false
+}
+
+// fromBookMRR reports a PSP-gated measure whose facts are reconstructed from
+// imported MRR history (mrr_log) when a PSP has no provider evidence yet.
+// Non-MRR PSP measures (cash, payments, attempts, authorization_rate,
+// vamp_ratio, rebill_rate, etc.) are never eligible.
+func fromBookMRR(m *Measure) bool {
+	if !fromPSPs(m) {
+		return false
+	}
+	for _, leaf := range m.components() {
+		if leaf.Prior {
+			continue
+		}
+		switch leaf.Family {
+		case FamMRR, FamMRRFlows, FamMRRBase, FamMRRTrailing, FamExpansion, FamPlanMoves, FamEntries, FamCommitted, FamCancellations:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // pastKnownThrough is SQL true when the row's instant at falls after the

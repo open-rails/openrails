@@ -20,6 +20,29 @@ SELECT count(*) FROM billing.checkout_sessions WHERE merchant_id = $1;
 -- Hold parent locks while counting the deleted lines and removing their sessions.
 SELECT id FROM billing.checkout_sessions WHERE merchant_id = $1 ORDER BY id FOR UPDATE;
 
+-- name: CountMerchantRowsCheckoutSessionTaxLines :one
+-- The inventory counts only tax lines whose checkout will be deleted.
+SELECT count(*) FROM billing.checkout_session_tax_lines l
+JOIN billing.checkout_sessions s ON s.merchant_id = l.merchant_id AND s.id = l.checkout_session_id
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = s.merchant_id AND dr.checkout_session_id = s.id
+  );
+
+-- name: PurgeMerchantRowsCheckoutSessionTaxLines :execrows
+DELETE FROM billing.checkout_session_tax_lines l USING billing.checkout_sessions s
+WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id
+  AND s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = s.merchant_id AND dr.checkout_session_id = s.id
+  );
+
 -- name: CountMerchantRowsCheckoutSessionLines :one
 -- The inventory counts only lines whose checkout will be deleted.
 SELECT count(*) FROM billing.checkout_session_lines l
@@ -27,6 +50,9 @@ JOIN billing.checkout_sessions s ON s.merchant_id = l.merchant_id AND s.id = l.c
 WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = s.merchant_id AND dr.checkout_session_id = s.id
   );
 
 -- name: PurgeMerchantRowsCheckoutSessionLines :execrows
@@ -35,6 +61,9 @@ WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id
   AND s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = s.merchant_id AND dr.checkout_session_id = s.id
   );
 
 -- name: PurgeMerchantRowsCheckoutSessions :execrows
@@ -44,12 +73,16 @@ DELETE FROM billing.checkout_sessions s
 WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = s.merchant_id AND dr.checkout_session_id = s.id
   );
 
 -- name: ScrubMerchantCheckoutSessions :execrows
 UPDATE billing.checkout_sessions
 SET payment_method_id = NULL, last_payment_error = NULL,
     idempotency_key = NULL, request_digest = NULL, lines_digest = NULL,
+    draft_discount_code = NULL, tax_address = NULL, customer_tax_id = NULL,
     pay_url_secret_hash = NULL, success_url = NULL, cancel_url = NULL,
     saved_payment_methods = NULL, embedded = NULL,
     customer_type = NULL, purchase_number = NULL, opened_at = NULL, submitted_at = NULL,
@@ -58,6 +91,18 @@ SET payment_method_id = NULL, last_payment_error = NULL,
     attribution_term = NULL, attribution_content = NULL, attribution_referrer = NULL,
     attribution_affiliate = NULL
 WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsSubscriptionDiscounts :one
+SELECT count(*) FROM billing.subscription_discounts WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsSubscriptionDiscounts :exec
+DELETE FROM billing.subscription_discounts WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsSubscriptionItems :one
+SELECT count(*) FROM billing.subscription_items WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsSubscriptionItems :exec
+DELETE FROM billing.subscription_items WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsSubscriptions :one
 SELECT count(*) FROM billing.subscriptions WHERE merchant_id = $1;
@@ -89,6 +134,24 @@ SELECT count(*) FROM billing.allowance_balances WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsAllowanceBalances :exec
 DELETE FROM billing.allowance_balances WHERE merchant_id = $1;
 
+-- name: CountMerchantRowsChargeCheckpoints :one
+SELECT count(*) FROM billing.charge_checkpoints WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsChargeCheckpoints :exec
+DELETE FROM billing.charge_checkpoints WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsUsageRatingFailures :one
+SELECT count(*) FROM billing.usage_rating_failures WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsUsageRatingFailures :exec
+DELETE FROM billing.usage_rating_failures WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsUsageRatingWatermarks :one
+SELECT count(*) FROM billing.usage_rating_watermarks WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsUsageRatingWatermarks :exec
+DELETE FROM billing.usage_rating_watermarks WHERE merchant_id = $1;
+
 -- name: CountMerchantRowsPayments :one
 SELECT count(*) FROM billing.payments WHERE merchant_id = $1;
 
@@ -109,23 +172,38 @@ SELECT count(*) FROM billing.psp_customers WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsRailCustomers :exec
 DELETE FROM billing.psp_customers WHERE merchant_id = $1;
 
--- name: CountMerchantRowsProviderIntents :one
-SELECT count(*) FROM billing.provider_intents WHERE merchant_id = $1;
+-- name: CountMerchantRowsPaymentCollections :one
+SELECT count(*) FROM billing.payment_collections WHERE merchant_id = $1;
 
--- name: PurgeMerchantRowsProviderIntents :exec
-DELETE FROM billing.provider_intents WHERE merchant_id = $1;
+-- name: PurgeMerchantRowsPaymentCollections :exec
+DELETE FROM billing.payment_collections WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsActions :one
+SELECT count(*) FROM billing.actions WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsActions :exec
+DELETE FROM billing.actions WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsReceivables :one
--- The receivables whose settings or earned tier a purge clears; what they
--- owe stays with their invoices.
+-- The receivables whose settings a purge clears; what they owe stays with
+-- their invoices.
 SELECT count(*) FROM billing.receivables WHERE merchant_id = $1
-  AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL OR due_alert_amount IS NOT NULL);
+  AND (billing_mode IS NOT NULL OR due_alert_amount IS NOT NULL OR usage_collection_threshold IS NOT NULL
+    OR delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL);
 
 -- name: PurgeMerchantRowsReceivables :exec
-UPDATE billing.receivables SET billing_mode = NULL, credit_limit = NULL, assigned_tier = NULL, earned_tier = NULL, tier_next_at = NULL, tier_rules_generation = NULL,
+UPDATE billing.receivables SET billing_mode = NULL, credit_limit = NULL,
     usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_period_starts_at = NULL, usage_minimum_invoice_amount = NULL,
+    usage_collection_threshold = NULL, delinquency_grace_days = NULL, delinquency_floor = NULL,
     usage_due_at = NULL, due_alert_amount = NULL, updated_at = now()
-WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL OR due_alert_amount IS NOT NULL);
+WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR due_alert_amount IS NOT NULL OR usage_collection_threshold IS NOT NULL
+    OR delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL);
+
+-- name: CountMerchantRowsCustomerLimits :one
+SELECT count(*) FROM billing.customer_limits WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsCustomerLimits :exec
+DELETE FROM billing.customer_limits WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsNotifierContacts :one
 SELECT count(*) FROM billing.notifier_contacts WHERE merchant_id = $1;
@@ -138,6 +216,24 @@ SELECT count(*) FROM billing.notice_circuits WHERE merchant_id = $1;
 
 -- name: PurgeMerchantRowsNoticeCircuits :exec
 DELETE FROM billing.notice_circuits WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsWebhookDeliveries :one
+SELECT count(*) FROM billing.webhook_deliveries WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsWebhookDeliveries :exec
+DELETE FROM billing.webhook_deliveries WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsWebhookEndpoints :one
+SELECT count(*) FROM billing.webhook_endpoints WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsWebhookEndpoints :exec
+DELETE FROM billing.webhook_endpoints WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsCustomerSessions :one
+SELECT count(*) FROM billing.customer_sessions WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsCustomerSessions :exec
+DELETE FROM billing.customer_sessions WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsCustomerBillingContacts :one
 SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND invoice_billing_contacts IS NOT NULL;
@@ -153,14 +249,32 @@ SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND key IS NOT NUL
 -- id: it goes with the merchant's personal data.
 UPDATE billing.customers SET key = NULL WHERE merchant_id = $1 AND key IS NOT NULL;
 
+-- name: CountMerchantRowsCustomerTaxDetails :one
+SELECT count(*) FROM billing.customers
+WHERE merchant_id = $1 AND (tax_address IS NOT NULL OR tax_id_type IS NOT NULL OR tax_id_value IS NOT NULL);
+
+-- name: PurgeMerchantRowsCustomerTaxDetails :exec
+UPDATE billing.customers
+SET tax_address = NULL, tax_id_type = NULL, tax_id_value = NULL
+WHERE merchant_id = $1 AND (tax_address IS NOT NULL OR tax_id_type IS NOT NULL OR tax_id_value IS NOT NULL);
+
 -- name: CountMerchantRowsInvoiceBillingContacts :one
 SELECT count(*) FROM billing.invoices
-WHERE merchant_id = $1 AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb;
+WHERE merchant_id = $1
+  AND ((billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb)
+       OR tax_address IS NOT NULL
+       OR customer_tax_id IS NOT NULL);
 
 -- name: PurgeMerchantRowsInvoiceBillingContacts :exec
 UPDATE billing.invoices
-SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END, updated_at = now()
-WHERE merchant_id = $1 AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb;
+SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END,
+    tax_address = NULL,
+    customer_tax_id = NULL,
+    updated_at = now()
+WHERE merchant_id = $1
+  AND ((billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb)
+       OR tax_address IS NOT NULL
+       OR customer_tax_id IS NOT NULL);
 
 -- name: CountMerchantRowsImportRecordContacts :one
 -- The imported records holding personal data: facts beyond their refs, a

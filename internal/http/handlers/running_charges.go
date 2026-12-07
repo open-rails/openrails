@@ -14,7 +14,7 @@ import (
 // StartRunningCharge starts a charge: 201, or 200 for one already started
 // under the reference with the same terms.
 func StartRunningCharge(r *httprequest.Request) {
-	var params billing.StartRunningChargeParams
+	var params billing.StartUsageSessionParams
 	if !r.BindJSON(&params) {
 		return
 	}
@@ -39,7 +39,7 @@ func StartRunningCharge(r *httprequest.Request) {
 
 // StopRunningCharge stops a charge and answers it with its final amount.
 func StopRunningCharge(r *httprequest.Request) {
-	var params billing.StopRunningChargeParams
+	var params billing.StopUsageSessionParams
 	if !r.BindOptionalJSON(&params) {
 		return
 	}
@@ -82,7 +82,7 @@ func ListRunningCharges(r *httprequest.Request) {
 	if !requireMerchantRoutePrincipal(r) {
 		return
 	}
-	var params billing.RunningChargeListParams
+	var params billing.UsageSessionListParams
 	if !r.BindQuery(&params) {
 		return
 	}

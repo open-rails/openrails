@@ -15,7 +15,7 @@ import (
 const breakerCleanupSpend = `-- name: BreakerCleanupSpend :one
 SELECT count(*) FILTER (WHERE coalesce(executed_at,updated_at)>=$1::timestamptz OR status='in_flight')::bigint AS hourly,
  count(*)::bigint AS daily
-FROM billing.provider_intents
+FROM billing.actions
 WHERE ($2::uuid IS NULL OR merchant_id=$2::uuid)
   AND destructive_action_id IS NULL AND irreversible AND intent_type=ANY($3::text[]) AND updated_at>=$4::timestamptz
   AND ((executed_at IS NOT NULL AND executed_at>=$4::timestamptz)
@@ -60,13 +60,14 @@ WITH spent AS (
    AND greatest(admitted_at,finished_at)>=$3::timestamptz
  UNION ALL
  SELECT 1, occurred_at, false FROM billing.subscription_changes
- WHERE kind='status' AND to_status='canceled' AND from_status IS DISTINCT FROM 'canceled'
-   AND origin='user' AND occurred_at>=$3::timestamptz
+ WHERE kind='status' AND origin='user' AND occurred_at>=$3::timestamptz
+   AND ((to_status='canceled' AND from_status IS DISTINCT FROM 'canceled' AND decision IS DISTINCT FROM 'period_ended')
+        OR (to_status<>'canceled' AND cancel_type IS NOT NULL AND decision='cancel'))
  UNION ALL
- SELECT 1, admitted_at, false FROM billing.provider_intents
+ SELECT 1, admitted_at, false FROM billing.actions
  WHERE admitted_at>=$3::timestamptz
  UNION ALL
- SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
+ SELECT 1, coalesce(executed_at,updated_at), false FROM billing.actions
  WHERE destructive_action_id IS NULL AND irreversible AND updated_at>=$3::timestamptz
    AND origin<>'user' AND intent_type=ANY($4::text[]) AND (
            (executed_at IS NOT NULL AND executed_at>=$3::timestamptz)
@@ -113,13 +114,14 @@ WITH spent AS (
    AND greatest(admitted_at,finished_at)>=$4::timestamptz
  UNION ALL
  SELECT 1, occurred_at, false FROM billing.subscription_changes
- WHERE merchant_id=$2::uuid AND kind='status' AND to_status='canceled' AND from_status IS DISTINCT FROM 'canceled'
-   AND origin='user' AND occurred_at>=$4::timestamptz
+ WHERE merchant_id=$2::uuid AND kind='status' AND origin='user' AND occurred_at>=$4::timestamptz
+   AND ((to_status='canceled' AND from_status IS DISTINCT FROM 'canceled' AND decision IS DISTINCT FROM 'period_ended')
+        OR (to_status<>'canceled' AND cancel_type IS NOT NULL AND decision='cancel'))
  UNION ALL
- SELECT 1, admitted_at, false FROM billing.provider_intents
+ SELECT 1, admitted_at, false FROM billing.actions
  WHERE merchant_id=$2::uuid AND admitted_at>=$4::timestamptz
  UNION ALL
- SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
+ SELECT 1, coalesce(executed_at,updated_at), false FROM billing.actions
  WHERE merchant_id=$2::uuid AND destructive_action_id IS NULL AND irreversible AND updated_at>=$4::timestamptz
    AND origin<>'user' AND intent_type=ANY($5::text[]) AND (
            (executed_at IS NOT NULL AND executed_at>=$4::timestamptz)
@@ -195,7 +197,7 @@ func (q *Queries) DestructiveAnyMerchantActivityAtLeast(ctx context.Context, arg
 }
 
 const stampProviderIntentAdmission = `-- name: StampProviderIntentAdmission :exec
-UPDATE billing.provider_intents SET admitted_at=$1::timestamptz
+UPDATE billing.actions SET admitted_at=$1::timestamptz
 WHERE merchant_id=$2::uuid AND id=$3::uuid AND admitted_at IS NULL
 `
 

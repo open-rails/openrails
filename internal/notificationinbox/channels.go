@@ -63,9 +63,9 @@ const DefaultProducer = "openrails"
 const HostEndpoint = "host"
 
 // ErrMisconfigured is an endpoint a person must fix: its entry is invalid, it
-// resolves to an address an endpoint may not reach, or it answers 403 or 401
-// invalid_signature. Its notices wait like any failing endpoint's; only its
-// incident is raised at once.
+// resolves to an address an endpoint may not reach, or it answers 403, 401
+// invalid_signature, 404, 405, 415, or a 3xx redirect. Its notices wait like
+// any failing endpoint's; only its incident is raised at once.
 var ErrMisconfigured = errors.New("notice endpoint misconfigured")
 
 // Channel is the destination of merchant's customers of issuer ("" for the
@@ -195,7 +195,7 @@ func (c *Channels) endpoint(merchant billing.MerchantID, e endpointEntry, operat
 // Operators is where incident notices go: the destination merchant's own
 // users would take (Channel with no issuer: the document's default endpoint
 // and its operators, else the host's channel and its), or with merchant nil
-// the deployment's (incidents.Audience).
+// the deployment's (incidents.NoticeAudience).
 func (c *Channels) Operators(ctx context.Context, merchant *billing.MerchantID) (incidents.Inbox, []string, error) {
 	ch := c.deploymentChannel()
 	if merchant != nil {

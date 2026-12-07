@@ -489,7 +489,11 @@ func Closing(ctx context.Context, q *gen.Queries, rows []Closed) error {
 		return fmt.Errorf("clear closed incidents' items: %w", err)
 	}
 	for _, r := range rows {
-		if err := changed(ctx, q, previous(r.Incident, r.Before), r.Incident); err != nil {
+		prev := previous(r.Incident, r.Before)
+		if err := resetNoticeEndpoints(ctx, q, prev, r.Incident); err != nil {
+			return err
+		}
+		if err := changed(ctx, q, prev, r.Incident); err != nil {
 			return err
 		}
 	}
@@ -528,6 +532,9 @@ func CloseAt(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID, state,
 			if _, err := q.ClearIncidentItems(ctx, []uuid.UUID{id}); err != nil {
 				return err
 			}
+		}
+		if err := resetNoticeEndpoints(ctx, q, before, row); err != nil {
+			return err
 		}
 		return changed(ctx, q, before, row)
 	})

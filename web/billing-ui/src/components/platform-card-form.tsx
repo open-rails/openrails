@@ -1,5 +1,6 @@
 import * as React from "react"
 import BasisTheory from "@basis-theory/web-elements"
+import { useMessages } from "../i18n/context"
 import { CardBillingFields } from "./billing-fields"
 import { CardFields } from "./card-fields"
 import { PayButton, TrustLine } from "./pay-button"
@@ -12,6 +13,35 @@ import {
 import { useBillingFields } from "../react/config"
 import type { TokenizedCardData } from "../tokenized-card-form"
 
+// Distinguish client-side card field validation errors from vault transport /
+// authentication failures so invalid user typos do not fire portal alerts.
+function isBasisTheoryValidationError(cause: unknown): boolean {
+  if (!cause || typeof cause !== "object") return false
+  const err = cause as {
+    name?: unknown
+    type?: unknown
+    code?: unknown
+    status?: unknown
+    data?: { errors?: unknown }
+    details?: unknown
+  }
+  const code = typeof err.code === "string" ? err.code.toLowerCase() : ""
+  if (
+    err.name === "BasisTheoryValidationError" ||
+    err.type === "validation_error" ||
+    err.type === "validation" ||
+    code === "validation_error" ||
+    code === "invalid_token_data"
+  )
+    return true
+  if (
+    err.status === 400 &&
+    (err.data?.errors !== undefined || Array.isArray(err.details))
+  )
+    return true
+  return false
+}
+
 // Only the vendor's iframe handles PAN/CVC. An unconfirmed payment retains
 // exactly the same token and billing details so Retry replays its request.
 export function PlatformCardForm({
@@ -19,6 +49,7 @@ export function PlatformCardForm({
   submitLabel,
   disabled,
   onTokenized,
+  onFailure,
   purpose = "payment",
   defaultCountry,
   billingFields,
@@ -30,9 +61,11 @@ export function PlatformCardForm({
   submitLabel: string
   disabled: boolean
   onTokenized: (card: TokenizedCardData) => Promise<boolean>
+  onFailure?: (reason: "elements_mount_failed" | "tokenization_failed") => void
 }) {
+  const m = useMessages()
   const fields = useBillingFields(billingFields)
-  const schema = React.useMemo(() => billingSchema(fields), [fields])
+  const schema = React.useMemo(() => billingSchema(fields, m), [fields, m])
   const uid = React.useId().replace(/[^a-zA-Z0-9-]/g, "")
   const ids = React.useMemo(
     () => ({
@@ -55,6 +88,12 @@ export function PlatformCardForm({
   const tokenize = React.useRef<() => Promise<string>>(undefined)
   const submitting = React.useRef(false)
   const authorization = React.useRef({ generation: 0, disabled })
+  const mRef = React.useRef(m)
+  const failureRef = React.useRef(onFailure)
+  React.useEffect(() => {
+    mRef.current = m
+    failureRef.current = onFailure
+  })
   React.useLayoutEffect(() => {
     authorization.current = {
       generation: authorization.current.generation + 1,
@@ -89,7 +128,10 @@ export function PlatformCardForm({
         setReady(true)
       },
       () => {
-        if (active) setError("Secure card entry could not be loaded.")
+        if (active) {
+          setError(mRef.current.t("cardForm.platformLoadError"))
+          failureRef.current?.("elements_mount_failed")
+        }
       }
     )
     return () => {
@@ -99,17 +141,22 @@ export function PlatformCardForm({
       void bt.destroy()
     }
   }, [publicKey, ids])
-  const retryLabel = purpose === "setup" ? "Retry saving card" : "Retry payment"
+  const retryLabel =
+    purpose === "setup"
+      ? m.t("cardForm.retrySavingCard")
+      : m.t("cardForm.retryPayment")
   const unconfirmedMessage =
     purpose === "setup"
-      ? "The card save is not confirmed. Retry to check the same card."
-      : "The payment result is not confirmed. Retry to check the same payment."
+      ? m.t("cardForm.platformSaveUnconfirmed")
+      : m.t("cardForm.platformPaymentUnconfirmed")
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
     if (disabled || submitting.current || submitted || !tokenize.current) return
     const parsed = schema.safeParse(billing)
     if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? "Check the billing details")
+      setError(
+        parsed.error.issues[0]?.message ?? m.t("cardForm.checkBillingDetails")
+      )
       return
     }
     submitting.current = true
@@ -131,12 +178,13 @@ export function PlatformCardForm({
       if (accepted) setSubmitted(true)
       else pending.current = undefined
       setRetry(false)
-    } catch {
+    } catch (cause) {
       const sent = !!pending.current
+      if (!sent && !isBasisTheoryValidationError(cause)) {
+        failureRef.current?.("tokenization_failed")
+      }
       setRetry(sent)
-      setError(
-        sent ? unconfirmedMessage : "Check your card details and try again."
-      )
+      setError(sent ? unconfirmedMessage : m.t("cardForm.checkCardDetails"))
     } finally {
       submitting.current = false
       setBusy(false)
@@ -146,8 +194,8 @@ export function PlatformCardForm({
     <form
       aria-label={
         purpose === "setup"
-          ? "Secure platform card setup"
-          : "Secure platform card payment"
+          ? m.t("cardForm.platformSetupAriaLabel")
+          : m.t("cardForm.platformPaymentAriaLabel")
       }
       className="grid gap-4"
       onSubmit={(event) => void submit(event)}

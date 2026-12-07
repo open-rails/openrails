@@ -23,7 +23,7 @@ var errPSPsUnwired = apperr.New(http.StatusServiceUnavailable, billing.CodeServi
 // errPSPID refuses a PSP path id that names none.
 var errPSPID = apperr.Invalidf("invalid PSP id").WithParam("id")
 
-// ListPSPs is one page of the merchant's PSPs, as GET /v1/merchant/psps
+// ListPSPs is one page of the merchant's PSPs, as GET /v1/psps
 // answers it.
 func (s *Service) ListPSPs(ctx context.Context, params billing.PSPListParams) (*billing.ListPage[billing.PSP], error) {
 	ids, err := pagination.IDs("ids", params.IDs)

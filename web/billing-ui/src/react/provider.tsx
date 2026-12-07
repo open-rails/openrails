@@ -8,7 +8,11 @@ import {
 } from "react"
 
 import type { BillingAppearance } from "../appearance"
-import type { BillingClient } from "../client/client"
+import { createBillingClient, type BillingClient } from "../client/client"
+import type {
+  ClientSecretFetcher,
+  ClientSecretResponse,
+} from "../client/token-source"
 import {
   customerConfigSchema,
   publicConfigSchema,
@@ -24,15 +28,38 @@ import {
 } from "../i18n/messages"
 import { UiContext, type Navigate } from "../scope-context"
 import { createConfigStore, suppliedConfig } from "./config"
-import { BillingContext, type BillingChange } from "./context"
+import {
+  BILLING_RESOURCES,
+  BillingContext,
+  bumpBillingVersions,
+  initialBillingVersions,
+  resourcesForChange,
+  type BillingChange,
+  type BillingResource,
+  type BillingVersions,
+} from "./context"
 
 export interface BillingProviderProps {
   /**
    * The customer's client: hooks and the account panels read it, and a
    * purchase saves a new card to the customer first. Leave it out where no
-   * customer is signed in, such as the shared payment page.
+   * customer is signed in, such as the shared payment page, or pass
+   * `clientSecret` / `fetchClientSecret` shorthand instead.
    */
   client?: BillingClient
+  /**
+   * Static short-lived customer session secret (`csess_...`). Shorthand for
+   * creating a client when `client` is omitted.
+   */
+  clientSecret?: string
+  /**
+   * Fetches a short-lived customer session secret (`csess_...`). Shorthand
+   * for creating a client when `client` is omitted; refreshes proactively
+   * before expiry and retries once on 401 `credential_expired`.
+   */
+  fetchClientSecret?: ClientSecretFetcher
+  /** OpenRails API base URL used with `clientSecret` or `fetchClientSecret`. Default `"/billing/v1"`. */
+  baseUrl?: string
   /**
    * The deployment's configuration as `GET /config` answers it, from the
    * host's own page response (Go: `Engine.PublicConfig`, or the server's
@@ -56,6 +83,8 @@ export interface BillingProviderProps {
   locale?: string
   /** Host router for in-app links (e.g. the plans page). */
   navigate?: Navigate
+  /** CSP nonce applied to injected `<style>` elements. */
+  nonce?: string
   children?: ReactNode
 }
 
@@ -66,6 +95,9 @@ export interface BillingProviderProps {
  */
 export function BillingProvider({
   client,
+  clientSecret,
+  fetchClientSecret,
+  baseUrl,
   config,
   customerConfig,
   onChange,
@@ -74,25 +106,81 @@ export function BillingProvider({
   t,
   locale,
   navigate,
+  nonce,
   children,
 }: BillingProviderProps) {
+  if (
+    client &&
+    (clientSecret !== undefined || fetchClientSecret !== undefined)
+  ) {
+    throw new Error(
+      "BillingProvider: pass either client or clientSecret/fetchClientSecret, not both"
+    )
+  }
+  const hasFetchClientSecret = fetchClientSecret !== undefined
+  const [secretSlot] = useState(() => {
+    let current: ClientSecretFetcher | undefined = fetchClientSecret
+    return {
+      set(next: ClientSecretFetcher | undefined) {
+        current = next
+      },
+      fetch: async (): Promise<ClientSecretResponse> => {
+        if (!current) await Promise.resolve()
+        if (!current) {
+          throw new Error(
+            "BillingProvider: fetchClientSecret is not configured"
+          )
+        }
+        return current()
+      },
+    }
+  })
+  useEffect(() => {
+    secretSlot.set(fetchClientSecret)
+  }, [secretSlot, fetchClientSecret])
+
+  const resolvedClient = useMemo(() => {
+    if (client) return client
+    if (clientSecret !== undefined && hasFetchClientSecret) {
+      return createBillingClient({
+        baseUrl,
+        clientSecret,
+        fetchClientSecret: secretSlot.fetch,
+      })
+    }
+    if (clientSecret !== undefined) {
+      return createBillingClient({ baseUrl, clientSecret })
+    }
+    if (hasFetchClientSecret) {
+      return createBillingClient({
+        baseUrl,
+        fetchClientSecret: secretSlot.fetch,
+      })
+    }
+    return undefined
+  }, [client, clientSecret, hasFetchClientSecret, baseUrl, secretSlot])
+
   const translator = useMemo(
     () => createTranslator(resolveMessages(messages), t, locale),
     [messages, t, locale]
   )
   const ui = useMemo(
-    () => ({ appearance, locale, navigate }),
-    [appearance, locale, navigate]
+    () => ({ appearance, locale, navigate, nonce }),
+    [appearance, locale, navigate, nonce]
   )
   // The language its components show is the language its requests ask
-  // for, from the first request on (effects below run first).
-  useMemo(() => client?.setLanguage(locale), [client, locale])
+  // for, from the first request on (child effects run before parent effects).
+  // Bound via a pure view so render never mutates the caller's client.
+  const scopedClient = useMemo(
+    () => resolvedClient?.withLanguage(locale),
+    [resolvedClient, locale]
+  )
   return (
     <UiContext.Provider value={ui}>
       <MessagesContext.Provider value={translator}>
-        {client ? (
+        {scopedClient ? (
           <ClientProvider
-            client={client}
+            client={scopedClient}
             config={config}
             customerConfig={customerConfig}
             onChange={onChange}
@@ -120,16 +208,32 @@ function ClientProvider({
   onChange?: (change: BillingChange) => void
   children?: ReactNode
 }) {
-  const [version, setVersion] = useState(0)
+  const [state, setState] = useState<{
+    version: number
+    versions: BillingVersions
+  }>(() => ({
+    version: 0,
+    versions: initialBillingVersions(),
+  }))
   const onChangeRef = useRef(onChange)
   useEffect(() => {
     onChangeRef.current = onChange
   })
-  const notify = useCallback((change: BillingChange) => {
-    setVersion((v) => v + 1)
-    onChangeRef.current?.(change)
+  const refresh = useCallback((resources?: readonly BillingResource[]) => {
+    const targets = resources ?? BILLING_RESOURCES
+    if (targets.length === 0) return
+    setState((prev) => ({
+      version: prev.version + 1,
+      versions: bumpBillingVersions(prev.versions, targets),
+    }))
   }, [])
-  const refresh = useCallback(() => setVersion((v) => v + 1), [])
+  const notify = useCallback(
+    (change: BillingChange) => {
+      refresh(resourcesForChange(change))
+      onChangeRef.current?.(change)
+    },
+    [refresh]
+  )
   const config = useMemo(
     () =>
       createConfigStore(
@@ -152,8 +256,16 @@ function ClientProvider({
     [client, hostCustomerConfig]
   )
   const value = useMemo(
-    () => ({ client, version, notify, refresh, config, customerConfig }),
-    [client, version, notify, refresh, config, customerConfig]
+    () => ({
+      client,
+      version: state.version,
+      versions: state.versions,
+      notify,
+      refresh,
+      config,
+      customerConfig,
+    }),
+    [client, state, notify, refresh, config, customerConfig]
   )
   return (
     <BillingContext.Provider value={value}>{children}</BillingContext.Provider>

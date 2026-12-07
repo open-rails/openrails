@@ -19,7 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -83,7 +83,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+methods+" WHERE merchant_id = $1 AND rail_customer_ref = $2", a.alpha.MerchantID().UUID(), vaultID).Scan(&methodID))
 				id := billing.PaymentMethodID(methodID)
 				customerPath := "/v1/me/payment-methods/" + id.String()
-				adminPath := "/v1/admin/customers/" + customer.String() + "/payment-methods/" + id.String()
+				adminPath := "/v1/customers/" + customer.String() + "/payment-methods/" + id.String()
 				for _, request := range []struct{ path, token string }{{customerPath, a.aliceToken}, {customerPath, a.aliceToken}, {adminPath, a.alphaKey.Secret}} {
 					status, raw := a.request(t, http.MethodDelete, request.path, request.token, nil)
 					require.Equal(t, http.StatusBadRequest, status, string(raw))
@@ -92,7 +92,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 					require.NotContains(t, string(raw), "try again")
 				}
 				var intents int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'method_delete' AND payload->>'payment_method_id' = $2", a.alpha.MerchantID().UUID(), methodID.String()).Scan(&intents))
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'method_delete' AND payload->>'payment_method_id' = $2", a.alpha.MerchantID().UUID(), methodID.String()).Scan(&intents))
 				require.Zero(t, intents)
 				var cardStatus string
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methods+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID).Scan(&cardStatus))
@@ -156,7 +156,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &method))
 		reader, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "card-reader", Role: a.reader})
 		require.NoError(t, err)
-		path := "/v1/admin/customers/" + method.CustomerID.String() + "/payment-methods/" + method.ID.String()
+		path := "/v1/customers/" + method.CustomerID.String() + "/payment-methods/" + method.ID.String()
 		for _, check := range []struct {
 			token  string
 			status int
@@ -164,7 +164,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			status, raw = a.request(t, http.MethodDelete, path, check.token, nil)
 			require.Equal(t, check.status, status, string(raw))
 		}
-		status, raw = a.request(t, http.MethodDelete, "/v1/admin/customers/"+billing.CustomerID(uuid.MustParse(a.bob.ID)).String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
+		status, raw = a.request(t, http.MethodDelete, "/v1/customers/"+billing.CustomerID(uuid.MustParse(a.bob.ID)).String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
 		require.Equal(t, 404, status, string(raw))
 		kept, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", method.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
@@ -174,7 +174,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.Len(t, journal.core.Vaults(), 1, "read-only removal sends no provider mutation")
 		setWritePosture(t, a.world, "full", a.alpha.MerchantID())
 		status, raw = a.request(t, http.MethodDelete, path, a.alphaKey.Secret, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NoError(t, invokeErr(t.Context(), a.alphaRemote, "DeletePaymentMethod", method.CustomerID, method.ID))
 		require.NoError(t, invokeErr(t.Context(), a.alpha, "DeletePaymentMethod", method.CustomerID, method.ID), "embedded host uses the same confirmed-operation replay")
 		after, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", method.CustomerID, billing.PaymentMethodListParams{})
@@ -232,13 +232,13 @@ func TestMerchantCardRemoval(t *testing.T) {
 				return next(), nil
 			})
 
-			path := "/v1/admin/customers/" + method.CustomerID.String() + "/payment-methods/" + method.ID.String()
+			path := "/v1/customers/" + method.CustomerID.String() + "/payment-methods/" + method.ID.String()
 			status, raw = a.request(t, http.MethodDelete, path, a.alphaKey.Secret, nil)
 			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 			removal := readCardRemoval(t, raw)
 			var operationStatus, cardStatus string
 			var operation uuid.UUID
-			intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+			intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
 			methods := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
 			err = a.pool.QueryRow(t.Context(), `SELECT i.id, i.status, m.status FROM `+intents+` i JOIN `+methods+` m ON i.idempotency_key = 'payment_method_delete:' || m.id::text AND m.merchant_id = i.merchant_id WHERE i.intent_type = 'method_delete' AND m.id = $1`, method.ID.UUID()).Scan(&operation, &operationStatus, &cardStatus)
 			require.NoError(t, err)
@@ -278,7 +278,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			}
 			a.clock.Advance(time.Hour)
 			status, raw = a.request(t, http.MethodDelete, path, a.alphaKey.Secret, nil)
-			require.Equal(t, http.StatusNoContent, status, string(raw))
+			require.Equal(t, http.StatusOK, status, string(raw))
 			journal.core.ClearIntercepts()
 			err = a.pool.QueryRow(t.Context(), `SELECT status FROM `+intents+` WHERE intent_type = 'method_delete' AND payload->>'payment_method_id' = $1`, method.ID.UUID().String()).Scan(&operationStatus)
 			require.NoError(t, err)
@@ -346,11 +346,11 @@ func TestMerchantCardRemoval(t *testing.T) {
 			release()
 			finished := <-first
 			require.NoError(t, finished.err)
-			require.Equal(t, http.StatusNoContent, finished.status, string(finished.raw))
+			require.Equal(t, http.StatusOK, finished.status, string(finished.raw))
 			status, raw = a.request(t, http.MethodDelete, path, a.aliceToken, nil)
-			require.Equal(t, http.StatusNoContent, status, string(raw))
+			require.Equal(t, http.StatusOK, status, string(raw))
 			require.EqualValues(t, 1, deletes.Load(), "retry after an already completed removal only reads its receipt")
-			intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+			intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
 			var ids []string
 			require.NoError(t, a.pool.QueryRow(t.Context(), `SELECT array_agg(id::text) FROM `+intents+` WHERE intent_type = 'method_delete' AND payload->>'payment_method_id' = $1`, method.ID.UUID().String()).Scan(&ids))
 			require.Equal(t, []string{removal.Reference.UUID().String()}, ids)
@@ -423,9 +423,9 @@ func TestMerchantCardRemoval(t *testing.T) {
 			require.NoError(t, err)
 			journal.core.ClearIntercepts()
 			a.clock.Advance(time.Hour)
-			staffPath := "/v1/admin/customers/" + method.CustomerID.String() + "/payment-methods/" + method.ID.String()
+			staffPath := "/v1/customers/" + method.CustomerID.String() + "/payment-methods/" + method.ID.String()
 			status, raw = a.request(t, http.MethodDelete, staffPath, a.alphaKey.Secret, nil)
-			require.Equal(t, http.StatusNoContent, status, string(raw))
+			require.Equal(t, http.StatusOK, status, string(raw))
 			require.Empty(t, journal.core.Vaults(), "the original key can still remove the card")
 		})
 		t.Run("support-resolves-a-removal-nmi-cannot-confirm", func(t *testing.T) {
@@ -444,7 +444,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 				TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"},
 			})
 			require.NoError(t, err)
-			operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+			operations := pgx.Identifier{a.schema, "actions"}.Sanitize()
 			saveCard := func(token string) (billing.PaymentMethod, string) {
 				t.Helper()
 				status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", token, billing.CreatePaymentMethodParams{
@@ -458,15 +458,15 @@ func TestMerchantCardRemoval(t *testing.T) {
 					a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&vaultID))
 				return method, vaultID
 			}
-			rt := embedded.Graph(a.engine).Runtime
-			resolve := func(reference billing.ProviderIntentID, resolution intents.Resolution) error {
+			rt := internalengine.Graph(a.engine).Runtime
+			resolve := func(reference billing.ProviderOperationID, resolution intents.Resolution) error {
 				resolution.Actor, resolution.Reason = "support", "NMI's dashboard shows the card deleted under the merchant's current key"
 				return rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					_, err := rt.IntentRunner().Resolve(ctx, reference.UUID(), resolution)
 					return err
 				})
 			}
-			removed := func(reference billing.ProviderIntentID, token string) {
+			removed := func(reference billing.ProviderOperationID, token string) {
 				t.Helper()
 				var state, actor string
 				var attested bool
@@ -510,7 +510,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			require.NoError(t, resolve(removal.Reference, intents.Resolution{ProviderReference: vaultID}))
 			removed(removal.Reference, a.aliceToken)
 			status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+card.ID.String(), a.aliceToken, nil)
-			require.Equal(t, http.StatusNoContent, status, string(raw))
+			require.Equal(t, http.StatusOK, status, string(raw))
 			require.Zero(t, deletes.Load(), "an attested absence sends nothing to NMI")
 			journal.core.ClearIntercepts()
 
@@ -552,10 +552,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 	})
 	t.Run("OR-J12-S82/a-stuck-removal-nmi-cannot-confirm-names-the-command-that-finishes-it", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
@@ -600,8 +597,8 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var method billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &method))
-		status, raw = a.request(t, http.MethodDelete, "/v1/admin/customers/"+method.CustomerID.String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		status, raw = a.request(t, http.MethodDelete, "/v1/customers/"+method.CustomerID.String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
 		var live int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "mandates"}.Sanitize()+" WHERE merchant_id = $1 AND payment_method_id = $2 AND status NOT IN ('revoked', 'ended')",
 			a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&live))

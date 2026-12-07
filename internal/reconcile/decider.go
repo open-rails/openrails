@@ -74,6 +74,7 @@ var DefaultDunningWindow = collection.DefaultPolicy.LongestWindow()
 type SubscriptionState struct {
 	CollectionPolicy   models.CollectionPolicy
 	Status             string // subscriptions.status
+	CancelAtPeriodEnd  bool   // subscriptions.cancel_at_period_end
 	Rail               string
 	RailSubscriptionID string
 	PeriodStart        *time.Time // current_period_starts_at
@@ -96,51 +97,13 @@ type SubscriptionState struct {
 	LastRetryAt, ResumedAt, NextRetryAt *time.Time
 }
 
-// ChargeEvidence is the first-party billing evidence (billing.payments +
-// dunning bookkeeping) a plane can attach.
-type ChargeEvidence struct {
-	// NonRetryableDecline: a recorded non-retryable decline for the current
-	// period (a certainty leg). No sweep plane produces it yet
-	// (FailMembership decides inline at charge time), but the law encodes it.
-	NonRetryableDecline bool
-	// RetryAttempts / DunningMaxAttempts: recorded dunning attempts vs the
-	// policy max (certainty leg: dunning genuinely exhausted, never merely
-	// "grace elapsed").
-	RetryAttempts      int
-	DunningMaxAttempts int
-	// LastAttemptAt dates the two certainty legs above (the recorded decline
-	// or final dunning attempt); the staleness floor measures a first-party
-	// cancel against it. No plane populates the legs yet, so first-party
-	// certainty is undated and the floor refuses it: a plane that starts
-	// producing these legs must date them in the same change.
-	LastAttemptAt time.Time
-}
-
-func (c ChargeEvidence) dunningExhausted() bool {
-	return c.DunningMaxAttempts > 0 && c.RetryAttempts >= c.DunningMaxAttempts
-}
-
-// certaintyLeg names the certainty leg this evidence carries, or "". These
-// are the only first-party justifications for a terminal cancel.
-func (c ChargeEvidence) certaintyLeg() string {
-	switch {
-	case c.NonRetryableDecline:
-		return collection.CertaintyNonRetryableDecline
-	case c.dunningExhausted():
-		return collection.CertaintyDunningExhausted
-	default:
-		return ""
-	}
-}
-
 // EvidenceBundle unifies what the planes produce: provider snapshots (pull,
-// probe, webhook fetch; coverage-absence proof rides in Snapshot.Coverage),
-// first-party charge evidence and watermark freshness. The decider consumes
-// only this, so its inputs are testable as data.
+// probe, webhook fetch; coverage-absence proof rides in Snapshot.Coverage)
+// and watermark freshness. The decider consumes only this, so its inputs are
+// testable as data.
 type EvidenceBundle struct {
 	// Snapshot is provider truth. Nil = no provider fetch happened.
 	Snapshot *RemoteSnapshot
-	Charge   ChargeEvidence
 	// EvidenceFloor is the instant this deployment first completed a
 	// provider pull for the merchant (first_pull_completed_at). Older
 	// evidence was never corroborated by our own observation; on an imported
@@ -185,8 +148,8 @@ const (
 	// verification resolves it. The only transition an evidence-less bundle
 	// can produce.
 	TransitionParkUnknown
-	// TransitionCancel: terminal, certainty only — provider-confirmed dead,
-	// a non-retryable decline, or dunning genuinely exhausted.
+	// TransitionCancel: terminal, certainty only — provider-confirmed dead or
+	// a provider-observed non-retryable decline.
 	TransitionCancel
 	// TransitionAwaitMethod: an NMI schedule's renewal went uncharged after
 	// its updater closed or flagged the card, which pauses the schedule →
@@ -327,8 +290,7 @@ func DunsDecline(sub *models.Subscription, d Decision) bool {
 //     PeriodGrace; a payment is no renewal until the renewal path advances
 //     its period. A lapse is never dunning: only a seen decline opens it (the
 //     provider may have billed, unobserved). A stalled past_due row
-//     (grace elapsed, no retry) parks unless a certainty leg (non-retryable
-//     decline / dunning exhausted) justifies the cancel.
+//     (grace elapsed, no retry) parks.
 //  3. Nothing → no-op. An `unknown` row without a snapshot stays unknown.
 //
 // Every cancel-shaped outcome then passes one chokepoint (gateCancelCertainty
@@ -384,6 +346,21 @@ func decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 		periodEnd = *sub.PeriodEnd
 	}
 
+	if sub.CancelAtPeriodEnd {
+		// Scheduled to cancel at period end: never renew, enter dunning, or
+		// park unverified on the clock. Only a provider-confirmed death ends
+		// it ahead of the period-end finalization sweeper.
+		if ev.Snapshot != nil && sub.RailSubscriptionID != "" {
+			cycle := billingCycle{sub.CycleHours, sub.CycleMonths}
+			d := decideFromSnapshot(sub.Rail, sub.RailSubscriptionID, sub.PeriodStart, sub.PeriodEnd, cycle, periodEnd, caseStart(sub, periodEnd), ev.Snapshot, now, dunningWindow)
+			if d.Kind == TransitionCancel {
+				return gateCancelCertainty(d, ev)
+			}
+			return Decision{Kind: TransitionNone, Backfill: d.Backfill, RemoteCustomerID: d.RemoteCustomerID, Reason: "cancel_at_period_end_scheduled"}
+		}
+		return Decision{Kind: TransitionNone, Reason: "cancel_at_period_end_scheduled"}
+	}
+
 	// Stage 1: provider truth.
 	var carried Decision // backfill/customer-id survive an inconclusive snapshot
 	if ev.Snapshot != nil && sub.RailSubscriptionID != "" {
@@ -410,8 +387,8 @@ func decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 		carried = d
 	}
 
-	// Stage 2: first-party charge + freshness evidence.
-	d := decideFromFirstParty(sub, ev, now)
+	// Stage 2: first-party freshness evidence.
+	d := decideFromFirstParty(sub, now)
 	d.Backfill = carried.Backfill
 	if d.RemoteCustomerID == "" {
 		d.RemoteCustomerID = carried.RemoteCustomerID
@@ -425,11 +402,10 @@ func decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 // gateCancelCertainty is the chokepoint: no plane may reach TransitionCancel
 // (and the irreversible provider delete it queues) without a named certainty
 // leg, either the provider's own word (RemoteGone: roster dead, or absent from
-// a proven exhaustive roster) or first-party proof (non-retryable decline,
-// dunning genuinely exhausted). A date is not evidence: NMI rebills forever,
-// so a lapsed next_billing_date is normal for every dunning customer. Without
-// certainty the row parks as `unknown`, access intact, and a per-subscription
-// probe resolves it.
+// a proven exhaustive roster) or a provider-observed non-retryable decline.
+// A date is not evidence: NMI rebills forever, so a lapsed next_billing_date
+// is normal for every dunning customer. Without certainty the row parks as
+// `unknown`, access intact, and a per-subscription probe resolves it.
 // GateCancelCertainty enforces the destructive cancellation chokepoint on d.
 func GateCancelCertainty(d Decision, ev EvidenceBundle) Decision {
 	return gateCancelCertainty(d, ev)
@@ -439,12 +415,8 @@ func gateCancelCertainty(d Decision, ev EvidenceBundle) Decision {
 	if d.Kind != TransitionCancel {
 		return d
 	}
-	switch {
-	case d.Certainty != "":
-	case d.RemoteGone:
+	if d.Certainty == "" && d.RemoteGone {
 		d.Certainty = collection.CertaintyProviderConfirmedDead
-	default:
-		d.Certainty = ev.Charge.certaintyLeg()
 	}
 	if d.Certainty == "" {
 		return parkCancel(d, "_no_certainty", false)
@@ -485,16 +457,12 @@ func gateEvidenceFloor(d Decision, ev EvidenceBundle) Decision {
 //	provider-confirmed dead  the roster read THIS pass performed — the
 //	                         provider's current word, whatever leg was named
 //	non-retryable decline    the declined attempt's OccurredAt (provider
-//	                         snapshot) or the recorded attempt (first-party)
-//	dunning exhausted        the final recorded dunning attempt
+//	                         snapshot)
 func cancelEvidenceAt(d Decision, ev EvidenceBundle) time.Time {
 	if d.RemoteGone && ev.Snapshot != nil {
 		return ev.Snapshot.FetchedAt
 	}
-	if !d.EvidenceAt.IsZero() {
-		return d.EvidenceAt
-	}
-	return ev.Charge.LastAttemptAt
+	return d.EvidenceAt
 }
 
 // parkCancel downgrades a refused cancel to the park every ungated transition
@@ -651,8 +619,7 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 	//    the past, Stripe past_due/unpaid): recoverable inside the window.
 	//    Beyond it there is still no evidence of death: the remote record
 	//    exists and NMI rebills forever. Emit the cancel-shaped decision and
-	//    let gateCancelCertainty decide: it survives only on a first-party
-	//    certainty leg, otherwise it parks.
+	//    let gateCancelCertainty downgrade it to a park.
 	if remoteSub != nil && remoteSub.Status == SubscriptionStatusPastDue {
 		if periodEnd.After(now) {
 			// A paid-through row: OpenRails' own recovery charge does not move
@@ -695,12 +662,11 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 	return base
 }
 
-// decideFromFirstParty is the LIFE law over charge + watermark evidence.
-func decideFromFirstParty(sub SubscriptionState, ev EvidenceBundle, now time.Time) Decision {
+// decideFromFirstParty is the LIFE law over local state + freshness evidence.
+func decideFromFirstParty(sub SubscriptionState, now time.Time) Decision {
 	// Engine cadence and uncertain recovery belong to the accepted operation.
 	// Native roster freshness and a saved card cannot supply that ownership.
-	// Explicit terminal charge evidence still passes the shared certainty gates.
-	if sub.CollectionPolicy == models.CollectionPolicyEngine && (sub.Status != string(models.StatusPastDue) || ev.Charge.certaintyLeg() == "") {
+	if sub.CollectionPolicy == models.CollectionPolicyEngine {
 		return Decision{Kind: TransitionNone, Reason: "engine_collection_owned"}
 	}
 	switch sub.Status {
@@ -719,14 +685,6 @@ func decideFromFirstParty(sub SubscriptionState, ev EvidenceBundle, now time.Tim
 	case string(models.StatusPastDue):
 		graceElapsed := sub.GraceEndsAt != nil && sub.GraceEndsAt.Before(now)
 		if graceElapsed && !sub.NextRetryScheduled && !sub.AdviceDeferred {
-			// Certainty legs. No sweep plane produces them yet (FailMembership
-			// owns the inline decision), so convergence only ever parks.
-			if leg := ev.Charge.certaintyLeg(); leg != "" {
-				// Dated by the recorded attempt. Nothing populates
-				// LastAttemptAt yet, so this leg is undated and the floor
-				// refuses it (see ChargeEvidence.LastAttemptAt).
-				return Decision{Kind: TransitionCancel, Certainty: leg, EvidenceAt: ev.Charge.LastAttemptAt, Reason: "dunning_exhausted_certainty"}
-			}
 			return Decision{Kind: TransitionParkUnknown, Reason: "dunning_stalled_past_grace"}
 		}
 		return Decision{Kind: TransitionNone}

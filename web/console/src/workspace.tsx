@@ -1,5 +1,13 @@
-import { lazy, Suspense, useCallback, useState, type ReactNode } from "react"
-import { Link, Route, Routes } from "react-router-dom"
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react"
+import { Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom"
 import { AuthUiProvider } from "@openrails/auth-ui/provider"
 import { useGroupAdminAccess } from "@openrails/auth-ui/admin"
 import {
@@ -13,7 +21,7 @@ import {
   type AdminNavSection,
   type AdminShellProps,
   type BillingAdminMerchant,
-} from "@openrails/billing-ui/admin"
+} from "@openrails/billing-admin"
 import type { AuthClient } from "@openrails/auth-ui/client"
 import { useIdentity } from "./lib/identity"
 import { useMerchantDirectory } from "./lib/directory"
@@ -39,6 +47,11 @@ const AccessPage = lazy(() =>
 const ServerOperatorsPage = lazy(() =>
   import("./pages/server-operators").then((m) => ({
     default: m.ServerOperatorsPage,
+  }))
+)
+const OperatorTelemetryPage = lazy(() =>
+  import("./pages/operator-telemetry").then((m) => ({
+    default: m.OperatorTelemetryPage,
   }))
 )
 const AccountPage = lazy(() =>
@@ -204,7 +217,7 @@ function Workspace({
       : [],
   }
   // What runs the server itself, for its operators alone: its own people,
-  // who open every merchant, and adding a merchant.
+  // operator telemetry, and adding a merchant.
   const serverSection: AdminNavSection = {
     label: "Server",
     items: root
@@ -212,12 +225,14 @@ function Workspace({
           ...(operators
             ? [{ title: "Server operators", href: "/admin/server/operators" }]
             : []),
+          { title: "Operator telemetry", href: "/admin/server/telemetry" },
           { title: "Add a merchant", href: "/admin/merchants/new" },
         ]
       : [],
   }
+  const authUiAppearance = useMemo(() => ({ theme }), [theme])
   const pages = (
-    <AuthUiProvider appearance={{ theme }}>
+    <AuthUiProvider appearance={authUiAppearance}>
       {alert}
       <Suspense fallback={<PageLoading />}>
         <Routes>
@@ -276,6 +291,31 @@ function Workspace({
                   Only this server's operators see its operators.
                 </p>
               )
+            }
+          />
+          <Route
+            path="server/telemetry"
+            element={
+              loading ? (
+                <PageLoading />
+              ) : root ? (
+                <OperatorTelemetryPage
+                  auth={auth}
+                  config={config}
+                  merchant={merchant}
+                  onSelectMerchant={selectMerchant}
+                />
+              ) : (
+                <p className="console-empty">
+                  Only this server's operators see operator telemetry.
+                </p>
+              )
+            }
+          />
+          <Route
+            path="merchants/:merchantId/billing/*"
+            element={
+              <MerchantBillingRedirect selectMerchant={selectMerchant} />
             }
           />
           <Route
@@ -355,6 +395,25 @@ function Workspace({
       )}
     </ConsoleFrame>
   )
+}
+
+// MerchantBillingRedirect switches to the target merchant and opens its
+// billing page (for cross-merchant deep links such as
+// /admin/merchants/:id/billing/payments/health?last=24h).
+function MerchantBillingRedirect({
+  selectMerchant,
+}: {
+  selectMerchant(id: string): void
+}) {
+  const { merchantId, "*": rest } = useParams()
+  const location = useLocation()
+  const navigate = useNavigate()
+  useEffect(() => {
+    if (merchantId) selectMerchant(merchantId)
+    const suffix = rest ? `/${rest}` : ""
+    void navigate(`/billing${suffix}${location.search}`, { replace: true })
+  }, [merchantId, rest, location.search, navigate, selectMerchant])
+  return <PageLoading />
 }
 
 // sections is the sidebar: Billing's pages, the merchant's Team and

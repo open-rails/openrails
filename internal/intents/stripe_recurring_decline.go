@@ -39,7 +39,7 @@ func (d StripeRecurringDecline) Evidence() decline.Evidence {
 
 // LoadStripeRecurringDecline exposes a sealed canceled-PI refusal, never a
 // mutable requires_payment_method status or synthetic NMI response code.
-func LoadStripeRecurringDecline(in gen.BillingProviderIntent) (StripeRecurringDecline, bool, error) {
+func LoadStripeRecurringDecline(in gen.BillingAction) (StripeRecurringDecline, bool, error) {
 	var all map[string]json.RawMessage
 	if len(in.ResultEvidence) == 0 {
 		return StripeRecurringDecline{}, false, nil
@@ -75,7 +75,7 @@ func LoadStripeRecurringDecline(in gen.BillingProviderIntent) (StripeRecurringDe
 	}
 	return StripeRecurringDecline{Code: code, PaymentIntentID: fact.PaymentIntentID, AdviceCode: fact.AdviceCode, NetworkAdviceCode: fact.NetworkAdviceCode, NetworkDecline: fact.NetworkDeclineCode}, true, nil
 }
-func (s *Store) RetainStripeRecurringDecline(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, reference string) error {
+func (s *Store) RetainStripeRecurringDecline(ctx context.Context, in gen.BillingAction, railReg *rails.Registry, reference string) error {
 	if in.IntentType != subscriptions.TypeSubscriptionCollection {
 		return errors.New("not recurring Stripe collection")
 	}
@@ -124,7 +124,7 @@ func (s *Store) RetainStripeRecurringDecline(ctx context.Context, in gen.Billing
 // retainedDecline is the issuer's decline code and advice the execute leg
 // retained before canceling: Stripe clears them from the canceled
 // PaymentIntent.
-func (s *Store) retainedDecline(ctx context.Context, in gen.BillingProviderIntent, result rails.EnginePaymentResult) rails.EnginePaymentResult {
+func (s *Store) retainedDecline(ctx context.Context, in gen.BillingAction, result rails.EnginePaymentResult) rails.EnginePaymentResult {
 	current, err := s.Get(ctx, in.ID)
 	if err != nil {
 		return result

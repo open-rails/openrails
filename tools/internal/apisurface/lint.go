@@ -34,7 +34,7 @@ var rules = map[string]string{
 	"currency-field": "4: a currency field is a catalog.Currency",
 	"ctx-first":      "5: a context.Context parameter comes first",
 	"verb":           "5: a *Client or group method taking a context starts with a verb of verbs",
-	"string-param":   "5: a positional string of a *Client or group method is a key, reference, requestID(s) or idempotencyKey",
+	"string-param":   "5: a positional string of a *Client or group method is a key, reference, eventID, requestID(s) or idempotencyKey",
 	"list-page":      "6: a *Client or group List method returns an iter.Seq2[T, error]",
 	"json-dash":      "7: no exported field is tagged json:\"-\"",
 	"error-code":     "8: each billing.ErrorCodes() entry has a billing.ErrorCode constant",
@@ -43,14 +43,14 @@ var rules = map[string]string{
 // verbs is the closed list a *Client or group method name starts with.
 var verbs = []string{
 	"Get", "List", "Create", "Update", "Delete", "Ensure",
-	"Apply", "Cancel", "Check", "Credit", "Grant", "Import", "Migrate", "Preview", "Refund", "Revoke", "Start", "Stop",
+	"Amend", "Apply", "Approve", "Cancel", "Check", "Credit", "Discard", "Expire", "Finalize", "Grant", "Import", "Ingest", "Migrate", "Preview", "Query", "Refund", "Replay", "Revoke", "Rotate", "Start", "Stop", "Test", "Void",
 }
 
 // groups are the *Client's operation groups, each a type of its own.
-var groups = []string{"Client", "Catalog", "Access", "Customers", "Subscriptions", "Checkouts", "Invoices", "Payments", "Charges", "Usage", "Merchant"}
+var groups = []string{"Client", "Catalog", "Discounts", "Access", "Customers", "Subscriptions", "Checkouts", "Invoices", "CreditNotes", "Payments", "Charges", "Usage", "Merchant", "WebhookEndpoints"}
 
 // stringParams are the names a *Client or group method's positional string may have.
-var stringParams = []string{"key", "reference", "requestID", "requestIDs", "idempotencyKey"}
+var stringParams = []string{"key", "reference", "eventID", "requestID", "requestIDs", "idempotencyKey"}
 
 // An exception allows the findings of rule whose identifier matches pattern
 // (path.Match). One that allows nothing fails Lint.
@@ -60,13 +60,13 @@ type exception struct {
 
 // exceptions are the findings the conventions allow.
 var exceptions = []exception{
-	{"alias", "openrails.Config", "the engine's settings, defined in billing so the internal packages share the one type"},
+	{"alias", "embedded.Config", "the engine's settings, defined in billing so the internal packages share the one type"},
 	{"untyped-const", "billing.Scope*", "OAuth scope strings of an issuer's access tokens"},
 	{"untyped-const", "billing.*GroupPersona", "AuthKit permission-group personas, which AuthKit takes as strings"},
 	{"untyped-const", "catalog.AccessForever", "a value of the catalog document's access duration string"},
 	{"untyped-const", "catalog.BalanceAllowance", "the built-in allowance key; allowance keys are strings"},
 	{"untyped-const", "server.ConsoleClientID", "an OAuth client_id, an identifier like the host-chosen keys"},
-	{"untyped-const", "billing.PlatformCustodian", "a value of a PSP's custodian, whose other values are custodian keys"},
+	{"untyped-const", "billing.PlatformCardVault", "a value of a PSP's custodian, whose other values are custodian keys"},
 	{"untyped-const", "openrailstest/nmimock.InsufficientFunds", "NMI's response code, a string on NMI's wire"},
 	{"enum-field", "openrailstest/stripemock.*", "the mock serves Stripe's own objects and vocabulary"},
 	{"currency-field", "openrailstest/stripemock.*", "the mock serves Stripe's own objects, whose currencies are lowercase"},

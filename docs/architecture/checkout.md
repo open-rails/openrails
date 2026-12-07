@@ -11,7 +11,7 @@ A customer's cart is their draft checkout session: one per customer of a merchan
 1. The customer or merchant previews the lines. Preview reports prices, available payment options and line refusals. Creating a session freezes the accepted terms; it takes no lock but a draft's own and refuses only a unique line the customer already owns. Another open session or bill never refuses it. A customer can also freeze their draft or submit a payment when creating it with an idempotency key.
 2. A payment request names the expected total and an idempotency key. When the charge is admitted, OpenRails records a collection, the provider operation that pays exactly one checkout session or invoice. One live collection can hold each document. Admission is where [ownership](#ownership) is enforced.
 3. The provider result, callback or verified wallet transfer resolves the collection. For a successful checkout, one transaction creates the invoice from the frozen lines, records payment, and provisions the purchased access, subscription or wallet grant. It records both `invoice.paid` and `checkout.session.completed`. A zero-total or balance-funded purchase uses the same invoice settlement.
-4. A decline retains the collection and returns the open session to its payment form. It lets the customer or merchant recover the result of the original payment request: read `…/collection` with the original payment key.
+4. A decline retains the collection and returns the open session to its payment form. It lets the customer or merchant recover the result of the original payment request: read `…/payment-intent?idempotency_key=…` with the original payment key.
 
 The session status is `draft`, `open`, `complete` or `expired`. Its payment state tracks whether the customer needs to choose a method, complete an action or wait for a provider. Confirm reads the provider or schedules its next verification of the current collection.
 
@@ -35,7 +35,7 @@ A Stripe Checkout page or Solana Pay collection that expired with nothing paid i
 ## Interfaces and reporting
 
 - Customers preview, create, list, read, pay, confirm and expire purchases under `/v1/me/checkout-sessions`.
-- Merchant applications use `/v1/app/checkout-sessions` with the checkout-session permission. Merchant staff can read sessions under `/v1/admin/checkout-sessions`.
+- Merchant applications use `/v1/checkout-sessions` with the checkout-session permission. Merchant staff can read sessions under `/v1/checkout-sessions`.
 - A hosted link at `/pay/cs_…` grants access to one checkout on the checkout origin until the session expires. The link's secret travels in the URL fragment. Embedded pages are framed by the merchant's registered origins.
 - Checkout reports use session creation, page opening, payment submission and completion. Merchant reads show purchase count, customer type, locale, country and attribution when available. A settled invoice carries the checkout session ID so payments and renewal reporting can use its attribution.
 

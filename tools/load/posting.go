@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/engine"
 )
 
@@ -67,7 +68,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		return r
 	}
 	clock := clockwork.NewFakeClockAt(time.Now().UTC().Truncate(time.Second))
-	eng, err := openrails.New(ctx, embeddedConfig(schema, schema, []string{"post"}), openrails.Deps{Postgres: e.pool, ClickHouse: e.ch, Clock: clock, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
+	eng, err := embedded.New(ctx, embeddedConfig(schema, schema, []string{"post"}), embedded.Deps{Postgres: e.pool, ClickHouse: e.ch, Clock: clock, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
 	if err != nil {
 		r.fail("engine: %v", err)
 		return r
@@ -86,12 +87,12 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		return r
 	}
 	light, heavy, lapsing := s.customers[:plan.PostingCustomers], s.customers[plan.PostingCustomers], s.customers[plan.PostingCustomers+1]
-	if err := grantAll(ctx, c, []billing.CreateWalletGrantParams{{CustomerID: heavy, Currency: "USD", Amount: 100_000_000_000, Source: "load", SourceID: "heavy"}}); err != nil {
+	if err := grantAll(ctx, c, []billing.CreateCreditGrantParams{grant(heavy, 100_000_000_000, "heavy", nil)}); err != nil {
 		r.fail("heavy funding: %v", err)
 		return r
 	}
 	lapseAt := clock.Now().Add(time.Hour)
-	grants, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: lapsing, Currency: "USD", Amount: 5_000_000, Source: "load", SourceID: "lapsing", ExpiresAt: &lapseAt}})
+	grants, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{grant(lapsing, 5_000_000, "lapsing", &lapseAt)})
 	if err != nil {
 		r.fail("lapsing grant: %v", err)
 		return r
@@ -99,7 +100,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 
 	var items []billing.UsageEvent
 	item := func(customer billing.CustomerID, units int64) {
-		items = append(items, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+		items = append(items, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: loadCurrency,
 			EventType: "compute", Properties: billing.UsageProperties{"units": units}, Source: "load", ID: fmt.Sprintf("post-%d", len(items)+1)})
 	}
 	units := func() int64 { return plan.Units[0] + rand.Int64N(plan.Units[1]-plan.Units[0]+1) }
@@ -151,14 +152,14 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	clock.Advance(time.Minute)
 	for i, cu := range light[:min(5, len(light))] {
 		start := time.Now()
-		if _, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: cu, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: fmt.Sprintf("top-up-%d", i)}}); err != nil {
+		if _, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{grant(cu, 1_000_000, fmt.Sprintf("top-up-%d", i), nil)}); err != nil {
 			r.fail("top-up: %v", err)
 			continue
 		}
 		r.TopUpLight.Add(time.Since(start))
 	}
 	start = time.Now()
-	if _, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: heavy, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: "top-up-heavy"}}); err != nil {
+	if _, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{grant(heavy, 1_000_000, "top-up-heavy", nil)}); err != nil {
 		r.fail("heavy top-up: %v", err)
 	}
 	r.TopUpHeavyMS = float64(time.Since(start).Microseconds()) / 1000
@@ -185,7 +186,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 
 	// The grant lapses; usage after it is the lasting grant's.
 	clock.Advance(lapseAt.Sub(clock.Now()) + time.Second)
-	if err := e.sendAll(ctx, c, []billing.UsageEvent{{CustomerID: lapsing, Invoker: lapsing.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+	if err := e.sendAll(ctx, c, []billing.UsageEvent{{CustomerID: lapsing, Invoker: lapsing.String(), Currency: loadCurrency,
 		EventType: "compute", Properties: billing.UsageProperties{"units": 500}, Source: "load", ID: "after-lapse"}}, r.Syncs); err != nil {
 		r.fail("usage after lapse: %v", err)
 	}
@@ -193,9 +194,17 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	if grant, err := walletGrant(ctx, c, grants[0].ID); err != nil {
 		r.fail("lapsed grant: %v", err)
 	} else {
-		want := min(3*1000*plan.UnitPrice, grant.Amount)
-		r.check("grant-expiry-charges-usage-before-lapse", grant.SpentAmount == want && grant.ExpiredAmount == grant.Amount-want,
-			"grant of %d: spent %d (usage before the lapse %d), expired %d, remaining %d", grant.Amount, grant.SpentAmount, want, grant.ExpiredAmount, grant.RemainingAmount)
+		amount, err1 := usdMicros(grant.Amount)
+		spent, err2 := usdMicros(grant.SpentAmount)
+		expired, err3 := usdMicros(grant.ExpiredAmount)
+		remaining, err4 := usdMicros(grant.RemainingAmount)
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+			r.fail("lapsed grant amounts: %v %v %v %v", err1, err2, err3, err4)
+		} else {
+			want := min(3*1000*plan.UnitPrice, amount)
+			r.check("grant-expiry-charges-usage-before-lapse", spent == want && expired == amount-want,
+				"grant of %d: spent %d (usage before the lapse %d), expired %d, remaining %d", amount, spent, want, expired, remaining)
+		}
 	}
 
 	// The month's last day ends: every customer's usage posts in one pass.
@@ -226,27 +235,27 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	return r
 }
 
-// usdBalance is the customer's USD wallet; absent is zero.
-func usdBalance(ctx context.Context, c *openrails.Client, customer billing.CustomerID) (billing.Wallet, error) {
+// wallet is the customer's loadCurrency wallet; absent is zero.
+func wallet(ctx context.Context, c *openrails.Client, customer billing.CustomerID) (billing.CreditBalance, error) {
 	got, err := c.Customers().Get(ctx, customer)
 	if errors.Is(err, billing.ErrNotFound) {
-		return billing.Wallet{CustomerID: customer, Currency: "USD"}, nil
+		return billing.CreditBalance{CustomerID: customer, Currency: loadCurrency}, nil
 	}
 	if err != nil {
-		return billing.Wallet{}, err
+		return billing.CreditBalance{}, err
 	}
-	for _, b := range got.Wallets {
-		if b.Currency == "USD" {
+	for _, b := range got.CreditBalances {
+		if b.Currency == loadCurrency {
 			return b, nil
 		}
 	}
-	return billing.Wallet{CustomerID: customer, Currency: "USD"}, nil
+	return billing.CreditBalance{CustomerID: customer, Currency: loadCurrency}, nil
 }
 
 // walletGrant reads a grant over its route: the client has no operation for it.
-func walletGrant(ctx context.Context, c *openrails.Client, id billing.WalletGrantID) (*billing.WalletGrant, error) {
-	var out billing.WalletGrant
-	if err := engine.Send(ctx, c, "GET /v1/admin/wallet-grants/{id}", []string{id.String()}, "", nil, &out); err != nil {
+func walletGrant(ctx context.Context, c *openrails.Client, id billing.CreditGrantID) (*billing.CreditGrant, error) {
+	var out billing.CreditGrant
+	if err := engine.Send(ctx, c, "GET /v1/credit-grants/{id}", []string{id.String()}, "", nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -258,7 +267,25 @@ func (e *env) sendAll(ctx context.Context, c *openrails.Client, events []billing
 	for batch := range slices.Chunk(events, billing.MaxUsageEvents) {
 		start := time.Now()
 		var res billing.CreateUsageEventsResult
-		if err := engine.Send(ctx, c, "POST /v1/app/usage/events", nil, "", billing.CreateUsageEventsParams{Events: batch}, &res); err != nil {
+		if err := engine.Send(ctx, c, "POST /v1/usage/events", nil, "", billing.CreateUsageEventsParams{Events: batch}, &res); err != nil {
+			return err
+		}
+		h.Add(time.Since(start))
+		if len(res.Refused) > 0 {
+			return fmt.Errorf("%d events refused, first: %+v", len(res.Refused), res.Refused[0])
+		}
+	}
+	return nil
+}
+
+// syncAll sends events on a stream's first sends, in batches of the most one
+// takes: a first send may be dated up to the ingest window back, where the
+// events route refuses usage older than raw retention less a day.
+func (e *env) syncAll(ctx context.Context, c *openrails.Client, stream billing.GateSessionID, events []billing.UsageEvent, h *Hist) error {
+	for batch := range slices.Chunk(events, billing.MaxUsageEvents) {
+		start := time.Now()
+		var res billing.SyncUsageResult
+		if err := engine.Send(ctx, c, "POST /v1/usage/sync", nil, "", billing.SyncUsageParams{SessionID: stream, Events: batch}, &res); err != nil {
 			return err
 		}
 		h.Add(time.Since(start))
@@ -291,12 +318,12 @@ func (e *env) cloneHeavy(ctx context.Context, database string, merchant billing.
 	}
 	spread := max(int64(now.Sub(from).Seconds())-60, 1)
 	back := fmt.Sprintf("toIntervalSecond(number %% %d)", spread)
-	q := fmt.Sprintf("INSERT INTO `%[1]s`.usage_events (merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, refusal, source, id, "+
-		"stream_id, occurred_at, admitted_at, period_starts_at, properties, stated, charged, forgiven, "+
+	q := fmt.Sprintf("INSERT INTO `%[1]s`.usage_events (merchant_id, event_id, customer_id, currency, event_type, invoker, outcome, refusal, source, id, "+
+		"stream_id, occurred_at, admitted_at, period_starts_at, properties, stated, "+
 		"`charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`, "+
 		"`limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`) "+
-		"SELECT merchant_id, generateUUIDv4(number), customer_id, currency, event_type, invoker, invoker_type, outcome, refusal, source, concat(id, '-', toString(number)), "+
-		"stream_id, occurred_at - %[2]s, admitted_at - %[2]s, period_starts_at, properties, stated, charged, forgiven, "+
+		"SELECT merchant_id, generateUUIDv4(number), customer_id, currency, event_type, invoker, outcome, refusal, source, concat(id, '-', toString(number)), "+
+		"stream_id, occurred_at - %[2]s, admitted_at - %[2]s, period_starts_at, properties, stated, "+
 		"charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated, limits.key, limits.window_starts_at, limits.window_ends_at, limits.units "+
 		"FROM `%[1]s`.usage_events AS src CROSS JOIN numbers(%[3]d) AS num WHERE src.merchant_id = toUUID('%[4]s') AND src.customer_id = toUUID('%[5]s')",
 		database, back, n, merchant, customer)

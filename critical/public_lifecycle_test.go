@@ -19,6 +19,7 @@ import (
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
@@ -26,8 +27,8 @@ import (
 func TestPublicLifecycle(t *testing.T) {
 	t.Run("OR-J38-S95/customer-cancel-preserves-usage-and-merchant-invoices", func(t *testing.T) {
 		a, customer, usage := openUsageInvoice(t)
-		_, price := publicSale(t, a, "merchant-cancel", 5_000_000, nil)
-		created, err := a.alphaRemote.Invoices().Create(t.Context(), "merchant-cancel", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		_, price := publicSale(t, a, "merchant-cancel", amount("5 USD"), nil)
+		created, err := a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("merchant-cancel"))
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOriginMerchant, created.Origin)
 		for _, id := range []billing.InvoiceID{usage, created.ID} {
@@ -40,7 +41,7 @@ func TestPublicLifecycle(t *testing.T) {
 		billed, err := a.alphaRemote.Invoices().Get(t.Context(), usage)
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{"metered:compute": 30_000_000}, usageLines(billed), "the usage invoice still bills its owed")
-		owedIsReceivable(t, a, customer, billed.Total)
+		owedIsReceivable(t, a, customer, parseUSD(t, billed.Total))
 		voided, err := invoke[*billing.Invoice](t.Context(), a.alphaRemote, "VoidInvoice", created.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, voided.Status)
@@ -128,9 +129,9 @@ func TestPublicLifecycle(t *testing.T) {
 		_, uncachedErr := invoke[*billing.ListPage[billing.Invoice]](t.Context(), w.alpha, "ListInvoices", billing.InvoiceListParams{})
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
-		_, localErr := withTx(t, w.alpha, tx).Charges().Stop(t.Context(), "closed-owner", billing.StopRunningChargeParams{})
+		_, localErr := withTx(t, w.alpha, tx).UsageSessions().Stop(t.Context(), "closed-owner", billing.StopUsageSessionParams{})
 		require.NoError(t, tx.Rollback(t.Context()))
-		status, raw := a.request(t, "POST", "/v1/catalog/products", a.alphaKey.Secret, billing.CreateProductParams{Key: "after-network-close", DisplayName: "Must not commit over mounted HTTP"})
+		status, raw := a.request(t, "POST", "/v1/products", a.alphaKey.Secret, billing.CreateProductParams{Key: "after-network-close", DisplayName: "Must not commit over mounted HTTP"})
 		t.Logf("after Close: warm read=%v; write=%v; batched cache=%v; uncached read=%v; local transaction=%v", readErr, writeErr, batchErr, uncachedErr, localErr)
 		require.ErrorIs(t, readErr, billing.ErrUnreachable, "closed handles cannot serve cached state")
 		require.ErrorIs(t, writeErr, billing.ErrUnreachable, "closed handles cannot commit new mutations")
@@ -140,7 +141,7 @@ func TestPublicLifecycle(t *testing.T) {
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "after-remote-close", DisplayName: "Closed HTTP owner"})
 		require.ErrorIs(t, err, billing.ErrUnreachable)
-		reopened, err := openrails.New(t.Context(), w.cfg, w.deps)
+		reopened, err := embedded.New(t.Context(), w.cfg, w.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, reopened.Close(context.Background())) })
 		client, err := reopened.Merchant(w.alpha.MerchantID())
@@ -158,10 +159,10 @@ func TestPublicLifecycle(t *testing.T) {
 	})
 	t.Run("OR-J04-S06/adapters-preserve-credential-and-encoded-path-boundaries", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
-		_, price := publicSale(t, a, "adapter-control", 9_990_000, nil)
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "adapter-owned-invoice", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}})
+		_, price := publicSale(t, a, "adapter-control", amount("9.99 USD"), nil)
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("adapter-owned-invoice"))
 		require.NoError(t, err)
-		selection := openrails.Routes{Prefix: "/billing", Auth: a.auth.Authenticator()}
+		selection := embedded.Routes{Prefix: "/billing", Auth: a.auth.Authenticator()}
 		missing := selection
 		missing.Auth = nil
 		bad := selection

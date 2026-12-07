@@ -73,9 +73,6 @@ func (f *NMIFactory) Settings(ctx context.Context, secrets merchants.MerchantSec
 		return nil, psphold.Missing(mid.UUID(), scope.ID, scope.Key, scope.Rail, name)
 	}
 	webhookSecret, _ := read("webhook_signing_secret")
-	if _, err := config.CardEntry(scope.Rail, scope.Settings, scope.CustodianID != nil); err != nil {
-		return nil, err
-	}
 	return &config.NMIProviderSettings{SecurityKey: securityKey, WebhookSecret: webhookSecret, Environment: scope.Environment}, nil
 }
 

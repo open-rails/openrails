@@ -140,10 +140,10 @@ type CardDetails struct {
 
 // CreatePaymentMethodParams saves a card with the PSP PSPID in one call: the
 // single-use token of the PSP's own card fields (an NMI Collect.js token, a
-// Stripe pm_ from Elements), or, for a PSP whose card_entry is server, the
-// card itself (Card). OpenRails reads the saved card's display facts from the
-// provider. When the bank asks for 3-D Secure the method answers
-// requires_action with a next_action; POST
+// Stripe pm_ from Elements), or, when deployment pci_compliance is saq_d on a
+// supported non-custodial PSP, the card itself (Card). OpenRails reads the
+// saved card's display facts from the provider. When the bank asks for 3-D
+// Secure the method answers requires_action with a next_action; POST
 // /v1/me/payment-methods/{id}/confirm finishes it. For HyperSwitch custody,
 // omit Token and Card and supply Idempotency-Key: the pending method returns
 // a capture next_action for vendor-owned fields. Confirm with the vendor
@@ -174,7 +174,7 @@ type UpdatePaymentMethodParams struct {
 // Reference is the operation, the id support resolves.
 type PaymentMethodRemoval struct {
 	Status    PaymentMethodRemovalStatus `json:"status"`
-	Reference ProviderIntentID           `json:"reference"`
+	Reference ProviderOperationID        `json:"reference"`
 }
 
 // PaymentMethodRemovalStatus is who finishes an unconfirmed card removal.
@@ -217,18 +217,18 @@ type DefaultPaymentMethod struct {
 }
 
 // ConfirmPaymentMethodParams finishes a pending card save. Capture is required
-// for custodian-owned fields; Stripe confirms the bank's setup without it.
+// for card-vault-owned fields; Stripe confirms the bank's setup without it.
 type ConfirmPaymentMethodParams struct {
-	Capture *CustodianCaptureReference `json:"capture,omitempty"`
+	Capture *CardVaultCaptureReference `json:"capture,omitempty"`
 }
 
-// CustodianCaptureReference binds a vendor token to the owned pending method.
+// CardVaultCaptureReference binds a vendor token to the owned pending method.
 // It is not payment authority and never contains card details.
-type CustodianCaptureReference struct {
-	CustodianID string `json:"custodian_id"`
+type CardVaultCaptureReference struct {
+	CardVaultID string `json:"card_vault_id"`
 	SessionID   string `json:"session_id"`
 	Token       string `json:"token"`
 }
 
-func (CustodianCaptureReference) String() string   { return "[private custodian capture reference]" }
-func (CustodianCaptureReference) GoString() string { return "[private custodian capture reference]" }
+func (CardVaultCaptureReference) String() string   { return "[private card vault capture reference]" }
+func (CardVaultCaptureReference) GoString() string { return "[private card vault capture reference]" }

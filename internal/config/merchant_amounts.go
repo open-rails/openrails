@@ -12,77 +12,33 @@ import (
 
 // A merchant document, a file or its Vault document, writes every amount in
 // major units with its currency ("5 USD", catalog.ParseAmount); the settings
-// it decodes into, and the configuration API, hold native units with their
-// entry's currency beside them. A document names no such currency: an
+// it decodes into, and the configuration API, hold major-unit decimals with
+// their entry's currency beside them. A document names no such currency: an
 // entry's amounts give it, and must agree. An entry whose currency matters
-// without an amount (a trust tier requirement of days alone) writes a zero
-// one ("0 USD"). A merchant's unit is written to catalog.UnitScale places and
-// held in the scale its document declares (currencies).
+// without an amount writes a zero one ("0 USD"). A merchant's unit is read
+// at the scale its document declares (currencies).
 
 // merchantAmounts are where a merchant document's amounts are: entries at a
 // path ("[]" walks a list), the settings' key holding their currency, their
-// amounts, whether the currency matters without one (written as zero), and
-// the entry whose currency they share (a policy level's is its policy's).
+// amounts, and whether the currency matters without one (written as zero).
 var merchantAmounts = []struct {
 	path     string
 	currency string
 	amounts  []string
 	zero     bool
-	shares   string
 }{
-	{"usage_billing.currencies[]", "currency", []string{"credit_limit", "minimum_invoice_amount", "collection_threshold", "delinquency_floor"}, false, ""},
-	{"balance_notices.low_amounts[]", "currency", []string{"amount"}, false, ""},
-	{"billing_policy", "policy_currency", policyAmounts, false, ""},
-	{"billing_policy.levels[]", "policy_currency", policyAmounts, false, "billing_policy"},
-	{"billing_policy.bad_spend_windows[]", "currency", []string{"limit"}, false, ""},
-	{"billing_policy.levels[].bad_spend_windows[]", "currency", []string{"limit"}, false, ""},
-	{"trust_tiers[].requirements[]", "currency", []string{"net_paid_amount"}, true, ""},
-	{"delegated_invoker_wasted_spend_limits[]", "currency", []string{"limit"}, false, ""},
-}
-
-var policyAmounts = []string{"outstanding_cap_amount", "collection_threshold_amount", "delinquency_amount_floor"}
-
-// eachShared calls f with each entry that shares its parent's currency, and
-// the parent.
-func eachShared(tree map[string]any, f func(at string, entry, parent map[string]any, currencyKey string) error) error {
-	for _, spec := range merchantAmounts {
-		if spec.shares == "" {
-			continue
-		}
-		rest := strings.Split(strings.TrimPrefix(spec.path, spec.shares+"."), ".")
-		if err := walkEntries(tree, strings.Split(spec.shares, "."), "", func(parentAt string, parent map[string]any) error {
-			return walkEntries(parent, rest, parentAt, func(at string, entry map[string]any) error {
-				return f(at, entry, parent, spec.currency)
-			})
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
+	{"usage_billing.currencies[]", "currency", []string{"credit_limit", "minimum_invoice_amount", "collection_threshold", "delinquency_floor"}, false},
+	{"balance_notices.low_amounts[]", "currency", []string{"amount"}, false},
+	{"balance_notices.due_amounts[]", "currency", []string{"amount"}, false},
 }
 
 // ReadMerchantAmounts rewrites a merchant document's written amounts, in its
-// decoded tree, as the native units its settings decode, each entry's
+// decoded tree, as the major-unit decimals its settings decode, each entry's
 // currency taken from them. The integer form is refused naming the written
 // amount it means, and so is a separate currency; amounts of one entry in two
 // currencies are refused.
 func ReadMerchantAmounts(tree map[string]any) error {
-	if err := readAmounts(tree); err != nil {
-		return err
-	}
-	// A level's amounts are in its policy's currency, which the policy holds.
-	return eachShared(tree, func(at string, entry, parent map[string]any, currencyKey string) error {
-		code := entryCurrency(entry, currencyKey)
-		delete(entry, currencyKey)
-		switch held := entryCurrency(parent, currencyKey); {
-		case code == "":
-		case held == "":
-			parent[currencyKey] = code
-		case held != code:
-			return fmt.Errorf("%s's amounts are in %s, but its policy's are in %s", at, code, held)
-		}
-		return nil
-	})
+	return readAmounts(tree)
 }
 
 func readAmounts(tree map[string]any) error {
@@ -135,7 +91,11 @@ func readAmounts(tree map[string]any) error {
 			if err != nil {
 				return err
 			}
-			entry[key] = strconv.FormatInt(native, 10)
+			scale, isUnit := units[code]
+			if !isUnit {
+				scale, _ = catalog.AmountScale(amount.Currency)
+			}
+			entry[key] = string(catalog.FormatDecimal(native, scale))
 		}
 		if named && declared == "" {
 			if !zero {
@@ -147,20 +107,22 @@ func readAmounts(tree map[string]any) error {
 	})
 }
 
-// WriteMerchantAmounts rewrites a merchant document's native amounts, in the
-// tree its settings encode to, as a document writes them: each with its
-// entry's currency, which the entry then does not name.
+// WriteMerchantAmounts rewrites a merchant document's amounts, in the tree
+// its settings encode to (major-unit decimals), as a document writes them:
+// each with its entry's currency, which the entry then does not name.
 func WriteMerchantAmounts(tree map[string]any) error {
+	return writeAmounts(tree, func(text string, scale int) (int64, error) { return catalog.Decimal(text).ParseInt64(scale) })
+}
+
+// WriteStoredMerchantAmounts is WriteMerchantAmounts of a document an earlier
+// build stored, its amounts native units of their currencies.
+func WriteStoredMerchantAmounts(tree map[string]any) error {
+	return writeAmounts(tree, func(text string, _ int) (int64, error) { return strconv.ParseInt(text, 10, 64) })
+}
+
+func writeAmounts(tree map[string]any, native func(text string, scale int) (int64, error)) error {
 	units, err := declaredUnits(tree)
 	if err != nil {
-		return err
-	}
-	if err := eachShared(tree, func(_ string, entry, parent map[string]any, currencyKey string) error {
-		if code := entryCurrency(parent, currencyKey); code != "" {
-			entry[currencyKey] = code
-		}
-		return nil
-	}); err != nil {
 		return err
 	}
 	return eachAmountEntry(tree, func(at string, entry map[string]any, currencyKey string, amounts []string, zero bool) error {
@@ -168,7 +130,7 @@ func WriteMerchantAmounts(tree map[string]any) error {
 		delete(entry, currencyKey)
 		if code == "" {
 			for _, key := range amounts {
-				if value, ok := entry[key]; ok && value != nil {
+				if value, ok := entry[key]; ok && value != nil && value != "" {
 					return fmt.Errorf("%s.%s: an amount names its currency (%s)", at, key, currencyKey)
 				}
 			}
@@ -180,20 +142,22 @@ func WriteMerchantAmounts(tree map[string]any) error {
 			if !ok || value == nil {
 				continue
 			}
+			value = zeroIfEmpty(value)
 			wrote = true
 			field := at + "." + key
-			native, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(value)), 10, 64)
+			scale, isUnit := units[code]
+			if !isUnit {
+				var err error
+				scale, err = catalog.AmountScale(catalog.Currency(code))
+				if err != nil {
+					return fmt.Errorf("%s: %w", field, err)
+				}
+			}
+			n, err := native(strings.TrimSpace(fmt.Sprint(value)), scale)
 			if err != nil {
 				return fmt.Errorf("%s: %w", field, err)
 			}
-			if scale, unit := units[code]; unit {
-				factor := int64(math.Pow10(catalog.UnitScale - scale))
-				if native > math.MaxInt64/factor || native < math.MinInt64/factor {
-					return fmt.Errorf("%s: %d %s is past what a document writes", field, native, code)
-				}
-				native *= factor
-			}
-			entry[key] = catalog.Amount{Value: native, Currency: catalog.Currency(code)}.String()
+			entry[key] = catalog.FormatDecimal(n, scale).String() + " " + code
 		}
 		if !wrote && zero {
 			entry[amounts[0]] = catalog.Amount{Currency: catalog.Currency(code)}.String()
@@ -251,7 +215,7 @@ func walkEntries(node any, steps []string, at string, f func(string, map[string]
 // A scale outside 0 to catalog.UnitScale is refused: it divides amounts.
 func declaredUnits(tree map[string]any) (map[string]int, error) {
 	out := map[string]int{}
-	list, _ := tree["currencies"].([]any)
+	list, _ := tree["pricing_units"].([]any)
 	for i, item := range list {
 		unit, _ := item.(map[string]any)
 		code, _ := unit["code"].(string)
@@ -262,7 +226,7 @@ func declaredUnits(tree map[string]any) (map[string]int, error) {
 		if raw, ok := unit["scale"]; ok && raw != nil {
 			n, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(raw)))
 			if err != nil || n < 0 || n > catalog.UnitScale {
-				return nil, fmt.Errorf("currencies[%d].scale must be a whole number from 0 to %d", i, catalog.UnitScale)
+				return nil, fmt.Errorf("pricing_units[%d].scale must be a whole number from 0 to %d", i, catalog.UnitScale)
 			}
 			scale = n
 		}
@@ -319,4 +283,62 @@ func digitsOnly(s string) bool {
 		}
 	}
 	return true
+}
+
+// StoredMerchantAmounts rewrites the amounts of a merchant document's tree,
+// as its settings encode (major-unit decimals), as native units of their
+// entry's currency: the form its history records.
+func StoredMerchantAmounts(tree map[string]any) error {
+	return convertAmounts(tree, func(text string, scale int) (string, error) {
+		n, err := catalog.Decimal(text).ParseInt64(scale)
+		return strconv.FormatInt(n, 10), err
+	})
+}
+
+// WireMerchantAmounts is StoredMerchantAmounts' inverse: a recorded tree's
+// native units as the decimals its settings decode.
+func WireMerchantAmounts(tree map[string]any) error {
+	return convertAmounts(tree, func(text string, scale int) (string, error) {
+		n, err := strconv.ParseInt(text, 10, 64)
+		return string(catalog.FormatDecimal(n, scale)), err
+	})
+}
+
+func convertAmounts(tree map[string]any, convert func(text string, scale int) (string, error)) error {
+	units, err := declaredUnits(tree)
+	if err != nil {
+		return err
+	}
+	return eachAmountEntry(tree, func(at string, entry map[string]any, currencyKey string, amounts []string, _ bool) error {
+		code := strings.ToUpper(entryCurrency(entry, currencyKey))
+		for _, key := range amounts {
+			value, ok := entry[key]
+			if !ok || value == nil {
+				continue
+			}
+			value = zeroIfEmpty(value)
+			scale, isUnit := units[code]
+			if !isUnit {
+				var err error
+				if scale, err = catalog.AmountScale(catalog.Currency(code)); err != nil {
+					return fmt.Errorf("%s.%s: %w", at, key, err)
+				}
+			}
+			out, err := convert(strings.TrimSpace(fmt.Sprint(value)), scale)
+			if err != nil {
+				return fmt.Errorf("%s.%s: %w", at, key, err)
+			}
+			entry[key] = out
+		}
+		return nil
+	})
+}
+
+// zeroIfEmpty is an amount the settings hold as an empty decimal (an amount
+// field that is not optional, left unset) as zero, as an int64 held it.
+func zeroIfEmpty(value any) any {
+	if value == "" {
+		return "0"
+	}
+	return value
 }

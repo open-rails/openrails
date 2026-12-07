@@ -31,7 +31,12 @@ import type { Translator } from "#orck/i18n/messages"
 import { useCustomerConfig } from "#orck/react/config"
 import { usePaymentMethods } from "#orck/react/hooks"
 import { useScopeProps } from "#orck/scope-props"
-import { canSavePaymentMethod, cardRetryAfter, routedPsps } from "#orck/psp"
+import {
+  canSavePaymentMethod,
+  cardRetryAfter,
+  cardSetupDriver,
+  routedPsps,
+} from "#orck/psp"
 import { visibleDelay } from "#orck/lib/visible"
 import { SavePaymentMethod } from "#orck/save-payment-method"
 import { cardText, RESET } from "./format"
@@ -42,6 +47,11 @@ import { BillingStatusBadge } from "./status-badge"
 export interface PaymentMethodsPanelProps {
   /** Billing country to preselect when adding a card. */
   defaultCountry?: string
+  /**
+   * Offer a PSP whose `card_entry` is `server` for new cards: raw card numbers
+   * in this page (PCI SAQ D / SAQ A-EP). Default `false`.
+   */
+  serverCardEntry?: boolean
   appearance?: BillingAppearance
   className?: string
 }
@@ -75,6 +85,7 @@ function removeMessage(error: BillingError, m: Translator): string {
  */
 export function PaymentMethodsPanel({
   defaultCountry,
+  serverCardEntry = false,
   appearance,
   className,
 }: PaymentMethodsPanelProps) {
@@ -94,8 +105,11 @@ export function PaymentMethodsPanel({
   const [adding, setAdding] = React.useState(false)
   const config = useCustomerConfig()
   const psps = routedPsps(config.config?.payment.psps ?? [])
-  const savable = psps.filter(canSavePaymentMethod)
-  const retryAfter = savable.length > 0 ? null : cardRetryAfter(psps)
+  const savable = psps.filter((item) =>
+    canSavePaymentMethod(item, { serverCardEntry })
+  )
+  const retryAfter =
+    savable.length > 0 ? null : cardRetryAfter(psps, { serverCardEntry })
   const { refetch: refetchConfig } = config
   React.useEffect(() => {
     if (retryAfter === null) return
@@ -359,7 +373,11 @@ export function PaymentMethodsPanel({
             <DialogHeader>
               <DialogTitle>{t("paymentMethods.addTitle")}</DialogTitle>
               <DialogDescription>
-                {t("paymentMethods.addDescription")}
+                {t(
+                  cardSetupDriver(psp) === "card"
+                    ? "paymentMethods.addDescriptionServer"
+                    : "paymentMethods.addDescription"
+                )}
               </DialogDescription>
             </DialogHeader>
             {savable.length > 1 ? (
@@ -381,6 +399,7 @@ export function PaymentMethodsPanel({
             <SavePaymentMethod
               key={psp.psp_id}
               psp={psp}
+              serverCardEntry={serverCardEntry}
               defaultCountry={defaultCountry}
               appearance={appearance}
               onSaved={() => {

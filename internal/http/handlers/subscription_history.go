@@ -9,9 +9,11 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 type subscriptionHistoryCursor struct {
@@ -38,7 +40,7 @@ func GetSubscriptionHistory(r *httprequest.Request) {
 	q := r.State.DB.Gen(ctx)
 	_, err = q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid, ID: id.UUID()})
 	if errors.Is(err, pgx.ErrNoRows) {
-		r.ErrorCode(billing.CodeSubscriptionNotFound, "subscription not found")
+		r.APIError(api.Coded(billing.CodeResourceNotFound, "subscription not found").WithParam("subscription"))
 		return
 	}
 	if err != nil {
@@ -73,10 +75,15 @@ func GetSubscriptionHistory(r *httprequest.Request) {
 	page := pagination.Cut(rows, limit, func(row gen.ListSubscriptionHistoryRow) any {
 		return subscriptionHistoryCursor{Version: 1, Merchant: mid, Subscription: id.UUID(), At: row.At, Source: row.Source, ID: row.ID}
 	})
+	events, err := pagination.MapErr(page, func(row gen.ListSubscriptionHistoryRow) (billing.SubscriptionHistoryEntry, error) {
+		return subscriptionHistoryEntry(id, row)
+	})
+	if err != nil {
+		r.InternalError("subscription history could not be shown", err)
+		return
+	}
 	r.SuccessJSON(billing.SubscriptionHistory{
-		Events: pagination.Map(page, func(row gen.ListSubscriptionHistoryRow) billing.SubscriptionHistoryEntry {
-			return subscriptionHistoryEntry(id, row)
-		}),
+		Events: events,
 		Coverage: billing.SubscriptionHistoryCoverage{
 			Sources:       []string{"subscription_transition", "payment_attempt", "provider_operation", "subscription_billing_change"},
 			RetentionDays: 761,
@@ -85,11 +92,11 @@ func GetSubscriptionHistory(r *httprequest.Request) {
 	})
 }
 
-func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListSubscriptionHistoryRow) billing.SubscriptionHistoryEntry {
+func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListSubscriptionHistoryRow) (billing.SubscriptionHistoryEntry, error) {
 	out := billing.SubscriptionHistoryEntry{At: row.At, RecordedAt: row.RecordedAt}
 	if row.AttributionOrigin != "" || row.Actor != "" || row.Executor != "" || (row.Source != 2 && row.OperationID != nil) {
 		out.Attribution = &billing.SubscriptionHistoryAttribution{Origin: row.AttributionOrigin, Actor: row.Actor, Executor: row.Executor}
-		out.Attribution.OperationID = (*billing.ProviderIntentID)(row.OperationID)
+		out.Attribution.OperationID = (*billing.ProviderOperationID)(row.OperationID)
 	}
 	switch {
 	case row.Source == 1 && row.Kind == "status":
@@ -104,9 +111,13 @@ func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListS
 		}
 	case row.Source == 2:
 		out.Kind = "payment_attempt"
+		amount, err := moneyutil.FormatMoney(row.Amount, row.Currency)
+		if err != nil {
+			return out, err
+		}
 		out.Attempt = &billing.SubscriptionHistoryAttempt{
 			ID: billing.PaymentAttemptID(row.ID), Kind: row.Kind, Outcome: billing.AttemptOutcome(row.Category), Reason: row.Reason,
-			Action: row.Action, Source: row.Origin, ObservedVia: row.ObservedVia, Amount: row.Amount, Currency: catalog.Currency(row.Currency),
+			Action: row.Action, Source: row.Origin, ObservedVia: row.ObservedVia, Amount: amount, Currency: catalog.Currency(row.Currency),
 		}
 		out.Attempt.DeclineCause = billing.DeclineCause(row.DeclineCause)
 		if row.PspID != nil {
@@ -128,11 +139,11 @@ func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListS
 			id := billing.PaymentMethodID(*row.PaymentMethodID)
 			out.Attempt.PaymentMethodID = &id
 		}
-		out.Attempt.OperationID = (*billing.ProviderIntentID)(row.OperationID)
+		out.Attempt.OperationID = (*billing.ProviderOperationID)(row.OperationID)
 	case row.Source == 3:
 		out.Kind = "provider_operation"
-		out.Operation = &billing.SubscriptionHistoryOperation{ID: billing.ProviderIntentID(row.ID), Kind: row.Kind,
-			Status: billing.ProviderIntentStatus(row.Category), ExecutedAt: row.ExecutedAt, Reason: row.Reason}
+		out.Operation = &billing.SubscriptionHistoryOperation{ID: billing.ProviderOperationID(row.ID), Kind: row.Kind,
+			Status: billing.ProviderOperationStatus(row.Category), ExecutedAt: row.ExecutedAt, Reason: row.Reason}
 	case row.Source == 1:
 		out.Kind = "subscription_billing_change"
 		out.Change = &billing.SubscriptionHistoryChange{Kind: row.Kind, Decision: row.Reason,
@@ -153,5 +164,5 @@ func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListS
 		}
 	}
 	out.ID = out.Kind + ":" + row.ID.String()
-	return out
+	return out, nil
 }

@@ -13,7 +13,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -41,8 +43,8 @@ func subscriptionsOnBothBases(t *testing.T) {
 	y := start.Year()
 	m := newDisputedMembership(t, atClock(start), inZone("America/New_York"))
 	a, w := m.a, m.a.world
-	buy(t, a, m.p, "bases-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "bases-monthly", 10_000_000, 1)}}, 10_000_000)
-	lifetime := buy(t, a, m.p, "bases-lifetime", []billing.LineParams{{PriceID: oneOffPrice(t, a, "bases-lifetime", 5_000_000, nil)}}, 5_000_000)
+	buy(t, a, m.p, "bases-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "bases-monthly", amount("10 USD"), 1)}}, 10_000_000)
+	lifetime := buy(t, a, m.p, "bases-lifetime", []billing.LineParams{{PriceID: oneOffPrice(t, a, "bases-lifetime", amount("5 USD"), nil)}}, 5_000_000)
 	fleet := quietFleet(t, w)
 	require.False(t, runPass(t, fleet))
 
@@ -55,7 +57,7 @@ func subscriptionsOnBothBases(t *testing.T) {
 	m.notice(t, "evt_bases_won", "charge.dispute.closed", m.p.core.ChargeDispute("dp_bases", m.charge, "won", "fraudulent"))
 	require.False(t, runPass(t, fleet))
 	a.clock.Advance(2 * 24 * time.Hour)
-	refund, err := a.alpha.Payments().Refund(t.Context(), "bases-refund", *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: 2_000_000, Reason: "Partial refund"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(2_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("bases-refund"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.False(t, runPass(t, fleet))
@@ -124,7 +126,7 @@ func creditsAndUsageOnBothBases(t *testing.T) {
 		s := newCreditShop(t)
 		a, w := s.a, s.a.world
 		bought := a.clock.Now()
-		s.buy(t, s.pack(t, "bases-pack", 11_000_000, 10_000_000, 1), 10_000_000, "bases-pack")
+		s.buy(t, s.pack(t, "bases-pack", 11_000_000, amount("10 USD"), 1), 10_000_000, "bases-pack")
 		s.spend(t, 1_000_000, "bases-one")
 		// A grant's money is dated when its movements happened.
 		heldAt := a.clock.Now().Add(time.Hour)
@@ -140,7 +142,7 @@ func creditsAndUsageOnBothBases(t *testing.T) {
 		span := &billing.MetricsRange{From: bought.Add(-time.Hour).Format(time.RFC3339), To: end.Format(time.RFC3339)}
 		require.Equal(t, map[string]int64{"usage_revenue": 909_090, "breakage_revenue": 9_090_910}, revenueIn(t, a.alpha, span, "USD"),
 			"the credit spent is usage revenue, the ten lapsed breakage")
-		require.Equal(t, map[string]int64{"USD": 10_000_000}, split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"credits_sold"}, Range: span}), "currency", "credits_sold"),
+		require.Equal(t, map[string]int64{"USD": amount("10 USD")}, split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"credits_sold"}, Range: span}), "currency", "credits_sold"),
 			"credits sold is the pack's price")
 		require.Equal(t, map[string]int64{"usage_revenue": 10_000_000}, keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"account"},
 			Range: span, Filters: map[string][]string{"cash_kind": {"payment"}}}), "cash", "account"), "a pack's money funds usage")
@@ -188,7 +190,7 @@ func accountingBasis(t *testing.T) {
 	})
 	sellOnce(t, a, p, "bases-basis", "USD", 10_000_000)
 
-	leads := func(board *billing.Dashboard) []string {
+	leads := func(board *ops.Dashboard) []string {
 		var chart []string
 		for _, w := range board.Widgets {
 			require.NotContains(t, []string{"kpi-cash", "kpi-revenue"}, w.ID, "no revenue tile")
@@ -198,12 +200,12 @@ func accountingBasis(t *testing.T) {
 		}
 		return chart
 	}
-	cash, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	cash, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	require.Equal(t, []string{"cash", "recognized_revenue"}, leads(cash))
 	require.Equal(t, len(dashboard.DefaultWidgets(*cash.Profile, billing.AccountingCash)), len(cash.Widgets))
 	accrual := dashboard.DefaultWidgets(*cash.Profile, billing.AccountingAccrual)
-	require.Equal(t, []string{"recognized_revenue", "cash"}, leads(&billing.Dashboard{Widgets: accrual}), "accrual is the default")
+	require.Equal(t, []string{"recognized_revenue", "cash"}, leads(&ops.Dashboard{Widgets: accrual}), "accrual is the default")
 
 	// Both bases answer on either merchant.
 	both := metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"recognized_revenue", "cash"}, Range: &billing.MetricsRange{Last: "1d"},
@@ -304,9 +306,9 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 	y := start.Year()
 	s := newCreditShop(t, atClock(start))
 	a, w := s.a, s.a.world
-	buy(t, a, s.p, "s19-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "s19-monthly", 10_000_000, 1)}}, 10_000_000)
-	buy(t, a, s.p, "s19-pass", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s19-pass", 6_000_000, ptr(240))}}, 6_000_000)
-	s.buy(t, s.pack(t, "s19-pack", 11_000_000, 10_000_000, 30), 10_000_000, "s19-pack")
+	buy(t, a, s.p, "s19-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "s19-monthly", amount("10 USD"), 1)}}, 10_000_000)
+	buy(t, a, s.p, "s19-pass", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s19-pass", amount("6 USD"), ptr(240))}}, 6_000_000)
+	s.buy(t, s.pack(t, "s19-pack", 11_000_000, amount("10 USD"), 30), 10_000_000, "s19-pack")
 	s.spend(t, 2_000_000, "s19-spend")
 	fleet := quietFleet(t, w)
 	require.False(t, runPass(t, fleet))
@@ -379,7 +381,7 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 	require.False(t, runPass(t, fleet))
 	before, soldBefore := read(june), read(sold)
 	require.NotZero(t, keyed(t, before, "recognized_revenue", "account")["subscription_revenue"], "June's share of the plan, recognised as June ended")
-	s.buy(t, s.pack(t, "s19-later", 11_000_000, 10_000_000, 30), 10_000_000, "s19-later")
+	s.buy(t, s.pack(t, "s19-later", 11_000_000, amount("10 USD"), 30), 10_000_000, "s19-later")
 	s.spend(t, 1_000_000, "s19-later-spend")
 	require.ElementsMatch(t, before, read(june), "a past month reads what it read then")
 	require.ElementsMatch(t, soldBefore, read(sold), "a past month's credits sold read what they read then")

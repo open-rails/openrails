@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"sort"
@@ -99,6 +100,10 @@ func inWholeUnits(sum string) string {
 // checkWorld compares what the gates captured with what ClickHouse stored,
 // the draining customers' balances with the bound, and the balances' audit.
 func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, seeds map[string]*seeded, admin map[string]*openrails.Client) {
+	// The rollups catch up first, within their own limit: how long they
+	// take is a result.
+	var rolled caughtUp
+	rolled.took, rolled.err = e.awaitRollups(ctx, schema)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	bySlug := map[string]string{}
@@ -170,10 +175,10 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 		// any copy for good (checkRollups).
 		unsent := w.Counters["unsent_at_close|"+slug]
 		w.check("stored-once/"+slug, missing == 0 && extra == 0 && raw[slug] == kept && amountGap == 0,
-			"captured %d, stored %d under FINAL (%d rows as stored); missing %d, extra %d, amount difference %d micros; gates closed with %d unsent, %d missing beyond them",
-			captured, kept, raw[slug], missing, extra, amountGap, unsent, max(0, missing-unsent))
+			"captured %d, stored %d under FINAL (%d rows as stored); missing %d, extra %d, amount difference %s; gates closed with %d unsent, %d missing beyond them",
+			captured, kept, raw[slug], missing, extra, credits(amountGap), unsent, max(0, missing-unsent))
 	}
-	e.checkRollups(ctx, w, schema, bySlug, final)
+	e.checkRollups(ctx, w, schema, bySlug, final, rolled)
 	e.checkDrains(ctx, w, seeds, admin)
 	e.checkLedger(ctx, w, schema, seeds)
 	w.Rows = e.rowStats(ctx, w, schema)
@@ -183,18 +188,30 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 	w.Queries = e.queryStats(ctx, w, schema)
 }
 
+// caughtUp is how long the rollups took to roll up the newest raw event's
+// window, or why they had not within rollupLimit.
+type caughtUp struct {
+	took time.Duration
+	err  error
+}
+
 // storedEvents are a customer's raw events under FINAL: how many, their
 // charged quantity and its amount at the plan's unit price.
 type storedEvents struct{ n, quantity, amount int64 }
 
-// checkRollups compares each merchant's running totals in the rollups,
-// read as stored (no FINAL: they sum), with its raw events under FINAL, once
-// the rollup job has rolled up the window of the last raw event:
+// checkRollups reports how long the rollups took to catch up, then compares
+// each merchant's running totals in them, read as stored (no FINAL: they
+// sum), with its raw events under FINAL:
 // usage_periods and usage_history each count every event once (their
 // no-meter rows) and sum the charges' quantities.
-func (e *env) checkRollups(ctx context.Context, w *WorldResult, schema string, bySlug map[string]string, final map[string]map[string]storedEvents) {
-	lag, err := e.awaitRollups(ctx, schema)
-	w.check("rollups-caught-up", err == nil, "%s after the checks began; %v", lag.Round(time.Second), err)
+func (e *env) checkRollups(ctx context.Context, w *WorldResult, schema string, bySlug map[string]string, final map[string]map[string]storedEvents, rolled caughtUp) {
+	w.RollupSeconds = -1
+	if rolled.err == nil {
+		w.RollupSeconds = rolled.took.Seconds()
+		w.check("rollups-caught-up", true, "every rollup rolled up the newest event's window %s after the checks began (limit %s)", rolled.took.Round(time.Second), rollupLimit)
+	} else {
+		w.check("rollups-caught-up", false, "not within %s: %v", rolled.took.Round(time.Second), rolled.err)
+	}
 	type sums struct{ requests, quantity int64 }
 	want := map[string]sums{}
 	for _, slug := range bySlug {
@@ -241,7 +258,7 @@ func (e *env) checkDrains(ctx context.Context, w *WorldResult, seeds map[string]
 	for _, slug := range sortedKeys(seeds) {
 		s := seeds[slug]
 		for _, c := range s.drains {
-			b, err := usdBalance(ctx, admin[slug], c)
+			b, err := wallet(ctx, admin[slug], c)
 			if err != nil {
 				w.fail("balance of %s: %v", c, err)
 				continue
@@ -249,8 +266,22 @@ func (e *env) checkDrains(ctx context.Context, w *WorldResult, seeds map[string]
 			adms := byCustomer[c.String()]
 			sort.Slice(adms, func(i, j int) bool { return adms[i].At < adms[j].At })
 			bound, gates := overshootBound(adms, boundWindow, e.plan.maxCost())
+			// What usage took beyond the credit is owed once it posts.
+			available, err := usdMicros(b.AvailableAmount)
+			if err != nil {
+				w.fail("balance %s available %q: %v", c, b.AvailableAmount, err)
+				continue
+			}
+			if b.Receivable != nil {
+				due, err := usdMicros(b.Receivable.AmountDue)
+				if err != nil {
+					w.fail("balance %s due %q: %v", c, b.Receivable.AmountDue, err)
+					continue
+				}
+				available -= due
+			}
 			co := CustomerOvershoot{Merchant: slug, Customer: c.String(), Funding: e.plan.DrainFunding, Captured: w.amounts[slug][c.String()],
-				Available: b.AvailableAmount, Overshoot: max(0, -b.AvailableAmount), Bound: bound, Gates: gates, Admitted: len(adms)}
+				Available: available, Overshoot: max(0, -available), Bound: bound, Gates: gates, Admitted: len(adms)}
 			for _, a := range adms {
 				if a.Path == "server" {
 					co.Server++
@@ -288,8 +319,8 @@ func (e *env) checkDrains(ctx context.Context, w *WorldResult, seeds map[string]
 		o.ServerShare = float64(server) / float64(admitted)
 	}
 	w.Overshoot = o
-	w.check("overshoot-within-bound", o.Violations == 0, "%d of %d draining customers drained; max overshoot %d micros, max bound %d, max ratio %.2f, %d over the bound",
-		o.Drained, o.Customers, o.Max, o.MaxBound, o.MaxRatio, o.Violations)
+	w.check("overshoot-within-bound", o.Violations == 0, "%d of %d draining customers drained; max overshoot %s, max bound %s, max ratio %.2f, %d over the bound",
+		o.Drained, o.Customers, credits(o.Max), credits(o.MaxBound), o.MaxRatio, o.Violations)
 	w.check("drain-balances-settled-once", o.Settled == o.Customers, "%d of %d balances equal funding less the captured usage", o.Settled, o.Customers)
 }
 
@@ -419,7 +450,6 @@ type QueryStats struct {
 const queryKinds = `multiIf(
   query_kind = 'Insert' AND match(query, '(?i)^\\s*INSERT INTO \\S*usage_events'), 'insert_usage',
   query_kind = 'Insert', 'insert_rollups',
-  query ILIKE '%usage_events FINAL ARRAY JOIN%', 'forgiveness_shares',
   query ILIKE '%usage_events%', 'usage_events',
   query ILIKE '%limit_usage%', 'view_limit_usage',
   query ILIKE '%usage_periods%', 'usage_periods',
@@ -548,7 +578,7 @@ func kindOfPrefix(id string) string {
 
 // checkExpiring checks each lapsed grant: it paid for exactly the usage before
 // its lapse (it is drawn first, and the customer had no usage before it).
-func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, admin map[string]*openrails.Client, seeds map[string]*seeded, grants []billing.WalletGrant) {
+func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, admin map[string]*openrails.Client, seeds map[string]*seeded, grants []billing.CreditGrant) {
 	if len(grants) == 0 || len(e.plan.Normal) == 0 {
 		return
 	}
@@ -568,20 +598,29 @@ func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, 
 			w.fail("usage before lapse: %v", err)
 			continue
 		}
-		if got.ExpiredAmount > 0 || got.RemainingAmount == 0 {
+		amount, err1 := usdMicros(got.Amount)
+		spent, err2 := usdMicros(got.SpentAmount)
+		expired, err3 := usdMicros(got.ExpiredAmount)
+		remaining, err4 := usdMicros(got.RemainingAmount)
+		refunded, err5 := usdMicros(got.RefundedAmount)
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil {
+			w.fail("grant %s amounts: %v %v %v %v %v", g.ID, err1, err2, err3, err4, err5)
+			continue
+		}
+		if expired > 0 || remaining == 0 {
 			lapsed++
 		}
-		want := min(before, got.Amount)
-		conserved := got.SpentAmount+got.ExpiredAmount+got.RemainingAmount+got.RefundedAmount == got.Amount
-		if conserved && got.SpentAmount == want && got.RemainingAmount == 0 {
+		want := min(before, amount)
+		conserved := spent+expired+remaining+refunded == amount
+		if conserved && spent == want && remaining == 0 {
 			ok++
 		} else {
 			mismatched++
-			worst = max(worst, abs(got.SpentAmount-want))
+			worst = max(worst, abs(spent-want))
 		}
 	}
-	w.check("grant-expiry-charges-usage-before-lapse", ok == len(grants), "%d grants, %d lapsed, %d spent exactly the usage before the lapse, %d did not (worst by %d micros)",
-		len(grants), lapsed, ok, mismatched, worst)
+	w.check("grant-expiry-charges-usage-before-lapse", ok == len(grants), "%d grants, %d lapsed, %d spent exactly the usage before the lapse, %d did not (worst by %s)",
+		len(grants), lapsed, ok, mismatched, credits(worst))
 }
 
 // uuidLit and timeLit are ClickHouse literals, so no bind depends on the
@@ -602,7 +641,8 @@ func abs(v int64) int64 {
 // The load gate each scale step is held to.
 const (
 	// writeGrowth is how far Postgres's writes may pass the reference
-	// step's: they must not grow with events.
+	// step's: transactions and tuples a second, and WAL per stored event,
+	// must not grow with events.
 	writeGrowth     = 0.10
 	maxLockWaitMS   = 100
 	maxPartsInPart  = 300
@@ -615,8 +655,9 @@ const (
 	maxUnserved = 0.01
 )
 
-// pgWrite is one measure of Postgres's writes; growth under slack a second
-// is housekeeping that runs whatever the event rate.
+// pgWrite is one measure of Postgres's writes; growth under slack is
+// housekeeping that runs whatever the event rate, or for WAL a step's
+// checkpoint's full-page images spread over its events.
 type pgWrite struct {
 	name  string
 	of    func(*StepLoad) float64
@@ -626,7 +667,16 @@ type pgWrite struct {
 var pgWrites = []pgWrite{
 	{"write transactions/s", func(l *StepLoad) float64 { return l.PGWriteXacts }, 5},
 	{"tuples written/s", (*StepLoad).tuples, 50},
-	{"WAL bytes/s", func(l *StepLoad) float64 { return l.PGWALBytes }, 256 << 10},
+	{"WAL bytes per stored event", walPerEvent, 64},
+}
+
+// walPerEvent is a step's WAL over the events every merchant stored in it;
+// one that stored none writes infinitely much per event.
+func walPerEvent(l *StepLoad) float64 {
+	if l.Stored <= 0 {
+		return math.Inf(1)
+	}
+	return l.PGWALBytes / l.Stored
 }
 
 // backlogGrew reports a step whose hot backlog grew by more than
@@ -662,8 +712,8 @@ func checkScale(w *WorldResult, sp ScalePlan, stopped string) {
 			continue
 		}
 		if st.Rate > sp.Reference {
-			ok, detail := ref != nil, "no reference step measured"
-			if ref != nil {
+			ok, detail := ref != nil && ref.Stored > 0, "no reference step measured, or it stored nothing"
+			if ok {
 				var parts []string
 				for _, m := range pgWrites {
 					got, bound := m.of(l), max(m.of(ref)*(1+writeGrowth), m.of(ref)+m.slack)
@@ -691,10 +741,19 @@ func checkScale(w *WorldResult, sp ScalePlan, stopped string) {
 	w.check("ramp-complete", len(missing) == 0, "%s", detail)
 }
 
-// served reports whether at most maxUnserved of the step's decisions
-// answered unavailable or failed.
+// decided is how many decisions the step's unavailable and failed ones are
+// of: those that started in it, once the processes reported.
+func (st Step) decided() float64 {
+	if st.Started > 0 {
+		return float64(st.Started)
+	}
+	return st.Achieved * st.Seconds
+}
+
+// served reports whether at most maxUnserved of the decisions that started
+// in the step answered unavailable or failed.
 func (st Step) served() (bool, string) {
-	decided := st.Achieved * st.Seconds
+	decided := st.decided()
 	unserved := float64(st.Unavailable + st.Errors)
 	ok := decided > 0 && unserved <= maxUnserved*decided
 	return ok, fmt.Sprintf("%d unavailable and %d failed of %.0f decisions (at most %.0f%%)", st.Unavailable, st.Errors, decided, 100*maxUnserved)

@@ -33,7 +33,7 @@ type ReceiptBinding = receiptBinding
 
 // CollectionBinding returns the canonical binding for an accepted collection
 // or rebill operation.
-func CollectionBinding(in gen.BillingProviderIntent) (ReceiptBinding, error) {
+func CollectionBinding(in gen.BillingAction) (ReceiptBinding, error) {
 	return collectionBinding(in)
 }
 
@@ -67,18 +67,18 @@ type collectedTerms struct {
 	NewVault, NoVault bool
 }
 
-func decodeCollectedTerms(in gen.BillingProviderIntent) (collectedTerms, error) {
+func decodeCollectedTerms(in gen.BillingAction) (collectedTerms, error) {
 	switch in.IntentType {
-	case payments.TypeNMISale:
+	case payments.TypeCardSale:
 		p, err := payments.DecodeNMISalePayload(in)
 		if err != nil {
 			return collectedTerms{}, err
 		}
 		minor, err := moneyutil.NativeToRailMinorExact(p.Currency, p.Amount)
 		// A custodian's token reaches the gateway through its proxy: no vault.
-		token := p.Token != "" && !p.Instrument.Proxied()
+		newDirectOrToken := (p.Token != "" || p.DirectCard) && !p.Instrument.Proxied()
 		return collectedTerms{Rail: in.Rail, Currency: p.Currency, AmountMinor: minor, Instrument: p.Instrument, ProviderCustomerRef: p.Instrument.RailCustomerRef,
-			OrderReference: payments.NMISaleOrderReference(in.ID, p.E2ERunID), NewVault: token && !p.PurchaseScoped, NoVault: token && p.PurchaseScoped}, err
+			OrderReference: payments.NMISaleOrderReference(in.ID, p.E2ERunID), NewVault: newDirectOrToken && !p.PurchaseScoped, NoVault: newDirectOrToken && p.PurchaseScoped}, err
 
 	case TypeInvoiceCollection:
 		p, err := DecodeInvoiceCollectionPayload(in)
@@ -108,7 +108,7 @@ func decodeCollectedTerms(in gen.BillingProviderIntent) (collectedTerms, error) 
 	}
 }
 
-func collectionBinding(in gen.BillingProviderIntent) (receiptBinding, error) {
+func collectionBinding(in gen.BillingAction) (receiptBinding, error) {
 	if _, err := decodeCollectedTerms(in); err != nil {
 		return receiptBinding{}, err
 	}
@@ -129,7 +129,7 @@ func collectionBinding(in gen.BillingProviderIntent) (receiptBinding, error) {
 	return receiptBinding{in.ID, in.MerchantID, *in.PspID, in.IntentType, hex.EncodeToString(digest[:])}, nil
 }
 
-func intentPSPTarget(in gen.BillingProviderIntent) (rails.PSPTarget, error) {
+func intentPSPTarget(in gen.BillingAction) (rails.PSPTarget, error) {
 	if in.PspID == nil || *in.PspID == uuid.Nil {
 		return rails.PSPTarget{}, errors.New("operation has no accepted provider account")
 	}
@@ -142,7 +142,7 @@ func intentPSPTarget(in gen.BillingProviderIntent) (rails.PSPTarget, error) {
 
 // QualifyNMICollectionReceipt binds and validates sale evidence already read
 // from the accepted account against the immutable operation terms.
-func QualifyNMICollectionReceipt(in gen.BillingProviderIntent, facts rails.SaleEvidence) (CollectedReceipt, error) {
+func QualifyNMICollectionReceipt(in gen.BillingAction, facts rails.SaleEvidence) (CollectedReceipt, error) {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return CollectedReceipt{}, err
@@ -154,7 +154,7 @@ func QualifyNMICollectionReceipt(in gen.BillingProviderIntent, facts rails.SaleE
 // ReadNMICollectionReceipt resolves the accepted PSP through the rail registry
 // and reads the actual order match and exact transaction from that account.
 // Terms are never caller inputs.
-func ReadNMICollectionReceipt(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, reference string) (CollectedReceipt, bool, error) {
+func ReadNMICollectionReceipt(ctx context.Context, in gen.BillingAction, railReg *rails.Registry, reference string) (CollectedReceipt, bool, error) {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return CollectedReceipt{}, false, err
@@ -190,7 +190,7 @@ func ReadNMICollectionReceipt(ctx context.Context, in gen.BillingProviderIntent,
 // ReadStripeCollectionReceipt resolves the accepted Stripe account through the
 // rail registry and reads back the collected invoice receipt. It never accepts
 // caller-supplied amount/customer terms or a boolean settled verdict.
-func ReadStripeCollectionReceipt(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, reference string) (CollectedReceipt, bool, error) {
+func ReadStripeCollectionReceipt(ctx context.Context, in gen.BillingAction, railReg *rails.Registry, reference string) (CollectedReceipt, bool, error) {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return CollectedReceipt{}, false, err
@@ -215,7 +215,7 @@ func ReadStripeCollectionReceipt(ctx context.Context, in gen.BillingProviderInte
 	return receipt, true, receipt.Validate(in)
 }
 
-func (r CollectedReceipt) Validate(in gen.BillingProviderIntent) error {
+func (r CollectedReceipt) Validate(in gen.BillingAction) error {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return err
@@ -225,7 +225,7 @@ func (r CollectedReceipt) Validate(in gen.BillingProviderIntent) error {
 	}
 	p, _ := decodeCollectedTerms(in)
 	if p.Rail == "stripe" {
-		if in.IntentType == subscriptions.TypeInitialMembership || in.IntentType == subscriptions.TypeSubscriptionCollection || in.IntentType == payments.TypeNMISale {
+		if in.IntentType == subscriptions.TypeInitialMembership || in.IntentType == subscriptions.TypeSubscriptionCollection || in.IntentType == payments.TypeCardSale {
 			if r.data.StripeEngine == nil || r.data.Stripe != nil || r.data.NMI != nil {
 				return errors.New("qualified engine receipt has wrong provider family")
 			}
@@ -315,7 +315,7 @@ func (r CollectedReceipt) ExternalInvoiceID() string {
 	return ""
 }
 
-func LoadCollectedReceipt(in gen.BillingProviderIntent) (CollectedReceipt, bool, error) {
+func LoadCollectedReceipt(in gen.BillingAction) (CollectedReceipt, bool, error) {
 	var evidence map[string]json.RawMessage
 	if len(in.ResultEvidence) == 0 {
 		return CollectedReceipt{}, false, nil
@@ -362,7 +362,7 @@ func LoadCollectedReceipt(in gen.BillingProviderIntent) (CollectedReceipt, bool,
 // RetainCollectedReceipt commits custody before local effects. A transaction-
 // bound store is refused: a receipt rolled back with failed local settlement
 // would leave the next worker dependent on another provider read.
-func (s *Store) RetainCollectedReceipt(ctx context.Context, in gen.BillingProviderIntent, receipt CollectedReceipt) (CollectedReceipt, error) {
+func (s *Store) RetainCollectedReceipt(ctx context.Context, in gen.BillingAction, receipt CollectedReceipt) (CollectedReceipt, error) {
 	if err := receipt.Validate(in); err != nil {
 		return CollectedReceipt{}, err
 	}
@@ -383,14 +383,14 @@ func (s *Store) RetainCollectedReceipt(ctx context.Context, in gen.BillingProvid
 // retainQualifiedEvidence is the single durable writer for sealed payment and
 // enrollment receipts. Only their typed entry points call it, after validation.
 // It never shares the domain transaction and never overwrites a different proof.
-func (s *Store) retainQualifiedEvidence(ctx context.Context, in gen.BillingProviderIntent, key string, proof any) (gen.BillingProviderIntent, error) {
+func (s *Store) retainQualifiedEvidence(ctx context.Context, in gen.BillingAction, key string, proof any) (gen.BillingAction, error) {
 	return s.retainClaimedEvidence(ctx, in, key, proof, nil)
 }
 
 // retainClaimedEvidence is retainQualifiedEvidence that, with a claim token,
 // seals only while that claim still holds the operation.
-func (s *Store) retainClaimedEvidence(ctx context.Context, in gen.BillingProviderIntent, key string, proof any, claim *int32) (gen.BillingProviderIntent, error) {
-	var empty gen.BillingProviderIntent
+func (s *Store) retainClaimedEvidence(ctx context.Context, in gen.BillingAction, key string, proof any, claim *int32) (gen.BillingAction, error) {
+	var empty gen.BillingAction
 	if s == nil || s.db == nil || s.db.Pool() == nil {
 		return empty, errors.New("receipt custody requires the base database, outside a transaction")
 	}
@@ -450,7 +450,7 @@ type CollectionCandidate struct {
 
 // RetainCollectionCandidate preserves a possible provider object, not proof of
 // payment. Replaying it always performs qualification before any local effect.
-func (s *Store) RetainCollectionCandidate(ctx context.Context, in gen.BillingProviderIntent, candidate CollectionCandidate) error {
+func (s *Store) RetainCollectionCandidate(ctx context.Context, in gen.BillingAction, candidate CollectionCandidate) error {
 	if _, err := collectionBinding(in); err != nil {
 		return err
 	}
@@ -460,23 +460,27 @@ func (s *Store) RetainCollectionCandidate(ctx context.Context, in gen.BillingPro
 	if s == nil || s.db == nil || s.db.Pool() == nil {
 		return errors.New("candidate custody requires the base database")
 	}
+	token, err := ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return err
+	}
 	raw, err := json.Marshal(candidate)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
-	result, err := s.db.Gen(ctx).RetainProviderIntentCollectionCandidate(ctx, gen.RetainProviderIntentCollectionCandidateParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, IntentType: in.IntentType, Payload: in.Payload, Candidate: raw})
+	result, err := s.db.Gen(ctx).RetainProviderIntentCollectionCandidate(ctx, gen.RetainProviderIntentCollectionCandidateParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, IntentType: in.IntentType, Payload: in.Payload, ClaimToken: token, Candidate: raw})
 	if err != nil {
 		return err
 	}
 	if result != 1 {
-		return errors.New("candidate custody refused stale or conflicting operation")
+		return fmt.Errorf("candidate custody refused stale or conflicting operation: %w", ErrClaimLost)
 	}
 	return nil
 }
 
-func LoadCollectionCandidate(in gen.BillingProviderIntent) (CollectionCandidate, bool, error) {
+func LoadCollectionCandidate(in gen.BillingAction) (CollectionCandidate, bool, error) {
 	var evidence map[string]json.RawMessage
 	if len(in.ResultEvidence) == 0 {
 		return CollectionCandidate{}, false, nil
@@ -507,7 +511,7 @@ func refuseCustodyKeys(evidence map[string]any) error {
 	return nil
 }
 
-func engineCollectionOperation(in gen.BillingProviderIntent) bool {
+func engineCollectionOperation(in gen.BillingAction) bool {
 	if in.IntentType == subscriptions.TypeSubscriptionCollection {
 		return true
 	}

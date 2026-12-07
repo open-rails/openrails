@@ -29,12 +29,12 @@ func (q *Queries) DeclareRetentionSweep(ctx context.Context, tableName string) e
 }
 
 const deleteAbandonedCollectionsBefore = `-- name: DeleteAbandonedCollectionsBefore :execrows
-DELETE FROM billing.provider_intents
+DELETE FROM billing.payment_collections
 WHERE merchant_id = $1::uuid
   AND id IN (
-    SELECT ca.id FROM billing.provider_intents ca
+    SELECT ca.id FROM billing.payment_collections ca
     WHERE ca.merchant_id = $1::uuid
-      AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
+      AND ca.status = 'expired' AND ca.collection_type IN ('stripe_checkout', 'solana_pay')
       AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
       AND ca.expires_at < $2::timestamptz
       AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
@@ -119,12 +119,12 @@ func (q *Queries) DeleteClosedUsageTotals(ctx context.Context, arg DeleteClosedU
 }
 
 const deleteFinishedOutboxIntentsBefore = `-- name: DeleteFinishedOutboxIntentsBefore :execrows
-DELETE FROM billing.provider_intents
+DELETE FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND id IN (
-    SELECT pi.id FROM billing.provider_intents pi
+    SELECT pi.id FROM billing.actions pi
     WHERE pi.merchant_id = $1::uuid
-      AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
+      AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
       AND pi.intent_type IN ('provider_cancel', 'stripe_resume_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
       AND pi.updated_at < $2::timestamptz
     ORDER BY pi.updated_at
@@ -138,7 +138,7 @@ type DeleteFinishedOutboxIntentsBeforeParams struct {
 	RowLimit   int32
 }
 
-// Finished intents that only carried an instruction to a provider. An intent
+// Finished actions that only carried an instruction to a provider. An action
 // that moved or refused money, enrolled a membership or erased a card is the
 // record of that: it is not one of these types and is never deleted here.
 func (q *Queries) DeleteFinishedOutboxIntentsBefore(ctx context.Context, arg DeleteFinishedOutboxIntentsBeforeParams) (int64, error) {
@@ -204,6 +204,36 @@ func (q *Queries) DeleteResolvedIncidentsBefore(ctx context.Context, arg DeleteR
 	return result.RowsAffected(), nil
 }
 
+const deleteSoftDeletedWebhookEndpointsBefore = `-- name: DeleteSoftDeletedWebhookEndpointsBefore :execrows
+DELETE FROM billing.webhook_endpoints wep
+WHERE (wep.merchant_id, wep.id) IN (
+    SELECT e.merchant_id, e.id
+    FROM billing.webhook_endpoints e
+    WHERE e.merchant_id = $1::uuid
+      AND e.deleted_at IS NOT NULL
+      AND e.deleted_at < $2::timestamptz
+    ORDER BY e.deleted_at
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type DeleteSoftDeletedWebhookEndpointsBeforeParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// Soft-deleted outbound webhook endpoints past their 90-day retention
+// (ON DELETE CASCADE removes any remaining deliveries of those endpoints).
+func (q *Queries) DeleteSoftDeletedWebhookEndpointsBefore(ctx context.Context, arg DeleteSoftDeletedWebhookEndpointsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSoftDeletedWebhookEndpointsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteSubscriptionChangesPastRetention = `-- name: DeleteSubscriptionChangesPastRetention :execrows
 DELETE FROM billing.subscription_changes
 WHERE merchant_id = $1::uuid
@@ -251,6 +281,34 @@ type DeleteUsageStreamsBeforeParams struct {
 // A usage stream goes with its holds.
 func (q *Queries) DeleteUsageStreamsBefore(ctx context.Context, arg DeleteUsageStreamsBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteUsageStreamsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteWebhookDeliveriesBefore = `-- name: DeleteWebhookDeliveriesBefore :execrows
+DELETE FROM billing.webhook_deliveries wd
+WHERE (wd.merchant_id, wd.id) IN (
+    SELECT e.merchant_id, e.id
+    FROM billing.webhook_deliveries e
+    WHERE e.merchant_id = $1::uuid
+      AND e.created_at < $2::timestamptz
+    ORDER BY e.created_at
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type DeleteWebhookDeliveriesBeforeParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// Outbound webhook delivery records past their 90-day retention.
+func (q *Queries) DeleteWebhookDeliveriesBefore(ctx context.Context, arg DeleteWebhookDeliveriesBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteWebhookDeliveriesBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -329,9 +387,9 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
           AND sc.kind NOT IN ('terms', 'pending_change')
     )
     OR EXISTS (
-        SELECT 1 FROM billing.provider_intents ca
+        SELECT 1 FROM billing.payment_collections ca
         WHERE ca.merchant_id = m.id
-          AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
+          AND ca.status = 'expired' AND ca.collection_type IN ('stripe_checkout', 'solana_pay')
           AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
           AND ca.expires_at < $5::timestamptz
           AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
@@ -339,11 +397,15 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
     OR EXISTS (
         SELECT 1 FROM billing.checkout_sessions c
         WHERE c.merchant_id = m.id
-          AND c.status = 'expired' AND c.payment_id IS NULL AND c.operation_id IS NULL
+          AND c.status = 'expired' AND c.payment_id IS NULL AND c.collection_id IS NULL
           AND c.expired_at < $6::timestamptz
           AND NOT EXISTS (
-              SELECT 1 FROM billing.provider_intents ca
+              SELECT 1 FROM billing.payment_collections ca
               WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.discount_redemptions dr
+              WHERE dr.merchant_id = c.merchant_id AND dr.checkout_session_id = c.id
           )
     )
     OR EXISTS (
@@ -356,9 +418,9 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
           AND GREATEST(rf.resolved_at, rf.last_seen_at) < $8::timestamptz
     )
     OR EXISTS (
-        SELECT 1 FROM billing.provider_intents pi
+        SELECT 1 FROM billing.actions pi
         WHERE pi.merchant_id = m.id
-          AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
+          AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
           AND pi.intent_type IN ('provider_cancel', 'stripe_resume_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
           AND pi.updated_at < $9::timestamptz
     )
@@ -380,9 +442,20 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
         WHERE ut.merchant_id = m.id
           AND ut.period_starts_at < $13::timestamptz
     )
+    OR EXISTS (
+        SELECT 1 FROM billing.webhook_deliveries wd
+        WHERE wd.merchant_id = m.id
+          AND wd.created_at < $14::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.webhook_endpoints wep
+        WHERE wep.merchant_id = m.id
+          AND wep.deleted_at IS NOT NULL
+          AND wep.deleted_at < $14::timestamptz
+    )
   )
 ORDER BY m.id
-LIMIT $14::int
+LIMIT $15::int
 `
 
 type ListRetentionWorkMerchantsParams struct {
@@ -399,6 +472,7 @@ type ListRetentionWorkMerchantsParams struct {
 	AllowanceLogCutoff        time.Time
 	ReplayCutoff              time.Time
 	UsageTotalsCutoff         time.Time
+	WebhookDeliveryCutoff     time.Time
 	MerchantLimit             int32
 }
 
@@ -422,6 +496,7 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.AllowanceLogCutoff,
 		arg.ReplayCutoff,
 		arg.UsageTotalsCutoff,
+		arg.WebhookDeliveryCutoff,
 		arg.MerchantLimit,
 	)
 	if err != nil {

@@ -16,7 +16,7 @@ import (
 // Each write of a subscription's status or deletion calls it in its
 // transaction; a live subscription's invoices are left alone.
 func voidEndedRenewals(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) error {
-	if s.Status != "canceled" && s.DeletedAt == nil {
+	if s.Status != "canceled" && !s.CancelAtPeriodEnd && s.DeletedAt == nil {
 		return nil
 	}
 	voided, err := q.VoidEndedRenewalInvoices(ctx, gen.VoidEndedRenewalInvoicesParams{MerchantID: s.MerchantID, SubscriptionID: s.ID})
@@ -24,8 +24,8 @@ func voidEndedRenewals(ctx context.Context, q *gen.Queries, s gen.BillingSubscri
 		return fmt.Errorf("renewals: void subscription %s's renewals: %w", s.ID, err)
 	}
 	for _, v := range voided {
-		data, err := json.Marshal(billing.InvoiceHostEvent{InvoiceID: billing.InvoiceID(v.ID), CustomerID: billing.CustomerID(v.CustomerID),
-			Status: billing.InvoiceVoid, PaymentStatus: billing.PaymentIntentRequiresPaymentMethod, Amount: v.Total, Currency: catalog.Currency(v.Currency)})
+		data, err := json.Marshal(hostevents.Invoice{InvoiceID: billing.InvoiceID(v.ID), CustomerID: billing.CustomerID(v.CustomerID),
+			Status: billing.InvoiceVoid, PaymentStatus: billing.PaymentIntentRequiresPaymentMethod, Amount: v.Total, Currency: catalog.Currency(v.Currency), Number: v.Number})
 		if err != nil {
 			return err
 		}

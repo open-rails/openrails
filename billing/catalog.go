@@ -1,6 +1,8 @@
 package billing
 
 import (
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/catalog"
@@ -33,7 +35,10 @@ type Product struct {
 	// credit product, unique for recurring credit, extend when every live price
 	// is one-time with an access duration, unique otherwise.
 	Ownership *catalog.Ownership `json:"ownership"`
-	Archived  bool               `json:"archived"`
+	// TaxCode is an optional vendor-neutral tax category code passed to external
+	// tax calculators.
+	TaxCode  *string `json:"tax_code"`
+	Archived bool    `json:"archived"`
 	// Prices are the product's current prices; archived ones are listed with
 	// ListPrices.
 	Prices    []Price   `json:"prices"`
@@ -56,7 +61,9 @@ type CreateProductParams struct {
 	TierRank             int                      `json:"tier_rank,omitempty"`
 	// Ownership declares the rule; empty derives it.
 	Ownership catalog.Ownership `json:"ownership,omitempty"`
-	Archived  bool              `json:"archived,omitempty"`
+	// TaxCode sets an optional vendor-neutral tax category code on the product.
+	TaxCode  *string `json:"tax_code,omitempty"`
+	Archived bool    `json:"archived,omitempty"`
 }
 
 // UpdateProductParams changes a product's fields: an omitted field is left
@@ -76,7 +83,9 @@ type UpdateProductParams struct {
 	TierRank             catalog.Field[int]                     `json:"tier_rank,omitzero"`
 	// Ownership declares the rule; null derives it again.
 	Ownership catalog.Field[catalog.Ownership] `json:"ownership,omitzero"`
-	Archived  catalog.Field[bool]              `json:"archived,omitzero"`
+	// TaxCode sets or clears (null) the product's tax category code.
+	TaxCode  catalog.Field[string] `json:"tax_code,omitzero"`
+	Archived catalog.Field[bool]   `json:"archived,omitzero"`
 	// ExpectedRevision refuses the edit with revision_mismatch unless the
 	// product is still at this revision.
 	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
@@ -97,10 +106,10 @@ type DeleteProductParams struct {
 type ProductListParams struct {
 	PageRequest
 	IDs          []ProductID `form:"ids,comma"`
-	Keys         []string    `form:"keys"`
+	Keys         []string    `form:"keys,comma"`
 	Archived     *bool       `form:"archived"`
 	TierGroup    string      `form:"tier_group"`
-	Entitlements []string    `form:"entitlement"`
+	Entitlements []string    `form:"entitlement,comma"`
 	ForSale      *bool       `form:"for_sale"`
 }
 
@@ -140,7 +149,7 @@ type Price struct {
 
 // FixedPriceTerms are the terms used for checkout and fixed renewals.
 type FixedPriceTerms struct {
-	UnitAmount            int64                   `json:"unit_amount,string"`
+	UnitAmount            catalog.Decimal         `json:"unit_amount"`
 	CustomerAmount        *catalog.CustomerAmount `json:"customer_amount,omitempty"`
 	Quantity              *catalog.Quantity       `json:"quantity"`
 	AccessDurationHours   *int                    `json:"access_duration_hours"`
@@ -170,9 +179,19 @@ type PriceProvider struct {
 }
 
 // BuyerPrices are prices as a buyer sees them, for a host to put in its own
-// pages: ours, and the provider prices that still sell new (CCBill), naming
+// pages: ours, and the provider prices that still sell new (CCBill) when they
+// do not stand in for one of our live card prices on the same terms, naming
 // their PSP without the provider's identifiers.
 func BuyerPrices(prices []Price) []Price {
+	liveCard := make([]Price, 0, len(prices))
+	for _, p := range prices {
+		if p.Kind != catalog.PriceFixed || p.FixedPriceTerms == nil || p.Archived || p.Provider != nil || p.CustomerAmount != nil {
+			continue
+		}
+		if len(p.SellVia) == 0 || slices.Contains(p.SellVia, catalog.SellViaCard) {
+			liveCard = append(liveCard, p)
+		}
+	}
 	out := make([]Price, 0, len(prices))
 	for _, p := range prices {
 		if p.Kind != catalog.PriceFixed || p.FixedPriceTerms == nil {
@@ -182,12 +201,38 @@ func BuyerPrices(prices []Price) []Price {
 			if p.Provider.Rail != "ccbill" || p.BillingIntervalHours == nil {
 				continue
 			}
+			if !p.Archived && slices.ContainsFunc(liveCard, func(o Price) bool { return sameBuyerTerms(o, p) }) {
+				continue
+			}
 			p.Provider = &PriceProvider{PSP: p.Provider.PSP, PSPID: p.Provider.PSPID, Rail: p.Provider.Rail, AccessDurationDefault: p.Provider.AccessDurationDefault, IDs: map[string]string{}, SyncStatus: SyncStatusUnknown, Drift: []DriftField{}}
 		}
 		p.SolanaPlan = nil
 		out = append(out, p)
 	}
 	return out
+}
+
+func sameBuyerTerms(a, b Price) bool {
+	if a.ProductID != b.ProductID {
+		return false
+	}
+	if a.FixedPriceTerms == nil || b.FixedPriceTerms == nil {
+		return false
+	}
+	if a.UnitAmount != b.UnitAmount || !strings.EqualFold(string(a.Currency), string(b.Currency)) {
+		return false
+	}
+	if a.Quantity != nil || b.Quantity != nil || a.CustomerAmount != nil || b.CustomerAmount != nil {
+		return false
+	}
+	eq := func(x, y *int) bool { return x == nil && y == nil || x != nil && y != nil && *x == *y }
+	bAccess := b.AccessDurationHours
+	if b.Provider != nil && b.Provider.AccessDurationDefault {
+		bAccess = b.BillingIntervalHours
+	}
+	return eq(a.BillingIntervalHours, b.BillingIntervalHours) &&
+		eq(a.BillingIntervalMonths, b.BillingIntervalMonths) &&
+		eq(a.AccessDurationHours, bAccess)
 }
 
 // SyncStatus is whether a provider's copy of a provider price matches
@@ -269,7 +314,7 @@ type CreateProviderPriceParams struct {
 	RecurringBillingOptionID string    `json:"recurring_billing_option_id,omitempty"`
 	// Currency prices an NMI plan; USD when omitted.
 	Currency             catalog.Currency   `json:"currency,omitempty"`
-	UnitAmount           *int64             `json:"unit_amount,omitempty,string"`
+	UnitAmount           *catalog.Decimal   `json:"unit_amount,omitempty"`
 	BillingIntervalHours *int               `json:"billing_interval_hours,omitempty"`
 	AccessDurationHours  catalog.Field[int] `json:"access_duration_hours,omitzero"`
 	OneOff               bool               `json:"one_off,omitempty"`

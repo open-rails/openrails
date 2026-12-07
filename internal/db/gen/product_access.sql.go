@@ -110,22 +110,33 @@ func (q *Queries) CountLiveProductHolders(ctx context.Context, arg CountLiveProd
 const countUnpaidEngineRenewalAccess = `-- name: CountUnpaidEngineRenewalAccess :one
 SELECT count(*) FROM billing.product_access g
 WHERE g.merchant_id=$1::uuid AND g.source_type='subscription'
-  AND EXISTS (SELECT 1 FROM billing.provider_intents i
+  AND EXISTS (SELECT 1 FROM billing.actions i
     WHERE i.merchant_id=g.merchant_id AND i.intent_type='subscription_collection'
       AND i.subscription_id::text=g.source_id
       AND g.starts_at >= (i.payload->'renewal'->>'period_start')::timestamptz)
-  AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i
+  AND NOT EXISTS (SELECT 1 FROM billing.actions i
     WHERE i.merchant_id=g.merchant_id AND i.intent_type='subscription_collection'
       AND i.subscription_id::text=g.source_id AND i.status='succeeded'
       AND g.starts_at=(i.payload->'renewal'->>'period_start')::timestamptz
       AND g.granted_ends_at IS NOT DISTINCT FROM
           (i.payload->'renewal'->>'period_start')::timestamptz +
           (i.payload->'renewal'->>'access_duration_hours')::int * interval '1 hour')
+  AND NOT EXISTS (SELECT 1 FROM billing.invoices o
+    JOIN billing.invoice_lines l ON l.merchant_id=o.merchant_id AND l.invoice_id=o.id
+    WHERE o.merchant_id=g.merchant_id AND o.origin='subscription'
+      AND o.subscription_bill_kind='adjustment' AND o.source_kind='accepted_upgrade'
+      AND o.status='paid' AND o.subscription_id::text=g.source_id
+      AND l.product_id=g.product_id AND o.period_starts_at=g.starts_at
+      AND g.granted_ends_at IS NOT DISTINCT FROM
+          CASE WHEN l.provider_access_default THEN o.period_ends_at
+               WHEN l.access_duration_hours IS NOT NULL THEN o.period_starts_at + l.access_duration_hours * interval '1 hour'
+               ELSE NULL END)
 `
 
 // Initial and pre-engine history precedes the first accepted engine period.
 // Every later source grant needs its own successful accepted period, including
-// grants following a declined attempt whose later retry bought the same window.
+// grants following a declined attempt whose later retry bought the same window,
+// or a paid accepted_upgrade adjustment invoice (paid or exact-price $0).
 func (q *Queries) CountUnpaidEngineRenewalAccess(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countUnpaidEngineRenewalAccess, merchantID)
 	var count int64
@@ -1612,6 +1623,8 @@ SELECT EXISTS (
       AND pa.source_id = $5::text
       AND ($6::timestamptz IS NULL OR pa.starts_at = $6::timestamptz)
       AND pa.granted_ends_at IS NOT DISTINCT FROM $7::timestamptz
+      AND COALESCE(pa.quantity, 1) = COALESCE($8::integer, 1)
+      AND (pa.revoked_at IS NULL OR pa.revoke_reason IS DISTINCT FROM 'superseded')
 ) AS exists
 `
 
@@ -1623,6 +1636,7 @@ type ProductAccessWindowExistsParams struct {
 	SourceID   string
 	StartsAt   *time.Time
 	EndsAt     *time.Time
+	Quantity   *int32
 }
 
 // An access window is a distinct fact even when it overlaps another paid
@@ -1638,6 +1652,7 @@ func (q *Queries) ProductAccessWindowExists(ctx context.Context, arg ProductAcce
 		arg.SourceID,
 		arg.StartsAt,
 		arg.EndsAt,
+		arg.Quantity,
 	)
 	var exists bool
 	err := row.Scan(&exists)

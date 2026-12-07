@@ -154,7 +154,7 @@ FROM jsonb_to_recordset(sqlc.arg(selected)::jsonb) AS selected (incident_id uuid
 WHERE s.incident_id = selected.incident_id AND s.key = selected.key AND s.last_seen_at = selected.last_seen_at
   AND s.cleared_at IS NULL
   AND (NOT sqlc.arg(approved_wait)::boolean OR s.acted_by IS NULL OR NOT EXISTS (
-      SELECT 1 FROM billing.provider_intents p
+      SELECT 1 FROM billing.actions p
       WHERE p.merchant_id = s.merchant_id AND p.id = ANY(s.intent_ids) AND p.status <> 'succeeded'))
 RETURNING s.*;
 
@@ -186,7 +186,7 @@ FROM (SELECT f.id, f.state FROM billing.incidents f
         AND f.merchant_id IS NOT DISTINCT FROM sqlc.narg(merchant_id)::uuid AND f.psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid
         AND NOT EXISTS (
             SELECT 1 FROM billing.incident_items i
-            JOIN billing.provider_intents p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
+            JOIN billing.actions p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
             WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded')
       FOR UPDATE) o
 WHERE n.id = o.id AND n.state <> 'resolved'
@@ -206,7 +206,7 @@ WHERE n.id = sqlc.arg(id)::uuid AND n.merchant_id IS NOT DISTINCT FROM sqlc.narg
   AND (n.state = 'open' OR (sqlc.arg(state)::text = 'resolved' AND n.state = 'dismissed'))
   AND (sqlc.narg(resolved_by)::text IS NOT NULL OR sqlc.arg(state)::text <> 'resolved' OR NOT EXISTS (
       SELECT 1 FROM billing.incident_items i
-      JOIN billing.provider_intents p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
+      JOIN billing.actions p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
       WHERE i.incident_id = n.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded'))
 RETURNING *;
 
@@ -252,6 +252,7 @@ SELECT * FROM billing.incidents n
 WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid
   AND n.state = COALESCE(sqlc.narg(state)::text, 'open')
   AND (sqlc.narg(type)::text IS NULL OR n.type = sqlc.narg(type)::text OR (right(sqlc.narg(type)::text, 2) = '.*' AND n.type LIKE left(sqlc.narg(type)::text, -1) || '%'))
+  AND (sqlc.narg(exclude_types)::text[] IS NULL OR NOT (n.type = ANY(sqlc.narg(exclude_types)::text[])))
   AND (sqlc.narg(severity)::text IS NULL OR n.severity = sqlc.narg(severity)::text)
   AND (sqlc.narg(psp_id)::uuid IS NULL OR n.psp_id = sqlc.narg(psp_id)::uuid)
   AND (sqlc.arg(include_snoozed)::boolean OR n.state <> 'open' OR n.snoozed_until IS NULL OR n.snoozed_until <= sqlc.arg(now)::timestamptz)
@@ -283,6 +284,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- Named incidents of one scope, open or closed, in the list's order.
 SELECT * FROM billing.incidents n
 WHERE n.id = ANY(sqlc.arg(ids)::uuid[]) AND n.merchant_id IS NOT DISTINCT FROM sqlc.narg(merchant_id)::uuid
+  AND (sqlc.narg(exclude_types)::text[] IS NULL OR NOT (n.type = ANY(sqlc.narg(exclude_types)::text[])))
 ORDER BY CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id;
 
 -- name: TallyIncidentItems :many
@@ -353,12 +355,6 @@ WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid AND n.type = sqlc.arg(type)::t
   AND i.cleared_at IS NULL
 ORDER BY i.key;
 
--- name: ListOpenIncidentsOfType :many
-SELECT * FROM billing.incidents
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND type = sqlc.arg(type)::text AND state = 'open'
-ORDER BY subject, id
-LIMIT sqlc.arg(row_limit)::int;
-
 -- name: IncidentGroup :one
 -- The open incidents of a type on a PSP that need a person: how many, and the
 -- gravest severity among them ('' when none). A grouped type's notice.
@@ -406,13 +402,13 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND intent_ids @> ARRAY[sqlc.arg
 
 -- name: IntentStatuses :many
 -- The statuses of the merchant's operations ids names.
-SELECT id, status FROM billing.provider_intents
+SELECT id, status FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: ShareIntentStatuses :many
 -- IntentStatuses, each row locked against its outcome until the transaction
 -- ends: an outcome recorded before is seen, one recorded after waits.
-SELECT id, status FROM billing.provider_intents
+SELECT id, status FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY id
 FOR SHARE;

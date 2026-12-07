@@ -51,14 +51,16 @@ func sqlcDB(ctx context.Context, admin string) error {
 	return nil
 }
 
-// released checks that from v1.0.0 every migration file the latest release
-// shipped is unchanged: a schema change is a new migration. Before it a
-// schema change edits 0001 and databases are rebuilt.
-func released(ctx context.Context) error {
-	const first = "v1.0.0"
+// baseline is the first release whose migrations never change: from it a
+// schema change is a new migration, applied in place.
+const baseline = "v0.290.0"
+
+// latestRelease is the newest release tag on origin, fetched, or "" when none
+// is baseline or later.
+func latestRelease(ctx context.Context) (string, error) {
 	out, err := exec.CommandContext(ctx, "git", "ls-remote", "--tags", "--refs", "origin", "refs/tags/v*").Output()
 	if err != nil {
-		return fmt.Errorf("git ls-remote: %w", err)
+		return "", fmt.Errorf("git ls-remote: %w", err)
 	}
 	latest := ""
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -67,15 +69,29 @@ func released(ctx context.Context) error {
 			latest = tag
 		}
 	}
-	if semver.Compare(latest, first) < 0 {
-		fmt.Printf("No release from %s on; nothing to compare.\n", first)
-		return nil
+	if semver.Compare(latest, baseline) < 0 {
+		return "", nil
 	}
 	if err := exec.CommandContext(ctx, "git", "fetch", "--quiet", "--no-tags", "--depth=1", "origin", "refs/tags/"+latest+":refs/tags/"+latest).Run(); err != nil {
-		return fmt.Errorf("fetch %s: %w", latest, err)
+		return "", fmt.Errorf("fetch %s: %w", latest, err)
+	}
+	return latest, nil
+}
+
+// released checks that every migration file the latest release shipped,
+// PostgreSQL's and the event store's, is unchanged: a schema change is a new
+// migration.
+func released(ctx context.Context) error {
+	latest, err := latestRelease(ctx)
+	if err != nil {
+		return err
+	}
+	if latest == "" {
+		fmt.Printf("No release from %s on; nothing to compare.\n", baseline)
+		return nil
 	}
 	// Added files are new migrations; anything else touches a released one.
-	changed, err := exec.CommandContext(ctx, "git", "diff", "--name-only", "--diff-filter=a", latest, "HEAD", "--", migrations).Output()
+	changed, err := exec.CommandContext(ctx, "git", "diff", "--name-only", "--diff-filter=a", latest, "HEAD", "--", migrations, storeMigrations).Output()
 	if err != nil {
 		return err
 	}

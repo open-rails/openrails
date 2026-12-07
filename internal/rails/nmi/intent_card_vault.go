@@ -22,8 +22,8 @@ import (
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-// intents.TypeNMICardVault vaults a card the server itself received (card_entry:
-// server). The card is never stored, so the write cannot be replayed: the
+// intents.TypeNMICardVault vaults a card the server itself received (under
+// deployment pci_compliance: saq_d). The card is never stored, so the write cannot be replayed: the
 // cardVaultSettle is how long a vault the gateway does not show may still be
 // arriving: past the gateway's own mutation deadline. cardVaultAttendance is
 // how long the request that carried the card has the operation to itself
@@ -57,13 +57,13 @@ func NewNMICardVaultHandler(d *db.DB, resolver NMIClientResolver, store *intents
 func (h *NMICardVaultHandler) Type() string                         { return intents.TypeNMICardVault }
 func (h *NMICardVaultHandler) Backoff(attempts int32) time.Duration { return h.Policy.Delay(attempts) }
 func (h *NMICardVaultHandler) PruneTerminalPayload() bool           { return true }
-func (h *NMICardVaultHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *NMICardVaultHandler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	return h.advance(ctx, intent, false)
 }
-func (h *NMICardVaultHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *NMICardVaultHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	return h.advance(ctx, intent, true)
 }
-func (h *NMICardVaultHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *NMICardVaultHandler) CheckRelevance(context.Context, gen.BillingAction) (intents.Relevance, error) {
 	return intents.StillRelevant(), nil
 }
 
@@ -74,7 +74,7 @@ func reenterCard(reason string) intents.Outcome {
 	return intents.TerminalWithEvidence(reason, map[string]any{"retokenize": true})
 }
 
-func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingProviderIntent, verifying bool) intents.Outcome {
+func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingAction, verifying bool) intents.Outcome {
 	var payload intents.NMICardVaultPayload
 	if err := json.Unmarshal(intent.Payload, &payload); err != nil || payload.PaymentMethodID == uuid.Nil || !payload.Card.Complete() {
 		return intents.Terminal("nmi card vault payload is incomplete")
@@ -123,9 +123,14 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 			return intents.Parked("card vault progress store not wired")
 		}
 		submitted := h.now()
-		if err := h.Store.RecordProgress(ctx, intent.ID, map[string]any{"submitted_at": submitted}); err != nil {
+		first, err := h.Store.RecordProgressIfAbsent(ctx, intent.ID, "submitted_at", submitted)
+		if err != nil {
 			card.Zero()
 			return intents.Retryable("record card vault submission boundary: " + err.Error())
+		}
+		if !first {
+			card.Zero()
+			return intents.Ambiguous("card vault submission boundary already recorded; reconcile via vault read")
 		}
 		progress.SubmittedAt = &submitted
 		created, err := client.CreateCustomerVaultFromCard(ctx, vault, billingEntry, billing, card)

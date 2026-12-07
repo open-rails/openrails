@@ -39,6 +39,7 @@ type runtimeBinding struct {
 	notices  NoticeDestinations
 	events   *eventstore.Store
 	usage    UsageLedger
+	taxCalc  billing.TaxCalculator
 }
 
 // NoticeDestinations say whether a merchant's customers of an issuer have a
@@ -108,7 +109,7 @@ type MerchantConfig interface {
 	MerchantMessages(ctx context.Context, id billing.MerchantID) (billing.MessageSettings, error)
 	// StoredCurrencies are the units the merchant's document declares in its
 	// file or Vault now, read past any cache: what another replica wrote.
-	StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]billing.MerchantCurrency, error)
+	StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]billing.PricingUnit, error)
 	// MerchantNotifications is where the merchant document sends its
 	// customers' notices; nil when it names nowhere.
 	MerchantNotifications(ctx context.Context, id billing.MerchantID) (*billing.NotificationsConfig, error)
@@ -162,19 +163,54 @@ func (d *DB) MerchantConfig() MerchantConfig {
 	return d.river.config
 }
 
-// MerchantConfigOf is the merchant configuration bound to the DB whose
-// transaction q runs in; nil outside one.
+// SetTaxCalculator binds the host-supplied external TaxCalculator to d and
+// every transaction handle derived from it.
+func (d *DB) SetTaxCalculator(calc billing.TaxCalculator) {
+	if d == nil {
+		return
+	}
+	if d.river == nil {
+		d.river = &runtimeBinding{}
+	}
+	d.river.mu.Lock()
+	defer d.river.mu.Unlock()
+	d.river.taxCalc = calc
+}
+
+// TaxCalculator returns the bound external TaxCalculator, or nil when none is wired.
+func (d *DB) TaxCalculator() billing.TaxCalculator {
+	if d == nil || d.river == nil {
+		return nil
+	}
+	d.river.mu.RLock()
+	defer d.river.mu.RUnlock()
+	return d.river.taxCalc
+}
+
+// MerchantConfigOf is the merchant configuration bound to the DB q runs on,
+// in a transaction or on its pool; nil when none is bound. It lives outside
+// Postgres, so a read outside a transaction (a quote) reads it too.
 func MerchantConfigOf(q *gen.Queries) MerchantConfig {
 	if q == nil {
 		return nil
 	}
-	tx, ok := q.DBTX().(schemaTx)
-	if !ok || tx.river == nil {
+	h := q.DBTX()
+	if s, ok := h.(schemaDBTX); ok {
+		h = s.inner
+	}
+	var binding *runtimeBinding
+	switch h := h.(type) {
+	case schemaTx:
+		binding = h.river
+	case pooledDBTX:
+		binding = h.river
+	}
+	if binding == nil {
 		return nil
 	}
-	tx.river.mu.RLock()
-	defer tx.river.mu.RUnlock()
-	return tx.river.config
+	binding.mu.RLock()
+	defer binding.mu.RUnlock()
+	return binding.config
 }
 
 // ErrRiverTablesMissing reports a River schema that was never migrated.
@@ -338,6 +374,42 @@ func DeleteRiverJobWith(ctx context.Context, q *gen.Queries, id int64) error {
 	}
 	_, err = inserter.JobDeleteTx(ctx, tx, id)
 	return err
+}
+
+// GetRiverJobWith loads one River job by id in the transaction q runs in.
+func GetRiverJobWith(ctx context.Context, q *gen.Queries, id int64) (*rivertype.JobRow, error) {
+	inserter, tx, err := riverWith(q)
+	if err != nil {
+		return nil, err
+	}
+	getter, ok := inserter.(interface {
+		JobGetTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error)
+	})
+	if !ok {
+		return nil, ErrNoRiverProducer
+	}
+	return getter.JobGetTx(ctx, tx, id)
+}
+
+// CancelRiverJobWith cancels a River job in the transaction q runs in.
+func CancelRiverJobWith(ctx context.Context, q *gen.Queries, id int64) (*rivertype.JobRow, error) {
+	inserter, tx, err := riverWith(q)
+	if err != nil {
+		return nil, err
+	}
+	canceler, ok := inserter.(interface {
+		JobCancelTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error)
+	})
+	if ok {
+		return canceler.JobCancelTx(ctx, tx, id)
+	}
+	row, err := inserter.JobDeleteTx(ctx, tx, id)
+	if err != nil || row == nil {
+		return row, err
+	}
+	deleted := *row
+	deleted.State = rivertype.JobStateCancelled
+	return &deleted, nil
 }
 
 // InsertManyRiverJobsWith enqueues params in one batch in the transaction q

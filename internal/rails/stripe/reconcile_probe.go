@@ -5,14 +5,13 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // SubscriptionProber wraps the per-subscription Stripe read
 // (GET /v1/subscriptions/{id}?expand[]=latest_invoice) as a snapshot source.
 type SubscriptionProber struct {
-	Prober *subscriptions.HTTPStripeLivenessProber
+	Prober *HTTPStripeLivenessProber
 }
 
 func (p *SubscriptionProber) ProbeSubscription(ctx context.Context, subj reconcile.ProbeSubject) (*reconcile.RemoteSnapshot, error) {
@@ -26,5 +25,5 @@ func (p *SubscriptionProber) ProbeSubscription(ctx context.Context, subj reconci
 	if err != nil {
 		return nil, err
 	}
-	return reconcile.StripeSnapshotFromLiveness(subj.RailSubscriptionID, rec, reconcile.ProbeObservedAt(subj)), nil
+	return StripeSnapshotFromLiveness(subj.RailSubscriptionID, rec, reconcile.ProbeObservedAt(subj)), nil
 }

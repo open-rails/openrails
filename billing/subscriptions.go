@@ -6,8 +6,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// SubscriptionStatus is a subscription's lifecycle state: whether it will
-// rebill.
+// SubscriptionStatus is a subscription's lifecycle state.
 type SubscriptionStatus string
 
 const (
@@ -20,36 +19,10 @@ const (
 	SubscriptionUnverified SubscriptionStatus = "unverified"
 )
 
-// SubscriptionState is a subscription's status as a merchant reads it: its
-// stored status, a canceled one split by whether its paid access still runs.
-type SubscriptionState string
-
-const (
-	// SubscriptionStateActive renews (status active).
-	SubscriptionStateActive SubscriptionState = "active"
-	// SubscriptionStateOverdue: a renewal declined and its retries run
-	// (past_due).
-	SubscriptionStateOverdue SubscriptionState = "overdue"
-	// SubscriptionStateNeedsPaymentMethod: retries wait for a new card
-	// (awaiting_method).
-	SubscriptionStateNeedsPaymentMethod SubscriptionState = "needs_payment_method"
-	// SubscriptionStateEnding: canceled, its paid access running to the
-	// period's end (CancelScheduled).
-	SubscriptionStateEnding SubscriptionState = "ending"
-	// SubscriptionStateEnded: canceled, its access over or its end unknown;
-	// CancelType says why.
-	SubscriptionStateEnded SubscriptionState = "ended"
-	// SubscriptionStateUnconfirmed: its provider has not confirmed it yet
-	// (unverified); its access is kept.
-	SubscriptionStateUnconfirmed SubscriptionState = "unconfirmed"
-	// SubscriptionStatePending waits for its first payment (pending).
-	SubscriptionStatePending SubscriptionState = "pending"
-)
-
-// SubscriptionStates is every SubscriptionState.
-func SubscriptionStates() []SubscriptionState {
-	return []SubscriptionState{SubscriptionStateActive, SubscriptionStateOverdue, SubscriptionStateNeedsPaymentMethod,
-		SubscriptionStateEnding, SubscriptionStateEnded, SubscriptionStateUnconfirmed, SubscriptionStatePending}
+// SubscriptionStatuses is every SubscriptionStatus.
+func SubscriptionStatuses() []SubscriptionStatus {
+	return []SubscriptionStatus{SubscriptionActive, SubscriptionPastDue, SubscriptionAwaitingMethod,
+		SubscriptionUnverified, SubscriptionPending, SubscriptionCanceled}
 }
 
 // SubscriptionSort orders a subscription list. Each order has one direction;
@@ -82,9 +55,10 @@ type SubscriptionListParams struct {
 	IDs        []SubscriptionID   `form:"ids,comma"`
 	CustomerID CustomerID         `form:"customer_id"`
 	Status     SubscriptionStatus `form:"status"`
-	// State keeps the subscriptions in that state as of now.
-	State     SubscriptionState `form:"state"`
-	ProductID ProductID         `form:"product_id"`
+	// CancelAtPeriodEnd keeps subscriptions scheduled to cancel at the end of
+	// their current period (true) or not (false).
+	CancelAtPeriodEnd *bool     `form:"cancel_at_period_end"`
+	ProductID         ProductID `form:"product_id"`
 	// Dunning keeps the subscriptions in dunning: past_due or
 	// awaiting_method, each with its Dunning.
 	Dunning bool             `form:"dunning"`
@@ -136,6 +110,9 @@ type Subscription struct {
 	// Quantity is the seats of a per-seat price: each period bills the unit
 	// amount times Quantity. Null unless the price is sold per seat.
 	Quantity *int `json:"quantity"`
+	// Items are the live recurring items billed together on this subscription
+	// (the primary item at position 0 plus any add-on items).
+	Items []SubscriptionItem `json:"items,omitempty"`
 	// MRR is what the subscription adds to monthly recurring revenue, with
 	// its scheduled change; the merchant routes fill it, the customer's own
 	// routes leave it null.
@@ -147,8 +124,9 @@ type Subscription struct {
 	Rail               Rail               `json:"rail"`
 	RailSubscriptionID *string            `json:"rail_subscription_id"`
 	Status             SubscriptionStatus `json:"status"`
-	// State is its status as a merchant reads it, as of the read.
-	State SubscriptionState `json:"state"`
+	// CancelAtPeriodEnd is true when the subscription is scheduled to cancel at
+	// CurrentPeriodEndsAt while remaining active until then.
+	CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
 	// Terms are what it bills each cycle; null while neither its provider nor
 	// its price states them.
 	Terms *SubscriptionTerms `json:"terms"`
@@ -179,7 +157,7 @@ type Subscription struct {
 	// CancelPortalURL is where the customer cancels when CancelMode is
 	// external_portal (rails that keep cancellation on their own site).
 	CancelPortalURL *string `json:"cancel_portal_url,omitempty"`
-	// Access summarizes the premium access this subscription grants; the self
+	// Access summarizes the paid access this subscription grants; the self
 	// routes fill it.
 	Access *SubscriptionAccess `json:"access,omitempty"`
 	// NextAction is set only on the answer to an action that asks for the
@@ -191,17 +169,137 @@ type Subscription struct {
 	UpdatedAt  time.Time   `json:"updated_at"`
 }
 
+// MaxSubscriptionItems is the maximum number of live recurring items a single
+// subscription may hold (its primary item plus add-ons).
+const MaxSubscriptionItems = 25
+
+// SubscriptionItem is one recurring item billed on a subscription (its primary
+// plan at position 0 or an add-on item).
+type SubscriptionItem struct {
+	ID        SubscriptionItemID `json:"id"`
+	Position  int                `json:"position"`
+	IsPrimary bool               `json:"is_primary"`
+	ProductID ProductID          `json:"product_id"`
+	// PriceID is what this item bills; null only on a primary item of a
+	// provider-run subscription whose source did not record the price.
+	PriceID *PriceID `json:"price_id"`
+	// Quantity is the seats of a per-seat price; null unless sold per seat.
+	Quantity *int `json:"quantity"`
+	// RailItemID is the provider subscription item identifier on provider-owned
+	// Stripe subscriptions; null otherwise.
+	RailItemID *string `json:"rail_item_id,omitempty"`
+	// ScheduledChange is the item-level change waiting for the next renewal, or
+	// null when none is scheduled.
+	ScheduledChange *ScheduledItemChange `json:"scheduled_change,omitempty"`
+	Price           *Price               `json:"price,omitempty"`
+	Product         *ProductSummary      `json:"product,omitempty"`
+	CreatedAt       time.Time            `json:"created_at"`
+	UpdatedAt       time.Time            `json:"updated_at"`
+}
+
+// ScheduledItemChange is a change waiting for the next renewal on one
+// subscription item: a price change, a seat-count change, or a scheduled
+// removal (Remove == true, non-primary items only).
+type ScheduledItemChange struct {
+	PriceID     *PriceID        `json:"price_id,omitempty"`
+	Quantity    *int            `json:"quantity,omitempty"`
+	Remove      bool            `json:"remove,omitempty"`
+	EffectiveAt time.Time       `json:"effective_at"`
+	CreatedAt   time.Time       `json:"created_at"`
+	Price       *Price          `json:"price,omitempty"`
+	Product     *ProductSummary `json:"product,omitempty"`
+}
+
+// AddSubscriptionItemParams adds a recurring add-on item to an active engine
+// subscription. ProrationBehavior defaults to "create_prorations" (customer
+// prorated charge now); merchant staff may pass "none" to add the item now
+// with $0 charged until the next renewal.
+type AddSubscriptionItemParams struct {
+	PriceID           PriceID `json:"price_id"`
+	Quantity          *int    `json:"quantity,omitempty"`
+	ProrationBehavior string  `json:"proration_behavior,omitempty"`
+	Reason            string  `json:"reason,omitempty"`
+}
+
+// UpdateSubscriptionItemParams updates a live subscription item's price,
+// quantity, or scheduled change. Effective is "now" or "period_end" (defaults
+// to "now" for customer increases/upgrades and "period_end" for decreases,
+// downgrades, and staff changes unless ProrationBehavior is "none").
+type UpdateSubscriptionItemParams struct {
+	PriceID               *PriceID `json:"price_id,omitempty"`
+	Quantity              *int     `json:"quantity,omitempty"`
+	Effective             string   `json:"effective,omitempty"`
+	ProrationBehavior     string   `json:"proration_behavior,omitempty"`
+	CancelScheduledChange bool     `json:"cancel_scheduled_change,omitempty"`
+	Reason                string   `json:"reason,omitempty"`
+}
+
+// RemoveSubscriptionItemParams removes a non-primary subscription item.
+// Effective defaults to "period_end"; staff may pass "now" (and optionally
+// RevokeAccess) to remove immediately without a cash refund.
+type RemoveSubscriptionItemParams struct {
+	Effective    string `form:"effective" json:"effective,omitempty"`
+	RevokeAccess bool   `form:"revoke_access" json:"revoke_access,omitempty"`
+	Reason       string `form:"reason" json:"reason,omitempty"`
+}
+
+// PreviewSubscriptionItemChangeParams dry-runs an add, update, or remove
+// mutation without writing to the database.
+type PreviewSubscriptionItemChangeParams struct {
+	Action            string              `json:"action"`
+	ItemID            *SubscriptionItemID `json:"item_id,omitempty"`
+	PriceID           *PriceID            `json:"price_id,omitempty"`
+	Quantity          *int                `json:"quantity,omitempty"`
+	Effective         string              `json:"effective,omitempty"`
+	ProrationBehavior string              `json:"proration_behavior,omitempty"`
+}
+
+// SubscriptionItemChange is the result of adding, updating, or removing a
+// subscription item.
+type SubscriptionItemChange struct {
+	Status           string              `json:"status"`
+	Effective        string              `json:"effective"`
+	SubscriptionID   SubscriptionID      `json:"subscription_id"`
+	ItemID           *SubscriptionItemID `json:"item_id,omitempty"`
+	Item             *SubscriptionItem   `json:"item,omitempty"`
+	Rail             Rail                `json:"rail"`
+	NextAction       *NextAction         `json:"next_action,omitempty"`
+	TransactionID    *string             `json:"transaction_id,omitempty"`
+	Currency         catalog.Currency    `json:"currency"`
+	AmountDueNow     catalog.Decimal     `json:"amount_due_now"`
+	TaxAmount        catalog.Decimal     `json:"tax_amount,omitempty"`
+	NextChargeAmount catalog.Decimal     `json:"next_charge_amount"`
+	NextChargeDate   *time.Time          `json:"next_charge_date,omitempty"`
+	Message          string              `json:"message,omitempty"`
+}
+
+// SubscriptionItemChangePreview is the read-only quote for a subscription item
+// add, update, or remove operation.
+type SubscriptionItemChangePreview struct {
+	Effective        string              `json:"effective"`
+	ItemID           *SubscriptionItemID `json:"item_id,omitempty"`
+	PriceID          *PriceID            `json:"price_id,omitempty"`
+	Quantity         *int                `json:"quantity,omitempty"`
+	Rail             Rail                `json:"rail"`
+	Currency         catalog.Currency    `json:"currency"`
+	AmountDueNow     catalog.Decimal     `json:"amount_due_now"`
+	TaxAmount        catalog.Decimal     `json:"tax_amount,omitempty"`
+	NextChargeAmount catalog.Decimal     `json:"next_charge_amount"`
+	NextChargeDate   *time.Time          `json:"next_charge_date,omitempty"`
+	Message          string              `json:"message,omitempty"`
+}
+
 // SubscriptionTerms are what a subscription bills each cycle for all its
 // seats: the terms its provider states (a read of the provider records them),
 // else its price's. Exactly one interval is set. MonthlyAmount is Amount over
 // a month, as MRR counts it: per calendar month, a week 52/12 to a month,
 // other hours 730.485 to a month.
 type SubscriptionTerms struct {
-	Amount         int64                   `json:"amount,string"`
+	Amount         catalog.Decimal         `json:"amount"`
 	Currency       catalog.Currency        `json:"currency"`
 	IntervalMonths *int                    `json:"interval_months"`
 	IntervalHours  *int                    `json:"interval_hours"`
-	MonthlyAmount  int64                   `json:"monthly_amount,string"`
+	MonthlyAmount  catalog.Decimal         `json:"monthly_amount"`
 	Source         SubscriptionTermsSource `json:"source"`
 }
 
@@ -220,7 +318,7 @@ const (
 // currency. A pending subscription and one that has ended add zero; one
 // canceled at period end adds its MRR until the end.
 type SubscriptionMRR struct {
-	Amount   int64            `json:"amount,string"`
+	Amount   catalog.Decimal  `json:"amount"`
 	Currency catalog.Currency `json:"currency"`
 	// Scheduled is the change waiting for a date, or null.
 	Scheduled *ScheduledMRR `json:"scheduled"`
@@ -245,7 +343,7 @@ const (
 // Amount is the change: negative for churn and contraction.
 type ScheduledMRR struct {
 	Kind        ScheduledMRRKind `json:"kind"`
-	Amount      int64            `json:"amount,string"`
+	Amount      catalog.Decimal  `json:"amount"`
 	EffectiveAt time.Time        `json:"effective_at"`
 }
 
@@ -313,14 +411,14 @@ type SubscriptionDunning struct {
 	LastFailureReason *DeclineReason `json:"last_failure_reason"`
 	// Amount and Currency are the renewal being collected, at its price for
 	// its seats; both null when the price is unknown.
-	Amount   *int64            `json:"amount,string"`
+	Amount   *catalog.Decimal  `json:"amount"`
 	Currency *catalog.Currency `json:"currency"`
 	// Resumed marks a renewal missed while OpenRails was not collecting: its
 	// attempts draw on the merchant's resumed_attempts_per_day.
 	Resumed bool `json:"resumed"`
 }
 
-// SubscriptionAccess is how a customer currently holds premium access: Kind
+// SubscriptionAccess is how a customer currently holds paid access: Kind
 // is subscription (the subscription itself) or entitlement (a standing
 // entitlement window, e.g. a one-off purchase or an admin grant). SourceID is
 // the source's own wire id: a SubscriptionID for a subscription or grace

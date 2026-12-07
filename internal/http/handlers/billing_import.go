@@ -8,7 +8,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 )
 
-// ImportDeclaredBilling handles POST /v1/merchant/billing-import: the HTTP door to
+// ImportDeclaredBilling handles POST /v1/billing-import: the HTTP door to
 // billingimport.Import (Client.ImportBilling's body and result). The merchant
 // is the credential's. A book is a batch keyed by source ids; the body cap
 // bounds a batch.

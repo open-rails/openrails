@@ -30,10 +30,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// readMerchantConfig is GET /v1/merchant/configuration as alpha's staff
+// readMerchantConfig is GET /v1/configuration as alpha's staff
 // read it.
 func readMerchantConfig(ctx context.Context, a *authorityWorld) (map[string]any, error) {
-	status, raw, err := a.do(ctx, http.MethodGet, "/v1/merchant/configuration", a.alphaKey.Secret, nil)
+	status, raw, err := a.do(ctx, http.MethodGet, "/v1/configuration", a.alphaKey.Secret, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -106,14 +106,24 @@ func writeVaultDoc(t *testing.T, a *authorityWorld, name string, data map[string
 }
 
 // editVaultDoc rewrites alpha's document name in Vault directly with edit,
-// announces it, and returns its version.
+// announces it, and returns its version. Something has written it: OpenRails
+// writes none until a configuration edit (servedMerchantDoc).
 func editVaultDoc(t *testing.T, a *authorityWorld, name string, edit func(map[string]any)) int64 {
 	t.Helper()
 	held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", name))
 	require.NoError(t, err)
+	require.NotNil(t, held, "alpha's %s document is not in Vault", name)
 	data := held.Data["data"].(map[string]any)
 	edit(data)
 	return writeVaultDoc(t, a, name, data)
+}
+
+// servedMerchantDoc has OpenRails write alpha's merchant document to Vault
+// with a configuration edit, which then serves.
+func servedMerchantDoc(t *testing.T, a *authorityWorld) {
+	t.Helper()
+	status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"display_name": "Alpha"})
+	require.Equal(t, http.StatusOK, status, string(raw))
 }
 
 // vaultVersion is the newest version Vault holds of alpha's document name.
@@ -223,6 +233,19 @@ func timedEdit(t *testing.T, a *authorityWorld, method, path string, body any) (
 	return response.StatusCode, raw, response.Header.Get("Retry-After"), time.Since(started)
 }
 
+// configurationActions are the states of alpha's configuration actions, in
+// the order they were admitted: a scenario compares what its own edits add,
+// whatever its world's setup admitted.
+func configurationActions(t *testing.T, a *authorityWorld) []string {
+	t.Helper()
+	rows, err := a.pool.Query(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+
+		" WHERE merchant_id = $1 AND kind = 'configuration_change' ORDER BY admission_sequence", a.alpha.MerchantID().UUID())
+	require.NoError(t, err)
+	states, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	return states
+}
+
 func TestMerchantConfigEdits(t *testing.T) {
 	t.Run("OR-J06-S143/day-settings-past-3650-days-are-refused-and-3650-is-accepted", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
@@ -230,25 +253,25 @@ func TestMerchantConfigEdits(t *testing.T) {
 			field   string
 			invalid int
 		}{
-			{"arrears_grace_days", 3651},
 			// Days past a time.Duration's range would wrap negative.
 			{"reprice_notice_window_days", 200_000},
 			{"delinquency_grace_days", 3651},
 		} {
 			patch := func(days int) map[string]any {
 				if tc.field == "delinquency_grace_days" {
-					return map[string]any{"billing_policy": map[string]any{tc.field: days}}
+					return map[string]any{"usage_billing": map[string]any{"billing_day": 1, "currencies": []any{
+						map[string]any{"currency": "USD", "credit_limit": "0", tc.field: days}}}}
 				}
 				return map[string]any{tc.field: days}
 			}
 			before := merchantConfigState(t, a)
-			status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, patch(tc.invalid))
+			status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, patch(tc.invalid))
 			require.Equal(t, http.StatusBadRequest, status, "%s=%d: %s", tc.field, tc.invalid, raw)
 			require.Contains(t, string(raw), `"code":"invalid_param"`)
 			require.Contains(t, string(raw), tc.field)
 			require.Equal(t, before, merchantConfigState(t, a), "a refused edit changes nothing")
 
-			status, raw = a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, patch(3650))
+			status, raw = a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, patch(3650))
 			require.Equal(t, http.StatusOK, status, "%s=3650: %s", tc.field, raw)
 			require.Contains(t, string(raw), `"`+tc.field+`":3650`)
 		}
@@ -312,15 +335,15 @@ func TestMerchantConfigEdits(t *testing.T) {
 
 		// Vault answers nothing.
 		gate.hold(func(*http.Request) bool { return true })
-		refused(http.MethodPatch, "/v1/merchant/configuration", map[string]any{"display_name": "Recovered shop"})
+		refused(http.MethodPatch, "/v1/configuration", map[string]any{"display_name": "Recovered shop"})
 		gate.release()
 
 		// Vault answers reads but no write.
 		gate.hold(func(r *http.Request) bool { return r.Method != http.MethodGet })
-		refused(http.MethodPatch, "/v1/merchant/configuration", map[string]any{"display_name": "Recovered shop"})
+		refused(http.MethodPatch, "/v1/configuration", map[string]any{"display_name": "Recovered shop"})
 		gate.release()
 
-		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"display_name": "Recovered shop"})
+		status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"display_name": "Recovered shop"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, "Recovered shop", merchantConfigState(t, a)["display_name"])
 	})
@@ -340,11 +363,11 @@ func TestMerchantConfigEdits(t *testing.T) {
 		// Each gives a field a value of the wrong type, so neither decodes;
 		// no served revision changes.
 		writeVaultDoc(t, a, "psps/newpsp", map[string]any{"rail": "stripe", "environment": "test", "account_id": "acct_new", "archived": "maybe", "secrets": map[string]any{"secret_key": "sk_test_new"}})
-		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"premium_renewed": map[string]any{"enabled": "yes"}}})
+		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"subscription_renewed": map[string]any{"enabled": "yes"}}})
 		eventuallyRefused(t, a, "messages", "psps/newpsp")
 		served()
 
-		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"premium_renewed": map[string]any{"enabled": true}}})
+		writeVaultDoc(t, a, "messages", map[string]any{"events": map[string]any{"subscription_renewed": map[string]any{"enabled": true}}})
 		eventuallyRefused(t, a, "psps/newpsp")
 
 		_, err = a.deps.Vault.Logical().DeleteWithContext(t.Context(), vaultDocPath(a, "metadata", "psps/newpsp"))
@@ -356,7 +379,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 
 	t.Run("OR-J06-S147/a-refused-merchant-document-is-replaced-only-by-an-edit-naming-its-revision", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
-		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"billing_period_boundary": "calendar_month"})
+		status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"billing_period_boundary": "calendar_month"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 
 		for _, bad := range []struct {
@@ -381,8 +404,8 @@ func TestMerchantConfigEdits(t *testing.T) {
 				method, path string
 				body         map[string]any
 			}{
-				{http.MethodPatch, "/v1/merchant/configuration", map[string]any{"display_name": "Merged"}},
-				{http.MethodPatch, "/v1/merchant/configuration", map[string]any{"expected_revision": served["revision"], "display_name": "Stale"}},
+				{http.MethodPatch, "/v1/configuration", map[string]any{"display_name": "Merged"}},
+				{http.MethodPatch, "/v1/configuration", map[string]any{"expected_revision": served["revision"], "display_name": "Stale"}},
 			} {
 				status, raw := a.request(t, edit.method, edit.path, a.alphaKey.Secret, edit.body)
 				require.Equal(t, http.StatusConflict, status, "%s: %s %s: %s", bad.name, edit.method, edit.path, raw)
@@ -391,7 +414,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 			}
 			require.Equal(t, refused, vaultVersion(t, a, "merchant"), "%s: the refused revision is still the newest", bad.name)
 
-			status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"expected_revision": refused, "display_name": "Replaced " + bad.name})
+			status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"expected_revision": refused, "display_name": "Replaced " + bad.name})
 			require.Equal(t, http.StatusOK, status, "%s: %s", bad.name, raw)
 			var replaced map[string]any
 			require.NoError(t, json.Unmarshal(raw, &replaced))
@@ -411,7 +434,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		a, _ := newPSPWorld(t, func(w *world) { w.deps.Logger = slog.New(slog.NewJSONHandler(logs, nil)) })
 		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
-		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"billing_period_boundary": "calendar_month"})
+		status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"billing_period_boundary": "calendar_month"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		ignored := func() map[string]billing.Incident {
 			t.Helper()
@@ -452,7 +475,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
-		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"billing_period_boundary": "calendar_month"})
+		status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"billing_period_boundary": "calendar_month"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		notServed := func(name string) billing.Incident {
 			t.Helper()
@@ -500,6 +523,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		var gate *vaultGate
 		a, _ := newPSPWorld(t, func(w *world) { gate = gateVault(t, w) })
 		before := merchantConfigState(t, a)
+		spent := configurationActions(t, a)
 		var wrote atomic.Bool
 		gate.hold(func(r *http.Request) bool {
 			if r.Method != http.MethodGet {
@@ -508,7 +532,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 			}
 			return wrote.Load()
 		})
-		status, raw, _, _ := timedEdit(t, a, http.MethodPatch, "/v1/merchant/configuration", map[string]any{"billing_period_boundary": "calendar_month"})
+		status, raw, _, _ := timedEdit(t, a, http.MethodPatch, "/v1/configuration", map[string]any{"billing_period_boundary": "calendar_month"})
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		gate.release()
 
@@ -516,11 +540,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		held, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), vaultDocPath(a, "data", "merchant"))
 		require.NoError(t, err)
 		require.Equal(t, "calendar_month", held.Data["data"].(map[string]any)["billing_period_boundary"])
-		rows, err := a.pool.Query(t.Context(), "SELECT state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" WHERE merchant_id=$1 AND kind='configuration_change'", a.alpha.MerchantID().UUID())
-		require.NoError(t, err)
-		states, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		require.NoError(t, err)
-		require.Equal(t, []string{"succeeded"}, states)
+		require.Equal(t, append(spent, "succeeded"), configurationActions(t, a), "the write spent one action, which the window ended")
 	})
 
 	t.Run("OR-J06-S153/concurrent-edits-without-a-revision-each-merge-over-the-last", func(t *testing.T) {
@@ -554,7 +574,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		for i, patch := range patches {
 			wg.Go(func() {
 				<-start
-				results[i].status, results[i].raw, results[i].err = a.do(ctx, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, patch)
+				results[i].status, results[i].raw, results[i].err = a.do(ctx, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, patch)
 			})
 		}
 		close(start)
@@ -568,7 +588,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.Equal(t, "calendar_month", state["billing_period_boundary"])
 		require.Equal(t, profile, state["profile"])
 
-		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"expected_revision": before["revision"], "display_name": "Stale"})
+		status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"expected_revision": before["revision"], "display_name": "Stale"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"revision_mismatch"`)
 	})

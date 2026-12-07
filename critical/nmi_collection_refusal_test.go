@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -56,10 +56,10 @@ func TestNMICollectionRefusal(t *testing.T) {
 				status := providerposture.Process().Verify(t.Context(), key, func(context.Context) (providerposture.Verdict, error) { return providerposture.Live, nil })
 				require.False(t, status.Armed(), "a real-money verdict cannot arm a test account")
 				if interrupted {
-					_, err := a.pool.Exec(t.Context(), "CREATE FUNCTION "+pgx.Identifier{a.schema, "refuse_collection_finish"}.Sanitize()+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.intent_type='invoice_collection' AND NEW.status='failed_terminal' THEN RAISE EXCEPTION 'critical collection completion fault'; END IF; RETURN NEW; END $$; CREATE TRIGGER refuse_collection_finish BEFORE UPDATE ON "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" FOR EACH ROW EXECUTE FUNCTION "+pgx.Identifier{a.schema, "refuse_collection_finish"}.Sanitize()+"()")
+					_, err := a.pool.Exec(t.Context(), "CREATE FUNCTION "+pgx.Identifier{a.schema, "refuse_collection_finish"}.Sanitize()+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.intent_type='invoice_collection' AND NEW.status='failed_terminal' THEN RAISE EXCEPTION 'critical collection completion fault'; END IF; RETURN NEW; END $$; CREATE TRIGGER refuse_collection_finish BEFORE UPDATE ON "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" FOR EACH ROW EXECUTE FUNCTION "+pgx.Identifier{a.schema, "refuse_collection_finish"}.Sanitize()+"()")
 					require.NoError(t, err)
 					t.Cleanup(func() {
-						_, err := a.pool.Exec(context.Background(), "DROP TRIGGER IF EXISTS refuse_collection_finish ON "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize())
+						_, err := a.pool.Exec(context.Background(), "DROP TRIGGER IF EXISTS refuse_collection_finish ON "+pgx.Identifier{a.schema, "actions"}.Sanitize())
 						require.NoError(t, err)
 					})
 				}
@@ -73,7 +73,7 @@ func TestNMICollectionRefusal(t *testing.T) {
 				// usage scan that finds it open queues another. Every scan has
 				// run once the fleet's start-up pass ends, and the invoice is
 				// open again once none of their collections is running.
-				operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+				operations := pgx.Identifier{a.schema, "actions"}.Sanitize()
 				eventually(t, func() bool {
 					passes, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.billing_pass").States(rivertype.JobStateCompleted, rivertype.JobStateDiscarded).First(1))
 					if err != nil || len(passes.Jobs) == 0 {
@@ -98,12 +98,12 @@ func TestNMICollectionRefusal(t *testing.T) {
 					require.NoError(t, json.Unmarshal(evidence, &retained))
 					require.NotEmpty(t, retained.SubmittedAt)
 					require.NotEmpty(t, retained.Qualified, "the qualified refusal must survive a failed local completion")
-					_, err := a.pool.Exec(t.Context(), "DROP TRIGGER refuse_collection_finish ON "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize())
+					_, err := a.pool.Exec(t.Context(), "DROP TRIGGER refuse_collection_finish ON "+pgx.Identifier{a.schema, "actions"}.Sanitize())
 					require.NoError(t, err)
 					a.clock.Advance(time.Hour)
 					eventually(t, func() bool {
 						wakeJobs(t, fleet, "openrails.provider_operation")
-						err := a.pool.QueryRow(t.Context(), "SELECT status,result_evidence FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id=$1 AND intent_type=$2 ORDER BY created_at,id LIMIT 1", a.alpha.MerchantID().UUID(), intents.TypeInvoiceCollection).Scan(&state, &evidence)
+						err := a.pool.QueryRow(t.Context(), "SELECT status,result_evidence FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE merchant_id=$1 AND intent_type=$2 ORDER BY created_at,id LIMIT 1", a.alpha.MerchantID().UUID(), intents.TypeInvoiceCollection).Scan(&state, &evidence)
 						return err == nil && state == intents.StatusFailedTerminal
 					}, 15*time.Second, 20*time.Millisecond)
 					p.money(t, 0, 0)
@@ -114,8 +114,8 @@ func TestNMICollectionRefusal(t *testing.T) {
 				require.Equal(t, "not_dispatched", proof.Code)
 				invoice := oneUsageInvoice(t, a, customer)
 				require.Equal(t, billing.InvoiceOpen, invoice.Status)
-				require.Zero(t, invoice.Usage.AmountPaid)
-				require.EqualValues(t, 30_000_000, invoice.Usage.AmountDue)
+				require.Equal(t, decUSD(0), invoice.Usage.AmountPaid)
+				require.Equal(t, decUSD(30_000_000), invoice.Usage.AmountDue)
 				restore()
 				runUsageDue(t, fleet)
 				eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
@@ -130,19 +130,19 @@ func TestNMICollectionRefusal(t *testing.T) {
 func subscriptionCollections(t *testing.T, a *authorityWorld, id billing.SubscriptionID) int {
 	t.Helper()
 	var n int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id=$1 AND intent_type='subscription_collection'", id.UUID()).Scan(&n))
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE subscription_id=$1 AND intent_type='subscription_collection'", id.UUID()).Scan(&n))
 	return n
 }
 
 // executeEngineRenewal admits and executes the due obligation through its normal runner.
-func executeEngineRenewal(t *testing.T, a *authorityWorld, sub *billing.Subscription) gen.BillingProviderIntent {
+func executeEngineRenewal(t *testing.T, a *authorityWorld, sub *billing.Subscription) gen.BillingAction {
 	t.Helper()
 	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
-	rt := embedded.Graph(a.engine).Runtime
-	var row gen.BillingProviderIntent
+	rt := internalengine.Graph(a.engine).Runtime
+	var row gen.BillingAction
 	require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 		var err error
-		row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+		row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
 		if err != nil {
 			return err
 		}
@@ -211,10 +211,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 
 				// Include the refusal in the rules' half-open window.
 				a.clock.Advance(time.Second)
-				fleet := hostFleet(t, a.world)
-				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context()))
-				require.NoError(t, fleet.Start(t.Context()))
+				fleet := quietFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.signal_rules", 1)
 				rule, severity := "renewals_refused:", "high"
 				if code == 410 || code == 411 {
@@ -247,10 +244,10 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.NoError(t, err)
 				p.core.SetDecline("4242", "")
 				p.core.ClearIntercepts()
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					var err error
-					row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+					row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
 					if err != nil {
 						return err
 					}
@@ -287,10 +284,10 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			})
 			require.NotNil(t, current.Dunning.NextRetryAt)
 			a.clock.advanceTo(*current.Dunning.NextRetryAt)
-			rt := embedded.Graph(a.engine).Runtime
+			rt := internalengine.Graph(a.engine).Runtime
 			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 				var err error
-				row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+				row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
 				if err != nil {
 					return err
 				}
@@ -338,10 +335,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			require.Equal(t, 1, current.Dunning.Attempts)
 
 			a.clock.Advance(time.Second)
-			fleet := hostFleet(t, a.world)
-			fleet.PeriodicJobs().Clear()
-			require.NoError(t, a.engine.Start(t.Context()))
-			require.NoError(t, fleet.Start(t.Context()))
+			fleet := quietFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.signal_rules", 1)
 			failing := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "renewals_refused:", "")
 			require.Len(t, failing, 1)
@@ -360,7 +354,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			row := executeEngineRenewal(t, a, sub)
 			require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 			a.clock.Advance(intents.LostSubmissionSettle)
-			rt := embedded.Graph(a.engine).Runtime
+			rt := internalengine.Graph(a.engine).Runtime
 			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 				var err error
 				row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
@@ -405,7 +399,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				return err == nil && current.Status == "active" && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt) && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 			}, 20*time.Second, 20*time.Millisecond)
 			var payload []byte
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id=$1 AND intent_type='subscription_collection' AND id<>$2", sub.ID.UUID(), row.ID).Scan(&payload))
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE subscription_id=$1 AND intent_type='subscription_collection' AND id<>$2", sub.ID.UUID(), row.ID).Scan(&payload))
 			var next subscriptions.SubscriptionCollectionPayload
 			require.NoError(t, json.Unmarshal(payload, &next))
 			require.Equal(t, 1, next.Attempt)
@@ -429,11 +423,11 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			p.core.ClearIntercepts()
 			p.core.LoseSales(1)
 			a.clock.Advance(intents.MerchantRefusalBackoff.Base)
-			rt := embedded.Graph(a.engine).Runtime
+			rt := internalengine.Graph(a.engine).Runtime
 			ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				var err error
-				row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+				row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
 				if err != nil {
 					return err
 				}
@@ -453,7 +447,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			}))
 			require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 			require.NotEmpty(t, intents.EvidenceString(row, "unresolved_renewal_grace_at"))
-			setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
+			setControl(t, a.world, "writes", "limited", a.alpha.MerchantID())
 			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				var err error
 				row, err = rt.IntentRunner().Resolve(ctx, row.ID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Confirmed empty order"})
@@ -487,10 +481,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		require.Equal(t, 410, refusal.ResponseCode)
 		require.EqualValues(t, 1, sends.Load())
 
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		a.clock.advanceTo(due.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Equal(t, 1, subscriptionCollections(t, a, sub.ID), "the next pass sends nothing")
@@ -502,7 +493,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		eventually(t, func() bool {
 			var settled int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id=$1 AND intent_type='subscription_collection' AND status=$2", sub.ID.UUID(), intents.StatusFailedTerminal).Scan(&settled))
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE subscription_id=$1 AND intent_type='subscription_collection' AND status=$2", sub.ID.UUID(), intents.StatusFailedTerminal).Scan(&settled))
 			return settled == 2
 		}, 20*time.Second, 20*time.Millisecond)
 		require.EqualValues(t, 2, sends.Load())
@@ -517,6 +508,99 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		require.Zero(t, troubleNotices(t, a.world, []billing.CustomerID{sub.CustomerID}))
 		p.money(t, 1, 1000)
 	})
+	t.Run("OR-J14-S17/a-vanished-vault-raises-one-incident-and-keeps-retrying", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		require.Len(t, methods.Items, 1)
+		method := methods.Items[0]
+		attempts := len(p.core.Attempts())
+		p.core.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"type":"notFound","error_code":"E_NOT_FOUND","message":"not found"}`))}, nil
+		})
+		row := executeEngineRenewal(t, a, sub)
+		rt := internalengine.Graph(a.engine).Runtime
+		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+		var incidentID billing.IncidentID
+		for run := 0; run < 3; run++ {
+			if run > 0 {
+				a.clock.Advance(intents.ParkRetryInterval + time.Second)
+				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+					row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
+					return err
+				}))
+			}
+			require.Equal(t, intents.StatusPending, row.Status)
+			require.Len(t, p.core.Attempts(), attempts)
+			var cardStatus string
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&cardStatus))
+			require.Equal(t, "active", cardStatus)
+			subscriptionState(t, a, sub.ID, "active")
+			missing := incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, "")
+			require.Len(t, missing, 1)
+			incident := missing[0]
+			if run == 0 {
+				incidentID = incident.ID
+			}
+			require.Equal(t, incidentID, incident.ID)
+			require.Equal(t, billing.IncidentOpen, incident.Status)
+			require.True(t, incident.NeedsPerson)
+			require.Equal(t, "high", incident.Severity)
+			require.Equal(t, row.ID.String(), incident.ItemKey)
+			require.NotNil(t, incident.PSPID, "the incident groups under the PSP whose key reads the card missing")
+			require.Equal(t, sub.PSPID, *incident.PSPID)
+			require.Equal(t, map[string]any{"operation_id": row.ID.String(), "subscription_id": sub.ID.UUID().String(), "payment_method_id": method.ID.UUID().String(), "psp_id": sub.PSPID.UUID().String()}, incident.Evidence, "the incident carries ids only")
+		}
+		p.core.ClearIntercepts()
+		a.clock.Advance(intents.ParkRetryInterval + time.Second)
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
+			return err
+		}))
+		require.Equal(t, intents.StatusSucceeded, row.Status)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, ""))
+		resolved := incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, billing.IncidentResolved)
+		require.Len(t, resolved, 1)
+		require.Equal(t, incidentID, resolved[0].ID)
+	})
+	t.Run("OR-J14-S18/an-unconfirmed-vault-read-raises-no-incident", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			status int
+			body   string
+		}{
+			{"bare-404", http.StatusNotFound, `{"message":"no route"}`},
+			{"unavailable", http.StatusServiceUnavailable, `{"message":"unavailable"}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				a, p, sub := nmiEngineMembership(t)
+				methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
+				require.NoError(t, err)
+				require.Len(t, methods.Items, 1)
+				p.core.Intercept(func(r *http.Request) bool {
+					return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
+				}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+					return &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+				})
+				row := executeEngineRenewal(t, a, sub)
+				require.Equal(t, intents.StatusPending, row.Status)
+				var cardStatus string
+				methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methods.Items[0].ID.UUID()).Scan(&cardStatus))
+				require.Equal(t, "active", cardStatus)
+				var raised int
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "incidents"}.Sanitize()+" WHERE merchant_id=$1 AND type=$2 AND subject=$3", a.alpha.MerchantID().UUID(), incidents.CardMissing, checkout.RenewalVaultMissing).Scan(&raised))
+				require.Zero(t, raised)
+			})
+		}
+	})
+}
+
+// An NMI renewal OpenRails cannot confirm stays unknown until an operator
+// resolves it.
+func TestNMIEngineRenewalResolution(t *testing.T) {
 	t.Run("OR-J14-S09/duplicate-and-ambiguous-renewals-stay-unknown", func(t *testing.T) {
 		for _, code := range []string{"duplicate", "duplicate-report", "duplicate-older-report", "duplicate-lost-report", "420", "421", "430", "transport"} {
 			t.Run(code, func(t *testing.T) {
@@ -559,7 +643,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 					_, marked := intents.DuplicateRefusedAt(row)
 					require.Equal(t, code != "duplicate-lost-report", marked)
 				}
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				a.clock.Advance(25 * time.Hour)
 				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					if strings.HasPrefix(code, "duplicate-") {
@@ -597,7 +681,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		p.core.HideSales(1)
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		a.clock.Advance(6 * time.Minute)
 		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
@@ -660,7 +744,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				accepted, err := subscriptions.DecodeSubscriptionCollectionPayload(row)
 				require.NoError(t, err)
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 				resolution := intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Checked empty NMI order and attest release"}
 				p.core.QueryUnavailable(true)
@@ -713,17 +797,14 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 					p.core.AddSale(nmimock.Sale{Vault: accepted.Instrument.RailCustomerRef, OrderID: accepted.OrderReference, Amount: "10.00", At: a.clock.Now()})
 					require.NoError(t, p.persist(t.Context()))
 				}
-				fleet := hostFleet(t, a.world)
-				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context()))
-				require.NoError(t, fleet.Start(t.Context()))
+				fleet := quietFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				eventually(t, func() bool {
 					current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 					return err == nil && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 				}, 20*time.Second, 20*time.Millisecond)
 				var payload []byte
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id=$1 AND intent_type='subscription_collection' AND id<>$2", sub.ID.UUID(), row.ID).Scan(&payload))
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE subscription_id=$1 AND intent_type='subscription_collection' AND id<>$2", sub.ID.UUID(), row.ID).Scan(&payload))
 				var next subscriptions.SubscriptionCollectionPayload
 				require.NoError(t, json.Unmarshal(payload, &next))
 				require.Equal(t, 1, next.Attempt)
@@ -739,7 +820,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				_, err = importArchive(t.Context(), restored, bytes.NewReader(archive))
 				require.NoError(t, err)
 				var restoredEvidence []byte
-				require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT result_evidence FROM "+pgx.Identifier{target.schema, "provider_intents"}.Sanitize()+" WHERE id=$1", row.ID).Scan(&restoredEvidence))
+				require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT result_evidence FROM "+pgx.Identifier{target.schema, "actions"}.Sanitize()+" WHERE id=$1", row.ID).Scan(&restoredEvidence))
 				require.JSONEq(t, string(row.ResultEvidence), string(restoredEvidence))
 			})
 		}
@@ -758,7 +839,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				row := executeEngineRenewal(t, a, sub)
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				p.core.QueryUnavailable(false)
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					p.core.EditSale(p.core.LastDecline().TransactionID, func(s *nmimock.Sale) { s.Condition = "pending" })
 					_, err := rt.IntentRunner().Resolve(ctx, row.ID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Unsettled order"})
@@ -794,7 +875,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 		before := row.ResultEvidence
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			for _, resolution := range []intents.Resolution{
 				{ProviderReference: "pi_unknown", Actor: "operator", Reason: "Checked receipt"},
@@ -809,94 +890,6 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			return err
 		}))
 		require.Len(t, p.effects(t), 1)
-	})
-	t.Run("OR-J14-S17/a-vanished-vault-raises-one-incident-and-keeps-retrying", func(t *testing.T) {
-		a, p, sub := nmiEngineMembership(t)
-		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
-		require.NoError(t, err)
-		require.Len(t, methods.Items, 1)
-		method := methods.Items[0]
-		attempts := len(p.core.Attempts())
-		p.core.Intercept(func(r *http.Request) bool {
-			return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
-		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
-			return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"type":"notFound","error_code":"E_NOT_FOUND","message":"not found"}`))}, nil
-		})
-		row := executeEngineRenewal(t, a, sub)
-		rt := embedded.Graph(a.engine).Runtime
-		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
-		var incidentID billing.IncidentID
-		for run := 0; run < 3; run++ {
-			if run > 0 {
-				a.clock.Advance(intents.ParkRetryInterval + time.Second)
-				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
-					row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
-					return err
-				}))
-			}
-			require.Equal(t, intents.StatusPending, row.Status)
-			require.Len(t, p.core.Attempts(), attempts)
-			var cardStatus string
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&cardStatus))
-			require.Equal(t, "active", cardStatus)
-			subscriptionState(t, a, sub.ID, "active")
-			missing := incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, "")
-			require.Len(t, missing, 1)
-			incident := missing[0]
-			if run == 0 {
-				incidentID = incident.ID
-			}
-			require.Equal(t, incidentID, incident.ID)
-			require.Equal(t, billing.IncidentOpen, incident.State)
-			require.True(t, incident.NeedsPerson)
-			require.Equal(t, "high", incident.Severity)
-			require.Equal(t, row.ID.String(), incident.ItemKey)
-			require.NotNil(t, incident.PSPID, "the incident groups under the PSP whose key reads the card missing")
-			require.Equal(t, sub.PSPID, *incident.PSPID)
-			require.Equal(t, map[string]any{"operation_id": row.ID.String(), "subscription_id": sub.ID.UUID().String(), "payment_method_id": method.ID.UUID().String(), "psp_id": sub.PSPID.UUID().String()}, incident.Evidence, "the incident carries ids only")
-		}
-		p.core.ClearIntercepts()
-		a.clock.Advance(intents.ParkRetryInterval + time.Second)
-		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
-			row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
-			return err
-		}))
-		require.Equal(t, intents.StatusSucceeded, row.Status)
-		require.Empty(t, incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, ""))
-		resolved := incidentsOf(t, a.alpha, incidents.CardMissing, checkout.RenewalVaultMissing, billing.IncidentResolved)
-		require.Len(t, resolved, 1)
-		require.Equal(t, incidentID, resolved[0].ID)
-	})
-	t.Run("OR-J14-S18/an-unconfirmed-vault-read-raises-no-incident", func(t *testing.T) {
-		for _, tc := range []struct {
-			name   string
-			status int
-			body   string
-		}{
-			{"bare-404", http.StatusNotFound, `{"message":"no route"}`},
-			{"unavailable", http.StatusServiceUnavailable, `{"message":"unavailable"}`},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				a, p, sub := nmiEngineMembership(t)
-				methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
-				require.NoError(t, err)
-				require.Len(t, methods.Items, 1)
-				p.core.Intercept(func(r *http.Request) bool {
-					return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
-				}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
-					return &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body))}, nil
-				})
-				row := executeEngineRenewal(t, a, sub)
-				require.Equal(t, intents.StatusPending, row.Status)
-				var cardStatus string
-				methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methods.Items[0].ID.UUID()).Scan(&cardStatus))
-				require.Equal(t, "active", cardStatus)
-				var raised int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "incidents"}.Sanitize()+" WHERE merchant_id=$1 AND type=$2 AND subject=$3", a.alpha.MerchantID().UUID(), incidents.CardMissing, checkout.RenewalVaultMissing).Scan(&raised))
-				require.Zero(t, raised)
-			})
-		}
 	})
 }
 
@@ -914,7 +907,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		require.NoError(t, err)
 		_, err = lock.Exec(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id=$1 FOR UPDATE", sub.ID.UUID())
 		require.NoError(t, err)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		done := make(chan error, 1)
 		go func() {
 			done <- rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -950,11 +943,11 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		p.core.SetDecline("4242", "")
 		p.core.LoseSales(1)
 		a.clock.advanceTo(*current.Dunning.NextRetryAt)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 			var err error
-			row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+			row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
 			if err != nil {
 				return err
 			}
@@ -997,10 +990,10 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		p.core.LoseSales(1)
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
-		_, err := a.pool.Exec(t.Context(), "CREATE FUNCTION "+pgx.Identifier{a.schema, "refuse_grace"}.Sanitize()+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.result_evidence ? 'unresolved_renewal_grace_at' THEN RAISE EXCEPTION 'critical grace write fault'; END IF; RETURN NEW; END $$; CREATE TRIGGER refuse_grace BEFORE UPDATE ON "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" FOR EACH ROW EXECUTE FUNCTION "+pgx.Identifier{a.schema, "refuse_grace"}.Sanitize()+"()")
+		_, err := a.pool.Exec(t.Context(), "CREATE FUNCTION "+pgx.Identifier{a.schema, "refuse_grace"}.Sanitize()+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.result_evidence ? 'unresolved_renewal_grace_at' THEN RAISE EXCEPTION 'critical grace write fault'; END IF; RETURN NEW; END $$; CREATE TRIGGER refuse_grace BEFORE UPDATE ON "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" FOR EACH ROW EXECUTE FUNCTION "+pgx.Identifier{a.schema, "refuse_grace"}.Sanitize()+"()")
 		require.NoError(t, err)
 		a.clock.Advance(intents.LostSubmissionSettle)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			var err error
 			row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
@@ -1041,9 +1034,9 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 							setCfgMerchant(&w.cfg, "alpha", m)
 						}
 					})
-					rt := embedded.Graph(a.engine).Runtime
+					rt := internalengine.Graph(a.engine).Runtime
 					ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-					var row gen.BillingProviderIntent
+					var row gen.BillingAction
 					if late {
 						p.core.QueryUnavailable(true)
 						row = executeEngineRenewal(t, a, sub)
@@ -1135,7 +1128,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 				} else {
 					a.clock.Advance(6 * time.Minute)
 				}
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 				require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 					var err error
@@ -1143,7 +1136,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 					return err
 				}))
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
-				setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
+				setControl(t, a.world, "writes", "limited", a.alpha.MerchantID())
 				require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 					var err error
 					row, err = rt.IntentRunner().Resolve(ctx, row.ID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Confirmed empty order"})
@@ -1162,7 +1155,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 			t.Run(fmt.Sprint(held), func(t *testing.T) {
 				a, p, sub := nmiEngineMembership(t, suspendHeld)
 				if held {
-					setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
+					setControl(t, a.world, "writes", "limited", a.alpha.MerchantID())
 					a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 				} else {
 					p.core.QueryUnavailable(true)

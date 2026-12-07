@@ -17,11 +17,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/sqlschema"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -53,7 +56,7 @@ func levelsAsDaysEnd(t *testing.T) {
 		d0 = w.clock.nextLocalMidnight(time.UTC)
 		w.clock.advanceTo(d0.Add(day + 10*time.Hour))
 	})
-	plan := mrrPlan(t, a.alpha, "levels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	plan := mrrPlan(t, a.alpha, "levels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	buyCard(t, a, p, a.aliceToken, plan, "levels-alice", "4242")
 	a.clock.advanceTo(d0.Add(3*day + 9*time.Hour))
 	buyCard(t, a, p, a.bobToken, plan, "levels-bob", "4343")
@@ -200,12 +203,12 @@ func mrrRefunded(t *testing.T) {
 	paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)
-	params := billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund, not a cancel"}
-	refund, err := a.alpha.Payments().Refund(t.Context(), "refund-and-stay", paid.Items[0].ID, params)
+	params := billing.RefundPaymentParams{Full: true, Reason: "Refund, not a cancel"}
+	refund, err := a.alpha.Payments().Refund(t.Context(), paid.Items[0].ID, params, openrails.WithIdempotencyKey("refund-and-stay"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status, "the refund finalizes")
 	subscriptionState(t, a, sub.ID, "active")
-	replay, err := a.alpha.Payments().Refund(t.Context(), "refund-and-stay", paid.Items[0].ID, params)
+	replay, err := a.alpha.Payments().Refund(t.Context(), paid.Items[0].ID, params, openrails.WithIdempotencyKey("refund-and-stay"))
 	require.NoError(t, err)
 	require.Equal(t, refund.ID, replay.ID)
 	require.Equal(t, billing.PaymentSucceeded, replay.Status)
@@ -229,9 +232,9 @@ func mrrRefunded(t *testing.T) {
 // her, with no job. None is left.
 func mrrLeaves(t *testing.T) {
 	a, p := newPaymentWorld(t)
-	daily := mrrPlan(t, a.alpha, "s32-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+	daily := mrrPlan(t, a.alpha, "s32-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 	yearly := func(key string, currency catalog.Currency) billing.PriceID {
-		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 120_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
+		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decIn(120_000_000, currency), BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
 	}
 	euro, year := yearly("s32-euro", "EUR"), yearly("s32-year", "USD")
 	day := buyAs(t, a, p, a.aliceToken, daily, 10_000_000, "s32-day")
@@ -295,9 +298,9 @@ func recurringMeasures(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)
 	disputed := &disputedMembership{a: a, p: p, sub: membership, payment: paid.Items[0].ID, charge: effects[0].ID, intent: effects[0].Operation}
-	alice := mrrOf(t, a.alpha, membership.ID).Amount
+	alice := parseUSD(t, mrrOf(t, a.alpha, membership.ID).Amount)
 	yearly := func(key string, amount int64, currency catalog.Currency) billing.PriceID {
-		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
+		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decIn(amount, currency), BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
 	}
 	year, large, euro := yearly("mrr-year", 120_000_000, "USD"), yearly("mrr-year-large", 240_000_000, "USD"), yearly("mrr-year-eur", 120_000_000, "EUR")
 	merchantEnds := func(id billing.SubscriptionID) {
@@ -534,7 +537,7 @@ func recurringMeasures(t *testing.T) {
 
 	// The overview reads the same: MRR now, and every widget answers;
 	// subscribers stays a measure, the overview's Members tile replacing it.
-	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
 	require.NotEmpty(t, answers["kpi-expected-renewals"])
@@ -545,7 +548,12 @@ func recurringMeasures(t *testing.T) {
 	require.EqualValues(t, 1, whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"subscribers"}, Range: &billing.MetricsRange{Last: "30d"},
 		Filters: map[string][]string{"currency": {"USD"}}}))["subscribers"]))
 	require.NotContains(t, answers, "kpi-subscribers")
-	require.NotEmpty(t, answers["kpi-members"])
+	require.NotContains(t, answers, "kpi-members")
+	for _, prodID := range []string{membership.ProductID.String(), productOf(t, a, year), productOf(t, a, large), productOf(t, a, euro)} {
+		require.NotEmpty(t, answers["kpi-members:"+prodID], prodID)
+	}
+	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-members:"+productOf(t, a, year)])["members"]), "Bob on mrr-year")
+	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-members:"+productOf(t, a, euro)])["members"]), "Alice on mrr-year-eur")
 	require.NotEmpty(t, answers["cohort-retention"])
 }
 
@@ -563,18 +571,22 @@ func programLevels(t *testing.T) {
 	m.notice(t, "evt_levels_chargeback", "charge.dispute.created", m.dispute("dp_levels", "needs_response", "chargeback", "fraudulent"))
 	waitDisputeJobs(t, a)
 
-	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
-	shown := map[string]billing.DashboardWidget{}
+	shown := map[string]ops.DashboardWidget{}
 	for _, w := range board.Widgets {
 		shown[w.ID] = w
 	}
-	for id, measure := range map[string]string{"kpi-chargeback-ratio": "vamp_ratio", "vamp-ratio": "vamp_ratio", "ecm-ratio": "ecm_ratio"} {
-		require.Equal(t, []string{measure}, shown[id].Query.Measures, id)
-	}
+	require.Equal(t, []string{"vamp_ratio"}, shown["kpi-chargeback-ratio"].Query.Measures, "kpi-chargeback-ratio")
 	require.Equal(t, "kpi", shown["kpi-chargeback-ratio"].Viz)
-	require.Equal(t, "line", shown["vamp-ratio"].Viz)
-	require.Equal(t, "line", shown["ecm-ratio"].Viz)
+	require.NotContains(t, shown, "dispute-programs", "dispute programs table lives on /payments/health, not default overview")
+	require.Nil(t, dashboard.ValidateWidgets([]dashboard.Widget{{ID: "dispute-programs", Title: "Dispute programs", Viz: dashboard.Programs, Grid: dashboard.Grid{W: 12, H: 6}}}, time.UTC))
+	for _, measure := range []string{"vamp_ratio", "ecm_ratio"} {
+		rows := metricTable(t, a.alpha, billing.QueryMetricsParams{
+			Measures: []string{measure}, By: []string{"time"}, Grain: "month", Range: &billing.MetricsRange{Last: "30d"},
+		})
+		require.NotEmpty(t, rows, measure)
+	}
 
 	schema, err := invoke[*billing.MetricsSchema](t.Context(), a.alpha, "GetMetricsSchema")
 	require.NoError(t, err)
@@ -602,7 +614,7 @@ func programLevels(t *testing.T) {
 	ratio := fraction(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"vamp_ratio"}, Range: window}))["vamp_ratio"])
 	require.InDelta(t, 1, ratio, 1e-12, "one chargeback of one Visa sale")
 	vamp := standing(t, a, billing.ProgramVisaVAMP, day)
-	require.EqualValues(t, 1, vamp.Count)
+	require.Equal(t, catalog.Decimal("1"), vamp.Count)
 	require.Equal(t, billing.DisputeLevelNone, vamp.Level, "under VAMP's minimum count no level is reached")
 	overviewAnswers(t, a.alpha, board.Widgets, "")
 }
@@ -626,14 +638,14 @@ func mrrOnFacts(t *testing.T) {
 	// provider refused) are read from now; checkouts and card testing read
 	// the attempts in their window, each with the first line of the invoice
 	// or checkout session it tried to pay.
-	readable := []string{"mrr_log", "subscriptions", "customers", "receivables", "payment_methods", "subscription_changes", "price_migrations",
-		"prices", "products", "provider_intents", "payment_attempts", "invoice_lines", "checkout_session_lines"}
+	readable := []string{"mrr_log", "subscriptions", "subscription_items", "customers", "receivables", "payment_methods", "subscription_changes", "price_migrations",
+		"prices", "products", "actions", "payment_attempts", "invoice_lines", "checkout_session_lines"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
-		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",
+		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk",
 		"net_new_mrr", "net_new_mrr_at_risk",
-		"subscribers_lost", "net_expansion_mrr", "net_expansion_rate",
-		"plan_moves", "plan_holders", "plan_move_rate", "entries", "entry_mrr", "entry_arpa", "first_upgrade_days",
-		"failed_first_payments", "buyers", "checkout_loss_rate", "card_testers", "card_test_attempts", "card_trying_customers", "card_trying_attempts"}
+		"subscribers_lost", "net_expansion_mrr",
+		"plan_moves", "plan_move_rate", "entries", "entry_arpa",
+		"failed_first_payments", "buyers", "checkout_loss_rate", "card_testers"}
 	window := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().Format(time.DateOnly)}
 	past := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().AddDate(0, 0, -1).Format(time.DateOnly)}
 	planned := 0
@@ -779,7 +791,7 @@ func (n planNode) all() []planNode {
 func buyAs(t *testing.T, a *authorityWorld, provider *providerLedger, token string, price billing.PriceID, total int64, key string) *billing.Subscription {
 	t.Helper()
 	card := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(total), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: card}}
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(decUSD(total)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: card}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)

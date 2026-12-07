@@ -189,6 +189,58 @@ func (q *Queries) EnsureBookImport(ctx context.Context, arg EnsureBookImportPara
 	return i, err
 }
 
+const failPSPImport = `-- name: FailPSPImport :one
+UPDATE billing.imports SET status = 'failed', error = $1::text, error_code = $2::text, updated_at = now()
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND kind = 'roster'
+  AND status IN ('pulling', 'applying') AND status = $5::text
+RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
+`
+
+type FailPSPImportParams struct {
+	Error      *string
+	ErrorCode  *string
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	FromStatus string
+}
+
+// Marks an active pull or apply failed; error_code is set only on permanent
+// failure. A rescued job from another phase or an already-settled import is
+// left untouched.
+func (q *Queries) FailPSPImport(ctx context.Context, arg FailPSPImportParams) (BillingImport, error) {
+	row := q.db.QueryRow(ctx, failPSPImport,
+		arg.Error,
+		arg.ErrorCode,
+		arg.MerchantID,
+		arg.ID,
+		arg.FromStatus,
+	)
+	var i BillingImport
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Kind,
+		&i.PspID,
+		&i.Rail,
+		&i.Status,
+		&i.AsOf,
+		&i.Imported,
+		&i.Updated,
+		&i.Skipped,
+		&i.Blocked,
+		&i.Rules,
+		&i.HistorySince,
+		&i.HistoryThrough,
+		&i.AppliedAt,
+		&i.ApplyRequestedBy,
+		&i.Error,
+		&i.ErrorCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getLatestPSPImportRules = `-- name: GetLatestPSPImportRules :one
 SELECT rules FROM billing.imports
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND kind = 'roster'
@@ -1063,6 +1115,25 @@ func (q *Queries) MarkImportUnresolved(ctx context.Context, arg MarkImportUnreso
 	return i, err
 }
 
+const markPSPImportPulled = `-- name: MarkPSPImportPulled :execrows
+UPDATE billing.imports SET status = 'pulled', error = NULL, error_code = NULL, updated_at = now()
+WHERE merchant_id = $1::uuid AND id = $2::uuid AND kind = 'roster' AND status = 'pulling'
+`
+
+type MarkPSPImportPulledParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Finishes an active pull or relink without overwriting a later phase.
+func (q *Queries) MarkPSPImportPulled(ctx context.Context, arg MarkPSPImportPulledParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markPSPImportPulled, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const mergePSPImportRecords = `-- name: MergePSPImportRecords :exec
 INSERT INTO billing.import_records AS prior (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_ref, subscription_ref, occurred_at, facts, data, state)
 SELECT $1::uuid, $2::uuid, r.kind, $3::uuid::text || ':' ||
@@ -1113,6 +1184,7 @@ func (q *Queries) MergePSPImportRecords(ctx context.Context, arg MergePSPImportR
 const requestPSPImportApply = `-- name: RequestPSPImportApply :one
 UPDATE billing.imports SET status = 'applying', error = NULL, apply_requested_by = $1::text, updated_at = now()
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster'
+  AND status IN ('pulled', 'applied')
 RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
 `
 
@@ -1150,6 +1222,46 @@ func (q *Queries) RequestPSPImportApply(ctx context.Context, arg RequestPSPImpor
 	return i, err
 }
 
+const requestPSPImportRelink = `-- name: RequestPSPImportRelink :one
+UPDATE billing.imports SET status = 'pulling', error = NULL, error_code = NULL, updated_at = now()
+WHERE merchant_id = $1::uuid AND id = $2::uuid AND kind = 'roster'
+  AND status IN ('pulled', 'applied')
+RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
+`
+
+type RequestPSPImportRelinkParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) RequestPSPImportRelink(ctx context.Context, arg RequestPSPImportRelinkParams) (BillingImport, error) {
+	row := q.db.QueryRow(ctx, requestPSPImportRelink, arg.MerchantID, arg.ID)
+	var i BillingImport
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Kind,
+		&i.PspID,
+		&i.Rail,
+		&i.Status,
+		&i.AsOf,
+		&i.Imported,
+		&i.Updated,
+		&i.Skipped,
+		&i.Blocked,
+		&i.Rules,
+		&i.HistorySince,
+		&i.HistoryThrough,
+		&i.AppliedAt,
+		&i.ApplyRequestedBy,
+		&i.Error,
+		&i.ErrorCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const respellPSPSubscriptions = `-- name: RespellPSPSubscriptions :many
 UPDATE billing.subscriptions s SET rail_subscription_id = r.ref
 FROM billing.psps p CROSS JOIN unnest($4::text[]) AS r(ref)
@@ -1157,7 +1269,7 @@ WHERE p.merchant_id = $1::uuid AND p.id = $2::uuid
   AND s.merchant_id = p.merchant_id AND s.id = ANY($3::uuid[]) AND s.psp_id = p.id AND s.deleted_at IS NULL
   AND s.rail_subscription_key = billing.rail_subscription_key(p.rail, r.ref)
   AND s.rail_subscription_id <> r.ref
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end
 `
 
 type RespellPSPSubscriptionsParams struct {
@@ -1232,6 +1344,8 @@ func (q *Queries) RespellPSPSubscriptions(ctx context.Context, arg RespellPSPSub
 			&i.PendingEffectiveAt,
 			&i.PendingAt,
 			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -1243,9 +1357,9 @@ func (q *Queries) RespellPSPSubscriptions(ctx context.Context, arg RespellPSPSub
 	return items, nil
 }
 
-const setPSPImportApplied = `-- name: SetPSPImportApplied :exec
+const setPSPImportApplied = `-- name: SetPSPImportApplied :execrows
 UPDATE billing.imports SET status = 'applied', error = NULL, error_code = NULL, applied_at = $1::timestamptz, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster'
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster' AND status = 'applying'
 `
 
 type SetPSPImportAppliedParams struct {
@@ -1254,14 +1368,17 @@ type SetPSPImportAppliedParams struct {
 	ID         uuid.UUID
 }
 
-func (q *Queries) SetPSPImportApplied(ctx context.Context, arg SetPSPImportAppliedParams) error {
-	_, err := q.db.Exec(ctx, setPSPImportApplied, arg.AppliedAt, arg.MerchantID, arg.ID)
-	return err
+func (q *Queries) SetPSPImportApplied(ctx context.Context, arg SetPSPImportAppliedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setPSPImportApplied, arg.AppliedAt, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setPSPImportHistoryThrough = `-- name: SetPSPImportHistoryThrough :exec
 UPDATE billing.imports SET history_through = $1::timestamptz, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster'
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster' AND status = 'pulling'
 `
 
 type SetPSPImportHistoryThroughParams struct {
@@ -1386,7 +1503,7 @@ func (q *Queries) SetPSPImportRecordsLanded(ctx context.Context, arg SetPSPImpor
 const setPSPImportRoster = `-- name: SetPSPImportRoster :exec
 UPDATE billing.imports SET as_of = $1::timestamptz, history_since = $2::timestamptz,
     history_through = $2::timestamptz, updated_at = now()
-WHERE merchant_id = $3::uuid AND id = $4::uuid AND kind = 'roster'
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND kind = 'roster' AND status = 'pulling'
 `
 
 type SetPSPImportRosterParams struct {
@@ -1405,55 +1522,6 @@ func (q *Queries) SetPSPImportRoster(ctx context.Context, arg SetPSPImportRoster
 		arg.ID,
 	)
 	return err
-}
-
-const setPSPImportStatus = `-- name: SetPSPImportStatus :one
-UPDATE billing.imports SET status = $1::text, error = $2::text, error_code = $3::text, updated_at = now()
-WHERE merchant_id = $4::uuid AND id = $5::uuid AND kind = 'roster'
-RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
-`
-
-type SetPSPImportStatusParams struct {
-	Status     string
-	Error      *string
-	ErrorCode  *string
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// error is set exactly when the status is failed; error_code only then.
-func (q *Queries) SetPSPImportStatus(ctx context.Context, arg SetPSPImportStatusParams) (BillingImport, error) {
-	row := q.db.QueryRow(ctx, setPSPImportStatus,
-		arg.Status,
-		arg.Error,
-		arg.ErrorCode,
-		arg.MerchantID,
-		arg.ID,
-	)
-	var i BillingImport
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.Kind,
-		&i.PspID,
-		&i.Rail,
-		&i.Status,
-		&i.AsOf,
-		&i.Imported,
-		&i.Updated,
-		&i.Skipped,
-		&i.Blocked,
-		&i.Rules,
-		&i.HistorySince,
-		&i.HistoryThrough,
-		&i.AppliedAt,
-		&i.ApplyRequestedBy,
-		&i.Error,
-		&i.ErrorCode,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
 }
 
 const updatePSPImportRules = `-- name: UpdatePSPImportRules :one

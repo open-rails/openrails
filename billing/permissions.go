@@ -54,16 +54,15 @@ const (
 	// The metrics group: revenue, sales, the dashboard.
 	MerchantMetricsRead Permission = "merchant:metrics:read"
 	RootMetricsRead     Permission = "root:metrics:read"
-	// Pending actions: the forecast of what OpenRails would do with the
-	// merchant's controls open, read; and the provider operations a hold
-	// holds or OpenRails cannot settle, released or canceled (an incident's
-	// release_held, discard_held and cancel_operation).
+	// Pending actions: the merchant's concrete staged/held action queue, read;
+	// and approving or discarding individual staged actions, held webhooks, or
+	// held customer notices.
 	MerchantPendingActionsRead   Permission = "merchant:pending-actions:read"
 	RootPendingActionsRead       Permission = "root:pending-actions:read"
 	MerchantPendingActionsManage Permission = "merchant:pending-actions:manage"
 	RootPendingActionsManage     Permission = "root:pending-actions:manage"
 
-	// The programmatic routes' (/v1/app). The content gate.
+	// The programmatic routes'. The content gate.
 	MerchantEntitlementsRead Permission = "merchant:entitlements:read"
 	RootEntitlementsRead     Permission = "root:entitlements:read"
 	// Catalog reads: products, prices, meters, allowances and price migrations.

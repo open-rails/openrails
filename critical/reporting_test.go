@@ -9,13 +9,13 @@ import (
 	"math"
 	"net/http"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -45,8 +45,8 @@ func dashboardAccountingZone(t *testing.T) {
 	})
 	q := billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "day",
 		Range: &billing.MetricsRange{From: "2025-01-01T01:00:00Z", To: "2026-02-04T23:00:00Z"}}
-	widget := billing.DashboardWidget{ID: "cash", Title: "Cash", Viz: "line", Grid: billing.DashboardGrid{W: 6, H: 4}, Query: q}
-	_, err := invoke[*billing.Dashboard](t.Context(), a.alphaRemote, "SetDashboard", billing.SetDashboardParams{Widgets: []billing.DashboardWidget{widget}})
+	widget := ops.DashboardWidget{ID: "cash", Title: "Cash", Viz: "line", Grid: ops.DashboardGrid{W: 6, H: 4}, Query: q}
+	_, err := invoke[*ops.Dashboard](t.Context(), a.alphaRemote, "SetDashboard", ops.SetDashboardParams{Widgets: []ops.DashboardWidget{widget}})
 	var refusal *billing.StatusError
 	require.ErrorAs(t, err, &refusal)
 	require.Equal(t, http.StatusBadRequest, refusal.Status)
@@ -132,7 +132,7 @@ func orderRefusals(t *testing.T) {
 	w := newWorld(t)
 	_, err := invoke[*billing.MetricsResult](t.Context(), w.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"rebills"}, By: []string{"outcome"},
 		Range: &billing.MetricsRange{Last: "30d"}, Order: []billing.MetricsOrder{
-			{Measure: "rebills", Dimension: "outcome"}, {Measure: "rebills", Dir: "up"}, {Measure: "purchases"}, {Dimension: "currency"},
+			{Measure: "rebills", Dimension: "outcome"}, {Measure: "rebills", Dir: "up"}, {Measure: "attempts"}, {Dimension: "currency"},
 		}})
 	refusals := metricRefusals(t, err)
 	for _, param := range []string{"order[0]", "order[1].dir", "order[2].measure", "order[3].dimension"} {
@@ -236,7 +236,7 @@ func accountingDays(t *testing.T) {
 	}, cash, "the sale counts on its local day")
 
 	// Usage at the same instant folds into the same local day.
-	pricedMeter(t, a.alphaRemote, catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}})
+	pricedMeter(t, a.alphaRemote, catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decUSD(100), DivideBy: 1}})
 	settleUsage(t, a.alphaRemote, newStream(), usageInput(billing.CustomerID(uuid.MustParse(a.alice.ID)), "late-night-work", 2))
 	units := map[string]int64{}
 	for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"usage_units"}, By: []string{"time"}, Grain: "day", Range: q.Range}) {
@@ -257,7 +257,7 @@ func consolidatedMeasures(t *testing.T) {
 	a, p := m.a, m.p
 	sub := buyMembership(t, a, a.alpha, p, 24)
 	refunded := m.buy(t, "j53-refunded")
-	refund, err := a.alpha.Payments().Refund(t.Context(), "j53-refund", refunded, billing.RefundPaymentParams{Amount: 30_000_000, Reason: "Part back"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), refunded, billing.RefundPaymentParams{Amount: "30", Reason: "Part back"}, openrails.WithIdempotencyKey("j53-refund"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	disputed := m.buy(t, "j53-disputed")
@@ -270,7 +270,7 @@ func consolidatedMeasures(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, read.Refunds, 2, "the chargeback and the won dispute are recorded")
 	recovered := m.decline(t, "j53-recovered")
-	pay := billing.PayParams{Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, ExpectedTotal: 100_000_000, Reusable: ptr(true)}
+	pay := billing.PayParams{Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, ExpectedTotal: "100", Reusable: ptr(true)}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+recovered.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "j53-recovered-pay"})
 	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
 	require.Equal(t, billing.InvoicePaid, paidCheckoutInvoice(t, a, raw).Status)
@@ -313,17 +313,6 @@ func consolidatedMeasures(t *testing.T) {
 	rates = only(t, query([]string{"authorization_rate"}, closed))
 	require.InDelta(t, float64(answered["approved"])/float64(answered["approved"]+answered["declined"]), fraction(t, rates["authorization_rate"]), 1e-12)
 
-	// purchases by outcome are what failed_purchases, purchase_recovery_rate
-	// and settled_purchases counted: one recovered, one failed once quiet an
-	// hour, none open.
-	purchases := split(t, query([]string{"purchases"}, closed, "outcome"), "outcome", "purchases")
-	require.Equal(t, int64(1), purchases["recovered"])
-	require.Equal(t, int64(1), purchases["failed"])
-	require.Zero(t, purchases["open"])
-	require.GreaterOrEqual(t, purchases["approved"], int64(3), "the membership and two invoices were approved at once")
-	total := whole(t, only(t, query([]string{"purchases"}, closed))["purchases"])
-	require.Equal(t, purchases["approved"]+2, total)
-
 	// rebills is rebills_due; by outcome and first_outcome it is
 	// rebills_open, rebills_missed and rebill_first_failures.
 	require.Equal(t, map[string]int64{"open": 1}, split(t, query([]string{"rebills"}, inDunning, "outcome"), "outcome", "rebills"))
@@ -348,7 +337,7 @@ func consolidatedMeasures(t *testing.T) {
 // session it left open.
 func (m *mixedSale) decline(t *testing.T, key string) billing.CheckoutSessionID {
 	t.Helper()
-	input := billing.CreateMyCheckoutSessionParams{Lines: m.lines, ExpectedTotal: ptr(int64(100_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: m.lines, ExpectedTotal: ptr(catalog.Decimal("100")), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: m.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})}}
 	status, raw := m.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusPaymentRequired, status, string(raw))
@@ -367,17 +356,17 @@ func healthOverview(t *testing.T) {
 	buyMembership(t, a, a.alpha, p, 24)
 	sellOnce(t, a, p, "euro", "EUR", 50_000_000)
 
-	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	require.True(t, board.IsDefault)
-	require.Equal(t, &billing.DashboardProfile{Subscriptions: true, CardPayments: true, Checkouts: true}, board.Profile)
+	require.Equal(t, &ops.DashboardProfile{Subscriptions: true, CardPayments: true, Checkouts: true}, board.Profile)
 	sections := map[string]bool{}
 	for _, w := range board.Widgets {
 		if w.Viz == dashboard.Heading {
 			sections[w.Title] = true
 		}
 	}
-	require.Equal(t, map[string]bool{"Members": true, "Revenue": true, "Retention": true, "Payment health": true, "Checkout and customers": true}, sections,
+	require.Equal(t, map[string]bool{"Members and revenue": true, "Retention": true, "Payment health": true, "Checkout and customers": true}, sections,
 		"no credits or usage section without credits or usage")
 	require.Equal(t, dashboard.Forecast, board.Widgets[0].Viz)
 	require.Equal(t, "expected_renewal_revenue", board.Widgets[0].Query.Measures[0], "a subscription business leads with the renewals it expects")
@@ -385,9 +374,9 @@ func healthOverview(t *testing.T) {
 	// The currency switch lists each currency with cash, apart, and filters
 	// every widget to one: no widget's money ever adds the other currency.
 	window := &billing.MetricsRange{Last: "30d"}
-	require.Equal(t, map[string]int64{"USD": 10_000_000, "EUR": 50_000_000},
+	require.Equal(t, map[string]int64{"USD": amount("10 USD"), "EUR": amount("50 EUR")},
 		split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"currency"}, Range: window}), "currency", "cash"))
-	for currency, cash := range map[string]int64{"USD": 10_000_000, "EUR": 50_000_000} {
+	for currency, cash := range map[string]int64{"USD": amount("10 USD"), "EUR": amount("50 EUR")} {
 		for id, rows := range overviewAnswers(t, a.alpha, board.Widgets, currency) {
 			var sum int64
 			for _, row := range rows {
@@ -402,37 +391,38 @@ func healthOverview(t *testing.T) {
 		}
 	}
 
-	// An empty merchant's overview is its sections' tiles and nothing else,
-	// and every one of them answers.
-	empty, err := invoke[*billing.Dashboard](t.Context(), a.beta, "GetDashboard")
+	// An empty merchant's overview is its four core preview tiles and nothing
+	// else, and every one of them answers.
+	empty, err := invoke[*ops.Dashboard](t.Context(), a.beta, "GetDashboard")
 	require.NoError(t, err)
 	require.True(t, empty.IsDefault)
-	require.Equal(t, &billing.DashboardProfile{}, empty.Profile)
+	require.Equal(t, &ops.DashboardProfile{}, empty.Profile)
+	require.Len(t, empty.Widgets, 4)
 	for _, w := range empty.Widgets {
-		require.Contains(t, []string{"kpi", dashboard.Forecast, "breakdown", dashboard.Heading}, w.Viz, w.ID)
+		require.Contains(t, []string{"kpi", dashboard.Forecast}, w.Viz, w.ID)
 	}
 	overviewAnswers(t, a.beta, empty.Widgets, "")
 
 	// Every profile's overview is a layout the merchant may save.
-	all := billing.DashboardProfile{Subscriptions: true, CardPayments: true, Usage: true, Credits: true, Checkouts: true}
+	all := ops.DashboardProfile{Subscriptions: true, CardPayments: true, Usage: true, Credits: true, Checkouts: true}
 	for bits := range 32 {
-		profile := billing.DashboardProfile{Subscriptions: bits&1 != 0, CardPayments: bits&2 != 0, Usage: bits&4 != 0, Credits: bits&8 != 0, Checkouts: bits&16 != 0}
+		profile := ops.DashboardProfile{Subscriptions: bits&1 != 0, CardPayments: bits&2 != 0, Usage: bits&4 != 0, Credits: bits&8 != 0, Checkouts: bits&16 != 0}
 		for _, basis := range []billing.AccountingBasis{billing.AccountingCash, billing.AccountingAccrual} {
-			saved, err := invoke[*billing.Dashboard](t.Context(), a.beta, "SetDashboard", billing.SetDashboardParams{Widgets: dashboard.DefaultWidgets(profile, basis)})
+			saved, err := invoke[*ops.Dashboard](t.Context(), a.beta, "SetDashboard", ops.SetDashboardParams{Widgets: dashboard.DefaultWidgets(profile, basis)})
 			require.NoError(t, err, "%+v %s", profile, basis)
 			require.False(t, saved.IsDefault)
 		}
 	}
-	saved, err := invoke[*billing.Dashboard](t.Context(), a.beta, "GetDashboard")
+	saved, err := invoke[*ops.Dashboard](t.Context(), a.beta, "GetDashboard")
 	require.NoError(t, err)
 	require.Nil(t, saved.Profile)
 	require.Len(t, saved.Widgets, len(dashboard.DefaultWidgets(all, billing.AccountingAccrual)))
 	overviewAnswers(t, a.beta, saved.Widgets, "")
 
 	// Nothing saves a removed measure.
-	stale := billing.DashboardWidget{ID: "net", Title: "Net revenue", Viz: "stat", Grid: billing.DashboardGrid{W: 3, H: 2},
+	stale := ops.DashboardWidget{ID: "net", Title: "Net revenue", Viz: "stat", Grid: ops.DashboardGrid{W: 3, H: 2},
 		Query: billing.QueryMetricsParams{Measures: []string{"net_revenue"}, Range: &billing.MetricsRange{Last: "30d"}}}
-	_, err = invoke[*billing.Dashboard](t.Context(), a.beta, "SetDashboard", billing.SetDashboardParams{Widgets: []billing.DashboardWidget{stale}})
+	_, err = invoke[*ops.Dashboard](t.Context(), a.beta, "SetDashboard", ops.SetDashboardParams{Widgets: []ops.DashboardWidget{stale}})
 	var refusal *billing.StatusError
 	require.ErrorAs(t, err, &refusal)
 	require.Equal(t, billing.CodeDashboardInvalid, refusal.Code)
@@ -444,7 +434,7 @@ var cashWidgets = []string{"kpi-cash", "cash-by-kind", "cash-by-psp"}
 // overviewAnswers runs every widget as the console draws it: under the
 // page's currency where all its measures take one, a kpi with its sparkline
 // by time. It returns each widget's rows.
-func overviewAnswers(t *testing.T, client *openrails.Client, widgets []billing.DashboardWidget, currency string) map[string][]map[string]any {
+func overviewAnswers(t *testing.T, client *openrails.Client, widgets []ops.DashboardWidget, currency string) map[string][]map[string]any {
 	t.Helper()
 	schema, err := invoke[*billing.MetricsSchema](t.Context(), client, "GetMetricsSchema")
 	require.NoError(t, err)
@@ -500,9 +490,10 @@ func sellOnce(t *testing.T, a *authorityWorld, p *providerLedger, key string, cu
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipConsumable, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount}})
+	dec := decIn(amount, currency)
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: dec}})
 	require.NoError(t, err)
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(dec), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -511,18 +502,18 @@ func sellOnce(t *testing.T, a *authorityWorld, p *providerLedger, key string, cu
 }
 
 // A USD membership and a EUR sale, and credit held in two of the merchant's
-// units: no wallet holds a real currency.
+// units.
 func moneyPerCurrency(t *testing.T) {
 	a, p := newPaymentWorld(t, func(w *world) {
 		alpha := cfgMerchant(w.cfg, "alpha")
-		alpha.Currencies = append(alpha.Currencies, goldUnit)
+		alpha.PricingUnits = append(alpha.PricingUnits, goldUnit)
 		setCfgMerchant(&w.cfg, "alpha", alpha)
 	})
 	sub := buyMembership(t, a, a.alpha, p, 24)
 	sellOnce(t, a, p, "euro", "EUR", 50_000_000)
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
-		{CustomerID: sub.CustomerID, Currency: walletUnit, Amount: 2_000_000, Source: "critical", SourceID: "credits"},
-		{CustomerID: sub.CustomerID, Currency: "GOLD", Amount: 3_000_000, Source: "critical", SourceID: "gold"},
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
+		{CustomerID: sub.CustomerID, Currency: walletUnit, Amount: decCredits(2_000_000), Source: "critical", SourceID: "credits"},
+		{CustomerID: sub.CustomerID, Currency: "GOLD", Amount: "3000000", Source: "critical", SourceID: "gold"},
 	})
 	require.NoError(t, err)
 	window := &billing.MetricsRange{From: a.clock.Now().Add(-time.Hour).Format(time.RFC3339), To: a.clock.Now().Add(time.Hour).Format(time.RFC3339)}
@@ -544,7 +535,7 @@ func moneyPerCurrency(t *testing.T) {
 		}
 	}
 	require.Subset(t, money, []string{"cash", "mrr", "credits_sold", "usage_charged", "recognized_revenue", "balance"})
-	perCurrency := map[string]int64{"USD": 10_000_000, "EUR": 50_000_000}
+	perCurrency := map[string]int64{"USD": amount("10 USD"), "EUR": amount("50 EUR")}
 	require.Equal(t, perCurrency, split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, Range: window}), "currency", "cash"))
 	require.Equal(t, perCurrency, split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, Range: window,
 		Filters: map[string][]string{"currency": {"usd", "EUR"}}}), "currency", "cash"), "two currencies named stay apart")
@@ -567,16 +558,49 @@ func moneyPerCurrency(t *testing.T) {
 	require.Contains(t, metricRefusals(t, err), "measures")
 }
 
-// metricTable runs q and keys each row's cells by column name.
+// metricTable runs q and keys each row's cells by column name. Money cells are
+// verified to arrive as major-unit decimal strings and parsed at their row's
+// currency scale into metricMoney so callers can assert exact native totals.
 func metricTable(t *testing.T, client *openrails.Client, q billing.QueryMetricsParams) []map[string]any {
 	t.Helper()
 	result, err := invoke[*billing.MetricsResult](t.Context(), client, "QueryMetrics", q)
 	require.NoError(t, err, "%+v", q)
+	scales := map[string]int{}
+	scaleFor := func(cur string) int {
+		if s, ok := scales[cur]; ok {
+			return s
+		}
+		s := decScale(t, client, cur)
+		scales[cur] = s
+		return s
+	}
 	rows := make([]map[string]any, 0, len(result.Rows))
 	for _, row := range result.Rows {
 		cells := map[string]any{}
 		for i, column := range result.Columns {
-			cells[column.Name] = row[i]
+			if column.Unit != "money" {
+				cells[column.Name] = row[i]
+			}
+		}
+		cur := ""
+		if c, ok := cells["currency"].(string); ok {
+			cur = c
+		} else if f := q.Filters["currency"]; len(f) == 1 {
+			cur = f[0]
+		}
+		for i, column := range result.Columns {
+			if column.Unit != "money" {
+				continue
+			}
+			if row[i] == nil {
+				cells[column.Name] = nil
+				continue
+			}
+			raw, ok := row[i].(string)
+			require.True(t, ok, "money cell %s must be a decimal string, got %T (%v)", column.Name, row[i], row[i])
+			native, err := catalog.Decimal(raw).ParseInt64(scaleFor(cur))
+			require.NoError(t, err, "money cell %s (%s) = %q", column.Name, cur, raw)
+			cells[column.Name] = metricMoney{raw: raw, native: native}
 		}
 		rows = append(rows, cells)
 	}
@@ -602,14 +626,14 @@ func split(t *testing.T, rows []map[string]any, dim, measure string) map[string]
 	return out
 }
 
-// whole reads a count or an amount exactly.
+// whole reads a count or a metricMoney cell exactly.
 func whole(t *testing.T, cell any) int64 {
 	t.Helper()
 	switch v := cell.(type) {
-	case string:
-		n, err := strconv.ParseInt(v, 10, 64)
-		require.NoError(t, err)
-		return n
+	case metricMoney:
+		return v.native
+	case int64:
+		return v
 	case json.Number:
 		n, err := v.Int64()
 		require.NoError(t, err)
@@ -618,7 +642,7 @@ func whole(t *testing.T, cell any) int64 {
 		require.Equal(t, math.Trunc(v), v, "a whole cell")
 		return int64(v)
 	}
-	t.Fatalf("not a count or an amount: %#v", cell)
+	t.Fatalf("not a count or a metricMoney cell: %#v", cell)
 	return 0
 }
 

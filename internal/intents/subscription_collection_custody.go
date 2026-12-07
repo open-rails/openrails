@@ -11,7 +11,7 @@ import (
 // ValidateSubscriptionCollectionTerminal retains the accepted obligation and
 // terminal evidence through archive/reload. Generic terminal statuses,
 // disappeared provider searches and expired leases are not retry authority.
-func ValidateSubscriptionCollectionTerminal(in gen.BillingProviderIntent) error {
+func ValidateSubscriptionCollectionTerminal(in gen.BillingAction) error {
 	if _, err := subscriptions.DecodeSubscriptionCollectionPayload(in); err != nil {
 		return err
 	}
@@ -37,6 +37,12 @@ func ValidateSubscriptionCollectionTerminal(in gen.BillingProviderIntent) error 
 	if in.Status == StatusSucceeded {
 		if !paid {
 			return errors.New("engine success has no qualified receipt")
+		}
+		return nil
+	}
+	if in.Status == StatusDiscarded || in.Status == StatusSuperseded {
+		if paid || declined || stripeDeclined || in.SentAttempt != nil || EvidenceString(in, "submitted_at") != "" {
+			return errors.New("submitted or settled engine operation cannot be discarded or superseded")
 		}
 		return nil
 	}

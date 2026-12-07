@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -73,12 +73,12 @@ func TestProviderReads(t *testing.T) {
 		require.NotNil(t, due, "the decline attempted a renewal")
 		// The import's sale was CCBill's rebill of the period before: the
 		// decline's renewal is the one due since.
-		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: onlySubscription(t, a.alpha, alice).ID, DueSince: now})
+		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: onlySubscription(t, a.alpha, alice).ID, DueFrom: now})
 		require.NoError(t, err)
 		require.Len(t, renewals.Items, 1)
 		require.True(t, renewals.Items[0].DueAt.Equal(*due))
 		require.EqualValues(t, "USD", renewals.Items[0].Currency)
-		require.EqualValues(t, 10_000_000, renewals.Items[0].Amount, "the renewal it tried to collect bills the price")
+		require.Equal(t, decUSD(10_000_000), renewals.Items[0].Amount, "the renewal it tried to collect bills the price")
 	})
 }
 
@@ -153,7 +153,7 @@ func TestPSPImportReads(t *testing.T) {
 		require.True(t, start.Equal(*subs[0].StartedAt), "Stripe's start, not its current period's: %s", subs[0].StartedAt)
 		require.True(t, tw.entitled(t, customerOf(tw.bob), "member:gold"))
 		var started int
-		require.NoError(t, tw.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+tw.table("eventlog_events")+" WHERE merchant_id = $1 AND source = 'notification' AND subject_id = $2 AND event_type = 'premium_started'",
+		require.NoError(t, tw.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+tw.table("eventlog_events")+" WHERE merchant_id = $1 AND source = 'notification' AND subject_id = $2 AND event_type = 'subscription_started'",
 			tw.alpha.MerchantID().UUID(), customerOf(tw.bob).UUID().String()).Scan(&started))
 		require.Zero(t, started, "a membership that began months ago is not announced as started")
 	})
@@ -185,7 +185,7 @@ func TestPSPImportReads(t *testing.T) {
 		require.Empty(t, iw.subscriptions(t, alice))
 
 		// An enforce pass creates the subscription Stripe bills her for.
-		rt := embedded.Graph(iw.engine).Runtime
+		rt := internalengine.Graph(iw.engine).Runtime
 		database, err := producerDB(iw.pool, iw.schema)
 		require.NoError(t, err)
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), iw.alpha, "ListPSPs", billing.PSPListParams{})
@@ -196,7 +196,7 @@ func TestPSPImportReads(t *testing.T) {
 		armed, provider, arming := builder.ArmPSP(ctx, iw.alpha.MerchantID(), psps.Items[0].ID.UUID())
 		require.Equal(t, reconcile.PSPArmed, arming)
 		require.Equal(t, reconcile.ProviderStripe, provider)
-		engine := reconcile.NewEngine(database, embedded.Graph(iw.engine).Config, nil, map[reconcile.Provider]reconcile.RailFetcher{reconcile.ProviderStripe: armed.Fetchers[reconcile.ProviderStripe]}, nil)
+		engine := reconcile.NewEngine(database, internalengine.Graph(iw.engine).Config, nil, map[reconcile.Provider]reconcile.RailFetcher{reconcile.ProviderStripe: armed.Fetchers[reconcile.ProviderStripe]}, nil)
 		engine.Now = iw.clock.Now
 		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
 			_, err := engine.Run(ctx, reconcile.RunParams{Mode: reconcile.ModeEnforce, Mutations: &reconcile.LocalMutationPolicy{Insert: true}, Providers: []reconcile.Provider{reconcile.ProviderStripe},

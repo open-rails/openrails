@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 )
@@ -66,16 +67,16 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "auto-plan", DisplayName: "Plan", Entitlements: []string{"auto-plan:member"}})
 		require.NoError(t, err)
 		monthly, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "auto-plan-monthly", Currency: "USD", Kind: "fixed",
-			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalMonths: ptr(1)}})
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
-		_, err = a.alpha.Invoices().Create(t.Context(), "auto-recurring", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: monthly.ID}},
-			CollectionMethod: billing.CollectChargeAutomatically})
+		_, err = a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: monthly.ID}},
+			CollectionMethod: billing.CollectChargeAutomatically}, openrails.WithIdempotencyKey("auto-recurring"))
 		require.ErrorContains(t, err, "recurring")
-		report := oneOffPrice(t, a, "report", 25_000_000, nil)
+		report := oneOffPrice(t, a, "report", amount("25 USD"), nil)
 		sent := len(p.core.Attempts())
 		p.core.SetDecline("4242", "202")
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "auto-report", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: report}},
-			CollectionMethod: billing.CollectChargeAutomatically})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: report}},
+			CollectionMethod: billing.CollectChargeAutomatically}, openrails.WithIdempotencyKey("auto-report"))
 		require.NoError(t, err)
 		require.Equal(t, billing.CollectChargeAutomatically, invoice.CollectionMethod)
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
@@ -111,7 +112,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		require.NotNil(t, current.Payment.PaymentID)
 		payment, err := a.alpha.Payments().Get(t.Context(), *current.Payment.PaymentID)
 		require.NoError(t, err)
-		require.EqualValues(t, 25_000_000, payment.Amount)
+		require.Equal(t, decUSD(25_000_000), payment.Amount)
 		require.True(t, entitled(t, a.alpha, customer, "report:owned"), "the paid invoice is fulfilled")
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT next_collection_attempt_at FROM "+invoices+" WHERE id = $1", invoice.ID.UUID()).Scan(&next))
 		require.Nil(t, next, "paid, nothing is scheduled")

@@ -37,6 +37,21 @@ func RequireIdempotencyKey(key string) (string, error) {
 	return key, err
 }
 
+// RequireIdempotencyKeyQuery is a GET collection read's idempotency_key query
+// parameter, trimmed: 1 to 255 bytes, never card data.
+func RequireIdempotencyKeyQuery(key string) (string, error) {
+	key = strings.TrimSpace(key)
+	switch {
+	case key == "":
+		return "", apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "The operation needs an idempotency_key query parameter.").WithParam("idempotency_key")
+	case len(key) > 255:
+		return "", apperr.Invalidf("idempotency_key is 1 to 255 bytes").WithParam("idempotency_key")
+	case cardguard.ContainsPAN(key):
+		return "", apperr.Invalidf("idempotency_key must not contain card data").WithParam("idempotency_key")
+	}
+	return key, nil
+}
+
 // requestKey is a key's length rule alone: a strict admission's request id.
 func requestKey(key string) (string, error) {
 	key = strings.TrimSpace(key)
@@ -155,6 +170,7 @@ func (s *Service) ListEntitlements(ctx context.Context, p billing.EntitlementLis
 	}
 	if more {
 		last := rows[len(rows)-1]
+		out.HasMore = true
 		out.Next = pagination.Encode(entitlementCursor{Customer: last.Customer, Key: last.Key})
 	}
 	return out, nil
@@ -166,9 +182,19 @@ const maxGrantHours = math.MaxInt64 / int64(time.Hour)
 // maxGrantNote bounds the note kept with a free grant.
 const maxGrantNote = 1000
 
+// CreateProductAccess grants one product free to one customer under key,
+// reporting any validation param without a batch prefix.
+func (s *Service) CreateProductAccess(ctx context.Context, key string, item billing.CreateEntitlementGrantParams) (*billing.EntitlementGrant, error) {
+	granted, err := s.GrantProductAccess(ctx, key, []billing.CreateEntitlementGrantParams{item})
+	if err != nil {
+		return nil, apperr.StripSingleItemParam(err)
+	}
+	return &granted[0], nil
+}
+
 // GrantProductAccess grants products free across any customers, all or none
 // under key, attributed to the admitted staff member.
-func (s *Service) GrantProductAccess(ctx context.Context, key string, items []billing.CreateProductAccessParams) ([]billing.ProductAccessGrant, error) {
+func (s *Service) GrantProductAccess(ctx context.Context, key string, items []billing.CreateEntitlementGrantParams) ([]billing.EntitlementGrant, error) {
 	if len(items) == 0 || len(items) > billing.MaxBatchItems {
 		return nil, apperr.Invalidf("items must hold 1 to %d items", billing.MaxBatchItems).WithParam("items")
 	}
@@ -232,7 +258,7 @@ func (s *Service) GrantProductAccess(ctx context.Context, key string, items []bi
 	if err != nil {
 		return nil, err
 	}
-	out := make([]billing.ProductAccessGrant, len(granted))
+	out := make([]billing.EntitlementGrant, len(granted))
 	for i, row := range granted {
 		out[i] = productAccessGrant(row, now)
 	}
@@ -241,7 +267,7 @@ func (s *Service) GrantProductAccess(ctx context.Context, key string, items []bi
 
 // RevokeProductAccess revokes a grant for p.Reason; one not yet started is
 // removed. Revoking again changes nothing.
-func (s *Service) RevokeProductAccess(ctx context.Context, id billing.ProductAccessID, p billing.RevokeProductAccessParams) error {
+func (s *Service) RevokeProductAccess(ctx context.Context, id billing.EntitlementGrantID, p billing.RevokeEntitlementGrantParams) error {
 	if id.IsZero() {
 		return apperr.Invalidf("invalid product access id").WithParam("id")
 	}
@@ -270,8 +296,8 @@ func (s *Service) RevokeProductAccess(ctx context.Context, id billing.ProductAcc
 
 // ListProductAccess is one page of grants, newest first: of the customers
 // and products p names, live ones with p.LiveOnly, or those p.IDs names.
-func (s *Service) ListProductAccess(ctx context.Context, p billing.ProductAccessListParams) (billing.ListPage[billing.ProductAccessGrant], error) {
-	var out billing.ListPage[billing.ProductAccessGrant]
+func (s *Service) ListProductAccess(ctx context.Context, p billing.EntitlementGrantListParams) (billing.ListPage[billing.EntitlementGrant], error) {
+	var out billing.ListPage[billing.EntitlementGrant]
 	ids, err := pagination.IDs("ids", p.IDs)
 	if err != nil {
 		return out, err
@@ -299,7 +325,7 @@ func (s *Service) ListProductAccess(ctx context.Context, p billing.ProductAccess
 		if err != nil {
 			return out, err
 		}
-		out.Items = make([]billing.ProductAccessGrant, len(rows))
+		out.Items = make([]billing.EntitlementGrant, len(rows))
 		for i, row := range rows {
 			out.Items[i] = productAccessGrant(row, now)
 		}
@@ -323,11 +349,12 @@ func (s *Service) ListProductAccess(ctx context.Context, p billing.ProductAccess
 	if err != nil {
 		return out, err
 	}
-	out.Items = make([]billing.ProductAccessGrant, len(rows))
+	out.Items = make([]billing.EntitlementGrant, len(rows))
 	for i, row := range rows {
 		out.Items[i] = productAccessGrant(row, now)
 	}
 	if more {
+		out.HasMore = true
 		out.Next = pagination.Encode(rows[len(rows)-1].ID)
 	}
 	return out, nil
@@ -341,11 +368,11 @@ func (s *Service) productAccess() (*productaccess.Service, error) {
 }
 
 // productAccessGrant is a product-access window on the wire.
-func productAccessGrant(row gen.ListProductAccessPageRow, now time.Time) billing.ProductAccessGrant {
-	out := billing.ProductAccessGrant{
-		ID: billing.ProductAccessID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
+func productAccessGrant(row gen.ListProductAccessPageRow, now time.Time) billing.EntitlementGrant {
+	out := billing.EntitlementGrant{
+		ID: billing.EntitlementGrantID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
 		ProductID: billing.ProductID(row.ProductID), ProductKey: row.ProductKey, ProductName: row.ProductName,
-		SourceType: billing.ProductAccessSourceType(row.SourceType), SourceID: catalogrules.SourceRef(row.SourceType, row.SourceID, row.PaymentID),
+		SourceType: billing.EntitlementGrantSourceType(row.SourceType), SourceID: catalogrules.SourceRef(row.SourceType, row.SourceID, row.PaymentID),
 		StartsAt: row.StartsAt, EndsAt: row.EndsAt, RevokedAt: row.RevokedAt, RevokeReason: row.RevokeReason,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, Quantity: models.DerefIntPtr(row.Quantity),
 	}

@@ -41,7 +41,7 @@ func readRecurringAgreement(ctx context.Context, d *db.DB, id uuid.UUID, txns []
 	if err != nil {
 		return err
 	}
-	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.Status == models.StatusCanceled {
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd {
 		return nil
 	}
 	anchor := firstApprovedSale(sub.RailSubscriptionID, txns)

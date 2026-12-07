@@ -10,6 +10,7 @@ import (
 
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/http/middleware"
@@ -138,7 +139,11 @@ func writeInvoice(r *httprequest.Request, invoice *billing.Invoice) {
 // PayMyInvoice handles POST /v1/me/invoices/{id}/pay.
 func PayMyInvoice(r *httprequest.Request) {
 	body, ok := readPaymentRequest(r)
-	if !ok || !payURLPayment(r, body) {
+	if !ok {
+		return
+	}
+	defer body.Payment.Card.Zero()
+	if !payURLPayment(r, body) {
 		return
 	}
 	actor := invoiceActor(r, true)
@@ -166,9 +171,21 @@ func PayMyInvoice(r *httprequest.Request) {
 func readPaymentRequest(r *httprequest.Request) (billing.PayParams, bool) {
 	var input struct {
 		billing.PayParams
-		ExpectedTotal *int64 `json:"expected_total,string"`
+		ExpectedTotal *catalog.Decimal `json:"expected_total"`
 	}
-	if !r.BindJSON(&input) || refuseCardNumber(r, input) {
+	ok := false
+	defer func() {
+		if !ok {
+			input.Payment.Card.Zero()
+		}
+	}()
+	if !r.BindJSON(&input) {
+		return billing.PayParams{}, false
+	}
+	if refuseCardNumber(r, input) {
+		return billing.PayParams{}, false
+	}
+	if !cardPaymentAdmitted(r, input.Payment) {
 		return billing.PayParams{}, false
 	}
 	if input.ExpectedTotal == nil {
@@ -177,6 +194,7 @@ func readPaymentRequest(r *httprequest.Request) (billing.PayParams, bool) {
 	}
 	body := input.PayParams
 	body.ExpectedTotal = *input.ExpectedTotal
+	ok = true
 	return body, true
 }
 
@@ -265,7 +283,7 @@ func ListMyInvoices(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// ListInvoices handles GET /v1/admin/invoices.
+// ListInvoices handles GET /v1/invoices.
 func ListInvoices(r *httprequest.Request) {
 	params, ok := invoiceListQuery(r, true)
 	if !ok {
@@ -292,7 +310,7 @@ func ListInvoices(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// GetInvoice handles GET /v1/admin/invoices/{id}.
+// GetInvoice handles GET /v1/invoices/{id}.
 func GetInvoice(r *httprequest.Request) {
 	id, ok := invoiceID(r)
 	svc := invoiceService(r)
@@ -309,7 +327,7 @@ func GetInvoice(r *httprequest.Request) {
 
 func lineParam(i int) string { return "lines[" + strconv.Itoa(i) + "]" }
 
-// PreviewMerchantInvoice handles POST /v1/app/invoices/preview: lines priced for
+// PreviewMerchantInvoice handles POST /v1/invoices/preview: lines priced for
 // one customer.
 func PreviewMerchantInvoice(r *httprequest.Request) {
 	var body billing.PreviewParams
@@ -328,7 +346,7 @@ func PreviewMerchantInvoice(r *httprequest.Request) {
 	r.SuccessJSON(preview)
 }
 
-// CreateMerchantInvoice handles POST /v1/app/invoices: an unpaid invoice for one
+// CreateMerchantInvoice handles POST /v1/invoices: an unpaid invoice for one
 // customer, which they pay on the merchant's site.
 func CreateMerchantInvoice(r *httprequest.Request) {
 	var body billing.CreateInvoiceParams
@@ -352,7 +370,7 @@ func CreateMerchantInvoice(r *httprequest.Request) {
 	r.JSON(status, invoice)
 }
 
-// VoidMerchantInvoice handles POST /v1/app/invoices/{id}/void: withdraws an
+// VoidMerchantInvoice handles POST /v1/invoices/{id}/void: withdraws an
 // open invoice the merchant created.
 func VoidMerchantInvoice(r *httprequest.Request) {
 	id, ok := invoiceID(r)
@@ -361,6 +379,68 @@ func VoidMerchantInvoice(r *httprequest.Request) {
 		return
 	}
 	invoice, err := svc.VoidMerchantInvoice(r.Request.Context(), id)
+	if err != nil {
+		writeRefusal(r, err, "invoice request failed")
+		return
+	}
+	writeInvoice(r, invoice)
+}
+
+// UpdateDraftInvoice handles PATCH /v1/invoices/{id}: edits a pre-finalization
+// draft merchant invoice.
+func UpdateDraftInvoice(r *httprequest.Request) {
+	id, ok := invoiceID(r)
+	if !ok {
+		return
+	}
+	var body billing.UpdateInvoiceParams
+	if !r.BindJSON(&body) {
+		return
+	}
+	svc := invoiceService(r)
+	if svc == nil {
+		return
+	}
+	invoice, err := svc.UpdateDraftInvoice(r.Request.Context(), id, body)
+	if err != nil {
+		writeRefusal(r, err, "invoice request failed")
+		return
+	}
+	writeInvoice(r, invoice)
+}
+
+// DeleteDraftInvoice handles DELETE /v1/invoices/{id}: deletes a
+// pre-finalization draft merchant invoice.
+func DeleteDraftInvoice(r *httprequest.Request) {
+	id, ok := invoiceID(r)
+	svc := invoiceService(r)
+	if !ok || svc == nil {
+		return
+	}
+	if err := svc.DeleteDraftInvoice(r.Request.Context(), id); err != nil {
+		writeRefusal(r, err, "invoice request failed")
+		return
+	}
+	r.NoContent()
+}
+
+// FinalizeDraftInvoice handles POST /v1/invoices/{id}/finalize: assigns a
+// sequential number, sets finalized_at, transitions to open (or paid if
+// zero-total or unit-funded), and optionally attaches a pay URL.
+func FinalizeDraftInvoice(r *httprequest.Request) {
+	id, ok := invoiceID(r)
+	if !ok {
+		return
+	}
+	var body billing.FinalizeInvoiceParams
+	if !r.BindOptionalJSON(&body) {
+		return
+	}
+	svc := invoiceService(r)
+	if svc == nil {
+		return
+	}
+	invoice, err := svc.FinalizeInvoice(r.Request.Context(), id, body)
 	if err != nil {
 		writeRefusal(r, err, "invoice request failed")
 		return
@@ -455,13 +535,13 @@ func invoiceListQuery(r *httprequest.Request, merchant bool) (billing.InvoiceLis
 	return params, true
 }
 
-// WaiveInvoiceBalance handles POST /v1/admin/invoices/{id}/waive-balance: voids an unpaid usage
+// WaiveInvoiceBalance handles POST /v1/invoices/{id}/waive-balance: voids an unpaid usage
 // invoice.
 func WaiveInvoiceBalance(r *httprequest.Request) {
 	usageInvoiceAction(r, (*billingservice.Service).VoidUsageInvoice)
 }
 
-// MarkInvoiceUncollectible handles POST /v1/admin/invoices/{id}/mark-uncollectible:
+// MarkInvoiceUncollectible handles POST /v1/invoices/{id}/mark-uncollectible:
 // writes an open usage invoice off.
 func MarkInvoiceUncollectible(r *httprequest.Request) {
 	usageInvoiceAction(r, (*billingservice.Service).MarkMerchantInvoiceUncollectible)

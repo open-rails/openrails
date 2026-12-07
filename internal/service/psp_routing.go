@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -15,7 +14,7 @@ import (
 // It runs the production decision path, so the answer is what purchase would
 // actually do, not a prediction of it.
 func (s *Service) PreviewPSPRouting(ctx context.Context, in billing.PreviewPSPRoutingParams) (*billing.PSPRoutingPreview, error) {
-	collections, err := s.requireCollectionService()
+	collections, err := s.requireCollector()
 	if err != nil {
 		return nil, err
 	}
@@ -29,14 +28,11 @@ func (s *Service) PreviewPSPRouting(ctx context.Context, in billing.PreviewPSPRo
 	if in.PriceID.IsZero() {
 		return nil, apperr.Invalidf("price_id is required").WithParam("price_id")
 	}
-	if strings.TrimSpace(in.Country) != "" {
-		return nil, apperr.Invalidf("country routing is not supported").WithParam("country")
-	}
 	var decision *checkout.RoutingDecision
 	var mode models.PurchaseKind
 	if err := rt.DB.RunInMerchantConn(ctx, func(scopedCtx context.Context) error {
 		var runErr error
-		decision, mode, runErr = collections.DryRunRouting(scopedCtx, in.PriceID.String(), "", "", in.Country, in.PSP)
+		decision, mode, runErr = collections.DryRunRouting(scopedCtx, in.PriceID.String(), "", "", in.PSP)
 		return runErr
 	}); err != nil {
 		return nil, apperr.Invalidf("preview PSP routing: %v", err)

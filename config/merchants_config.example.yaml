@@ -25,7 +25,7 @@ merchants:
       jwks_uri: https://local-stack.example/.well-known/jwks.json
 
     # The merchant's settings sit flat on the merchant: the same fields GET
-    # /v1/merchant/configuration reads and PATCH changes
+    # /v1/configuration reads and PATCH changes
     # (docs/client.md#merchant-configuration-and-psps), with the same names and units.
     profile:
       logo_url: https://local-stack.example/assets/logo.png
@@ -33,19 +33,12 @@ merchants:
       support_url: https://local-stack.example/support
 
     # These terms bill the merchant's usage and running charges; without them it has none.
+    # Each currency carries its own arrears limit, billing threshold, minimum invoice,
+    # delinquency floor (default one unit), and delinquency grace days (default 14).
     usage_billing:
       billing_day: 13
       currencies:
-        - {credit_limit: 100 USD, minimum_invoice_amount: 1 USD, delinquency_floor: 5 USD}
-    # Arrears delinquency: days past due_at before new spend is refused
-    # and the host is signalled to shut off. Default 14; the amount floor
-    # is each currency's delinquency_floor (default one unit of it). See
-    # docs/client.md.
-    arrears_grace_days: 7
-
-    delegated_invoker_wasted_spend_limits:
-      - { key: burst, window_seconds: 900, limit: 5 USD }
-      - { key: sustained, window_seconds: 18000, limit: 20 USD }
+        - {credit_limit: 100 USD, minimum_invoice_amount: 1 USD, delinquency_floor: 5 USD, delinquency_grace_days: 7}
 
     # Processor routing: ordered rules, FIRST MATCH WINS. `prefer` is
     # both the ranked candidate list and the whitelist: a PSP the winning rule
@@ -108,18 +101,18 @@ merchants:
       # Custody is a MODIFIER on the rail, never a rail of its own: NMI still
       # charges, the custodian just detokenizes the PAN into this gateway.
       #
-      # The custodian is declared ONCE under `custodians:` below and referenced
+      # The card vault is declared ONCE under `card_vaults:` below and referenced
       # by key here. Both of these PSPs charge cards out of the same vault —
       # one tenant id, one application key, no copies to drift.
       #
-      # The browser tokenizes against the CUSTODIAN, so a custodial PSP
-      # declares no NMI tokenization_key; the custodian's public_api_key
+      # The browser tokenizes against the card vault, so a vaulted PSP
+      # declares no NMI tokenization_key; the card vault's public_api_key
       # replaces it.
       mobius-bt:
         rail: nmi
         environment: test
         gateway_id: "7654322"
-        custodian: bt
+        card_vault: bt
         secrets:
           security_key: replace-with-test-nmi-security-key
           webhook_signing_secret: replace-with-test-nmi-webhook-secret
@@ -128,7 +121,7 @@ merchants:
         rail: nmi
         environment: test
         gateway_id: "7654323"
-        custodian: bt
+        card_vault: bt
         secrets:
           security_key: replace-with-backup-nmi-security-key
           webhook_signing_secret: replace-with-backup-nmi-webhook-secret
@@ -179,9 +172,9 @@ merchants:
     # the custodian.
     #
     # Declared ONCE and referenced by key from every PSP whose gateway those
-    # cards are charged through (`custodian: bt` above). The ONLY custodial
+    # cards are charged through (`card_vault: bt` above). The ONLY custodial
     # secret is the vendor's PRIVATE application key.
-    custodians:
+    card_vaults:
       bt:
         kind: basis_theory
         # Its money class, matching the PSPs it serves: live (default) or test.

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/stretchr/testify/require"
@@ -30,15 +31,15 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 	s := newSolanaWorld(t, false)
 	product, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{Key: "chain-content", DisplayName: "Chain purchase", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"chain:paid"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
+	price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
 	require.NoError(t, err)
 	var invoice billing.Invoice
 	var created json.RawMessage
 	if !slices.Contains(mode, "buy") {
-		issued, err := s.alpha.Invoices().Create(t.Context(), "browser-issued-invoice", billing.CreateInvoiceParams{
+		issued, err := s.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
 			CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID)),
 			Lines:      []billing.LineParams{{PriceID: price.ID}},
-		})
+		}, openrails.WithIdempotencyKey("browser-issued-invoice"))
 		require.NoError(t, err)
 		invoice = *issued
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
@@ -117,11 +118,11 @@ func invoicePage(t *testing.T, a *authorityWorld, config map[string]any, browser
 	require.Zero(t, receipt.Stats.Skipped)
 }
 
-// collections counts the invoice's collections.
+// collections counts the invoice's payment collections.
 func collections(t *testing.T, w *world, id billing.InvoiceID) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE invoice_id = $1", id.UUID()).Scan(&n))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "payment_collections"}.Sanitize()+" WHERE invoice_id = $1", id.UUID()).Scan(&n))
 	return n
 }
 
@@ -159,7 +160,7 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 			pgx.Identifier{s.schema, "checkout_sessions"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2",
 			s.alpha.MerchantID().UUID(), customer.UUID()).Scan(&checkouts))
 		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+
-			pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2",
+			pgx.Identifier{s.schema, "payment_collections"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2",
 			s.alpha.MerchantID().UUID(), customer.UUID()).Scan(&attempts))
 		require.Equal(t, 1, checkouts)
 		require.Zero(t, attempts, "opening checkout starts no payment")

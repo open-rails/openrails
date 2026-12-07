@@ -13,7 +13,7 @@ import (
 )
 
 const countResumedAttempts = `-- name: CountResumedAttempts :one
-SELECT count(*)::int AS attempts FROM billing.provider_intents
+SELECT count(*)::int AS attempts FROM billing.actions
 WHERE merchant_id = $1::uuid AND origin = 'system'
   AND created_at >= clock_timestamp() - interval '48 hours'
   AND intent_type = 'manual_rebill' AND origin_reason = $2::text
@@ -34,16 +34,18 @@ func (q *Queries) CountResumedAttempts(ctx context.Context, arg CountResumedAtte
 }
 
 const listDueResumedSubscriptions = `-- name: ListDueResumedSubscriptions :many
-SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.provider_order_ref, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.unverified_reason, sub.provider_ended_at, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt FROM billing.subscriptions sub
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.provider_order_ref, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.unverified_reason, sub.provider_ended_at, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end FROM billing.subscriptions sub
 JOIN billing.invoices i ON i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
   AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = 'nmi_schedule'
   AND i.period_starts_at = sub.current_period_ends_at AND i.status = 'open' AND i.dunning_resumed_at IS NOT NULL
 LEFT JOIN billing.customers cu ON cu.merchant_id = sub.merchant_id AND cu.id = sub.customer_id AND sub.payment_method_id IS NULL AND sub.price_id IS NOT NULL AND sub.card_subscription
 WHERE sub.merchant_id = $1::uuid AND sub.deleted_at IS NULL
   AND sub.status = 'past_due' AND i.next_collection_attempt_at <= $2::timestamptz
-  AND NOT EXISTS (SELECT 1 FROM billing.provider_intents p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
-                  AND p.intent_type = 'manual_rebill' AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
-  AND EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = sub.merchant_id AND NOT c.rebills_held)
+  AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
+                  AND p.intent_type = 'manual_rebill'
+                  AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+                       OR (p.status = 'discarded' AND p.origin = 'system'
+                           AND (p.payload->'renewal'->>'period_start')::timestamptz = sub.current_period_ends_at)))
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL)
 ORDER BY i.dunning_declines + i.dunning_transient_declines = 0,
          NOT COALESCE((SELECT pm.account_updater_checked_at >= sub.current_period_ends_at FROM billing.payment_methods pm
@@ -122,6 +124,8 @@ func (q *Queries) ListDueResumedSubscriptions(ctx context.Context, arg ListDueRe
 			&i.PendingEffectiveAt,
 			&i.PendingAt,
 			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -134,7 +138,7 @@ func (q *Queries) ListDueResumedSubscriptions(ctx context.Context, arg ListDueRe
 }
 
 const listResumedBacklog = `-- name: ListResumedBacklog :many
-SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.provider_order_ref, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.unverified_reason, sub.provider_ended_at, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt FROM billing.subscriptions sub
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.provider_order_ref, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.unverified_reason, sub.provider_ended_at, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end FROM billing.subscriptions sub
 JOIN billing.invoices i ON i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
   AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = 'nmi_schedule'
   AND i.period_starts_at = sub.current_period_ends_at AND i.status = 'open' AND i.dunning_resumed_at IS NOT NULL
@@ -213,6 +217,8 @@ func (q *Queries) ListResumedBacklog(ctx context.Context, arg ListResumedBacklog
 			&i.PendingEffectiveAt,
 			&i.PendingAt,
 			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -225,9 +231,9 @@ func (q *Queries) ListResumedBacklog(ctx context.Context, arg ListResumedBacklog
 }
 
 const listUnreadOverdueSchedules = `-- name: ListUnreadOverdueSchedules :many
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND sub.collection_policy = 'nmi_schedule' AND sub.deleted_at IS NULL
-  AND sub.status IN ('active', 'unverified') AND sub.current_period_ends_at < $2::timestamptz
+  AND sub.status IN ('active', 'unverified') AND NOT sub.cancel_at_period_end AND sub.current_period_ends_at < $2::timestamptz
 ORDER BY sub.current_period_starts_at DESC NULLS LAST, sub.id
 LIMIT $3::int
 `
@@ -298,6 +304,8 @@ func (q *Queries) ListUnreadOverdueSchedules(ctx context.Context, arg ListUnread
 			&i.PendingEffectiveAt,
 			&i.PendingAt,
 			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}

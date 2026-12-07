@@ -67,7 +67,7 @@ func TestDunningSchedule(t *testing.T) {
 		ended := subscriptionState(t, a, sub.ID, "canceled")
 		require.NotNil(t, ended.CanceledAt)
 		require.Nil(t, ended.Dunning)
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:paid"])
 		attempts := charged()
@@ -104,7 +104,7 @@ func TestDunningSchedule(t *testing.T) {
 						a.clock.Advance(24 * time.Hour)
 					}
 				}
-				held := func(state billing.IncidentState) billing.Incident {
+				held := func(state billing.IncidentStatus) billing.Incident {
 					found := incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, state)
 					require.Len(t, found, 1)
 					require.Equal(t, state == "", found[0].NeedsPerson)
@@ -120,7 +120,7 @@ func TestDunningSchedule(t *testing.T) {
 				current := subscriptionState(t, a, sub.ID, "past_due")
 				require.Nil(t, current.Dunning.NextRetryAt)
 				held("")
-				access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+				access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 				require.NoError(t, err)
 				require.True(t, access.Entitlements["membership:paid"])
 				creates, effects, seen := paymentIntentCreates(p), p.effects(t), held("").LastSeenAt
@@ -150,7 +150,7 @@ func TestDunningSchedule(t *testing.T) {
 				sameInstant(t, seen, held("").LastSeenAt)
 				held("")
 				subscriptionState(t, a, sub.ID, "past_due")
-				access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+				access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 				require.NoError(t, err)
 				require.True(t, access.Entitlements["membership:paid"])
 				require.Equal(t, creates, paymentIntentCreates(p))
@@ -182,7 +182,7 @@ func TestDunningSchedule(t *testing.T) {
 					require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 				}
 				held(billing.IncidentResolved)
-				access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+				access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 				require.NoError(t, err)
 				require.False(t, access.Entitlements["membership:paid"])
 				require.Equal(t, creates, paymentIntentCreates(p))
@@ -289,7 +289,7 @@ func TestDunningSchedule(t *testing.T) {
 			if policy != nil {
 				body["dunning_policy"] = policy
 			}
-			return a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, body)
+			return a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, body)
 		}
 		for _, tc := range []struct {
 			name, refusal string

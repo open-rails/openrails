@@ -11,7 +11,7 @@ import (
 
 // ValidateInitialMembershipTerminal revalidates retained immutable custody. A
 // future schedule and a free initial phase never stand in for collected money.
-func ValidateInitialMembershipTerminal(in gen.BillingProviderIntent) error {
+func ValidateInitialMembershipTerminal(in gen.BillingAction) error {
 	p, err := subscriptions.DecodeInitialMembershipPayload(in)
 	if err != nil {
 		return err
@@ -46,9 +46,12 @@ func ValidateInitialMembershipTerminal(in gen.BillingProviderIntent) error {
 	if err := json.Unmarshal(in.ResultEvidence, &evidence); err != nil {
 		return err
 	}
+	// A Successor upgrade completed before upgrades kept their membership
+	// landed on its successor; one completed since, on its membership.
+	landed := evidence.SubscriptionID == p.Terms.SubscriptionID || evidence.SubscriptionID == p.Terms.Membership()
 	switch in.Status {
 	case StatusSucceeded:
-		if refused || (p.NativeSchedule != nil) != scheduled || !evidence.Submitted || evidence.SubscriptionID != p.Terms.SubscriptionID || evidence.ProviderSubscriptionID != schedule.SubscriptionID() || evidence.Declined || evidence.NotExecuted || evidence.RequestRefused || (p.Terms.Amount > 0) != paid {
+		if refused || (p.NativeSchedule != nil) != scheduled || !evidence.Submitted || !landed || evidence.ProviderSubscriptionID != schedule.SubscriptionID() || evidence.Declined || evidence.NotExecuted || evidence.RequestRefused || (p.Terms.Amount > 0) != paid {
 			return errors.New("initial terminal result contradicts accepted schedule and payment custody")
 		}
 		if paid && evidence.TransactionID != receipt.TransactionID() || !paid && evidence.TransactionID != "" {

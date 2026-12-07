@@ -209,10 +209,27 @@ func (v *VaultSource) put(ctx context.Context, rel string, doc any, cas int64) (
 	return written, nil
 }
 
+// ListWebhookEndpointSecretKeys lists the merchant's webhook endpoint secret
+// document paths relative to the merchant's Vault subtree.
+func (v *VaultSource) ListWebhookEndpointSecretKeys(ctx context.Context, id billing.MerchantID) ([]string, error) {
+	const dir = "webhook_endpoints/"
+	names, err := v.kv.ListDocuments(ctx, v.MerchantPath(id)+"/"+dir)
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if trimmed := strings.TrimSuffix(name, "/"); trimmed != "" {
+			out = append(out, dir+trimmed)
+		}
+	}
+	return out, nil
+}
+
 // Delete removes every document of the merchant, every version.
 func (v *VaultSource) Delete(ctx context.Context, id billing.MerchantID) error {
 	base := v.MerchantPath(id) + "/"
-	for _, dir := range []string{pspDir, custodianDir} {
+	for _, dir := range []string{pspDir, custodianDir, "webhook_endpoints/"} {
 		names, err := v.kv.ListDocuments(ctx, base+dir)
 		if err != nil {
 			return unavailable(err)
@@ -280,7 +297,14 @@ func unavailable(err error) error {
 // take; the merchant document's retired keys name what replaced them.
 var (
 	merchantWalker = configdocument.Walker{Tag: "json", Retired: config.RetiredMerchantKeys, Removed: config.RemovedMerchantKeys, Guarded: config.GuardedTypes}
-	documentWalker = configdocument.Walker{Tag: "json", Flat: flatDocument}
+	documentWalker = configdocument.Walker{
+		Tag: "json",
+		Removed: map[string]string{
+			"custodian":  "renamed card_vault",
+			"card_entry": config.RemovedMerchantKeys["psps.*.card_entry"],
+		},
+		Flat: flatDocument,
+	}
 )
 
 // flatDocument are the keys a PSP or custodian document takes.

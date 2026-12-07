@@ -11,12 +11,15 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
+	billingservice "github.com/open-rails/openrails/internal/service"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -60,8 +63,26 @@ func incidentScope(r *httprequest.Request, root RootCan, deployment bool) (uuid.
 	return mid.UUID(), true
 }
 
+// callerIsRoot reports whether the request's caller holds the route's root:
+// permission in the root scope. A refusal is no; when authorization cannot
+// answer, it has answered 503 and ok is false.
+func callerIsRoot(r *httprequest.Request, root RootCan) (isRoot, ok bool) {
+	if root == nil {
+		return false, true
+	}
+	err := root(r)
+	var gate billingauth.GateError
+	if err == nil || errors.As(err, &gate) && gate.Code != "" {
+		return err == nil, true
+	}
+	r.Log.WarnContext(r.Request.Context(), "incidents: could not ask whether the caller holds root", logx.Err(err))
+	r.ErrorCode(billing.CodeAuthorizationUnavailable, "")
+	return false, false
+}
+
 // loadIncident reads the {id} incident: the merchant's, else the
-// deployment's when the caller holds root. Another's is not found.
+// deployment's when the caller holds root. Ops-audience incidents are hidden
+// from non-root callers. Another's is not found.
 func loadIncident(r *httprequest.Request, root RootCan) (gen.BillingIncident, uuid.UUID, bool) {
 	id, ok := pathID(r, billing.ParseIncidentID)
 	if !ok {
@@ -74,9 +95,21 @@ func loadIncident(r *httprequest.Request, root RootCan) (gen.BillingIncident, uu
 	ctx := r.Request.Context()
 	q := r.State.DB.Gen(ctx)
 	row, err := q.GetIncident(ctx, gen.GetIncidentParams{ID: id.UUID(), MerchantID: &mid})
-	if errors.Is(err, pgx.ErrNoRows) && root(r) == nil {
-		mid = uuid.Nil
-		row, err = q.GetIncident(ctx, gen.GetIncidentParams{ID: id.UUID()})
+	missing := errors.Is(err, pgx.ErrNoRows)
+	// Root decides what the merchant's own incidents leave: the
+	// deployment's, and an ops-audience one.
+	if missing || err == nil && incidents.IsOps(row.Type) {
+		isRoot, ok := callerIsRoot(r, root)
+		switch {
+		case !ok:
+			return gen.BillingIncident{}, uuid.Nil, false
+		case !isRoot:
+			r.ErrorCode(billing.CodeResourceNotFound, "")
+			return gen.BillingIncident{}, uuid.Nil, false
+		case missing:
+			mid = uuid.Nil
+			row, err = q.GetIncident(ctx, gen.GetIncidentParams{ID: id.UUID()})
+		}
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		r.ErrorCode(billing.CodeResourceNotFound, "")
@@ -102,7 +135,7 @@ type incidentPosition struct {
 	ID   uuid.UUID `json:"i"`
 }
 
-// ListIncidents handles GET /v1/merchant/incidents: open incidents unless a
+// ListIncidents handles GET /v1/incidents: open incidents unless a
 // state is named, most severe first, then oldest.
 func ListIncidents(root RootCan) func(r *httprequest.Request) {
 	return func(r *httprequest.Request) {
@@ -116,10 +149,10 @@ func ListIncidents(root RootCan) func(r *httprequest.Request) {
 			r.APIError(api.Coded(billing.CodeInvalidParam, `scope must be "merchant" or "deployment"`).WithParam("scope"))
 			return
 		}
-		switch p.State {
+		switch p.Status {
 		case "", billing.IncidentOpen, billing.IncidentResolved, billing.IncidentDismissed:
 		default:
-			r.APIError(api.Coded(billing.CodeInvalidParam, `state must be "open", "resolved" or "dismissed"`).WithParam("state"))
+			r.APIError(api.Coded(billing.CodeInvalidParam, `status must be "open", "resolved" or "dismissed"`).WithParam("status"))
 			return
 		}
 		ids, ok := listIDs(r, p.IDs)
@@ -132,8 +165,18 @@ func ListIncidents(root RootCan) func(r *httprequest.Request) {
 		}
 		ctx, now := r.Request.Context(), incidentNow(r)
 		q := r.State.DB.Gen(ctx)
+		var excludeTypes []string
+		if mid != uuid.Nil {
+			isRoot, ok := callerIsRoot(r, root)
+			if !ok {
+				return
+			}
+			if !isRoot {
+				excludeTypes = incidents.OpsTypes()
+			}
+		}
 		if ids != nil {
-			rows, err := q.ListIncidentsByIDs(ctx, gen.ListIncidentsByIDsParams{Ids: uuidutil.Of(ids), MerchantID: scopeOf(mid)})
+			rows, err := q.ListIncidentsByIDs(ctx, gen.ListIncidentsByIDsParams{Ids: uuidutil.Of(ids), MerchantID: scopeOf(mid), ExcludeTypes: excludeTypes})
 			if err != nil {
 				r.InternalError("list incidents failed", err)
 				return
@@ -163,14 +206,14 @@ func ListIncidents(root RootCan) func(r *httprequest.Request) {
 		if present {
 			afterRank, afterAt, afterID = &after.Rank, &after.At, &after.ID
 		}
-		state, typ, severity := optional(string(p.State)), optional(strings.TrimSpace(p.Type)), optional(strings.TrimSpace(p.Severity))
+		state, typ, severity := optional(string(p.Status)), optional(strings.TrimSpace(p.Type)), optional(strings.TrimSpace(p.Severity))
 		var rows []gen.BillingIncident
 		if mid == uuid.Nil {
 			rows, err = q.ListDeploymentIncidents(ctx, gen.ListDeploymentIncidentsParams{State: state, Type: typ, Severity: severity,
 				IncludeSnoozed: p.IncludeSnoozed, NeedsPerson: p.NeedsPerson, Acknowledged: p.Acknowledged, Now: now,
 				AfterRank: afterRank, AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit)})
 		} else {
-			params := gen.ListIncidentsParams{MerchantID: mid, State: state, Type: typ, Severity: severity,
+			params := gen.ListIncidentsParams{MerchantID: mid, State: state, Type: typ, ExcludeTypes: excludeTypes, Severity: severity,
 				IncludeSnoozed: p.IncludeSnoozed, NeedsPerson: p.NeedsPerson, Acknowledged: p.Acknowledged, Now: now,
 				AfterRank: afterRank, AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit)}
 			if !p.PSPID.IsZero() {
@@ -191,7 +234,7 @@ func ListIncidents(root RootCan) func(r *httprequest.Request) {
 			r.InternalError("list incidents failed", err)
 			return
 		}
-		r.SuccessJSON(billing.ListPage[billing.Incident]{Items: out, Next: page.Next})
+		r.SuccessJSON(billing.ListPage[billing.Incident]{Items: out, HasMore: page.HasMore, Next: page.Next})
 	}
 }
 
@@ -202,7 +245,7 @@ func optional(s string) *string {
 	return &s
 }
 
-// GetIncident handles GET /v1/merchant/incidents/{id}.
+// GetIncident handles GET /v1/incidents/{id}.
 func GetIncident(root RootCan) func(r *httprequest.Request) {
 	return func(r *httprequest.Request) {
 		row, _, ok := loadIncident(r, root)
@@ -219,7 +262,7 @@ func GetIncident(root RootCan) func(r *httprequest.Request) {
 	}
 }
 
-// ListIncidentItems handles GET /v1/merchant/incidents/{id}/items: its items,
+// ListIncidentItems handles GET /v1/incidents/{id}/items: its items,
 // the open ones unless include_cleared, in key order.
 func ListIncidentItems(root RootCan) func(r *httprequest.Request) {
 	return func(r *httprequest.Request) {
@@ -249,21 +292,21 @@ func ListIncidentItems(root RootCan) func(r *httprequest.Request) {
 			return
 		}
 		page := pagination.Cut(rows, limit, func(i gen.BillingIncidentItem) any { return i.Key })
-		ends, err := approvalEnds(ctx, r.State.DB.Gen(ctx), mid, page.Items)
+		ends, err := billingservice.ApprovalEnds(ctx, r.State.DB.Gen(ctx), mid, page.Items)
 		if err != nil {
 			r.InternalError("list incident items failed", err)
 			return
 		}
 		r.SuccessJSON(pagination.Map(page, func(i gen.BillingIncidentItem) billing.IncidentItem {
 			v, end := incidents.ItemView(i), ends[i.Key]
-			v.ActionFailed, v.FailedOperations = len(end.failed) > 0, incidents.Operations(end.failed)
-			v.Actions = itemOffers(row, i, end.retry)
+			v.ActionFailed, v.FailedOperations = len(end.Failed) > 0, incidents.Operations(end.Failed)
+			v.Actions = billingservice.ItemOffers(row, i, end.Retry)
 			return v
 		}))
 	}
 }
 
-// AcknowledgeIncident handles POST /v1/merchant/incidents/{id}/acknowledge:
+// AcknowledgeIncident handles POST /v1/incidents/{id}/acknowledge:
 // someone is on the open incident.
 func AcknowledgeIncident(root RootCan) func(r *httprequest.Request) {
 	return func(r *httprequest.Request) {
@@ -281,7 +324,7 @@ func AcknowledgeIncident(root RootCan) func(r *httprequest.Request) {
 	}
 }
 
-// SnoozeIncident handles POST /v1/merchant/incidents/{id}/snooze: the open
+// SnoozeIncident handles POST /v1/incidents/{id}/snooze: the open
 // incident hides until a time (null wakes it), unless it grows graver.
 func SnoozeIncident(root RootCan) func(r *httprequest.Request) {
 	return func(r *httprequest.Request) {
@@ -307,7 +350,7 @@ func SnoozeIncident(root RootCan) func(r *httprequest.Request) {
 	}
 }
 
-// DismissIncident handles POST /v1/merchant/incidents/{id}/dismiss: a person
+// DismissIncident handles POST /v1/incidents/{id}/dismiss: a person
 // accepts the open incident, saying why; with item, dismisses that one item,
 // which is never raised again.
 func DismissIncident(root RootCan) func(r *httprequest.Request) {
@@ -375,7 +418,7 @@ func resetHold(row gen.BillingIncident) bool {
 	return row.Type == incidents.HoldBreaker || row.Type == incidents.HoldErasures
 }
 
-// ResolveIncident handles POST /v1/merchant/incidents/{id}/resolve: a person
+// ResolveIncident handles POST /v1/incidents/{id}/resolve: a person
 // handled the cause of the open (or dismissed) incident, or of one item. A
 // breaker trip or an erasure hold resolves only as its reset, for one hold
 // allows.

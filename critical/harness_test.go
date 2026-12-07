@@ -5,22 +5,26 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/destructive"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -31,6 +35,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,15 +45,15 @@ type world struct {
 	pool   *pgxpool.Pool
 	schema string
 	clock  *businessClock
-	engine *openrails.Engine
+	engine *embedded.Engine
 	alpha  *openrails.Client
 	beta   *openrails.Client
-	cfg    openrails.Config
-	deps   openrails.Deps
+	cfg    embedded.Config
+	deps   embedded.Deps
 	// posture is the declared merchants' write posture once the engine is
-	// up, with rebills released and destructive actions disarmed: readonly
-	// unless a scenario sets full (fullWrites) or limited. Empty (asCreated)
-	// leaves them as OpenRails creates a merchant.
+	// up, with destructive actions disarmed: readonly unless a scenario sets
+	// full (fullWrites) or limited. Empty (asCreated) leaves them as OpenRails
+	// creates a merchant.
 	posture string
 	// limits changes the destructive-action limits of every engine the world
 	// starts, so a scenario trips or clears a hold in a few actions.
@@ -68,7 +73,7 @@ func (w *world) applyAllowances() {
 	}
 	l := destructive.DefaultLimits
 	w.limits(&l)
-	embedded.Graph(w.engine).Runtime.DestructiveAdmissions.SetLimits(l)
+	internalengine.Graph(w.engine).Runtime.DestructiveAdmissions.SetLimits(l)
 }
 
 // setLimits applies destructive-action limits now, after setup they must not
@@ -112,22 +117,40 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 		}
 		pool.Close()
 	})
-	w.cfg = openrails.Config{
+	w.cfg = embedded.Config{
 		Database: billing.DatabaseConfig{Schema: w.schema},
 		Merchants: []billing.MerchantDeclaration{
 			// Wallets hold a merchant's own units: every world's merchants
-			// declare CREDITS.
-			{MerchantDocument: billing.MerchantDocument{Slug: "alpha", DisplayName: "Alpha", MerchantSettings: billing.MerchantSettings{Currencies: []billing.MerchantCurrency{creditsUnit}}}},
-			{MerchantDocument: billing.MerchantDocument{Slug: "beta", DisplayName: "Beta", MerchantSettings: billing.MerchantSettings{Currencies: []billing.MerchantCurrency{creditsUnit}}}},
+			// declare walletUnit.
+			{MerchantDocument: billing.MerchantDocument{Slug: "alpha", DisplayName: "Alpha", MerchantSettings: billing.MerchantSettings{PricingUnits: []billing.PricingUnit{creditsUnit}}}},
+			{MerchantDocument: billing.MerchantDocument{Slug: "beta", DisplayName: "Beta", MerchantSettings: billing.MerchantSettings{PricingUnits: []billing.PricingUnit{creditsUnit}}}},
 		},
 	}
-	w.deps = openrails.Deps{Postgres: pool, Clock: w.clock, FXTransport: fixedFX(t), ClickHouse: criticalClickHouse(t, w.schema)}
+	w.deps = embedded.Deps{Postgres: pool, Clock: w.clock, FXTransport: fixedFX(t), ClickHouse: criticalClickHouse(t, w.schema)}
 	w.cfg.ClickHouse.Database = w.schema
 	for _, change := range configure {
 		change(w)
 	}
+	// A configure that rebuilt alpha's or beta's declaration (a Vault
+	// world's slug-only one) keeps walletUnit.
+	for i := range w.cfg.Merchants {
+		if m := &w.cfg.Merchants[i]; (m.Slug == "alpha" || m.Slug == "beta") && len(m.PricingUnits) == 0 {
+			m.PricingUnits = []billing.PricingUnit{creditsUnit}
+		}
+	}
+	// Where Vault holds merchant configuration a declaration names only its
+	// slug: its units are written to Vault once the engine runs.
+	vaultUnits := map[string][]billing.PricingUnit{}
+	if w.cfg.Vault.KVMount != "" {
+		for i := range w.cfg.Merchants {
+			if units := w.cfg.Merchants[i].PricingUnits; len(units) > 0 {
+				vaultUnits[w.cfg.Merchants[i].Slug] = units
+			}
+			w.cfg.Merchants[i].PricingUnits = nil
+		}
+	}
 	w.deps.Logger = census.logger(w.deps.Logger)
-	w.engine, err = openrails.New(t.Context(), w.cfg, w.deps)
+	w.engine, err = embedded.New(t.Context(), w.cfg, w.deps)
 	require.NoError(t, err)
 	w.applyAllowances()
 	t.Cleanup(func() { require.NoError(t, w.engine.Close(context.Background())) })
@@ -135,13 +158,20 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	require.NoError(t, err)
 	w.beta, err = declaredMerchant(w.engine, "beta")
 	require.NoError(t, err)
+	// A mount named without a Vault client holds nothing.
+	if w.deps.Vault != nil {
+		for _, slug := range slices.Sorted(maps.Keys(vaultUnits)) {
+			id, err := w.engine.DeclaredMerchant(slug)
+			require.NoError(t, err)
+			holdUnitsInVault(t, w, id, vaultUnits[slug])
+		}
+	}
 	if w.posture != "" {
-		// The fixture's merchants bill at once: rebills released, writes at
-		// the world's posture. Scenarios build their catalogs through the
-		// catalog routes, as the dashboard; one that applies a document makes
-		// its catalog come from a file.
+		// The fixture's merchants bill at once: writes at the world's posture.
+		// Scenarios build their catalogs through the catalog routes, as the
+		// dashboard; one that applies a document makes its catalog come from a
+		// file.
 		for _, id := range declaredMerchants(w) {
-			setControl(t, w, "rebills_held", false, id)
 			setControl(t, w, "catalog_source", "dashboard", id)
 		}
 		setWritePosture(t, w, w.posture, declaredMerchants(w)...)
@@ -151,6 +181,28 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 		t.Cleanup(func() { worldsByMerchant.Delete(id) })
 	}
 	return w
+}
+
+// holdUnitsInVault writes units into the merchant's Vault document as its
+// operator would, outside OpenRails: no edit is admitted or recorded as an
+// actor's. The reload that serves them records the document as Vault's, as a
+// file world's start records its declaration as the file's.
+func holdUnitsInVault(t *testing.T, w *world, id billing.MerchantID, units []billing.PricingUnit) {
+	t.Helper()
+	cache := internalengine.Graph(w.engine).Runtime.MerchantConfig
+	source, ok := cache.Source().(*merchantdocs.VaultSource)
+	require.True(t, ok, "Vault holds the merchants' configuration")
+	ctx := merchant.WithID(t.Context(), id)
+	held, err := cache.Reload(ctx, id)
+	require.NoError(t, err)
+	doc := held.Merchant.Value
+	doc.PricingUnits = units
+	_, err = source.PutMerchant(ctx, id, doc, held.Merchant.Revision)
+	require.NoError(t, err)
+	served, err := cache.Reload(ctx, id)
+	require.NoError(t, err)
+	require.NotContains(t, served.Rejected, merchantdocs.MerchantDoc)
+	require.Len(t, served.Merchant.Value.PricingUnits, len(units), "Vault serves %s's units", id)
 }
 
 // worldsByMerchant finds a fixture's world from one of its merchants.
@@ -176,7 +228,6 @@ func declare(t *testing.T, client *openrails.Client, doc *catalog.Application) (
 	if doc.DefaultEntitlements.Set {
 		whole.DefaultEntitlements = doc.DefaultEntitlements
 	}
-	whole.TierEntitlements = overlaid(whole.TierEntitlements, doc.TierEntitlements)
 	whole.Products = overlaid(whole.Products, doc.Products)
 	whole.Meters = overlaid(whole.Meters, doc.Meters)
 	whole.Allowances = overlaid(whole.Allowances, doc.Allowances)
@@ -244,14 +295,14 @@ func setWritePosture(t *testing.T, w *world, mode string, merchants ...billing.M
 	setControl(t, w, "writes", mode, merchants...)
 }
 
-// setControl stores one of the merchants' controls (writes, rebills_held,
+// setControl stores one of the merchants' controls (writes,
 // destructive_armed or catalog_source) as fixture setup, outside the history
-// an operator's change records. What it lifts (writes above readonly, rebills released,
+// an operator's change records. What it lifts (writes above readonly,
 // destructive actions armed) is released, as an operator's change releases
 // it.
 func setControl(t *testing.T, w *world, column string, value any, merchants ...billing.MerchantID) {
 	t.Helper()
-	require.Contains(t, []string{"writes", "rebills_held", "destructive_armed", "catalog_source"}, column)
+	require.Contains(t, []string{"writes", "destructive_armed", "catalog_source"}, column)
 	table := pgx.Identifier{w.schema, "merchants"}.Sanitize()
 	for _, id := range merchants {
 		tag, err := w.pool.Exec(t.Context(), "UPDATE "+table+" SET "+column+" = $2 WHERE id = $1", id.UUID(), value)
@@ -264,8 +315,6 @@ func setControl(t *testing.T, w *world, column string, value any, merchants ...b
 		lifted = []string{incidents.ControlReadonly}
 	case column == "writes" && value == "full":
 		lifted = []string{incidents.ControlReadonly, incidents.ControlLimited}
-	case column == "rebills_held" && value == false:
-		lifted = []string{incidents.ControlRebills}
 	case column == "destructive_armed" && value == true:
 		lifted = []string{incidents.ControlDisarmed}
 	default:
@@ -321,7 +370,7 @@ func criticalClickHouse(t *testing.T, database string) driver.Conn {
 func withoutEventStore(w *world) { w.deps.ClickHouse = nil }
 
 // declaredMerchant is the handle of the merchant engine declares under slug.
-func declaredMerchant(engine *openrails.Engine, slug string) (*openrails.Client, error) {
+func declaredMerchant(engine *embedded.Engine, slug string) (*openrails.Client, error) {
 	id, err := engine.DeclaredMerchant(slug)
 	if err != nil {
 		return nil, err
@@ -388,7 +437,7 @@ func billedTo(country, postal string) *billing.BillingDetails {
 
 // cfgMerchant is a copy of cfg's declaration of slug; the bare slug when it
 // declares none.
-func cfgMerchant(cfg openrails.Config, slug string) billing.MerchantDeclaration {
+func cfgMerchant(cfg embedded.Config, slug string) billing.MerchantDeclaration {
 	for _, m := range cfg.Merchants {
 		if m.Slug == slug {
 			return m
@@ -398,7 +447,7 @@ func cfgMerchant(cfg openrails.Config, slug string) billing.MerchantDeclaration 
 }
 
 // setCfgMerchant replaces cfg's declaration of slug with m, or adds it.
-func setCfgMerchant(cfg *openrails.Config, slug string, m billing.MerchantDeclaration) {
+func setCfgMerchant(cfg *embedded.Config, slug string, m billing.MerchantDeclaration) {
 	m.Slug = slug
 	for i := range cfg.Merchants {
 		if cfg.Merchants[i].Slug == slug {
@@ -418,7 +467,7 @@ func redeclare(t *testing.T, w *world, slug string, change func(*billing.Merchan
 	m := cfgMerchant(w.cfg, slug)
 	change(&m)
 	setCfgMerchant(&w.cfg, slug, m)
-	graph := embedded.Graph(w.engine)
+	graph := internalengine.Graph(w.engine)
 	_, refused, err := merchantbootstrap.ProvisionMerchant(t.Context(), merchantbootstrap.ProvisionMerchantParams{
 		Config: graph.Config, Database: graph.Runtime.DB, Merchants: graph.Runtime.Merchants, Slug: slug, Merchant: m.MerchantDocument,
 	})
@@ -433,9 +482,9 @@ func balance(t *testing.T, client *openrails.Client, customer billing.CustomerID
 	balanceIn(t, client, customer, "USD", available, pending, posted)
 }
 
-// dollars asserts a dollar customer's reads: no wallet holds dollars, so
-// what it may spend is minus its pending usage, nothing is posted, and what
-// it was charged is owed on its receivable.
+// dollars asserts the reads of a dollar customer with no dollar credit: what
+// it may spend is minus its pending usage, nothing is posted, and what it was
+// charged is owed on its receivable.
 func dollars(t *testing.T, client *openrails.Client, customer billing.CustomerID, pending, owes int64) {
 	t.Helper()
 	balance(t, client, customer, -pending, pending, 0)
@@ -448,17 +497,80 @@ func walletBalance(t *testing.T, client *openrails.Client, customer billing.Cust
 	balanceIn(t, client, customer, walletUnit, available, pending, posted)
 }
 
+// overdraftIn is what the customer's usage in currency took beyond its
+// grants.
+func overdraftIn(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency string) catalog.Decimal {
+	t.Helper()
+	b, err := invoke[*billing.CreditBalance](t.Context(), client, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: catalog.Currency(currency)})
+	require.NoError(t, err)
+	return b.OverdraftAmount
+}
+
 func balanceIn(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency string, available, pending, posted int64) {
 	t.Helper()
-	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: catalog.Currency(currency)})
+	b, err := invoke[*billing.CreditBalance](t.Context(), client, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: catalog.Currency(currency)})
 	require.NoError(t, err)
 	require.Equal(t, customer, b.CustomerID)
 	require.Equal(t, catalog.Currency(currency), b.Currency)
-	require.Equal(t, available, b.AvailableAmount)
-	require.Equal(t, pending, b.PendingAmount)
-	require.Equal(t, posted, b.Balance)
+	scale := walletScale(currency, b.Unit)
+	require.Equal(t, catalog.FormatDecimal(available, scale), b.AvailableAmount)
+	require.Equal(t, catalog.FormatDecimal(pending, scale), b.PendingAmount)
+	require.Equal(t, catalog.FormatDecimal(posted, scale), b.Balance)
 }
 
-// walletUnit is the merchant's unit scenarios fund wallets in: no wallet
-// holds a real currency.
+// walletUnit is the unit every world's merchants declare by default, and
+// creditsUnit its declaration: scenarios fund wallets in it, and grant
+// dollars where credit in a currency is what they prove.
 const walletUnit = "CREDITS"
+
+var creditsUnit = billing.PricingUnit{Code: walletUnit, Name: "Credits", Scale: 2}
+
+// amount is a written amount in native units, as a catalog document writes
+// it: "40 USD" is 40_000_000 and "1.5 CREDITS" 150. A currency counts at
+// OpenRails' registry's scale; a merchant's unit at its declaration's, from
+// units or else the suite's (creditsUnit, goldUnit).
+func amount(written string, units ...billing.PricingUnit) int64 {
+	value, code, ok := strings.Cut(strings.TrimSpace(written), " ")
+	if !ok {
+		panic(fmt.Sprintf("amount %q: write a decimal and its currency, as in \"40 USD\"", written))
+	}
+	for _, unit := range append(units, creditsUnit, goldUnit) {
+		if string(unit.Code) == code {
+			n, err := catalog.AllowanceAmount(value).Native(unit.Scale)
+			if err != nil {
+				panic(fmt.Sprintf("amount %q: %v", written, err))
+			}
+			return n
+		}
+	}
+	if _, ok := currency.Lookup(code); !ok {
+		panic(fmt.Sprintf("amount %q: %s is no currency; pass its unit's declaration", written, code))
+	}
+	a, err := catalog.ParseAmount(written)
+	if err != nil {
+		panic(fmt.Sprintf("amount %q: %v", written, err))
+	}
+	return a.Value
+}
+
+// qty is a meter quantity written in the meter's unit, in micro-units, as a
+// document writes it: "7" is 7_000_000 and "0.25" 250_000.
+// money is a written amount ("40 USD") as the wire's major-unit decimal.
+func money(written string, units ...billing.PricingUnit) catalog.Decimal {
+	_, code, _ := strings.Cut(strings.TrimSpace(written), " ")
+	scale := knownScale(code)
+	for _, unit := range units {
+		if string(unit.Code) == code {
+			scale = unit.Scale
+		}
+	}
+	return catalog.FormatDecimal(amount(written, units...), scale)
+}
+
+func qty(written string) int64 {
+	n, err := catalog.ParseQuantity(written)
+	if err != nil {
+		panic(fmt.Sprintf("qty %q: %v", written, err))
+	}
+	return n
+}

@@ -61,7 +61,7 @@ var _ intents.ProviderCancelAdapter = (*StripeCancelAdapter)(nil)
 
 func (*StripeCancelAdapter) Rail() string { return string(models.RailStripe) }
 
-func (h *StripeCancelAdapter) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *StripeCancelAdapter) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -69,14 +69,14 @@ func (h *StripeCancelAdapter) CheckRelevance(ctx context.Context, intent gen.Bil
 		}
 		return intents.Relevance{}, err
 	}
-	if sub.Status != models.StatusCanceled {
+	if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd {
 		return intents.SupersededBy(fmt.Sprintf("subscription no longer canceled (status=%s)", sub.Status)), nil
 	}
 	return awaitEarlierStripeWrite(ctx, h.DB, intent, h.Clock)
 }
 
-func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
-	_, key, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails)
+func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
+	_, key, err := RequireStripeSecretKey(ctx, h.Rails)
 	if err != nil {
 		return intents.ParkedBeforeEffect("stripe not configured: " + err.Error())
 	}
@@ -144,8 +144,8 @@ func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingPro
 
 // Verify reads: billing stopped is success; still billing means the cancel
 // definitely did not apply and may be retried.
-func (h *StripeCancelAdapter) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
-	_, key, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails)
+func (h *StripeCancelAdapter) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
+	_, key, err := RequireStripeSecretKey(ctx, h.Rails)
 	if err != nil {
 		return intents.Ambiguous("stripe not configured; cannot verify: " + err.Error())
 	}
@@ -169,7 +169,7 @@ func (h *StripeCancelAdapter) Verify(ctx context.Context, intent gen.BillingProv
 
 // stopped releases the slot the canceled subscription held while Stripe could
 // still bill it.
-func (h *StripeCancelAdapter) stopped(ctx context.Context, intent gen.BillingProviderIntent, psid string, evidence map[string]any) intents.Outcome {
+func (h *StripeCancelAdapter) stopped(ctx context.Context, intent gen.BillingAction, psid string, evidence map[string]any) intents.Outcome {
 	if err := intents.ReleaseProviderStop(ctx, h.DB, intent, psid, timeutil.FirstClock(h.Clock).Now()); err != nil {
 		return intents.Ambiguous("stripe billing stopped, but local release failed: " + err.Error())
 	}
@@ -177,7 +177,7 @@ func (h *StripeCancelAdapter) stopped(ctx context.Context, intent gen.BillingPro
 }
 
 // stripeBillingStopped: Stripe will not charge this subscription again.
-func stripeBillingStopped(rec subscriptions.StripeLivenessRecord) bool {
+func stripeBillingStopped(rec StripeLivenessRecord) bool {
 	switch {
 	case !rec.Found, rec.Status == "canceled", rec.Status == "incomplete_expired":
 		return true
@@ -188,7 +188,7 @@ func stripeBillingStopped(rec subscriptions.StripeLivenessRecord) bool {
 	}
 }
 
-func stripeCancelEvidence(psid string, rec subscriptions.StripeLivenessRecord, viaVerifier bool) map[string]any {
+func stripeCancelEvidence(psid string, rec StripeLivenessRecord, viaVerifier bool) map[string]any {
 	ev := map[string]any{"rail_subscription_id": psid, "verified_billing_stopped": true, "stripe_status": rec.Status, "found": rec.Found}
 	if rec.CancelAtPeriodEnd {
 		ev["cancel_at_period_end"] = true
@@ -199,8 +199,8 @@ func stripeCancelEvidence(psid string, rec subscriptions.StripeLivenessRecord, v
 	return ev
 }
 
-func (c *stripeSubClient) probe(ctx context.Context, key, psid string) (subscriptions.StripeLivenessRecord, error) {
-	p := &subscriptions.HTTPStripeLivenessProber{SecretKey: key, HTTPClient: c.Clients.ReadOnlyClient(30 * time.Second)}
+func (c *stripeSubClient) probe(ctx context.Context, key, psid string) (StripeLivenessRecord, error) {
+	p := &HTTPStripeLivenessProber{SecretKey: key, HTTPClient: c.Clients.ReadOnlyClient(30 * time.Second)}
 	return p.ProbeSubscription(ctx, psid)
 }
 
@@ -211,7 +211,7 @@ func (c *stripeSubClient) write(ctx context.Context, key, method, psid string, f
 	if form != nil {
 		body = strings.NewReader(form.Encode())
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "https://api.stripe.com/v1/subscriptions/"+url.PathEscape(psid), body)
+	req, err := http.NewRequestWithContext(ctx, method, stripeapi.APIBase+"/v1/subscriptions/"+url.PathEscape(psid), body)
 	if err != nil {
 		return 0, "", "", err
 	}
@@ -225,17 +225,20 @@ func (c *stripeSubClient) write(ctx context.Context, key, method, psid string, f
 		return 0, "", "", err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := stripeapi.ReadBody(resp.Body, 1<<20)
+	if err != nil {
+		return resp.StatusCode, "", "", err
+	}
 	var envelope struct {
 		Error struct {
 			Code string `json:"code"`
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(raw, &envelope)
-	return resp.StatusCode, envelope.Error.Code, subscriptions.ParseStripeAPIError(raw), nil
+	return resp.StatusCode, envelope.Error.Code, ParseStripeAPIError(raw), nil
 }
 
-func (c *stripeSubClient) loadSubscription(ctx context.Context, intent gen.BillingProviderIntent) (*models.Subscription, error) {
+func (c *stripeSubClient) loadSubscription(ctx context.Context, intent gen.BillingAction) (*models.Subscription, error) {
 	if intent.SubscriptionID == nil {
 		return nil, fmt.Errorf("intent has no subscription_id")
 	}

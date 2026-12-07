@@ -15,7 +15,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/archivewire"
@@ -122,7 +124,7 @@ func TestCheckoutFunnel(t *testing.T) {
 			w.cfg.Captcha = billing.CaptchaAccount{Provider: "turnstile", SiteKey: "critical-site", SecretKey: "critical-secret"}
 			w.cfg.RateLimits = billing.RateLimitsConfig{Purchase: &billing.RateLimit{RequestsPerMinute: 1000}}
 		})
-		_, price := publicSale(t, a, "funnel-steps", 9_990_000, nil)
+		_, price := publicSale(t, a, "funnel-steps", amount("9.99 USD"), nil)
 		created := openCheckout(t, a, price.ID, nil, nil)
 		require.Nil(t, created.Facts, "the customer never reads their own checkout facts")
 		facts := checkoutOf(t, a, created.ID)
@@ -199,11 +201,11 @@ func TestCheckoutFunnel(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { page = declareCheckoutPage(t, &w.cfg, &w.deps) })
 		serveCheckoutPage(t, page, a.engine)
 		link := func(key string) (*billing.CheckoutSession, string) {
-			_, price := publicSale(t, a, key, 10_000_000, nil)
-			session, err := a.alpha.Checkouts().Create(t.Context(), key, billing.CreateCheckoutSessionParams{
+			_, price := publicSale(t, a, key, amount("10 USD"), nil)
+			session, err := a.alpha.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{
 				CustomerID: customerOf(a.alice), Lines: []billing.LineParams{{PriceID: price.ID}},
 				PayURL: &billing.CheckoutPayURLParams{SuccessURL: alphaSite + "/paid"},
-			})
+			}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
 			require.NotNil(t, session.PayURL)
 			_, secret, claimed := strings.Cut(*session.PayURL, "#")
@@ -237,7 +239,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		a, p := newPaymentWorld(t, behindCloudflare)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		sale := func(key string) billing.PriceID {
-			_, price := publicSale(t, a, key, 10_000_000, nil)
+			_, price := publicSale(t, a, key, amount("10 USD"), nil)
 			return price.ID
 		}
 		via := func(country string, more map[string]string) map[string]string {
@@ -254,7 +256,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		card := func() string { return p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"}) }
 
 		// Alice buys at once from France, from a newsletter: her first purchase.
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: sale("measures-first")}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: sale("measures-first")}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: card()}, Attribution: &billing.Attribution{Source: ptr("newsletter")}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, via("FR", map[string]string{"Idempotency-Key": "measures-first"}))
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -276,8 +278,8 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, http.StatusPaymentRequired, status)
 		as(a.aliceToken, http.MethodPost, "/v1/me/checkout-sessions/"+tried.ID.String()+"/expire", nil)
 		// The merchant expires a session the customer never opened.
-		unopened, err := a.alphaRemote.Checkouts().Create(t.Context(), "measures-unopened", billing.CreateCheckoutSessionParams{CustomerID: customer,
-			Lines: []billing.LineParams{{PriceID: sale("measures-unopened")}}})
+		unopened, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: customer,
+			Lines: []billing.LineParams{{PriceID: sale("measures-unopened")}}}, openrails.WithIdempotencyKey("measures-unopened"))
 		require.NoError(t, err)
 		a.clock.Advance(2 * time.Hour)
 		_, err = invoke[*billing.CheckoutSession](t.Context(), a.alphaRemote, "ExpireCheckoutSession", unopened.ID)
@@ -295,17 +297,12 @@ func TestCheckoutFunnel(t *testing.T) {
 			}
 		}
 		require.Equal(t, map[string]int64{"paid/paid": 2, "submitted/abandoned": 1, "opened/abandoned": 1, "created/abandoned": 1, "opened/open": 1}, funnel)
-		rates := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"checkout_conversion_rate", "checkout_submission_rate", "customer_conversion_rate"}, Range: window}))
+		rates := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"checkout_conversion_rate"}, Range: window}))
 		require.InDelta(t, 2.0/4, fraction(t, rates["checkout_conversion_rate"]), 1e-12, "paid / settled opened: the unopened link and the open one are out")
-		require.InDelta(t, 3.0/4, fraction(t, rates["checkout_submission_rate"]), 1e-12)
-		require.InDelta(t, 1.0/2, fraction(t, rates["customer_conversion_rate"]), 1e-12, "alice paid, bob left")
-		require.Equal(t, map[string]int64{"paid": 20_000_000, "abandoned": 30_000_000, "open": 10_000_000},
-			split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"checkout_value"}, By: []string{"outcome"}, Filters: usd, Range: window}), "outcome", "checkout_value"))
 
-		sales := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"sales", "sales_customers", "repeat_purchase_rate"}, Range: window}))
+		sales := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"sales", "sales_customers"}, Range: window}))
 		require.EqualValues(t, 2, whole(t, sales["sales"]))
 		require.EqualValues(t, 1, whole(t, sales["sales_customers"]))
-		require.InDelta(t, 1.0, fraction(t, sales["repeat_purchase_rate"]), 1e-12, "her second purchase makes her a repeat buyer")
 		require.Equal(t, map[string]int64{"1": 1, "2": 1},
 			split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"sales"}, By: []string{"purchase_number"}, Range: window}), "purchase_number", "sales"))
 
@@ -330,22 +327,22 @@ func TestCheckoutFunnel(t *testing.T) {
 		}
 
 		// The overview carries the checkout section, and each of its widgets answers.
-		board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+		board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 		require.NoError(t, err)
 		require.True(t, board.Profile.Checkouts)
 		ids := map[string]bool{}
 		for _, w := range board.Widgets {
 			ids[w.ID] = true
 		}
-		for _, id := range []string{"kpi-checkout-conversion", "section-checkouts", "checkout-funnel", "customers-by-type", "repeat-purchase-rate", "sales-by-country", "sales-by-source"} {
+		for _, id := range []string{"kpi-checkout-conversion", "section-checkouts", "checkout-funnel", "customers-by-type"} {
 			require.True(t, ids[id], id)
 		}
 		overviewAnswers(t, a.alpha, board.Widgets, "USD")
-		_, err = invoke[*billing.Dashboard](t.Context(), a.alpha, "SetDashboard", billing.SetDashboardParams{Widgets: board.Widgets})
+		_, err = invoke[*ops.Dashboard](t.Context(), a.alpha, "SetDashboard", ops.SetDashboardParams{Widgets: board.Widgets})
 		require.NoError(t, err, "the overview is a layout the merchant may save")
-		notFunnel := billing.DashboardWidget{ID: "cash-funnel", Title: "Cash", Viz: "funnel", Grid: billing.DashboardGrid{W: 6, H: 4},
+		notFunnel := ops.DashboardWidget{ID: "cash-funnel", Title: "Cash", Viz: "funnel", Grid: ops.DashboardGrid{W: 6, H: 4},
 			Query: billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"cash_kind"}, Range: window}}
-		_, err = invoke[*billing.Dashboard](t.Context(), a.alpha, "SetDashboard", billing.SetDashboardParams{Widgets: []billing.DashboardWidget{notFunnel}})
+		_, err = invoke[*ops.Dashboard](t.Context(), a.alpha, "SetDashboard", ops.SetDashboardParams{Widgets: []ops.DashboardWidget{notFunnel}})
 		var refusal *billing.StatusError
 		require.ErrorAs(t, err, &refusal)
 		require.Equal(t, billing.CodeDashboardInvalid, refusal.Code)
@@ -354,11 +351,11 @@ func TestCheckoutFunnel(t *testing.T) {
 	t.Run("OR-J47-S04/purchase-number-counts-the-customers-paid-purchases", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, first := publicSale(t, a, "funnel-first", 5_000_000, nil)
-		_, second := publicSale(t, a, "funnel-second", 6_000_000, nil)
+		_, first := publicSale(t, a, "funnel-first", amount("5 USD"), nil)
+		_, second := publicSale(t, a, "funnel-second", amount("6 USD"), nil)
 		bought := publicPurchase(t, a, p, first.ID, 1, 5_000_000, "funnel-number-1")
 		require.Equal(t, 1, checkoutOf(t, a, *bought.CheckoutSessionID).PurchaseNumber)
-		abandoned, err := a.alphaRemote.Checkouts().Create(t.Context(), "funnel-number-abandoned", billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: second.ID}}})
+		abandoned, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: second.ID}}}, openrails.WithIdempotencyKey("funnel-number-abandoned"))
 		require.NoError(t, err)
 		require.NotNil(t, abandoned.Facts, "the application reads its own invoice's checkout facts")
 		require.Equal(t, 2, abandoned.Facts.PurchaseNumber)
@@ -368,27 +365,27 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, 2, checkoutOf(t, a, *again.CheckoutSessionID).PurchaseNumber, "an abandoned checkout is not a purchase")
 
 		// A refunded purchase was still bought.
-		_, err = a.alpha.Payments().Refund(t.Context(), "funnel-number-refund", *again.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Refund the second purchase"})
+		_, err = a.alpha.Payments().Refund(t.Context(), *again.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Refund the second purchase"}, openrails.WithIdempotencyKey("funnel-number-refund"))
 		require.NoError(t, err)
 		third := publicPurchase(t, a, p, first.ID, 1, 5_000_000, "funnel-number-3")
 		require.Equal(t, 3, checkoutOf(t, a, *third.CheckoutSessionID).PurchaseNumber)
 
 		// Two checkouts open at once share the number neither has paid yet.
-		left, err := a.alphaRemote.Checkouts().Create(t.Context(), "funnel-number-open-a", billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: first.ID}}})
+		left, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: first.ID}}}, openrails.WithIdempotencyKey("funnel-number-open-a"))
 		require.NoError(t, err)
-		right, err := a.alphaRemote.Checkouts().Create(t.Context(), "funnel-number-open-b", billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: second.ID}}})
+		right, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: second.ID}}}, openrails.WithIdempotencyKey("funnel-number-open-b"))
 		require.NoError(t, err)
 		require.Equal(t, 4, left.Facts.PurchaseNumber)
 		require.Equal(t, 4, right.Facts.PurchaseNumber)
 
-		other, err := a.alphaRemote.Checkouts().Create(t.Context(), "funnel-number-bob", billing.CreateCheckoutSessionParams{CustomerID: billing.CustomerID(uuid.MustParse(a.bob.ID)), Lines: []billing.LineParams{{PriceID: first.ID}}})
+		other, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: billing.CustomerID(uuid.MustParse(a.bob.ID)), Lines: []billing.LineParams{{PriceID: first.ID}}}, openrails.WithIdempotencyKey("funnel-number-bob"))
 		require.NoError(t, err)
 		require.Equal(t, 1, other.Facts.PurchaseNumber, "purchases are counted per customer")
 	})
 	t.Run("OR-J47-S05/the-country-is-the-billing-address-then-the-ip-never-the-address", func(t *testing.T) {
 		a, p := newPaymentWorld(t, behindCloudflare)
-		_, price := publicSale(t, a, "funnel-country", 9_990_000, nil)
-		_, other := publicSale(t, a, "funnel-country-ip", 9_990_000, nil)
+		_, price := publicSale(t, a, "funnel-country", amount("9.99 USD"), nil)
+		_, other := publicSale(t, a, "funnel-country-ip", amount("9.99 USD"), nil)
 		// The client's own address reaches OpenRails only in X-Forwarded-For.
 		const client = "203.0.113.77"
 		viaFrance := map[string]string{"CF-IPCountry": "FR", "CF-Connecting-IP": client, "X-Forwarded-For": viaCloudflare(client)}
@@ -415,13 +412,13 @@ func TestCheckoutFunnel(t *testing.T) {
 
 		// A request that did not come through Cloudflare's edge is never read
 		// for a country, though a trusted proxy relays the header.
-		_, untrusted := publicSale(t, a, "funnel-untrusted", 9_990_000, nil)
+		_, untrusted := publicSale(t, a, "funnel-untrusted", amount("9.99 USD"), nil)
 		spoofed := openCheckout(t, a, untrusted.ID, nil, map[string]string{"CF-IPCountry": "FR", "X-Forwarded-For": client})
 		require.Nil(t, checkoutOf(t, a, spoofed.ID).IPCountry)
 
 		// Neither the invoice nor its archived row holds the address; the export
 		// comes last, as it leaves the merchant's writes readonly.
-		staff, raw := a.request(t, http.MethodGet, "/v1/admin/checkout-sessions/"+invoice.ID.String(), a.alphaKey.Secret, nil)
+		staff, raw := a.request(t, http.MethodGet, "/v1/checkout-sessions/"+invoice.ID.String(), a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, staff, string(raw))
 		require.NotContains(t, string(raw), client)
 		table, archived := "", 0
@@ -442,7 +439,7 @@ func TestCheckoutFunnel(t *testing.T) {
 	})
 	t.Run("OR-J47-S06/the-language-is-the-first-in-person-requests", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
-		_, price := publicSale(t, a, "funnel-language", 9_990_000, nil)
+		_, price := publicSale(t, a, "funnel-language", amount("9.99 USD"), nil)
 		invoice := openCheckout(t, a, price.ID, nil, map[string]string{"Accept-Language": "pt-BR,pt;q=0.9,en;q=0.5"})
 		require.Equal(t, "pt-BR", *checkoutOf(t, a, invoice.ID).Language)
 		status, raw := a.request(t, http.MethodGet, "/v1/me/checkout-sessions/"+invoice.ID.String(), a.aliceToken, nil, map[string]string{"Accept-Language": "de"})
@@ -450,7 +447,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, "pt-BR", *checkoutOf(t, a, invoice.ID).Language, "the first wins")
 		for i, header := range []string{"*", "zh-Hant-TW", "es-419;q=0.8, fr;q=0.9", "not a tag!"} {
 			want := []string{"", "zh-TW", "fr", ""}[i]
-			_, each := publicSale(t, a, "funnel-language-"+string(rune('a'+i)), 9_990_000, nil)
+			_, each := publicSale(t, a, "funnel-language-"+string(rune('a'+i)), amount("9.99 USD"), nil)
 			got := checkoutOf(t, a, openCheckout(t, a, each.ID, nil, map[string]string{"Accept-Language": header}).ID).Language
 			if want == "" {
 				require.Nil(t, got, header)
@@ -463,9 +460,9 @@ func TestCheckoutFunnel(t *testing.T) {
 	t.Run("OR-J47-S07/attribution-is-kept-bounded-and-never-refuses-a-sale", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, price := publicSale(t, a, "funnel-attribution", 9_990_000, nil)
-		_, creator := publicSale(t, a, "funnel-attribution-creator", 9_990_000, nil)
-		_, merchantPrice := publicSale(t, a, "funnel-attribution-app", 9_990_000, nil)
+		_, price := publicSale(t, a, "funnel-attribution", amount("9.99 USD"), nil)
+		_, creator := publicSale(t, a, "funnel-attribution-creator", amount("9.99 USD"), nil)
+		_, merchantPrice := publicSale(t, a, "funnel-attribution-app", amount("9.99 USD"), nil)
 		given := &billing.Attribution{Source: ptr(" newsletter "), Medium: ptr("email"), Campaign: ptr("spring%2D2026"),
 			Term: ptr("running shoes"), Content: ptr("banner%20a"), Referrer: ptr("https://Blog.Example.com/post/42?email=x"), Affiliate: ptr("partner-7")}
 		invoice := openCheckout(t, a, price.ID, given, nil)
@@ -491,8 +488,8 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Nil(t, kept.Affiliate)
 		require.Equal(t, "launch", *kept.Campaign)
 
-		app, err := a.alphaRemote.Checkouts().Create(t.Context(), "funnel-attribution-app", billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: merchantPrice.ID}},
-			Attribution: &billing.Attribution{Affiliate: ptr("reseller-1"), Referrer: ptr("partner_shop.example.org:8443/landing")}})
+		app, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: merchantPrice.ID}},
+			Attribution: &billing.Attribution{Affiliate: ptr("reseller-1"), Referrer: ptr("partner_shop.example.org:8443/landing")}}, openrails.WithIdempotencyKey("funnel-attribution-app"))
 		require.NoError(t, err)
 		require.Equal(t, "reseller-1", *app.Facts.Attribution.Affiliate)
 		require.Equal(t, "partner_shop.example.org", *app.Facts.Attribution.Referrer)
@@ -520,7 +517,7 @@ func TestCheckoutFunnel(t *testing.T) {
 			{Referrer: ptr("not a host")},
 		} {
 			bad.Source = coalesce(bad.Source, ptr("kept"))
-			made, err := a.alphaRemote.Checkouts().Create(t.Context(), "funnel-attribution-bad-"+string(rune('a'+i)), billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: merchantPrice.ID}}, Attribution: &bad})
+			made, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: merchantPrice.ID}}, Attribution: &bad}, openrails.WithIdempotencyKey("funnel-attribution-bad-"+string(rune('a'+i))))
 			require.NoError(t, err, "case %d", i)
 			got := made.Facts.Attribution
 			for _, field := range []*string{got.Medium, got.Campaign, got.Term, got.Content, got.Referrer, got.Affiliate} {
@@ -537,11 +534,8 @@ func TestCheckoutFunnel(t *testing.T) {
 	t.Run("OR-J47-S09/an-unpaid-checkout-keeps-its-facts-for-397-days", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, behindCloudflare)
 		w := a.world
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
-		_, price := publicSale(t, a, "funnel-retained", 9_990_000, nil)
+		fleet := quietFleet(t, w)
+		_, price := publicSale(t, a, "funnel-retained", amount("9.99 USD"), nil)
 		invoice := openCheckout(t, a, price.ID, &billing.Attribution{Campaign: ptr("retained")}, map[string]string{"CF-IPCountry": "JP", "CF-Connecting-IP": "203.0.113.81", "X-Forwarded-For": viaCloudflare("203.0.113.81"), "Accept-Language": "ja"})
 		status, raw := a.request(t, http.MethodGet, "/v1/me/checkout-sessions/"+invoice.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -570,9 +564,9 @@ func TestCheckoutFunnel(t *testing.T) {
 		a, p := newPaymentWorld(t, behindCloudflare)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "funnel-membership", DisplayName: "Membership", Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "funnel-membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "funnel-membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, Attribution: &billing.Attribution{Campaign: ptr("renewals")}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "funnel-membership", "CF-IPCountry": "SE", "CF-Connecting-IP": "203.0.113.80", "X-Forwarded-For": viaCloudflare("203.0.113.80")})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -617,7 +611,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &changed))
 		require.Equal(t, "succeeded", changed.Status, string(raw))
 		require.NotNil(t, changed.SubscriptionID)
-		require.NotEqual(t, sub.ID, *changed.SubscriptionID)
+		require.Equal(t, sub.ID, *changed.SubscriptionID, "the engine mutates the subscription in place")
 		upgraded, err := a.alpha.Subscriptions().Get(t.Context(), *changed.SubscriptionID)
 		require.NoError(t, err)
 		upgradeDue := *upgraded.CurrentPeriodEndsAt
@@ -642,13 +636,13 @@ func TestCheckoutFunnel(t *testing.T) {
 		card := func() string { return p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"}) }
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "type-membership", DisplayName: "Membership", Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
-		daily, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "type-membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		daily, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "type-membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
-		_, book := publicSale(t, a, "type-book", 5_000_000, nil)
-		_, extra := publicSale(t, a, "type-extra", 6_000_000, nil)
+		_, book := publicSale(t, a, "type-book", amount("5 USD"), nil)
+		_, extra := publicSale(t, a, "type-extra", amount("6 USD"), nil)
 
 		// A first purchase by a customer who never subscribed is new.
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: daily.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: daily.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: card()}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "type-membership"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -669,7 +663,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, billing.CustomerTypeReactivated, checkoutOf(t, a, *back.CheckoutSessionID).CustomerType)
 
 		// Another customer's first checkout is new, whoever started it.
-		bob, err := a.alphaRemote.Checkouts().Create(t.Context(), "type-bob", billing.CreateCheckoutSessionParams{CustomerID: billing.CustomerID(uuid.MustParse(a.bob.ID)), Lines: []billing.LineParams{{PriceID: book.ID}}})
+		bob, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: billing.CustomerID(uuid.MustParse(a.bob.ID)), Lines: []billing.LineParams{{PriceID: book.ID}}}, openrails.WithIdempotencyKey("type-bob"))
 		require.NoError(t, err)
 		require.Equal(t, billing.CustomerTypeNew, bob.Facts.CustomerType)
 
@@ -713,25 +707,27 @@ func TestCheckoutFunnel(t *testing.T) {
 			}
 		}
 		require.Equal(t, map[string]int64{"paid/paid": 2}, funnel)
-		read := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"checkout_conversion_rate", "sales", "sales_customers", "repeat_purchase_rate"}, Range: window}))
+		read := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"checkout_conversion_rate", "sales", "sales_customers"}, Range: window}))
 		require.InDelta(t, 1.0, fraction(t, read["checkout_conversion_rate"]), 1e-12)
 		require.EqualValues(t, 2, whole(t, read["sales"]))
 		require.EqualValues(t, 1, whole(t, read["sales_customers"]))
-		require.InDelta(t, 1.0, fraction(t, read["repeat_purchase_rate"]), 1e-12)
 		require.Equal(t, map[string]int64{"1": 1, "2": 1},
 			split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"sales"}, By: []string{"purchase_number"}, Range: window}), "purchase_number", "sales"))
 	})
 	t.Run("OR-J47-S12/an-erasure-clears-a-checkouts-attribution", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		customer := keptCustomer(t, a, "erased-buyer")
-		_, price := publicSale(t, a, "funnel-erased", 9_990_000, nil)
+		_, price := publicSale(t, a, "funnel-erased", amount("9.99 USD"), nil)
 		given := billing.Attribution{Source: ptr("newsletter"), Medium: ptr("email"), Campaign: ptr("spring"), Term: ptr("recipient-4711"),
 			Content: ptr("variant-b"), Referrer: ptr("news.example.org"), Affiliate: ptr("partner-7")}
-		made, err := a.alphaRemote.Checkouts().Create(t.Context(), "funnel-erased", billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}, Attribution: &given})
+		made, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}, Attribution: &given}, openrails.WithIdempotencyKey("funnel-erased"))
 		require.NoError(t, err)
 		require.Equal(t, "recipient-4711", *made.Facts.Attribution.Term)
 
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customer))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), customer)
+			require.NoError(t, err)
+		}
 		facts := checkoutOf(t, a, made.ID)
 		require.Equal(t, billing.Attribution{}, facts.Attribution, "an erasure leaves nothing attribution said of the customer")
 		require.Equal(t, 1, facts.PurchaseNumber, "the checkout itself stands")
@@ -743,7 +739,7 @@ func TestCheckoutFunnel(t *testing.T) {
 			w.cfg.Captcha = billing.CaptchaAccount{Provider: "turnstile", SiteKey: "critical-site", SecretKey: "critical-secret"}
 			w.cfg.RateLimits = billing.RateLimitsConfig{Purchase: &billing.RateLimit{RequestsPerMinute: 1000}}
 		})
-		_, price := publicSale(t, a, "funnel-subjects", 9_990_000, nil)
+		_, price := publicSale(t, a, "funnel-subjects", amount("9.99 USD"), nil)
 		const client, other = "203.0.113.78", "203.0.113.79"
 		from := func(ip string) map[string]string {
 			return map[string]string{"CF-Connecting-IP": ip, "X-Forwarded-For": viaCloudflare(ip)}
@@ -756,7 +752,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		// The charge keeps its request's captcha subjects for its worker; no
 		// client address is among them.
 		var payload []byte
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND payload ? 'order_captcha_subjects' ORDER BY created_at DESC LIMIT 1", a.alpha.MerchantID().UUID()).Scan(&payload))
 		require.NotContains(t, string(payload), client)
 		var kept struct {
@@ -791,8 +787,8 @@ func coalesce(v, fallback *string) *string {
 // firstCampaign is the campaign a new merchant invoice of price keeps.
 func firstCampaign(t *testing.T, a *authorityWorld, customer billing.CustomerID, price billing.PriceID, campaign string) *string {
 	t.Helper()
-	made, err := a.alphaRemote.Checkouts().Create(t.Context(), "funnel-campaign-"+campaign, billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price}},
-		Attribution: &billing.Attribution{Campaign: &campaign}})
+	made, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price}},
+		Attribution: &billing.Attribution{Campaign: &campaign}}, openrails.WithIdempotencyKey("funnel-campaign-"+campaign))
 	require.NoError(t, err)
 	return made.Facts.Attribution.Campaign
 }

@@ -28,13 +28,14 @@ func TestUnarmedCancels(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))
-		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+		require.Equal(t, billing.SubscriptionActive, canceled.Status)
+		require.True(t, canceled.CancelAtPeriodEnd)
 		require.Equal(t, billing.CancelTypeUser, *canceled.CancelType)
 		return canceled
 	}
 	accessAt := func(t *testing.T, a *authorityWorld, customer billing.CustomerID, entitlement string, at time.Time) bool {
 		t.Helper()
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}, At: at})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}, At: at})
 		require.NoError(t, err)
 		return access.Entitlements[entitlement]
 	}
@@ -64,7 +65,8 @@ func TestUnarmedCancels(t *testing.T) {
 			require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
 			ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
-			require.Equal(t, billing.SubscriptionCanceled, ended.Status)
+			require.Equal(t, billing.SubscriptionActive, ended.Status)
+			require.True(t, ended.CancelAtPeriodEnd)
 			sameInstant(t, due, *ended.CurrentPeriodEndsAt)
 			require.True(t, accessAt(t, a, sub.CustomerID, "nmi:member", due.Add(-time.Microsecond)), "access runs to the paid boundary")
 			require.False(t, accessAt(t, a, sub.CustomerID, "nmi:member", due), "and ends there")
@@ -103,7 +105,8 @@ func TestUnarmedCancels(t *testing.T) {
 			require.Len(t, dataLink.Mutations(), 1, "one cancel reaches CCBill")
 			ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
-			require.Equal(t, billing.SubscriptionCanceled, ended.Status)
+			require.Equal(t, billing.SubscriptionActive, ended.Status)
+			require.True(t, ended.CancelAtPeriodEnd)
 			sameInstant(t, paid, *ended.CurrentPeriodEndsAt)
 			require.True(t, accessAt(t, a, alice, "ccbill:member", a.clock.Now()), "access runs to the paid boundary")
 			require.False(t, accessAt(t, a, alice, "ccbill:member", paid), "and ends there")
@@ -126,7 +129,7 @@ func TestUnarmedCancels(t *testing.T) {
 		t.Helper()
 		customerCancel(t, a, sub)
 		var operations int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND origin = 'user'", a.alpha.MerchantID().UUID(), sub.UUID()).Scan(&operations))
 		require.Equal(t, 1, operations, "the sixth cancel queues its provider stop")
 		// Six cancels an hour are well under the merchant's quota.
@@ -167,7 +170,8 @@ func TestUnarmedCancels(t *testing.T) {
 			require.Equal(t, 1, p.core.ScheduleDeletes(*sub.RailSubscriptionID))
 			kept, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
-			require.Equal(t, billing.SubscriptionCanceled, kept.Status)
+			require.Equal(t, billing.SubscriptionActive, kept.Status)
+			require.True(t, kept.CancelAtPeriodEnd)
 			p.money(t, 6, 6000)
 		})
 		t.Run("ccbill", func(t *testing.T) {
@@ -213,7 +217,8 @@ func TestUnarmedCancels(t *testing.T) {
 			}
 			kept, err := a.alpha.Subscriptions().Get(t.Context(), alice)
 			require.NoError(t, err)
-			require.Equal(t, billing.SubscriptionCanceled, kept.Status)
+			require.Equal(t, billing.SubscriptionActive, kept.Status)
+			require.True(t, kept.CancelAtPeriodEnd)
 		})
 	})
 }

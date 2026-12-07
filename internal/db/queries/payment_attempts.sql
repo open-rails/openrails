@@ -4,7 +4,7 @@ INSERT INTO billing.payment_attempts (
     id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via,
     outcome, decline_cause, reason, action, response_code, response_text, transaction_id, avs_result, cvv_result,
     card_brand, card_last4, token_type, amount, currency, attempted_at, purchase_id, purchase_target,
-    subscription_id, payment_method_id, payment_id, provider_intent_id, step, renewal_due_at,
+    subscription_id, payment_method_id, payment_id, action_id, step, renewal_due_at,
     card_bin, issuer_code, issuer_text, mandate_id, sent_initial_transaction_id, invoice_id,
     advice_code, network_advice_code, client_network, checkout_session_id
 ) VALUES (

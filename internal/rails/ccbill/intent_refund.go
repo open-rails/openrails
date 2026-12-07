@@ -54,14 +54,17 @@ type ccbillRefundAdapter struct {
 	Rails railresolve.Source
 	// DataLinkBaseURL overrides the DataLink endpoint (test seam).
 	DataLinkBaseURL string
-	Log             *slog.Logger
+	// Pacing shares DataLink lockout/slot state across replicas.
+	Pacing ccbillint.Pacing
+	Log    *slog.Logger
 }
 
-func NewCCBillRefundAdapter(d *db.DB, rails railresolve.Source, clock clockwork.Clock, dataLinkBaseURL string) intents.RefundAdapter {
+func NewCCBillRefundAdapter(d *db.DB, rails railresolve.Source, clock clockwork.Clock, dataLinkBaseURL string, pacing ccbillint.Pacing) intents.RefundAdapter {
 	return &ccbillRefundAdapter{
 		RefundReservations: intents.RefundReservations{DB: d, Clock: clock},
 		Rails:              rails,
 		DataLinkBaseURL:    dataLinkBaseURL,
+		Pacing:             pacing,
 		Log:                d.Log,
 	}
 }
@@ -69,14 +72,14 @@ func NewCCBillRefundAdapter(d *db.DB, rails railresolve.Source, clock clockwork.
 func (*ccbillRefundAdapter) Rail() string                { return string(models.RailCCBill) }
 func (*ccbillRefundAdapter) KeepRelevantAfterSend() bool { return true }
 
-func (a *ccbillRefundAdapter) BeforeFence(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload) (any, *intents.Outcome) {
+func (a *ccbillRefundAdapter) BeforeFence(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload) (any, *intents.Outcome) {
 	// A refund carrying its send fence may have refunded: it is read back,
 	// never resent.
 	if intents.EvidenceString(intent, intents.RefundSentKey) != "" {
 		out := a.Verify(ctx, intent, p)
 		return nil, &out
 	}
-	client, err := dataLinkForMerchant(ctx, a.Log, controls.View{DB: a.DB}.Posture(ctx, intent.MerchantID).ReadOnly(), a.Rails, a.DataLinkBaseURL)
+	client, err := dataLinkForMerchant(ctx, a.Log, controls.View{DB: a.DB}.Posture(ctx, intent.MerchantID).ReadOnly(), a.Rails, a.DataLinkBaseURL, a.Pacing)
 	switch {
 	case errors.Is(err, errNoDataLink):
 		out := a.refuse(ctx, intent, p, "its CCBill PSP has no DataLink credentials", nil)
@@ -105,7 +108,7 @@ func (a *ccbillRefundAdapter) BeforeFence(ctx context.Context, intent gen.Billin
 	return client, nil
 }
 
-func (a *ccbillRefundAdapter) Send(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, fence intents.SendFence, prepared any) intents.Outcome {
+func (a *ccbillRefundAdapter) Send(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, fence intents.SendFence, prepared any) intents.Outcome {
 	if !fence.First {
 		// Another claim fenced it: that claim's send is read back, not repeated.
 		return a.Verify(ctx, intent, p)
@@ -133,7 +136,7 @@ func (a *ccbillRefundAdapter) Send(ctx context.Context, intent gen.BillingProvid
 }
 
 // readBack decides a sent refund from CCBill's status read.
-func (a *ccbillRefundAdapter) readBack(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, client *ccbillint.DataLinkClient, evidence map[string]any) intents.Outcome {
+func (a *ccbillRefundAdapter) readBack(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, client *ccbillint.DataLinkClient, evidence map[string]any) intents.Outcome {
 	status, err := client.ViewSubscriptionStatus(ctx, p.ProviderTarget)
 	if err != nil {
 		return intents.AmbiguousWithEvidence("refund sent; its status read failed: "+err.Error(), evidence)
@@ -176,7 +179,7 @@ func (a *ccbillRefundAdapter) booked(ctx context.Context, p intents.RefundPayloa
 // for one it has not shown, within intents.CCBillReadWindow of its send. One CCBill
 // does not show after an answer that may have carried it out stays
 // unresolved, its repair raised, and is never resent.
-func (a *ccbillRefundAdapter) Verify(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload) intents.Outcome {
+func (a *ccbillRefundAdapter) Verify(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload) intents.Outcome {
 	if a.booked(ctx, p) {
 		return intents.Succeeded(map[string]any{"rail_subscription_id": p.ProviderTarget, "booked": true})
 	}
@@ -193,7 +196,7 @@ func (a *ccbillRefundAdapter) Verify(ctx context.Context, intent gen.BillingProv
 	if wasSent && now.Sub(sent) > intents.CCBillReadWindow {
 		return intents.Ambiguous("CCBill showed no refund of subscription " + p.ProviderTarget + " in the " + intents.CCBillReadWindow.String() + " after its send: it waits on CCBill's Refund notice or an operator (openrails intents resolve)")
 	}
-	client, err := dataLinkForMerchant(ctx, a.Log, true, a.Rails, a.DataLinkBaseURL)
+	client, err := dataLinkForMerchant(ctx, a.Log, true, a.Rails, a.DataLinkBaseURL, a.Pacing)
 	if err != nil {
 		return intents.Ambiguous("ccbill rail not armable; cannot verify: " + err.Error())
 	}
@@ -224,11 +227,11 @@ func (a *ccbillRefundAdapter) Verify(ctx context.Context, intent gen.BillingProv
 // read to show no refund of the subscription, and frees its reservation; a
 // confirmation needs the read to show one, and the operation then waits for
 // CCBill's notice to book it. It never sends the refund again.
-func (a *ccbillRefundAdapter) Resolve(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, resolution intents.Resolution) (intents.Outcome, error) {
+func (a *ccbillRefundAdapter) Resolve(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, resolution intents.Resolution) (intents.Outcome, error) {
 	if a.booked(ctx, p) {
 		return intents.Succeeded(map[string]any{"rail_subscription_id": p.ProviderTarget, "booked": true}), nil
 	}
-	client, err := dataLinkForMerchant(ctx, a.Log, true, a.Rails, a.DataLinkBaseURL)
+	client, err := dataLinkForMerchant(ctx, a.Log, true, a.Rails, a.DataLinkBaseURL, a.Pacing)
 	if err != nil {
 		return intents.Outcome{}, intents.RejectResolution("ccbill rail not armable: %v", err)
 	}
@@ -254,7 +257,7 @@ func (a *ccbillRefundAdapter) Resolve(ctx context.Context, intent gen.BillingPro
 
 // refuse releases the reservation of a refund not carried out and raises the
 // repair that asks for it at CCBill.
-func (a *ccbillRefundAdapter) refuse(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, why string, evidence map[string]any) intents.Outcome {
+func (a *ccbillRefundAdapter) refuse(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, why string, evidence map[string]any) intents.Outcome {
 	a.raiseRepair(ctx, intent, p, why)
 	return a.Terminally(ctx, intent, p, "ccbill refund not carried out: "+why, evidence)
 }
@@ -262,7 +265,7 @@ func (a *ccbillRefundAdapter) refuse(ctx context.Context, intent gen.BillingProv
 // raiseRepair raises the ledger.unbooked item of a CCBill sale OpenRails
 // could not refund: the merchant refunds and cancels it in CCBill's admin, and
 // CCBill's Refund notice books it.
-func (a *ccbillRefundAdapter) raiseRepair(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, why string) {
+func (a *ccbillRefundAdapter) raiseRepair(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, why string) {
 	a.recordRepair(ctx, intent, p, func(original *models.Payment) incidents.LedgerRepair {
 		return ccbillRefundRepair(intent.ID, original, p.ProviderTarget, why,
 			fmt.Sprintf("OpenRails could not refund CCBill sale %s (payment %s) through DataLink: %s. Refund transaction %s and cancel subscription %s in CCBill's admin unless CCBill already shows its refund; CCBill's Refund notice books it.",
@@ -272,7 +275,7 @@ func (a *ccbillRefundAdapter) raiseRepair(ctx context.Context, intent gen.Billin
 
 // raiseUnbooked raises the repair of a refund CCBill shows that no notice
 // booked: CCBill is to send it.
-func (a *ccbillRefundAdapter) raiseUnbooked(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, confirmed time.Time) {
+func (a *ccbillRefundAdapter) raiseUnbooked(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, confirmed time.Time) {
 	why := "no Refund notice has booked it since " + confirmed.UTC().Format(time.RFC3339)
 	a.recordRepair(ctx, intent, p, func(original *models.Payment) incidents.LedgerRepair {
 		return ccbillRefundRepair(intent.ID, original, p.ProviderTarget, why,
@@ -281,7 +284,7 @@ func (a *ccbillRefundAdapter) raiseUnbooked(ctx context.Context, intent gen.Bill
 	})
 }
 
-func (a *ccbillRefundAdapter) recordRepair(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, repair func(*models.Payment) incidents.LedgerRepair) {
+func (a *ccbillRefundAdapter) recordRepair(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, repair func(*models.Payment) incidents.LedgerRepair) {
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
 	original, err := a.Payments().GetByID(wctx, p.OriginalPaymentID)
@@ -301,7 +304,7 @@ func ccbillRefundRepair(operation uuid.UUID, original *models.Payment, subscript
 		Provider: string(models.RailCCBill), Operation: intents.TypeRefund, TransactionID: original.TransactionID,
 		CustomerID: original.CustomerID.String(), IdempotencyKey: ccbillRefundRepairKey(original.TransactionID),
 		OriginalPaymentID: &original.ID, Err: errors.New(why), Action: action,
-		Metadata: map[string]any{"rail_subscription_id": subscription, "operation_id": billing.ProviderIntentID(operation).String()},
+		Metadata: map[string]any{"rail_subscription_id": subscription, "operation_id": billing.ProviderOperationID(operation).String()},
 	}
 }
 

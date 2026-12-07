@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -26,12 +27,12 @@ type catalogPlan struct {
 	fields   map[string]bool
 	renamed  map[string]json.RawMessage
 	archive  []catalogObject
-	// scope is what its allowances' amounts and levels are read against.
-	scope allowanceScope
+	// units are the merchant's own units its allowances' amounts are read in.
+	units currency.Registry
 }
 
-func planCatalogApplication(params catalogwire.Application, live catalogState, usage bool, scope allowanceScope) (catalogPlan, error) {
-	plan := catalogPlan{scope: scope, document: catalogwire.Application{
+func planCatalogApplication(params catalogwire.Application, live catalogState, usage bool, units currency.Registry) (catalogPlan, error) {
+	plan := catalogPlan{units: units, document: catalogwire.Application{
 		SchemaVersion: params.SchemaVersion,
 		Products:      map[string]catalogwire.ApplyProduct{},
 		Meters:        map[string]catalogwire.ApplyMeter{},
@@ -49,7 +50,7 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 	for _, key := range slices.Sorted(maps.Keys(params.Products)) {
 		decl := params.Products[key]
 		// A declaration the apply refuses is planned, to fail on its own.
-		fields, err := documentProductFields(key, decl)
+		fields, err := documentProductFields(key, decl, units)
 		current := live[productObject(key)]
 		if entitlements, ok := plan.renamed[key]; ok {
 			replaced := *current
@@ -63,12 +64,12 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 			plan.fields[key] = true
 		}
 		for name, price := range decl.Prices {
-			if st := live[priceObject(key, name)]; st == nil || !priceDeclarationEqual(st, price) {
+			if st := live[priceObject(key, name)]; st == nil || !priceDeclarationEqual(st, price, units) {
 				product.Prices = putDeclaration(product.Prices, name, price)
 			}
 		}
 		for name, price := range decl.ProviderPrices {
-			if st := live[priceObject(key, name)]; st == nil || !providerDeclarationEqual(st, price) {
+			if st := live[priceObject(key, name)]; st == nil || !providerDeclarationEqual(st, price, units) {
 				product.ProviderPrices = putDeclaration(product.ProviderPrices, name, price)
 			}
 		}
@@ -107,7 +108,7 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, u
 		}
 	}
 	for key, decl := range params.Allowances {
-		fields, err := documentAllowanceFields(key, decl, scope)
+		fields, err := documentAllowanceFields(key, decl, units)
 		if st := live[allowanceObject(key)]; err != nil || st == nil || !catalogFieldsEqual(st, fields) {
 			plan.document.Allowances[key] = decl
 		}
@@ -128,31 +129,15 @@ func putDeclaration[T any](m map[string]T, key string, value T) map[string]T {
 	return m
 }
 
-// planGrants plans the keys every customer and each trust tier hold: a list
-// the document leaves out is emptied.
+// planGrants plans the keys every customer holds: a list the document leaves
+// out is emptied.
 func (p *catalogPlan) planGrants(params catalogwire.Application, live catalogState) {
-	grants := map[string][]string{"": params.DefaultEntitlements.Value}
-	maps.Copy(grants, params.TierEntitlements)
-	for obj := range live {
-		if _, declared := grants[obj.key]; obj.kind == billing.CatalogObjectGrant && !declared {
-			grants[obj.key] = nil
-		}
+	keys := append([]string{}, slices.Sorted(slices.Values(params.DefaultEntitlements.Value))...)
+	current := live[grantObject()]
+	if current == nil && len(keys) == 0 || current != nil && bytes.Equal(current.fields["entitlements"], catalogJSON(keys)) {
+		return
 	}
-	for _, tier := range slices.Sorted(maps.Keys(grants)) {
-		keys := append([]string{}, slices.Sorted(slices.Values(grants[tier]))...)
-		current := live[grantObject(tier)]
-		if current == nil && len(keys) == 0 || current != nil && bytes.Equal(current.fields["entitlements"], catalogJSON(keys)) {
-			continue
-		}
-		if tier == "" {
-			p.document.DefaultEntitlements = catalogwire.Value(keys)
-			continue
-		}
-		if p.document.TierEntitlements == nil {
-			p.document.TierEntitlements = map[string][]string{}
-		}
-		p.document.TierEntitlements[tier] = keys
-	}
+	p.document.DefaultEntitlements = catalogwire.Value(keys)
 }
 
 func catalogFieldsEqual(st *catalogObjectState, fields map[string]json.RawMessage) bool {
@@ -166,16 +151,17 @@ func catalogFieldsEqual(st *catalogObjectState, fields map[string]json.RawMessag
 
 // priceDeclarationEqual reports a price of ours the declaration already
 // describes: the key's current version, with the declared terms.
-func priceDeclarationEqual(st *catalogObjectState, price catalogwire.ApplyPrice) bool {
-	return bytes.Equal(st.fields["kind"], catalogJSON(price.Kind)) &&
+func priceDeclarationEqual(st *catalogObjectState, price catalogwire.ApplyPrice, units currency.Registry) bool {
+	fields, err := documentPriceFields(price, units)
+	return err == nil && bytes.Equal(st.fields["kind"], catalogJSON(price.Kind)) &&
 		(price.Kind == catalogwire.PriceMetered || string(st.fields["provider"]) == "null") &&
 		(price.ID == "" || price.ID == st.publicID.String()) &&
-		catalogFieldsEqual(st, documentPriceFields(price))
+		catalogFieldsEqual(st, fields)
 }
 
 // providerDeclarationEqual reports a provider price the declaration already
 // describes, from the local record alone: no provider is asked.
-func providerDeclarationEqual(st *catalogObjectState, decl catalogwire.ApplyProviderPrice) bool {
+func providerDeclarationEqual(st *catalogObjectState, decl catalogwire.ApplyProviderPrice, units currency.Registry) bool {
 	rail := st.binding[models.RailKeyRail]
 	if checkProviderPriceRail(decl.PSP, rail, decl) != nil {
 		return false
@@ -218,7 +204,11 @@ func providerDeclarationEqual(st *catalogObjectState, decl catalogwire.ApplyProv
 		fields["currency"] = catalogJSON(moneyutil.NormalizeCurrency(currency))
 	}
 	if decl.UnitAmount != nil {
-		fields["unit_amount"] = catalogOptionalMoney(decl.UnitAmount)
+		amount, err := declaredMoney(units, catalogwire.Currency(moneyutil.NormalizeCurrency(currency)), *decl.UnitAmount)
+		if err != nil {
+			return false
+		}
+		fields["unit_amount"] = amount
 	}
 	return catalogFieldsEqual(st, fields)
 }

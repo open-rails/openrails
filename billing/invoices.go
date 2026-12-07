@@ -55,7 +55,8 @@ type CreateInvoiceParams struct {
 	CustomerID CustomerID   `json:"customer_id"`
 	Lines      []LineParams `json:"lines"`
 	// PayURL asks for the invoice's pay URL (Invoice.PayURL), where the
-	// customer pays. The deployment must serve a checkout origin.
+	// customer pays. The deployment must serve a checkout origin. Cannot be
+	// combined with AutoFinalize=false; pass PayURL to Finalize instead.
 	PayURL *InvoicePayURLParams `json:"pay_url,omitempty"`
 	// CollectionMethod is how the invoice is collected: send_invoice (the
 	// default) waits for the customer to pay it; charge_automatically charges
@@ -63,6 +64,44 @@ type CreateInvoiceParams struct {
 	// dunning policy. An invoice charged automatically is in a card currency,
 	// in whole minor units, and sells no recurring price.
 	CollectionMethod InvoiceCollectionMethod `json:"collection_method,omitempty"`
+	// AutoFinalize controls whether the merchant invoice is finalized
+	// immediately (default true). When false, the invoice is created in
+	// editable draft status with no invoice number, no finalized_at timestamp,
+	// and no collection started until Finalize is called.
+	AutoFinalize *bool `json:"auto_finalize,omitempty"`
+	// Memo is an optional merchant memo attached to the invoice.
+	Memo *string `json:"memo,omitempty"`
+	// DueAt optionally sets when the merchant invoice is due.
+	DueAt *time.Time `json:"due_at,omitempty"`
+	// Metadata holds optional merchant key-value pairs on the invoice.
+	Metadata map[string]string `json:"metadata,omitempty"`
+	// TaxAddress optionally overrides the customer's stored tax address when
+	// calculating tax for this invoice.
+	TaxAddress *TaxAddress `json:"tax_address,omitempty"`
+}
+
+// UpdateInvoiceParams updates an editable draft merchant invoice
+// (PATCH /v1/invoices/{id}). Only draft merchant invoices can be updated;
+// finalized invoices return 409 invoice_action_not_allowed.
+type UpdateInvoiceParams struct {
+	// Lines replaces all draft invoice lines when non-nil and recomputes
+	// subtotal, discount_amount, and total.
+	Lines []LineParams `json:"lines,omitempty"`
+	// Memo updates the draft invoice memo when non-nil (an empty string clears it).
+	Memo *string `json:"memo,omitempty"`
+	// DueAt updates the draft invoice due date when non-nil.
+	DueAt *time.Time `json:"due_at,omitempty"`
+	// Metadata replaces the draft invoice metadata when non-nil (an empty map clears it).
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+// FinalizeInvoiceParams finalizes a draft merchant invoice
+// (POST /v1/invoices/{id}/finalize), assigning its sequential invoice number,
+// setting finalized_at, transitioning to open (or paid if zero-total / unit),
+// and optionally attaching a pay URL.
+type FinalizeInvoiceParams struct {
+	// PayURL optionally attaches a hosted pay URL when finalizing the draft.
+	PayURL *InvoicePayURLParams `json:"pay_url,omitempty"`
 }
 
 // InvoiceCollectionOwner names the authority allowed to collect an invoice.
@@ -121,12 +160,35 @@ type Invoice struct {
 	// Source is the provider bill the invoice records, null on one OpenRails
 	// issued. It never authorizes local collection.
 	Source *InvoiceSource `json:"source"`
-	// Number is the invoice number: taken when the invoice completes, unique per merchant, not consecutive.
-	Number   *int64           `json:"number"`
-	Currency catalog.Currency `json:"currency"`
-	Total    int64            `json:"total,string"`
-	Lines    []InvoiceLine    `json:"lines"`
-	Payment  PaymentState     `json:"payment"`
+	// Number is the invoice number, taken when the invoice is finalized (issued
+	// open or paid) and kept through every later transition; null on a draft.
+	// Each merchant numbers its own invoices from 1, consecutively in the order
+	// they were finalized.
+	Number             *int64           `json:"number"`
+	Currency           catalog.Currency `json:"currency"`
+	Subtotal           catalog.Decimal  `json:"subtotal"`
+	DiscountAmount     catalog.Decimal  `json:"discount_amount"`
+	TaxAmount          catalog.Decimal  `json:"tax_amount"`
+	TaxInclusiveAmount catalog.Decimal  `json:"tax_inclusive_amount"`
+	Total              catalog.Decimal  `json:"total"`
+	// CreditedAmount is the cumulative applied_to_invoice_amount from credit
+	// notes reducing what is due on this invoice without mutating Total.
+	CreditedAmount catalog.Decimal `json:"credited_amount"`
+	// AmountDue is what remains owed on this invoice (0 when paid or void).
+	AmountDue     catalog.Decimal   `json:"amount_due"`
+	Discount      *DiscountSnapshot `json:"discount"`
+	TaxAddress    *TaxAddress       `json:"tax_address"`
+	TaxExempt     TaxExempt         `json:"tax_exempt"`
+	CustomerTaxID *TaxID            `json:"customer_tax_id"`
+	TaxLines      []TaxLine         `json:"tax_lines"`
+	// DueAt is when the invoice is due, if set.
+	DueAt *time.Time `json:"due_at"`
+	// Memo is an optional merchant memo attached to the invoice.
+	Memo *string `json:"memo"`
+	// Metadata holds optional merchant key-value pairs on the invoice.
+	Metadata map[string]string `json:"metadata,omitempty"`
+	Lines    []InvoiceLine     `json:"lines"`
+	Payment  PaymentState      `json:"payment"`
 	// PaymentOptions are the PSPs that can take this invoice while it is open.
 	PaymentOptions []PaymentOption `json:"payment_options"`
 	// PayURL is where the customer pays a merchant invoice on the checkout
@@ -148,9 +210,12 @@ type Invoice struct {
 	Renewal *InvoiceRenewal `json:"renewal"`
 	// Usage is a usage invoice's period, collection and document fields; null
 	// on any other.
-	Usage       *InvoiceUsage `json:"usage"`
-	CompletedAt *time.Time    `json:"completed_at"`
-	VoidedAt    *time.Time    `json:"voided_at"`
+	Usage *InvoiceUsage `json:"usage"`
+	// FinalizedAt is when the invoice left draft and received its immutable
+	// number and financial totals; null while draft.
+	FinalizedAt *time.Time `json:"finalized_at"`
+	CompletedAt *time.Time `json:"completed_at"`
+	VoidedAt    *time.Time `json:"voided_at"`
 	// UncollectibleAt is when a usage invoice was written off.
 	UncollectibleAt *time.Time `json:"uncollectible_at"`
 	CreatedAt       time.Time  `json:"created_at"`
@@ -181,11 +246,11 @@ type InvoiceRenewal struct {
 // and the document fields of the customer's invoice profile when it was
 // issued.
 type InvoiceUsage struct {
-	PeriodStartsAt time.Time `json:"period_starts_at"`
-	PeriodEndsAt   time.Time `json:"period_ends_at"`
-	DueAt          time.Time `json:"due_at"`
-	AmountPaid     int64     `json:"amount_paid,string"`
-	AmountDue      int64     `json:"amount_due,string"`
+	PeriodStartsAt time.Time       `json:"period_starts_at"`
+	PeriodEndsAt   time.Time       `json:"period_ends_at"`
+	DueAt          time.Time       `json:"due_at"`
+	AmountPaid     catalog.Decimal `json:"amount_paid"`
+	AmountDue      catalog.Decimal `json:"amount_due"`
 	// CollectionMethod is the invoice's (Invoice.CollectionMethod).
 	CollectionMethod InvoiceCollectionMethod `json:"collection_method"`
 	// NextCollectionAttemptAt is when the customer's collection card is
@@ -205,24 +270,28 @@ type InvoiceLine struct {
 	ID InvoiceLineID `json:"id"`
 	// PriceID, ProductID and Ownership are what a purchased line sold. A
 	// usage line has no product and names its kind in Source (metered:<meter>,
-	// running_charge, chargeback); a metered one's PriceID is the price
-	// version that priced it.
+	// running_charge, chargeback); a metered one's PriceID is
+	// the price version that priced it.
 	PriceID     *PriceID   `json:"price_id"`
 	ProductID   *ProductID `json:"product_id"`
 	Source      *string    `json:"source"`
 	Description string     `json:"description"`
 	// Quantity is null on a recurring line of a price without seats.
-	Quantity   *int               `json:"quantity"`
-	UnitAmount int64              `json:"unit_amount,string"`
-	Amount     int64              `json:"amount,string"`
-	Ownership  *catalog.Ownership `json:"ownership"`
+	Quantity           *int               `json:"quantity"`
+	UnitAmount         catalog.Decimal    `json:"unit_amount"`
+	Amount             catalog.Decimal    `json:"amount"`
+	DiscountAmount     catalog.Decimal    `json:"discount_amount"`
+	TaxAmount          catalog.Decimal    `json:"tax_amount"`
+	TaxInclusiveAmount catalog.Decimal    `json:"tax_inclusive_amount"`
+	Ownership          *catalog.Ownership `json:"ownership"`
 	// BillingIntervalHours is set on a recurring line, whose subscription
 	// renews every interval (for Quantity seats on a per-seat price).
-	BillingIntervalHours  *int             `json:"billing_interval_hours"`
-	BillingIntervalMonths *int             `json:"billing_interval_months"`
-	AccessDurationHours   *int             `json:"access_duration_hours"`
-	SubscriptionID        *SubscriptionID  `json:"subscription_id"`
-	ProductAccessID       *ProductAccessID `json:"product_access_id"`
+	BillingIntervalHours  *int                `json:"billing_interval_hours"`
+	BillingIntervalMonths *int                `json:"billing_interval_months"`
+	AccessDurationHours   *int                `json:"access_duration_hours"`
+	SubscriptionID        *SubscriptionID     `json:"subscription_id"`
+	SubscriptionItemID    *SubscriptionItemID `json:"subscription_item_id,omitempty"`
+	EntitlementGrantID    *EntitlementGrantID `json:"entitlement_grant_id"`
 	// Usage is what a usage line bills; null on any other line.
 	Usage *InvoiceLineUsage `json:"usage"`
 }
@@ -230,19 +299,16 @@ type InvoiceLine struct {
 // InvoiceLineUsage is what a usage invoice's line bills over
 // [PeriodStartsAt, PeriodEndsAt): a meter cell's quantity in that pricing
 // period under the line's price version (MeterKey, Cell, Quantity in
-// micro-units of the meter's unit: 0.25 is 250000), of which
-// a merchant's unit could not take Forgiven (the invoice's total excludes it;
-// negative where a fall took forgiveness back), or a running charge over
-// that span (RunningChargeID). A metered line is negative where a volume
+// micro-units of the meter's unit: 0.25 is 250000), or a usage session over
+// that span (UsageSessionID). A metered line is negative where a volume
 // tier's price fell below what earlier invoices billed of the period.
 type InvoiceLineUsage struct {
-	MeterKey        *string          `json:"meter_key"`
-	Cell            *string          `json:"cell"`
-	Quantity        *int64           `json:"quantity,string"`
-	Forgiven        int64            `json:"forgiven,string"`
-	RunningChargeID *RunningChargeID `json:"running_charge_id"`
-	PeriodStartsAt  time.Time        `json:"period_starts_at"`
-	PeriodEndsAt    time.Time        `json:"period_ends_at"`
+	MeterKey       *string          `json:"meter_key"`
+	Cell           *string          `json:"cell"`
+	Quantity       *catalog.Decimal `json:"quantity"`
+	UsageSessionID *UsageSessionID  `json:"usage_session_id"`
+	PeriodStartsAt time.Time        `json:"period_starts_at"`
+	PeriodEndsAt   time.Time        `json:"period_ends_at"`
 }
 
 // InvoiceListParams selects invoices, newest first; every filter is optional.

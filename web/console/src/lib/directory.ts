@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import type { BillingAdminMerchant } from "@openrails/billing-ui/admin"
+import type { BillingAdminMerchant } from "@openrails/billing-admin"
 import type { MerchantPage } from "../config"
 import type { AuthClient } from "@openrails/auth-ui/client"
 import { consoleURL } from "./session"

@@ -258,7 +258,7 @@ func withoutRefused(mt billing.MerchantDocument, refused map[string]string) (bil
 	if len(out) == 0 {
 		return mt, map[string]string{}
 	}
-	mt.PSPs, mt.Custodians = maps.Clone(mt.PSPs), maps.Clone(mt.Custodians)
+	mt.PSPs, mt.CardVaults = maps.Clone(mt.PSPs), maps.Clone(mt.CardVaults)
 	_, merchantRefused := out[merchantdocs.MerchantDoc]
 	for key := range mt.PSPs {
 		doc := merchantdocs.PSPDoc(strings.ToLower(strings.TrimSpace(key)))
@@ -269,13 +269,13 @@ func withoutRefused(mt billing.MerchantDocument, refused map[string]string) (bil
 			delete(mt.PSPs, key)
 		}
 	}
-	for key := range mt.Custodians {
+	for key := range mt.CardVaults {
 		doc := merchantdocs.CustodianDoc(strings.ToLower(strings.TrimSpace(key)))
 		if _, ok := out[doc]; ok || merchantRefused {
 			if !ok {
 				out[doc] = "the merchant document is not served"
 			}
-			delete(mt.Custodians, key)
+			delete(mt.CardVaults, key)
 		}
 	}
 	if _, ok := out[merchantdocs.MessagesDoc]; ok {
@@ -409,7 +409,7 @@ func logIgnoredPreviousWebhookSecrets(ctx context.Context, logger *slog.Logger, 
 // custodian, which never serve without their merchant's settings.
 func ScopeDeclaration(cfg *billing.Config, mt billing.MerchantDocument) (billing.MerchantDocument, map[string]string) {
 	refused := map[string]string{}
-	mt.PSPs, mt.Custodians = maps.Clone(mt.PSPs), maps.Clone(mt.Custodians)
+	mt.PSPs, mt.CardVaults = maps.Clone(mt.PSPs), maps.Clone(mt.CardVaults)
 	if mt.Messages != nil {
 		if err := messages.Check(*mt.Messages); err != nil {
 			refused[merchantdocs.MessagesDoc] = err.Error()
@@ -421,10 +421,10 @@ func ScopeDeclaration(cfg *billing.Config, mt billing.MerchantDocument) (billing
 		for key := range mt.PSPs {
 			refused[merchantdocs.PSPDoc(strings.ToLower(strings.TrimSpace(key)))] = "the merchant document is not served"
 		}
-		for key := range mt.Custodians {
+		for key := range mt.CardVaults {
 			refused[merchantdocs.CustodianDoc(strings.ToLower(strings.TrimSpace(key)))] = "the merchant document is not served"
 		}
-		mt.PSPs, mt.Custodians = nil, nil
+		mt.PSPs, mt.CardVaults = nil, nil
 		return mt, refused
 	}
 	for key, account := range mt.PSPs {
@@ -473,7 +473,19 @@ func ValidateMerchantDeclaration(cfg *billing.Config, mt billing.MerchantDocumen
 		}
 		return rejected(refused)
 	}
+	if err := checkFallbackPSPs(mt); err != nil {
+		return fmt.Errorf("settings: %w", err)
+	}
 	return nil
+}
+
+// checkFallbackPSPs refuses checkout.fallbacks naming a PSP mt does not
+// declare. The configuration's reconciliation checks it again on every load.
+func checkFallbackPSPs(mt billing.MerchantDocument) error {
+	if mt.Checkout == nil {
+		return nil
+	}
+	return merchantconfig.CheckCheckoutFallbackPSPs(mt.Checkout.Fallbacks, slices.Collect(maps.Keys(mt.PSPs)))
 }
 
 // validateMerchantDocument checks the merchant document a declaration names

@@ -4,21 +4,20 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// spendBalanceThenOwedTx takes an admitted charge within an existing tx: in a
-// merchant's unit the wallet (its grants in spending order, one spend
-// transaction each), in a real currency nothing, and returns the rest as
-// what the caller bills as owed on a usage invoice
-// (usage.AddDraftAmounts), which moves the customer's receivable. It never
-// re-gates: admission was the gate, and capture records reality, so the
-// rest is owed even without a credit line. The caller has handled
-// idempotency. Returns the amounts drawn from the wallet and left owed
-// (either may be 0); applied is false when the wallet's draws replayed.
+// spendBalanceThenOwedTx takes an admitted charge within an existing tx: the
+// wallet's live grants first, in spending order, one spend transaction each.
+// In a real currency the rest is owed, which the caller bills on a usage
+// invoice (usage.AddDraftAmounts); in a merchant's unit, never owed, it is
+// the wallet's overdraft, which the grants live now (a later window's) and
+// then its next grants settle. It never re-gates:
+// admission was the gate, and capture records reality. The caller has
+// handled idempotency. Returns the amounts drawn from the wallet and left
+// owed (either may be 0); applied is false when the wallet's draws replayed.
 func (s *Service) spendBalanceThenOwedTx(
 	ctx context.Context, q *gen.Queries, customer billing.CustomerID,
 	userID, currency string, key IdempotencyKey, amount int64,
@@ -39,20 +38,15 @@ func (s *Service) spendBalanceThenOwedTx(
 	}
 	tenantID := tid.UUID()
 	customerID := customer.UUID()
-	// No wallet holds a real currency: all of it is owed.
+	if _, err := lockCustomer(ctx, q, customer); err != nil {
+		return 0, 0, false, err
+	}
 	if !IsMerchantUnit(cur) {
-		if _, err := lockCustomer(ctx, q, customer); err != nil {
-			return 0, 0, false, err
-		}
 		if err := s.ensureSettingsRowTx(ctx, q, tenantID, customerID, cur, BillingModePrepaid, now); err != nil {
 			return 0, 0, false, err
 		}
-		return 0, amount, false, nil
 	}
 
-	if _, err := s.lockBalance(ctx, q, customer, userID, cur); err != nil {
-		return 0, 0, false, err
-	}
 	// The wallet holds a lapsed grant until its expiry posts, and a spend
 	// never draws it: the live grants are what it takes, whatever else is
 	// pending.
@@ -64,14 +58,9 @@ func (s *Service) spendBalanceThenOwedTx(
 	}
 	var spendable int64
 	for _, grant := range grants {
-		spendable += grant.Available
+		spendable = addSat(spendable, grant.Available)
 	}
 	fromBalance := min(amount, spendable)
-	// A merchant's units are never owed: a caller buys on account or
-	// forgives what the grants cannot take before it charges.
-	if fromBalance < amount {
-		return 0, 0, false, ErrInsufficientCredits
-	}
 	if fromBalance > 0 {
 		_, balanceApplied, werr := s.withdrawBalanceAndBlocks(ctx, q, customer, userID, cur, key, fromBalance)
 		if werr != nil {
@@ -80,22 +69,22 @@ func (s *Service) spendBalanceThenOwedTx(
 		applied = balanceApplied
 		balanceSpent = fromBalance
 	}
+	remainder := amount - fromBalance
+	if remainder > 0 {
+		if IsMerchantUnit(cur) {
+			if _, err := q.AddWalletOverdraft(ctx, gen.AddWalletOverdraftParams{
+				MerchantID: tenantID, CustomerID: customerID, Currency: cur, Amount: remainder, Now: now,
+			}); err != nil {
+				return 0, 0, false, fmt.Errorf("spend: overdraw %s: %w", cur, err)
+			}
+			// Grants live now but not when the usage was drawn (a later
+			// window's) settle it at once.
+			if _, err := NewBook(q, tenantID, s.now).SettleOverdraft(ctx, customerID, cur, key.Coord().SourceID); err != nil {
+				return 0, 0, false, err
+			}
+		} else {
+			owed = remainder
+		}
+	}
 	return balanceSpent, owed, applied, nil
-}
-
-// spendableUnits is what a customer's grants in a merchant's unit can take now,
-// those live just before a posting's cut: what a charge in the unit forgives
-// beyond it is never owed.
-func (s *Service) spendableUnits(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, unit string) (int64, error) {
-	grants, err := q.ListSpendableWalletGrants(ctx, gen.ListSpendableWalletGrantsParams{
-		MerchantID: merchantID, CustomerID: customer, Currency: unit, AsOf: s.now(), LiveAt: s.grantsLiveAt(),
-	})
-	if err != nil {
-		return 0, err
-	}
-	var spendable int64
-	for _, grant := range grants {
-		spendable = addSat(spendable, grant.Available)
-	}
-	return spendable, nil
 }

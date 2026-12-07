@@ -1,5 +1,5 @@
 -- billing.receivables: per (merchant, customer, registry currency) what is
--- owed (amount_due), the terms it is billed on, the trust tier and the
+-- owed (amount_due), the terms it is billed on and the
 -- arrears schedule; billing.wallets: what a unit holds; billing.usage_accounts:
 -- whether usage awaits posting. Admission reads them in one row. Any writer opens a receivable; a NULL billing_mode is one no
 -- settings write has chosen a mode for, read as prepaid.
@@ -24,6 +24,7 @@ ORDER BY currency;
 -- customer has neither a wallet nor a receivable in the currency.
 SELECT
     COALESCE(w.balance, 0)::bigint AS balance,
+    COALESCE(w.overdraft, 0)::bigint AS overdraft,
     (u.post_due_at IS NOT NULL)::boolean AS queued,
     -- A revoked collection agreement leaves only the wallet to spend.
     CASE WHEN c.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
@@ -42,6 +43,7 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_i
 SELECT
     c.id::uuid AS customer_id,
     COALESCE(w.balance, 0)::bigint AS balance,
+    COALESCE(w.overdraft, 0)::bigint AS overdraft,
     (u.post_due_at IS NOT NULL)::boolean AS queued,
     CASE WHEN cu.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(r.credit_limit, 0)::bigint AS credit_limit,
@@ -54,13 +56,6 @@ LEFT JOIN billing.usage_accounts u
 LEFT JOIN billing.receivables r
   ON r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.customer_id = c.id AND r.currency = sqlc.arg(currency)::text
 LEFT JOIN billing.customers cu ON cu.merchant_id = sqlc.arg(merchant_id)::uuid AND cu.id = c.id;
-
--- name: LockReceivable :one
--- Never FOR UPDATE: that would wait on the intakes holding the row by key
--- share.
-SELECT * FROM billing.receivables
-WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency)
-FOR NO KEY UPDATE;
 
 -- name: ChooseReceivableBillingMode :execrows
 -- Opens the receivable in the given billing mode, or gives an open one
@@ -87,12 +82,6 @@ ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
 -- receivable must already exist.
 UPDATE billing.receivables
 SET credit_limit = sqlc.arg(credit_limit)::bigint, updated_at = sqlc.arg(now)
-WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency);
-
--- name: SetReceivableAssignedTier :exec
--- Sets or, with '', clears the tier staff assigned.
-UPDATE billing.receivables
-SET assigned_tier = NULLIF(sqlc.arg(tier)::text, ''), updated_at = sqlc.arg(now)
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency);
 
 -- name: SetReceivableDueAlertAmount :exec
@@ -175,9 +164,8 @@ WHERE COALESCE(i.due, 0) <> COALESCE(r.amount_due, 0)
 ORDER BY 2, 1;
 
 -- name: ListCustomersBalanceCurrencies :many
--- Every currency each customer holds a wallet, owes, or has settings in: at
--- most two rows per customer and registered currency, which bounds
--- row_limit.
+-- Every currency each customer holds a wallet, owes, has settings or uses
+-- in: one row per customer and currency or unit, which bounds row_limit.
 SELECT DISTINCT customer_id::uuid AS customer_id, currency::text AS currency
 FROM (
     SELECT customer_id, currency FROM billing.wallets
@@ -187,6 +175,10 @@ FROM (
     SELECT customer_id, currency FROM billing.receivables
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
       AND (billing_mode IS NOT NULL OR amount_due > 0)
+    UNION ALL
+    SELECT customer_id, currency FROM billing.usage_accounts
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+      AND (opened_at IS NOT NULL OR post_due_at IS NOT NULL)
 ) currencies
 ORDER BY customer_id, currency
 LIMIT sqlc.arg(row_limit)::int;
@@ -199,12 +191,11 @@ ORDER BY customer_id, currency
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListCustomerSettingsReceivables :many
--- The customers' own credit limits, assigned tiers and amount-due lines, by
--- currency. A customer has at most one row per registered currency, which
--- bounds row_limit.
-SELECT customer_id, currency, credit_limit, assigned_tier, due_alert_amount FROM billing.receivables
+-- The customers' own credit limits and amount-due lines, by currency. A
+-- customer has at most one row per registered currency, which bounds row_limit.
+SELECT customer_id, currency, credit_limit, due_alert_amount FROM billing.receivables
 WHERE merchant_id = sqlc.arg(merchant_id) AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-  AND (credit_limit IS NOT NULL OR assigned_tier IS NOT NULL OR due_alert_amount IS NOT NULL)
+  AND (credit_limit IS NOT NULL OR due_alert_amount IS NOT NULL)
 ORDER BY customer_id, currency
 LIMIT sqlc.arg(row_limit)::int;
 

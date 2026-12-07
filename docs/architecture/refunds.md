@@ -1,6 +1,6 @@
 # Refunds and disputes
 
-This system reverses charges: a staff refund OpenRails sends to the provider, a refund made at the provider, a chargeback, and a won dispute that returns the money. Each reversal is a `payments` row linked to its charge; revenue reads it ([revenue and balances](revenue.md)), and when a settled debit bought credit it withdraws live units from the customer's balance. It also records external payments: money a merchant received outside OpenRails, booked against an invoice with no provider call.
+This system reverses charges: a staff refund OpenRails sends to the provider, a refund made at the provider, a chargeback, and a won dispute that returns the money. Each reversal is a `payments` row linked to its charge; revenue reads it ([revenue and balances](revenue.md)), and when a settled debit bought credit it withdraws what is left of that purchase's grant, up to its share. It also records external payments: money a merchant received outside OpenRails, booked against an invoice with no provider call.
 
 ## Concepts
 
@@ -29,7 +29,7 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
 
 ### Staff refunds
 
-1. `POST /v1/admin/payments/{id}/refunds` takes an `Idempotency-Key` and exactly
+1. `POST /v1/payments/{id}/refunds` takes an `Idempotency-Key` and exactly
    one of `amount` or `full`.
 2. `RefundCommand` checks the rail (`checkRefundRail`: a configured Stripe
    rail, an armed NMI account, or a CCBill charge `intents.CCBillRefundTarget`
@@ -43,7 +43,8 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
    refusal releases the reservation and answers `refund_failed`.
 5. On success `finalize` stores the provider receipt first
    (`RecordRefundProviderReceipt`). Then, in one transaction, it revokes the
-   payment's access when asked (`RevokeRefundedPaymentAccess`) and completes the
+   payment's access (`RevokeRefundedPaymentAccess`) when the request returned all
+   the payment took and did not set `keep_access`, and completes the
    reservation (`CompleteRefundReservation`), or releases it if a provider notice
    already booked the refund. It never cancels the membership: renewal stays
    scheduled whatever access the refund revoked.
@@ -81,7 +82,7 @@ when the refund completes) and an invoice paid after it closed
 ### Provider-side reversals
 
 - Refunds made at the provider arrive by webhook (Stripe `refund.created`,
-  `refund.updated`, `charge.refunded`; NMI; CCBill), refresh and import
+  `refund.updated`, `refund.failed`, `charge.refunded`; NMI; CCBill), refresh and import
   (`RecordObservedRefund`, `recordDeclaredRefunds`). `recordRefund` takes the
   customer, subscription and payment locks, replays a known provider transaction
   id with the same facts and refuses one with other facts, defers while an
@@ -89,6 +90,7 @@ when the refund completes) and an invoice paid after it closed
   applies the merchant's `provider_refund_access` (`ApplyRefundAccessPolicy`) to
   that payment's access only. No refund, voids and refresh reads included,
   cancels a membership; cancelling is a separate action. An engine Stripe renewal whose charge reads back refunded in full renews its period and then takes the same policy (`refundedRenewalAccess`); one read back disputed ends the membership as a chargeback.
+- A Stripe refund booked as succeeded that Stripe later reports `failed` or `canceled` returned its money to the merchant. OpenRails changes no payment, wallet or access for it and raises one `ledger.unbooked` item keyed by the refund, naming the payment, the reversal, the amount, whether the payment's refunds revoked its access and whether the refund withdrew units of the grant the payment bought (`PaymentService.UnitsWithdrawn`); a person corrects the book. A resolved item is never raised again.
 
 ### Dispute cases and payment protection
 
@@ -112,13 +114,13 @@ A settled reversal moves no stored figure: revenue reads it on its settlement da
 
 ### Dispute monitoring
 
-Recording a chargeback or a fraud warning queues `openrails.dispute_monitor` for its PSP in the same transaction (`jobargs.QueueDisputeMonitor`, unique while queued), and so does a sale settling on a PSP with an open threshold incident (`jobargs.QueueDisputeMonitorIfFlagged`). Nothing stores the counts: the job reads them from the records over at most 62 days (`disputerules.Span`, `ListNetworkActivity`), settled card sales from `payments` by `occurred_at` and card brand, chargebacks from `disputes` by `chargeback_at` and fraud warnings by `disputed_at`, each on its own time index, and evaluates each program in `disputerules.Programs` (and `AcquirerProgram` for a PSP's `dispute_ratio_limit`) over the month so far, its ratio scaled to the whole month (the last 30 days before its 7th day); a level's minimum counts are met only by what was counted. Mastercard divides by the previous month's sales. A program at its warning level raises a `disputes.review` incident (high), at its excessive level (critical), subject `threshold:<psp>:<program>:<YYYY-MM>`, and an evaluation below the warning level resolves it. An incident of a month that has ended is settled on the whole month at the PSP's next evaluation. Each chargeback raises the customer's review under the same type. `GET /v1/metrics/dispute-programs` evaluates the same programs for any month.
+Recording a chargeback or a fraud warning queues `openrails.dispute_monitor` for its PSP in the same transaction (`jobargs.QueueDisputeMonitor`, unique while queued), and so does a sale settling on a PSP with an open threshold incident (`jobargs.QueueDisputeMonitorIfFlagged`). Nothing stores the counts: the job reads them from the records over at most 62 days (`disputerules.Span`, `ListNetworkActivity`), settled card sales from `payments` by `occurred_at` and card brand, chargebacks from `disputes` by `chargeback_at` and fraud warnings by `disputed_at`, each on its own time index, and evaluates each program in `disputerules.Programs` (and `AcquirerProgram` for a PSP's `dispute_ratio_limit`) over the month so far, its ratio scaled to the whole month (the last 30 days before its 7th day); a level's minimum counts are met only by what was counted. Mastercard divides by the previous month's sales. A program at its warning level raises a `disputes.review` incident (high), at its excessive level (critical), subject `threshold:<psp>:<program>:<YYYY-MM>`, and an evaluation below the warning level resolves it. An incident of a month that has ended is settled on the whole month at the PSP's next evaluation. Each chargeback raises the customer's review under the same type. `GET /v1/dispute-programs` evaluates the same programs for any month.
 
-A settled refund or chargeback of a credit purchase withdraws live units (`refund` wallet transactions naming the reversal) in the same transaction, once. A dispute recovery restores the cash and the revenue it took, never units. An operator can compensate with a new grant.
+A settled refund or chargeback of a credit purchase withdraws its share of the units from the grant that purchase bought, as far as that grant still holds them (a `refund` wallet transaction naming the reversal), in the same transaction, once: credit already spent stays spent, no other grant is drawn and nothing is owed. A dispute recovery restores the cash and the revenue it took, never units. An operator can compensate with a new grant.
 
 ### External payments
 
-`POST /v1/admin/payments` records money received outside OpenRails for one
+`POST /v1/payments` records money received outside OpenRails for one
 engine-collected invoice: any amount for a usage invoice (`RecordUsageRemittance`),
 which pays what it has due (the rest is the payer's, a `charge.unexpected` item for staff to refund), or exactly another invoice's total
 (`invoices.Service.RecordRemittance`). `transaction_id` is its identity
@@ -127,14 +129,14 @@ money at a rail, so it is never refundable through OpenRails.
 
 ## Interfaces
 
-- Go: `Payments.Refund` (`billing.RefundPaymentParams`), `Payments.Get`; HTTP: `GET /v1/admin/payments`, `GET /v1/admin/disputes`, `GET /v1/admin/disputes/{id}`, `GET /v1/metrics/dispute-programs`, `POST /v1/admin/payments` (`billing.RecordExternalPaymentParams`). `billing.PaymentKind` is `charge`, `refund`, `chargeback` or `dispute_reversal`; a charge with reversals reads `refunded` or `partially_refunded` by their net, so a won dispute gives back what its chargeback took. Sentinels: `billing.ErrRefundUnsupported`, `billing.ErrRefundRailUnavailable`.
-- HTTP: `POST /v1/admin/payments/{id}/refunds` and `POST /v1/admin/payments`
-  (`merchant:customer:manage`); `GET /v1/admin/payments` and
-  `GET /v1/admin/payments/{id}`, `GET /v1/admin/disputes` and
-  `GET /v1/admin/disputes/{id}` (`merchant:customer:read`);
-  `GET /v1/metrics/dispute-programs`; `GET /v1/me/payments`.
+- Go: `Payments.Refund` (`billing.RefundPaymentParams`), `Payments.Get`; HTTP: `GET /v1/payments`, `GET /v1/disputes`, `GET /v1/disputes/{id}`, `GET /v1/dispute-programs`, `POST /v1/payments` (`billing.RecordExternalPaymentParams`). `billing.PaymentKind` is `charge`, `refund`, `chargeback` or `dispute_reversal`; a charge with reversals reads `refunded` or `partially_refunded` by their net, so a won dispute gives back what its chargeback took. Sentinels: `billing.ErrRefundUnsupported`, `billing.ErrRefundRailUnavailable`.
+- HTTP: `POST /v1/payments/{id}/refunds` and `POST /v1/payments`
+  (`merchant:customer:manage`); `GET /v1/payments` and
+  `GET /v1/payments/{id}`, `GET /v1/disputes` and
+  `GET /v1/disputes/{id}` (`merchant:customer:read`);
+  `GET /v1/dispute-programs`; `GET /v1/me/payments`.
 - Error codes: `idempotency_key_required`, `idempotency_key_reused`,
-  `invalid_param`, `payment_not_found`, `payment_not_refundable`,
+  `invalid_param`, `resource_not_found`, `payment_not_refundable`,
   `refund_unsupported`, `refund_rail_unavailable`, `refund_failed`,
   `payment_exceeds_due`, `invoice_not_payable`, `invoice_has_recurring_line`.
 - Merchant settings: `provider_refund_access` (`revoke_on_full`, `revoke_on_any`,
@@ -246,7 +248,7 @@ minute).
 Checks:
 - No customer route reaches `PaymentService.ReserveRefund` or
   `service.Service.RecordPayment`.
-- `POST /v1/admin/payments` refuses a `transaction_id` containing card data
+- `POST /v1/payments` refuses a `transaction_id` containing card data
   (`cardguard.ContainsPAN`).
 
 ### 9. Destructive-action safeguards
@@ -265,13 +267,14 @@ Checks:
 - J20: OR-J20-S01 partial then full refund (`TestRefunds`); OR-J20-S02 concurrent refunds, OR-J20-S03 lost response, OR-J20-S70 dashboard refund under a failing read, OR-J20-S07 NMI refusals released, OR-J20-S08 an unresolved NMI refund closed by the operator, OR-J20-S71 a Stripe refund past the replay window closed by the operator (`TestRefundRecovery`); OR-J20-S04 foreign and off-rail refunds (`TestRefundBoundaryContract`); OR-J20-S05 CCBill partial refunds (`TestCCBillRefunds`); OR-J20-S06 a won dispute nets against its chargeback (`TestRefunds`).
 - J21: OR-J21-S01 to S03 external payments (`TestExternalPayments`).
 - J15 (`TestProviderTime`): OR-J15-S73 keeps sales changed after the prune window; OR-J15-S75 keeps pending refund reservations and booked NMI chargebacks out of prune excess.
-- J46 (`TestDisputes`): OR-J46-S01 a chargeback; S02 an inquiry, its escalation and the reconcile pull; S03 RDR and CE 3.0; S04 won and lost disputes stay decided; S06 CCBill; S07 early fraud warnings; S08 the monitor's incidents and resolution; S09 Mastercard's previous-month basis; S10 the levels in force; S11 the blocked card; S05 an NMI batch; S12 the dispute metrics; S13 the program standings across a restore; S14 refund reasons; S15 only the charged card is blocked; S16 reports on unknown charges; S17 an operator attaches an unmatched NMI chargeback; S18 an NMI chargeback of a refunded charge books nothing with no unbooked incident and the review advises contesting it; S19 the cancel of another NMI schedule on the card is final while its delete waits, its paid access standing; S20 a Stripe subscription a chargeback ended is not resumable; S22 one customer's NMI charges match the one inside the chargeback's day; S23 a CCBill chargeback naming no recorded charge uses the newest only when it fits; S24 an NMI chargeback matches the one charge inside its calendar day; S26 a reprocessed NMI batch books an entry without an id once; S27 a failed NMI match is retried and books the entry once; S28 a chargeback takes its credit from credit bought with another card; S30 its shortfall from other grants, soonest expiry first, stopping at zero; S29 the charged NMI schedule is deleted while disarmed, and another provider-billed schedule on the card keeps its paid period, never renews and then ends; S31 the monitor and the program ratios read the records, with no stored count; S32 a chargeback near several identical charges matches none by nearness unless they are one subscription's.
+- J46 (`TestDisputes`): OR-J46-S01 a chargeback; S02 an inquiry, its escalation and the reconcile pull; S03 RDR and CE 3.0; S04 won and lost disputes stay decided; S06 CCBill; S07 early fraud warnings; S08 the monitor's incidents and resolution; S09 Mastercard's previous-month basis; S10 the levels in force; S11 the blocked card; S05 an NMI batch; S12 the dispute metrics; S13 the program standings across a restore; S14 refund reasons; S15 only the charged card is blocked; S16 reports on unknown charges; S17 an operator attaches an unmatched NMI chargeback; S18 an NMI chargeback of a refunded charge books nothing with no unbooked incident and the review advises contesting it; S19 the cancel of another NMI schedule on the card is final while its delete waits, its paid access standing; S20 a Stripe subscription a chargeback ended is not resumable; S22 one customer's NMI charges match the one inside the chargeback's day; S23 a CCBill chargeback naming no recorded charge uses the newest only when it fits; S24 an NMI chargeback matches the one charge inside its calendar day; S26 a reprocessed NMI batch books an entry without an id once; S27 a failed NMI match is retried and books the entry once; S28 a chargeback withdraws only its pack's rest, leaving credit bought with another card; S29 the charged NMI schedule is deleted while disarmed, and another provider-billed schedule on the card keeps its paid period, never renews and then ends; S31 the monitor and the program ratios read the records, with no stored count; S32 a chargeback near several identical charges matches none by nearness unless they are one subscription's.
 - Credit-line reversals (`TestMixedInvoiceCreditRefunds`): OR-J22-S07 (the adjustment posts at settlement), S08 (refunds, chargeback and won dispute), and S09 (recovery brings back the cash).
 - OR-J20-S09: a full NMI dashboard refund revokes its payment's access and the engine membership renews; redelivery changes nothing, and a partial refund keeps access. OR-J20-S10: an NMI void revokes only its sale's access and the membership renews.
-- OR-J27-S04: a staff refund's `revoke_access` never cancels the membership; OR-J38-S37 (CCBill
+- OR-J27-S04: a staff refund returning all a purchase took ends its access unless `keep_access`, a partial one keeps it, and neither cancels a membership; OR-J38-S37 (CCBill
   chargeback); OR-J38-S43 (a late CCBill sale held for refund).
 - CCBill refunds through DataLink: OR-J38-S145 a duplicate FlexForm sale refunded and canceled once and booked from CCBill's notice; OR-J38-S146 a rebilled one refused with its repair; OR-J38-S147 a `-7` read back, never resent; OR-J20-S210 a staff refund of a one-charge subscription, a partial or rebilled one unsupported; OR-J15-S32 a duplicate subscription's one charge (`TestCCBillDuplicateRefund`, `TestCCBillAdminRefund`). OR-J38-S150 a stalled claim's late fence sends nothing; S151 a refused refund made in CCBill's admin clears its repair; S152 a notice naming no recorded charge books by subscription, and a day unbooked raises the repair; S153 an operator releases or confirms a refund the reads never showed, and the reads stop after three days (`TestCCBillRefundRecovery`).
 - OR-J20-S211: a refund the posture gate held is released by a chargeback and never sent once armed (`TestRefundSendFence`).
+- OR-J20-S213: a Stripe refund booked as succeeded that Stripe then fails changes no payment, wallet or access and raises one `ledger.unbooked` item naming it, which no repeated notice adds to or reopens once resolved (`TestRefundRecovery`).
 - No Go package test covers this system; `sqlc vet` prepares its queries.
 
 Gaps:

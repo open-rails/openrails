@@ -18,17 +18,9 @@ func prepareUnscheduledCollection(method gen.BillingPaymentMethod, req ChargeReq
 	if err := moneyutil.RequireFiatCurrency(currency); err != nil {
 		return nil, fmt.Errorf("collection: refusing to charge without an established currency: %w", err)
 	}
-	var posture charge.Context
-	switch req.Initiator {
-	case charge.InitiatorCustomer:
-		posture = req.Instrument.Cites(charge.InitiatorCustomer, charge.AgreementCardOnFile)
-	case charge.InitiatorMerchant:
-		if m := req.Instrument.Mandate; m == nil || m.Kind != charge.AgreementUnscheduled {
-			return nil, fmt.Errorf("collection requires the currency's active unscheduled mandate")
-		}
-		posture = req.Instrument.Cites(charge.InitiatorMerchant, charge.AgreementUnscheduled)
-	default:
-		return nil, fmt.Errorf("collection initiation is not established")
+	posture, err := charge.Collection(req.Initiator, req.Instrument.Mandate)
+	if err != nil {
+		return nil, err
 	}
 	if req.AmountCents <= 0 {
 		return nil, fmt.Errorf("amount_cents must be positive")

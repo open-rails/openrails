@@ -53,7 +53,7 @@ func scanWriteRecord(row pgx.CollectableRow) (writeRecord, error) {
 // other process sees committed.
 func writeRecordOf(t *testing.T, w *world, id uuid.UUID) writeRecord {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT "+writeRecordColumns+" FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE id = $1", id)
+	rows, err := w.pool.Query(t.Context(), "SELECT "+writeRecordColumns+" FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+" WHERE id = $1", id)
 	require.NoError(t, err)
 	r, err := pgx.CollectExactlyOneRow(rows, scanWriteRecord)
 	require.NoError(t, err)
@@ -64,7 +64,7 @@ func writeRecordOf(t *testing.T, w *world, id uuid.UUID) writeRecord {
 // breaker sent.
 func intentAttempt(t *testing.T, w *world, id uuid.UUID) (status string, attempts int32, sent *int32) {
 	t.Helper()
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status, attempts, sent_attempt FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE id = $1", id).
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status, attempts, sent_attempt FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+" WHERE id = $1", id).
 		Scan(&status, &attempts, &sent))
 	return status, attempts, sent
 }
@@ -159,7 +159,7 @@ func TestOperationsHistory(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
 
-		rows, err := a.pool.Query(t.Context(), "SELECT "+writeRecordColumns+" FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		rows, err := a.pool.Query(t.Context(), "SELECT "+writeRecordColumns+" FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 ORDER BY created_at DESC, id DESC", a.alpha.MerchantID().UUID(), sub.ID.UUID())
 		require.NoError(t, err)
 		written, err := pgx.CollectRows(rows, scanWriteRecord)
@@ -188,9 +188,9 @@ func TestOperationsHistory(t *testing.T) {
 			require.Equal(t, "provider_operation:"+w.ID.String(), read.ID)
 			require.True(t, read.At.Equal(w.CreatedAt), "listed at its creation")
 			require.NotNil(t, read.Operation)
-			require.Equal(t, billing.ProviderIntentID(w.ID), read.Operation.ID)
+			require.Equal(t, billing.ProviderOperationID(w.ID), read.Operation.ID)
 			require.Equal(t, w.Kind, read.Operation.Kind)
-			require.Equal(t, billing.ProviderIntentStatus(w.Status), read.Operation.Status)
+			require.Equal(t, billing.ProviderOperationStatus(w.Status), read.Operation.Status)
 			if w.ExecutedAt == nil {
 				require.Nil(t, read.Operation.ExecutedAt)
 			} else {
@@ -206,7 +206,7 @@ func TestOperationsHistory(t *testing.T) {
 			require.NotNil(t, read.Attribution)
 			require.Equal(t, w.Origin, read.Attribution.Origin, "who asked")
 			require.NotNil(t, read.Attribution.OperationID)
-			require.Equal(t, billing.ProviderIntentID(w.ID), *read.Attribution.OperationID, "the same pin_ id as the operation")
+			require.Equal(t, billing.ProviderOperationID(w.ID), *read.Attribution.OperationID, "the same pin_ id as the operation")
 		}
 		require.Positive(t, succeeded, "the renewal's charge, with when Stripe took it")
 	})
@@ -256,11 +256,11 @@ func TestOperationsHistory(t *testing.T) {
 		a := newAuthorityWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "tiered", DisplayName: "Tiered"})
 		require.NoError(t, err)
-		first, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
+		first, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000), BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		a.clock.Advance(time.Hour)
 		// New terms on the key: a new version, which the key moves to.
-		second, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalMonths: ptr(1)}})
+		second, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(7_000_000), BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		require.NotEqual(t, first.ID, second.ID)
 		a.clock.Advance(time.Hour)
@@ -357,7 +357,7 @@ func TestOperationsHistory(t *testing.T) {
 		}
 		var mu sync.Mutex
 		var seen []observed
-		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
 		journal.core.Intercept(func(r *http.Request) bool {
 			return r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/v5/customers/"+vaults[0].ID)
 		}, func(r *http.Request, next func() *http.Response) (*http.Response, error) {
@@ -371,7 +371,7 @@ func TestOperationsHistory(t *testing.T) {
 		})
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)
 		journal.core.ClearIntercepts()
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Empty(t, journal.core.Vaults())
 
 		mu.Lock()
@@ -402,7 +402,7 @@ func TestOperationsHistory(t *testing.T) {
 
 	t.Run("OR-J43-S12/a-price-migrations-source-archive-waits-for-the-catalog-lock", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t)
-		target := migrationPrice(t, a, sub, "held-target", 30_000_000)
+		target := migrationPrice(t, a, sub, "held-target", amount("30 USD"))
 		// Another catalog writer holds the catalog lock.
 		holder, err := a.pool.Begin(t.Context())
 		require.NoError(t, err)
@@ -492,7 +492,7 @@ func TestOperationsHistory(t *testing.T) {
 			t.Fatal("the delete never reached NMI")
 		}
 		var intent uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE intent_type = 'method_delete' AND payload->>'payment_method_id' = $1", method.ID.UUID().String()).Scan(&intent))
 		state, attempts, sent := intentAttempt(t, a.world, intent)
 		require.Equal(t, "in_flight", state)
@@ -506,14 +506,14 @@ func TestOperationsHistory(t *testing.T) {
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		q := store.Gen(ctx)
-		stale, err := q.MarkProviderIntentSent(ctx, gen.MarkProviderIntentSentParams{MerchantID: a.alpha.MerchantID().UUID(), ID: intent, Attempt: attempts + 1})
-		require.NoError(t, err)
-		require.Zero(t, stale, "a claim of another attempt marks nothing")
-		again, err := q.MarkProviderIntentSent(ctx, gen.MarkProviderIntentSentParams{MerchantID: a.alpha.MerchantID().UUID(), ID: intent, Attempt: attempts})
-		require.NoError(t, err)
-		require.Zero(t, again, "nor does a second executor holding the attempt already sent")
 		claimed, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: a.alpha.MerchantID().UUID(), ID: intent})
 		require.NoError(t, err)
+		stale, err := q.MarkProviderIntentSent(ctx, gen.MarkProviderIntentSentParams{MerchantID: a.alpha.MerchantID().UUID(), ID: intent, Attempt: attempts + 1, ClaimToken: claimed.ClaimToken})
+		require.NoError(t, err)
+		require.Zero(t, stale, "a claim of another attempt marks nothing")
+		again, err := q.MarkProviderIntentSent(ctx, gen.MarkProviderIntentSentParams{MerchantID: a.alpha.MerchantID().UUID(), ID: intent, Attempt: attempts, ClaimToken: claimed.ClaimToken})
+		require.NoError(t, err)
+		require.Zero(t, again, "nor does a second executor holding the attempt already sent")
 		parked, err := q.ParkProviderIntent(ctx, gen.ParkProviderIntentParams{MerchantID: a.alpha.MerchantID().UUID(), ID: intent, NextAttemptAt: a.clock.Now().Add(time.Hour), Reason: ptr("refused before the wire"), ClaimToken: claimed.ClaimToken})
 		require.NoError(t, err)
 		require.EqualValues(t, 1, parked)

@@ -35,23 +35,23 @@ type InitialMembershipPayload = subscriptions.InitialMembershipPayload
 func InitialMembershipIdempotencyKey(key string) string {
 	return TypeInitialMembership + ":" + strings.TrimSpace(key)
 }
-func decodeInitialMembershipPayload(in gen.BillingProviderIntent) (InitialMembershipPayload, error) {
+func decodeInitialMembershipPayload(in gen.BillingAction) (InitialMembershipPayload, error) {
 	return subscriptions.DecodeInitialMembershipPayload(in)
 }
 
 type InitialMembershipIntentHandler struct {
-	Purchases *PurchaseService
+	Collector *Collector
 	Rails     *rails.Registry
 	Policy    intents.BackoffPolicy
 	Log       *slog.Logger
 }
 
-func NewInitialMembershipIntentHandler(logger *slog.Logger, s *PurchaseService, railRegs ...*rails.Registry) *InitialMembershipIntentHandler {
-	h := &InitialMembershipIntentHandler{Purchases: s, Policy: intents.DefaultBackoff, Log: logger}
+func NewInitialMembershipIntentHandler(logger *slog.Logger, s *Collector, railRegs ...*rails.Registry) *InitialMembershipIntentHandler {
+	h := &InitialMembershipIntentHandler{Collector: s, Policy: intents.DefaultBackoff, Log: logger}
 	if len(railRegs) > 0 && railRegs[0] != nil {
 		h.Rails = railRegs[0]
-	} else if s != nil {
-		h.Rails = s.RailsRegistry
+	} else if s != nil && s.deps != nil {
+		h.Rails = s.deps.railsRegistry
 	}
 	return h
 }
@@ -63,13 +63,13 @@ func (h *InitialMembershipIntentHandler) railRegistry() *rails.Registry {
 	if h.Rails != nil {
 		return h.Rails
 	}
-	if h.Purchases != nil {
-		return h.Purchases.RailsRegistry
+	if h.Collector != nil && h.Collector.deps != nil {
+		return h.Collector.deps.railsRegistry
 	}
 	return nil
 }
 
-func (h *InitialMembershipIntentHandler) cardCheckout(in gen.BillingProviderIntent) (rails.CardCheckoutAdapter, rails.PSPTarget, error) {
+func (h *InitialMembershipIntentHandler) cardCheckout(in gen.BillingAction) (rails.CardCheckoutAdapter, rails.PSPTarget, error) {
 	reg := h.railRegistry()
 	if reg == nil {
 		return nil, rails.PSPTarget{}, errors.New("initial membership account resolver unavailable")
@@ -93,18 +93,18 @@ func (h *InitialMembershipIntentHandler) Backoff(attempts int32) time.Duration {
 }
 func (h *InitialMembershipIntentHandler) PrunePolicy() (bool, bool)    { return true, true }
 func (h *InitialMembershipIntentHandler) CommitsTerminalOutcome() bool { return true }
-func (h *InitialMembershipIntentHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *InitialMembershipIntentHandler) CheckRelevance(context.Context, gen.BillingAction) (intents.Relevance, error) {
 	return intents.StillRelevant(), nil
 }
 func (h *InitialMembershipIntentHandler) database() *db.DB {
-	if h.Purchases == nil || h.Purchases.SubscriptionRepo == nil {
+	if h.Collector == nil || h.Collector.deps == nil {
 		return nil
 	}
-	return h.Purchases.SubscriptionRepo.Database()
+	return h.Collector.deps.db
 }
 
-func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
-	if h.database() == nil || h.Purchases.Lifecycle == nil {
+func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.BillingAction) intents.Outcome {
+	if h.database() == nil || h.Collector.deps.lifecycle == nil {
 		return intents.Parked("initial membership services unavailable")
 	}
 	current, err := intents.NewStore(h.database()).Get(ctx, in.ID)
@@ -157,21 +157,31 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		return intents.Parked(err.Error())
 	}
 	var proxy *proxyChargeBridge
+	var direct rails.RecurringCharger
 	if desc, ok := custodians.DescriptorOf(p.Instrument.Custodian); ok && !desc.Bound {
 		var transports custodians.Transports
-		if h.Purchases != nil && h.Purchases.CustodianSaleService != nil {
-			transports = h.Purchases.CustodianSaleService.CustodianTransports
+		if h.Collector != nil && h.Collector.deps != nil {
+			transports = h.Collector.deps.custodianTransports
 		}
 		proxyTarget, err := checkoutRail.ProxyTarget(ctx, target)
 		if err != nil {
 			return intents.Parked(err.Error())
 		}
-		proxy, err = armCustodianProxyFromInstrument(ctx, h.Purchases.Custodians, h.Purchases.Config, h.database(), transports, p.CustodianBinding, p.Instrument, proxyTarget, true, true)
+		proxy, err = armCustodianProxyFromInstrument(ctx, h.Collector.deps.custodians, h.Collector.deps.config, h.database(), transports, p.CustodianBinding, p.Instrument, proxyTarget, true, true)
 		if err != nil {
 			return intents.Parked(err.Error())
 		}
 	} else if _, err = checkoutRail.VerifySingleCardVault(ctx, target, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef); err != nil {
 		return intents.Parked("enrollment instrument readback unavailable or unqualified")
+	} else if p.Terms.CollectionPolicy == models.CollectionPolicyEngine {
+		// Its vault read precedes the fence: a failure sent nothing.
+		engine, ok := rails.As[rails.RecurringEngineAdapter](h.railRegistry(), target.Rail)
+		if !ok {
+			return intents.Parked("initial native charge adapter unavailable")
+		}
+		if direct, err = engine.PrepareRecurringCharge(ctx, target, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef); err != nil {
+			return intents.Parked("prepare initial native charge: " + err.Error())
+		}
 	}
 	proof, submitted, err := h.fenceInitialMembership(ctx, in, p)
 	if err != nil {
@@ -212,15 +222,7 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		}
 		return h.Verify(ctx, in)
 	}
-	if p.Terms.CollectionPolicy == models.CollectionPolicyEngine {
-		engine, ok := rails.As[rails.RecurringEngineAdapter](h.railRegistry(), target.Rail)
-		if !ok {
-			return intents.Ambiguous("initial native charge adapter unavailable")
-		}
-		direct, err := engine.PrepareRecurringCharge(ctx, target, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef)
-		if err != nil {
-			return intents.Ambiguous("prepare initial native charge: " + err.Error())
-		}
+	if direct != nil {
 		execute := direct.ChargeInitialRecurring
 		if p.Staff != nil {
 			execute = direct.ChargeRecurringMIT
@@ -249,8 +251,8 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 	return intents.Ambiguous("new provider schedules are no longer started")
 }
 
-func (h *InitialMembershipIntentHandler) Verify(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
-	if h.database() == nil || h.Purchases.Lifecycle == nil {
+func (h *InitialMembershipIntentHandler) Verify(ctx context.Context, in gen.BillingAction) intents.Outcome {
+	if h.database() == nil || h.Collector.deps.lifecycle == nil {
 		return intents.Ambiguous("initial membership recovery unavailable")
 	}
 	current, err := intents.NewStore(h.database()).Get(ctx, in.ID)
@@ -311,7 +313,7 @@ func (h *InitialMembershipIntentHandler) Verify(ctx context.Context, in gen.Bill
 	if !scheduled {
 		refs := []string{intents.EvidenceString(in, "provider_subscription_id")}
 		if refs[0] == "" {
-			roster, err := scanRemoteSubscriptions(db.WithPSPID(ctx, *in.PspID), h.Purchases.SubscriptionRepo, checkoutRail, target, "nmi", p.Instrument.RailCustomerRef, p.NativeSchedule.PlanID, intents.NMIEnrollmentOrder(in))
+			roster, err := scanRemoteSubscriptions(db.WithPSPID(ctx, *in.PspID), h.Collector.deps.subscriptions, checkoutRail, target, "nmi", p.Instrument.RailCustomerRef, p.NativeSchedule.PlanID, intents.NMIEnrollmentOrder(in))
 			if err != nil {
 				return intents.Ambiguous(err.Error())
 			}
@@ -343,7 +345,7 @@ func (h *InitialMembershipIntentHandler) Verify(ctx context.Context, in gen.Bill
 	return h.complete(ctx, in, intents.Succeeded(map[string]any{"provider_subscription_id": schedule.SubscriptionID()}))
 }
 
-func (h *InitialMembershipIntentHandler) retainInitialPayment(ctx context.Context, in gen.BillingProviderIntent, checkoutRail rails.CardCheckoutAdapter, target rails.PSPTarget) error {
+func (h *InitialMembershipIntentHandler) retainInitialPayment(ctx context.Context, in gen.BillingAction, checkoutRail rails.CardCheckoutAdapter, target rails.PSPTarget) error {
 	var err error
 	ref := intents.EvidenceString(in, "transaction_id")
 	if ref == "" {
@@ -363,7 +365,7 @@ func (h *InitialMembershipIntentHandler) retainInitialPayment(ctx context.Contex
 	return nil
 }
 
-func (h *InitialMembershipIntentHandler) Resolve(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *InitialMembershipIntentHandler) Resolve(ctx context.Context, in gen.BillingAction, resolution intents.Resolution) (intents.Outcome, error) {
 	if resolution.Step != "" {
 		return intents.Outcome{}, intents.RejectResolution("initial enrollment has no steps")
 	}
@@ -424,7 +426,7 @@ func (h *InitialMembershipIntentHandler) Resolve(ctx context.Context, in gen.Bil
 	return h.Verify(ctx, in), nil
 }
 
-func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.BillingProviderIntent, outcome intents.Outcome) intents.Outcome {
+func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.BillingAction, outcome intents.Outcome) intents.Outcome {
 	p, err := decodeInitialMembershipPayload(in)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -506,9 +508,39 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			}
 			outcome.Evidence = saleResultEvidence(evidence)
 			return nil
-
 		}
-		if success && p.Terms.Adds != nil {
+		if current.Status != intents.StatusInFlight && current.Status != intents.StatusUnknownNeedsVerify {
+			return intents.ErrClaimLost
+		}
+		claimToken, err := intents.ClaimTokenForRow(ctx, in)
+		if err != nil {
+			return err
+		}
+		if current.ClaimToken != claimToken {
+			return intents.ErrClaimLost
+		}
+		if success && p.Terms.ItemChange != nil {
+			transaction := ""
+			if paid {
+				transaction = receipt.TransactionID()
+			}
+			evidence["subscription_id"], evidence["subscription_item_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"] = p.Terms.SubscriptionID.String(), p.Terms.ItemChange.ItemID.String(), "", transaction, "success"
+			if p.Terms.ItemChange.Action == subscriptions.ItemMutationAdd {
+				evidence["message"] = "Added " + p.Terms.ProductName
+			} else {
+				evidence["message"] = "Updated " + p.Terms.ProductName
+			}
+			if receipt.ReversalKind() != "" {
+				evidence["message"] = "Payment reversed by the provider; subscription items unchanged"
+			} else if _, err := h.Collector.deps.lifecycle.ApplyItemMutationTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, p.PurchaseIdempotencyKey, p.Staff); err != nil {
+				return err
+			}
+			if paid {
+				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Collector.now()); err != nil {
+					return err
+				}
+			}
+		} else if success && p.Terms.Adds != nil {
 			transaction := ""
 			if paid {
 				transaction = receipt.TransactionID()
@@ -518,20 +550,46 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			if receipt.ReversalKind() != "" {
 				// The provider already reversed the charge: no seats were bought.
 				evidence["message"] = "Payment reversed by the provider; seats unchanged"
-			} else if err := h.Purchases.Lifecycle.AddSeatsTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, p.Staff); err != nil {
+			} else if err := h.Collector.deps.lifecycle.AddSeatsTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, p.Staff); err != nil {
 				return err
 			}
 			if paid {
-				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Purchases.now()); err != nil {
+				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Collector.now()); err != nil {
+					return err
+				}
+			}
+		} else if success && p.Upgrade() {
+			transaction := ""
+			if paid {
+				transaction = receipt.TransactionID()
+			}
+			order := intents.NMIEnrollmentOrder(in)
+			metadata := map[string]any{"order_id": order, "provider_transaction_id": transaction}
+			evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"] = p.Terms.Membership().String(), "", transaction, "success"
+			evidence["message"] = "Upgraded to " + p.Terms.ProductName
+			var attemptPaymentID *uuid.UUID
+			if receipt.ReversalKind() != "" {
+				// The provider already reversed the charge: the subscription stays unchanged.
+				evidence["message"] = "Payment reversed by the provider; plan unchanged"
+			} else {
+				if _, err := h.Collector.deps.lifecycle.UpgradeEngineInPlaceTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, "", p.Staff, metadata); err != nil {
+					return err
+				}
+				attemptPaymentID = &p.Terms.PaymentID
+				// The customer agreed to the new amount: its charge refreshes
+				// the membership's mandate, as a new enrollment's records one.
+				if paid && p.Initiator() == charge.InitiatorCustomer {
+					if _, err := payments.ReplaceMandate(ctx, d.Gen(ctx), enrollmentMandate(in, p, receipt, paid, transaction), h.Collector.now()); err != nil {
+						return err
+					}
+				}
+			}
+			if paid {
+				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: attemptPaymentID}, h.Collector.now()); err != nil {
 					return err
 				}
 			}
 		} else if success {
-			if p.Upgrade() {
-				if err := h.Purchases.Lifecycle.SupersedeForUpgradeTx(ctx, d, p.Terms, models.Rail(in.Rail)); err != nil {
-					return err
-				}
-			}
 			providerSub := schedule.SubscriptionID()
 			transaction := ""
 			if paid {
@@ -553,7 +611,7 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				}
 				canonicalPriceID = &id
 			}
-			created, _, err := h.Purchases.Lifecycle.CreateMembershipTx(ctx, d, &subscriptions.CreateMembershipParams{Prepared: &p.Terms, CanonicalPriceID: canonicalPriceID, PaymentCustodian: p.Instrument.Custodian, InitialPaymentReversal: receipt.ReversalKind(), UserID: p.Terms.CustomerID.String(), PriceID: p.Terms.PriceID, Rail: models.Rail(in.Rail), RailSubscriptionID: &providerSub, TransactionID: transaction, Amount: p.Terms.Amount, AmountProvided: true, Currency: p.Terms.Currency, PurchasedAt: &p.Terms.AcceptedAt, PaymentMetadata: metadata, ProviderOrderRef: order})
+			created, _, err := h.Collector.deps.lifecycle.CreateMembershipTx(ctx, d, &subscriptions.CreateMembershipParams{Prepared: &p.Terms, CanonicalPriceID: canonicalPriceID, PaymentCustodian: p.Instrument.Custodian, InitialPaymentReversal: receipt.ReversalKind(), UserID: p.Terms.CustomerID.String(), PriceID: p.Terms.PriceID, Rail: models.Rail(in.Rail), RailSubscriptionID: &providerSub, TransactionID: transaction, Amount: p.Terms.Amount, AmountProvided: true, Currency: p.Terms.Currency, PurchasedAt: &p.Terms.AcceptedAt, PaymentMetadata: metadata, ProviderOrderRef: order})
 			if err != nil {
 				return err
 			}
@@ -566,23 +624,20 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				}
 			}
 			if paid {
-				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Purchases.now()); err != nil {
+				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Collector.now()); err != nil {
 					return err
 				}
 			}
-			if err := recordEnrollmentMandate(ctx, d.Gen(ctx), in, p, receipt, paid, transaction); err != nil {
+			if _, err := payments.CreateMandate(ctx, d.Gen(ctx), enrollmentMandate(in, p, receipt, paid, transaction)); err != nil {
 				return err
 			}
 			evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"], evidence["message"] = p.Terms.SubscriptionID.String(), providerSub, transaction, "success", "Subscription created successfully"
-			if p.Upgrade() {
-				evidence["message"] = "Upgraded to " + p.Terms.ProductName
-			}
 			if receipt.ReversalKind() != "" {
 				evidence["message"] = "Payment recorded; enrollment canceled after provider reversal"
 			}
 		} else {
 			if answer, transaction, declined := refusal.Declined(); declined && p.Terms.Amount > 0 {
-				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Answer: answer, TransactionID: transaction}, h.Purchases.now()); err != nil {
+				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Answer: answer, TransactionID: transaction}, h.Collector.now()); err != nil {
 					return err
 				}
 			}
@@ -598,12 +653,12 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			return err
 		}
 		reason := outcome.Reason
-		n, err := d.Gen(ctx).CompleteInitialEnrollmentOutcome(ctx, gen.CompleteInitialEnrollmentOutcomeParams{MerchantID: in.MerchantID, ID: in.ID, Status: status, Evidence: raw, Reason: &reason, Now: h.Purchases.now()})
+		n, err := d.Gen(ctx).CompleteInitialEnrollmentOutcome(ctx, gen.CompleteInitialEnrollmentOutcomeParams{MerchantID: in.MerchantID, ID: in.ID, ClaimToken: claimToken, Status: status, Evidence: raw, Reason: &reason, Now: h.Collector.now()})
 		if err != nil {
 			return err
 		}
 		if n != 1 {
-			return errors.New("initial terminal decision did not commit")
+			return intents.ErrClaimLost
 		}
 		outcome.Evidence = saleResultEvidence(evidence)
 		return nil
@@ -700,7 +755,7 @@ func nmiIntentClientName(psp, rail string) string {
 // answered, not duplicated) and completes the request-level idempotency
 // record so client replays get the cached response.
 
-func (h *InitialMembershipIntentHandler) fenceInitialMembership(ctx context.Context, in gen.BillingProviderIntent, p InitialMembershipPayload) (intents.InitialMembershipNonexecutionProof, bool, error) {
+func (h *InitialMembershipIntentHandler) fenceInitialMembership(ctx context.Context, in gen.BillingAction, p InitialMembershipPayload) (intents.InitialMembershipNonexecutionProof, bool, error) {
 	var proof intents.InitialMembershipNonexecutionProof
 	submitted := false
 	err := h.database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -722,12 +777,12 @@ func (h *InitialMembershipIntentHandler) fenceInitialMembership(ctx context.Cont
 			return errors.Join(payments.ErrInstrumentChanged, err)
 		}
 		var deploymentURL string
-		if h.Purchases != nil && h.Purchases.Config != nil {
-			deploymentURL = h.Purchases.Config.HyperSwitch.APIBaseURL
+		if h.Collector != nil && h.Collector.deps != nil && h.Collector.deps.config != nil {
+			deploymentURL = h.Collector.deps.config.HyperSwitch.APIBaseURL
 		}
 		var reg *custodians.Registry
-		if h.Purchases != nil {
-			reg = h.Purchases.Custodians
+		if h.Collector != nil && h.Collector.deps != nil {
+			reg = h.Collector.deps.custodians
 		}
 		if err := payments.RecheckCustodianBinding(ctx, reg, d.Gen(ctx), payments.CustodyOf(d), method, p.Instrument.PSPID, deploymentURL, p.CustodianBinding); err != nil {
 			return err
@@ -738,7 +793,7 @@ func (h *InitialMembershipIntentHandler) fenceInitialMembership(ctx context.Cont
 	return proof, submitted, err
 }
 
-func (h *InitialMembershipIntentHandler) completeInitialNonexecution(ctx context.Context, in gen.BillingProviderIntent, proof intents.InitialMembershipNonexecutionProof) intents.Outcome {
+func (h *InitialMembershipIntentHandler) completeInitialNonexecution(ctx context.Context, in gen.BillingAction, proof intents.InitialMembershipNonexecutionProof) intents.Outcome {
 	if err := intents.NewStore(h.database()).RetainInitialMembershipNonexecution(ctx, in, proof); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
@@ -747,14 +802,15 @@ func (h *InitialMembershipIntentHandler) completeInitialNonexecution(ctx context
 
 // recordInitialAttempt records the enrollment charge's answer in its
 // completion transaction.
-func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p InitialMembershipPayload, a payments.Attempt, at time.Time) error {
+func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingAction, p InitialMembershipPayload, a payments.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Terms.CustomerID, *in.PspID, in.Rail
 	a.Kind, a.Owner, a.At, a.Target, a.Step = payments.AttemptKindInitial, payments.OwnerOf(p.Terms.CollectionPolicy), at, p.Terms.PriceID.String(), "charge"
 	if p.Change() {
 		a.Kind = payments.AttemptKindUpgrade
 	}
 	a.Amount, a.Currency = p.Terms.Amount, p.Terms.Currency
-	a.SubscriptionID, a.PaymentMethodID, a.ProviderIntentID = &p.Terms.SubscriptionID, &p.Terms.PaymentMethodID, &in.ID
+	membership := p.Terms.Membership()
+	a.SubscriptionID, a.PaymentMethodID, a.ProviderIntentID = &membership, &p.Terms.PaymentMethodID, &in.ID
 	a.TokenType = charge.TokenTypePSPToken
 	if p.Instrument.Proxied() {
 		a.TokenType = charge.TokenTypePANViaProxy
@@ -763,11 +819,11 @@ func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderI
 	return payments.RecordAttempt(ctx, d.Gen(ctx), a)
 }
 
-// recordEnrollmentMandate records the new subscription's recurring mandate.
-// It cites the card's lineage the enrollment charge used, or that charge when
-// it stored the card; without a charge (a later start) it waits for its first
-// storing transaction.
-func recordEnrollmentMandate(ctx context.Context, q *gen.Queries, in gen.BillingProviderIntent, p InitialMembershipPayload, receipt intents.CollectedReceipt, paid bool, transaction string) error {
+// enrollmentMandate is the recurring mandate an enrollment's charge
+// establishes for its membership. It cites the card's lineage the charge used,
+// or that charge when it stored the card; without a charge (a later start) it
+// waits for its first storing transaction.
+func enrollmentMandate(in gen.BillingAction, p InitialMembershipPayload, receipt intents.CollectedReceipt, paid bool, transaction string) payments.MandateAgreement {
 	lineage := p.Instrument.Mandate
 	if lineage == nil && paid {
 		ref := transaction
@@ -776,7 +832,7 @@ func recordEnrollmentMandate(ctx context.Context, q *gen.Queries, in gen.Billing
 		}
 		lineage = &charge.Mandate{InitialTransactionID: ref}
 	}
-	_, err := payments.CreateMandate(ctx, q, payments.MandateAgreement{MerchantID: in.MerchantID, CustomerID: p.Terms.CustomerID, PaymentMethodID: p.Terms.PaymentMethodID, PSPID: *in.PspID,
-		Rail: in.Rail, Kind: charge.AgreementRecurring, SubscriptionID: &p.Terms.SubscriptionID, Lineage: lineage, AcceptedAt: p.Terms.AcceptedAt})
-	return err
+	membership := p.Terms.Membership()
+	return payments.MandateAgreement{MerchantID: in.MerchantID, CustomerID: p.Terms.CustomerID, PaymentMethodID: p.Terms.PaymentMethodID, PSPID: *in.PspID,
+		Rail: in.Rail, Kind: charge.AgreementRecurring, SubscriptionID: &membership, Lineage: lineage, AcceptedAt: p.Terms.AcceptedAt}
 }

@@ -2,7 +2,7 @@ package billing
 
 // MerchantDocument is a merchant's configuration as a file or a manifest
 // entry holds it: its slug and the configuration beside it.
-// openrails.ParseMerchantDocument reads one.
+// embedded.ParseMerchantDocument reads one.
 type MerchantDocument struct {
 	// Slug is the merchant's name. A manifest entry's is its key, and the
 	// field is ignored there with a warning.
@@ -12,11 +12,11 @@ type MerchantDocument struct {
 	// PSPs is the operator-declared PSP catalog: the merchant's payment
 	// service providers, keyed by PSP key (e.g. mobius).
 	PSPs PSPs `yaml:"psps,omitempty"`
-	// Custodians is the operator-declared custodian catalog, keyed by
-	// custodian key. A custodian holds the card; a PSP charges
+	// CardVaults is the operator-declared card vault catalog, keyed by
+	// card vault key. A card vault holds the card; a PSP charges
 	// it. Declared once here and referenced by every PSP whose gateway those
 	// cards are charged through.
-	Custodians Custodians `yaml:"custodians,omitempty"`
+	CardVaults CardVaults `yaml:"card_vaults,omitempty"`
 	// MerchantSettings are the merchant's settings, beside display_name: the
 	// same fields the configuration API reads and applies, validated the same
 	// way. Omitted fields keep their stored values; a declared list replaces
@@ -146,12 +146,12 @@ type PSPConfig struct {
 	// subscriptions still renew, and refunds and webhooks still work. Absent
 	// is on; a PSP added with CreatePSP starts off.
 	TakesNewPayments *bool `yaml:"takes_new_payments,omitempty"`
-	// Custodian (nmi) is where the PSP stores the cards it takes: a declared
-	// custodian's key (merchants.<slug>.custodians.<key>) of its environment,
-	// or PlatformCustodian, the deployment's hosted vault. "" = its own vault
+	// CardVault (nmi) is where the PSP stores the cards it takes: a declared
+	// card vault's key (merchants.<slug>.card_vaults.<key>) of its environment,
+	// or PlatformCardVault, the deployment's hosted vault. "" = its own vault
 	// (Stripe pm_, NMI customer vault), the common case. A key with no
-	// matching custodian entry is a hard error, never an unarmed default.
-	Custodian string            `yaml:"custodian,omitempty"`
+	// matching card vault entry is a hard error, never an unarmed default.
+	CardVault string            `yaml:"card_vault,omitempty"`
 	Secrets   map[string]string `yaml:"secrets,omitempty"`
 	// Settings are the rail's other non-secret fields (nmi tokenization_key,
 	// stripe publishable_key, …), flat in a PSP document.
@@ -161,20 +161,20 @@ type PSPConfig struct {
 // NewPayments reports whether the PSP takes new payments: absent is on.
 func (p PSPConfig) NewPayments() bool { return p.TakesNewPayments == nil || *p.TakesNewPayments }
 
-// Custodians are a merchant's declared custodians by key.
-type Custodians map[string]CustodianConfig
+// CardVaults are a merchant's declared card vaults by key.
+type CardVaults map[string]CardVaultDeclaration
 
-// CustodianConfig is one declared custodian: the merchant's account with a
-// card custodian.
-type CustodianConfig struct {
+// CardVaultDeclaration is one declared card vault: the merchant's account with a
+// card vault vendor.
+type CardVaultDeclaration struct {
 	// Kind is the vendor: basis_theory or hyperswitch.
 	Kind CardVaultKind `yaml:"kind"`
 	// Environment is the tenant's money class: live (the default) or test.
 	Environment Environment `yaml:"environment,omitempty"`
-	// AccountID is the custodian-native tenant identity (Basis Theory: the
+	// AccountID is the vault-native tenant identity (Basis Theory: the
 	// tenant id). Operator-declared: there is no runtime lookup.
 	AccountID string `yaml:"account_id,omitempty"`
-	// Archived drains the custodian: instruments it holds stay chargeable, no
+	// Archived drains the card vault: instruments it holds stay chargeable, no
 	// new arrangement may reference it.
 	Archived bool `yaml:"archived,omitempty"`
 	// Settings are the declared NON-secret knobs, validated against the kind's

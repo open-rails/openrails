@@ -2,6 +2,7 @@ package merchants
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -110,7 +111,7 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 		}
 		labels := oneLabelPerAccount(rows, candidates, reject)
 		accepted := slices.Sorted(maps.Values(labels))
-		if err := moveLabels(ctx, s.Log, q, id, rows, labels); err != nil {
+		if err := moveLabels(ctx, s.Log, q, id, rows, labels, set.PSPs); err != nil {
 			return err
 		}
 		for _, key := range accepted {
@@ -191,8 +192,11 @@ func oneLabelPerAccount(rows []gen.BillingPsp, candidates map[pspIdentity][]stri
 // moveLabels frees each label the documents now give another account. A
 // current PSP its documents declare under another label steps aside for it;
 // one no document declares any more is superseded: it keeps every record and
-// has no credentials until a document declares its account again.
-func moveLabels(ctx context.Context, logger *slog.Logger, q *gen.Queries, id billing.MerchantID, rows []gen.BillingPsp, labels map[pspIdentity]string) error {
+// has no credentials until a document declares its account again. Each
+// out-of-band move is told (keyMoved); an intentional Solana treasury edit
+// recorded in billing.merchant_config_changes (source <> 'reload') at the
+// loaded document's revision is logged without raising config.psp_key_moved.
+func moveLabels(ctx context.Context, logger *slog.Logger, q *gen.Queries, id billing.MerchantID, rows []gen.BillingPsp, labels map[pspIdentity]string, docs map[string]merchantdocs.Doc[merchantdocs.PSP]) error {
 	taken := map[string]pspIdentity{}
 	for identity, key := range labels {
 		taken[strings.ToLower(key)] = identity
@@ -206,6 +210,13 @@ func moveLabels(ctx context.Context, logger *slog.Logger, q *gen.Queries, id bil
 				if _, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{ID: row.ID, MerchantID: id.UUID(), Key: "~" + row.ID.String(), Rail: row.Rail, Environment: row.Environment, AccountID: row.AccountID}); err != nil {
 					return err
 				}
+				// A "~" key stepped aside before, and was told then.
+				if !strings.HasPrefix(row.Key, "~") {
+					moved := fmt.Sprintf("%s account %s is now PSP key %s, no longer %s", row.Rail, row.AccountID, key, row.Key)
+					if err := keyMoved(ctx, logger, q, id, row, moved, "declared_key", key); err != nil {
+						return err
+					}
+				}
 			}
 			continue
 		}
@@ -213,22 +224,68 @@ func moveLabels(ctx context.Context, logger *slog.Logger, q *gen.Queries, id bil
 		if !ok {
 			continue
 		}
-		if err := q.SupersedePSP(ctx, gen.SupersedePSPParams{MerchantID: id.UUID(), ID: row.ID}); err != nil {
+		superseded, err := q.SupersedePSP(ctx, gen.SupersedePSPParams{MerchantID: id.UUID(), ID: row.ID})
+		if err != nil {
 			return err
 		}
-		logger.WarnContext(ctx, "merchant config: a PSP's label names another account; the account it named keeps its records and has no declared credentials until a document declares it again", "merchant_id", id.String(), "psp", row.Key, "rail", row.Rail, "account_id", row.AccountID, "declared_account_id", next.account)
+		if superseded == 0 {
+			continue
+		}
+		if doc, ok := docs[strings.ToLower(row.Key)]; ok && row.Rail == string(models.RailSolana) && doc.Revision > 0 {
+			recorded, err := q.HasRecordedPSPTreasuryMove(ctx, gen.HasRecordedPSPTreasuryMoveParams{
+				MerchantID:     id.UUID(),
+				PspKey:         row.Key,
+				Revision:       doc.Revision,
+				BeforeTreasury: row.AccountID,
+				AfterTreasury:  next.account,
+			})
+			if err != nil {
+				return err
+			}
+			if recorded {
+				if logger != nil {
+					logger.InfoContext(ctx, "merchant config: rotated Solana PSP treasury", "merchant_id", id.String(), "psp", row.Key, "rail", row.Rail, "account_id", row.AccountID, "declared_account_id", next.account)
+				}
+				continue
+			}
+		}
+		moved := fmt.Sprintf("PSP key %s now names %s account %s, no longer %s, which keeps its records and has no declared credentials until a document declares it again", row.Key, row.Rail, next.account, row.AccountID)
+		if err := keyMoved(ctx, logger, q, id, row, moved, "declared_account_id", next.account); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
+// keyMoved tells of a load moving row's key: a warning, and an item for the
+// key in the merchant's one config.psp_key_moved incident, its evidence the
+// latest move. Replicas declaring different accounts under a key move it on
+// each load; until a person resolves it, that stays the one open incident.
+func keyMoved(ctx context.Context, logger *slog.Logger, q *gen.Queries, id billing.MerchantID, row gen.BillingPsp, moved, field, declared string) error {
+	logger.WarnContext(ctx, "merchant config: a load moved a PSP key", "merchant_id", id.String(), "psp", row.Key, "rail", row.Rail, "account_id", row.AccountID, field, declared)
+	evidence, err := json.Marshal(map[string]string{"key": row.Key, "rail": row.Rail, "account_id": row.AccountID, field: declared})
+	if err != nil {
+		return err
+	}
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: id.UUID(), Type: incidents.ConfigPSPKeyMoved, Evidence: evidence,
+		Action: moved + ". Check that this is the account meant and that every process loading the configuration declares it, then resolve this."},
+		incidents.Item{Key: merchantdocs.PSPDoc(strings.ToLower(row.Key)), Body: evidence})
+	return err
+}
+
 // undeclaredBilling names each account of the merchant no document declares
 // that still holds what needs its own credentials: cards in its vault and
-// subscriptions renewing on it. Only historical payments on it is ordinary: a
-// refund of one fails on its own with the reason.
+// subscriptions renewing on it. Solana renewals are signed by the deployment
+// cranker and never require merchant-declared credentials to renew draining
+// subscriptions. Only historical payments on an account is ordinary: a refund
+// of one fails on its own with the reason.
 func undeclaredBilling(ctx context.Context, q *gen.Queries, id billing.MerchantID, rows []gen.BillingPsp, labels map[pspIdentity]string) (map[string]string, error) {
 	var out map[string]string
 	for _, row := range rows {
 		if _, declared := labels[rowIdentity(row)]; declared {
+			continue
+		}
+		if row.Rail == string(models.RailSolana) {
 			continue
 		}
 		held, err := q.PSPHeldBilling(ctx, gen.PSPHeldBillingParams{MerchantID: id.UUID(), PspID: row.ID})
@@ -331,7 +388,8 @@ func keepServed(previous, set merchantdocs.Set) merchantdocs.Set {
 }
 
 // registerCustodian records a custodian document's identity; why says why it
-// cannot be served.
+// cannot be served. A replica declaring it at the same time may register it
+// first.
 func registerCustodian(ctx context.Context, tx pgx.Tx, id billing.MerchantID, key string, c merchantdocs.Custodian) (string, error) {
 	err := inSavepoint(ctx, tx, func(q *gen.Queries) error {
 		_, err := q.RegisterCustodian(ctx, gen.RegisterCustodianParams{
@@ -344,6 +402,15 @@ func registerCustodian(ctx context.Context, tx pgx.Tx, id billing.MerchantID, ke
 	case errors.Is(err, pgx.ErrNoRows):
 		return "the custodian account belongs to another merchant", nil
 	case errors.As(err, &pgErr) && pgErr.Code == "23505":
+		// As in registerPSP: what a replica declaring it at the same time
+		// registered serves when it is this declaration.
+		row, err := gen.New(tx).GetCustodianByKey(ctx, gen.GetCustodianByKeyParams{MerchantID: id.UUID(), Key: key})
+		switch {
+		case err == nil && row.Kind == custodians.Normalize(c.Kind) && models.DerefStr(row.Environment) == c.Environment && models.DerefStr(row.AccountID) == strings.TrimSpace(c.AccountID):
+			return "", nil
+		case err != nil && !errors.Is(err, pgx.ErrNoRows):
+			return "", err
+		}
 		return "another custodian account of this merchant holds the key", nil
 	}
 	return "", err
@@ -364,7 +431,8 @@ func inSavepoint(ctx context.Context, tx pgx.Tx, fn func(*gen.Queries) error) er
 }
 
 // registerPSP records a PSP document's identity, current under its key, with
-// its own card vault.
+// its own card vault. A replica declaring it at the same time may register it
+// first: what that one registered serves when it is this declaration.
 func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.MerchantID, key string, p merchantdocs.PSP) (gen.BillingPsp, string, error) {
 	pspID, rail, environment, account := PSPNaturalKey(p.Rail, p.Environment, p.AccountID)
 	var row gen.BillingPsp
@@ -392,6 +460,15 @@ func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.Merchan
 		}
 		return gen.BillingPsp{}, "the account belongs to another merchant's PSP", nil
 	case errors.As(err, &pgErr) && pgErr.Code == "23505":
+		// Raised once the transaction holding the key committed, such as
+		// another replica's registering this PSP: this read sees its row.
+		row, err = gen.New(tx).GetPSP(ctx, gen.GetPSPParams{MerchantID: id.UUID(), ID: pspID})
+		switch {
+		case err == nil && row.SupersededAt == nil && strings.EqualFold(row.Key, key) && row.Rail == rail && row.Environment == environment && row.AccountID == account:
+			return row, "", nil
+		case err != nil && !errors.Is(err, pgx.ErrNoRows):
+			return gen.BillingPsp{}, "", err
+		}
 		return gen.BillingPsp{}, "another current PSP of this merchant holds the key", nil
 	case err != nil:
 		return gen.BillingPsp{}, "", err
@@ -443,13 +520,10 @@ func (s *Service) fingerprint(ctx context.Context, tx pgx.Tx, id billing.Merchan
 func validatePSPDocument(key string, p merchantdocs.PSP, set merchantdocs.Set) error {
 	rail := normalizeProviderSecretType(p.Rail)
 	if _, err := config.NormalizePSPDeclaration(key, billing.PSPConfig{Rail: billing.Rail(rail), Environment: billing.Environment(p.Environment), AccountID: p.AccountID,
-		Custodian: p.Custodian, Settings: p.Settings, Secrets: p.Secrets}); err != nil {
+		CardVault: p.Custodian, Settings: p.Settings, Secrets: p.Secrets}); err != nil {
 		return err
 	}
 	custodian := strings.ToLower(strings.TrimSpace(p.Custodian))
-	if _, err := config.CardEntry(rail, p.Settings, custodian != ""); err != nil {
-		return err
-	}
 	if rail == string(models.RailStripe) {
 		if err := config.ValidateStripeSecretKeyEnvironment(p.Environment, p.Secrets["secret_key"]); err != nil {
 			return err

@@ -82,7 +82,7 @@ func TestConnections(t *testing.T) {
 		staff := consoleStaff(t, h.a, "console-connections", billing.MerchantConfigRead)
 		counts := consoleBrowser(t, h.a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
 			"console-connections-say-what-holds-each-account")
-		require.NotZero(t, counts["GET /v1/merchant/connections"])
+		require.NotZero(t, counts["GET /v1/connections"])
 		require.Empty(t, writes(counts), "reading connections writes nothing")
 	})
 }

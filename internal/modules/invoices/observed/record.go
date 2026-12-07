@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
@@ -174,11 +175,10 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	if paymentID == nil {
 		paymentID = result.Invoice.PaymentID
 	}
-	number, err := q.NextInvoiceNumber(ctx)
-	if err != nil {
-		return result, err
+	if result.Invoice.Number == nil {
+		return result, fmt.Errorf("observed invoice %s has no number", result.Invoice.ID)
 	}
-	n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: mid.UUID(), ID: result.Invoice.ID, Number: number, PaymentID: paymentID, Now: now})
+	n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: mid.UUID(), ID: result.Invoice.ID, PaymentID: paymentID, Now: now})
 	if err != nil {
 		return result, err
 	}
@@ -187,7 +187,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		before := result.Invoice
 		result.Invoice.Status, result.Invoice.PaymentStatus = "paid", "succeeded"
 		result.Invoice.PaymentID = paymentID
-		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.paid", now, billing.InvoiceHostEvent{Number: &number, SettlementSource: bill.SettlementSource}); err != nil {
+		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.paid", now, hostevents.Invoice{Number: result.Invoice.Number, SettlementSource: bill.SettlementSource}); err != nil {
 			return result, err
 		}
 		if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {
@@ -242,8 +242,17 @@ func validate(b Bill) error {
 		if l.ProviderAccessDefault && l.AccessDurationHours != nil {
 			return errors.New("provider-default access contradicts an explicit hourly duration")
 		}
+		if l.BillingIntervalMonths != nil && (l.BillingIntervalHours != nil || *l.BillingIntervalMonths < 1 || *l.BillingIntervalMonths > 1200) {
+			return errors.New("provider line calendar cadence is invalid")
+		}
 		if strings.TrimSpace(l.Description) == "" || l.Quantity != nil && (*l.Quantity < 1 || *l.Quantity > math.MaxInt32) || l.UnitAmount < 0 || l.Amount < 0 && l.Source != "provider_adjustment" {
 			return errors.New("invalid provider bill line")
+		}
+		if l.DiscountAmount < 0 || (l.Amount >= 0 && l.DiscountAmount > l.Amount) || (l.Amount < 0 && l.DiscountAmount != 0) {
+			return errors.New("invalid provider bill line discount")
+		}
+		if l.TaxAmount < 0 {
+			return errors.New("invalid provider bill line tax")
 		}
 		// A catalog line names its product; an imported sale whose price its
 		// source never recorded names no price.
@@ -253,10 +262,11 @@ func validate(b Bill) error {
 		if l.Source != "" && (l.PriceID != nil || l.ProductID != nil || l.Ownership != "" || l.ClaimKey != "") {
 			return errors.New("provider adjustment must not pretend to be a catalog line")
 		}
-		if l.Amount > 0 && sum > math.MaxInt64-l.Amount || l.Amount < 0 && sum < math.MinInt64-l.Amount {
+		net := l.Amount - l.DiscountAmount + l.TaxAmount
+		if net > 0 && sum > math.MaxInt64-net || net < 0 && sum < math.MinInt64-net {
 			return errors.New("provider bill total overflow")
 		}
-		sum += l.Amount
+		sum += net
 	}
 	if sum != b.Total {
 		return errors.New("provider bill lines do not match its frozen total")

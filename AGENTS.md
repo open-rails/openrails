@@ -6,9 +6,9 @@ The rules below are the ones agent pull requests have broken most often.
 
 ## Before v1.0.0 nothing is kept compatible
 
-- OpenRails has not launched. Every database is rebuilt and re-imported at a release, so no old rows, queued jobs, stored documents or clients need to keep working.
-- Write no shims: no fallback for an old job payload, no reader for a previous row or file shape, no deprecated alias, no backfill. Change the shape and delete the old one.
-- A schema change edits `internal/migrate/postgres/0001_schema.up.sql` directly; there are no numbered migrations before v1.0.0, and every database is rebuilt ("Schema / DB").
+- OpenRails has not launched, so no client, stored document or job payload needs to keep working across a release.
+- Write no shims: no fallback for an old job payload, no reader for a previous row or file shape, no deprecated alias. Change the shape and delete the old one.
+- Databases are kept from v0.290.0: never edit a `0001` baseline or a released migration. A schema change is a new numbered migration that converts the rows it affects in place ("Schema / DB").
 
 ## Finish the change
 

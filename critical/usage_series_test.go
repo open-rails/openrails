@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -15,15 +14,25 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/eventstore"
 )
 
 // seriesTotal sums a series' amounts, events and discount.
 func seriesTotal(s *billing.UsageSeries) (amount, events, discount int64) {
+	scale := knownScale(string(s.Currency))
 	for _, b := range s.Buckets {
-		discount += b.Discount
+		if b.Discount != "" {
+			d, err := b.Discount.ParseInt64(scale)
+			if err != nil {
+				panic(err)
+			}
+			discount += d
+		}
 		for _, r := range b.Rows {
-			amount, events = amount+r.Amount, events+r.EventCount
+			a, err := r.Amount.ParseInt64(scale)
+			if err != nil {
+				panic(err)
+			}
+			amount, events = amount+a, events+r.EventCount
 		}
 	}
 	return amount, events, discount
@@ -41,7 +50,7 @@ func nonEmpty(s *billing.UsageSeries) map[string][]billing.UsageRow {
 }
 
 func compute(events, amount int64) []billing.UsageRow {
-	return []billing.UsageRow{{Key: "compute", EventCount: events, Amount: amount}}
+	return []billing.UsageRow{{Key: "compute", EventCount: events, Amount: decCredits(amount)}}
 }
 
 func zoneOf(t *testing.T, name string) *time.Location {
@@ -122,7 +131,7 @@ func TestUsageSeries(t *testing.T) {
 			From: late.Timestamp, To: late.Timestamp.Add(time.Minute)})
 		require.NoError(t, err)
 		require.Equal(t, "Asia/Kolkata", report.Timezone)
-		require.Equal(t, compute(1, 200), report.Rows)
+		require.Equal(t, compute(1, 200), report.Data)
 		params.Timezone = ""
 		utc, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, params)
 		require.NoError(t, err)
@@ -233,7 +242,7 @@ func TestUsageSeries(t *testing.T) {
 		staff, err := invoke[*billing.UsageSeries](t.Context(), a.alphaRemote, "GetUsageSeries", bob, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay})
 		require.NoError(t, err)
 		same(t, theirs.Buckets, staff.Buckets)
-		status, raw := a.request(t, http.MethodGet, "/v1/admin/customers/"+alice.String()+"/usage/series?currency=USD&interval=day", a.bobToken, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/customers/"+alice.String()+"/usage/series?currency=USD&interval=day", a.bobToken, nil)
 		require.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, status, string(raw))
 	})
 
@@ -244,7 +253,7 @@ func TestUsageSeries(t *testing.T) {
 		stream := newStream()
 		day := w.clock.Now().UTC()
 		settleUsage(t, w.alpha, stream, walletInput(customer, "first", 8))
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		// 12 units cost 60 at the cheaper band, 20 less than the 80 posted:
@@ -260,57 +269,26 @@ func TestUsageSeries(t *testing.T) {
 		require.EqualValues(t, 60, posted, "the period's invoices bill the price of its total")
 		var moved int64
 		for _, d := range usageDeductions(t, w.alpha, customer) {
-			moved += d.Amount
+			moved += parseCredits(t, d.Amount)
 		}
 		require.Equal(t, -posted, moved, "and the balance paid it")
 
 		from, to := calendarDayStart(day, time.UTC), calendarDayStart(day, time.UTC).AddDate(0, 0, 1)
 		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, From: from, To: to})
 		require.NoError(t, err)
-		require.Equal(t, compute(2, 60), report.Rows, "the day is priced as read: the price of its total")
-		require.Zero(t, report.Discount, "the fall within the day is netted in it")
-		require.Equal(t, posted, report.Rows[0].Amount-report.Discount, "the report less its discount is what posted")
+		require.Equal(t, compute(2, 60), report.Data, "the day is priced as read: the price of its total")
+		require.Zero(t, parseCredits(t, report.Discount), "the fall within the day is netted in it")
+		require.Equal(t, posted, parseCredits(t, report.Data[0].Amount)-parseCredits(t, report.Discount), "the report less its discount is what posted")
 		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByHour, From: from, To: to})
 		require.NoError(t, err)
 		amount, _, discount := seriesTotal(series)
 		require.Equal(t, [2]int64{80, 20}, [2]int64{amount, discount}, "by hour the fall is the crossing hour's discount")
 		require.Equal(t, posted, amount-discount, "so is the series'")
 		for _, b := range series.Buckets {
-			if b.Discount != 0 {
+			if b.Discount != "" && parseCredits(t, b.Discount) != 0 {
 				require.True(t, b.StartsAt.Equal(second.Timestamp.Truncate(time.Hour)), "the discount is in the hour of the usage that crossed the band")
 			}
 		}
-	})
-
-	t.Run("OR-J24-S82/failed-usage-is-counted-on-its-event-row-not-a-row-of-its-own", func(t *testing.T) {
-		w := newWorld(t)
-		walletMeter(t, w.alpha, 100)
-		customer, _ := fundedCustomer(t, w)
-		failed := walletInput(customer, "failed", 1)
-		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(70))
-		settleUsage(t, w.alpha, newStream(), walletInput(customer, "ok", 2), failed)
-		store, ctx := usageStore(t, w)
-		history, err := store.UsageHistory(ctx, allTime)
-		require.NoError(t, err)
-		var events []eventstore.UsageBucket
-		for _, b := range history {
-			if b.Meter == "" {
-				events = append(events, b)
-			}
-		}
-		require.Len(t, events, 1, "one row for the bucket's events")
-		require.Equal(t, [3]int64{2, 1, 0}, [3]int64{events[0].Requests, events[0].FailedRequests, events[0].FailedAmount}, "no grace window: nothing charged")
-
-		now := w.clock.Now()
-		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, From: now.Add(-time.Hour), To: now.Add(time.Hour)})
-		require.NoError(t, err)
-		require.Equal(t, compute(2, 200), report.Rows, "both items count; the failure charged nothing")
-		units := map[string]int64{}
-		for _, row := range metricTable(t, w.alpha, billing.QueryMetricsParams{Measures: []string{"usage_units"}, By: []string{"outcome"},
-			Range: &billing.MetricsRange{From: now.AddDate(0, 0, -1).Format(time.DateOnly), To: now.Format(time.DateOnly)}}) {
-			units[fmt.Sprint(row["outcome"])] += whole(t, row["usage_units"])
-		}
-		require.Equal(t, map[string]int64{"succeeded": 1, "failed": 1}, units, "metrics still split them by outcome")
 	})
 
 	t.Run("OR-J24-S83/a-late-item-whose-window-ended-settles-and-leaves-the-current-weeks-balance-whole", func(t *testing.T) {
@@ -327,19 +305,19 @@ func TestUsageSeries(t *testing.T) {
 			return len(rows)
 		}
 		// A batch job reports now, on a stream of its own, an item admitted
-		// eight days ago: its calendar week is over, and the current one is
+		// eight days ago: its week is over, and the current one is
 		// whole.
 		admitted := w.clock.Now().Add(-8 * 24 * time.Hour)
 		late := walletInput(customer, "late", 2)
 		late.Timestamp, late.AdmittedAt = admitted, ptr(admitted)
 		settleUsage(t, w.alpha, newStream(), late)
-		require.Zero(t, customerAllowance(t, w.alpha, customer, "weekly").Used, "the ended week's use leaves this week's balance whole")
+		require.Zero(t, parseQty(t, customerAllowance(t, w.alpha, customer, "weekly").Used), "the ended week's use leaves this week's balance whole")
 
-		// Usage admitted now is taken from the week it is in; neither leaves
-		// limit units in the store.
+		// Usage admitted now counts in the week it is in: the store keeps each
+		// week's units, which the balance is derived from.
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "now", 1))
-		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Used)
-		require.Zero(t, limitRows(), "a metered entitlement's usage is taken from its balance, not counted in the store")
+		require.EqualValues(t, catalog.Unit, parseQty(t, customerAllowance(t, w.alpha, customer, "weekly").Used))
+		require.Equal(t, 2, limitRows(), "each use counts in its own week's row")
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 	})
 }

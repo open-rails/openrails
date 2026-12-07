@@ -1,20 +1,22 @@
 # @openrails/billing-ui
 
-OpenRails billing in the browser: purchase, the customer's account billing,
-and staff administration, inside your app. Card data is tokenized in the PSP's
-own fields (Collect.js, Stripe Elements) and never enters your app. How it fits
-an integration: the [client guide](https://github.com/open-rails/openrails/blob/master/docs/client.md#invoices-and-checkout).
+OpenRails billing in the browser: purchase and the customer's account billing,
+inside your app. Card data is tokenized in the PSP's
+own fields (Collect.js, Stripe Elements) and never enters your app. Staff
+administration ships separately in [`@openrails/billing-admin`](../billing-admin/README.md).
+How it fits an integration: the [client guide](https://github.com/open-rails/openrails/blob/master/docs/client.md#invoices-and-checkout).
 
 | Import | Contents |
 |---|---|
 | `@openrails/billing-ui/client` | the typed client for `/v1/me` and `BillingError`, framework-free |
 | `@openrails/billing-ui/react` | `BillingProvider` and headless hooks, no styles |
+| `@openrails/billing-ui/wire` | generated wire types, error codes and currency scales |
 | `@openrails/billing-ui` | the provider, styled purchase and account components, i18n |
 | `@openrails/billing-ui/locales/*` | `en de es ja ko zh` |
-| `@openrails/billing-ui/admin`, `/admin.css` | `AdminConsole`, `BillingAdmin`, `BillingCustomerSummary` and their helpers |
 
 Each OpenRails release `vX.Y.Z` publishes `@openrails/billing-ui@X.Y.Z` with
 provenance; pin the exact version: `pnpm add @openrails/billing-ui@X.Y.Z`.
+Supports React 18 and 19 (`>=18 <20`).
 
 ## The client
 
@@ -67,19 +69,22 @@ The browser never reads the catalog: your server reads the products it sells
 - `onPaid` receives the completed session, including its `invoice_id`. Grant access from your server's entitlement check or the `invoice.paid` event.
 - `<CheckoutPayment sessionId>` pays a session using the same form as `InvoicePayment`. Pass `session` to show the result of a prior read or creation.
 - `<InvoicePayment invoiceId>` pays an invoice your server created (`Invoices.Create`): saved cards, a new card, a hosted page, a Solana wallet, Apple and Google Pay through Stripe. `onSettled` follows completion. `returnUrl` must be on one of your app's return origins. Pass `invoice` when your page already read it: the form shows at once instead of reading it again.
+- Saved cards pay by reference on any PSP. A new card on a `card_entry: server` PSP means raw card numbers in your page (PCI SAQ D / SAQ A-EP), so it is offered only with `serverCardEntry` on `SavePaymentMethod`, `PaymentMethodsPanel`, `SubscriptionsPanel` or `AccountBilling`; by default new cards use tokenized and hosted flows only (SAQ A). Invoices and checkouts take tokens only.
 - A rail's next step comes from the bill or checkout's `payment.next_action`. It can be `redirect_to_url`
   (top window), `solana_pay` (a QR code or wallet link) or `authenticate` (the
   bank's challenge, in the page). In the EEA and UK a new card is kept only with
   `reusable: true`, the customer's own opt-in.
 - Saved payment methods report `reusable` for one-click buys and `default_eligible` when making the card a default would be accepted.
 - A card the customer pays with becomes their default card. When they have a default and pay with another card, the form offers an unticked "Keep … as my default card" checkbox; ticked, the payment sends `keep_default: true`.
-- `fallbacks` keeps a PSP back until the PSPs it stands in for fail
-  (`{ ccbill: { for: ["nmi-main"], afterFailures: 2 } }`), then offers it under
-  "Card payment isn't working?". `BuyButton`, `ProductList`, `Cart`,
-  `CheckoutPayment`, `InvoicePayment` and `EmbeddedPayment` take it.
-- A `customer_amount` price takes the buyer's `amount`: parse it with
-  `decimalToAmount(text, currency.decimals)` and check the price's bounds with
-  `BigInt`. `<Cart>` shows the customer's draft checkout session, their cart, and freezes it into the checkout it pays or hands to a host through `onCheckout`; hosts fill it with `client.setDraftLine`.
+- Fallback PSPs are configured server-side in the merchant's
+  `checkout.fallbacks` (e.g. `{ ccbill: { for: ["nmi-main"], after_failures: 2 } }`).
+  OpenRails withholds a fallback PSP from `payment_options` while its primaries
+  are offered and have fewer failed attempts than `after_failures`, then
+  surfaces it marked `fallback: true` so the payment form offers it under
+  "Card payment isn't working?".
+- A `customer_amount` price takes the buyer's `amount`: validate and normalize it with
+  `parseAmount(text, currency.decimals)` and check the price's bounds with
+  `compareDecimals`. `<Cart>` shows the customer's draft checkout session, their cart, and freezes it into the checkout it pays or hands to a host through `onCheckout`; hosts fill it with `client.setDraftLine`.
 
 The form's fields, autofill and exact money rules: [payment form
 contract](docs/payment-form-contract.md).
@@ -109,9 +114,9 @@ or month in a zone it picks (the browser's by default), from
   resolves. More seats and upgrades charge now; fewer and downgrades apply at
   the next renewal. `authenticateChange` runs a card challenge in the page;
   Solana changes sign in the wallet (`signWalletAction`).
-- **Money and periods** are exact: amounts are int64 native-unit strings scaled
-  by OpenRails' currency registry (`formatAmount`), and 720 hours reads "every
-  30 days", never "monthly".
+- **Money and periods** are exact: amounts are major-unit decimal strings
+  validated against OpenRails' currency registry precision (`formatAmount`),
+  and 720 hours reads "every 30 days", never "monthly".
 - **Words and styles.** English is complete and the fallback; `messages` layers
   bundles and `t` lets your i18n win. Styles are scoped under `.orck`;
   `appearance.theme` is `light`, `dark`, `auto` or `inherit` (your shadcn tokens).
@@ -129,33 +134,7 @@ const [left, setLeft] = useState<string | null>(null)
 
 ## Staff administration
 
-Needs `@tanstack/react-query`. `AdminConsole` is the whole staff console, AuthKit's
-account administration and billing together (needs `@openrails/auth-ui`):
-
-```tsx
-<AdminConsole authBaseUrl="/auth/v1" billingBaseUrl="/billing/v1" merchant={merchant} basePath="/admin" />
-```
-
-`AdminShell` is the admin's one shell, as `AdminConsole` and the standalone console use it: the merchant switcher top-left, your sections in the sidebar, a top bar with the breadcrumb, your actions and the profile menu (the person, account settings, theme, sign out), and the page. `BillingAdmin` is the billing pages alone, content only, inside your own shell or `AdminShell`:
-
-```tsx
-import { BillingAdmin } from "@openrails/billing-ui/admin"
-import "@openrails/billing-ui/admin.css"
-
-<BillingAdmin baseUrl="/billing/v1" auth={auth} basePath="/admin/billing"
-  navigation={{ pathname, search, navigate }} appearance={{ theme: "inherit" }} />
-```
-
-To put billing's navigation and bell in the shell, wrap it in `BillingAdminProvider` (the same props) and render `BillingAdminPages` as the page; inside it `useBillingNav()` is the Billing section's items and the merchant's Settings, and `BillingNotifications` the incidents bell. `billingNav(access, basePath)` is the same list for a shell of your own.
-
-- `auth` supplies `authFetch`; the component stores no tokens. Mount it for the
-  signed-in person and remount when that changes. Each page shows only to whoever
-  holds its permission (`GET /v1/admin/access`); the API checks every request.
-- `merchant` fixes the merchant; the shell switches it (`AdminShell`'s `merchants` and `onMerchantChange`). `settingsTabs`, `customerPanels` and `userHref` add your content.
-- Keep each prop the same object while it holds (memoize `navigation` and your
-  callbacks): a new one re-renders every billing page.
-- `useBillingAdminAccess` reads the staff member's access for your navigation; pass what it read as `access` and the console opens without reading it again. `BillingCustomerSummary` previews a customer's billing on your page; `billingConfirmWarnings` words a ban or deletion warning (neither cancels subscriptions).
-- The customer imports load no admin code or styles. The customer stylesheet is installed when the first component mounts; importing a helper adds no CSS.
+Staff administration (`AdminConsole`, `AdminShell`, `BillingAdmin`, `BillingCustomerSummary`, and their helpers) ships in its own package, [`@openrails/billing-admin`](../billing-admin/README.md), so buyer installs of `@openrails/billing-ui` carry no admin or charting dependencies.
 
 ## Developing
 
@@ -168,4 +147,4 @@ OpenRails' contracts). Browser behaviour runs in OpenRails' critical suite.
 
 ## License
 
-MIT; see [LICENSE](LICENSE). Only this package is MIT: the rest of the OpenRails repository is under the Elastic License 2.0 (ELv2).
+MIT; see [LICENSE](LICENSE). Only the browser UI packages (`@openrails/billing-ui` and `@openrails/billing-admin`) are MIT: the rest of the OpenRails repository is under the Elastic License 2.0 (ELv2).

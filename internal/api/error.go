@@ -170,8 +170,8 @@ func (e *APIError) WithMetadata(metadata map[string]any) *APIError {
 }
 
 // Violation is how this answer departs from billing.ErrorCodes: a code it
-// does not register, or another status than it registers; empty when none.
-// It is a programming error, for the writer of the answer to log.
+// does not register, or another status or type than it registers; empty when
+// none. It is a programming error, for the writer of the answer to log.
 func (e *APIError) Violation() string {
 	if e.unregistered != "" {
 		return "error code " + string(e.unregistered) + " is not registered in billing.ErrorCodes"
@@ -184,6 +184,8 @@ func (e *APIError) Violation() string {
 		return "error code " + string(e.Code) + " is not registered in billing.ErrorCodes"
 	case e.HTTPStatus != 0 && info.Status != e.HTTPStatus:
 		return fmt.Sprintf("error code %s answered %d; billing.ErrorCodes registers %d", e.Code, e.HTTPStatus, info.Status)
+	case e.Type != "" && info.Type != e.Type:
+		return fmt.Sprintf("error code %s answered type %s; billing.ErrorCodes registers %s", e.Code, e.Type, info.Type)
 	}
 	return ""
 }

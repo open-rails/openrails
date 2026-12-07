@@ -5,37 +5,24 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// InvokerType says whose credential an invoker presents.
-type InvokerType string
-
-const (
-	// InvokerTypeCustomer is the paying customer's own credential: failed usage
-	// draws the customer's grace, then is charged.
-	InvokerTypeCustomer InvokerType = "customer"
-	// InvokerTypeDelegated is another party acting for the customer: a gate
-	// refuses its spend, and its failed usage meets flat cutoffs.
-	InvokerTypeDelegated InvokerType = "delegated"
-)
-
 // AdmitParams is one request a Gate decides against a customer's money
-// (customer capacity, spend windows and failed-usage cutoffs) and the usage
+// (customer capacity and spend windows) and the usage
 // allowances its usage counts toward, on the gate's view: nothing is held on
 // the server.
 type AdmitParams struct {
 	// RequestID names the request: its capture's event id by default.
-	RequestID   string      `json:"request_id"`
-	CustomerID  CustomerID  `json:"customer_id"`
-	Invoker     string      `json:"invoker"`
-	InvokerType InvokerType `json:"invoker_type"`
+	RequestID  string     `json:"request_id"`
+	CustomerID CustomerID `json:"customer_id"`
+	Invoker    string     `json:"invoker"`
 	// Resource is attribution only.
 	Resource string           `json:"resource,omitempty"`
 	Currency catalog.Currency `json:"currency"`
 	// EstimatedAmount is a host-stated cost. Usage instead states the usage
 	// the request expects, which metered prices charge for; the two are
 	// exclusive, and with neither the request costs nothing.
-	EstimatedAmount int64          `json:"estimated_amount,string"`
-	Usage           *UsageEstimate `json:"usage,omitempty"`
-	Source          string         `json:"source,omitempty"`
+	EstimatedAmount catalog.Decimal `json:"estimated_amount,omitempty"`
+	Usage           *UsageEstimate  `json:"usage,omitempty"`
+	Source          string          `json:"source,omitempty"`
 	// Roles are the invoker's role UUIDs.
 	Roles []uuid.UUID `json:"roles,omitempty"`
 	// Strict decides the request on OpenRails under the customer's lock,
@@ -52,9 +39,9 @@ type AdmitParams struct {
 // are decimals, read as a UsageEvent's are.
 type UsageEstimate struct {
 	// Amount is what a dynamic card charges for this estimate.
-	Amount     *int64          `json:"amount,omitempty,string"`
-	EventType  string          `json:"event_type"`
-	Properties UsageProperties `json:"properties,omitempty"`
+	Amount     *catalog.Decimal `json:"amount,omitempty"`
+	EventType  string           `json:"event_type"`
+	Properties UsageProperties  `json:"properties,omitempty"`
 }
 
 // CaptureUsage is the usage event a ticket's capture records: its

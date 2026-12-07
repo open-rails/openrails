@@ -1,9 +1,11 @@
 package eventstore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -105,6 +107,38 @@ func (s *Store) readRollup(ctx context.Context, what string, r rollup, where str
 	return s.query(ctx, what, read(tail), scan)
 }
 
+// readRollupView reads rollup r from its running total (window 0, with its
+// mark row) and then from tailTable for ingest windows after the mark (or all
+// windows before the first rollup). Views use this to avoid scanning raw
+// usage_events; exact billing reads always use readRollup.
+func (s *Store) readRollupView(ctx context.Context, what string, r rollup, tailTable string, read func(src string, withMark bool) string, dest []any, add func()) error {
+	var merchant uuid.UUID
+	var through uint32
+	row := append(append([]any{&merchant}, dest...), &through)
+	var mark window
+	marked := false
+	scan := func(rows interface{ Scan(...any) error }) error {
+		if err := rows.Scan(row...); err != nil {
+			return err
+		}
+		if merchant == uuid.Nil {
+			mark, marked = window(through), true
+			return nil
+		}
+		add()
+		return nil
+	}
+	if err := s.query(ctx, what, read("SELECT * FROM {database}."+r.table+" WHERE ingest_window = 0", true), scan); err != nil {
+		return err
+	}
+	tailCond := "ingest_window >= 0"
+	if marked {
+		tailCond = fmt.Sprintf("ingest_window > %d", mark)
+	}
+	tail := "SELECT *, toUInt32(0) AS rolled_through FROM {database}." + tailTable + " WHERE " + tailCond
+	return s.query(ctx, what, read(tail, false), scan)
+}
+
 // orMark lets a rollup's mark row through a read's filter.
 func orMark(filter string) string { return "(" + filter + ") OR merchant_id = " + zeroUUID }
 
@@ -192,15 +226,34 @@ func periodSums(quantity, stated *big.Int) (int64, int64, bool) {
 }
 
 func (s *Store) limitRows(ctx context.Context, who, filter string) ([]LimitRow, error) {
+	return s.scanLimitRows(func(dest []any, add func()) error {
+		return s.readRollup(ctx, "read limit usage", rollupOf("limit_usage"), who, func(src string) string {
+			return `SELECT merchant_id, customer_id, limit_key, window_starts_at, sum(units), max(rolled_through) FROM (` + src + `)
+WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id, limit_key, window_starts_at`
+		}, dest, add)
+	})
+}
+
+func (s *Store) limitRowsView(ctx context.Context, filter string) ([]LimitRow, error) {
+	return s.scanLimitRows(func(dest []any, add func()) error {
+		return s.readRollupView(ctx, "read limit usage for view", rollupOf("limit_usage"), "limit_usage_tail", func(src string, withMark bool) string {
+			cond := filter
+			if withMark {
+				cond = orMark(filter)
+			}
+			return `SELECT merchant_id, customer_id, limit_key, window_starts_at, sum(units), max(rolled_through) FROM (` + src + `)
+WHERE ` + cond + ` GROUP BY merchant_id, customer_id, limit_key, window_starts_at`
+		}, dest, add)
+	})
+}
+
+func (s *Store) scanLimitRows(run func(dest []any, add func()) error) ([]LimitRow, error) {
 	sums := map[LimitRow]*big.Int{}
 	var order []LimitRow
 	var r LimitRow
 	var customer uuid.UUID
 	var units big.Int
-	err := s.readRollup(ctx, "read limit usage", rollupOf("limit_usage"), who, func(src string) string {
-		return `SELECT merchant_id, customer_id, limit_key, window_starts_at, sum(units), max(rolled_through) FROM (` + src + `)
-WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id, limit_key, window_starts_at`
-	}, []any{&customer, &r.Key, &r.WindowStartsAt, &units}, func() {
+	err := run([]any{&customer, &r.Key, &r.WindowStartsAt, &units}, func() {
 		k := LimitRow{CustomerID: billing.CustomerID(customer), Key: r.Key, WindowStartsAt: r.WindowStartsAt.UTC()}
 		if sums[k] == nil {
 			sums[k] = new(big.Int)
@@ -228,32 +281,30 @@ WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id, limit_key, windo
 const HistoryBucket = 15 * time.Minute
 
 // UsageBucket is one row of usage history: a bucket's events of one type
-// (Meter "": Requests, the failed ones' FailedRequests, FailedAmount and
-// Forgiven, and Stated), or what they took of one meter cell under one price
-// version in one pricing period (Requests, Quantity, Stated). The store
-// keeps quantities only: Amount, and Discount where a volume tier's price
-// fell, are what the money service prices a row at when it reads it.
+// (Meter "": Requests and Stated), or what
+// they took of one meter cell under one price version in one pricing period
+// (Requests, Quantity, Stated). The store keeps quantities only: Amount, and
+// Discount where a volume tier's price fell, are what the money service
+// prices a row at when it reads it.
 // BucketAt is the bucket's start, or read in a zone the first instant of the
 // zone's day (calendarutil.DayStart). Read from raw events by invoker
 // (UsageEvents), a row is one invoker's events of one type, or what they
 // took of one meter cell.
 type UsageBucket struct {
-	CustomerID                   billing.CustomerID
-	BucketAt                     time.Time
-	Currency, EventType          string
-	Meter, Cell                  string
-	PriceID                      uuid.UUID
-	PeriodStartsAt               time.Time
-	Invoker                      string
-	Requests, Quantity, Stated   int64
-	Amount, Discount             int64
-	FailedRequests, FailedAmount int64
-	Forgiven                     int64
+	CustomerID                 billing.CustomerID
+	BucketAt                   time.Time
+	Currency, EventType        string
+	Meter, Cell                string
+	PriceID                    uuid.UUID
+	PeriodStartsAt             time.Time
+	Invoker                    string
+	Requests, Quantity, Stated int64
+	Amount, Discount           int64
 }
 
 // Cost is what a row's usage cost: its charges priced, less the volume
-// discount, and what failed usage charged.
-func (b UsageBucket) Cost() int64 { return b.Amount - b.Discount + b.FailedAmount }
+// discount.
+func (b UsageBucket) Cost() int64 { return b.Amount - b.Discount }
 
 // HistoryFilter selects usage: one customer (all when zero), one currency
 // (all when empty), the buckets that start in [From, To). With a Zone,
@@ -311,7 +362,7 @@ func (s *Store) UsageHistory(ctx context.Context, f HistoryFilter) ([]UsageBucke
 	}
 	return s.historyBuckets(ctx, f, who, func(src string) string {
 		return `SELECT merchant_id, customer_id, ` + f.bucket("bucket_at") + ` AS b, currency, event_type, meter, cell, price_id, period_starts_at, '',
-       sum(requests), sum(quantity), sum(stated), sum(failed_requests), sum(failed_amount), sum(forgiven), max(rolled_through)
+       sum(requests), sum(quantity), sum(stated), max(rolled_through)
 FROM (` + src + `) WHERE ` + orMark(f.where(mid, "bucket_at")) + `
 GROUP BY merchant_id, customer_id, b, currency, event_type, meter, cell, price_id, period_starts_at`
 	})
@@ -321,18 +372,18 @@ GROUP BY merchant_id, customer_id, b, currency, event_type, meter, cell, price_i
 // rows and the tail's by key.
 func (s *Store) historyBuckets(ctx context.Context, f HistoryFilter, who string, read func(src string) string) ([]UsageBucket, error) {
 	type sums struct {
-		requests, failed, failedAmount, forgiven int64
-		quantity, stated                         big.Int
+		requests         int64
+		quantity, stated big.Int
 	}
 	totals := map[UsageBucket]*sums{}
 	var order []UsageBucket
 	var b UsageBucket
 	var customer uuid.UUID
 	var quantity, stated big.Int
-	var requests, failed, failedAmount, forgiven int64
+	var requests int64
 	err := s.readRollup(ctx, "read usage history", rollupOf("usage_history"), who, read,
 		[]any{&customer, &b.BucketAt, &b.Currency, &b.EventType, &b.Meter, &b.Cell, &b.PriceID, &b.PeriodStartsAt, &b.Invoker,
-			&requests, &quantity, &stated, &failed, &failedAmount, &forgiven}, func() {
+			&requests, &quantity, &stated}, func() {
 			k := b
 			k.CustomerID, k.BucketAt, k.PeriodStartsAt = billing.CustomerID(customer), b.BucketAt.UTC(), b.PeriodStartsAt.UTC()
 			t := totals[k]
@@ -341,16 +392,18 @@ func (s *Store) historyBuckets(ctx context.Context, f HistoryFilter, who string,
 				totals[k] = t
 				order = append(order, k)
 			}
-			t.requests, t.failed = satAdd(t.requests, requests), satAdd(t.failed, failed)
-			t.failedAmount, t.forgiven = satAdd(t.failedAmount, failedAmount), satAdd(t.forgiven, forgiven)
+			t.requests = satAdd(t.requests, requests)
 			t.quantity.Add(&t.quantity, &quantity)
 			t.stated.Add(&t.stated, &stated)
 		})
 	out := make([]UsageBucket, 0, len(order))
 	for _, k := range order {
 		t := totals[k]
+		if t.requests == 0 && t.quantity.Sign() == 0 && t.stated.Sign() == 0 {
+			continue
+		}
 		k.BucketAt = f.dayStart(k.BucketAt)
-		k.Requests, k.FailedRequests, k.FailedAmount, k.Forgiven = t.requests, t.failed, t.failedAmount, t.forgiven
+		k.Requests = t.requests
 		k.Quantity, k.Stated = saturate(&t.quantity), saturate(&t.stated)
 		out = append(out, k)
 	}
@@ -379,18 +432,22 @@ func (s *Store) UsageEvents(ctx context.Context, f HistoryFilter) ([]UsageBucket
 	}
 	at := "toDateTime(occurred_at, 'UTC')"
 	sql := `SELECT customer_id, ` + f.bucket(at) + ` AS b, currency, event_type, '' AS meter, '' AS cell, toUUID('00000000-0000-0000-0000-000000000000') AS price_id,
-       toDateTime64(0, 6, 'UTC') AS period, invoker, toInt64(count()), toInt128(0), sum(toInt128(ifNull(stated, 0))), toInt64(countIf(outcome = 'failed')),
-       sum(charged), sum(forgiven)
+       toDateTime64(0, 6, 'UTC') AS period, invoker, sum(toInt64(sign)), toInt128(0), sum(toInt128(ifNull(stated, 0)))
 FROM {database}.usage_events FINAL WHERE ` + f.where(mid, "occurred_at") + ` AND outcome != 'refused'
 GROUP BY customer_id, b, currency, event_type, invoker
+HAVING sum(toInt64(sign)) > 0
 UNION ALL
 SELECT customer_id, ` + f.bucket(at) + ` AS b, currency, event_type, charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id,
-       period_starts_at AS period, invoker, toInt64(count()), sum(toInt128(charges.quantity)), sum(toInt128(charges.stated)), toInt64(0), toInt64(0), toInt64(0)
+       period_starts_at AS period, invoker, sum(toInt64(sign)), sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
 FROM {database}.usage_events FINAL ARRAY JOIN charges WHERE ` + f.where(mid, "occurred_at") + ` AND outcome != 'refused'
-GROUP BY customer_id, b, currency, event_type, meter, cell, price_id, period, invoker`
+GROUP BY customer_id, b, currency, event_type, meter, cell, price_id, period, invoker
+HAVING sum(toInt64(sign)) > 0`
 	return s.buckets(ctx, "read usage events", f, sql)
 }
 
+// buckets reads sql's rows as UsageBuckets: customer_id, bucket, currency,
+// event_type, meter, cell, price_id, period_starts_at, invoker, requests,
+// quantity and stated, in that order.
 func (s *Store) buckets(ctx context.Context, what string, f HistoryFilter, sql string) ([]UsageBucket, error) {
 	var out []UsageBucket
 	err := s.query(ctx, what, sql, func(rows interface{ Scan(...any) error }) error {
@@ -398,7 +455,7 @@ func (s *Store) buckets(ctx context.Context, what string, f HistoryFilter, sql s
 		var customer uuid.UUID
 		var quantity, stated big.Int
 		if err := rows.Scan(&customer, &b.BucketAt, &b.Currency, &b.EventType, &b.Meter, &b.Cell, &b.PriceID, &b.PeriodStartsAt, &b.Invoker,
-			&b.Requests, &quantity, &stated, &b.FailedRequests, &b.FailedAmount, &b.Forgiven); err != nil {
+			&b.Requests, &quantity, &stated); err != nil {
 			return err
 		}
 		b.CustomerID, b.BucketAt, b.PeriodStartsAt = billing.CustomerID(customer), f.dayStart(b.BucketAt), b.PeriodStartsAt.UTC()
@@ -448,16 +505,64 @@ FROM (` + src + `) WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_i
 	return out, nil
 }
 
+// UsagePeriodsForView reads per-period running totals for admission views from
+// usage_periods (rolled up) plus the pre-aggregated usage_periods_tail for
+// unrolled windows. When customers is empty, it issues one merchant-wide read
+// for the currency. Exact billing reads (postings, invoices, PendingUsage) use
+// UsagePeriods instead.
+func (s *Store) UsagePeriodsForView(ctx context.Context, customers []billing.CustomerID, currency string, startedFrom time.Time) ([]PeriodUsage, error) {
+	mid, err := s.merchant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query := func(who string) ([]PeriodUsage, error) {
+		filter := fmt.Sprintf("%s AND currency = %s AND meter != '' AND period_starts_at >= %s", who, stringLiteral(currency), timeLiteral(startedFrom))
+		return s.periodTotalsView(ctx, "read usage periods for view", rollupOf("usage_periods"), "usage_periods_tail", func(src string, withMark bool) string {
+			cond := filter
+			if withMark {
+				cond = orMark(filter)
+			}
+			return `SELECT merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), max(rolled_through)
+FROM (` + src + `) WHERE ` + cond + ` GROUP BY merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id`
+		})
+	}
+	if len(customers) == 0 {
+		return query("merchant_id = " + mid)
+	}
+	var out []PeriodUsage
+	for chunk := range slices.Chunk(customers, customerChunk) {
+		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
+		rows, err := query(who)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+	}
+	return out, nil
+}
+
 // periodTotals reads per-period quantities from rollup r through read,
 // summing the running total's rows and the tail's by key.
 func (s *Store) periodTotals(ctx context.Context, what string, r rollup, who string, read func(src string) string) ([]PeriodUsage, error) {
+	return s.scanPeriodTotals(func(dest []any, add func()) error {
+		return s.readRollup(ctx, what, r, who, read, dest, add)
+	})
+}
+
+func (s *Store) periodTotalsView(ctx context.Context, what string, r rollup, tailTable string, read func(src string, withMark bool) string) ([]PeriodUsage, error) {
+	return s.scanPeriodTotals(func(dest []any, add func()) error {
+		return s.readRollupView(ctx, what, r, tailTable, read, dest, add)
+	})
+}
+
+func (s *Store) scanPeriodTotals(run func(dest []any, add func()) error) ([]PeriodUsage, error) {
 	type sums struct{ quantity, stated big.Int }
 	totals := map[PeriodUsage]*sums{}
 	var order []PeriodUsage
 	var p PeriodUsage
 	var customer uuid.UUID
 	var quantity, stated big.Int
-	err := s.readRollup(ctx, what, r, who, read, []any{&customer, &p.Currency, &p.PeriodStartsAt, &p.Meter, &p.Cell, &p.PriceID, &quantity, &stated}, func() {
+	err := run([]any{&customer, &p.Currency, &p.PeriodStartsAt, &p.Meter, &p.Cell, &p.PriceID, &quantity, &stated}, func() {
 		k := PeriodUsage{CustomerID: billing.CustomerID(customer), Currency: p.Currency, PeriodStartsAt: p.PeriodStartsAt.UTC(), Meter: p.Meter, Cell: p.Cell, PriceID: p.PriceID}
 		t := totals[k]
 		if t == nil {
@@ -499,11 +604,12 @@ func (s *Store) ChargeSpans(ctx context.Context, customer billing.CustomerID, qu
 	}
 	quarter, e := "toDateTime64(toStartOfFifteenMinutes(occurred_at), 6, 'UTC')", "["+list(edges)+"]"
 	sql := fmt.Sprintf(`SELECT customer_id, greatest(%[1]s, arrayElement(%[2]s, arrayCount(x -> x <= occurred_at, %[2]s))) AS b, currency, '',
-       charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id, period_starts_at, '', toInt64(count()),
-       sum(toInt128(charges.quantity)), sum(toInt128(charges.stated)), toInt64(0), toInt64(0), toInt64(0)
+       charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id, period_starts_at, '', sum(toInt64(sign)),
+       sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
 FROM {database}.usage_events FINAL ARRAY JOIN charges
 WHERE merchant_id = %[3]s AND customer_id = %[4]s AND occurred_at >= %[5]s AND occurred_at < %[6]s AND %[1]s IN (%[7]s) AND outcome != 'refused'
-GROUP BY customer_id, b, currency, meter, cell, price_id, period_starts_at`,
+GROUP BY customer_id, b, currency, meter, cell, price_id, period_starts_at
+HAVING sum(toInt64(sign)) > 0`,
 		quarter, e, mid, uuidLiteral(uuid.UUID(customer)), timeLiteral(quarters[0]), timeLiteral(quarters[len(quarters)-1].Add(HistoryBucket)), list(quarters))
 	return s.buckets(ctx, "read usage charges", HistoryFilter{}, sql)
 }
@@ -514,26 +620,212 @@ GROUP BY customer_id, b, currency, meter, cell, price_id, period_starts_at`,
 // which must still be kept (EventsKept): a caller cuts an older at to its
 // quarter hour.
 func (s *Store) UsageBefore(ctx context.Context, customer billing.CustomerID, currency string, periodsFrom, at time.Time) ([]PeriodUsage, error) {
+	out, err := s.UsageBeforeEach(ctx, map[billing.CustomerID][]time.Time{customer: {at}}, currency, periodsFrom)
+	if err != nil {
+		return nil, err
+	}
+	return out[customer][0], nil
+}
+
+// UsageBeforeEach is UsageBefore for several customers, each before each of
+// its own instants: out[c][i] is what occurred before cuts[c][i]. History and
+// the raw events are each read once for up to instantChunk instants, every
+// row tagged with the span between the read's instants it falls in; what
+// occurred before an instant sums the spans before it.
+func (s *Store) UsageBeforeEach(ctx context.Context, cuts map[billing.CustomerID][]time.Time, currency string, periodsFrom time.Time) (map[billing.CustomerID][][]PeriodUsage, error) {
 	mid, err := s.merchant(ctx)
 	if err != nil {
 		return nil, err
 	}
-	at = at.UTC()
-	bucket := at.Truncate(HistoryBucket)
-	out, err := s.UsagePositions(ctx, customer, currency, periodsFrom, bucket)
-	if err != nil || !at.After(bucket) {
-		return out, err
+	out := make(map[billing.CustomerID][][]PeriodUsage, len(cuts))
+	var customers []billing.CustomerID
+	for c, at := range cuts {
+		out[c] = make([][]PeriodUsage, len(at))
+		if len(at) > 0 {
+			customers = append(customers, c)
+		}
 	}
-	where := fmt.Sprintf("merchant_id = %s AND customer_id = %s AND currency = %s AND period_starts_at >= %s",
-		mid, uuidLiteral(uuid.UUID(customer)), stringLiteral(currency), timeLiteral(periodsFrom))
-	sql := fmt.Sprintf(`SELECT customer_id, currency, period_starts_at, charges.meter AS meter, charges.cell AS cell,
-       charges.price_id AS price_id, sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
-FROM {database}.usage_events FINAL ARRAY JOIN charges
-WHERE %s AND occurred_at >= %s AND occurred_at < %s AND outcome != 'refused'
-GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id`, where, timeLiteral(bucket), timeLiteral(at))
-	raw, err := s.periodRows(ctx, "read usage events", sql)
-	return append(out, raw...), err
+	slices.SortFunc(customers, func(a, b billing.CustomerID) int { return strings.Compare(a.String(), b.String()) })
+	for len(customers) > 0 {
+		n, instants := 1, len(cuts[customers[0]])
+		for n < len(customers) && instants+len(cuts[customers[n]]) <= instantChunk {
+			instants += len(cuts[customers[n]])
+			n++
+		}
+		if err := s.usageBeforeChunk(ctx, mid, customers[:n], cuts, currency, periodsFrom, out); err != nil {
+			return nil, err
+		}
+		customers = customers[n:]
+	}
+	return out, nil
 }
+
+// instantChunk bounds the instants one UsageBeforeEach read names: each adds
+// an edge and a condition naming its customer, well inside ClickHouse's
+// max_query_size.
+const instantChunk = 500
+
+// usageBeforeChunk is UsageBeforeEach of customers, into out.
+func (s *Store) usageBeforeChunk(ctx context.Context, mid string, customers []billing.CustomerID, cuts map[billing.CustomerID][]time.Time, currency string,
+	periodsFrom time.Time, out map[billing.CustomerID][][]PeriodUsage) error {
+	// History's quarter hours before each instant's, up to each customer's
+	// last; the raw events of an instant's quarter hour before it.
+	last, tails := map[time.Time][]billing.CustomerID{}, map[[2]time.Time][]billing.CustomerID{}
+	var buckets, edges []time.Time
+	for _, c := range customers {
+		var latest time.Time
+		for _, at := range cuts[c] {
+			at = at.UTC()
+			bucket := at.Truncate(HistoryBucket)
+			buckets = append(buckets, bucket)
+			if bucket.After(latest) {
+				latest = bucket
+			}
+			if span := [2]time.Time{bucket, at}; at.After(bucket) && !slices.Contains(tails[span], c) {
+				tails[span] = append(tails[span], c)
+				edges = append(edges, bucket, at)
+			}
+		}
+		last[latest] = append(last[latest], c)
+	}
+	buckets, edges = sortedInstants(buckets), sortedInstants(edges)
+	var before []string
+	for _, bucket := range slices.SortedFunc(maps.Keys(last), time.Time.Compare) {
+		before = append(before, fmt.Sprintf("customer_id IN (%s) AND bucket_at < %s", customerList(last[bucket]), timeLiteral(bucket)))
+	}
+	who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(customers))
+	history, err := s.historySpans(ctx, who, currency, periodsFrom, anyOf(before), buckets)
+	if err != nil {
+		return err
+	}
+	raw := map[billing.CustomerID][]spanRow{}
+	if len(tails) > 0 {
+		var during []string
+		for _, span := range slices.SortedFunc(maps.Keys(tails), func(a, b [2]time.Time) int { return cmp.Or(a[0].Compare(b[0]), a[1].Compare(b[1])) }) {
+			during = append(during, fmt.Sprintf("customer_id IN (%s) AND occurred_at >= %s AND occurred_at < %s", customerList(tails[span]), timeLiteral(span[0]), timeLiteral(span[1])))
+		}
+		sql := fmt.Sprintf(`SELECT customer_id, toUInt32(arrayCount(x -> x <= occurred_at, %s)) AS edge, currency, period_starts_at, charges.meter AS meter,
+       charges.cell AS cell, charges.price_id AS price_id, sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
+FROM {database}.usage_events FINAL ARRAY JOIN charges
+WHERE %s AND currency = %s AND period_starts_at >= %s AND (%s) AND outcome != 'refused'
+GROUP BY customer_id, edge, currency, period_starts_at, meter, cell, price_id`, timeArray(edges), who, stringLiteral(currency), timeLiteral(periodsFrom), anyOf(during))
+		if raw, err = s.rawSpans(ctx, sql); err != nil {
+			return err
+		}
+	}
+	// A row's edge counts the read's instants at or before it: history's
+	// before bucket k are edges 0 to k, raw events in [bucket, at) those
+	// after bucket's through at's.
+	index := func(ts []time.Time, at time.Time) int {
+		i, _ := slices.BinarySearchFunc(ts, at, time.Time.Compare)
+		return i
+	}
+	for _, c := range customers {
+		for i, at := range cuts[c] {
+			at = at.UTC()
+			bucket := at.Truncate(HistoryBucket)
+			rows := spanSums(history[c], 0, index(buckets, bucket))
+			if at.After(bucket) {
+				rows = append(rows, spanSums(raw[c], index(edges, bucket)+1, index(edges, at))...)
+			}
+			out[c][i] = rows
+		}
+	}
+	return nil
+}
+
+// spanRow is what of one line's usage fell in one span of a read's
+// instants: edge counts those at or before it.
+type spanRow struct {
+	edge             int
+	line             PeriodUsage
+	quantity, stated *big.Int
+}
+
+// spanSums are rows' lines summed over edges from through to, in the order
+// read.
+func spanSums(rows []spanRow, from, to int) []PeriodUsage {
+	type sums struct{ quantity, stated big.Int }
+	totals := map[PeriodUsage]*sums{}
+	var order []PeriodUsage
+	for _, r := range rows {
+		if r.edge < from || r.edge > to {
+			continue
+		}
+		t := totals[r.line]
+		if t == nil {
+			t = &sums{}
+			totals[r.line] = t
+			order = append(order, r.line)
+		}
+		t.quantity.Add(&t.quantity, r.quantity)
+		t.stated.Add(&t.stated, r.stated)
+	}
+	out := make([]PeriodUsage, 0, len(order))
+	for _, k := range order {
+		k.Quantity, k.Stated, k.Overflow = periodSums(&totals[k].quantity, &totals[k].stated)
+		out = append(out, k)
+	}
+	return out
+}
+
+// historySpans are usagePositions' rows by customer, each tagged with the
+// edges at or before its quarter hour.
+func (s *Store) historySpans(ctx context.Context, who, currency string, periodsFrom time.Time, before string, edges []time.Time) (map[billing.CustomerID][]spanRow, error) {
+	out := map[billing.CustomerID][]spanRow{}
+	var customer uuid.UUID
+	var edge uint32
+	var p PeriodUsage
+	var quantity, stated big.Int
+	err := s.readRollup(ctx, "read usage history", rollupOf("usage_history"), who, func(src string) string {
+		return `SELECT merchant_id, customer_id, toUInt32(arrayCount(x -> x <= bucket_at, ` + timeArray(edges) + `)) AS edge, currency, period_starts_at, meter, cell, price_id,
+       sum(quantity), sum(stated), max(rolled_through)
+FROM (` + src + `) WHERE ` + orMark(positionsFilter(who, currency, periodsFrom, before)) + ` GROUP BY merchant_id, customer_id, edge, currency, period_starts_at, meter, cell, price_id`
+	}, []any{&customer, &edge, &p.Currency, &p.PeriodStartsAt, &p.Meter, &p.Cell, &p.PriceID, &quantity, &stated}, func() {
+		c := billing.CustomerID(customer)
+		line := PeriodUsage{CustomerID: c, Currency: p.Currency, PeriodStartsAt: p.PeriodStartsAt.UTC(), Meter: p.Meter, Cell: p.Cell, PriceID: p.PriceID}
+		out[c] = append(out[c], spanRow{edge: int(edge), line: line, quantity: new(big.Int).Set(&quantity), stated: new(big.Int).Set(&stated)})
+	})
+	return out, err
+}
+
+// rawSpans are a raw events read's rows by customer: customer, edge, then a
+// line and its sums.
+func (s *Store) rawSpans(ctx context.Context, sql string) (map[billing.CustomerID][]spanRow, error) {
+	out := map[billing.CustomerID][]spanRow{}
+	err := s.query(ctx, "read usage events", sql, func(rows interface{ Scan(...any) error }) error {
+		var customer uuid.UUID
+		var edge uint32
+		var p PeriodUsage
+		quantity, stated := new(big.Int), new(big.Int)
+		if err := rows.Scan(&customer, &edge, &p.Currency, &p.PeriodStartsAt, &p.Meter, &p.Cell, &p.PriceID, quantity, stated); err != nil {
+			return err
+		}
+		c := billing.CustomerID(customer)
+		line := PeriodUsage{CustomerID: c, Currency: p.Currency, PeriodStartsAt: p.PeriodStartsAt.UTC(), Meter: p.Meter, Cell: p.Cell, PriceID: p.PriceID}
+		out[c] = append(out[c], spanRow{edge: int(edge), line: line, quantity: quantity, stated: stated})
+		return nil
+	})
+	return out, err
+}
+
+// sortedInstants are ts in order, once each.
+func sortedInstants(ts []time.Time) []time.Time {
+	slices.SortFunc(ts, time.Time.Compare)
+	return slices.CompactFunc(ts, time.Time.Equal)
+}
+
+// timeArray is a ClickHouse array of instants.
+func timeArray(ts []time.Time) string {
+	out := make([]string, len(ts))
+	for i, t := range ts {
+		out[i] = timeLiteral(t)
+	}
+	return "[" + strings.Join(out, ", ") + "]"
+}
+
+// anyOf is the disjunction of conditions.
+func anyOf(conditions []string) string { return "(" + strings.Join(conditions, ") OR (") + ")" }
 
 // UsagePositions are what of the selected usage occurred before at, which
 // starts a quarter hour, in the pricing periods that start at or after
@@ -548,33 +840,28 @@ func (s *Store) UsagePositions(ctx context.Context, customer billing.CustomerID,
 	if !customer.IsZero() {
 		who += " AND customer_id = " + uuidLiteral(uuid.UUID(customer))
 	}
-	w := []string{who, "meter != ''", "period_starts_at >= " + timeLiteral(periodsFrom),
-		"bucket_at >= " + timeLiteral(periodsFrom.Truncate(HistoryBucket)), "bucket_at < " + timeLiteral(at)}
-	if currency != "" {
-		w = append(w, "currency = "+stringLiteral(currency))
-	}
-	filter := strings.Join(w, " AND ")
+	return s.usagePositions(ctx, who, currency, periodsFrom, "bucket_at < "+timeLiteral(at))
+}
+
+// usagePositions are UsagePositions of the customers who selects, of the
+// quarter hours before selects.
+func (s *Store) usagePositions(ctx context.Context, who, currency string, periodsFrom time.Time, before string) ([]PeriodUsage, error) {
 	return s.periodTotals(ctx, "read usage history", rollupOf("usage_history"), who, func(src string) string {
 		return `SELECT merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), max(rolled_through)
-FROM (` + src + `) WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id`
+FROM (` + src + `) WHERE ` + orMark(positionsFilter(who, currency, periodsFrom, before)) + ` GROUP BY merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id`
 	})
 }
 
-func (s *Store) periodRows(ctx context.Context, what, sql string) ([]PeriodUsage, error) {
-	var out []PeriodUsage
-	err := s.query(ctx, what, sql, func(rows interface{ Scan(...any) error }) error {
-		var r PeriodUsage
-		var customer uuid.UUID
-		var quantity, stated big.Int
-		if err := rows.Scan(&customer, &r.Currency, &r.PeriodStartsAt, &r.Meter, &r.Cell, &r.PriceID, &quantity, &stated); err != nil {
-			return err
-		}
-		r.CustomerID, r.PeriodStartsAt = billing.CustomerID(customer), r.PeriodStartsAt.UTC()
-		r.Quantity, r.Stated, r.Overflow = periodSums(&quantity, &stated)
-		out = append(out, r)
-		return nil
-	})
-	return out, err
+// positionsFilter selects usagePositions' rows: who's priced usage of
+// currency (any when empty) in the periods from periodsFrom, of the quarter
+// hours before selects.
+func positionsFilter(who, currency string, periodsFrom time.Time, before string) string {
+	w := []string{who, "meter != ''", "period_starts_at >= " + timeLiteral(periodsFrom),
+		"bucket_at >= " + timeLiteral(periodsFrom.Truncate(HistoryBucket)), before}
+	if currency != "" {
+		w = append(w, "currency = "+stringLiteral(currency))
+	}
+	return strings.Join(w, " AND ")
 }
 
 func customerList(customers []billing.CustomerID) string {
@@ -613,7 +900,7 @@ SELECT 1 FROM {database}.usage_events WHERE merchant_id = %[1]s AND event_type I
 
 // stringLiteral quotes text for a query.
 func stringLiteral(s string) string {
-	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\x00", `\0`, "\n", `\n`, "\r", `\r`).Replace(s) + "'"
 }
 
 // LastUsage is the start of the bucket of each event type's latest usage.

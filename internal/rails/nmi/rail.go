@@ -10,10 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
@@ -113,7 +116,7 @@ func (r *Rail) VerifyPosture(ctx context.Context, target rails.PSPTarget) (rails
 		return rails.PostureResult{CredentialsUnavailable: true}, err
 	}
 	if client.LoopbackFixture && !client.Live() {
-		return rails.PostureResult{Settled: true}, nil
+		return rails.PostureResult{Settled: true, Armed: true}, nil
 	}
 	return rails.PostureResult{
 		Status:  client.VerifyPosture(ctx),
@@ -137,6 +140,20 @@ func (r *Rail) CheckHeld(ctx context.Context, target rails.PSPTarget) (bool, err
 	return false, nil
 }
 
+func (r *Rail) readOnly(ctx context.Context, mid billing.MerchantID) bool {
+	if mid.IsZero() {
+		return true
+	}
+	pctx := merchant.WithID(ctx, mid)
+	if clients := r.nmiClients(); clients != nil && clients.Postures != nil {
+		return clients.Postures.Posture(pctx, mid.UUID()).ReadOnly()
+	}
+	if r != nil && r.deps.DB != nil {
+		return (controls.View{DB: r.deps.DB}).Posture(pctx, mid.UUID()).ReadOnly()
+	}
+	return true
+}
+
 // ProbeCredentials checks candidate NMI credentials against the declared
 // environment and performs a read-only credential probe.
 func (r *Rail) ProbeCredentials(ctx context.Context, req rails.CredentialProbeRequest) (bool, error) {
@@ -144,18 +161,34 @@ func (r *Rail) ProbeCredentials(ctx context.Context, req rails.CredentialProbeRe
 	if securityKey == "" {
 		return false, nil
 	}
-	client, err := nmiint.NewAccountClient(r.deps.Log, req.MerchantID.UUID(), req.PSPID, req.AccountID, &config.NMIProviderSettings{
+	clients := r.nmiClients()
+	logger := r.deps.Log
+	if logger == nil {
+		if clients != nil && clients.Log != nil {
+			logger = clients.Log
+		} else {
+			logger = slog.New(slog.DiscardHandler)
+		}
+	}
+	client, err := nmiint.NewAccountClient(logger, req.MerchantID.UUID(), req.PSPID, req.AccountID, &config.NMIProviderSettings{
 		SecurityKey: securityKey,
 		Environment: req.Environment,
 	})
 	if err != nil {
 		return false, fmt.Errorf("merchants: build nmi credential probe: %w", err)
 	}
-	if clients := r.nmiClients(); clients != nil {
+	if clients != nil {
 		clients.Wire(client)
 	}
-	if err := nmiint.CheckEnvironmentArm(ctx, client); err != nil {
-		return false, classifyCredentialErr(fmt.Errorf("merchants: rail %q account %q: %w", models.RailNMI, req.AccountID, err))
+	client.ReadOnly = r.readOnly(ctx, req.MerchantID)
+	// Skip the sandbox qualification probe (POST /api/v5/payments/auth + void)
+	// when the merchant's write posture is read-only; the read-only query.php
+	// probe still checks the security key, and sandbox posture is proven at the
+	// first write once writes are enabled.
+	if !(client.ReadOnly && r.ProbeWrites(req.Environment)) {
+		if err := nmiint.CheckEnvironmentArm(ctx, client); err != nil {
+			return false, classifyCredentialErr(fmt.Errorf("merchants: rail %q account %q: %w", models.RailNMI, req.AccountID, err))
+		}
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, credentialProbeTimeout)
 	defer cancel()

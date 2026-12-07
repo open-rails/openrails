@@ -57,9 +57,9 @@ type SubscriptionFilters struct {
 	ProductID *uuid.UUID
 	// StartedAfter and StartedBefore bound a recorded start.
 	StartedAfter, StartedBefore *time.Time
-	// EndsAfter keeps those whose period ends after it; EndedBy those whose
-	// period ended by it or has no end.
-	EndsAfter, EndedBy *time.Time
+	// CancelAtPeriodEnd keeps subscriptions scheduled to cancel at period end
+	// (true) or not (false).
+	CancelAtPeriodEnd *bool
 	// Sort picks ListPage's order; Count ignores it.
 	Sort billing.SubscriptionSort
 }
@@ -101,12 +101,14 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 		PriceID:                     priceID,
 		AccessDurationHoursSnapshot: models.IntPtrTo32(s.AccessDurationHoursSnapshot), ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
 		Status:                string(s.Status),
+		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		PspID:                 s.PspID,
 		Quantity:              models.IntPtrTo32(s.Quantity),
 		StartedAt:             s.StartedAt,
 		EndedAt:               s.EndedAt,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
 		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
+		CalendarAnchorAt:      s.CalendarAnchorAt,
 		Rail:                  string(s.Rail),
 		RailSubscriptionID:    s.RailSubscriptionID,
 		CollectionPolicy:      string(s.CollectionPolicy),
@@ -254,10 +256,12 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		ProductID:                   s.ProductID,
 		AccessDurationHoursSnapshot: models.IntPtrTo32(s.AccessDurationHoursSnapshot), ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
 		Status:                string(s.Status),
+		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		StartedAt:             s.StartedAt,
 		EndedAt:               s.EndedAt,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
 		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
+		CalendarAnchorAt:      s.CalendarAnchorAt,
 		Rail:                  string(s.Rail),
 		PspID:                 s.PspID,
 		RailSubscriptionID:    s.RailSubscriptionID,
@@ -683,7 +687,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 			MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
+			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
 			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
 		})
 	case billing.SubscriptionSortStartedAt:
@@ -691,7 +695,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 			MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
+			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
 			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
 		})
 	case billing.SubscriptionSortCanceledAt:
@@ -699,7 +703,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 			MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
+			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
 			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
 		})
 	default:
@@ -707,7 +711,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 			MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
+			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
 			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
 		})
 	}
@@ -726,10 +730,11 @@ WHERE $6::text IS NULL OR $6::text = ANY(r.reasons)`
 // scheduledSQL is the merchant's ($1) subscriptions whose MRR is scheduled
 // to change after $2 and by $3: a cancellation at period end ending then, or
 // a scheduled change a renewal bills by then.
-var scheduledSQL = `WITH n AS MATERIALIZED ` + mrrhistory.NowSQL("billing.mrr_log", "r.merchant_id = $1", "$2::timestamptz") + `
+var scheduledSQL = `WITH n AS MATERIALIZED ` + mrrhistory.NowSQL("billing.mrr_log", "r.merchant_id = $1", "$2::timestamptz") + `,
+ni AS MATERIALIZED ` + mrrhistory.NowItemsSQL("billing.mrr_log", "r.merchant_id = $1", "$2::timestamptz") + `
 SELECT n.subscription_id FROM n WHERE n.mrr > 0 AND n.ends_at > $2::timestamptz AND n.ends_at <= $3::timestamptz
 UNION
-SELECT x.subscription_id FROM ` + mrrhistory.ScheduledChangesSQL("n", "$1") + ` x WHERE x.effective_at <= $3::timestamptz`
+SELECT x.subscription_id FROM ` + mrrhistory.ScheduledChangesSQL("ni", "$1") + ` x WHERE x.effective_at <= $3::timestamptz`
 
 // narrowed is the subscriptions a list's at-risk and scheduled-change
 // filters admit at f.At.

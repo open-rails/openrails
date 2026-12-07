@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/messages"
+	"github.com/open-rails/openrails/internal/modules/webhookendpoints"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/vaultconn"
@@ -42,13 +43,20 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 	}
 	r.Vault = conn
 	var source merchantdocs.Source = merchantdocs.NewFileSource()
+	var webhookSecrets webhookendpoints.SecretStore
 	if conn.KV != nil {
 		if source, err = merchantdocs.NewVaultSource(r.Log, conn.KV, r.Config.Vault.ScopePrefix); err != nil {
 			// vault.scope_prefix is malformed, so Vault is unusable
 			// (vaultconn.Open): the default prefix is never read.
 			source, _ = merchantdocs.NewVaultSource(r.Log, conn.KV, "")
 		}
+		if ws, wsErr := webhookendpoints.NewVaultSecretStore(conn.KV, r.Config.Vault.ScopePrefix); wsErr == nil {
+			webhookSecrets = ws
+		} else {
+			webhookSecrets, _ = webhookendpoints.NewVaultSecretStore(conn.KV, "")
+		}
 	}
+	r.WebhookEndpoints = webhookendpoints.NewService(r.Log, r.DB, webhookSecrets, r.Clock)
 	cache := merchantdocs.NewCache(r.Log, source)
 	r.MerchantConfig = cache
 	svc, err := merchants.NewService(r.Log, r.DB.DataPool(), cache, r.Config)
@@ -68,11 +76,11 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 			r.followPSPPosture(id, previous, set)
 			r.followPaymentDomain(id, previous, set)
 			r.followStripeWebhooks(id, previous, set)
-			r.recordRefusedDocuments(ctx, id, previous, set)
 			r.followNoticeCircuits(ctx, id, set)
 			if err := svc.RecordConfigLoad(ctx, id, previous, set); err != nil && ctx.Err() == nil {
 				r.Log.WarnContext(ctx, "merchant config: recording what the load changed failed; a later load records it", logx.Err(err), "merchant_id", id.String())
 			}
+			r.recordRefusedDocuments(ctx, id, previous, set)
 		}
 		return set, err
 	})
@@ -217,9 +225,9 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 	}); err != nil {
 		return previous, err
 	}
-	var served []billing.MerchantCurrency
+	var served []billing.PricingUnit
 	if previous.HasMerchant {
-		served = previous.Merchant.Value.Currencies
+		served = previous.Merchant.Value.PricingUnits
 	}
 	if why := merchantconfig.KeepCountedUnits(inUse, counted, served, &set.Merchant.Value.MerchantSettings); why != "" {
 		if set.Rejected == nil {
@@ -229,29 +237,17 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 	}
 	doc := set.Merchant.Value
 	settings, err := merchantconfig.Normalize(doc.DisplayName, doc.MerchantSettings)
+	if err == nil {
+		err = merchantconfig.CheckCheckoutFallbackPSPs(settings.Config.CheckoutFallbacks, set.DeclaredPSPKeys())
+	}
 	if err != nil {
 		return reject("settings: " + err.Error()), nil
 	}
-	// A trust tier an allowance's level names stays declared.
-	var removed string
-	if err := r.DB.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
-		removed, err = merchantconfig.LevelTierRemoved(ctx, gen.New(tx), id.UUID(), settings.TierOrder)
-		return err
-	}); err != nil {
-		return previous, err
-	}
-	if removed != "" {
-		return reject("settings: " + removed), nil
-	}
 	zoneKnown := true
 	err = r.DB.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
 		var err error
-		zoneKnown, err = recordAccountingZone(ctx, r.Log, q, id, settings.Config.AccountingTimezone)
-		if err != nil {
-			return err
-		}
-		return settings.PublishTierRules(ctx, q, id.UUID(), set.Merchant.Revision)
+		zoneKnown, err = recordAccountingZone(ctx, r.Log, gen.New(tx), id, settings.Config.AccountingTimezone)
+		return err
 	})
 	if err != nil {
 		return previous, err
@@ -403,8 +399,7 @@ func (r *Runtime) reloadMerchantConfig(ctx context.Context, mid billing.Merchant
 }
 
 // ArmMerchantsService installs the merchants service and wires its
-// credential reader into the request-time consumers (purchase, payment
-// methods).
+// credential reader into the request-time consumers.
 func (r *Runtime) ArmMerchantsService(svc *merchants.Service) {
 	if r == nil || svc == nil {
 		return
@@ -418,10 +413,6 @@ func (r *Runtime) ArmMerchantsService(svc *merchants.Service) {
 	}
 	r.Merchants = svc
 	store := svc.Secrets()
-	if r.PurchaseService != nil {
-		r.PurchaseService.SetMerchantSecretStore(store)
-		r.PurchaseService.SetPSPSecretResolver(svc)
-	}
 	if r.RailPaymentMethodService != nil {
 		r.RailPaymentMethodService.SetMerchantSecretStore(store)
 		r.RailPaymentMethodService.SetPSPSecretResolver(svc)

@@ -19,6 +19,36 @@ import (
 // catchUpPage is how many subscriptions a catch-up reads at a time.
 const catchUpPage = 200
 
+// maxCatchUpSleep bounds how long CatchUp may sleep inline while holding a
+// merchant DB connection; longer backoffs release the connection so the worker
+// can snooze instead.
+const maxCatchUpSleep = 30 * time.Second
+
+type catchUpBackoffAction int
+
+const (
+	catchUpSleep catchUpBackoffAction = iota
+	catchUpStopRecorded
+	catchUpReturnBackoff
+)
+
+// decideCatchUpBackoff classifies a batch error carrying BackoffUntil so
+// CatchUp never pins a merchant DB connection or River worker across an auth
+// lockout or long cooldown.
+func decideCatchUpBackoff(err error, now time.Time) (until time.Time, action catchUpBackoffAction, ok bool) {
+	until, ok = BackoffUntil(err)
+	if !ok {
+		return time.Time{}, 0, false
+	}
+	if isCredentialsRefused(err) {
+		return until, catchUpStopRecorded, true
+	}
+	if until.Sub(now) > maxCatchUpSleep || time.Until(until) > maxCatchUpSleep {
+		return until, catchUpReturnBackoff, true
+	}
+	return until, catchUpSleep, true
+}
+
 // ErrPSPConfigUnavailable is a catch-up that could not read the merchant's
 // configuration: a later attempt may arm the PSP.
 var ErrPSPConfigUnavailable = errors.New("merchant configuration unavailable")
@@ -88,15 +118,25 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 			for len(due) > 0 {
 				n := min(reader.Batch(), len(due))
 				_, err := v.readBatch(ctx, lc, reader, provider, psp, due[:n], now, readCatchUp)
-				if until, ok := BackoffUntil(err); ok {
-					// The account's pacing holds it: the batch is read once it
-					// may be, the pages read so far kept.
-					if err := sleepUntil(ctx, until); err != nil {
+				if until, action, ok := decideCatchUpBackoff(err, now); ok {
+					switch action {
+					case catchUpStopRecorded:
+						// Credentials refusal was already recorded by readBatch;
+						// stop without pinning a DB connection across lockout.
+						return nil
+					case catchUpReturnBackoff:
+						// Long backoff: release the DB connection so the worker snoozes.
 						return err
+					case catchUpSleep:
+						// Short pacing hold: the batch is read once it opens,
+						// keeping the pages read so far.
+						if err := sleepUntil(ctx, until); err != nil {
+							return err
+						}
+						continue
 					}
-					continue
 				}
-				if errors.Is(err, errPSPUnread) {
+				if errors.Is(err, ErrProviderUnread) {
 					return nil
 				}
 				if err != nil {

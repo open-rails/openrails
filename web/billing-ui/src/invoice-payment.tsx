@@ -3,8 +3,9 @@
 // Pay through a Stripe PSP (when asked), a Solana wallet through a Solana
 // Pay QR, or a PSP's own page. A card other than the customer's default
 // becomes it unless they tick "keep" (keep_default). A bank challenge runs in
-// the page, then confirm. A fallback PSP (`fallbacks`) waits until the PSPs it stands in for
-// fail, then is offered as the way out of a failing card.
+// the page, then confirm. Server-evaluated fallback PSPs (merchant
+// checkout.fallbacks) appear once their primary PSPs hit their failure
+// threshold or are unavailable.
 // Driven only by the invoice API (GET, pay, confirm), GET /config and GET
 // /me/config; never cancels.
 import * as React from "react"
@@ -19,9 +20,10 @@ import { BillingError, isBillingError } from "./client/errors"
 import type {
   Invoice,
   CheckoutSession,
-  Collection,
+  PaymentIntent,
   PaymentInput,
   PaymentMethod,
+  PortalFailureSurface,
 } from "./client/types"
 import { PayButton, TrustLine } from "./components/pay-button"
 import { Button } from "./components/ui/button"
@@ -35,9 +37,9 @@ import {
 } from "./components/stripe-card"
 import { StripeWallets } from "./components/stripe-wallets"
 import { useMessages } from "./i18n/context"
-import { hiddenFallbacks, type PaymentFallbacks } from "./fallbacks"
 import { billingDetailsOf } from "./lib/billing"
-import { amountToMinorUnits, formatAmount } from "./lib/money"
+import { decimalToMinorUnits, formatAmount, isZeroDecimal } from "./lib/money"
+import { usePortalFailureReporter } from "./lib/portal-failures"
 import { loadStripeFor } from "./lib/stripe"
 import { visibleDelay } from "./lib/visible"
 import { cardSetupDriver, type PspConfig } from "./psp"
@@ -60,22 +62,16 @@ interface PaymentFormProps {
   /** Offer the customer's saved cards (GET /me/payment-methods). Default true. */
   savedPaymentMethods?: boolean
   /**
-   * Offer a PSP whose card entry is server. Default true; invoices take
-   * tokens only, so such a PSP is offered for saved cards alone.
-   */
-  serverCardEntry?: boolean
-  /**
    * Offer Apple Pay and Google Pay through a Stripe PSP's Express Checkout
    * Element. The page's host must be a payment-method domain registered on
    * that Stripe account. Default false.
    */
   wallets?: boolean
   /**
-   * PSPs kept back until the PSPs they stand in for are not offered, or have
-   * failed `afterFailures` times on the invoice; then offered under "Card
-   * payment isn't working?". `{ ccbill: { for: ["mobius"], afterFailures: 2 } }`.
+   * Which portal surface rendered this form for client-side telemetry.
+   * Default `"direct"` (merchant's own page).
    */
-  fallbacks?: PaymentFallbacks
+  surface?: PortalFailureSurface
   appearance?: BillingAppearance
   className?: string
 }
@@ -101,14 +97,14 @@ type ConfirmInput = Parameters<BillingClient["confirmInvoice"]>[1]
 
 interface CollectionCommands<T extends Payable> {
   read(client: BillingClient, id: string, signal?: AbortSignal): Promise<T>
-  collection(client: BillingClient, id: string, key: string): Promise<Collection>
+  collection(client: BillingClient, id: string, key: string): Promise<PaymentIntent>
   pay(client: BillingClient, id: string, input: CollectionInput): Promise<PaymentResult<T>>
   confirm(client: BillingClient, id: string, input?: ConfirmInput): Promise<PaymentResult<T>>
 }
 
 const invoiceCollection: CollectionCommands<Invoice> = {
   read: (client, id, signal) => client.getInvoice(id, signal),
-  collection: (client, id, key) => client.getInvoiceCollection(id, key),
+  collection: (client, id, key) => client.getInvoicePaymentIntent(id, key),
   pay: async (client, id, input) => {
     const { invoice, error } = await client.payInvoice(id, input)
     return { payable: invoice, error }
@@ -121,7 +117,7 @@ const invoiceCollection: CollectionCommands<Invoice> = {
 
 const checkoutCollection: CollectionCommands<CheckoutSession> = {
   read: (client, id, signal) => client.getCheckoutSession(id, signal),
-  collection: (client, id, key) => client.getCheckoutSessionCollection(id, key),
+  collection: (client, id, key) => client.getCheckoutSessionPaymentIntent(id, key),
   pay: async (client, id, input) => {
     const { session, error } = await client.payCheckoutSession(id, input)
     return { payable: session, error }
@@ -133,7 +129,7 @@ const checkoutCollection: CollectionCommands<CheckoutSession> = {
 }
 
 const platformCard = (psp: PspConfig) =>
-  psp.custodian === "platform" && psp.rail === "nmi" &&
+  psp.card_vault === "platform" && psp.rail === "nmi" &&
   psp.flow === "tokenize" && !psp.status && !!psp.config?.public_api_key
 
 const paid = (payable: Payable) =>
@@ -206,9 +202,8 @@ function CollectionPayment<T extends Payable>({
   client: given,
   returnUrl,
   savedPaymentMethods = true,
-  serverCardEntry = true,
   wallets = false,
-  fallbacks,
+  surface = "direct",
   onSettled,
   appearance,
   className,
@@ -229,6 +224,10 @@ function CollectionPayment<T extends Payable>({
     refetch: refetchMerchant,
   } = useCustomerConfig()
   const scales = useCurrencyScales()
+  const reportFailure = usePortalFailureReporter(client, {
+    surface,
+    payableId,
+  })
   const [payable, setPayable] = React.useState(() =>
     initial?.id === payableId ? initial : undefined
   )
@@ -348,21 +347,18 @@ function CollectionPayment<T extends Payable>({
     return () => abort.abort()
   }, [confirming, client, commands, payableId])
 
-  // What the payable offers here, less the fallbacks still kept back.
-  const offered = React.useMemo(
+  // What the payable offers here (server-filtered for merchant checkout.fallbacks).
+  const options = React.useMemo(
     () => (collectible ? (payable?.payment_options ?? []) : []),
     [collectible, payable]
   )
-  const known = React.useMemo(
+  const psps = React.useMemo(
     () =>
       (merchant?.payment.psps ?? []).filter((psp) =>
-        offered.some((option) => option.psp_id === psp.psp_id)
+        options.some((option) => option.psp_id === psp.psp_id)
       ),
-    [merchant, offered]
+    [merchant, options]
   )
-  const hidden = hiddenFallbacks(fallbacks, offered, known)
-  const options = offered.filter((option) => !hidden.has(option.psp_id))
-  const psps = known.filter((psp) => !hidden.has(psp.psp_id))
   // New cards: PSPs whose own fields make a token, where the payable takes
   // one (a renewal takes saved cards only).
   const cardPsps = psps.filter((psp) => {
@@ -375,16 +371,14 @@ function CollectionPayment<T extends Payable>({
       )
     )
   })
-  const usable = psps.filter(
-    (psp) => serverCardEntry || cardSetupDriver(psp) !== "card"
-  )
+  // A saved card pays by reference on any PSP, `card_entry: server` included.
   const saved: SavedPaymentMethod[] = methods
     .filter(
       (method) =>
         (method.status ?? "active") === "active" &&
         method.reusable !== false &&
         method.health?.active !== false &&
-        usable.some((psp) =>
+        psps.some((psp) =>
           psp.psp_id === method.psp_id || options.some((option) =>
             option.psp_id === psp.psp_id &&
             option.saved_payment_method_ids?.includes(method.id)
@@ -419,9 +413,8 @@ function CollectionPayment<T extends Payable>({
       )
   )
   const fallsBack = (item: PspConfig) =>
-    !!fallbacks &&
-    Object.keys(fallbacks).some(
-      (key) => key.toLowerCase() === item.key.toLowerCase()
+    options.some(
+      (option) => option.psp_id === item.psp_id && option.fallback === true
     )
   const hosted = redirects.filter((item) => !fallsBack(item))
   const revealed = redirects.filter(fallsBack)
@@ -459,11 +452,7 @@ function CollectionPayment<T extends Payable>({
   // number of them is offered no wallet.
   const walletAmount =
     walletPsp && currency?.minor_decimals != null
-      ? amountToMinorUnits(
-          payable.total,
-          currency.decimals,
-          currency.minor_decimals
-        )
+      ? decimalToMinorUnits(payable.total, currency.minor_decimals)
       : null
 
   // answer applies an payable request's answer: settle, run the bank's
@@ -525,7 +514,7 @@ function CollectionPayment<T extends Payable>({
   // was taken under the key or it cannot be read now, and the key stays for
   // the retry.
   const recover = async (): Promise<PaymentResult<T> | undefined> => {
-    let collection: Collection
+    let collection: PaymentIntent
     let current: T
     try {
       collection = await commands.collection(client, payable.id, key)
@@ -684,7 +673,7 @@ function CollectionPayment<T extends Payable>({
             {money(payable.total)}
           </span>
         </div>
-        {usage && usage.amount_paid !== "0" && (
+        {usage && !isZeroDecimal(usage.amount_paid) && (
           <div className="flex items-start justify-between gap-4 pt-1 text-[13.5px]">
             <span>Due</span>
             <span className="whitespace-nowrap tabular-nums">
@@ -760,6 +749,11 @@ function CollectionPayment<T extends Payable>({
               amount={walletAmount}
               currency={payable.currency}
               onAvailable={setWalletShown}
+              onFailure={(reason) =>
+                reportFailure("stripe_wallets", reason, {
+                  pspId: walletPsp.psp_id,
+                })
+              }
               onPaymentMethod={(method) =>
                 pay(async () => ({ token: method, psp_id: walletPsp.psp_id }))
               }
@@ -838,6 +832,9 @@ function CollectionPayment<T extends Payable>({
                   publicKey={psp.config!.public_api_key!}
                   submitLabel={payLabel}
                   disabled={busy || !open}
+                  onFailure={(reason) =>
+                    reportFailure("platform", reason, { pspId: psp.psp_id })
+                  }
                   onTokenized={(card) => pay(async () => ({
                     token: card.payment_token,
                     psp_id: psp.psp_id,
@@ -856,6 +853,9 @@ function CollectionPayment<T extends Payable>({
                   saveOptInMerchant={recurring ? undefined : profile?.display_name}
                   terms={terms}
                   statementDescriptor={profile?.statement_descriptor ?? undefined}
+                  onFailure={(reason) =>
+                    reportFailure("collect_js", reason, { pspId: psp.psp_id })
+                  }
                   // A refused payment leaves the form open for another card.
                   onTokenized={(card: TokenizedCardData) =>
                     pay(
@@ -887,6 +887,11 @@ function CollectionPayment<T extends Payable>({
                     ref={stripeCard}
                     psp={psp}
                     client={client}
+                    onFailure={(reason) =>
+                      reportFailure("stripe_elements", reason, {
+                        pspId: psp.psp_id,
+                      })
+                    }
                     unavailableMessage={m.t("paymentMethods.unavailable")}
                     verificationPendingMessage={m.t(
                       "paymentMethods.verificationPending"
@@ -919,29 +924,57 @@ function CollectionPayment<T extends Payable>({
               {m.t("paymentMethods.unavailable")}
             </p>
           )}
-          {hosted.map((item) => (
-            <form
-              key={item.psp_id}
-              onSubmit={(event) => {
-                event.preventDefault()
-                void pay(async () => ({
-                  return_url: returnUrl ?? pageURL(),
-                  psp_id: item.psp_id,
-                }))
-              }}
-            >
-              <PayButton
-                label={`${payLabel} with ${item.display_name}`}
-                processing={busy}
-                disabled={!open || !!pendingSaved}
-              />
-            </form>
-          ))}
+          {hosted.map((item) => {
+            const requires =
+              options.find((option) => option.psp_id === item.psp_id)
+                ?.requires ?? []
+            const blocked = requires.length > 0
+            const reason = `${item.psp_id}-requires`
+            return (
+              <form
+                key={item.psp_id}
+                className="grid gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void pay(async () => ({
+                    return_url: returnUrl ?? pageURL(),
+                    psp_id: item.psp_id,
+                  }))
+                }}
+              >
+                <PayButton
+                  label={`${payLabel} with ${item.display_name}`}
+                  processing={busy}
+                  disabled={!open || !!pendingSaved || blocked}
+                />
+                {blocked ? (
+                  <p id={reason} className="text-[13px] text-muted-foreground">
+                    {m.t(
+                      requires.length > 1
+                        ? "errors.customer_email_required"
+                        : requires[0] === "username"
+                          ? "errors.ccbill_username_required"
+                          : "errors.ccbill_email_required"
+                    )}
+                  </p>
+                ) : null}
+              </form>
+            )
+          })}
           {revealed.length > 0 ? (
-            <div className="grid gap-2 border-t border-border pt-4">
-              <p className="text-[13px] text-muted-foreground">
-                Card payment isn&apos;t working?
-              </p>
+            <div
+              className={cn(
+                "grid gap-2",
+                cardPsps.length > 0 || saved.length > 0
+                  ? "border-t border-border pt-4"
+                  : undefined
+              )}
+            >
+              {cardPsps.length > 0 || saved.length > 0 ? (
+                <p className="text-[13px] text-muted-foreground">
+                  Card payment isn&apos;t working?
+                </p>
+              ) : null}
               {revealed.map((item) => {
                 // A CCBill page names the customer; one it cannot name yet
                 // says what to add first.

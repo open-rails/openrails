@@ -19,10 +19,10 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// Audience is who incidents are told to: a merchant's operators, or with no
-// merchant the deployment's, through their inbox. No inbox or no operator
+// NoticeAudience is who incidents are told to: a merchant's operators, or with
+// no merchant the deployment's, through their inbox. No inbox or no operator
 // tells no one.
-type Audience interface {
+type NoticeAudience interface {
 	Operators(ctx context.Context, merchant *billing.MerchantID) (Inbox, []string, error)
 }
 
@@ -65,12 +65,14 @@ type notice struct {
 }
 
 // Deliver tells an incident's audience of it as it now stands: its notice
-// published while it is open and needs a person, else withdrawn. A grouped
-// type has one notice per type and PSP while any is open. Each change
+// published while it is open and needs a person, else withdrawn. A
+// merchant's AudienceOps incident is told to the deployment's operators,
+// never the merchant's. A grouped type has one notice per type and PSP while
+// any is open. Each change
 // carries the database's clock at the read, taken under the notice's lock,
 // so the latest read wins whatever order jobs run in. The inbox's refusal
 // cancels the job; any other failure is retried.
-func Deliver(ctx context.Context, d *db.DB, audience Audience, consoleURL string, args NoticeArgs) error {
+func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL string, args NoticeArgs) error {
 	var scope *billing.MerchantID
 	if args.MerchantID != nil {
 		m := billing.MerchantID(*args.MerchantID)
@@ -78,7 +80,7 @@ func Deliver(ctx context.Context, d *db.DB, audience Audience, consoleURL string
 		ctx = merchant.WithID(ctx, m)
 	}
 	var n notice
-	found := true
+	found, ops := true, false
 	err := d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := d.NewWithPgxTx(tx).Gen(ctx)
 		get := func() (gen.BillingIncident, error) {
@@ -101,11 +103,15 @@ func Deliver(ctx context.Context, d *db.DB, audience Audience, consoleURL string
 		if row, err = get(); err != nil {
 			return err
 		}
+		ops = IsOps(row.Type)
 		n, err = read(ctx, q, row, args.Episode, key, consoleURL)
 		return err
 	})
 	if err != nil || !found {
 		return err
+	}
+	if ops {
+		scope = nil
 	}
 	inbox, operators, err := audience.Operators(ctx, scope)
 	if err != nil || inbox == nil || len(operators) == 0 {
@@ -194,7 +200,7 @@ func incidentLink(consoleURL, path string, merchant *uuid.UUID) string {
 func actions(row gen.BillingIncident) []map[string]string {
 	id := billing.IncidentID(row.ID).String()
 	route := func(name, verb string) map[string]string {
-		return map[string]string{"name": name, "method": "POST", "path": "/v1/merchant/incidents/" + id + "/" + verb}
+		return map[string]string{"name": name, "method": "POST", "path": "/v1/incidents/" + id + "/" + verb}
 	}
 	t, _ := Lookup(row.Type)
 	out := []map[string]string{route("acknowledge", "acknowledge"), route("snooze", "snooze"), route("dismiss", "dismiss")}

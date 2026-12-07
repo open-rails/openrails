@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -44,7 +45,7 @@ const RefundSentKey = "refund_sent_at"
 const refundSentKey = RefundSentKey
 
 // EvidenceTime is an instant the operation recorded under key.
-func EvidenceTime(intent gen.BillingProviderIntent, key string) (time.Time, bool) {
+func EvidenceTime(intent gen.BillingAction, key string) (time.Time, bool) {
 	raw := EvidenceString(intent, key)
 	if raw == "" {
 		return time.Time{}, false
@@ -66,7 +67,9 @@ type RefundPayload struct {
 	Reason      string          `json:"reason,omitempty"`
 	// RefundReason is why OpenRails refunds; it names the provider's reason.
 	RefundReason billing.RefundReason `json:"refund_reason,omitempty"`
-	RevokeAccess bool                 `json:"revoke_access"`
+	// RevokeAccess is the access effect decided when the refund was asked
+	// for: a refund returning all the payment took, unless staff kept it.
+	RevokeAccess bool `json:"revoke_access"`
 	// ProviderTarget is what the provider refunds against: the Stripe charge /
 	// payment-intent id (ch_/pi_), the NMI transaction id of the original
 	// payment, the CCBill subscription whose one charge it is.
@@ -94,7 +97,7 @@ func (r RefundReservations) Payments() *payments.PaymentService {
 }
 
 // DecodeRefundPayload validates the accepted amount/currency and target for execution and portable replay.
-func DecodeRefundPayload(intent gen.BillingProviderIntent) (RefundPayload, error) {
+func DecodeRefundPayload(intent gen.BillingAction) (RefundPayload, error) {
 	var p RefundPayload
 	if len(intent.Payload) == 0 {
 		return p, errors.New("refund intent has no payload")
@@ -117,7 +120,7 @@ func DecodeRefundPayload(intent gen.BillingProviderIntent) (RefundPayload, error
 // checkRelevance: a refund intent applies while its local reservation is
 // still open (pending). A completed reservation means the refund already
 // finalized; a released/failed or deleted one means it was abandoned.
-func (r RefundReservations) checkRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
+func (r RefundReservations) checkRelevance(ctx context.Context, intent gen.BillingAction) (Relevance, error) {
 	p, err := DecodeRefundPayload(intent)
 	if err != nil {
 		// Malformed payloads can never become executable; superseding surfaces
@@ -146,7 +149,7 @@ func (r RefundReservations) checkRelevance(ctx context.Context, intent gen.Billi
 // from the reservation (CompleteRefundReservation replaces it wholesale) with
 // the completion stamped in. The intent's subject (the staff member who
 // asked) is recorded as the actor on any access it revokes.
-func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, providerRefundID string) error {
+func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingAction, p RefundPayload, providerRefundID string) error {
 	// Keep the exact successful response even if the local transaction fails or
 	// the caller is gone: it is the only safe automatic recovery evidence for
 	// non-idempotent rails.
@@ -200,6 +203,30 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingProv
 		if _, err := svc.CompleteRefundReservation(ctx, p.ReservationID, providerRefundID, metadata); err != nil {
 			return err
 		}
+		if reservation.InvoiceID != nil {
+			q := txDB.Gen(ctx)
+			if inv, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: intent.MerchantID, ID: *reservation.InvoiceID}); err == nil && inv.TaxProvider == string(billing.TaxProviderExternal) {
+				linked, lerr := q.IsRefundLinkedToCreditNote(ctx, gen.IsRefundLinkedToCreditNoteParams{
+					MerchantID: intent.MerchantID,
+					PaymentID:  p.ReservationID,
+				})
+				if lerr != nil {
+					return lerr
+				}
+				if !linked {
+					pmtID := p.ReservationID
+					if err := jobargs.QueueTaxReverse(ctx, q, jobargs.TaxReverseArgs{
+						MerchantID: intent.MerchantID,
+						InvoiceID:  inv.ID,
+						PaymentID:  &pmtID,
+					}); err != nil {
+						return err
+					}
+				}
+			} else if err != nil && !db.IsNotFound(err) {
+				return err
+			}
+		}
 		// The engine's charge after a cancel is settled by its refund.
 		if p.RefundReason == billing.RefundChargedAfterCancel {
 			if _, err := incidents.ClearSubject(ctx, txDB.Gen(ctx), intent.MerchantID, incidents.ChargeUnexpected, ChargeAfterCancel, chargeAfterCancelSubject(p.OriginalPaymentID)); err != nil {
@@ -225,7 +252,7 @@ func (r RefundReservations) RecordReceipt(ctx context.Context, p RefundPayload, 
 
 // RecoverReceipt never guesses ownership from an amount or subscription counter.
 // A lost response without an exact stored receipt requires operator verification.
-func (r RefundReservations) RecoverReceipt(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload) Outcome {
+func (r RefundReservations) RecoverReceipt(ctx context.Context, intent gen.BillingAction, p RefundPayload) Outcome {
 	ref, err := r.KnownReceipt(ctx, intent, p)
 	if err != nil {
 		return Ambiguous("load refund receipt: " + err.Error())
@@ -244,7 +271,7 @@ func (r RefundReservations) RecoverReceipt(ctx context.Context, intent gen.Billi
 // RaiseUnresolved records the life.refund.unresolved finding of a refund
 // the provider cannot confirm: nothing is resent, its amount stays held, and
 // the action names the operator's resolve commands.
-func (r RefundReservations) RaiseUnresolved(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, reason, provider, original, receipt string) {
+func (r RefundReservations) RaiseUnresolved(ctx context.Context, intent gen.BillingAction, p RefundPayload, reason, provider, original, receipt string) {
 	evidence := struct {
 		OperationID string          `json:"operation_id"`
 		PaymentID   string          `json:"payment_id"`
@@ -265,7 +292,7 @@ func (r RefundReservations) RaiseUnresolved(ctx context.Context, intent gen.Bill
 // Settle finalizes a refund the provider confirmed with the exact receipt ref.
 // A failed local finalize keeps ref on the ambiguous outcome's evidence, so the
 // unknown mark retains it even when the receipt write itself did not land.
-func (r RefundReservations) Settle(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, ref string, evidence map[string]any) Outcome {
+func (r RefundReservations) Settle(ctx context.Context, intent gen.BillingAction, p RefundPayload, ref string, evidence map[string]any) Outcome {
 	if err := r.Finalize(ctx, intent, p, ref); err != nil {
 		return AmbiguousWithEvidence("provider refund "+ref+" succeeded, but local finalization failed: "+err.Error(), map[string]any{"provider_refund_id": ref})
 	}
@@ -275,7 +302,7 @@ func (r RefundReservations) Settle(ctx context.Context, intent gen.BillingProvid
 
 // KnownReceipt returns the exact provider refund id captured on the
 // reservation or, when that local write failed, on the operation evidence.
-func (r RefundReservations) KnownReceipt(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload) (string, error) {
+func (r RefundReservations) KnownReceipt(ctx context.Context, intent gen.BillingAction, p RefundPayload) (string, error) {
 	reservation, err := r.Payments().GetByID(ctx, p.ReservationID)
 	if err != nil {
 		return "", err
@@ -289,7 +316,7 @@ func (r RefundReservations) KnownReceipt(ctx context.Context, intent gen.Billing
 // Terminally releases the reservation and reports the terminal outcome; a
 // failed release keeps the outcome ambiguous so the lease/verifier retries
 // the release rather than stranding an open reservation on a dead intent.
-func (r RefundReservations) Terminally(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, reason string, evidence map[string]any) Outcome {
+func (r RefundReservations) Terminally(ctx context.Context, intent gen.BillingAction, p RefundPayload, reason string, evidence map[string]any) Outcome {
 	if err := r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := r.DB.NewWithPgxTx(tx)
 		if err := payments.NewPaymentService(txDB, r.Clock).MarkRefundFailed(ctx, p.ReservationID); err != nil {
@@ -327,7 +354,7 @@ type SendFence struct {
 // chargeback booked first released the reservation; one booked after sees
 // the fence and leaves the refund to its provider. A fence already stamped is
 // another send's: its caller reads that send back instead of sending blind.
-func (r RefundReservations) fenceSend(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, at time.Time) (SendFence, error) {
+func (r RefundReservations) fenceSend(ctx context.Context, intent gen.BillingAction, p RefundPayload, at time.Time) (SendFence, error) {
 	fence := SendFence{At: at}
 	err := r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: intent.IntentType, Operation: intent.ID}); err != nil {
@@ -384,7 +411,7 @@ func (r RefundReservations) fenceSend(ctx context.Context, intent gen.BillingPro
 // Unsent takes back the send fence this claim stamped for a refund its gate
 // refused before the wire, and answers out: nothing left, so a chargeback
 // releases it and its next send checks the charge's disputes again.
-func (r RefundReservations) Unsent(ctx context.Context, intent gen.BillingProviderIntent, out Outcome) Outcome {
+func (r RefundReservations) Unsent(ctx context.Context, intent gen.BillingAction, out Outcome) Outcome {
 	if err := NewStore(r.DB).TakeBackProgress(ctx, intent, RefundSentKey); err != nil {
 		r.DB.Log.WarnContext(ctx, "refund: the fence of an unsent refund stays", logx.Err(err), "operation_id", intent.ID)
 	}
@@ -395,7 +422,7 @@ func (r RefundReservations) Unsent(ctx context.Context, intent gen.BillingProvid
 var errReservationReleased = errors.New("the refund's reservation is no longer pending; nothing is sent")
 
 // refusedSend is the outcome of a refund fenceSend refused, err.
-func (r RefundReservations) refusedSend(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, err error) Outcome {
+func (r RefundReservations) refusedSend(ctx context.Context, intent gen.BillingAction, p RefundPayload, err error) Outcome {
 	switch {
 	case errors.Is(err, errRefundDisputed):
 		return r.Terminally(ctx, intent, p, "refund not sent: "+err.Error(), nil)
@@ -410,10 +437,10 @@ func (r RefundReservations) refusedSend(ctx context.Context, intent gen.BillingP
 type RefundAdapter interface {
 	Rail() string
 	KeepRelevantAfterSend() bool
-	BeforeFence(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload) (prepared any, stop *Outcome)
-	Send(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, fence SendFence, prepared any) Outcome
-	Verify(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload) Outcome
-	Resolve(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, resolution Resolution) (Outcome, error)
+	BeforeFence(ctx context.Context, intent gen.BillingAction, p RefundPayload) (prepared any, stop *Outcome)
+	Send(ctx context.Context, intent gen.BillingAction, p RefundPayload, fence SendFence, prepared any) Outcome
+	Verify(ctx context.Context, intent gen.BillingAction, p RefundPayload) Outcome
+	Resolve(ctx context.Context, intent gen.BillingAction, p RefundPayload, resolution Resolution) (Outcome, error)
 }
 
 // RefundHandler executes, verifies, and resolves refunds across rails by
@@ -469,23 +496,23 @@ func (h *RefundHandler) Backoff(attempts int32) time.Duration { return h.Policy.
 func (h *RefundHandler) PrunePolicy() (keepPayload, keepEvidence bool) { return true, false }
 
 // SubmittedAt is the refund's send, from which its reads back space out.
-func (h *RefundHandler) SubmittedAt(intent gen.BillingProviderIntent) (time.Time, bool) {
+func (h *RefundHandler) SubmittedAt(intent gen.BillingAction) (time.Time, bool) {
 	return EvidenceTime(intent, RefundSentKey)
 }
 
-func (h *RefundHandler) SupportsResolve(intent gen.BillingProviderIntent) bool {
+func (h *RefundHandler) SupportsResolve(intent gen.BillingAction) bool {
 	_, ok := h.adapter(intent.Rail)
 	return ok
 }
 
-func (h *RefundHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
+func (h *RefundHandler) CheckRelevance(ctx context.Context, intent gen.BillingAction) (Relevance, error) {
 	if adapter, ok := h.adapter(intent.Rail); ok && adapter.KeepRelevantAfterSend() && EvidenceString(intent, RefundSentKey) != "" {
 		return StillRelevant(), nil
 	}
 	return h.checkRelevance(ctx, intent)
 }
 
-func (h *RefundHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *RefundHandler) Execute(ctx context.Context, intent gen.BillingAction) Outcome {
 	p, err := DecodeRefundPayload(intent)
 	if err != nil {
 		return Terminal(err.Error())
@@ -512,7 +539,7 @@ func (h *RefundHandler) Execute(ctx context.Context, intent gen.BillingProviderI
 	return adapter.Send(ctx, intent, p, fence, prepared)
 }
 
-func (h *RefundHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *RefundHandler) Verify(ctx context.Context, intent gen.BillingAction) Outcome {
 	p, err := DecodeRefundPayload(intent)
 	if err != nil {
 		return Terminal(err.Error())
@@ -524,7 +551,7 @@ func (h *RefundHandler) Verify(ctx context.Context, intent gen.BillingProviderIn
 	return adapter.Verify(ctx, intent, p)
 }
 
-func (h *RefundHandler) Resolve(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
+func (h *RefundHandler) Resolve(ctx context.Context, intent gen.BillingAction, resolution Resolution) (Outcome, error) {
 	p, err := DecodeRefundPayload(intent)
 	if err != nil {
 		return Outcome{}, err

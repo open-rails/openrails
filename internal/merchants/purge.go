@@ -41,18 +41,22 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
 	"payment_attempts", "mandates",
-	"provider_intents",
-	"product_access", "allowance_log", "allowance_balances", "disputes", "payments", "subscriptions",
-	"checkout_session_lines", "checkout_sessions",
-	// receivables: their settings and earned tier; what is owed stays.
+	"payment_collections", "actions",
+	"product_access", "allowance_log", "allowance_balances", "customer_limits", "charge_checkpoints", "usage_rating_failures", "usage_rating_watermarks", "disputes", "payments", "subscription_discounts", "subscription_items", "subscriptions",
+	"checkout_session_tax_lines", "checkout_session_lines", "checkout_sessions",
+	// receivables: their settings; what is owed stays.
 	"receivables", "payment_methods", "psp_customers",
 	// The notifier's contacts of the merchant's customers and its notice
 	// destinations' circuits, the customers' billing contacts and keys, the
 	// invoices' billing contacts, and imported roster contact facts.
 	"notifier_contacts",
 	"notice_circuits",
+	"webhook_deliveries",
+	"webhook_endpoints",
+	"customer_sessions",
 	"customer_billing_contacts",
 	"customer_keys",
+	"customer_tax_details",
 	"invoice_billing_contacts",
 	"import_record_contacts",
 	// The provider events and charges orphan records keep (their bodies;
@@ -77,8 +81,14 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantNotificationFacts(ctx, id)
 	case "payment_methods":
 		return q.CountMerchantRowsPaymentMethods(ctx, id)
+	case "subscription_discounts":
+		return q.CountMerchantRowsSubscriptionDiscounts(ctx, id)
+	case "subscription_items":
+		return q.CountMerchantRowsSubscriptionItems(ctx, id)
 	case "subscriptions":
 		return q.CountMerchantRowsSubscriptions(ctx, id)
+	case "checkout_session_tax_lines":
+		return q.CountMerchantRowsCheckoutSessionTaxLines(ctx, id)
 	case "checkout_session_lines":
 		return q.CountMerchantRowsCheckoutSessionLines(ctx, id)
 	case "checkout_sessions":
@@ -93,24 +103,42 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsAllowanceLog(ctx, id)
 	case "allowance_balances":
 		return q.CountMerchantRowsAllowanceBalances(ctx, id)
+	case "customer_limits":
+		return q.CountMerchantRowsCustomerLimits(ctx, id)
+	case "charge_checkpoints":
+		return q.CountMerchantRowsChargeCheckpoints(ctx, id)
+	case "usage_rating_failures":
+		return q.CountMerchantRowsUsageRatingFailures(ctx, id)
+	case "usage_rating_watermarks":
+		return q.CountMerchantRowsUsageRatingWatermarks(ctx, id)
 	case "payment_attempts":
 		return q.CountMerchantRowsPaymentAttempts(ctx, id)
 	case "mandates":
 		return q.CountMerchantRowsMandates(ctx, id)
 	case "psp_customers":
 		return q.CountMerchantRowsRailCustomers(ctx, id)
-	case "provider_intents":
-		return q.CountMerchantRowsProviderIntents(ctx, id)
+	case "payment_collections":
+		return q.CountMerchantRowsPaymentCollections(ctx, id)
+	case "actions":
+		return q.CountMerchantRowsActions(ctx, id)
 	case "receivables":
 		return q.CountMerchantRowsReceivables(ctx, id)
 	case "notifier_contacts":
 		return q.CountMerchantRowsNotifierContacts(ctx, id)
 	case "notice_circuits":
 		return q.CountMerchantRowsNoticeCircuits(ctx, id)
+	case "webhook_deliveries":
+		return q.CountMerchantRowsWebhookDeliveries(ctx, id)
+	case "webhook_endpoints":
+		return q.CountMerchantRowsWebhookEndpoints(ctx, id)
+	case "customer_sessions":
+		return q.CountMerchantRowsCustomerSessions(ctx, id)
 	case "customer_billing_contacts":
 		return q.CountMerchantRowsCustomerBillingContacts(ctx, id)
 	case "customer_keys":
 		return q.CountMerchantRowsCustomerKeys(ctx, id)
+	case "customer_tax_details":
+		return q.CountMerchantRowsCustomerTaxDetails(ctx, id)
 	case "invoice_billing_contacts":
 		return q.CountMerchantRowsInvoiceBillingContacts(ctx, id)
 	case "import_record_contacts":
@@ -132,8 +160,21 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantNotificationFacts(ctx, id)
 	case "payment_methods":
 		return q.PurgeMerchantRowsPaymentMethods(ctx, id)
+	case "subscription_discounts":
+		return q.PurgeMerchantRowsSubscriptionDiscounts(ctx, id)
+	case "subscription_items":
+		return q.PurgeMerchantRowsSubscriptionItems(ctx, id)
 	case "subscriptions":
 		return q.PurgeMerchantRowsSubscriptions(ctx, id)
+	case "checkout_session_tax_lines":
+		if err := q.LockMerchantCheckoutSessionsForPurge(ctx, id); err != nil {
+			return err
+		}
+		deleted, err := q.PurgeMerchantRowsCheckoutSessionTaxLines(ctx, id)
+		if err != nil {
+			return err
+		}
+		return checkCheckoutPurgeCount(deleted, expected)
 	case "checkout_session_lines":
 		if err := q.LockMerchantCheckoutSessionsForPurge(ctx, id); err != nil {
 			return err
@@ -163,24 +204,42 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsAllowanceLog(ctx, id)
 	case "allowance_balances":
 		return q.PurgeMerchantRowsAllowanceBalances(ctx, id)
+	case "customer_limits":
+		return q.PurgeMerchantRowsCustomerLimits(ctx, id)
+	case "charge_checkpoints":
+		return q.PurgeMerchantRowsChargeCheckpoints(ctx, id)
+	case "usage_rating_failures":
+		return q.PurgeMerchantRowsUsageRatingFailures(ctx, id)
+	case "usage_rating_watermarks":
+		return q.PurgeMerchantRowsUsageRatingWatermarks(ctx, id)
 	case "payment_attempts":
 		return q.PurgeMerchantRowsPaymentAttempts(ctx, id)
 	case "mandates":
 		return q.PurgeMerchantRowsMandates(ctx, id)
 	case "psp_customers":
 		return q.PurgeMerchantRowsRailCustomers(ctx, id)
-	case "provider_intents":
-		return q.PurgeMerchantRowsProviderIntents(ctx, id)
+	case "payment_collections":
+		return q.PurgeMerchantRowsPaymentCollections(ctx, id)
+	case "actions":
+		return q.PurgeMerchantRowsActions(ctx, id)
 	case "receivables":
 		return q.PurgeMerchantRowsReceivables(ctx, id)
 	case "notifier_contacts":
 		return q.PurgeMerchantRowsNotifierContacts(ctx, id)
 	case "notice_circuits":
 		return q.PurgeMerchantRowsNoticeCircuits(ctx, id)
+	case "webhook_deliveries":
+		return q.PurgeMerchantRowsWebhookDeliveries(ctx, id)
+	case "webhook_endpoints":
+		return q.PurgeMerchantRowsWebhookEndpoints(ctx, id)
+	case "customer_sessions":
+		return q.PurgeMerchantRowsCustomerSessions(ctx, id)
 	case "customer_billing_contacts":
 		return q.PurgeMerchantRowsCustomerBillingContacts(ctx, id)
 	case "customer_keys":
 		return q.PurgeMerchantRowsCustomerKeys(ctx, id)
+	case "customer_tax_details":
+		return q.PurgeMerchantRowsCustomerTaxDetails(ctx, id)
 	case "invoice_billing_contacts":
 		return q.PurgeMerchantRowsInvoiceBillingContacts(ctx, id)
 	case "import_record_contacts":
@@ -208,7 +267,7 @@ func notCaptured(counts map[string]int, secrets int) []string {
 		fmt.Sprintf("CONFIGURATION. %d Vault configuration documents are listed by name; no credential is ever read or written out. "+
 			"A purge deletes them from Vault, and nothing here can recreate them; a file holding the configuration stays the operator's.", secrets),
 		"CATALOG IDENTITY. Default and creator catalog IDs and owner-subject bindings are retained with the tombstoned merchant; product/price purge does not reassign or erase this ownership metadata.",
-		"THE APPEND-ONLY SPINE. wallet_transactions, wallets, wallet_grants, receivables' amounts due, " +
+		"THE APPEND-ONLY SPINE. wallet_transactions, wallets, wallet_grants, credit_notes, credit_note_lines, tax_rates, invoice_tax_lines, usage_event_corrections, usage_backfill_jobs, receivables' amounts due, " +
 			"subscription_changes, the MRR log (mrr_log) and the configuration history (merchant_config_changes) are not purged (the app role holds no DELETE on them) " +
 			"and are not captured here either. After a purge they outlive the control-plane rows " +
 			"they referenced.",
@@ -225,11 +284,11 @@ func notCaptured(counts map[string]int, secrets int) []string {
 			"CHECKOUTS (%d sessions, %d lines to delete). The purge deletes unreferenced sessions and their lines, "+
 				"and clears personal checkout data from sessions kept with invoice history.", n, counts["checkout_session_lines"]))
 	}
-	if n := counts["provider_intents"]; n > 0 {
+	if actions, colls := counts["actions"], counts["payment_collections"]; actions+colls > 0 {
 		out = append(out, fmt.Sprintf(
-			"THE PROVIDER-WRITE AUDIT TRAIL (%d provider_intents rows). "+
-				"The record of every external write this deployment attempted for the merchant is "+
-				"destroyed with it, including intents queued but never fired.", n))
+			"THE ACTION AND COLLECTION AUDIT TRAIL (%d actions rows, %d payment_collections rows). "+
+				"The record of every external write and checkout/invoice collection this deployment attempted for the merchant is "+
+				"destroyed with it, including actions queued but never fired.", actions, colls))
 	}
 	out = append(out,
 		"PROVIDER-SIDE STATE. Subscriptions, plans, customer vaults and webhook endpoints at "+
@@ -625,6 +684,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 	}
 	present["customer_billing_contacts"] = present["customers"]
 	present["customer_keys"] = present["customers"]
+	present["customer_tax_details"] = present["customers"]
 	present["invoice_billing_contacts"] = present["invoices"]
 	present["import_record_contacts"] = present["import_records"]
 	present["kept_provider_facts"] = present["incident_items"]

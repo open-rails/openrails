@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
 )
 
@@ -44,26 +43,39 @@ func (s *CreditGrantSnapshot) Validate() error {
 }
 
 // AcceptCreditGrant is what a product's credit policy promises for one unit
-// of a price in priceCurrency at priceAmount: an amount of a merchant's unit,
-// which any currency buys as a pack, or which a top-up grants as the payment
-// divided by its unit price (in the price's currency, rounded down), at the
-// unit's scale unitScale. Credit is never a real currency.
-func AcceptCreditGrant(policy *catalog.CreditGrantSpec, priceCurrency string, priceAmount int64, unitScale int) (*CreditGrantSnapshot, error) {
+// of a price in priceCurrency at priceAmount: credit in the price's own
+// currency (a pack, or a top-up of what was paid), or an amount of a
+// merchant's unit, which any currency buys as a pack, or which a top-up
+// grants as the payment divided by its unit price (in the price's currency,
+// rounded down), at the unit's scale unitScale. Credit is bought with money,
+// never with a merchant's unit.
+func AcceptCreditGrant(policy *CreditGrant, priceCurrency string, priceAmount int64, unitScale int) (*CreditGrantSnapshot, error) {
 	if policy == nil {
 		return nil, nil
 	}
 	code := strings.ToUpper(strings.TrimSpace(string(policy.Currency)))
 	priceCurrency = strings.ToUpper(strings.TrimSpace(priceCurrency))
-	switch {
-	case currency.IsUnitCode(priceCurrency):
+	if currency.IsUnitCode(priceCurrency) {
 		return nil, errors.New("credit is bought with money, never with a merchant's unit")
-	case !currency.IsUnitCode(code):
-		return nil, errors.New("credit is a merchant's unit, never a real currency")
+	}
+	isUnit := currency.IsUnitCode(code)
+	if !isUnit {
+		if _, ok := currency.Lookup(code); !ok {
+			return nil, fmt.Errorf("unknown credit currency %q", code)
+		}
+		if code != priceCurrency {
+			return nil, fmt.Errorf("a %s credit product is priced in %s, not %s", code, code, priceCurrency)
+		}
 	}
 	var amount int64
 	switch {
 	case policy.Amount != nil:
 		amount = *policy.Amount
+	case policy.FromPayment && !isUnit:
+		if policy.UnitPrice != nil {
+			return nil, fmt.Errorf("a %s top-up grants what was paid and takes no unit_price", code)
+		}
+		amount = priceAmount
 	case policy.FromPayment:
 		unitPrice, unitCurrency, err := policy.UnitPriceAmount()
 		if err != nil {
@@ -92,4 +104,17 @@ func AcceptCreditGrant(policy *catalog.CreditGrantSpec, priceCurrency string, pr
 	}
 	out := &CreditGrantSnapshot{Amount: amount, Currency: code, ExpiresAfterDays: days}
 	return out, out.Validate()
+}
+
+// CreditCut reports whether a promise of next gives less than accepted: none
+// where there was some, another currency, a smaller amount or a shorter
+// expiry.
+func CreditCut(accepted, next *CreditGrantSnapshot) bool {
+	switch {
+	case accepted == nil:
+		return false
+	case next == nil:
+		return true
+	}
+	return next.Currency != accepted.Currency || next.Amount < accepted.Amount || next.ExpiresAfterDays < accepted.ExpiresAfterDays
 }

@@ -3,10 +3,12 @@ package eventstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"math/big"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -22,8 +24,13 @@ func TestMigrationsSplitIntoDatabaseQualifiedStatements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 1 || migrations[0].Version != 1 || migrations[0].Name != "0001_usage.sql" {
+	if len(migrations) == 0 || migrations[0].Name != "0001_usage.sql" {
 		t.Fatalf("migrations = %+v", migrations)
+	}
+	for i, m := range migrations {
+		if m.Version != uint32(i+1) {
+			t.Fatalf("migration %s is version %d, not %d: versions run 1, 2, 3 …", m.Name, m.Version, i+1)
+		}
 	}
 	s := &Store{database: "critical_x"}
 	created := map[string]bool{}
@@ -49,12 +56,48 @@ func TestMigrationsSplitIntoDatabaseQualifiedStatements(t *testing.T) {
 	}
 }
 
+func TestNumberedMigrationsLoadInVersionOrder(t *testing.T) {
+	file := func(body string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(body)} }
+	migrations, err := loadMigrations(fstest.MapFS{
+		"0010_late.sql":  file("SELECT 10;"),
+		"0002_next.sql":  file("-- two\nSELECT 2;\nSELECT 3;"),
+		"0001_first.sql": file("SELECT 1;"),
+		"notes.md":       file("not a migration"),
+	})
+	require.NoError(t, err)
+	var got []string
+	for _, m := range migrations {
+		got = append(got, fmt.Sprintf("%d %s %d", m.Version, m.Name, len(m.Statements)))
+	}
+	require.Equal(t, []string{"1 0001_first.sql 1", "2 0002_next.sql 2", "10 0010_late.sql 1"}, got)
+
+	_, err = loadMigrations(fstest.MapFS{"0001_first.sql": file("SELECT 1;"), "0002_a.sql": file("SELECT 2;"), "0002_b.sql": file("SELECT 3;")})
+	require.ErrorContains(t, err, "migrations 0002_a.sql and 0002_b.sql share version 2")
+	_, err = loadMigrations(fstest.MapFS{"2_short.sql": file("SELECT 1;")})
+	require.ErrorContains(t, err, "is not NNNN_name.sql")
+	_, err = loadMigrations(fstest.MapFS{"0001_empty.sql": file("-- nothing\n")})
+	require.ErrorContains(t, err, "has no statement")
+}
+
 func TestStatementsDropWholeLineComments(t *testing.T) {
 	got := Statements("-- a; b\nCREATE TABLE a (x UInt8) ENGINE = Memory;\n  -- c\n\nSELECT 1;\n")
 	want := []string{"CREATE TABLE a (x UInt8) ENGINE = Memory", "SELECT 1"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("Statements = %q", got)
 	}
+}
+
+func TestResolveSkipsQuotedLiteralsAndComments(t *testing.T) {
+	s := &Store{database: "billing_db"}
+	stmt := "SELECT * FROM {database}.usage_events WHERE event_type = " +
+		stringLiteral("foo{database}bar") +
+		" AND source = " + stringLiteral(`it's \{database}\`) +
+		" AND note = 'escaped''{database}' /* {database} */ -- {database}\nAND id IN (SELECT id FROM {database}.usage_events)"
+	got := s.resolve(stmt)
+	want := "SELECT * FROM `billing_db`.usage_events WHERE event_type = 'foo{database}bar'" +
+		` AND source = 'it\'s \\{database}\\'` +
+		" AND note = 'escaped''{database}' /* {database} */ -- {database}\nAND id IN (SELECT id FROM `billing_db`.usage_events)"
+	require.Equal(t, want, got)
 }
 
 func TestLiteralsAreFormattedValues(t *testing.T) {
@@ -249,6 +292,7 @@ func TestLiveOutageMarksStoreUnavailableUntilProbeRecovers(t *testing.T) {
 		conn.execErr = nil
 		require.NoError(t, s.ProbeAvailability(t.Context()))
 		require.NoError(t, s.EraseCustomer(ctx, customer))
-		require.Equal(t, 3, conn.execs)
+		// 1 failed attempt + 2 statements on usage_events + 2 statements on raw_usage_events.
+		require.Equal(t, 5, conn.execs)
 	})
 }

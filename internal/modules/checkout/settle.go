@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,8 +18,11 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -49,7 +53,7 @@ func (s *Service) Settle(ctx context.Context, d *db.DB, id uuid.UUID, charge *in
 	}
 	now := s.now()
 	if row.Status == string(billing.CheckoutSessionComplete) && row.InvoiceID != nil {
-		outcome, err := s.invoices.SettleCheckoutInvoice(ctx, d, *row.InvoiceID, charge)
+		outcome, err := s.deps.invoices.SettleCheckoutInvoice(ctx, d, *row.InvoiceID, charge)
 		if err != nil {
 			return "", err
 		}
@@ -83,7 +87,7 @@ func (s *Service) settleExpired(ctx context.Context, d *db.DB, row gen.BillingCh
 	if err != nil {
 		return "", err
 	}
-	if err := s.invoices.CheckoutEntitled(ctx, q, row, lines, now); err != nil {
+	if err := s.deps.invoices.CheckoutEntitled(ctx, q, row, lines, now); err != nil {
 		var line *invoices.LineError
 		var refusal *apperr.Error
 		if !errors.As(err, &line) && (!errors.As(err, &refusal) || refusal.Status < 400 || refusal.Status >= 500) {
@@ -116,7 +120,7 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 	} else if err := payments.SetMethodCard(ctx, q, row.MerchantID, charge.PaymentMethodID, p); err != nil {
 		return "", err
 	}
-	if err := payments.NewPaymentService(d, s.clock).Create(ctx, p); err != nil {
+	if err := payments.NewPaymentService(d, s.deps.clock).Create(ctx, p); err != nil {
 		return "", err
 	}
 	if err := recordAttemptReceipt(ctx, q, row, charge, now); err != nil {
@@ -127,7 +131,7 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 	}); err != nil {
 		return "", err
 	}
-	return invoices.OutcomeRefunded, intents.RefundLatePayment(ctx, d, p, s.clock)
+	return invoices.OutcomeRefunded, intents.RefundLatePayment(ctx, d, p, s.deps.clock)
 }
 
 func recordAttemptReceipt(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) error {
@@ -165,7 +169,15 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 				if _, err := q.ExpireOwnedCheckoutSession(ctx, gen.ExpireOwnedCheckoutSessionParams{MerchantID: row.MerchantID, ID: row.ID, Now: now}); err != nil {
 					return "", err
 				}
-				if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, now); err != nil {
+				if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, discounts.ReleasePaymentAbandoned, now); err != nil {
+					return "", err
+				}
+				var chargePSPID *uuid.UUID
+				if charge.PSPID != uuid.Nil {
+					psp := charge.PSPID
+					chargePSPID = &psp
+				}
+				if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, chargePSPID, now); err != nil {
 					return "", err
 				}
 			}
@@ -173,8 +185,26 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 		}
 	}
 	id := uuidutil.NewV7()
+	number, err := q.NextInvoiceNumber(ctx, row.MerchantID)
+	if err != nil {
+		return "", err
+	}
+	var discountSnap []byte
+	if row.DiscountID != nil {
+		snap, err := discounts.SnapshotForIDs(ctx, q, row.MerchantID, row.DiscountID, row.DiscountCodeID)
+		if err != nil {
+			return "", err
+		}
+		if snap != nil {
+			discountSnap, err = json.Marshal(snap)
+			if err != nil {
+				return "", err
+			}
+		}
+	}
 	n, err := q.CreateCheckoutInvoice(ctx, gen.CreateCheckoutInvoiceParams{
-		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id, Now: now,
+		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id,
+		DiscountSnapshot: discountSnap, Number: number, Now: now,
 	})
 	if err != nil {
 		return "", err
@@ -187,12 +217,55 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 	}); err != nil {
 		return "", err
 	}
-	outcome, err := s.invoices.SettleCheckoutInvoice(ctx, d, id, charge)
+	if err := q.CopyCheckoutInvoiceTaxLines(ctx, gen.CopyCheckoutInvoiceTaxLinesParams{
+		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id, Now: now,
+	}); err != nil {
+		return "", err
+	}
+	if row.TaxProvider != nil && *row.TaxProvider == string(billing.TaxProviderExternal) {
+		if err := jobargs.QueueTaxCommit(ctx, q, row.MerchantID, id); err != nil {
+			return "", err
+		}
+	}
+	createdInvoice := gen.BillingInvoice{
+		MerchantID:    row.MerchantID,
+		ID:            id,
+		CustomerID:    row.CustomerID,
+		Status:        string(billing.InvoiceOpen),
+		PaymentStatus: string(billing.PaymentIntentRequiresPaymentMethod),
+		Total:         models.DerefInt64(row.Total),
+		Currency:      models.DerefStr(row.Currency),
+		Number:        &number,
+	}
+	if err := invoiceevent.Enqueue(ctx, q, &createdInvoice, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{}); err != nil {
+		return "", err
+	}
+	if err := invoiceevent.Enqueue(ctx, q, &createdInvoice, string(billing.HostEventInvoiceFinalized), now, hostevents.Invoice{}); err != nil {
+		return "", err
+	}
+	outcome, err := s.deps.invoices.SettleCheckoutInvoice(ctx, d, id, charge)
 	if err != nil {
 		return "", err
 	}
 	if outcome != invoices.OutcomePaid {
 		return "", fmt.Errorf("checkout %s settlement returned %q", row.ID, outcome)
+	}
+	if row.DiscountID != nil {
+		var subID *uuid.UUID
+		invLines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: row.MerchantID, InvoiceIds: []uuid.UUID{id}})
+		if err != nil {
+			return "", err
+		}
+		for _, il := range invLines {
+			if il.SubscriptionID != nil {
+				idCopy := *il.SubscriptionID
+				subID = &idCopy
+				break
+			}
+		}
+		if err := discounts.RedeemForCheckout(ctx, q, row, id, subID, now); err != nil {
+			return "", err
+		}
 	}
 	if err := recordAttemptReceipt(ctx, q, row, charge, now); err != nil {
 		return "", err
@@ -216,12 +289,20 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 	if n != 1 {
 		return "", fmt.Errorf("checkout %s did not record its completion", row.ID)
 	}
-	return outcome, sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionCompleted, &id, now)
+	var chargePSPID *uuid.UUID
+	if charge != nil && charge.PSPID != uuid.Nil {
+		psp := charge.PSPID
+		chargePSPID = &psp
+	}
+	return outcome, sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionCompleted, &id, chargePSPID, now)
 }
 
-func sessionEvent(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, kind billing.HostEventType, invoice *uuid.UUID, at time.Time) error {
-	body, err := json.Marshal(billing.CheckoutSessionHostEvent{CheckoutSessionID: billing.CheckoutSessionID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
-		InvoiceID: (*billing.InvoiceID)(invoice), Amount: models.DerefInt64(row.Total), Currency: catalog.Currency(models.DerefStr(row.Currency))})
+func sessionEvent(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, kind billing.HostEventType, invoice *uuid.UUID, pspID *uuid.UUID, at time.Time) error {
+	payload, err := buildSessionEventPayload(ctx, q, row, invoice, pspID)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
@@ -229,4 +310,82 @@ func sessionEvent(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSe
 		MerchantID: row.MerchantID, EventType: string(kind), SubjectType: "checkout_session", SubjectID: row.ID,
 		Amount: row.Total, Currency: row.Currency, OccurredAt: at, Data: body, DedupeKey: string(kind) + ":" + row.ID.String(),
 	})
+}
+
+func buildSessionEventPayload(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, invoice *uuid.UUID, pspID *uuid.UUID) (hostevents.CheckoutSession, error) {
+	lines, err := q.ListCheckoutSessionLines(ctx, gen.ListCheckoutSessionLinesParams{
+		MerchantID:        row.MerchantID,
+		CheckoutSessionID: row.ID,
+	})
+	if err != nil {
+		return hostevents.CheckoutSession{}, err
+	}
+	productIDs := make([]billing.ProductID, 0, len(lines))
+	for _, line := range lines {
+		pid := billing.ProductID(line.ProductID)
+		if !slices.Contains(productIDs, pid) {
+			productIDs = append(productIDs, pid)
+		}
+	}
+	var country *string
+	switch {
+	case row.BillingCountry != nil && *row.BillingCountry != "":
+		c := *row.BillingCountry
+		country = &c
+	case row.IpCountry != nil && *row.IpCountry != "":
+		c := *row.IpCountry
+		country = &c
+	}
+	var attribution *billing.Attribution
+	if row.AttributionSource != nil || row.AttributionMedium != nil || row.AttributionCampaign != nil ||
+		row.AttributionTerm != nil || row.AttributionContent != nil || row.AttributionReferrer != nil || row.AttributionAffiliate != nil {
+		attribution = &billing.Attribution{
+			Source:    row.AttributionSource,
+			Medium:    row.AttributionMedium,
+			Campaign:  row.AttributionCampaign,
+			Term:      row.AttributionTerm,
+			Content:   row.AttributionContent,
+			Referrer:  row.AttributionReferrer,
+			Affiliate: row.AttributionAffiliate,
+		}
+	}
+	livemode, err := sessionLivemode(ctx, q, row.MerchantID, pspID, row.PspID)
+	if err != nil {
+		return hostevents.CheckoutSession{}, err
+	}
+	return hostevents.CheckoutSession{
+		CheckoutSessionID: billing.CheckoutSessionID(row.ID),
+		CustomerID:        billing.CustomerID(row.CustomerID),
+		InvoiceID:         (*billing.InvoiceID)(invoice),
+		Amount:            models.DerefInt64(row.Total),
+		Currency:          catalog.Currency(models.DerefStr(row.Currency)),
+		OpenedAt:          row.OpenedAt,
+		SubmittedAt:       row.SubmittedAt,
+		ProductIDs:        productIDs,
+		Country:           country,
+		Attribution:       attribution,
+		Livemode:          livemode,
+	}, nil
+}
+
+func sessionLivemode(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, candidates ...*uuid.UUID) (bool, error) {
+	for _, candidate := range candidates {
+		if candidate == nil || *candidate == uuid.Nil {
+			continue
+		}
+		psp, err := q.GetPSP(ctx, gen.GetPSPParams{MerchantID: merchantID, ID: *candidate})
+		if err == nil {
+			return psp.Live, nil
+		}
+		if !db.IsNotFound(err) {
+			return false, err
+		}
+	}
+	psps, err := q.ListPSPsForMerchant(ctx, merchantID)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(psps, func(p gen.BillingPsp) bool {
+		return p.SupersededAt == nil && p.Live
+	}), nil
 }

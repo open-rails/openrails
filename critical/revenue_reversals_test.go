@@ -16,6 +16,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
@@ -35,7 +36,7 @@ func TestRevenueReversals(t *testing.T) {
 		y := start.Year()
 		end := start.AddDate(0, 1, 0)
 		a, provider := newPaymentWorld(t, atClock(start))
-		price := calendarPrice(t, a, "monthly", 10_000_000, 1)
+		price := calendarPrice(t, a, "monthly", amount("10 USD"), 1)
 		invoice := buy(t, a, provider, "monthly-plan", []billing.LineParams{{PriceID: price}}, 10_000_000)
 		payment := *invoice.Payment.PaymentID
 
@@ -45,7 +46,7 @@ func TestRevenueReversals(t *testing.T) {
 		// deferred revenue.
 		refundedAt := start.Add(156 * time.Hour)
 		a.clock.advanceTo(refundedAt)
-		refund, err := a.alpha.Payments().Refund(t.Context(), "partial-refund", payment, billing.RefundPaymentParams{Amount: 4_000_000, Reason: "Partial refund"})
+		refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("partial-refund"))
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|subscription_revenue": 2_166_666, isoMonth(y, time.June) + "|refunds": -866_666},
@@ -64,7 +65,7 @@ func TestRevenueReversals(t *testing.T) {
 		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
 		y := start.Year()
 		a, provider := newPaymentWorld(t, atClock(start))
-		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
+		pass := oneOffPrice(t, a, "pass", amount("9 USD"), ptr(720))
 		invoice := buy(t, a, provider, "pass", []billing.LineParams{{PriceID: pass}}, 9_000_000)
 		line := invoice.Lines[0].ID.UUID()
 
@@ -73,7 +74,7 @@ func TestRevenueReversals(t *testing.T) {
 		// the 7.50 still deferred and reverses the 1.50 earned.
 		refundedAt := start.Add(120 * time.Hour)
 		a.clock.advanceTo(refundedAt)
-		refund, err := a.alpha.Payments().Refund(t.Context(), "full-refund", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Full refund"})
+		refund, err := a.alpha.Payments().Refund(t.Context(), *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Full refund"}, openrails.WithIdempotencyKey("full-refund"))
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &refundedAt}, serviceOf(t, a.world, line))
@@ -163,7 +164,7 @@ func TestRevenueReversals(t *testing.T) {
 		// once more, with no contra.
 		_, err = service.Refund(ctx, paid, "usage-chargeback", 29_000_000, payments.ReversalChargeback)
 		require.NoError(t, err)
-		funds, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+		funds, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.EqualValues(t, 29_000_000, owedOf(funds))
 		require.EqualValues(t, 29_000_000, usageLines(chargebackInvoice(t, a, customer))["chargeback"], "the reopened debt is billed")
@@ -177,13 +178,13 @@ func TestRevenueReversals(t *testing.T) {
 		y := start.Year()
 		end := start.AddDate(0, 1, 0)
 		a, provider := newPaymentWorld(t, atClock(start))
-		price := calendarPrice(t, a, "monthly", 10_000_000, 1)
+		price := calendarPrice(t, a, "monthly", amount("10 USD"), 1)
 		invoice := buy(t, a, provider, "monthly-plan", []billing.LineParams{{PriceID: price}}, 10_000_000)
 		payment := *invoice.Payment.PaymentID
 		refund := func(key string, at time.Time, amount int64) {
 			t.Helper()
 			a.clock.advanceTo(at)
-			_, err := a.alpha.Payments().Refund(t.Context(), key, payment, billing.RefundPaymentParams{Amount: amount, Reason: "Partial refund"})
+			_, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(amount), Reason: "Partial refund"}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
 		}
 		first, second := start.Add(156*time.Hour), start.Add(240*time.Hour)
@@ -205,15 +206,15 @@ func TestRevenueReversals(t *testing.T) {
 		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
 		y := start.Year()
 		a, provider := newPaymentWorld(t, atClock(start))
-		plan := calendarPrice(t, a, "monthly", 10_000_000, 1)
-		kit := oneOffPrice(t, a, "kit", 20_000_000, nil)
+		plan := calendarPrice(t, a, "monthly", amount("10 USD"), 1)
+		kit := oneOffPrice(t, a, "kit", amount("20 USD"), nil)
 		invoice := buy(t, a, provider, "two-lines", []billing.LineParams{{PriceID: plan}, {PriceID: kit}}, 30_000_000)
 
 		// 6.00 of 30.00: 2.00 from the plan, a price reduction six and a half
 		// days in; 4.00 from the kit, delivered, all contra.
 		at := start.Add(156 * time.Hour)
 		a.clock.advanceTo(at)
-		_, err := a.alpha.Payments().Refund(t.Context(), "two-lines", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: 6_000_000, Reason: "Partial refund"})
+		_, err := a.alpha.Payments().Refund(t.Context(), *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(6_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("two-lines"))
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|subscription_revenue": 2_166_666, isoMonth(y, time.June) + "|one_time_revenue": 20_000_000, isoMonth(y, time.June) + "|refunds": -4_433_333},
 			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"), "the plan's 0.433333 contra and the kit's 4.00")
@@ -232,7 +233,7 @@ func TestRevenueReversals(t *testing.T) {
 
 		// The refund returns the credit line's 10.00 and 30.00 of the
 		// delivered toolkit: the grant's 25.00 of credit leave it.
-		refund, err := a.alpha.Payments().Refund(t.Context(), "mixed-books-refund", payment, billing.RefundPaymentParams{Amount: 40_000_000, Reason: "Partial refund"})
+		refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(40_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("mixed-books-refund"))
 		require.NoError(t, err)
 		require.EqualValues(t, 25_000_000, creditAdjustmentUnits(t, a.world, refund.ID.UUID()))
 
@@ -249,7 +250,7 @@ func TestRevenueReversals(t *testing.T) {
 		require.Equal(t, map[string]int64{"payment": 100_000_000, "refund": -40_000_000, "chargeback": -60_000_000, "dispute_won": 60_000_000},
 			keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"cash_kind"}, Range: window(a.world),
 				Filters: map[string][]string{"cash_kind": {"payment", "refund", "chargeback", "dispute_won"}}}), "cash", "cash_kind"), "each dollar once")
-		require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 25_000_000, billing.WalletTransactionRefund: -25_000_000},
+		require.Equal(t, map[billing.CreditTransactionType]int64{billing.CreditTransactionDeposit: 25_000_000, billing.CreditTransactionRefund: -25_000_000},
 			balanceMoves(t, a.alpha, m.customer, walletUnit))
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 			"the credit line's 10.00 was deferred, not revenue; the won chargeback nets to nothing")
@@ -261,17 +262,20 @@ func TestRevenueReversals(t *testing.T) {
 		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
 		y := start.Year()
 		a, provider := newPaymentWorld(t, atClock(start))
-		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
+		pass := oneOffPrice(t, a, "pass", amount("9 USD"), ptr(720))
 		invoice := buy(t, a, provider, "pass", []billing.LineParams{{PriceID: pass}}, 9_000_000)
-		access := *invoice.Lines[0].ProductAccessID
+		access := *invoice.Lines[0].EntitlementGrantID
 
 		// Revoked five days in, then 3.00 refunded at once: its five days are
 		// recognised, the refund takes 3.00 of what is still deferred, no
 		// contra, and the rest is forfeited at the end.
 		revoked := start.Add(120 * time.Hour)
 		a.clock.advanceTo(revoked)
-		require.NoError(t, a.alpha.Access().Revoke(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
-		_, err := a.alpha.Payments().Refund(t.Context(), "after-revoke", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: 3_000_000, Reason: "Partial refund"})
+		{
+			_, err := a.alpha.Entitlements().Revoke(t.Context(), access, billing.RevokeEntitlementGrantParams{Reason: "Ended by the merchant"})
+			require.NoError(t, err)
+		}
+		_, err := a.alpha.Payments().Refund(t.Context(), *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(3_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("after-revoke"))
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|one_time_revenue": 6_000_000}, revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"),
 			"1.50 earned and 4.50 forfeited of the 6.00 left")
@@ -288,7 +292,7 @@ func TestRevenueReversals(t *testing.T) {
 		provider.mu.Lock()
 		provider.lostRefundResponse = true
 		provider.mu.Unlock()
-		_, _ = a.alpha.Payments().Refund(t.Context(), "later", payment, billing.RefundPaymentParams{Amount: 40_000_000, Reason: "Partial refund"})
+		_, _ = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(40_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("later"))
 		walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		require.NoError(t, err)
@@ -313,7 +317,7 @@ func TestRevenueReversals(t *testing.T) {
 		}
 		eventually(t, func() bool {
 			read, err := a.alpha.Payments().Get(t.Context(), payment)
-			return err == nil && read.AmountRefunded == 40_000_000
+			return err == nil && read.AmountRefunded == decUSD(40_000_000)
 		}, 20*time.Second, 20*time.Millisecond)
 		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
@@ -357,7 +361,7 @@ func TestRevenueReversals(t *testing.T) {
 			charge, intent := m.charge(t, payment)
 			dispute := stripemock.Object{"id": "dp_decided_share", "object": "dispute", "amount": 1000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
 			m.notice(t, "evt_decided_share_dispute", "charge.dispute.created", dispute)
-			refund, err := a.alpha.Payments().Refund(t.Context(), "decided-share-refund", payment, billing.RefundPaymentParams{Amount: 90_000_000, Reason: "Return the toolkit"})
+			refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(90_000_000), Reason: "Return the toolkit"}, openrails.WithIdempotencyKey("decided-share-refund"))
 			require.NoError(t, err)
 			r := refund.ID.UUID()
 			require.EqualValues(t, 0, creditAdjustmentUnits(t, a.world, r))
@@ -365,8 +369,8 @@ func TestRevenueReversals(t *testing.T) {
 			dispute["status"] = "won"
 			m.notice(t, "evt_decided_share_won", "charge.dispute.closed", dispute)
 			walletBalance(t, a.alpha, m.customer, 0, 0, 0)
-			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
-				CustomerID: m.customer, Currency: walletUnit, Amount: 4_000_000, Source: "critical", SourceID: "compensation",
+			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+				CustomerID: m.customer, Currency: walletUnit, Amount: decCredits(4_000_000), Source: "critical", SourceID: "compensation",
 			}})
 			require.NoError(t, err)
 			applyGrantReversal(t, a.world, payment.UUID(), r)
@@ -385,10 +389,10 @@ func TestRevenueReversals(t *testing.T) {
 			gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 			item, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "item", DisplayName: "Item", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"item:owned"}})
 			require.NoError(t, err)
-			itemPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
+			itemPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(30_000_000)}})
 			require.NoError(t, err)
 			m := &mixedSale{a: a, p: p, customer: s.alice, lines: []billing.LineParams{{PriceID: gold["usd"]}, {PriceID: itemPrice.ID}}}
-			input := billing.CreateMyCheckoutSessionParams{Lines: m.lines, ExpectedTotal: ptr(int64(50_000_000)), Reusable: ptr(true),
+			input := billing.CreateMyCheckoutSessionParams{Lines: m.lines, ExpectedTotal: ptr(decUSD(50_000_000)), Reusable: ptr(true),
 				Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "gold-and-item"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
@@ -409,7 +413,7 @@ func TestRevenueReversals(t *testing.T) {
 
 			// R2, $30 refunded, finds the line returned: it takes none of the
 			// grant and is the item's contra.
-			refund, err := a.alpha.Payments().Refund(t.Context(), "gold-item-refund", payment, billing.RefundPaymentParams{Amount: 30_000_000, Reason: "Return the item"})
+			refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(30_000_000), Reason: "Return the item"}, openrails.WithIdempotencyKey("gold-item-refund"))
 			require.NoError(t, err)
 			r := refund.ID.UUID()
 			require.EqualValues(t, 0, creditAdjustmentUnits(t, a.world, r))
@@ -422,7 +426,7 @@ func TestRevenueReversals(t *testing.T) {
 			applyGrantReversal(t, a.world, payment.UUID(), r)
 			require.EqualValues(t, 0, creditAdjustmentUnits(t, a.world, r))
 			unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
-			require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 800, billing.WalletTransactionRefund: -400},
+			require.Equal(t, map[billing.CreditTransactionType]int64{billing.CreditTransactionDeposit: 800, billing.CreditTransactionRefund: -400},
 				balanceMoves(t, a.alpha, s.alice, "GOLD"), "R1 withdrew the first pack; the later one stands")
 			require.Equal(t, map[string]int64{"one_time_revenue": 30_000_000, "refunds": -30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
 			require.EqualValues(t, 20_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)), "the later pack's price, in dollars")
@@ -434,15 +438,18 @@ func TestRevenueReversals(t *testing.T) {
 		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
 		y := start.Year()
 		a, provider := newPaymentWorld(t, atClock(start))
-		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
+		pass := oneOffPrice(t, a, "pass", amount("9 USD"), ptr(720))
 		invoice := buy(t, a, provider, "pass", []billing.LineParams{{PriceID: pass}}, 9_000_000)
-		line, access := invoice.Lines[0].ID.UUID(), *invoice.Lines[0].ProductAccessID
+		line, access := invoice.Lines[0].ID.UUID(), *invoice.Lines[0].EntitlementGrantID
 
 		// Revoked five days in: the pass earns the 7.50 it did not serve at
 		// the revocation.
 		revoked := start.Add(120 * time.Hour)
 		a.clock.advanceTo(revoked)
-		require.NoError(t, a.alpha.Access().Revoke(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
+		{
+			_, err := a.alpha.Entitlements().Revoke(t.Context(), access, billing.RevokeEntitlementGrantParams{Reason: "Ended by the merchant"})
+			require.NoError(t, err)
+		}
 		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &revoked}, serviceOf(t, a.world, line))
 		fleet := startFleet(t, a.world)
 		passAt(t, a, fleet, revoked.Add(time.Hour))
@@ -450,7 +457,7 @@ func TestRevenueReversals(t *testing.T) {
 
 		// 3.00 refunded: the service is over and all of it earned, so it is
 		// contra.
-		_, err := a.alpha.Payments().Refund(t.Context(), "after-forfeit", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: 3_000_000, Reason: "Partial refund"})
+		_, err := a.alpha.Payments().Refund(t.Context(), *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(3_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("after-forfeit"))
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|one_time_revenue": 9_000_000, isoMonth(y, time.June) + "|refunds": -3_000_000},
 			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"), "a refund after the forfeit is contra")
@@ -499,12 +506,12 @@ func TestRevenueReversals(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		item, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "item", DisplayName: "Item", Ownership: catalog.OwnershipConsumable})
 		require.NoError(t, err)
-		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 90_000_000}})
+		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(90_000_000)}})
 		require.NoError(t, err)
 		pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "pack", DisplayName: "Pack", Ownership: catalog.OwnershipConsumable,
-			CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(25_000_000))}})
+			CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(decCredits(25_000_000))}})
 		require.NoError(t, err)
-		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 		require.NoError(t, err)
 		itemPrice, packPrice := priceUUID(t, a.world, item.ID.UUID()), priceUUID(t, a.world, pack.ID.UUID())
 		customer := uuid.MustParse(a.alice.ID)
@@ -616,8 +623,8 @@ func (c declaredConfig) MerchantMessages(_ context.Context, id billing.MerchantI
 	return billing.MessageSettings{}, nil
 }
 
-func (c declaredConfig) StoredCurrencies(_ context.Context, id billing.MerchantID) ([]billing.MerchantCurrency, error) {
-	return c.declaration(id).Currencies, nil
+func (c declaredConfig) StoredCurrencies(_ context.Context, id billing.MerchantID) ([]billing.PricingUnit, error) {
+	return c.declaration(id).PricingUnits, nil
 }
 
 func (c declaredConfig) MerchantNotifications(_ context.Context, id billing.MerchantID) (*billing.NotificationsConfig, error) {

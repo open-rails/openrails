@@ -7,6 +7,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -29,8 +30,11 @@ func (s *Server) ListEvents(ctx context.Context, id billing.MerchantID, query bi
 	}
 	var page billing.EventPage
 	err := rt.DB.RunInMerchantScope(ctx, id, "retained event log", func(ctx context.Context) error {
-		var err error
-		page, err = eventlog.List(ctx, rt.DB, id, query, now)
+		reg, err := merchantconfig.NewStore(rt.DB).Registry(ctx)
+		if err != nil {
+			return err
+		}
+		page, err = eventlog.List(ctx, rt.DB, id, reg, query, now)
 		return err
 	})
 	if err != nil {

@@ -26,8 +26,8 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -180,8 +180,8 @@ type hostIssuers struct {
 	issuers   []string
 }
 
-func (h hostIssuers) Channel(merchant billing.MerchantID) *openrails.NotificationChannel {
-	return openrails.Notifications(h.publisher, merchant, h.issuers...)
+func (h hostIssuers) Channel(merchant billing.MerchantID) *embedded.NotificationChannel {
+	return embedded.Notifications(h.publisher, merchant, h.issuers...)
 }
 
 // strayPublisher is a host's publisher no notice should reach.
@@ -356,17 +356,17 @@ func TestNoticeDestinations(t *testing.T) {
 		held.send(t, fleet)
 
 		// The purchase's confirmation is told once, under its fact's key.
-		started := loggedFacts(t, a.world, "premium_started")
+		started := loggedFacts(t, a.world, "subscription_started")
 		require.Len(t, started, 1)
 		var receipts []uinotify.Item
 		for _, item := range oneTimeNotices(t, inbox, a.alice.ID) {
-			if item.Kind == "openrails.premium_started" {
+			if item.Kind == "openrails.subscription_started" {
 				receipts = append(receipts, item)
 			}
 		}
 		require.Len(t, receipts, 1, "the subscription's start is published to the host's inbox")
 		require.Equal(t, noticeOf(a.alpha, "event:"+strings.TrimPrefix(started[0].ID, "ntf_")), receipts[0].Origin.ID)
-		require.Equal(t, "openrails.premium_started", receipts[0].Kind)
+		require.Equal(t, "openrails.subscription_started", receipts[0].Kind)
 		require.False(t, receipts[0].ActionRequested)
 		require.Equal(t, "Your subscription to Alpha has started", noticeContent(t, receipts[0].Data).Title)
 
@@ -486,7 +486,10 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Len(t, messageArgs(t, a.world), 2, "each receipt queued its notice")
 
 		// The customer is erased before the notices' jobs run.
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), erased))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), erased)
+			require.NoError(t, err)
+		}
 		startFleet(t, a.world)
 		noticesDelivered(t, a.world)
 		require.Len(t, endpoint.to(alice.String()), 1, "another customer's receipt is told")
@@ -513,7 +516,10 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Len(t, endpoint.to(other.String()), 1)
 
 		// Customer support erases the customer.
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customerOf(a.alice)))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), customerOf(a.alice))
+			require.NoError(t, err)
+		}
 		noticesDelivered(t, a.world)
 		erasure := loggedFacts(t, a.world, erasedEvent)
 		require.Len(t, erasure, 1)
@@ -537,7 +543,10 @@ func TestNoticeDestinations(t *testing.T) {
 		require.NotEmpty(t, accountNotices(t, inbox, a.alice.ID), "its payment notice is shown")
 		require.NotEmpty(t, oneTimeNotices(t, inbox, a.alice.ID), "and its purchase's")
 
-		require.NoError(t, a.alpha.Customers().Delete(t.Context(), customerOf(a.alice)), "the host's own erasure, in process")
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), customerOf(a.alice))
+			require.NoError(t, err, "the host's own erasure, in process")
+		}
 		noticesDelivered(t, a.world)
 		require.Empty(t, accountNotices(t, inbox, a.alice.ID))
 		require.Empty(t, oneTimeNotices(t, inbox, a.alice.ID))
@@ -579,7 +588,7 @@ func TestNoticeDestinations(t *testing.T) {
 		})
 		// The second host runs an engine on the same merchant and queue, its
 		// channel taking the second issuer's customers.
-		set := newReplicaSet(t, a.world, 2, func(_ int, _ *openrails.Config, deps *openrails.Deps) {
+		set := newReplicaSet(t, a.world, 2, func(_ int, _ *embedded.Config, deps *embedded.Deps) {
 			deps.Notifications = hostIssuers{publisher: stray, issuers: []string{two}}
 		})
 		customers := map[string]billing.CustomerID{one: issuedCustomer(t, a, "issuer-one", one), two: issuedCustomer(t, a, "issuer-two", two),
@@ -845,7 +854,7 @@ func TestNoticeDestinations(t *testing.T) {
 
 		// Another process starts on the merchant's new document, the secret
 		// rotated, having served none before; its load wakes the notices.
-		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
+		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *embedded.Config, _ *embedded.Deps) {
 			m := cfgMerchant(*cfg, "alpha")
 			n := *m.Notifications
 			n.Secrets.SigningSecret = rotated
@@ -972,11 +981,11 @@ func TestNoticeDestinations(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		deps := a.deps
 		deps.Email, deps.Contacts = &alertMailbox{}, nil
-		e, err := openrails.New(t.Context(), a.cfg, deps)
+		e, err := embedded.New(t.Context(), a.cfg, deps)
 		if e != nil {
 			require.NoError(t, e.Close(context.Background()))
 		}
-		require.ErrorIs(t, err, openrails.ErrContactsRequired, "its customers would be emailed from the kept copy alone")
+		require.ErrorIs(t, err, embedded.ErrContactsRequired, "its customers would be emailed from the kept copy alone")
 		require.Contains(t, err.Error(), "Deps.Contacts")
 	})
 

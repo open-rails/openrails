@@ -3,7 +3,6 @@ package solana
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,6 +10,8 @@ import (
 
 	"github.com/gagliardetto/solana-go/rpc"
 	"github.com/gagliardetto/solana-go/rpc/jsonrpc"
+
+	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
 // An RPC endpoint URL is a secret: providers put the key in its path
@@ -40,31 +41,30 @@ func (t *secretURLTransport) RoundTrip(req *http.Request) (*http.Response, error
 	return base.RoundTrip(clone)
 }
 
-// rpcHTTPTimeout mirrors solana-go's own generous client timeout; per-call
-// deadlines come from the caller's context.
+// rpcHTTPTimeout is the transport-level ceiling; per-call deadlines are
+// enforced by RPCClient.withCallTimeout (defaultRPCCallTimeout) or a shorter
+// caller context.
 const rpcHTTPTimeout = 5 * time.Minute
 
-func newRPCHTTPTransport() *http.Transport {
+func newRPCHTTPTransport(policy httpx.Policy) *http.Transport {
 	return &http.Transport{
 		IdleConnTimeout:     rpcHTTPTimeout,
 		MaxConnsPerHost:     9,
 		MaxIdleConnsPerHost: 9,
-		Proxy:               http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   rpcHTTPTimeout,
-			KeepAlive: 180 * time.Second,
-		}).DialContext,
+		DialContext:         policy.Dialer(defaultRPCCallTimeout, 180*time.Second).DialContext,
 		ForceAttemptHTTP2:   true,
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
 }
 
 // newEndpointClient builds the solana-go client for one endpoint: it sees only
-// the endpoint's origin; the full URL rides the transport.
-func newEndpointClient(ep RPCEndpoint) *rpc.Client {
+// the endpoint's origin; the full URL rides the transport. Requests never
+// follow redirects and never bypass the policy's dialer through an env proxy.
+func newEndpointClient(ep RPCEndpoint, policy httpx.Policy) *rpc.Client {
 	httpClient := &http.Client{
-		Timeout:   rpcHTTPTimeout,
-		Transport: &secretURLTransport{base: newRPCHTTPTransport(), target: ep.target},
+		Timeout:       rpcHTTPTimeout,
+		Transport:     &secretURLTransport{base: newRPCHTTPTransport(policy), target: ep.target},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return rpc.NewWithCustomRPCClient(jsonrpc.NewClientWithOpts(ep.URL, &jsonrpc.RPCClientOpts{HTTPClient: httpClient}))
 }

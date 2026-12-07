@@ -1,0 +1,108 @@
+import postcss, { type Plugin, type Rule } from "postcss"
+
+// Every styled element is inside a scope root, dialog portals included.
+const SCOPE_ROOT = ".orba"
+
+function removeCascadeLayers(): Plugin {
+  return {
+    postcssPlugin: "billing-admin-remove-layers",
+    Once(root) {
+      root.walkAtRules("layer", (rule) => {
+        if (rule.nodes) {
+          rule.replaceWith(...rule.nodes)
+          return
+        }
+
+        rule.remove()
+      })
+    },
+  }
+}
+
+function isKeyframeStep(rule: Rule): boolean {
+  const parent = rule.parent
+  return parent?.type === "atrule" && /keyframes$/i.test(parent.name)
+}
+
+function alreadyScoped(selector: string): boolean {
+  return (
+    selector === SCOPE_ROOT ||
+    selector.startsWith(`${SCOPE_ROOT}.`) ||
+    selector.startsWith(`${SCOPE_ROOT}[`) ||
+    selector.startsWith(`${SCOPE_ROOT}:`) ||
+    selector.startsWith(`${SCOPE_ROOT} `) ||
+    selector.startsWith(`${SCOPE_ROOT}-`)
+  )
+}
+
+function sameElementSelector(selector: string): string | undefined {
+  if (selector === "*") return SCOPE_ROOT
+  if (selector.startsWith("*:")) {
+    return `${SCOPE_ROOT}${selector.slice(1)}`
+  }
+  if (selector.startsWith(".") || selector.startsWith("[")) {
+    return `${SCOPE_ROOT}${selector}`
+  }
+  if (/^::?(before|after|backdrop)$/.test(selector)) {
+    return `${SCOPE_ROOT}${selector}`
+  }
+  return undefined
+}
+
+function scopeSelectors(): Plugin {
+  return {
+    postcssPlugin: "billing-admin-scope-selectors",
+    Once(root) {
+      root.walkRules((rule) => {
+        if (isKeyframeStep(rule)) return
+
+        const scoped = rule.selectors.flatMap((selector) => {
+          if ([":root", ":host", "html", "body"].includes(selector)) {
+            return [SCOPE_ROOT]
+          }
+          if (alreadyScoped(selector)) return [selector]
+
+          const selectors = [`${SCOPE_ROOT} ${selector}`]
+          const sameElement = sameElementSelector(selector)
+          if (sameElement) selectors.push(sameElement)
+          return selectors
+        })
+
+        rule.selectors = [...new Set(scoped)]
+      })
+    },
+  }
+}
+
+function namespaceTailwindInternals(): Plugin {
+  return {
+    postcssPlugin: "billing-admin-namespace-tailwind-internals",
+    Once(root) {
+      root.walkAtRules((rule) => {
+        if (/keyframes$/i.test(rule.name) && !rule.params.startsWith("orba-")) {
+          rule.params = `orba-${rule.params}`
+        }
+        rule.params = rule.params.replaceAll("--tw-", "--orba-tw-")
+      })
+      root.walkDecls((declaration) => {
+        declaration.prop = declaration.prop.replaceAll("--tw-", "--orba-tw-")
+        declaration.value = declaration.value
+          .replaceAll("--tw-", "--orba-tw-")
+          .replace(/(?<!-)\b(spin|pulse|enter|exit)\b(?!-)/g, "orba-$1")
+      })
+    },
+  }
+}
+
+/**
+ * Turns Tailwind's global library output into admin-owned `.orba` scoped CSS.
+ */
+export async function isolateCss(css: string): Promise<string> {
+  const result = await postcss([
+    removeCascadeLayers(),
+    scopeSelectors(),
+    namespaceTailwindInternals(),
+  ]).process(css, { from: undefined })
+
+  return result.css
+}

@@ -8,55 +8,65 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// UsageStreamID names one gate's usage stream, its session with OpenRails:
+// GateSessionID names one gate's session with OpenRails:
 // the gate picks the UUID when it starts.
-type UsageStreamID uuid.UUID
+type GateSessionID uuid.UUID
 
-const usageStreamIDPrefix = "ust_"
+const gateSessionIDPrefix = "gs_"
 
-func ParseUsageStreamID(s string) (UsageStreamID, error) {
-	u, err := parsePrefixedID("usage stream", usageStreamIDPrefix, s)
-	return UsageStreamID(u), err
+func ParseGateSessionID(s string) (GateSessionID, error) {
+	u, err := parsePrefixedID("gate session", gateSessionIDPrefix, s)
+	return GateSessionID(u), err
 }
-func (id UsageStreamID) UUID() uuid.UUID { return uuid.UUID(id) }
-func (id UsageStreamID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
-func (id UsageStreamID) String() string  { return formatPrefixedID(usageStreamIDPrefix, uuid.UUID(id)) }
-func (id UsageStreamID) MarshalText() ([]byte, error) {
+func (id GateSessionID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id GateSessionID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
+func (id GateSessionID) String() string  { return formatPrefixedID(gateSessionIDPrefix, uuid.UUID(id)) }
+func (id GateSessionID) MarshalText() ([]byte, error) {
 	return []byte(id.String()), nil
 }
-func (id *UsageStreamID) UnmarshalText(text []byte) error {
-	parsed, err := ParseUsageStreamID(string(text))
+func (id *GateSessionID) UnmarshalText(text []byte) error {
+	parsed, err := ParseGateSessionID(string(text))
 	*id = parsed
 	return err
 }
 
 // Bounds of one SyncUsage call beyond its events (MaxUsageEvents,
 // MaxUsageEventBytes): a request body of at most MaxSyncBodyBytes with its
-// holds and views.
+// holds and views, and a reply of at most MaxSyncResponseBytes.
+//
+// A reply carries its stream, gates and the refusal of each refused event
+// whole; views take what they leave. A view that would take the reply past
+// MaxSyncResponseBytes is answered null with every one after it, and asked
+// again by the next sync, as when the sync's time runs out: views never
+// crowd out the events' answer. 4 MiB holds MaxSyncViews views of a balance
+// and a metered price (about 1 KB each) beside a full batch's refusals of
+// ordinary ids (about 2 MB); views of many allowance lines (each about
+// 0.5 KB) take several syncs.
 const (
-	MaxSyncBodyBytes = 8 << 20
-	MaxSyncViews     = 1000
-	MaxSyncHolds     = 10_000
+	MaxSyncBodyBytes     = 8 << 20
+	MaxSyncResponseBytes = 4 << 20
+	MaxSyncViews         = 1000
+	MaxSyncHolds         = 10_000
 )
 
-// SyncUsageParams is one sync of a gate's usage stream, its session: the
+// SyncUsageParams is one sync of a gate's session: the
 // events it stores, its usage holds, and the views it asks for. The first
-// sync under a new StreamID creates the stream (its id must be a UUIDv7 no
+// sync under a new SessionID creates the session (its id must be a UUIDv7 no
 // older than the replay horizon); every later one renews it, until one with
 // Close: that sync stores its events, clears its usage holds and ends it.
-// Events sent on a closed stream are still stored. A process resending an
-// earlier stream's events sends Close.
+// Events sent on a closed session are still stored. A process resending an
+// earlier session's events sends Close.
 type SyncUsageParams struct {
-	StreamID UsageStreamID `json:"stream_id"`
-	Events   []UsageEvent  `json:"events"`
-	// Holds replace the stream's last holds; null or empty clears them.
+	SessionID GateSessionID `json:"session_id"`
+	Events    []UsageEvent  `json:"events"`
+	// Holds replace the session's last holds; null or empty clears them.
 	Holds []UsageHold  `json:"holds"`
 	Views []ViewParams `json:"views"`
 	Close bool         `json:"close,omitempty"`
 	// Resend says an earlier attempt of some of the events may have reached
 	// the event store: it was sent, and its outcome is unknown. Such a sync
 	// finds those copies by the events' ids and answers each as its first
-	// copy says; a first send stores without looking. An event the stream
+	// copy says; a first send stores without looking. An event the session
 	// could first have sent longer ago than the store keeps raw events (less
 	// a day) is refused usage_expired.
 	Resend bool `json:"resend,omitempty"`
@@ -74,22 +84,21 @@ type UsageHold struct {
 	// Allowance is "balance", a declared allowance or a spend window's key;
 	// Unit is its unit (the balance's currency), which Amount counts in:
 	// micro-units of a named meter's unit, native units of a currency.
-	Allowance string `json:"allowance"`
-	Unit      string `json:"unit"`
-	Amount    int64  `json:"amount,string"`
+	Allowance string          `json:"allowance"`
+	Unit      string          `json:"unit"`
+	Amount    catalog.Decimal `json:"amount"`
 }
 
 // ViewParams names a customer and the invoker attributes of its requests, as
 // AdmitParams names them, whose view a sync answers. EventType is null for
 // requests that state an amount.
 type ViewParams struct {
-	CustomerID  CustomerID       `json:"customer_id"`
-	Invoker     string           `json:"invoker"`
-	InvokerType InvokerType      `json:"invoker_type"`
-	Roles       []uuid.UUID      `json:"roles"`
-	Resource    *string          `json:"resource"`
-	Currency    catalog.Currency `json:"currency"`
-	EventType   *string          `json:"event_type"`
+	CustomerID CustomerID       `json:"customer_id"`
+	Invoker    string           `json:"invoker"`
+	Roles      []uuid.UUID      `json:"roles"`
+	Resource   *string          `json:"resource"`
+	Currency   catalog.Currency `json:"currency"`
+	EventType  *string          `json:"event_type"`
 }
 
 // SyncUsageResult answers a sync: the stream, the events it refused (every
@@ -100,7 +109,7 @@ type ViewParams struct {
 // customer, currency and event type named, and how many of the merchant's
 // streams are live.
 type SyncUsageResult struct {
-	Stream        UsageStream         `json:"stream"`
+	Session       GateSession         `json:"session"`
 	Refused       []UsageEventRefusal `json:"refused"`
 	Views         []View              `json:"views"`
 	AllowanceSets []*AllowanceSet     `json:"allowance_sets"`
@@ -109,6 +118,10 @@ type SyncUsageResult struct {
 	RefusedViews []ViewRefusal `json:"refused_views"`
 	Pricing      []ViewPricing `json:"pricing"`
 	Gates        int           `json:"gates"`
+	// UnitScales gives the declared decimal scale (0..6) of each merchant unit
+	// appearing in this sync's views so remote gates convert unit decimals
+	// without extra lookups.
+	UnitScales map[string]int `json:"unit_scales,omitempty"`
 }
 
 // ViewRefusal is one refused ViewParams, by its index in Views: Status is
@@ -119,11 +132,11 @@ type ViewRefusal struct {
 	Error  *ErrorDetails `json:"error"`
 }
 
-// UsageStream is a reporter's usage stream: it is live until ExpiresAt
-// unless its reporter syncs again. A closed stream's ExpiresAt is when it
+// GateSession is a reporter's gate session: it is live until ExpiresAt
+// unless its reporter syncs again. A closed session's ExpiresAt is when it
 // closed.
-type UsageStream struct {
-	ID        UsageStreamID `json:"id"`
+type GateSession struct {
+	ID        GateSessionID `json:"id"`
 	ExpiresAt time.Time     `json:"expires_at"`
 }
 
@@ -144,47 +157,48 @@ type View struct {
 // streams' usage holds claim; Remaining is Capacity − Used − Held (for
 // balance, what the customer may spend before any credit line). Each counts
 // in Unit: micro-units of a named meter's unit, native units of a currency.
-// A first-use window not yet open has none. A null UsagePeriod never resets.
+// A null UsagePeriod never resets.
+// Overage charge includes its meter's usage while every charge allowance on
+// the meter has room, and refuses nothing: what is beyond costs the meter's
+// metered price, and spends balance.
 type ViewAllowance struct {
 	Allowance      string               `json:"allowance"`
 	Meter          string               `json:"meter"`
 	Unit           string               `json:"unit"`
 	UsagePeriod    *catalog.UsagePeriod `json:"usage_period"`
+	Overage        catalog.Overage      `json:"overage"`
 	Overrun        catalog.Overrun      `json:"overrun"`
-	Capacity       int64                `json:"capacity,string"`
-	Used           int64                `json:"used,string"`
-	Held           int64                `json:"held,string"`
-	Remaining      int64                `json:"remaining,string"`
+	Capacity       catalog.Decimal      `json:"capacity"`
+	Used           catalog.Decimal      `json:"used"`
+	Held           catalog.Decimal      `json:"held"`
+	Remaining      catalog.Decimal      `json:"remaining"`
 	WindowStartsAt *time.Time           `json:"window_starts_at"`
 	WindowEndsAt   *time.Time           `json:"window_ends_at"`
 	ResetsAt       *time.Time           `json:"resets_at"`
-	// Next is the window after WindowEndsAt; a null StartsAt opens at the
-	// first use after it (anchor first_use).
+	// Next is the window after WindowEndsAt.
 	Next *ViewWindow `json:"next"`
 	// DrainPerHour is what running charges take from balance each hour.
-	DrainPerHour int64 `json:"drain_per_hour,string"`
+	DrainPerHour catalog.Decimal `json:"drain_per_hour"`
 }
 
 // ViewWindow is an allowance's next window and what it will hold.
 type ViewWindow struct {
-	StartsAt  *time.Time `json:"starts_at"`
-	EndsAt    *time.Time `json:"ends_at"`
-	Remaining int64      `json:"remaining,string"`
+	StartsAt  *time.Time      `json:"starts_at"`
+	EndsAt    *time.Time      `json:"ends_at"`
+	Remaining catalog.Decimal `json:"remaining"`
 }
 
 // AllowanceSet names the allowances claimed by a request after resolving
-// its effective tier and entitlements. SpendRates quotes the view currency
-// in each target currency used by a rated-spend allowance. Its own currency has rate one.
+// its entitlements. SpendRates quotes the view currency in each target
+// currency used by a rated-spend allowance. Its own currency has rate one.
 type AllowanceSet struct {
-	CustomerID       CustomerID         `json:"customer_id"`
-	Currency         catalog.Currency   `json:"currency"`
-	TrustLevel       string             `json:"trust_level"`
-	TrustLevelSource TrustLevelSource   `json:"trust_level_source"`
-	Allowances       []string           `json:"allowances"`
-	SpendRates       map[string]float64 `json:"spend_rates"`
-	CreditLine       int64              `json:"credit_line,string"`
-	BalanceDenyCode  DenyCode           `json:"balance_deny_code"`
-	Refusal          *Refusal           `json:"refusal"`
+	CustomerID      CustomerID         `json:"customer_id"`
+	Currency        catalog.Currency   `json:"currency"`
+	Allowances      []string           `json:"allowances"`
+	SpendRates      map[string]float64 `json:"spend_rates"`
+	CreditLine      catalog.Decimal    `json:"credit_line"`
+	BalanceDenyCode DenyCode           `json:"balance_deny_code"`
+	Refusal         *Refusal           `json:"refusal"`
 }
 
 // ViewPricing is how a gate costs a request of CustomerID's of EventType in
@@ -214,7 +228,7 @@ type ViewCount struct {
 }
 
 // ViewMeteredPrice is a meter as the catalog declares it and the money rate
-// card that prices it; Included counts micro-units, as Price's quantities do.
+// card that prices it; Price's quantities count micro-units.
 type ViewMeteredPrice struct {
 	Currency      catalog.Currency    `json:"currency,omitempty"`
 	PriceID       PriceID             `json:"price_id,omitzero"`
@@ -224,7 +238,6 @@ type ViewMeteredPrice struct {
 	Aggregation   catalog.Aggregation `json:"aggregation"`
 	Dimensions    map[string]string   `json:"dimensions"`
 	Filter        map[string][]string `json:"filter"`
-	Included      int64               `json:"included,string"`
 	Price         catalog.RatePrice   `json:"price"`
 }
 
@@ -233,9 +246,9 @@ type ViewMeteredPrice struct {
 // rounded up to whole PackageSize micro-units (1 but for a package price,
 // whose next package costs its whole amount). Cell is null without a matrix.
 type PriceBound struct {
-	Meter       string  `json:"meter"`
-	Cell        *string `json:"cell"`
-	UnitAmount  int64   `json:"unit_amount,string"`
-	DivideBy    int64   `json:"divide_by,string"`
-	PackageSize int64   `json:"package_size,string"`
+	Meter       string          `json:"meter"`
+	Cell        *string         `json:"cell"`
+	UnitAmount  catalog.Decimal `json:"unit_amount"`
+	DivideBy    catalog.Decimal `json:"divide_by"`
+	PackageSize catalog.Decimal `json:"package_size"`
 }

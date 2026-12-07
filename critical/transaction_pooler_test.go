@@ -22,8 +22,9 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -185,7 +186,7 @@ func TestTransactionPooler(t *testing.T) {
 	t.Run("OR-J04-S86/behind-pgbouncer-each-statement-runs-as-its-merchant-and-no-setting-survives-its-transaction", func(t *testing.T) {
 		w := newWorld(t, behindPgBouncer(t))
 		catalogFromFile(t, w)
-		database := embedded.Graph(w.engine).Runtime.DB
+		database := internalengine.Graph(w.engine).Runtime.DB
 		merchants := []billing.MerchantID{w.alpha.MerchantID(), w.beta.MerchantID()}
 
 		// Statements, transactions and committed custody of two merchants at
@@ -246,7 +247,7 @@ func TestTransactionPooler(t *testing.T) {
 			prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), client, "ListPrices", billing.PriceListParams{ProductID: products.Items[0].ID})
 			require.NoError(t, err)
 			require.Len(t, prices.Items, 1)
-			require.Equal(t, int64((i+1)*10_000_000), prices.Items[0].UnitAmount)
+			require.Equal(t, decUSD(int64((i+1)*10_000_000)), prices.Items[0].UnitAmount)
 		}
 		requireNoSettingSurvives(t)
 	})
@@ -385,15 +386,15 @@ func TestTransactionPooler(t *testing.T) {
 		for status := range statuses {
 			counts[status]++
 		}
-		require.Equal(t, len(r.grants), counts[http.StatusNoContent]+counts[http.StatusTooManyRequests], "%v", counts)
-		require.LessOrEqual(t, counts[http.StatusNoContent], 2, "the merchant's quota admits at most two")
-		var active []billing.ProductAccessGrant
+		require.Equal(t, len(r.grants), counts[http.StatusOK]+counts[http.StatusTooManyRequests], "%v", counts)
+		require.LessOrEqual(t, counts[http.StatusOK], 2, "the merchant's quota admits at most two")
+		var active []billing.EntitlementGrant
 		for _, grant := range r.grants {
 			if destructiveAccess(t, r.authorityWorld, grant.ID).RevokedAt == nil {
 				active = append(active, grant)
 			}
 		}
-		require.Len(t, active, len(r.grants)-counts[http.StatusNoContent], "each answer matches its grant")
+		require.Len(t, active, len(r.grants)-counts[http.StatusOK], "each answer matches its grant")
 		// The burst tripped the merchant once, and the trip holds its day
 		// whatever the hour's count: a revoke that would fit is refused too.
 		hold := onlyTrip(t, r.alpha)
@@ -404,14 +405,14 @@ func TestTransactionPooler(t *testing.T) {
 		// A person's reset restarts the hour just after its instant, forgiving
 		// what that instant holds: a minute on, one by one, exactly two fit and
 		// the next trips the merchant again.
-		reviewer, err := r.alpha.ActingFor(holdReviewer)
+		reviewer, err := embedded.ActingFor(r.alpha, holdReviewer)
 		require.NoError(t, err)
 		_, err = invoke[*billing.Incident](t.Context(), reviewer, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed the burst"})
 		require.NoError(t, err)
 		r.clock.Advance(time.Minute)
 		admitted := 0
 		for _, grant := range append(active, destructiveAccesses(t, r.authorityWorld, 3, "pooled-access")...) {
-			if status, _, raw = r.revoke(t, grant); status != http.StatusNoContent {
+			if status, _, raw = r.revoke(t, grant); status != http.StatusOK {
 				break
 			}
 			admitted++
@@ -423,7 +424,7 @@ func TestTransactionPooler(t *testing.T) {
 
 	t.Run("OR-J04-S89/behind-pgbouncer-without-prepared-statements-no-statement-fails-and-a-preparing-pool-is-refused", func(t *testing.T) {
 		w := newWorld(t, behindPgBouncer(t))
-		database := embedded.Graph(w.engine).Runtime.DB
+		database := internalengine.Graph(w.engine).Runtime.DB
 
 		// Many clients reuse a handful of statements over four server
 		// connections: a statement prepared on one would be missing on the
@@ -459,7 +460,7 @@ func TestTransactionPooler(t *testing.T) {
 		defer preparing.Close()
 		refused := w.cfg
 		refused.Database.Schema = criticalSchema()
-		_, err = openrails.New(t.Context(), refused, openrails.Deps{Postgres: preparing, PostgresSession: w.deps.PostgresSession, Clock: w.clock, FXTransport: fixedFX(t)})
+		_, err = embedded.New(t.Context(), refused, embedded.Deps{Postgres: preparing, PostgresSession: w.deps.PostgresSession, Clock: w.clock, FXTransport: fixedFX(t)})
 		require.Error(t, err)
 		require.True(t, strings.Contains(err.Error(), "DefaultQueryExecMode"), err.Error())
 		requireNoSettingSurvives(t)

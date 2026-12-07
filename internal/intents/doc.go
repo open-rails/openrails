@@ -2,7 +2,7 @@
 // provider mutation (NMI sales, deletes and vault writes, NMI and Stripe
 // refunds, manual rebills, invoice collections, tier changes, CCBill cancels,
 // payment-method swaps, Solana pulls, Stripe payment-method domains) is first
-// a provider_intents row with immutable terms, an idempotency key, an origin
+// an actions row with immutable terms, an idempotency key, an origin
 // and a relevance window, committed atomically with its River job
 // (openrails.provider_operation). The job claims it under a lease, rechecks
 // relevance, gates on mode and origin (user and admin run under limited,

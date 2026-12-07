@@ -127,11 +127,13 @@ export const isLive = (s: Subscription) =>
 
 /** Future billing has stopped or cancellation is scheduled. */
 export const isEnding = (s: Subscription) =>
-  isLive(s) && (!!s.cancel_scheduled || s.status === "canceled")
+  isLive(s) &&
+  (!!s.cancel_at_period_end || !!s.cancel_scheduled || s.status === "canceled")
 
 /** A subscription OpenRails could move to another plan of its tier group. */
 export const changeable = (s: Subscription) =>
   (s.status === "active" || s.status === "past_due") &&
+  !s.cancel_at_period_end &&
   !s.cancel_scheduled &&
   !s.cancel_portal_url &&
   !!s.product?.tier_group
@@ -143,16 +145,23 @@ const TONE: Record<string, StatusTone> = {
   succeeded: "success",
   paid: "success",
   default: "neutral",
+  draft: "neutral",
+  open: "warning",
   pending: "warning",
   past_due: "warning",
   awaiting_method: "warning",
   cancel_scheduled: "warning",
   expiring_soon: "warning",
   needs_attention: "warning",
+  requires_reconsent: "warning",
   partially_refunded: "neutral",
   failed: "destructive",
   expired: "destructive",
+  uncollectible: "destructive",
   canceled: "neutral",
+  void: "neutral",
+  ended: "neutral",
+  revoked: "neutral",
   refunded: "neutral",
 }
 

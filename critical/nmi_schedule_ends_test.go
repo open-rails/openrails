@@ -13,8 +13,8 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
@@ -82,7 +82,7 @@ func (n *nmiEnds) dunToEnd(t *testing.T, fleet *river.Client[pgx.Tx]) {
 func (n *nmiEnds) intents(t *testing.T, intentType, status string) int {
 	t.Helper()
 	var count int
-	require.NoError(t, n.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{n.a.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, n.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{n.a.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = $3 AND ($4 = '' OR status = $4)",
 		n.a.alpha.MerchantID().UUID(), n.sub.ID.UUID(), intentType, status).Scan(&count))
 	return count
@@ -100,10 +100,10 @@ func (n *nmiEnds) restart(t *testing.T, fleet *river.Client[pgx.Tx], connected b
 	require.NoError(t, fleet.StopAndCancel(ctx))
 	require.NoError(t, n.a.engine.Close(t.Context()))
 	m := cfgMerchant(n.a.cfg, "alpha")
-	m.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest}.PSPConfig()}
+	m.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest}.PSPConfig()}
 	setCfgMerchant(&n.a.cfg, "alpha", m)
 	var err error
-	n.a.engine, err = openrails.New(t.Context(), n.a.cfg, n.a.deps)
+	n.a.engine, err = embedded.New(t.Context(), n.a.cfg, n.a.deps)
 	require.NoError(t, err)
 	n.a.applyAllowances()
 	n.a.alpha, err = declaredMerchant(n.a.engine, "alpha")

@@ -140,7 +140,11 @@ func verifySolanaCatalogReference(ctx context.Context, plan *recurring.PlanServi
 	if err != nil {
 		return nil, err
 	}
-	amount, err := solanamodule.FiatMicrosToBaseUnitsAtPeg(moneyutil.Micros(req.UnitAmount), token, decimals)
+	unitAmount, err := moneyutil.ParseMoney(string(req.Currency), req.UnitAmount)
+	if err != nil {
+		return nil, apperr.Invalidf("unit_amount: %v", err)
+	}
+	amount, err := solanamodule.FiatMicrosToBaseUnitsAtPeg(moneyutil.Micros(unitAmount), token, decimals)
 	if err != nil {
 		return nil, err
 	}

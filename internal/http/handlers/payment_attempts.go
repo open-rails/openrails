@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -46,7 +48,12 @@ func ListPaymentAttempts(r *httprequest.Request) {
 			r.InternalError("payment attempts could not be listed", err)
 			return
 		}
-		r.SuccessJSON(withAttemptContacts(r, pagination.Map(billing.ListPage[gen.BillingPaymentAttempt]{Items: rows}, paymentAttemptToAPI)))
+		out, err := pagination.MapErr(billing.ListPage[gen.BillingPaymentAttempt]{Items: rows}, paymentAttemptToAPI)
+		if err != nil {
+			r.InternalError("failed to show payment attempts", err)
+			return
+		}
+		r.SuccessJSON(withAttemptContacts(r, out))
 		return
 	}
 	params := gen.ListPaymentAttemptsParams{
@@ -54,7 +61,7 @@ func ListPaymentAttempts(r *httprequest.Request) {
 		ResponseCodes: filled(query.ResponseCode), CardEntries: filled(query.CardEntry), Sources: filled(query.Source), ObservedVias: filled(query.ObservedVia),
 		AvsResults: filled(query.AVSResult), CvvResults: filled(query.CVVResult), PspID: idOf(query.PSPID), CustomerID: idOf(query.CustomerID),
 		PaymentID: idOf(query.PaymentID), InvoiceID: idOf(query.InvoiceID), SubscriptionID: idOf(query.SubscriptionID), RenewalDueAt: timeutil.Instant(query.RenewalDueAt),
-		TransactionIds: filled(query.TransactionID), Since: timeutil.Instant(query.Since), Until: timeutil.Instant(query.Until),
+		TransactionIds: filled(query.TransactionID), Since: timeutil.Instant(query.From), Until: timeutil.Instant(query.To),
 	}
 	limit, ok := keyset(r, query.PageRequest, &params.AfterAt, &params.AfterID)
 	if !ok {
@@ -67,7 +74,12 @@ func ListPaymentAttempts(r *httprequest.Request) {
 		return
 	}
 	page := pagination.Cut(rows, limit, func(a gen.BillingPaymentAttempt) any { return pagination.TimeID{At: a.AttemptedAt, ID: a.ID} })
-	r.SuccessJSON(withAttemptContacts(r, pagination.Map(page, paymentAttemptToAPI)))
+	out, err := pagination.MapErr(page, paymentAttemptToAPI)
+	if err != nil {
+		r.InternalError("failed to show payment attempts", err)
+		return
+	}
+	r.SuccessJSON(withAttemptContacts(r, out))
 }
 
 // withAttemptContacts names each attempt's customer by its directory
@@ -106,7 +118,12 @@ func GetPaymentAttempt(r *httprequest.Request) {
 		r.InternalError("payment attempt could not be read", err)
 		return
 	}
-	r.JSON(http.StatusOK, paymentAttemptToAPI(row))
+	out, err := paymentAttemptToAPI(row)
+	if err != nil {
+		r.InternalError("failed to show the payment attempt", err)
+		return
+	}
+	r.JSON(http.StatusOK, out)
 }
 
 // An engine renewal nothing attempted by its deadline is listed as missed.
@@ -117,7 +134,7 @@ var (
 
 // ListRenewals lists the merchant's renewals, latest due first.
 //
-//	GET /admin/renewals?owner&first_outcome&miss_reason&outcome&psp_id&subscription_id&due_since&due_until&limit&offset
+//	GET /admin/renewals?owner&first_outcome&miss_reason&outcome&psp_id&subscription_id&due_from&due_to&limit&cursor
 //
 // A text filter takes one value or a comma-separated list.
 func ListRenewals(r *httprequest.Request) {
@@ -152,7 +169,12 @@ func ListRenewals(r *httprequest.Request) {
 		}
 		page := billing.ListPage[billing.Renewal]{Items: []billing.Renewal{}}
 		for _, row := range rows {
-			if renewal := renewalToAPI(row); named[renewal.ID.String()] {
+			renewal, err := renewalToAPI(row)
+			if err != nil {
+				r.InternalError("failed to show renewals", err)
+				return
+			}
+			if named[renewal.ID.String()] {
 				page.Items = append(page.Items, renewal)
 			}
 		}
@@ -169,7 +191,7 @@ func ListRenewals(r *httprequest.Request) {
 	now := r.Clock.Now()
 	params := gen.ListRenewalsParams{
 		MerchantID: mid, Now: now, EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline, Owners: filled(query.Owner), FirstOutcomes: filled(query.FirstOutcome), MissReasons: filled(query.MissReason), Outcomes: outcomes,
-		PspID: idOf(query.PSPID), DueSince: timeutil.Instant(query.DueSince), DueUntil: timeutil.Instant(query.DueUntil),
+		PspID: idOf(query.PSPID), DueSince: timeutil.Instant(query.DueFrom), DueUntil: timeutil.Instant(query.DueTo),
 	}
 	if !query.SubscriptionID.IsZero() {
 		params.SubscriptionIds = []uuid.UUID{query.SubscriptionID.UUID()}
@@ -185,7 +207,12 @@ func ListRenewals(r *httprequest.Request) {
 		return
 	}
 	page := pagination.Cut(rows, limit, func(c gen.ListRenewalsRow) any { return pagination.TimeID{At: c.DueAt, ID: c.SubscriptionID} })
-	r.SuccessJSON(pagination.Map(page, renewalToAPI))
+	out, err := pagination.MapErr(page, renewalToAPI)
+	if err != nil {
+		r.InternalError("failed to show renewals", err)
+		return
+	}
+	r.SuccessJSON(out)
 }
 
 // GetRenewal reads one renewal with its attempts, oldest first.
@@ -221,10 +248,19 @@ func GetRenewal(r *httprequest.Request) {
 		r.InternalError("renewal attempts could not be read", err)
 		return
 	}
-	out := renewalToAPI(rows[0])
+	out, err := renewalToAPI(rows[0])
+	if err != nil {
+		r.InternalError("failed to show the renewal", err)
+		return
+	}
 	out.Attempts = make([]billing.PaymentAttempt, 0, len(attempts))
 	for _, a := range attempts {
-		out.Attempts = append(out.Attempts, paymentAttemptToAPI(a))
+		attempt, err := paymentAttemptToAPI(a)
+		if err != nil {
+			r.InternalError("failed to show the renewal", err)
+			return
+		}
+		out.Attempts = append(out.Attempts, attempt)
 	}
 	r.JSON(http.StatusOK, out)
 }
@@ -242,7 +278,18 @@ func readScope(r *httprequest.Request) (uuid.UUID, bool) {
 	return mid.UUID(), true
 }
 
-func paymentAttemptToAPI(a gen.BillingPaymentAttempt) billing.PaymentAttempt {
+// paymentAttemptToAPI is an attempt on the wire. One that names no currency
+// charged nothing.
+func paymentAttemptToAPI(a gen.BillingPaymentAttempt) (billing.PaymentAttempt, error) {
+	amount := catalog.Decimal("0")
+	if a.Currency != nil {
+		var err error
+		if amount, err = moneyutil.FormatMoney(a.Amount, *a.Currency); err != nil {
+			return billing.PaymentAttempt{}, err
+		}
+	} else if a.Amount != 0 {
+		return billing.PaymentAttempt{}, fmt.Errorf("payment attempt %s has an amount and no currency", a.ID)
+	}
 	out := billing.PaymentAttempt{
 		ID: billing.PaymentAttemptID(a.ID), Kind: a.Kind, Owner: a.Owner, CardEntry: a.CardEntry,
 		Source: a.Source, ObservedVia: a.ObservedVia, Outcome: billing.AttemptOutcome(a.Outcome), DeclineCause: billing.DeclineCause(normalize.FromPtr(a.DeclineCause)), Reason: billing.DeclineReason(normalize.FromPtr(a.Reason)),
@@ -250,7 +297,7 @@ func paymentAttemptToAPI(a gen.BillingPaymentAttempt) billing.PaymentAttempt {
 		IssuerCode: normalize.FromPtr(a.IssuerCode), IssuerText: normalize.FromPtr(a.IssuerText), AdviceCode: normalize.FromPtr(a.AdviceCode), NetworkAdviceCode: normalize.FromPtr(a.NetworkAdviceCode), AVSResult: normalize.FromPtr(a.AvsResult),
 		CVVResult: normalize.FromPtr(a.CvvResult), Card: models.CardFromColumns(a.CardBrand, a.CardLast4, nil, nil).Details(),
 		CardBIN: normalize.FromPtr(a.CardBin), TokenType: normalize.FromPtr(a.TokenType), TransactionID: normalize.FromPtr(a.TransactionID),
-		Rail: billing.Rail(a.Rail), PSPID: billing.PSPID(a.PspID), CustomerID: billing.CustomerID(a.CustomerID), Amount: a.Amount, Currency: catalog.Currency(normalize.FromPtr(a.Currency)),
+		Rail: billing.Rail(a.Rail), PSPID: billing.PSPID(a.PspID), CustomerID: billing.CustomerID(a.CustomerID), Amount: amount, Currency: catalog.Currency(normalize.FromPtr(a.Currency)),
 		AttemptedAt: a.AttemptedAt,
 	}
 	if a.InvoiceID != nil {
@@ -275,17 +322,21 @@ func paymentAttemptToAPI(a gen.BillingPaymentAttempt) billing.PaymentAttempt {
 		out.MandateID = &id
 	}
 	out.SentInitialTransactionID = normalize.FromPtr(a.SentInitialTransactionID)
-	return out
+	return out, nil
 }
 
-func renewalToAPI(c gen.ListRenewalsRow) billing.Renewal {
+func renewalToAPI(c gen.ListRenewalsRow) (billing.Renewal, error) {
+	amount, err := moneyutil.FormatMoney(c.Amount, c.Currency)
+	if err != nil {
+		return billing.Renewal{}, err
+	}
 	out := billing.Renewal{
 		ID: billing.NewRenewalID(billing.SubscriptionID(c.SubscriptionID), c.DueAt), SubscriptionID: billing.SubscriptionID(c.SubscriptionID),
-		CustomerID: billing.CustomerID(c.CustomerID), PSPID: billing.PSPID(c.PspID), Rail: billing.Rail(c.Rail), Owner: c.Owner, DueAt: c.DueAt, Amount: c.Amount,
+		CustomerID: billing.CustomerID(c.CustomerID), PSPID: billing.PSPID(c.PspID), Rail: billing.Rail(c.Rail), Owner: c.Owner, DueAt: c.DueAt, Amount: amount,
 		Currency: catalog.Currency(c.Currency), FirstOutcome: c.FirstOutcome, MissedAt: c.MissedAt, MissReason: normalize.FromPtr(c.MissReason),
 		CollectedAt: c.WonAt, RecoveredBy: c.RecoveredBy, ClosesAt: c.ClosedAt, Outcome: c.Outcome,
 	}
-	return out
+	return out, nil
 }
 
 // filled is a comma-separated filter's values without empty ones; nil

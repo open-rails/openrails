@@ -8,11 +8,13 @@ function watch(page: Page) {
     (method === "POST" && path.endsWith("/confirm")) ||
     (method === "GET" && /\/v1\/me\/invoices\/[^/]+$/.test(path))
   page.on("request", (request) => {
-    const path = new URL(request.url()).pathname
+    const url = new URL(request.url())
+    const path = url.pathname
     const key = request.headers()["idempotency-key"] ?? ""
     if (request.method() === "POST" && path.endsWith("/pay")) seen.pays.push(key)
     if (request.method() === "POST" && path.endsWith("/confirm")) seen.confirms++
-    if (request.method() === "GET" && path.endsWith("/collection")) seen.attempts.push(key)
+    if (request.method() === "GET" && path.endsWith("/payment-intent"))
+      seen.attempts.push(url.searchParams.get("idempotency_key") ?? "")
     if (request.method() === "GET" && /\/v1\/me\/invoices\/[^/]+$/.test(path)) seen.reads++
     if (read(request.method(), path)) seen.most = Math.max(seen.most, ++seen.inflight)
   })

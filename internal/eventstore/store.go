@@ -55,22 +55,35 @@ type Migration struct {
 
 var migrationName = regexp.MustCompile(`^(\d{4})_[a-z0-9_]+\.sql$`)
 
-// Migrations are the embedded migrations in order.
+// Chain is this build's migration files.
+func Chain() fs.FS {
+	chain, _ := fs.Sub(migrationFiles, "migrations") // a valid directory name never fails
+	return chain
+}
+
+// Migrations are this build's migrations in order.
 func Migrations() ([]Migration, error) {
-	names, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	return loadMigrations(Chain())
+}
+
+// loadMigrations reads chain's NNNN_name.sql files in order, one per version.
+func loadMigrations(chain fs.FS) ([]Migration, error) {
+	names, err := fs.Glob(chain, "*.sql")
 	if err != nil {
 		return nil, err
 	}
 	slices.Sort(names)
 	out := make([]Migration, 0, len(names))
-	for _, path := range names {
-		name := strings.TrimPrefix(path, "migrations/")
+	for _, name := range names {
 		m := migrationName.FindStringSubmatch(name)
 		if m == nil {
 			return nil, fmt.Errorf("eventstore: migration %s is not NNNN_name.sql", name)
 		}
 		version, _ := strconv.ParseUint(m[1], 10, 32)
-		body, err := migrationFiles.ReadFile(path)
+		if n := len(out); n > 0 && out[n-1].Version == uint32(version) {
+			return nil, fmt.Errorf("eventstore: migrations %s and %s share version %d", out[n-1].Name, name, version)
+		}
+		body, err := fs.ReadFile(chain, name)
 		if err != nil {
 			return nil, err
 		}
@@ -139,6 +152,11 @@ func (s *Store) markDown() {
 // (Config.ClickHouse.EventsKeptDays).
 const DefaultEventsKeptDays = 7
 
+// DefaultRawEventsKeptDays is the minimum retention of decoupled
+// raw_usage_events and the usage_events_by_id lookup index so deduplication
+// and QueryMeter anti-joins always cover raw_usage_events' full lifetime.
+const DefaultRawEventsKeptDays = 30
+
 // Usage is counted by ingest window: RollupWindow of the time the store took
 // each copy of an event (ingested_at, ClickHouse's clock). An event counts in
 // the window of its earliest copy, wherever and however late its others
@@ -150,7 +168,7 @@ const DefaultEventsKeptDays = 7
 // are.
 const (
 	RollupWindow  = time.Minute
-	IngestMargin  = time.Minute
+	IngestMargin  = 35 * time.Second
 	RecheckAfter  = time.Hour
 	LedgerKept    = 2 * 24 * time.Hour
 	InsertTimeout = 20 * time.Second
@@ -169,6 +187,8 @@ type Options struct {
 	// Serialize runs the migration holding a lock every process migrating
 	// the database takes (migrate.ClickHouseLock); nil runs it unlocked.
 	Serialize func(ctx context.Context, migrate func() error) error
+	// Chain is the migration files; nil is this build's (Chain).
+	Chain fs.FS
 	// EventsKeptDays is how long raw usage events are kept after ingestion;
 	// 0 is DefaultEventsKeptDays. Migrating sets usage_events' TTL to it.
 	EventsKeptDays int
@@ -188,14 +208,18 @@ func Open(ctx context.Context, conn driver.Conn, database string, opts Options) 
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+	chain := opts.Chain
+	if chain == nil {
+		chain = Chain()
+	}
 	var err error
 	switch {
 	case opts.Validate:
-		err = s.validate(ctx)
+		err = s.validate(ctx, chain)
 	case opts.Serialize != nil:
-		err = opts.Serialize(ctx, func() error { return s.migrate(ctx, logger) })
+		err = opts.Serialize(ctx, func() error { return s.migrate(ctx, logger, chain) })
 	default:
-		err = s.migrate(ctx, logger)
+		err = s.migrate(ctx, logger, chain)
 	}
 	if err != nil {
 		return nil, err
@@ -206,7 +230,7 @@ func Open(ctx context.Context, conn driver.Conn, database string, opts Options) 
 	return s, nil
 }
 
-// Migrate creates or upgrades database on conn: openrails.MigrateClickHouse.
+// Migrate creates or upgrades database on conn: embedded.MigrateClickHouse.
 func Migrate(ctx context.Context, conn driver.Conn, database string, opts Options) error {
 	opts.Validate = false
 	_, err := Open(ctx, conn, database, opts)
@@ -221,6 +245,16 @@ func (s *Store) ID() uuid.UUID { return s.id }
 // reads by invoker reach back to.
 func (s *Store) EventsKept() time.Duration { return time.Duration(s.eventsKept) * 24 * time.Hour }
 
+// RawEventsKeptDays is how many days raw_usage_events and usage_events_by_id
+// are kept: always at least DefaultRawEventsKeptDays (30) and never shorter
+// than EventsKeptDays.
+func (s *Store) RawEventsKeptDays() int { return max(s.eventsKept, DefaultRawEventsKeptDays) }
+
+// RawEventsKept is how long raw_usage_events and usage_events_by_id are kept.
+func (s *Store) RawEventsKept() time.Duration {
+	return time.Duration(s.RawEventsKeptDays()) * 24 * time.Hour
+}
+
 // RequireEventsKept refuses a read of raw usage events from before what the
 // store keeps at now: 400 usage_events_expired. A total that silently lost
 // its start would mislead, so nothing is clamped.
@@ -228,6 +262,17 @@ func (s *Store) RequireEventsKept(now, from time.Time) error {
 	if kept := now.UTC().Add(-s.EventsKept()); from.Before(kept) {
 		return apperr.New(http.StatusBadRequest, billing.CodeUsageEventsExpired,
 			fmt.Sprintf("usage by invoker reads raw usage events, kept %d days: from must be %s or later; group by event_type or meter to read further back",
+				s.eventsKept, kept.Format(time.RFC3339))).WithParam("from")
+	}
+	return nil
+}
+
+// RequireMeterEventsKept refuses a meter dimension query whose window starts
+// before raw usage event retention: 400 usage_events_expired.
+func (s *Store) RequireMeterEventsKept(now, from time.Time) error {
+	if kept := now.UTC().Add(-s.EventsKept()); from.Before(kept) {
+		return apperr.New(http.StatusBadRequest, billing.CodeUsageEventsExpired,
+			fmt.Sprintf("meter queries read raw usage events, kept %d days: from must be %s or later",
 				s.eventsKept, kept.Format(time.RFC3339))).WithParam("from")
 	}
 	return nil
@@ -245,9 +290,95 @@ func Required(what string) error {
 	return apperr.New(http.StatusConflict, billing.CodeEventStoreRequired, what+" needs the event store: the deployment has no ClickHouse (Deps.ClickHouse)")
 }
 
-// resolve names the store's database in a statement.
+// resolve names the store's database in a statement without modifying quoted
+// string literals, quoted identifiers, or SQL comments.
 func (s *Store) resolve(stmt string) string {
-	return strings.ReplaceAll(stmt, databaseToken, "`"+s.database+"`")
+	if !strings.Contains(stmt, databaseToken) {
+		return stmt
+	}
+	replacement := "`" + s.database + "`"
+	var b strings.Builder
+	b.Grow(len(stmt))
+	for i := 0; i < len(stmt); {
+		switch stmt[i] {
+		case '\'':
+			start := i
+			i++
+			for i < len(stmt) {
+				if stmt[i] == '\\' && i+1 < len(stmt) {
+					i += 2
+					continue
+				}
+				if stmt[i] == '\'' {
+					i++
+					if i < len(stmt) && stmt[i] == '\'' {
+						i++
+						continue
+					}
+					break
+				}
+				i++
+			}
+			b.WriteString(stmt[start:i])
+		case '"', '`':
+			quote := stmt[i]
+			start := i
+			i++
+			for i < len(stmt) {
+				if stmt[i] == '\\' && i+1 < len(stmt) {
+					i += 2
+					continue
+				}
+				if stmt[i] == quote {
+					i++
+					if i < len(stmt) && stmt[i] == quote {
+						i++
+						continue
+					}
+					break
+				}
+				i++
+			}
+			b.WriteString(stmt[start:i])
+		case '-':
+			if i+1 < len(stmt) && stmt[i+1] == '-' {
+				start := i
+				for i < len(stmt) && stmt[i] != '\n' {
+					i++
+				}
+				b.WriteString(stmt[start:i])
+				continue
+			}
+			b.WriteByte(stmt[i])
+			i++
+		case '/':
+			if i+1 < len(stmt) && stmt[i+1] == '*' {
+				start := i
+				i += 2
+				for i+1 < len(stmt) && !(stmt[i] == '*' && stmt[i+1] == '/') {
+					i++
+				}
+				if i+1 < len(stmt) {
+					i += 2
+				} else {
+					i = len(stmt)
+				}
+				b.WriteString(stmt[start:i])
+				continue
+			}
+			b.WriteByte(stmt[i])
+			i++
+		default:
+			if strings.HasPrefix(stmt[i:], databaseToken) {
+				b.WriteString(replacement)
+				i += len(databaseToken)
+				continue
+			}
+			b.WriteByte(stmt[i])
+			i++
+		}
+	}
+	return b.String()
 }
 
 // exec runs a statement. Racing replicas both create: the loser of IF NOT
@@ -306,8 +437,8 @@ func (s *Store) applied(ctx context.Context) (map[uint32]string, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) migrate(ctx context.Context, logger *slog.Logger) error {
-	migrations, err := Migrations()
+func (s *Store) migrate(ctx context.Context, logger *slog.Logger, chain fs.FS) error {
+	migrations, err := loadMigrations(chain)
 	if err != nil {
 		return err
 	}
@@ -332,6 +463,15 @@ func (s *Store) migrate(ctx context.Context, logger *slog.Logger) error {
 			if err := s.exec(ctx, stmt); err != nil {
 				return fmt.Errorf("eventstore: migration %s: %w", m.Name, err)
 			}
+			// Raise usage_events_by_id's TTL to EventsKeptDays right after
+			// CREATE TABLE and before the MV/backfill so ClickHouse cannot drop
+			// freshly backfilled parts older than 7 days before keepEvents runs.
+			if s.eventsKept > DefaultEventsKeptDays &&
+				strings.HasPrefix(stmt, "CREATE TABLE IF NOT EXISTS "+databaseToken+".usage_events_by_id") {
+				if err := s.conn.Exec(ctx, s.resolve(fmt.Sprintf("ALTER TABLE {database}.usage_events_by_id MODIFY TTL toDateTime(ingested_at) + INTERVAL %d DAY", s.eventsKept))); err != nil {
+					return fmt.Errorf("eventstore: migration %s: keep usage_events_by_id %d days: %w", m.Name, s.eventsKept, err)
+				}
+			}
 		}
 		if err := s.conn.Exec(ctx, s.resolve(`INSERT INTO {database}.schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)`),
 			m.Version, m.Name, m.Checksum, time.Now().UTC()); err != nil {
@@ -346,9 +486,9 @@ func (s *Store) migrate(ctx context.Context, logger *slog.Logger) error {
 	return s.exec(ctx, fmt.Sprintf("CREATE VIEW IF NOT EXISTS %s.store AS SELECT toUUID('%s') AS id", databaseToken, uuidutil.NewV7()))
 }
 
-// validate refuses a database Migrate has not prepared for this build.
-func (s *Store) validate(ctx context.Context) error {
-	migrations, err := Migrations()
+// validate refuses a database Migrate has not prepared with chain.
+func (s *Store) validate(ctx context.Context, chain fs.FS) error {
+	migrations, err := loadMigrations(chain)
 	if err != nil {
 		return err
 	}
@@ -375,27 +515,68 @@ func eventsTTL(days int) string {
 	return fmt.Sprintf("TTL toDateTime(ingested_at) + toIntervalDay(%d)", days)
 }
 
-// keepEvents sets usage_events' TTL to the deployment's EventsKeptDays.
-// Parts are dropped whole, by day of ingestion.
+// keepEvents sets usage_events' TTL to EventsKeptDays and, once
+// raw_usage_events exists, keeps both raw_usage_events and usage_events_by_id
+// at max(EventsKeptDays, DefaultRawEventsKeptDays) so deduplication never
+// expires before raw telemetry. Parts are dropped whole, by day of ingestion.
 func (s *Store) keepEvents(ctx context.Context, logger *slog.Logger) error {
-	var engine string
-	if err := s.conn.QueryRow(ctx, "SELECT engine_full FROM system.tables WHERE database = "+stringLiteral(s.database)+
-		" AND name = 'usage_events'").Scan(&engine); err != nil {
+	rows, err := s.conn.Query(ctx, "SELECT name, engine_full FROM system.tables WHERE database = "+stringLiteral(s.database)+
+		" AND name IN ('usage_events', 'usage_events_by_id', 'raw_usage_events') ORDER BY name")
+	if err != nil {
 		return fmt.Errorf("eventstore: read usage_events' TTL: %w", err)
 	}
-	want := eventsTTL(s.eventsKept)
-	if strings.Contains(engine, want+" ") || strings.HasSuffix(engine, want) {
-		return nil
+	defer rows.Close()
+	engines := map[string]string{}
+	for rows.Next() {
+		var name, engine string
+		if err := rows.Scan(&name, &engine); err != nil {
+			return fmt.Errorf("eventstore: read usage_events' TTL: %w", err)
+		}
+		engines[name] = engine
 	}
-	if err := s.conn.Exec(ctx, s.resolve(fmt.Sprintf("ALTER TABLE {database}.usage_events MODIFY TTL toDateTime(ingested_at) + INTERVAL %d DAY", s.eventsKept))); err != nil {
-		return fmt.Errorf("eventstore: keep raw usage events %d days: %w", s.eventsKept, err)
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("eventstore: read usage_events' TTL: %w", err)
 	}
-	logger.InfoContext(ctx, "event store: raw usage events are kept", "database", s.database, "days", s.eventsKept)
+	if _, ok := engines["usage_events"]; !ok {
+		return fmt.Errorf("eventstore: read usage_events' TTL: table usage_events not found")
+	}
+	type ttlTarget struct {
+		table string
+		days  int
+	}
+	_, hasRaw := engines["raw_usage_events"]
+	targets := []ttlTarget{
+		{table: "usage_events", days: s.eventsKept},
+		{table: "usage_events_by_id", days: s.eventsKept},
+	}
+	if hasRaw {
+		rawDays := s.RawEventsKeptDays()
+		targets[1].days = rawDays
+		targets = append(targets, ttlTarget{table: "raw_usage_events", days: rawDays})
+	}
+	changed := false
+	for _, target := range targets {
+		engine, ok := engines[target.table]
+		if !ok {
+			continue
+		}
+		want := eventsTTL(target.days)
+		if strings.Contains(engine, want+" ") || strings.HasSuffix(engine, want) {
+			continue
+		}
+		if err := s.conn.Exec(ctx, s.resolve(fmt.Sprintf("ALTER TABLE {database}.%s MODIFY TTL toDateTime(ingested_at) + INTERVAL %d DAY", target.table, target.days))); err != nil {
+			return fmt.Errorf("eventstore: keep %s %d days: %w", target.table, target.days, err)
+		}
+		changed = true
+	}
+	if changed {
+		logger.InfoContext(ctx, "event store: raw usage events are kept", "database", s.database, "days", s.eventsKept, "raw_days", s.RawEventsKeptDays())
+	}
 	return nil
 }
 
 func required(err error) error {
-	return fmt.Errorf("%w; run openrails.MigrateClickHouse before application startup: %w", billing.ErrMigrationsRequired, err)
+	return fmt.Errorf("%w; run embedded.MigrateClickHouse before application startup: %w", billing.ErrMigrationsRequired, err)
 }
 
 func (s *Store) identity(ctx context.Context) (uuid.UUID, error) {

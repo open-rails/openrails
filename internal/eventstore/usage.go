@@ -20,7 +20,6 @@ type UsageOutcome string
 
 const (
 	UsageSucceeded UsageOutcome = "succeeded"
-	UsageFailed    UsageOutcome = "failed"
 	// UsageRefused is an item a sync refused: kept with its code, counted
 	// nowhere.
 	UsageRefused UsageOutcome = "refused"
@@ -32,13 +31,20 @@ const (
 // does not keep, dates the posting intake queues.
 type UsageEvent struct {
 	// EventID is the identity: EventID of (merchant, Source, ID).
-	EventID     uuid.UUID
-	CustomerID  billing.CustomerID
-	Currency    string
-	EventType   string
-	Invoker     string
-	InvokerType string
-	Outcome     UsageOutcome
+	EventID    uuid.UUID
+	CustomerID billing.CustomerID
+	Currency   string
+	EventType  string
+	Invoker    string
+	Outcome    UsageOutcome
+	// Sign is +1 for original and replacement rows (0 defaults to +1) and -1
+	// for compensating reversal rows.
+	Sign int8
+	// Revision is 0 for an original event and >= 1 for amend/void rows.
+	Revision uint32
+	// SupersedesEventID is uuid.Nil for an original event and the root
+	// event_id for amend/void compensating rows.
+	SupersedesEventID uuid.UUID
 	// Refusal is a refused item's error code.
 	Refusal billing.ErrorCode
 	Source  string
@@ -47,16 +53,15 @@ type UsageEvent struct {
 	StreamID       uuid.UUID
 	OccurredAt     time.Time
 	AdmittedAt     time.Time
+	IngestedAt     time.Time
 	PeriodStartsAt time.Time
 	PeriodEndsAt   time.Time
 	// Properties are the event's, as compact JSON.
 	Properties string
-	// Stated is a host-stated amount; Charged and Forgiven split failed usage.
-	Stated   *int64
-	Charged  int64
-	Forgiven int64
-	Charges  []UsageCharge
-	Limits   []UsageLimit
+	// Stated is a host-stated amount: a dynamic price's.
+	Stated  *int64
+	Charges []UsageCharge
+	Limits  []UsageLimit
 }
 
 // UsageCharge is a meter cell of an item under PriceID, the price version in
@@ -72,15 +77,15 @@ type UsageCharge struct {
 
 // UsageLimit is a limit window that counts an item, located at admission.
 type UsageLimit struct {
-	Key            string
-	WindowStartsAt time.Time
-	WindowEndsAt   *time.Time
-	Units          int64
+	Key            string     `json:"key"`
+	WindowStartsAt time.Time  `json:"window_starts_at"`
+	WindowEndsAt   *time.Time `json:"window_ends_at,omitempty"`
+	Units          int64      `json:"units"`
 }
 
 const insertUsage = "INSERT INTO {database}.usage_events (merchant_id, event_id, customer_id, currency, event_type, invoker, " +
-	"invoker_type, outcome, refusal, source, id, stream_id, occurred_at, admitted_at, period_starts_at, " +
-	"properties, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.price_id`, " +
+	"outcome, sign, revision, supersedes_event_id, refusal, source, id, stream_id, occurred_at, admitted_at, period_starts_at, " +
+	"properties, stated, `charges.meter`, `charges.cell`, `charges.price_id`, " +
 	"`charges.quantity`, `charges.stated`, `limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`)"
 
 // InsertUsage has the store take a sync's events, waiting until it has. It
@@ -107,11 +112,15 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 	}
 	defer func() { _ = batch.Abort() }()
 	for _, e := range events {
+		sign := e.Sign
+		if sign == 0 {
+			sign = 1
+		}
 		c := chargeColumns(e.Charges)
 		l := limitColumns(e.Limits)
 		if err := batch.Append(uuid.UUID(mid), e.EventID, uuid.UUID(e.CustomerID), e.Currency, e.EventType, e.Invoker,
-			e.InvokerType, string(e.Outcome), string(e.Refusal), e.Source, e.ID, e.StreamID, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
-			e.PeriodStartsAt.UTC(), e.Properties, e.Stated, e.Charged, e.Forgiven,
+			string(e.Outcome), sign, e.Revision, e.SupersedesEventID, string(e.Refusal), e.Source, e.ID, e.StreamID, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
+			e.PeriodStartsAt.UTC(), e.Properties, e.Stated,
 			c.meter, c.cell, c.price, c.quantity, c.stated, l.key, l.startsAt, l.endsAt, l.units); err != nil {
 			return fmt.Errorf("eventstore: usage event %s: %w", e.EventID, err)
 		}
@@ -122,66 +131,113 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 // StoredSince are those of the events the store took at or after since, each
 // as its earliest copy holds it, by event id: an earlier attempt of a resend,
 // or an earlier copy of the event by any path. The first copy wins whichever
-// customer it names: intake answers such an event as stored. Each event is
-// looked up by its id within the merchant through the by_event projection
-// (merchant, event id), so a lookup reads about one granule per id; since,
-// the earliest such a copy could have been, keeps the read to recent
-// partitions. The ids are asked for storedChunk at a time, so no query
-// outgrows ClickHouse's max_query_size.
+// customer it names: intake answers such an event as stored. Lookups resolve
+// (event_id, customer_id) pairs first by primary key in usage_events_by_id,
+// skipping usage_events completely on misses and reading only matched
+// (customer_id, event_id) tuples by primary key on hits. since, the earliest
+// such a copy could have been, keeps both reads to recent partitions. The ids
+// are asked for storedChunk at a time, so no query outgrows ClickHouse's
+// max_query_size.
 func (s *Store) StoredSince(ctx context.Context, since time.Time, ids []uuid.UUID) (map[uuid.UUID]UsageEvent, error) {
 	out := map[uuid.UUID]UsageEvent{}
 	mid, err := s.merchant(ctx)
 	if err != nil || len(ids) == 0 {
 		return out, err
 	}
+	sinceLit := timeLiteral(since)
 	for chunk := range slices.Chunk(ids, storedChunk) {
 		keys := make([]string, 0, len(chunk))
 		for _, id := range chunk {
 			keys = append(keys, "'"+id.String()+"'")
 		}
-		sql := fmt.Sprintf(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), toString(refusal), source, id, stream_id, occurred_at,
-       admitted_at, period_starts_at, properties, charged, forgiven, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated,
-       limits.key, limits.window_starts_at, limits.window_ends_at, limits.units
-FROM {database}.usage_events
-WHERE merchant_id = %s AND event_id IN (%s) AND ingested_at >= %s
-ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
-			mid, strings.Join(keys, ", "), timeLiteral(since))
-		err := s.query(ctx, "read stored usage", sql, func(rows interface{ Scan(...any) error }) error {
-			var e UsageEvent
-			var customer uuid.UUID
-			var outcome, refusal string
-			var meter, cell []string
-			var price []uuid.UUID
-			var quantity, stated []int64
-			var keys []string
-			var starts []time.Time
-			var ends []*time.Time
-			var units []int64
-			if err := rows.Scan(&e.EventID, &customer, &e.Currency, &e.EventType, &e.Invoker, &outcome, &refusal, &e.Source, &e.ID, &e.StreamID, &e.OccurredAt,
-				&e.AdmittedAt, &e.PeriodStartsAt, &e.Properties, &e.Charged, &e.Forgiven, &meter, &cell, &price, &quantity, &stated, &keys, &starts, &ends, &units); err != nil {
+		lookupSQL := fmt.Sprintf(`SELECT DISTINCT event_id, customer_id
+FROM {database}.usage_events_by_id
+WHERE merchant_id = %s AND event_id IN (%s) AND ingested_at >= %s`,
+			mid, strings.Join(keys, ", "), sinceLit)
+		type storedPair struct {
+			event    uuid.UUID
+			customer uuid.UUID
+		}
+		var pairs []storedPair
+		if err := s.query(ctx, "lookup stored usage", lookupSQL, func(rows interface{ Scan(...any) error }) error {
+			var eventID, customerID uuid.UUID
+			if err := rows.Scan(&eventID, &customerID); err != nil {
 				return err
 			}
-			e.CustomerID, e.Outcome, e.Refusal = billing.CustomerID(customer), UsageOutcome(outcome), billing.ErrorCode(refusal)
-			e.OccurredAt, e.AdmittedAt, e.PeriodStartsAt = e.OccurredAt.UTC(), e.AdmittedAt.UTC(), e.PeriodStartsAt.UTC()
-			for i := range meter {
-				e.Charges = append(e.Charges, UsageCharge{Meter: meter[i], Cell: cell[i], PriceID: price[i], Quantity: quantity[i], Stated: stated[i]})
-			}
-			for i := range keys {
-				e.Limits = append(e.Limits, UsageLimit{Key: keys[i], WindowStartsAt: starts[i].UTC(), WindowEndsAt: ends[i], Units: units[i]})
-			}
-			out[e.EventID] = e
+			pairs = append(pairs, storedPair{event: eventID, customer: customerID})
 			return nil
-		})
-		if err != nil {
+		}); err != nil {
 			return nil, err
+		}
+		if len(pairs) == 0 {
+			continue
+		}
+		slices.SortFunc(pairs, func(a, b storedPair) int {
+			if c := strings.Compare(a.event.String(), b.event.String()); c != 0 {
+				return c
+			}
+			return strings.Compare(a.customer.String(), b.customer.String())
+		})
+		for start := 0; start < len(pairs); {
+			end := min(start+storedPairChunk, len(pairs))
+			// Keep all customer copies of the same event_id in one query so
+			// LIMIT 1 BY event_id always resolves the earliest copy across customers.
+			for end < len(pairs) && pairs[end].event == pairs[end-1].event {
+				end++
+			}
+			tuples := make([]string, 0, end-start)
+			for _, p := range pairs[start:end] {
+				tuples = append(tuples, fmt.Sprintf("('%s', '%s')", p.customer.String(), p.event.String()))
+			}
+			sql := fmt.Sprintf(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), sign, revision, supersedes_event_id, toString(refusal), source, id, stream_id, occurred_at,
+       admitted_at, ingested_at, period_starts_at, properties, stated, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated,
+       limits.key, limits.window_starts_at, limits.window_ends_at, limits.units
+FROM {database}.usage_events
+WHERE merchant_id = %s AND (customer_id, event_id) IN (%s) AND ingested_at >= %s
+ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
+				mid, strings.Join(tuples, ", "), sinceLit)
+			err := s.query(ctx, "read stored usage", sql, func(rows interface{ Scan(...any) error }) error {
+				var e UsageEvent
+				var customer uuid.UUID
+				var outcome, refusal string
+				var meter, cell []string
+				var price []uuid.UUID
+				var quantity, stated []int64
+				var keys []string
+				var starts []time.Time
+				var ends []*time.Time
+				var units []int64
+				if err := rows.Scan(&e.EventID, &customer, &e.Currency, &e.EventType, &e.Invoker, &outcome, &e.Sign, &e.Revision, &e.SupersedesEventID, &refusal, &e.Source, &e.ID, &e.StreamID, &e.OccurredAt,
+					&e.AdmittedAt, &e.IngestedAt, &e.PeriodStartsAt, &e.Properties, &e.Stated, &meter, &cell, &price, &quantity, &stated, &keys, &starts, &ends, &units); err != nil {
+					return err
+				}
+				e.CustomerID, e.Outcome, e.Refusal = billing.CustomerID(customer), UsageOutcome(outcome), billing.ErrorCode(refusal)
+				e.OccurredAt, e.AdmittedAt, e.IngestedAt, e.PeriodStartsAt = e.OccurredAt.UTC(), e.AdmittedAt.UTC(), e.IngestedAt.UTC(), e.PeriodStartsAt.UTC()
+				for i := range meter {
+					e.Charges = append(e.Charges, UsageCharge{Meter: meter[i], Cell: cell[i], PriceID: price[i], Quantity: quantity[i], Stated: stated[i]})
+				}
+				for i := range keys {
+					e.Limits = append(e.Limits, UsageLimit{Key: keys[i], WindowStartsAt: starts[i].UTC(), WindowEndsAt: ends[i], Units: units[i]})
+				}
+				out[e.EventID] = e
+				return nil
+			})
+			if err != nil {
+				return nil, err
+			}
+			start = end
 		}
 	}
 	return out, nil
 }
 
-// storedChunk bounds the ids one StoredSince query names: each adds about 40
-// bytes of query.
-const storedChunk = 1500
+// storedChunk bounds the ids one StoredSince lookup query names: each adds
+// about 40 bytes of query. storedPairChunk bounds the (customer_id, event_id)
+// tuples per follow-up read (~80 bytes each).
+const (
+	storedChunk     = 1500
+	storedPairChunk = 750
+)
 
 // Ping checks the connection for a caller without changing shared health.
 func (s *Store) Ping(ctx context.Context) error {
@@ -250,6 +306,33 @@ var usageNamespace = uuid.MustParse("6f1c5a3e-2b8d-5c4e-9a71-0d3e8b2f4c19")
 // id spells another's.
 func EventID(mid billing.MerchantID, source, id string) uuid.UUID {
 	return uuid.NewSHA1(usageNamespace, []byte(mid.String()+"/"+strconv.Itoa(len(source))+":"+source+"/"+id))
+}
+
+// CorrectionEventID is the deterministic identity of a compensating (-1) or
+// replacement (+1) row for revision r of rootEventID.
+func CorrectionEventID(mid billing.MerchantID, rootEventID uuid.UUID, revision uint32, positive bool) uuid.UUID {
+	suffix := "neg"
+	if positive {
+		suffix = "pos"
+	}
+	return EventID(mid, "corr:"+rootEventID.String(), fmt.Sprintf("%d:%s", revision, suffix))
+}
+
+// LookupUsageEvents finds the earliest stored copies of ids across all kept
+// raw partitions of the context's merchant.
+func (s *Store) LookupUsageEvents(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]UsageEvent, error) {
+	return s.StoredSince(ctx, time.Unix(0, 0).UTC(), ids)
+}
+
+// LookupUsageEvent finds the earliest stored copy of id across all kept raw
+// partitions of the context's merchant.
+func (s *Store) LookupUsageEvent(ctx context.Context, id uuid.UUID) (UsageEvent, bool, error) {
+	found, err := s.LookupUsageEvents(ctx, []uuid.UUID{id})
+	if err != nil {
+		return UsageEvent{}, false, err
+	}
+	ev, ok := found[id]
+	return ev, ok, nil
 }
 
 // Literals of values the store formats itself: no caller text reaches a

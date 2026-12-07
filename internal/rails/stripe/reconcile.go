@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -33,7 +32,7 @@ func (r *Rail) ArmPull(ctx context.Context, _ billing.MerchantID, _ merchants.PS
 	fetcher.HTTPClient = clients.ReadOnlyClient(30 * time.Second)
 	return reconcile.ArmedRail{
 		Fetcher: fetcher,
-		Prober: &SubscriptionProber{Prober: &subscriptions.HTTPStripeLivenessProber{
+		Prober: &SubscriptionProber{Prober: &HTTPStripeLivenessProber{
 			SecretKey:  secretKey,
 			HTTPClient: clients.ReadOnlyClient(30 * time.Second),
 		}},

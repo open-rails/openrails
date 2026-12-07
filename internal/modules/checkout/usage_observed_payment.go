@@ -66,7 +66,7 @@ func usageRecoveryProvider(railReg *rails.Registry, mid, psp uuid.UUID) (rails.C
 // account in this environment before another account can charge, including
 // accounts whose card was added after the retained backup.
 // A bulk refresh deliberately ending before now cannot replace this read.
-func (s *MoneyService) findObservedUsagePayment(ctx context.Context, q *gen.Queries, mid, invoice, routedPSP uuid.UUID) (ObservedNMIUsageReceipt, bool, error) {
+func (s *Collector) findObservedUsagePayment(ctx context.Context, q *gen.Queries, mid, invoice, routedPSP uuid.UUID) (ObservedNMIUsageReceipt, bool, error) {
 	accounts, err := q.UsageRecoveryAccounts(ctx, gen.UsageRecoveryAccountsParams{MerchantID: mid, RoutedPsp: routedPSP})
 	if err != nil {
 		return ObservedNMIUsageReceipt{}, false, err
@@ -77,7 +77,7 @@ func (s *MoneyService) findObservedUsagePayment(ctx context.Context, q *gen.Quer
 		if account.Rail != "nmi" {
 			continue
 		}
-		provider, err := usageRecoveryProvider(s.rails, mid, account.ID)
+		provider, err := usageRecoveryProvider(s.deps.railsRegistry, mid, account.ID)
 		if err != nil {
 			return ObservedNMIUsageReceipt{}, false, err
 		}
@@ -101,7 +101,7 @@ func (s *MoneyService) findObservedUsagePayment(ctx context.Context, q *gen.Quer
 // submission fence. Its own provider order remains canonical. Another invoice is
 // never adopted as its charge: only atomic, still-unsent completion can release
 // this operation before the observed receipt is recorded.
-func (h *InvoiceCollectionHandler) recoverBeforeDispatch(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload) (intents.Outcome, bool) {
+func (h *InvoiceCollectionHandler) recoverBeforeDispatch(ctx context.Context, intent gen.BillingAction, p intents.InvoiceCollectionPayload) (intents.Outcome, bool) {
 	if p.Rail != string(models.RailNMI) {
 		return intents.Outcome{}, false
 	}
@@ -115,8 +115,7 @@ func (h *InvoiceCollectionHandler) recoverBeforeDispatch(ctx context.Context, in
 	if h.Verifier == nil {
 		return intents.Parked("invoice history reader unavailable"), true
 	}
-	service := NewMoneyService(h.DB, h.Clock)
-	service.SetRails(h.Verifier.Rails)
+	service := NewCollector(Deps{DB: h.DB, Clock: h.Clock, RailsRegistry: h.Verifier.Rails})
 	receipt, found, err := service.findObservedUsagePayment(ctx, h.DB.Gen(ctx), intent.MerchantID, p.InvoiceID, *intent.PspID)
 	if err != nil {
 		return intents.Parked("read current invoice history: " + err.Error()), true
@@ -138,7 +137,7 @@ func (h *InvoiceCollectionHandler) recoverBeforeDispatch(ctx context.Context, in
 		// CompleteInvoiceCollection locks and rereads the intent. If another
 		// executor fenced submission, its nonexecution check fails and all
 		// attempt/invoice changes roll back. Terminal rows cannot gain a fence.
-		_, err := NewMoneyService(local.DB, h.Clock).RecoverObservedUsagePayment(ctx, receipt)
+		_, err := NewCollector(Deps{DB: local.DB, Clock: h.Clock}).RecoverObservedUsagePayment(ctx, receipt)
 		return err
 	})
 	if err != nil {
@@ -155,13 +154,13 @@ func (h *InvoiceCollectionHandler) recoverBeforeDispatch(ctx context.Context, in
 // below. Restore and trusted manual imports must be coordinated with active
 // writers; the cross-table receipt checks do not establish global database
 // uniqueness.
-func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt ObservedNMIUsageReceipt) (*gen.BillingInvoice, error) {
+func (s *Collector) RecoverObservedUsagePayment(ctx context.Context, receipt ObservedNMIUsageReceipt) (*gen.BillingInvoice, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
 	facts := receipt.facts
-	if s == nil || s.db == nil || receipt.merchant != mid.UUID() || receipt.psp == uuid.Nil || facts.InvoiceID == uuid.Nil || facts.Sale.TransactionID == "" || !facts.Sale.Approved || facts.PaidAt.IsZero() {
+	if s == nil || s.deps == nil || s.deps.db == nil || receipt.merchant != mid.UUID() || receipt.psp == uuid.Nil || facts.InvoiceID == uuid.Nil || facts.Sale.TransactionID == "" || !facts.Sale.Approved || facts.PaidAt.IsZero() {
 		return nil, fmt.Errorf("%w: invalid verified receipt", ErrUsageRecoveryHeld)
 	}
 	charged, err := moneyutil.RailMinorToNative(facts.Sale.Currency, facts.Sale.Amount)
@@ -175,7 +174,7 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 	// The sale's description names the invoice it paid.
 	invoiceID := facts.InvoiceID
 	var result *gen.BillingInvoice
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		account, err := q.GetPSP(ctx, gen.GetPSPParams{MerchantID: mid.UUID(), ID: receipt.psp})
 		if err != nil {
@@ -199,8 +198,8 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.OperationID != nil {
-			return &UsageRecoveryOperationOwned{OperationID: *invoice.OperationID}
+		if invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.CollectionID != nil {
+			return &UsageRecoveryOperationOwned{OperationID: *invoice.CollectionID}
 		}
 		if invoice.Currency != facts.Sale.Currency {
 			return fmt.Errorf("%w: invoice currency contradicts provider", ErrUsageRecoveryHeld)
@@ -265,14 +264,14 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 		if err := payments.LogInserted(ctx, q, mid.UUID(), paymentID); err != nil {
 			return err
 		}
-		settled, err := usage.Pay(ctx, s.db.NewWithPgxTx(tx), mid.UUID(), invoiceID, due, &paymentID, nil, facts.PaidAt)
+		settled, err := usage.Pay(ctx, s.deps.db.NewWithPgxTx(tx), mid.UUID(), invoiceID, due, &paymentID, nil, facts.PaidAt)
 		if err != nil {
 			return fmt.Errorf("%w: invoice changed under recovery lock: %v", ErrUsageRecoveryHeld, err)
 		}
-		if err := refundOverpaid(ctx, s.db.NewWithPgxTx(tx), paymentID, charged-due, s.clock); err != nil {
+		if err := refundOverpaid(ctx, s.deps.db.NewWithPgxTx(tx), paymentID, charged-due, s.deps.clock); err != nil {
 			return err
 		}
-		if err := ledger.ResolveWonReopened(ctx, s.db.NewWithPgxTx(tx), mid.UUID(), invoiceID, s.clock); err != nil {
+		if err := ledger.ResolveWonReopened(ctx, s.deps.db.NewWithPgxTx(tx), mid.UUID(), invoiceID, s.deps.clock); err != nil {
 			return err
 		}
 		result = &settled

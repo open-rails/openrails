@@ -49,7 +49,9 @@ import (
 	"github.com/open-rails/openrails/internal/modules/abuse"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/checkout"
+	"github.com/open-rails/openrails/internal/modules/customersessions"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -62,6 +64,8 @@ import (
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/usagestreams"
+	"github.com/open-rails/openrails/internal/modules/webhookendpoints"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -164,7 +168,6 @@ type Runtime struct {
 	EntitlementService   *entitlements.EntitlementService
 	ProductAccessService *productaccess.Service
 	LedgerService        *ledger.Service
-	MoneyService         *checkout.MoneyService
 	// MetricsService is the merchant analytics query engine.
 	MetricsService *metrics.Service
 	// Disputes records disputes and fraud warnings and evaluates the card
@@ -189,6 +192,16 @@ type Runtime struct {
 	// WebhookLiveness records what verifying each webhook found about its
 	// source. Nil-safe: recording never fails a webhook.
 	WebhookLiveness *webhooks.Liveness
+	// WebhookEndpoints manages typed outbound webhook endpoints and their
+	// Vault-backed signing secrets.
+	WebhookEndpoints *webhookendpoints.Service
+	// CustomerSessions manages short-lived opaque browser customer sessions
+	// (csess_) stored as SHA-256 hashes in PostgreSQL.
+	CustomerSessions *customersessions.Service
+	// Discounts manages reusable discounts and customer-facing promo codes.
+	Discounts *discounts.Service
+	// TaxCalculator is the host-supplied external tax engine (Deps.TaxCalculator).
+	TaxCalculator billing.TaxCalculator
 	// CustodianTransports holds optional test HTTP transports for custodian
 	// adapters wired by the composition root.
 	CustodianTransports custodians.Transports
@@ -260,8 +273,7 @@ type Runtime struct {
 	WebhookDispatcher            *webhooks.WebhookDispatcher
 	DeduplicationService         *webhooks.DeduplicationService
 
-	PurchaseService   *checkout.PurchaseService
-	CollectionService *checkout.CollectionService
+	Collector *checkout.Collector
 	// Invoices are purchases.
 	Invoices  *invoices.Service
 	Checkouts *checkout.Service
@@ -279,6 +291,9 @@ type Runtime struct {
 	// Admission keeps usage holds and rate limits' counts: in Redis, else in
 	// memory.
 	Admission *admissionstate.Store
+	// UsageSyncGate provides work-conserving multi-tenant concurrency isolation
+	// for usage stream syncs, sized from the PostgreSQL pool.
+	UsageSyncGate *usagestreams.FairGate
 	// CaptchaStore is the process's one captcha challenge store, shared by the
 	// card-abuse guard and every HTTP surface so a solve clears it everywhere.
 	CaptchaStore *captcha.ChallengeStore
@@ -287,6 +302,11 @@ type Runtime struct {
 	CardFailureLedger *abuse.FailureLedger
 	// unshareNMIPacing detaches AbuseState from NMI's pacing at Close.
 	unshareNMIPacing func()
+	// unshareNMIBackoff, unshareStripeBackoff, and unshareSolanaBackoff detach
+	// AbuseState from shared gateway 429 backoff coordination at Close.
+	unshareNMIBackoff    func()
+	unshareStripeBackoff func()
+	unshareSolanaBackoff func()
 
 	riverCompositionMu sync.Mutex
 	riverClosed        atomic.Bool
@@ -470,6 +490,15 @@ func (r *Runtime) Close(ctx context.Context) error {
 	}
 	if r.unshareNMIPacing != nil {
 		r.unshareNMIPacing()
+	}
+	if r.unshareNMIBackoff != nil {
+		r.unshareNMIBackoff()
+	}
+	if r.unshareStripeBackoff != nil {
+		r.unshareStripeBackoff()
+	}
+	if r.unshareSolanaBackoff != nil {
+		r.unshareSolanaBackoff()
 	}
 	if r.leaseDB != nil {
 		_ = r.leaseDB.Close()

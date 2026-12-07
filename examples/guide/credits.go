@@ -10,10 +10,10 @@ import (
 // Goodwill funds a customer's balance once per support ticket.
 func Goodwill(ctx context.Context, shop *openrails.Client, customer billing.CustomerID, ticket string) error {
 	// guide:wallet-grant
-	_, err := shop.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{
+	_, err := shop.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{
 		CustomerID: customer,
 		Currency:   "USD",
-		Amount:     5_000_000, // $5
+		Amount:     "5",       // $5
 		Source:     "support", // with SourceID, the grant's identity: a retry grants nothing again
 		SourceID:   ticket,
 	}})

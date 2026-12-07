@@ -107,7 +107,7 @@ func record(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, t transit
 		return nil
 	}
 	overdue := t.to.OverdueAmount
-	fact := billing.NotificationData{Currency: catalog.Currency(t.Currency), OverdueAmount: &overdue, OverdueInvoices: t.to.OverdueInvoices,
+	fact := models.NotificationData{Currency: catalog.Currency(t.Currency), OverdueAmount: &overdue, OverdueInvoices: t.to.OverdueInvoices,
 		FromState: t.from.State.String(), ToState: t.to.State.String()}
 	if t.to.State != StateCurrent {
 		since := t.to.OverdueStartedAt.UTC()
@@ -155,7 +155,7 @@ func notifyOverdue(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, a 
 			continue
 		}
 		due, dueAt := o.Due, o.DueAt.UTC()
-		data, err := json.Marshal(billing.NotificationData{InvoiceID: billing.InvoiceID(o.ID), AmountDue: &due, Currency: catalog.Currency(a.Currency), DueAt: &dueAt})
+		data, err := json.Marshal(models.NotificationData{InvoiceID: billing.InvoiceID(o.ID), AmountDue: &due, Currency: catalog.Currency(a.Currency), DueAt: &dueAt})
 		if err != nil {
 			return err
 		}

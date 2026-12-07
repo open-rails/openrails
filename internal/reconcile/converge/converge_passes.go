@@ -364,7 +364,7 @@ const (
 // cardDeletionTarget names the card and customer a card removal acts on,
 // from its payload: customer_id, or user_id on a native vault removal; and
 // vault, the NMI vault of a native one.
-func cardDeletionTarget(si *gen.BillingProviderIntent) (card, customer, vault string) {
+func cardDeletionTarget(si *gen.BillingAction) (card, customer, vault string) {
 	var target struct {
 		PaymentMethodID uuid.UUID `json:"payment_method_id"`
 		CustomerID      uuid.UUID `json:"customer_id"`
@@ -387,7 +387,7 @@ func cardDeletionTarget(si *gen.BillingProviderIntent) (card, customer, vault st
 
 // stuckIntentFinding diagnoses one stuck rail intent. SubjectKey is the bare
 // intent id; Provider is the intent's own rail.
-func stuckIntentFinding(si *gen.BillingProviderIntent, now time.Time) ConvergeFinding {
+func stuckIntentFinding(si *gen.BillingAction, now time.Time) ConvergeFinding {
 	age := now.Sub(si.CreatedAt)
 	ev := map[string]any{
 		"intent_id":       si.ID.String(),
@@ -437,7 +437,7 @@ func stuckIntentFinding(si *gen.BillingProviderIntent, now time.Time) ConvergeFi
 	}
 	if intents.RemovalNeedsSupport(*si) {
 		card, customer, vault := target()
-		ref := billing.ProviderIntentID(si.ID)
+		ref := billing.ProviderOperationID(si.ID)
 		f.RecommendedAction = fmt.Sprintf("NMI cannot confirm card removal %s (payment method %s, customer %s) under the key that saw the card, and no retry will. Once NMI shows, under the PSP's current key, that vault %s no longer holds the card, finish it: openrails intents resolve --merchant id:%s --intent %s --receipt %s --reason <evidence>", ref, card, customer, vault, si.MerchantID, ref, vault)
 		return f
 	}
@@ -453,7 +453,7 @@ const accessLapseLookback = 25 * time.Hour
 
 // notifyPass sends access-ended notices for grant and purchase ends and payment
 // reversals, and finds missing notices only for subscription and grace ends.
-// A premium_ended event for the same product at or after the close
+// A subscription_ended event for the same product at or after the close
 // deduplicates the notice.
 type notifyPass struct {
 	e        *ConvergeEngine
@@ -475,11 +475,11 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	for i := range closed {
 		c := closed[i]
 		closedAt := c.ClosedAt.UTC()
-		already, err := q.PremiumEndedNotificationExistsSince(ctx, gen.PremiumEndedNotificationExistsSinceParams{
+		already, err := q.SubscriptionEndedNotificationExistsSince(ctx, gen.SubscriptionEndedNotificationExistsSinceParams{
 			MerchantID: scope.Merchant.UUID(), CustomerID: c.CustomerID, ProductID: billing.ProductID(c.ProductID).String(), Since: closedAt,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("notify: check premium_ended dedupe: %w", err)
+			return nil, fmt.Errorf("notify: check subscription_ended dedupe: %w", err)
 		}
 		if already {
 			continue
@@ -836,10 +836,10 @@ const heldRenewals = "renewals"
 
 // heldRenewalsFinding reports engine renewals with no outcome past their
 // allowance: collection is stopped. Members keep access by default, so the
-// backlog is the operator's signal. Renewals the merchant's held rebills or
-// writes hold are that cause's (its finding, its release); any other stop
-// (a halted fleet, a breaker) raises this, which resolves once collection
-// resumes and the renewals are attempted.
+// backlog is the operator's signal. Renewals the merchant's writes hold are
+// that cause's (its finding, its release); any other stop (a halted fleet, a
+// breaker) raises this, which resolves once collection resumes and the
+// renewals are attempted.
 func (p *healthPass) heldRenewalsFinding(ctx context.Context, scope Scope, now time.Time) (*ConvergeFinding, error) {
 	q := p.e.DB.Gen(ctx)
 	h, err := q.SummarizeHeldEngineRenewals(ctx, gen.SummarizeHeldEngineRenewalsParams{MerchantID: scope.Merchant.UUID(), Now: now})
@@ -852,14 +852,12 @@ func (p *healthPass) heldRenewalsFinding(ctx context.Context, scope Scope, now t
 		switch p := c.Posture(); {
 		case p.ReadOnly():
 			control = incidents.ControlReadonly
-		case c.RebillsHeld:
-			control = incidents.ControlRebills
 		case p.Limited():
 			control = incidents.ControlLimited
 		}
 	}
 	// Renewals a control no longer holds leave its hold.
-	for _, c := range []string{incidents.ControlReadonly, incidents.ControlRebills} {
+	for _, c := range []string{incidents.ControlReadonly, incidents.ControlLimited} {
 		if c == control {
 			continue
 		}
@@ -879,7 +877,7 @@ func (p *healthPass) heldRenewalsFinding(ctx context.Context, scope Scope, now t
 		Kind: KindRenewalHeld, Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityHigh,
 		SubjectKey: "engine", Provider: "self",
 		Evidence: map[string]any{"count": h.Held, "oldest_paid_through": h.OldestDueAt.UTC(), "oldest_held_seconds": int64(age.Seconds())},
-		RecommendedAction: fmt.Sprintf("%d engine renewals have had no outcome past their allowance (oldest due %s): collection is stopped. Members keep access until they are attempted. Resume collection (fleet, the merchant's rebills, breaker, its writes).",
+		RecommendedAction: fmt.Sprintf("%d engine renewals have had no outcome past their allowance (oldest due %s): collection is stopped. Members keep access until they are attempted. Resume collection (fleet, breaker, the merchant's writes).",
 			h.Held, h.OldestDueAt.UTC().Format(time.RFC3339)),
 	}, nil
 }

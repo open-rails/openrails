@@ -24,6 +24,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 // Recheck is how long parked work sleeps before it looks again; a change of
@@ -113,6 +114,44 @@ func Merchants() []uuid.UUID {
 		return true
 	})
 	return out
+}
+
+// heldIncidentsPage is one page of open hold.psp_credentials incidents.
+const heldIncidentsPage = 200
+
+// OpenHeldMerchants returns every merchant with a held PSP: those noted in this
+// process (Merchants) plus, when q is non-nil, those with an open
+// hold.psp_credentials incident in the database, so another replica or a
+// restarted process reloads their configuration too.
+func OpenHeldMerchants(ctx context.Context, q *gen.Queries) ([]uuid.UUID, error) {
+	if q == nil {
+		return Merchants(), nil
+	}
+	return openHeldMerchants(ctx, q.ListOpenHoldingIncidents)
+}
+
+func openHeldMerchants(ctx context.Context, list func(context.Context, gen.ListOpenHoldingIncidentsParams) ([]gen.BillingIncident, error)) ([]uuid.UUID, error) {
+	out := Merchants()
+	after := uuid.Nil
+	for {
+		page, err := list(ctx, gen.ListOpenHoldingIncidentsParams{
+			Types:    []string{incidents.HoldPSPCredentials},
+			AfterID:  after,
+			RowLimit: heldIncidentsPage,
+		})
+		if err != nil {
+			return out, err
+		}
+		for _, inc := range page {
+			if inc.MerchantID != nil && !slices.Contains(out, *inc.MerchantID) {
+				out = append(out, *inc.MerchantID)
+			}
+		}
+		if len(page) < heldIncidentsPage {
+			return out, nil
+		}
+		after = page[len(page)-1].ID
+	}
 }
 
 // Park is the outcome of a job only held PSPs stop: each is noted, and the

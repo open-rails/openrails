@@ -15,7 +15,6 @@ import type {
   Attribution,
   Product,
 } from "#orck/client/types"
-import type { PaymentFallbacks } from "#orck/fallbacks"
 import {
   Card,
   CardContent,
@@ -44,25 +43,11 @@ export interface ProductListProps {
   signedIn?: boolean
   /** Where a redirect PSP (Stripe's hosted page) returns the buyer: one of the app's return origins. */
   returnUrl?: string
-  /** Payment providers kept back until others fail on the checkout. */
-  fallbacks?: PaymentFallbacks
   /** Where the host's page says the customer came from (utm_*, referrer). */
   attribution?: Attribution
   appearance?: BillingAppearance
   className?: string
 }
-
-const sameTerms = (a: FixedPrice, b: FixedPrice) =>
-  a.fixed.unit_amount === b.fixed.unit_amount &&
-  a.currency === b.currency &&
-  a.fixed.billing_interval_hours === b.fixed.billing_interval_hours &&
-  a.fixed.billing_interval_months === b.fixed.billing_interval_months &&
-  a.fixed.access_duration_hours ===
-    (b.provider?.access_duration_default
-      ? b.fixed.billing_interval_hours
-      : b.fixed.access_duration_hours) &&
-  !a.fixed.quantity &&
-  !b.fixed.quantity
 
 export function ProductList({
   products: given,
@@ -70,7 +55,6 @@ export function ProductList({
   onSignInRequired,
   signedIn,
   returnUrl,
-  fallbacks,
   attribution,
   appearance,
   className,
@@ -78,34 +62,17 @@ export function ProductList({
   const m = useMessages()
   const scope = useScopeProps(appearance)
 
-  // A deposit's amount is chosen before purchase; ProductList sells fixed
-  // prices. A provider's price on the terms of one of ours is that price's
-  // fallback on the invoice, not a price of its own.
+  // A deposit's amount is chosen before purchase; ProductList sells the live
+  // fixed prices prepared by the host (via billing.BuyerPrices).
   const products = given
     .filter((product) => !product.archived)
-    .map((product) => {
-      const live = product.prices.filter(
+    .map((product) => ({
+      product,
+      prices: product.prices.filter(
         (p): p is FixedPrice =>
-          p.kind === "fixed" &&
-          !p.archived &&
-          !p.fixed.customer_amount &&
-          (!p.provider || p.provider.rail === "ccbill")
-      )
-      return {
-        product,
-        prices: live.filter(
-          (p) =>
-            !p.provider ||
-            !live.some(
-              (o) =>
-                !o.provider &&
-                (!o.fixed.sell_via?.length ||
-                  o.fixed.sell_via.includes("card")) &&
-                sameTerms(o, p)
-            )
-        ),
-      }
-    })
+          p.kind === "fixed" && !p.archived && !p.fixed.customer_amount
+      ),
+    }))
     .filter((entry) => entry.prices.length > 0)
 
   let body: React.ReactNode
@@ -131,7 +98,6 @@ export function ProductList({
               onSignInRequired={onSignInRequired}
               signedIn={signedIn}
               returnUrl={returnUrl}
-              fallbacks={fallbacks}
               attribution={attribution}
               appearance={appearance}
             />

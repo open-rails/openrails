@@ -2,8 +2,9 @@
 // the amount each gives a customer (its base, or the last level the
 // customer qualifies for), and where it stands on each. An allowance on a
 // named meter is a balance that refills (balance.go), unless it is a
-// counter: a rolling or rate period, or a calendar window of a day or less,
-// counted in the admission store. A rated-spend allowance caps what usage
+// counter: a rolling or rate period, or a fixed window of a day or less,
+// counted in the admission store. Every fixed window is the customer's own
+// (phase.go). A rated-spend allowance caps what usage
 // cost in its window, priced from history when read. A credit allowance (a
 // declared unit's amount, no meter) is declared here and issued by wallets.
 package allowances
@@ -16,7 +17,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,80 +25,28 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/metering"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// Level raises an allowance's amount for a customer at or above Tier, or
-// holding Entitlement: amounts in native units, rollover amounts nil to keep
-// the base's.
-type Level struct {
-	Tier              string `json:"tier,omitempty"`
-	Entitlement       string `json:"entitlement,omitempty"`
-	Amount            int64  `json:"amount"`
-	MaxRolloverAmount *int64 `json:"max_rollover_amount,omitempty"`
-	MinRolloverAmount *int64 `json:"min_rollover_amount,omitempty"`
-}
+// Level raises an allowance's amount for a customer holding Entitlement:
+// amounts in native units, rollover amounts nil to keep the base's.
+type Level = metering.Level
 
 // Definition is a declared allowance as stored, or as resolved for one
 // customer: Amount and the rollover amounts its winning level's.
-type Definition struct {
-	Key string
-	// Meter is a declared meter, catalog.RatedSpendMeter, or "" for credit.
-	Meter string
-	// Currency is rated spend's currency or credit's unit; "" on a meter.
-	Currency string
-	// Unit names a line's unit: Currency, else the meter's name.
-	Unit   string
-	Amount int64
-	Levels []Level
-	// UsagePeriod is the zero period for an allowance that never resets.
-	UsagePeriod            catalog.UsagePeriod
-	Overage                catalog.Overage
-	Overrun                catalog.Overrun
-	MaxRolloverAmount      int64
-	MinRolloverAmount      int64
-	PreserveOverageAtReset bool
-	Revision               int64
-	CreatedAt              time.Time
-	UpdatedAt              time.Time
-}
-
-// Restriction reports a rated-spend allowance.
-func (d Definition) Restriction() bool { return d.Meter == catalog.RatedSpendMeter }
-
-// Credit reports a credit allowance: an amount in a declared unit, no meter.
-func (d Definition) Credit() bool { return d.Meter == "" }
-
-// Throttle reports a counter allowance on a named meter, counted in the
-// admission store.
-func (d Definition) Throttle() bool {
-	return !d.Restriction() && !d.Credit() && IsThrottle(d.UsagePeriod)
-}
+type Definition = metering.Definition
 
 // Never reports a usage period that never resets.
-func Never(p catalog.UsagePeriod) bool { return p.Interval == "" }
+func Never(p catalog.UsagePeriod) bool { return metering.Never(p) }
 
 // MeterUnit is the unit a meter allowance's lines and holds name: its
 // meter's key in lower case, anything but letters, digits and _ as _,
 // starting with a letter, at most 64 bytes.
-func MeterUnit(meter string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(meter) {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	unit := b.String()
-	if unit == "" || unit[0] < 'a' || unit[0] > 'z' {
-		unit = "m" + unit
-	}
-	return unit[:min(len(unit), 64)]
-}
+func MeterUnit(meter string) string { return metering.MeterUnit(meter) }
 
 // Row is a stored allowance's columns.
 type Row struct {
@@ -108,7 +56,6 @@ type Row struct {
 	Amount                 int64
 	Levels                 []byte
 	UsagePeriodInterval    *string
-	UsagePeriodAnchor      *string
 	UsagePeriodKind        *string
 	Overage                string
 	Overrun                string
@@ -132,9 +79,6 @@ func (r Row) Decode() (Definition, error) {
 	if r.UsagePeriodInterval != nil {
 		d.UsagePeriod.Interval = *r.UsagePeriodInterval
 	}
-	if r.UsagePeriodAnchor != nil {
-		d.UsagePeriod.Anchor = catalog.UsagePeriodAnchor(*r.UsagePeriodAnchor)
-	}
 	if r.UsagePeriodKind != nil {
 		d.UsagePeriod.Kind = catalog.UsagePeriodKind(*r.UsagePeriodKind)
 	}
@@ -145,10 +89,10 @@ func (r Row) Decode() (Definition, error) {
 }
 
 // ErrNotFound is an allowance the catalog does not declare.
-var ErrNotFound = apperr.New(http.StatusNotFound, billing.CodeAllowanceNotFound, "the catalog declares no such allowance")
+var ErrNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "the catalog declares no such allowance").WithParam("allowance")
 
 func notFound(key string) error {
-	return apperr.New(http.StatusNotFound, billing.CodeAllowanceNotFound, fmt.Sprintf("the catalog declares no allowance %q", key))
+	return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, fmt.Sprintf("the catalog declares no allowance %q", key)).WithParam("allowance")
 }
 
 // Definitions are the merchant's declared allowances, by key.
@@ -187,20 +131,14 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // Customer reads and moves one customer's allowances: its allowance balances in
 // PostgreSQL, its counters and its streams' holds in the admission store
 // (Holds, when set, already read), and its rated spend priced by Spend.
-// ExceptStream leaves one stream's holds out of what it reads as held. Tiers
-// are the trust tiers the customer's levels qualify on in every currency
-// (merchantconfig.Settings.QualifyingTiers), the default always; CurrencyTiers each
-// currency's; TierOrder the merchant's declared trust tiers, lowest first.
+// ExceptStream leaves one stream's holds out of what it reads as held.
 type Customer struct {
-	Q             *gen.Queries
-	MerchantID    uuid.UUID
-	CustomerID    uuid.UUID
-	Tiers         []string
-	CurrencyTiers map[string][]string
-	TierOrder     []string
-	Period        PeriodFunc
-	Now           time.Time
-	ExceptStream  *uuid.UUID
+	Q            *gen.Queries
+	MerchantID   uuid.UUID
+	CustomerID   uuid.UUID
+	Period       PeriodFunc
+	Now          time.Time
+	ExceptStream *uuid.UUID
 	// Spend prices a rated-spend allowance's usage (Holder.Spend).
 	Spend SpendFunc
 	// Admission counts throttles and keeps synced holds (Holder.Admission).
@@ -210,6 +148,12 @@ type Customer struct {
 	// Entitled is what the customer's levels read, when already read
 	// (LoadEntitled).
 	Entitled *Entitled
+	// MerchantLimits are the merchant's limits (LimitDefinition), which
+	// List reads beside the catalog's allowances.
+	MerchantLimits []Definition
+	// OwnLimits are the customer's own amounts on the merchant's limits,
+	// when already read (LoadOwnLimits).
+	OwnLimits map[string]int64
 	// granted are the grants an operation read once for its reads.
 	granted *grants
 	// Balances are the customer's stored allowance grants by meter, when
@@ -220,48 +164,12 @@ type Customer struct {
 	// Store has none.
 	Uses  map[string][]Use
 	Store UsageStore
-	// Subscriptions are the customer's live subscriptions, when already
-	// read (LoadSubscriptions).
-	Subscriptions []Subscription
-}
-
-// Subscription is a live subscription: what its product grants and the
-// instant its subscription-anchored windows tile from.
-type Subscription struct {
-	Entitlements []string
-	AnchorAt     time.Time
-}
-
-// LoadSubscriptions reads, in one statement, the customers' live
-// subscriptions, each customer listed.
-func LoadSubscriptions(ctx context.Context, q *gen.Queries, merchant uuid.UUID, customers []uuid.UUID) (map[uuid.UUID][]Subscription, error) {
-	out := make(map[uuid.UUID][]Subscription, len(customers))
-	for _, c := range customers {
-		out[c] = []Subscription{}
-	}
-	if len(customers) == 0 {
-		return out, nil
-	}
-	rows, err := q.ListAllowanceSubscriptionAnchors(ctx, gen.ListAllowanceSubscriptionAnchorsParams{MerchantID: merchant, CustomerIds: customers})
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
-		out[r.CustomerID] = append(out[r.CustomerID], Subscription{Entitlements: r.Entitlements, AnchorAt: r.AnchorAt.UTC()})
-	}
-	return out, nil
-}
-
-// SubscriptionAnchored reports whether any of defs tiles from a
-// subscription, so its readers need LoadSubscriptions.
-func SubscriptionAnchored(defs []Definition) bool {
-	return slices.ContainsFunc(defs, func(d Definition) bool { return d.UsagePeriod.Anchor == catalog.AnchorSubscription })
-}
-
-// Leveled reports whether any of defs has levels, so its readers need the
-// customers' trust tiers.
-func Leveled(defs []Definition) bool {
-	return slices.ContainsFunc(defs, func(d Definition) bool { return len(d.Levels) > 0 })
+	// Charges reads where its allowances with overage charge stand now, by
+	// key: billing's walk of their meters (ledger.Service.ChargeStandings).
+	// Their lines are read from it alone.
+	Charges func(ctx context.Context) (map[string]ChargeStanding, error)
+	// Units formats merchant-defined unit amounts at their declared scale.
+	Units currency.Registry
 }
 
 // Entitled is what a customer's levels read: the boolean entitlements the
@@ -272,15 +180,8 @@ type Entitled struct {
 	Since        *time.Time
 }
 
-// LoadEntitled reads, in one statement, what customers' levels read at at;
-// tiers are each customer's trust tiers, whose entitlement lists count.
-func LoadEntitled(ctx context.Context, q *gen.Queries, merchant uuid.UUID, at time.Time, customers []uuid.UUID, tiers map[uuid.UUID][]string) (map[uuid.UUID]Entitled, error) {
-	p := gen.ListCustomersLevelEntitlementsParams{MerchantID: merchant, CustomerIds: customers, At: at, TierCustomerIds: []uuid.UUID{}, Tiers: []string{}}
-	for _, c := range customers {
-		for _, t := range tiers[c] {
-			p.TierCustomerIds, p.Tiers = append(p.TierCustomerIds, c), append(p.Tiers, t)
-		}
-	}
+// LoadEntitled reads, in one statement, what customers' levels read at at.
+func LoadEntitled(ctx context.Context, q *gen.Queries, merchant uuid.UUID, at time.Time, customers []uuid.UUID) (map[uuid.UUID]Entitled, error) {
 	out := make(map[uuid.UUID]Entitled, len(customers))
 	for _, c := range customers {
 		out[c] = Entitled{Entitlements: map[string]bool{}}
@@ -288,7 +189,7 @@ func LoadEntitled(ctx context.Context, q *gen.Queries, merchant uuid.UUID, at ti
 	if len(customers) == 0 {
 		return out, nil
 	}
-	rows, err := q.ListCustomersLevelEntitlements(ctx, p)
+	rows, err := q.ListCustomersLevelEntitlements(ctx, gen.ListCustomersLevelEntitlementsParams{MerchantID: merchant, CustomerIds: customers, At: at})
 	if err != nil {
 		return nil, err
 	}
@@ -327,15 +228,28 @@ func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error)
 	}
 	e := c.Entitled
 	if e == nil {
-		all, err := LoadEntitled(ctx, c.Q, c.MerchantID, c.Now, []uuid.UUID{c.CustomerID}, map[uuid.UUID][]string{c.CustomerID: c.Tiers})
+		all, err := LoadEntitled(ctx, c.Q, c.MerchantID, c.Now, []uuid.UUID{c.CustomerID})
 		if err != nil {
 			return out, err
 		}
 		read := all[c.CustomerID]
 		e = &read
 	}
+	own := c.OwnLimits
+	if own == nil && slices.ContainsFunc(defs, func(d Definition) bool { _, ok := d.MerchantLimit(); return ok }) {
+		all, err := LoadOwnLimits(ctx, c.Q, c.MerchantID, []uuid.UUID{c.CustomerID})
+		if err != nil {
+			return out, err
+		}
+		own = all[c.CustomerID]
+	}
 	for _, def := range defs {
 		r := c.resolve(def, *e)
+		if key, ok := def.MerchantLimit(); ok {
+			if amount, set := own[key]; set {
+				r.Amount = amount
+			}
+		}
 		out.resolved[def.Key] = r
 		if e.Since != nil {
 			since := *e.Since
@@ -356,7 +270,7 @@ func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error)
 func (c Customer) resolve(def Definition, e Entitled) Definition {
 	out := def
 	for _, lv := range def.Levels {
-		if !c.qualifies(def, lv, e) {
+		if lv.Entitlement == "" || !e.Entitlements[lv.Entitlement] {
 			continue
 		}
 		out.Amount, out.MaxRolloverAmount, out.MinRolloverAmount = lv.Amount, def.MaxRolloverAmount, def.MinRolloverAmount
@@ -368,27 +282,6 @@ func (c Customer) resolve(def Definition, e Entitled) Definition {
 		}
 	}
 	return out
-}
-
-// qualifies reports a level of def the customer meets: the entitlement
-// held, or a trust tier at or above the level's in the merchant's order
-// (for rated spend its tiers in the allowance's currency, else any of its
-// tiers; an assigned tier and the one it earns both count). A tier the
-// merchant does not declare meets only a level naming it.
-func (c Customer) qualifies(def Definition, lv Level, e Entitled) bool {
-	if lv.Entitlement != "" {
-		return e.Entitlements[lv.Entitlement]
-	}
-	tiers := c.Tiers
-	if def.Restriction() {
-		if tiers = c.CurrencyTiers[def.Currency]; len(tiers) == 0 {
-			tiers = []string{merchantconfig.DefaultTrustLevel}
-		}
-	}
-	want := slices.Index(c.TierOrder, lv.Tier)
-	return slices.ContainsFunc(tiers, func(t string) bool {
-		return t == lv.Tier || want >= 0 && slices.Index(c.TierOrder, t) >= want
-	})
 }
 
 // once is c with its grants among defs read, for the reads of one
@@ -475,16 +368,59 @@ func (c Customer) Applying(ctx context.Context, defs []Definition) (applying map
 	return applying, held, nil
 }
 
-// Line is where the customer stands on one allowance, with what a gate needs
-// to carry it forward: the usage period, overrun, the window's end and the window
-// after it.
+// NextWindow is an allowance's next window and its native remaining units.
+type NextWindow struct {
+	StartsAt  *time.Time
+	EndsAt    *time.Time
+	Remaining int64
+}
+
+// View is the next window on the wire, at unit's scale in reg.
+func (w *NextWindow) View(reg currency.Registry, unit string) (*billing.ViewWindow, error) {
+	if w == nil {
+		return nil, nil
+	}
+	remaining, err := moneyutil.FormatLineWire(reg, w.Remaining, unit)
+	return &billing.ViewWindow{StartsAt: w.StartsAt, EndsAt: w.EndsAt, Remaining: remaining}, err
+}
+
+// Line is where the customer stands on one allowance in internal native units,
+// with what a gate needs to carry it forward: the usage period, overrun, the
+// window's end and the window after it.
 type Line struct {
-	Def Definition
-	billing.CustomerAllowance
-	WindowEndsAt *time.Time
+	Def            Definition
+	CustomerID     billing.CustomerID
+	Allowance      string
+	Meter          string
+	Unit           string
+	Capacity       int64
+	Used           int64
+	Held           int64
+	Remaining      int64
+	WindowStartsAt *time.Time
+	WindowEndsAt   *time.Time
+	ResetsAt       *time.Time
 	// Next is the window after WindowEndsAt; nil when there is none a gate
 	// switches to.
-	Next *billing.ViewWindow
+	Next *NextWindow
+}
+
+// View is the line on the wire, its amounts at its unit's scale in reg.
+func (l Line) View(reg currency.Registry) (billing.CustomerAllowance, error) {
+	w := moneyutil.Wire{Reg: reg}
+	out := billing.CustomerAllowance{
+		CustomerID:     l.CustomerID,
+		Allowance:      l.Allowance,
+		Meter:          l.Meter,
+		Unit:           l.Unit,
+		Capacity:       w.Line(l.Capacity, l.Unit),
+		Used:           w.Line(l.Used, l.Unit),
+		Held:           w.Line(l.Held, l.Unit),
+		Remaining:      w.Line(l.Remaining, l.Unit),
+		WindowStartsAt: l.WindowStartsAt,
+		ResetsAt:       l.ResetsAt,
+	}
+	return out, w.Err
 }
 
 // List is the customer's standing on each of its lines, by key.
@@ -493,17 +429,16 @@ func (c Customer) List(ctx context.Context) ([]billing.CustomerAllowance, error)
 	if err != nil {
 		return nil, err
 	}
-	return c.Lines(ctx, defs)
+	return c.Lines(ctx, slices.Concat(defs, c.MerchantLimits))
 }
 
 // Lines is the customer's standing on each of its lines among defs.
 func (c Customer) Lines(ctx context.Context, defs []Definition) ([]billing.CustomerAllowance, error) {
 	lines, err := c.Standings(ctx, defs)
-	out := make([]billing.CustomerAllowance, len(lines))
-	for i, l := range lines {
-		out[i] = l.CustomerAllowance
+	if err != nil {
+		return nil, err
 	}
-	return out, err
+	return customerAllowances(c.Units, lines)
 }
 
 // Standings is the customer's standing on each of its lines among defs, by
@@ -544,7 +479,7 @@ func (c Customer) One(ctx context.Context, def Definition) (billing.CustomerAllo
 	if err != nil {
 		return billing.CustomerAllowance{}, err
 	}
-	return out[0].CustomerAllowance, nil
+	return out[0].View(c.Units)
 }
 
 // read is the customer's standing on lines; defs are every declared allowance.
@@ -565,13 +500,26 @@ func (c Customer) read(ctx context.Context, defs, lines []Definition) ([]Line, e
 		}
 		stored = c.Balances
 	}
+	var charges map[string]ChargeStanding
+	if slices.ContainsFunc(lines, Definition.Charge) {
+		if c.Charges == nil {
+			return nil, errors.New("allowances: a line with overage charge reads billing's standings")
+		}
+		var err error
+		if charges, err = c.Charges(ctx); err != nil {
+			return nil, err
+		}
+	}
 	out := make([]Line, 0, len(lines))
 	for _, def := range lines {
 		var line Line
 		var err error
-		if def.Balanced() {
+		switch {
+		case def.Charge():
+			line, err = c.chargeLine(ctx, def, charges[def.Key])
+		case def.Balanced():
 			line, err = c.balanceLine(ctx, defs, def, stored)
-		} else {
+		default:
 			line, err = c.claimLine(ctx, def)
 		}
 		if err != nil {
@@ -586,7 +534,7 @@ func (c Customer) read(ctx context.Context, defs, lines []Definition) ([]Line, e
 // claimLine is where the customer stands on a rate allowance or a rated-spend
 // allowance.
 func (c Customer) claimLine(ctx context.Context, def Definition) (Line, error) {
-	line := Line{Def: def, CustomerAllowance: billing.CustomerAllowance{CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit, Capacity: def.Amount}}
+	line := Line{Def: def, CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit, Capacity: def.Amount}
 	w, err := c.window(ctx, def)
 	if err != nil {
 		return line, err
@@ -609,7 +557,7 @@ func (c Customer) claimLine(ctx context.Context, def Definition) (Line, error) {
 		line.WindowStartsAt, line.ResetsAt, line.WindowEndsAt = ptr(w.StartsAt), w.EndsAt, w.EndsAt
 		if next, err := c.next(ctx, def, w); err == nil && next != nil {
 			start := next.StartsAt
-			line.Next = &billing.ViewWindow{StartsAt: &start, EndsAt: next.EndsAt, Remaining: def.Amount}
+			line.Next = &NextWindow{StartsAt: &start, EndsAt: next.EndsAt, Remaining: def.Amount}
 		} else if err != nil {
 			return line, err
 		}
@@ -618,11 +566,10 @@ func (c Customer) claimLine(ctx context.Context, def Definition) (Line, error) {
 	return line, nil
 }
 
-// anchors place the customer's windows of def: its pricing period, and the
-// start of its earliest live subscription, to a product granting an
-// entitlement def's levels name when they name any.
-func (c Customer) anchors(ctx context.Context, def Definition, _ []Definition) (Anchors, error) {
-	out := Anchors{Period: func(at time.Time) (time.Time, time.Time, error) {
+// Anchors place the customer's windows of def: its phase, and its pricing
+// period (rated spend's in its currency).
+func (c Customer) Anchors(ctx context.Context, def Definition) Anchors {
+	return Anchors{Customer: c.CustomerID, Period: func(at time.Time) (time.Time, time.Time, error) {
 		if c.Period == nil {
 			return time.Time{}, time.Time{}, fmt.Errorf("allowance %q: no pricing period", def.Key)
 		}
@@ -632,41 +579,11 @@ func (c Customer) anchors(ctx context.Context, def Definition, _ []Definition) (
 		}
 		return c.Period(ctx, unit, at)
 	}}
-	if def.UsagePeriod.Anchor != catalog.AnchorSubscription {
-		return out, nil
-	}
-	keys := []string{}
-	for _, lv := range def.Levels {
-		if lv.Entitlement != "" {
-			keys = append(keys, lv.Entitlement)
-		}
-	}
-	if c.Subscriptions != nil {
-		for _, s := range c.Subscriptions {
-			if (len(keys) == 0 || slices.ContainsFunc(s.Entitlements, func(e string) bool { return slices.Contains(keys, e) })) &&
-				(out.Subscription == nil || s.AnchorAt.Before(*out.Subscription)) {
-				out.Subscription = ptr(s.AnchorAt)
-			}
-		}
-		return out, nil
-	}
-	started, err := c.Q.GetAllowanceSubscriptionAnchor(ctx, gen.GetAllowanceSubscriptionAnchorParams{Entitlements: keys, MerchantID: c.MerchantID, CustomerID: c.CustomerID})
-	switch {
-	case err == nil:
-		out.Subscription = ptr(started.UTC())
-	case !errors.Is(err, pgx.ErrNoRows):
-		return out, err
-	}
-	return out, nil
 }
 
 // window is the current window of a rate allowance or a rated-spend allowance.
 func (c Customer) window(ctx context.Context, def Definition) (Window, error) {
-	anchors, err := c.anchors(ctx, def, []Definition{def})
-	if err != nil {
-		return Window{}, err
-	}
-	return Locate(def.UsagePeriod, anchors, c.Now)
+	return Locate(def.UsagePeriod, c.Anchors(ctx, def), c.Now)
 }
 
 // next is the window after w of a rated-spend or counter allowance whose

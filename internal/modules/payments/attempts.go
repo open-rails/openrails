@@ -5,7 +5,9 @@ package payments
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -15,9 +17,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -257,7 +261,50 @@ func InsertAttempt(ctx context.Context, q *gen.Queries, a Attempt) (bool, error)
 		}
 	}
 	n, err := q.InsertPaymentAttempt(ctx, row)
-	return n == 1, err
+	if err != nil || n != 1 {
+		return n == 1, err
+	}
+	if !a.Approved && a.Kind != AttemptKindVerify {
+		payload := hostevents.PaymentFailed{
+			PaymentAttemptID:  billing.PaymentAttemptID(row.ID),
+			CustomerID:        billing.CustomerID(row.CustomerID),
+			InvoiceID:         (*billing.InvoiceID)(row.InvoiceID),
+			SubscriptionID:    (*billing.SubscriptionID)(row.SubscriptionID),
+			CheckoutSessionID: (*billing.CheckoutSessionID)(row.CheckoutSessionID),
+		}
+		var amount *int64
+		var cur *string
+		if row.Amount > 0 && row.Currency != nil && *row.Currency != "" {
+			amt, c := row.Amount, *row.Currency
+			amount, cur = &amt, &c
+			payload.Amount = &amt
+			payload.Currency = catalog.Currency(c)
+		}
+		if row.DeclineCause != nil {
+			payload.DeclineCause = billing.DeclineCause(*row.DeclineCause)
+		}
+		if row.Reason != nil {
+			payload.Reason = billing.DeclineReason(*row.Reason)
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return false, err
+		}
+		if err := hostevents.Record(ctx, q, hostevents.Fact{
+			MerchantID:  row.MerchantID,
+			EventType:   string(billing.HostEventPaymentFailed),
+			SubjectType: "payment_attempt",
+			SubjectID:   row.ID,
+			Amount:      amount,
+			Currency:    cur,
+			OccurredAt:  row.AttemptedAt,
+			Data:        raw,
+			DedupeKey:   "payment.failed:" + row.ID.String(),
+		}); err != nil {
+			return false, fmt.Errorf("attempt: payment.failed: %w", err)
+		}
+	}
+	return true, nil
 }
 
 // card is an answer's card and issuer columns, as stored.

@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/stretchr/testify/require"
 )
 
@@ -87,7 +88,7 @@ func TestConfigurationHistory(t *testing.T) {
 		a := newAuthorityWorld(t)
 		solo, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "solo", DisplayName: "Solo", Entitlements: []string{"hd"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: solo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: solo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000), BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		duo, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "duo", DisplayName: "Duo", Entitlements: []string{"hd"}})
 		require.NoError(t, err)
@@ -105,7 +106,7 @@ func TestConfigurationHistory(t *testing.T) {
 		priced := objectHistory(t, a.alphaRemote, billing.LogObjectPrice, "solo:monthly")
 		require.Equal(t, []billing.LogAction{billing.LogActionCreate}, actions(priced), "a new price moves its key to it")
 		_, amount := fieldSides(t, changeOf(t, priced[0]), "unit_amount")
-		require.Equal(t, "5000000", amount)
+		require.Equal(t, "5000000", amount, "the history records native units")
 		require.EqualValues(t, price.Revision, *changeOf(t, priced[0]).Revision)
 		require.NotNil(t, changeOf(t, priced[0]).Move)
 		require.Equal(t, price.ID, changeOf(t, priced[0]).Move.PriceID)
@@ -114,7 +115,7 @@ func TestConfigurationHistory(t *testing.T) {
 		// refused after the price row and its entry were written: both roll
 		// back.
 		everything := historyOf(t, a.alphaRemote, billing.LogListParams{})
-		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: duo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
+		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: duo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000), BillingIntervalMonths: ptr(1)}})
 		requireCode(t, err, billing.CodeCatalogBenefitOverlap)
 		same(t, everything, historyOf(t, a.alphaRemote, billing.LogListParams{}), "a refused edit records nothing")
 		read, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "GetProduct", duo.ID)
@@ -136,7 +137,7 @@ allowances:
     meter: tokens
     amount: "0"
     levels: [{entitlement: basic, amount: "100"}]
-    usage_period: {interval: "1 day", anchor: first_use}
+    usage_period: {interval: "1 day"}
     overrun: admit_while_positive
 products:
   basic:
@@ -272,7 +273,7 @@ products:
 		require.Equal(t, map[string]json.RawMessage{"secrets.secret_key": json.RawMessage(`"changed"`)}, rotated.Fields)
 		require.Greater(t, *rotated.Revision, *made.Revision)
 
-		status, raw := a.request(t, http.MethodGet, "/v1/merchant/changes", a.alphaKey.Secret, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/changes", a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Contains(t, string(raw), `"secrets.secret_key":"changed"`)
 		assertNoPSPSecrets(t, json.RawMessage(raw))
@@ -294,12 +295,17 @@ products:
 			require.NoError(t, err)
 
 			loadInReplicas(t, a.cfg, a.deps, a.alpha.MerchantID(), 2)
-			var outside []billing.LogEntry
-			for _, e := range objectHistory(t, a.alphaRemote, billing.LogObjectMerchant, a.alpha.MerchantID().String()) {
-				if e.Source == billing.LogSourceReload {
-					outside = append(outside, e)
+			// Reloads since the API's write: the world's setup wrote Vault too.
+			reloaded := func() []billing.LogEntry {
+				var out []billing.LogEntry
+				for _, e := range objectHistory(t, a.alphaRemote, billing.LogObjectMerchant, a.alpha.MerchantID().String()) {
+					if e.Source == billing.LogSourceReload && *changeOf(t, e).Revision > *changeOf(t, written).Revision {
+						out = append(out, e)
+					}
 				}
+				return out
 			}
+			outside := reloaded()
 			require.Len(t, outside, 1, "two replicas loading one Vault edit record it once")
 			require.Equal(t, billing.LogActorVault, outside[0].Actor)
 			require.Equal(t, billing.LogActionUpdate, outside[0].Action)
@@ -309,13 +315,7 @@ products:
 			require.EqualValues(t, *changeOf(t, written).Revision+1, *changeOf(t, outside[0]).Revision, "the entry names the Vault version it records")
 
 			loadInReplicas(t, a.cfg, a.deps, a.alpha.MerchantID(), 1)
-			again := 0
-			for _, e := range objectHistory(t, a.alphaRemote, billing.LogObjectMerchant, a.alpha.MerchantID().String()) {
-				if e.Source == billing.LogSourceReload {
-					again++
-				}
-			}
-			require.Equal(t, 1, again, "a later load records nothing new")
+			require.Len(t, reloaded(), 1, "a later load records nothing new")
 		})
 		t.Run("file", func(t *testing.T) {
 			w := newWorld(t)
@@ -366,15 +366,15 @@ products:
 		require.Equal(t, []billing.LogAction{billing.LogActionUpdate, billing.LogActionCreate}, actions(objectHistory(t, a.alphaRemote, billing.LogObjectProduct, "second")))
 		require.Empty(t, objectHistory(t, a.alphaRemote, billing.LogObjectPrice, "second"))
 		since := products
-		since.Since = start.Add(30 * time.Minute)
+		since.From = start.Add(30 * time.Minute)
 		require.Len(t, historyOf(t, a.alphaRemote, since), 2)
 		until := products
-		until.Until = start.Add(30 * time.Minute)
+		until.To = start.Add(30 * time.Minute)
 		early := historyOf(t, a.alphaRemote, until)
 		require.Len(t, early, 1)
 		require.Equal(t, "first", early[0].ObjectID)
 		window := since
-		window.Until = start.Add(90 * time.Minute)
+		window.To = start.Add(90 * time.Minute)
 		middle := historyOf(t, a.alphaRemote, window)
 		require.Len(t, middle, 1)
 		require.Equal(t, billing.LogActionCreate, middle[0].Action)
@@ -393,7 +393,7 @@ products:
 		requireCode(t, err, billing.CodeInvalidParam)
 		reader, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
 		require.NoError(t, err)
-		list := "/v1/merchant/changes?" + url.Values{"object_type": {"product"}}.Encode()
+		list := "/v1/changes?" + url.Values{"object_type": {"product"}}.Encode()
 		// Alpha declares the issuer both people signed in at, which binds their
 		// sessions to alpha: alice owns it, bob holds no role there.
 		for _, check := range []struct {
@@ -423,7 +423,7 @@ products:
 		require.NoError(t, err)
 		require.Equal(t, show.Revision, read.Revision)
 		require.Positive(t, read.Revision)
-		price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: show.ID, Key: "once", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 3_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: show.ID, Key: "once", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(3_000_000)}})
 		require.NoError(t, err)
 		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "UpdatePrice", price.ID, billing.UpdatePriceParams{Archived: catalog.Field[bool]{Set: true, Value: true}})
 		require.NoError(t, err)
@@ -505,11 +505,11 @@ products:
 
 // loadInReplicas starts n processes on cfg, has them all load merchant's
 // configuration at once, and closes them.
-func loadInReplicas(t *testing.T, cfg openrails.Config, deps openrails.Deps, merchant billing.MerchantID, n int) {
+func loadInReplicas(t *testing.T, cfg embedded.Config, deps embedded.Deps, merchant billing.MerchantID, n int) {
 	t.Helper()
 	clients := make([]*openrails.Client, n)
 	for i := range clients {
-		replica, err := openrails.New(t.Context(), cfg, deps)
+		replica, err := embedded.New(t.Context(), cfg, deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, replica.Close(context.Background())) })
 		clients[i], err = replica.Merchant(merchant)
@@ -534,9 +534,9 @@ func loadInReplicas(t *testing.T, cfg openrails.Config, deps openrails.Deps, mer
 
 // restart starts a process on cfg, as a deploy of an edited file does: it
 // loads its merchants on start.
-func restart(t *testing.T, cfg openrails.Config, deps openrails.Deps) {
+func restart(t *testing.T, cfg embedded.Config, deps embedded.Deps) {
 	t.Helper()
-	engine, err := openrails.New(t.Context(), cfg, deps)
+	engine, err := embedded.New(t.Context(), cfg, deps)
 	require.NoError(t, err)
 	require.NoError(t, engine.Close(context.Background()))
 }

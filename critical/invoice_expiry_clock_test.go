@@ -10,28 +10,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/open-rails/openrails/internal/stripemock"
-	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
 
 // Each scenario acts just past an expiry with no expiry pass run, and gets
 // the outcome the pass would have left.
-
-// passlessFleet runs workers with every periodic pass removed.
-func passlessFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
-	t.Helper()
-	fleet := hostFleet(t, w, 2)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, w.engine.Start(t.Context()))
-	require.NoError(t, fleet.Start(t.Context()))
-	return fleet
-}
 
 func myCheckoutSession(t *testing.T, a *authorityWorld, id billing.CheckoutSessionID) billing.CheckoutSession {
 	t.Helper()
@@ -62,7 +51,7 @@ func uniqueSale(t *testing.T, a *authorityWorld, key string) billing.PriceID {
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: "Unique " + key, Ownership: catalog.OwnershipUnique, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000)}})
 	require.NoError(t, err)
 	return price.ID
 }
@@ -70,17 +59,17 @@ func uniqueSale(t *testing.T, a *authorityWorld, key string) billing.PriceID {
 func TestInvoiceExpiryClock(t *testing.T) {
 	t.Run("OR-J37-S70/transfer-after-invoice-expiry-goes-to-review-before-the-pass", func(t *testing.T) {
 		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
-		passlessFleet(t, s.world)
+		quietFleet(t, s.world)
 		product, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{Key: "chain-expiring", DisplayName: "Chain purchase", Ownership: catalog.OwnershipUnique, Entitlements: []string{"chain:paid"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
+		price, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), SellVia: []catalog.SellVia{catalog.SellViaSolana}}})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(s.alice.ID))
 		created := openPurchase(t, s.authorityWorld, price.ID, 1)
 		// Quoted ten minutes before the purchase expires: the quote and its late
 		// window outlive it.
 		s.clock.advanceTo(created.ExpiresAt.Add(-10 * time.Minute))
-		pay := billing.PayParams{ExpectedTotal: 10_000_000, Payment: billing.PaymentParams{TokenSymbol: "USDC"}}
+		pay := billing.PayParams{ExpectedTotal: decUSD(10_000_000), Payment: billing.PaymentParams{TokenSymbol: "USDC"}}
 		status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+created.ID.String()+"/pay", s.aliceToken, pay, map[string]string{"Idempotency-Key": "solana-expiring-pay"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		waiting := readCheckout(t, raw)
@@ -90,7 +79,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		s.clock.Advance(11 * time.Minute)
 		// Past the cutoff, before the expiry pass, the merchant grants the
 		// product: the late transfer finds it owned and fulfils nothing.
-		_, err = s.alpha.Access().Grant(t.Context(), "grant-before-late-transfer", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonComp}})
+		_, err = s.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("grant-before-late-transfer"))
 		require.NoError(t, err)
 		sig, err := s.node.Pay(solanafake.Transfer{Payer: s.payer.PublicKey(), Recipient: s.treasury.PublicKey().String(), Mint: solanafake.DevnetUSDCMint, Amount: 10_000_000,
 			Reference: waiting.Payment.NextAction.Payload["reference"], BlockTime: s.clock.Now(), Memo: solanaMemo(t, prepared)})
@@ -124,12 +113,12 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		require.Equal(t, 1, windows(t, s.authorityWorld, product.ID), "the grant alone: the late transfer delivered nothing")
 		events, err := invoke[*billing.EventPage](t.Context(), s.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.completed", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
-		require.Empty(t, events.Events)
+		require.Empty(t, events.Data)
 	})
 
 	t.Run("OR-J09-S70/challenge-and-hosted-confirm-after-expiry-close-the-invoice-before-the-pass", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		passlessFleet(t, a.world)
+		quietFleet(t, a.world)
 		p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 		input := saleInput(t, a, p)
 		p.core.SetDecline("4242", "auth")
@@ -137,7 +126,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		challenged := readCheckout(t, raw)
 		require.NotNil(t, challenged.Payment.NextAction)
-		hostedInput := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: input.Lines[0].PriceID, Quantity: ptr(2)}}, ExpectedTotal: ptr(int64(60_000_000)),
+		hostedInput := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: input.Lines[0].PriceID, Quantity: ptr(2)}}, ExpectedTotal: ptr(decUSD(60_000_000)),
 			Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, hostedInput, map[string]string{"Idempotency-Key": "hosted-expiring"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -145,7 +134,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		require.NotNil(t, hosted.Payment.NextAction)
 		require.Equal(t, "redirect_to_url", hosted.Payment.NextAction.Type)
 		hostedInput.Lines[0].Quantity = ptr(3)
-		hostedInput.ExpectedTotal = ptr(int64(90_000_000))
+		hostedInput.ExpectedTotal = ptr(decUSD(90_000_000))
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, hostedInput, map[string]string{"Idempotency-Key": "hosted-paid-late"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		paidLate := readCheckout(t, raw)
@@ -188,12 +177,12 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		payment, err := a.alpha.Payments().Get(t.Context(), *settled.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
-		require.EqualValues(t, 90_000_000, payment.Amount)
+		require.Equal(t, decUSD(90_000_000), payment.Amount)
 		require.Equal(t, settled.InvoiceID, payment.InvoiceID)
 		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.expired", "invoice.paid", "checkout.session.completed"}, Limit: 100})
 		require.NoError(t, err)
 		var trail []string
-		for _, e := range events.Events {
+		for _, e := range events.Data {
 			if e.Subject.ID == paidLate.ID.String() || e.Subject.ID == invoice.ID.String() {
 				trail = append(trail, e.Type)
 			}
@@ -211,7 +200,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			lapsed = append(lapsed, readCheckout(t, raw).ID)
 		}
-		whileOpen, err := a.alphaRemote.Invoices().Create(t.Context(), "while-open", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}})
+		whileOpen, err := a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}}, openrails.WithIdempotencyKey("while-open"))
 		require.NoError(t, err, "before its expiry an open checkout holds nothing")
 		require.Equal(t, billing.InvoiceOpen, whileOpen.Status)
 		a.clock.Advance(invoiceTTL)
@@ -221,7 +210,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		for _, line := range preview.Lines {
 			require.Nil(t, line.Refusal)
 		}
-		merchantInvoice, err := a.alpha.Invoices().Create(t.Context(), "after-expiry", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}})
+		merchantInvoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}}, openrails.WithIdempotencyKey("after-expiry"))
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, merchantInvoice.Status)
 		draft := setDraftLine(t, a, a.aliceToken, forCart, nil)

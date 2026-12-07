@@ -24,6 +24,43 @@ func (q *Queries) ConfigurationClock(ctx context.Context) (time.Time, error) {
 	return now, err
 }
 
+const hasRecordedPSPTreasuryMove = `-- name: HasRecordedPSPTreasuryMove :one
+SELECT EXISTS (
+    SELECT 1
+    FROM billing.merchant_config_changes
+    WHERE merchant_id = $1::uuid
+      AND object_type = 'psp'
+      AND object_id = lower($2::text)
+      AND source <> 'reload'
+      AND changes->'revision' = to_jsonb($3::bigint)
+      AND changes->'fields'->'treasury'->>'before' = $4::text
+      AND changes->'fields'->'treasury'->>'after' = $5::text
+)::boolean AS recorded
+`
+
+type HasRecordedPSPTreasuryMoveParams struct {
+	MerchantID     uuid.UUID
+	PspKey         string
+	Revision       int64
+	BeforeTreasury string
+	AfterTreasury  string
+}
+
+// Reports whether an explicit non-reload configuration write recorded moving
+// this Solana PSP key from before_treasury to after_treasury at revision.
+func (q *Queries) HasRecordedPSPTreasuryMove(ctx context.Context, arg HasRecordedPSPTreasuryMoveParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasRecordedPSPTreasuryMove,
+		arg.MerchantID,
+		arg.PspKey,
+		arg.Revision,
+		arg.BeforeTreasury,
+		arg.AfterTreasury,
+	)
+	var recorded bool
+	err := row.Scan(&recorded)
+	return recorded, err
+}
+
 const insertChangeLogEntry = `-- name: InsertChangeLogEntry :exec
 INSERT INTO billing.merchant_config_changes (merchant_id, occurred_at, actor, source, object_type, object_id, action, changes, reason, request_id, operation_id)
 VALUES ($1::uuid, COALESCE($2::timestamptz, clock_timestamp()), $3::text, $4::text,

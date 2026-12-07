@@ -11,7 +11,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -110,15 +109,38 @@ func (h *InvoiceCollectionHandler) PrunePolicy() (keepPayload, keepEvidence bool
 // Terminal state is committed with the local invoice/ledger/outbox effects.
 func (h *InvoiceCollectionHandler) CommitsTerminalOutcome() bool { return true }
 
-// CheckRelevance: a collection operation is never superseded. The invoice's
-// live attempt blocks every competing mutation while the operation lives, and a
-// possibly submitted charge must reconcile, so only a terminal outcome (or an
-// operator release of a never-submitted operation) ends it.
-func (h *InvoiceCollectionHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
+// CheckRelevance: a submitted collection must reconcile and is never
+// superseded. An unsubmitted staged collection self-cancels (superseded) if
+// the invoice was already paid, voided, or otherwise has nothing left due.
+func (h *InvoiceCollectionHandler) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
+	if intent.SentAttempt != nil || intents.EvidenceString(intent, collectionEvidenceSubmittedAt) != "" {
+		return intents.StillRelevant(), nil
+	}
+	p, err := intents.DecodeInvoiceCollectionPayload(intent)
+	if err != nil || h.DB == nil {
+		return intents.StillRelevant(), nil
+	}
+	inv, err := h.DB.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: intent.MerchantID, ID: p.InvoiceID})
+	if err != nil {
+		if db.IsNotFound(err) {
+			return intents.SupersededBy("invoice no longer exists"), nil
+		}
+		return intents.Relevance{}, err
+	}
+	if inv.CollectionID != nil && *inv.CollectionID == intent.ID {
+		return intents.StillRelevant(), nil
+	}
+	due := collectible(inv)
+	if due <= 0 || due != p.Amount || (inv.Status != string(billing.InvoiceOpen) && inv.Status != string(billing.InvoiceUncollectible)) {
+		return intents.SupersededBy("invoice status or collectible amount changed before collection"), nil
+	}
+	if intents.Origin(intent.Origin) == intents.OriginSystem && inv.Status != string(billing.InvoiceOpen) {
+		return intents.SupersededBy("invoice is no longer open for scheduled collection"), nil
+	}
 	return intents.StillRelevant(), nil
 }
 
-func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	current, err := intents.NewStore(h.DB).Get(ctx, intent.ID)
 	if err != nil {
 		return intents.Ambiguous("load canonical collection progress: " + err.Error())
@@ -131,40 +153,34 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 	if outcome, done := h.finalizeFromEvidence(ctx, intent, p); done {
 		return outcome
 	}
-	// Admission is not authority to send forever: recheck the frozen
-	// collection owner under the invoice lock before dispatch or replay.
-	var owned bool
-	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := h.DB.NewWithPgxTx(tx).Gen(ctx)
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: intent.MerchantID, ID: p.CustomerID}); err != nil {
-			return err
+	submitted := intents.EvidenceString(intent, collectionEvidenceSubmittedAt) != ""
+	if submitted {
+		// Verify this action still owns the invoice before replaying or verifying.
+		var owned bool
+		err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := h.DB.NewWithPgxTx(tx).Gen(ctx)
+			row, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: intent.MerchantID, ID: p.InvoiceID})
+			if err != nil {
+				return fmt.Errorf("lock order: %w", err)
+			}
+			owned = collectionLive(row, intent.ID)
+			return nil
+		})
+		if err != nil {
+			return intents.Parked("check invoice collection authority: " + err.Error())
 		}
-		var err error
-		owned, err = collectionOwned(ctx, q, intent, p)
-		return err
-	})
-	if err != nil {
-		return intents.Parked("check invoice collection authority: " + err.Error())
-	}
-	if !owned {
-		return intents.Parked("invoice is not owned by this engine collection")
-	}
-	if intents.EvidenceString(intent, collectionEvidenceSubmittedAt) != "" {
+		if !owned {
+			return intents.Parked("invoice is not owned by this engine collection")
+		}
 		// Resumed after a possible submission. Stripe replays its idempotent
 		// sequence; NMI-family rails may only read.
 		if p.Rail == string(models.RailStripe) {
-			if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); held {
-				return out
-			}
 			return h.replayStripe(ctx, intent, p)
 		}
 		return h.Verify(ctx, intent)
 	}
 	if outcome, done := h.recoverBeforeDispatch(ctx, intent, p); done {
 		return outcome
-	}
-	if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); held {
-		return out
 	}
 	if h.Charger == nil {
 		return intents.Parked("invoice collection charger not wired")
@@ -179,11 +195,56 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		// Nothing reached the provider: park without consuming the attempt.
 		return intents.Parked("collection not armed: " + err.Error())
 	}
-	// Write-ahead fence: from here on the charge may exist at the provider.
-	store := intents.NewStore(h.DB)
-	proof, first, err := store.BeginCollectedPayment(ctx, intent, h.now())
+	// Atomically verify collectibility (including partial payments & credit
+	// notes), bind usage.StartCollection, and record the write-ahead submission
+	// fence in one transaction so a parked/failed Prepare never leaves a live
+	// payment_collections lock or wedged 'processing' invoice.
+	var owned, notCollectible, first bool
+	var proof intents.CollectionNonexecutionProof
+	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := h.DB.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: intent.MerchantID, ID: p.CustomerID}); err != nil {
+			return err
+		}
+		row, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: intent.MerchantID, ID: p.InvoiceID})
+		if err != nil {
+			return fmt.Errorf("lock order: %w", err)
+		}
+		if !collectionLive(row, intent.ID) {
+			due := collectible(row)
+			if due <= 0 || due != p.Amount || (row.Status != string(billing.InvoiceOpen) && row.Status != string(billing.InvoiceUncollectible)) {
+				notCollectible = true
+				return nil
+			}
+			if row.PaymentStatus == string(billing.PaymentIntentProcessing) {
+				return nil
+			}
+			if row.PaymentStatus == string(billing.PaymentIntentRequiresAction) && row.CollectionID != nil {
+				waiting, werr := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: intent.MerchantID, ID: *row.CollectionID})
+				if werr != nil && !errors.Is(werr, pgx.ErrNoRows) {
+					return werr
+				}
+				if werr == nil && waiting.Status == models.OperationRequiresAction {
+					return nil
+				}
+			}
+			if err := usage.StartCollection(ctx, txdb, row, intent.ID, p.Instrument.PSPID, p.PaymentMethodID, p.Amount, h.now()); err != nil {
+				return err
+			}
+		}
+		owned = true
+		proof, first, err = intents.NewStore(txdb).BeginCollectedPayment(ctx, intent, h.now())
+		return err
+	})
 	if err != nil {
-		return intents.Parked("record submission fence: " + err.Error())
+		return intents.Parked("fence invoice collection: " + err.Error())
+	}
+	if notCollectible {
+		return h.finalizeNotExecuted(ctx, intent, p, "not_executed", "invoice status or collectible amount changed before submission")
+	}
+	if !owned {
+		return intents.Parked("invoice is not owned by this engine collection")
 	}
 	if !first {
 		return h.Verify(ctx, intent)
@@ -204,7 +265,7 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 	return h.classify(ctx, intent, p, res, err)
 }
 
-func (h *InvoiceCollectionHandler) chargeRequest(intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload) ChargeRequest {
+func (h *InvoiceCollectionHandler) chargeRequest(intent gen.BillingAction, p intents.InvoiceCollectionPayload) ChargeRequest {
 	invoiceID := p.InvoiceID
 	return ChargeRequest{
 		MerchantID:          intent.MerchantID,
@@ -226,7 +287,7 @@ func (h *InvoiceCollectionHandler) chargeRequest(intent gen.BillingProviderInten
 // classify turns one submission answer into the operation outcome: a parsed
 // refusal is terminal, a receipt settles, every error is a possible
 // submission.
-func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload, res ChargeResult, err error) intents.Outcome {
+func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.BillingAction, p intents.InvoiceCollectionPayload, res ChargeResult, err error) intents.Outcome {
 	if errors.Is(err, rails.ErrReceiptMismatch) {
 		return contradicted(err)
 	}
@@ -263,7 +324,7 @@ func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.Bill
 
 // replayStripe re-sends the same idempotent sequence while Stripe still holds
 // the key; beyond that window only an exact receipt resolves the operation.
-func (h *InvoiceCollectionHandler) replayStripe(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload) intents.Outcome {
+func (h *InvoiceCollectionHandler) replayStripe(ctx context.Context, intent gen.BillingAction, p intents.InvoiceCollectionPayload) intents.Outcome {
 	if !h.stripeReplayable(intent) {
 		return intents.Ambiguous("stripe idempotency window elapsed; resolve with the exact stripe invoice or provider-confirmed non-execution")
 	}
@@ -278,7 +339,7 @@ func (h *InvoiceCollectionHandler) replayStripe(ctx context.Context, intent gen.
 	return h.classify(ctx, intent, p, res, err)
 }
 
-func (h *InvoiceCollectionHandler) stripeReplayable(intent gen.BillingProviderIntent) bool {
+func (h *InvoiceCollectionHandler) stripeReplayable(intent gen.BillingAction) bool {
 	submitted, err := time.Parse(time.RFC3339Nano, intents.EvidenceString(intent, collectionEvidenceSubmittedAt))
 	if err != nil {
 		submitted = intent.CreatedAt
@@ -288,7 +349,7 @@ func (h *InvoiceCollectionHandler) stripeReplayable(intent gen.BillingProviderIn
 
 // Verify reconciles a submitted operation from retained evidence or a
 // positive provider read. An empty search never authorizes another send.
-func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	current, err := intents.NewStore(h.DB).Get(ctx, intent.ID)
 	if err != nil {
 		return intents.Ambiguous("load canonical collection progress: " + err.Error())
@@ -323,9 +384,6 @@ func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.Billin
 		if blocked, reason := intents.GateExecution(ctx, h.Config, intent.MerchantID, intents.ActingOrigin(intent)); blocked {
 			return intents.Ambiguous("stripe replay deferred: " + reason)
 		}
-		if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); held {
-			return intents.Ambiguous("stripe replay deferred: " + out.Reason)
-		}
 		// The executor replays through the provider-enforced idempotency key.
 		return intents.Retryable("stripe collection replay through provider idempotency key")
 	}
@@ -335,7 +393,7 @@ func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.Billin
 // Resolve applies operator evidence: an exact provider object confirmed as
 // this operation's settled charge, or provider-confirmed non-execution. It
 // never re-sends.
-func (h *InvoiceCollectionHandler) Resolve(ctx context.Context, intent gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *InvoiceCollectionHandler) Resolve(ctx context.Context, intent gen.BillingAction, resolution intents.Resolution) (intents.Outcome, error) {
 	p, err := intents.DecodeInvoiceCollectionPayload(intent)
 	if err != nil {
 		return intents.Outcome{}, err
@@ -390,7 +448,7 @@ func contradicted(err error) intents.Outcome {
 // the write-ahead fence is absent, so nothing can have been charged. The
 // attempt fails without a decline and the invoice becomes due again. An
 // operation carrying the fence belongs to its verifier.
-func (h *InvoiceCollectionHandler) ResolveUnsent(ctx context.Context, intent gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *InvoiceCollectionHandler) ResolveUnsent(ctx context.Context, intent gen.BillingAction, resolution intents.Resolution) (intents.Outcome, error) {
 	current, err := intents.NewStore(h.DB).Get(ctx, intent.ID)
 	if err != nil {
 		return intents.Outcome{}, err
@@ -414,7 +472,7 @@ func (h *InvoiceCollectionHandler) ResolveUnsent(ctx context.Context, intent gen
 
 // finalizeFromEvidence retries local effects for an answer the operation
 // already holds (a receipt, a parsed refusal, confirmed non-execution).
-func (h *InvoiceCollectionHandler) finalizeFromEvidence(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload) (intents.Outcome, bool) {
+func (h *InvoiceCollectionHandler) finalizeFromEvidence(ctx context.Context, intent gen.BillingAction, p intents.InvoiceCollectionPayload) (intents.Outcome, bool) {
 	rail := intents.EvidenceString(intent, collectionEvidenceRail)
 	if rail == "" {
 		rail = p.Rail
@@ -464,7 +522,7 @@ func (h *InvoiceCollectionHandler) finalizeFromEvidence(ctx context.Context, int
 // payment, the usage invoice paid and its attempt ended, all or nothing. A
 // local failure retains the receipt on the operation for the verifier and
 // keeps the invoice's collection live.
-func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent gen.BillingProviderIntent, receipt intents.CollectedReceipt) intents.Outcome {
+func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent gen.BillingAction, receipt intents.CollectedReceipt) intents.Outcome {
 	p, err := intents.DecodeInvoiceCollectionPayload(intent)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -608,7 +666,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 // usage invoice dunned on its own billing cycle under the merchant's
 // dunning_policy and the networks' advice, and open again (or uncollectible),
 // with why. A local failure retains the refusal for the verifier.
-func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload, answer decline.Evidence, transactionID string) intents.Outcome {
+func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent gen.BillingAction, p intents.InvoiceCollectionPayload, answer decline.Evidence, transactionID string) intents.Outcome {
 	if strings.TrimSpace(answer.Code) == "" {
 		answer.Code = "declined"
 	}
@@ -689,7 +747,7 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 // finalizeNotExecuted records a collection that provably never charged: the
 // attempt fails without a decline and the invoice is due again immediately.
 // code/reason default to provider-confirmed non-execution.
-func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload, code, reason string, proof ...intents.CollectionNonexecutionProof) intents.Outcome {
+func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, intent gen.BillingAction, p intents.InvoiceCollectionPayload, code, reason string, proof ...intents.CollectionNonexecutionProof) intents.Outcome {
 	if code == "" {
 		code, reason = "not_executed", "provider confirmed the collection was not executed"
 	}
@@ -759,7 +817,7 @@ func logCollectionDecline(ctx context.Context, logger *slog.Logger, invoiceID uu
 // domain transaction; no external message is sent here.
 func queueCollectionOutcome(ctx context.Context, database *db.DB, id uuid.UUID, invoice gen.BillingInvoice, action collection.Decision, failureCode string, now time.Time) error {
 	amountDue := collectible(invoice)
-	data := billing.NotificationData{
+	data := models.NotificationData{
 		InvoiceID: billing.InvoiceID(invoice.ID), Currency: catalog.Currency(invoice.Currency), AmountDue: &amountDue,
 		FailureCode: failureCode, DeclineOutcome: action.Action.String(),
 		RetryStatus: billing.NotificationRetryUnknown, RecoveryAction: billing.NotificationRecoveryContactSupport,
@@ -786,7 +844,7 @@ func queueCollectionOutcome(ctx context.Context, database *db.DB, id uuid.UUID, 
 	return subscriptions.CreateNotificationIfAbsent(ctx, database, notification)
 }
 
-func (h *InvoiceCollectionHandler) qualifyAndSettle(ctx context.Context, in gen.BillingProviderIntent, reference string) intents.Outcome {
+func (h *InvoiceCollectionHandler) qualifyAndSettle(ctx context.Context, in gen.BillingAction, reference string) intents.Outcome {
 	if h.Verifier == nil {
 		return intents.Ambiguous("no collection receipt reader wired")
 	}
@@ -805,7 +863,7 @@ func (h *InvoiceCollectionHandler) qualifyAndSettle(ctx context.Context, in gen.
 
 // recordCollectionAttempt records the collection charge's answer as a
 // payment attempt on the invoice, in the transaction that settles or fails it.
-func recordCollectionAttempt(ctx context.Context, q *gen.Queries, in gen.BillingProviderIntent, p intents.InvoiceCollectionPayload, rail string, a payments.Attempt, at time.Time) error {
+func recordCollectionAttempt(ctx context.Context, q *gen.Queries, in gen.BillingAction, p intents.InvoiceCollectionPayload, rail string, a payments.Attempt, at time.Time) error {
 	if rail == "" {
 		rail = in.Rail
 	}
@@ -818,7 +876,7 @@ func recordCollectionAttempt(ctx context.Context, q *gen.Queries, in gen.Billing
 
 // invoicePaymentRecorded reports whether the collection's payment is written:
 // the charge settled the invoice.
-func invoicePaymentRecorded(ctx context.Context, q *gen.Queries, in gen.BillingProviderIntent, p intents.InvoiceCollectionPayload) (bool, error) {
+func invoicePaymentRecorded(ctx context.Context, q *gen.Queries, in gen.BillingAction, p intents.InvoiceCollectionPayload) (bool, error) {
 	_, err := q.GetInvoicePayment(ctx, gen.GetInvoicePaymentParams{MerchantID: in.MerchantID, CustomerID: p.CustomerID, InvoiceID: p.InvoiceID, ID: p.PaymentID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -828,7 +886,7 @@ func invoicePaymentRecorded(ctx context.Context, q *gen.Queries, in gen.BillingP
 
 // collectionOwned locks the invoice and reports whether this collection is
 // still its live attempt; one that ended released it.
-func collectionOwned(ctx context.Context, q *gen.Queries, in gen.BillingProviderIntent, p intents.InvoiceCollectionPayload) (bool, error) {
+func collectionOwned(ctx context.Context, q *gen.Queries, in gen.BillingAction, p intents.InvoiceCollectionPayload) (bool, error) {
 	row, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: in.MerchantID, ID: p.InvoiceID})
 	if err != nil {
 		return false, fmt.Errorf("lock order: %w", err)
@@ -840,7 +898,7 @@ func collectionOwned(ctx context.Context, q *gen.Queries, in gen.BillingProvider
 func collectionLive(invoice gen.BillingInvoice, operation uuid.UUID) bool {
 	return invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) &&
 		(invoice.Origin == string(billing.InvoiceOriginUsage) || invoice.Origin == string(billing.InvoiceOriginMerchant)) &&
-		invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.OperationID != nil && *invoice.OperationID == operation
+		invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.CollectionID != nil && *invoice.CollectionID == operation
 }
 
 func derefInt32(v *int32) int32 {
@@ -853,7 +911,7 @@ func derefInt32(v *int32) int32 {
 // queueUsageReceipt queues the receipt of a usage invoice charged under the
 // customer's collection agreement, once per payment.
 func queueUsageReceipt(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, invoice gen.BillingInvoice, payment uuid.UUID, amount int64, currency string, now time.Time) error {
-	data := billing.NotificationData{InvoiceID: billing.InvoiceID(invoice.ID), PaymentID: billing.PaymentID(payment), Amount: &amount, Currency: catalog.Currency(currency)}
+	data := models.NotificationData{InvoiceID: billing.InvoiceID(invoice.ID), PaymentID: billing.PaymentID(payment), Amount: &amount, Currency: catalog.Currency(currency)}
 	if invoice.Number != nil {
 		data.InvoiceNumber = *invoice.Number
 	}

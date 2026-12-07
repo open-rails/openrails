@@ -61,10 +61,20 @@ WHERE m.deleted_at IS NULL AND m.status = 'active' AND m.permission_group_id IS 
   AND NOT EXISTS (SELECT 1 FROM billing.psps x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.custodians x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.webhook_events x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.provider_intents x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.webhook_endpoints x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.actions x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.payment_collections x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.products x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.catalog_meters x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.discounts x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.credit_notes x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.merchant_document_sequences x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.tax_rates x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.usage_event_corrections x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.usage_backfill_jobs x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.usage_rating_watermarks x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.usage_rating_failures x WHERE x.merchant_id = m.id)
 ORDER BY m.created_at, m.id LIMIT $6::bigint
 `
 
@@ -180,15 +190,18 @@ func (q *Queries) MarkPermissionGroupDeleted(ctx context.Context, arg MarkPermis
 const merchantLiveBilling = `-- name: MerchantLiveBilling :one
 SELECT
   EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = $1::uuid AND deleted_at IS NULL
-          AND status IN ('pending', 'active', 'past_due', 'awaiting_method', 'unverified'))::boolean AS subscriptions,
+          AND status IN ('pending', 'active', 'past_due', 'awaiting_method', 'unverified')
+          AND NOT cancel_at_period_end)::boolean AS subscriptions,
   EXISTS (SELECT 1 FROM billing.product_access WHERE merchant_id = $1::uuid
           AND source_type IN ('subscription', 'grace') AND revoked_at IS NULL AND deleted_at IS NULL
           AND (ends_at IS NULL OR ends_at > $2::timestamptz))::boolean AS paid_access,
   EXISTS (SELECT 1 FROM billing.invoices WHERE merchant_id = $1::uuid AND status = 'open')::boolean AS invoices,
   EXISTS (SELECT 1 FROM billing.checkout_sessions WHERE merchant_id = $1::uuid AND status = 'open'
           AND (expires_at > $2::timestamptz OR payment_status = 'processing'))::boolean AS checkouts,
-  EXISTS (SELECT 1 FROM billing.provider_intents WHERE merchant_id = $1::uuid
-          AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS operations
+  (EXISTS (SELECT 1 FROM billing.actions WHERE merchant_id = $1::uuid
+          AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
+   OR EXISTS (SELECT 1 FROM billing.payment_collections WHERE merchant_id = $1::uuid
+          AND status IN ('requires_action', 'processing')))::boolean AS operations
 `
 
 type MerchantLiveBillingParams struct {

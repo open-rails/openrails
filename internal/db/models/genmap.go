@@ -116,6 +116,7 @@ func PaymentFromGen(p gen.BillingPayment) (*Payment, error) {
 		CardLast4:         p.CardLast4,
 		ReversalKind:      p.ReversalKind,
 		RefundReason:      p.RefundReason,
+		TaxReversedAmount: p.TaxReversedAmount,
 		PaymentMethodID:   p.PaymentMethodID,
 		TokenType:         p.TokenType,
 		OccurredAt:        p.OccurredAt,
@@ -162,7 +163,7 @@ func PriceFromGen(p gen.BillingPrice) (*Price, error) {
 		UpdatedAt: p.UpdatedAt,
 	}
 	if p.Kind == string(catalog.PriceMetered) {
-		m.Metered = &catalog.MeteredPrice{Meter: DerefStr(p.MeterKey)}
+		m.Metered = &MeteredPrice{Meter: DerefStr(p.MeterKey)}
 		if err := FromJSONB(p.MeteredTerms, &m.Metered.MeteredTerms, "prices.metered_terms"); err != nil {
 			return nil, err
 		}
@@ -191,6 +192,7 @@ func ProductFromGen(p gen.BillingProduct) (*Product, error) {
 		TierGroup:            p.TierGroup,
 		TierRank:             int(p.TierRank),
 		Ownership:            catalog.Ownership(DerefStr(p.Ownership)),
+		TaxCode:              p.TaxCode,
 		Archived:             p.Archived,
 		CreatedAt:            p.CreatedAt,
 		UpdatedAt:            p.UpdatedAt,
@@ -225,10 +227,12 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		PriceID:               DerefUUID(s.PriceID),
 		Quantity:              DerefIntPtr(s.Quantity),
 		Status:                SubscriptionStatus(s.Status),
+		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		StartedAt:             s.StartedAt,
 		EndedAt:               s.EndedAt,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
 		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
+		CalendarAnchorAt:      s.CalendarAnchorAt,
 		Rail:                  Rail(s.Rail),
 		RailSubscriptionID:    DerefStr(s.RailSubscriptionID),
 		CollectionPolicy:      CollectionPolicy(s.CollectionPolicy),
@@ -237,6 +241,7 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
 		ProviderEndedAt:       s.ProviderEndedAt,
+		ProviderReadAt:        s.ProviderReadAt,
 		ProviderOrderRef:      DerefStr(s.ProviderOrderRef),
 		CreatedAt:             s.CreatedAt,
 		UpdatedAt:             s.UpdatedAt,
@@ -323,27 +328,29 @@ func PaymentMethodsFromGen(rows []gen.BillingPaymentMethod) ([]*PaymentMethod, e
 	return out, nil
 }
 
-// CollectionFromGen is an operation as the collection it is.
-func CollectionFromGen(c gen.BillingProviderIntent) (*Collection, error) {
+// CollectionFromGen is a payment collection row as a domain Collection.
+func CollectionFromGen(c gen.BillingPaymentCollection) (*Collection, error) {
+	amount := c.Amount
+	currency := c.Currency
 	m := &Collection{
 		ID:                c.ID,
-		CustomerID:        DerefUUID(c.CustomerID),
+		CustomerID:        c.CustomerID,
 		InvoiceID:         c.InvoiceID,
 		CheckoutSessionID: c.CheckoutSessionID,
-		IntentType:        c.IntentType,
+		IntentType:        c.CollectionType,
 		Rail:              Rail(c.Rail),
 		Status:            c.Status,
-		Amount:            c.Amount,
-		Currency:          c.Currency,
+		Amount:            &amount,
+		Currency:          &currency,
 		ExpiresAt:         c.ExpiresAt,
 		Reference:         c.Reference,
 		TransactionID:     c.TransactionID,
 		PaymentID:         c.PaymentID,
-		PspID:             DerefUUID(c.PspID),
+		PspID:             c.PspID,
 		CreatedAt:         c.CreatedAt,
 		UpdatedAt:         c.UpdatedAt,
 	}
-	if err := FromJSONB(c.RailState, &m.RailState, "provider_intents.rail_state"); err != nil {
+	if err := FromJSONB(c.RailState, &m.RailState, "payment_collections.rail_state"); err != nil {
 		return nil, err
 	}
 	if err := m.ValidateTerms(); err != nil {

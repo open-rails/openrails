@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -41,7 +42,7 @@ func (s *Service) GetProduct(ctx context.Context, id billing.ProductID) (*billin
 	if err != nil {
 		return nil, productLookup(err)
 	}
-	return productToCatalogProduct(p), nil
+	return s.productView(ctx, p)
 }
 
 // GetProductByKey returns a product by its key.
@@ -64,7 +65,7 @@ func (s *Service) GetProductByKey(ctx context.Context, key string) (*billing.Pro
 	if err != nil {
 		return nil, productLookup(err)
 	}
-	return productToCatalogProduct(p), nil
+	return s.productView(ctx, p)
 }
 
 // ListProducts returns one page of products, newest first, each with its
@@ -101,7 +102,13 @@ func (s *Service) listProducts(ctx context.Context, params billing.ProductListPa
 	if err != nil {
 		return billing.ListPage[billing.Product]{}, err
 	}
-	return pagination.Map(page, func(p *models.Product) billing.Product { return *productToCatalogProduct(p) }), nil
+	return pagination.MapErr(page, func(p *models.Product) (billing.Product, error) {
+		v, err := s.productView(ctx, p)
+		if err != nil {
+			return billing.Product{}, err
+		}
+		return *v, nil
+	})
 }
 
 // HydratePrices sets each product's Prices to its current prices.
@@ -126,10 +133,22 @@ func (s *Service) HydratePrices(ctx context.Context, products []billing.Product)
 	if err != nil {
 		return err
 	}
+	var reg currency.Registry
+	loadedUnits := false
 	for i := range products {
 		products[i].Prices = make([]billing.Price, 0, len(current[ids[i]]))
 		for _, p := range current[ids[i]] {
-			products[i].Prices = append(products[i].Prices, *priceToCatalogPrice(p))
+			if !loadedUnits && currency.IsUnitCode(p.Currency) {
+				if reg, err = s.merchantUnits(ctx); err != nil {
+					return err
+				}
+				loadedUnits = true
+			}
+			price, err := p.View(reg)
+			if err != nil {
+				return err
+			}
+			products[i].Prices = append(products[i].Prices, price)
 		}
 	}
 	return nil
@@ -165,7 +184,7 @@ func (s *Service) activateProduct(ctx context.Context, id billing.ProductID) (*b
 	if err != nil {
 		return nil, productLookup(err)
 	}
-	if err := s.validateProductCreditUpdate(ctx, id, current.CreditGrant); err != nil {
+	if err := s.validateProductCreditUpdate(ctx, id, storedCreditSale(current.CreditGrant)); err != nil {
 		return nil, err
 	}
 	if err := products.Activate(ctx, productID); err != nil {
@@ -175,7 +194,7 @@ func (s *Service) activateProduct(ctx context.Context, id billing.ProductID) (*b
 	if err != nil {
 		return nil, productLookup(err)
 	}
-	return productToCatalogProduct(updated), nil
+	return s.productView(ctx, updated)
 }
 
 // DeactivateProduct archives a product. Existing subscriptions on its prices
@@ -212,7 +231,7 @@ func (s *Service) deactivateProduct(ctx context.Context, id billing.ProductID) (
 	if err != nil {
 		return nil, productLookup(err)
 	}
-	return productToCatalogProduct(updated), nil
+	return s.productView(ctx, updated)
 }
 
 // GetPrice returns a price by ID.
@@ -234,7 +253,7 @@ func (s *Service) GetPrice(ctx context.Context, id billing.PriceID) (*billing.Pr
 	if err != nil {
 		return nil, priceLookup(err)
 	}
-	return priceToCatalogPrice(p), nil
+	return s.priceView(ctx, p)
 }
 
 // ListPricesByProduct returns all prices belonging to a product. Set activeOnly=true to filter inactive.
@@ -257,12 +276,24 @@ func (s *Service) ListPricesByProduct(ctx context.Context, id billing.ProductID,
 	if err != nil {
 		return nil, err
 	}
+	var reg currency.Registry
+	loadedUnits := false
 	out := make([]billing.Price, 0, len(raws))
 	for _, p := range raws {
 		if activeOnly && p.Archived {
 			continue
 		}
-		out = append(out, *priceToCatalogPrice(p))
+		if !loadedUnits && currency.IsUnitCode(p.Currency) {
+			if reg, err = s.merchantUnits(ctx); err != nil {
+				return nil, err
+			}
+			loadedUnits = true
+		}
+		price, err := p.View(reg)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, price)
 	}
 	return out, nil
 }
@@ -302,7 +333,16 @@ func (s *Service) ListPrices(ctx context.Context, params billing.PriceListParams
 	if err != nil {
 		return billing.ListPage[billing.Price]{}, err
 	}
-	return pagination.Map(page, func(p *models.Price) billing.Price { return *priceToCatalogPrice(p) }), nil
+	var reg currency.Registry
+	for _, p := range page.Items {
+		if currency.IsUnitCode(p.Currency) {
+			if reg, err = s.merchantUnits(ctx); err != nil {
+				return billing.ListPage[billing.Price]{}, err
+			}
+			break
+		}
+	}
+	return pagination.MapErr(page, func(p *models.Price) (billing.Price, error) { return p.View(reg) })
 }
 
 // ActivatePrice un-archives a price. For a price that was ARCHIVED, this
@@ -355,9 +395,16 @@ func (s *Service) activatePrice(ctx context.Context, id billing.PriceID) (*billi
 	if err != nil {
 		return nil, productLookup(err)
 	}
-	view := current.View()
+	reg, err := s.registryFor(ctx, current.Currency)
+	if err != nil {
+		return nil, err
+	}
+	view, err := current.View(reg)
+	if err != nil {
+		return nil, err
+	}
 	request := billing.CreatePriceParams{Currency: view.Currency, Kind: view.Kind, FixedPriceTerms: view.FixedPriceTerms, Metered: view.Metered}
-	if err := validateCreditPrice(product.CreditGrant, request); err != nil {
+	if err := validateCreditPriceTerms(storedCreditSale(product.CreditGrant), request, current.ProviderOwned); err != nil {
 		return nil, err
 	}
 	wasArchived := current.Archived
@@ -366,8 +413,8 @@ func (s *Service) activatePrice(ctx context.Context, id billing.PriceID) (*billi
 		if err != nil {
 			return nil, err
 		}
-		if request.Metered != nil {
-			if err := s.checkMeteredPrice(ctx, s.catalogDatabase().Gen(ctx), tid.UUID(), request); err != nil {
+		if current.Metered != nil {
+			if err := s.checkMeteredPrice(ctx, s.catalogDatabase().Gen(ctx), tid.UUID(), current.Metered, false); err != nil {
 				return nil, err
 			}
 		}
@@ -388,7 +435,7 @@ func (s *Service) activatePrice(ctx context.Context, id billing.PriceID) (*billi
 	if err != nil {
 		return nil, priceLookup(err)
 	}
-	return priceToCatalogPrice(updated), nil
+	return s.priceView(ctx, updated)
 }
 
 // DeactivatePrice archives a price. Existing subscriptions on this price are
@@ -434,7 +481,7 @@ func (s *Service) deactivatePrice(ctx context.Context, id billing.PriceID) (*bil
 	if err != nil {
 		return nil, priceLookup(err)
 	}
-	return priceToCatalogPrice(updated), nil
+	return s.priceView(ctx, updated)
 }
 
 // VerifyPublicPriceSync reads a provider price's provider again and reports
@@ -453,7 +500,10 @@ func (s *Service) VerifyPublicPriceSync(ctx context.Context, id billing.PriceID)
 	if err != nil {
 		return nil, priceLookup(err)
 	}
-	out := priceToCatalogPrice(price)
+	out, err := s.priceView(ctx, price)
+	if err != nil {
+		return nil, err
+	}
 	s.verifyProviderPrice(ctx, price, out.Provider)
 	return out, nil
 }

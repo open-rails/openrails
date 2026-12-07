@@ -178,22 +178,27 @@ SELECT concat_ws(', ',
     CASE WHEN count(DISTINCT r.redis) FILTER (WHERE r.redis_since <= now() - interval '5 minutes') > 1 THEN 'Redis' END,
     CASE WHEN count(DISTINCT r.event_store) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'event store' END)::text AS disagreement,
     CASE WHEN count(DISTINCT r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1
-        THEN string_agg(DISTINCT r.version, ', ' ORDER BY r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') ELSE '' END::text AS versions
+        THEN string_agg(DISTINCT r.version, ', ' ORDER BY r.version) FILTER (WHERE r.started_at <= now() - interval '5 minutes') ELSE '' END::text AS versions,
+    CASE WHEN count(*) FILTER (WHERE r.redis IS DISTINCT FROM 'none') = 0
+        THEN count(*) FILTER (WHERE r.redis_since <= now() - interval '5 minutes') ELSE 0 END::int AS without_redis
 FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute'
 `
 
 type ReplicaSetDisagreementRow struct {
 	Disagreement string
 	Versions     string
+	WithoutRedis int32
 }
 
 // What the live replicas disagree on that every merchant's provider writes
 // depend on (” when they agree): GetMerchantControls' deployment-wide part.
 // versions lists their OpenRails versions when they differ, which holds
-// nothing.
+// nothing. without_redis counts the replicas settled on no Redis while no
+// live one reports a Redis: each keeps its abuse state in its own memory,
+// which holds nothing either (0 when any live replica has or may have one).
 func (q *Queries) ReplicaSetDisagreement(ctx context.Context) (ReplicaSetDisagreementRow, error) {
 	row := q.db.QueryRow(ctx, replicaSetDisagreement)
 	var i ReplicaSetDisagreementRow
-	err := row.Scan(&i.Disagreement, &i.Versions)
+	err := row.Scan(&i.Disagreement, &i.Versions, &i.WithoutRedis)
 	return i, err
 }

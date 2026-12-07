@@ -14,9 +14,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -46,9 +46,9 @@ func buyWithCard(t *testing.T, a *authorityWorld, key string, currency catalog.C
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: currency, Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24)}})
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decIn(10_000_000, currency), BillingIntervalHours: ptr(24)}})
 	require.NoError(t, err)
-	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
+	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decIn(10_000_000, currency)),
 		Payment: &billing.PaymentParams{PaymentMethodID: &method}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "buy-" + key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -128,7 +128,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 	t.Run("OR-J12-S85/a-default-change-is-refused-when-a-following-subscription-is-on-another-psp-account", func(t *testing.T) {
 		a, journal := newNMIWorld(t, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.PSPs["second"] = openrails.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-second-nmi-key",
+			m.PSPs["second"] = embedded.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-second-nmi-key",
 				WebhookSigningSecret: "critical-second-nmi-webhook", TokenizationKey: "critical-second-collect-key"}.PSPConfig()
 			// Both accounts sell: the rail kind alone names only the account keyed "nmi".
 			m.PSPRouting = &[]billing.PSPRoutingRule{{Prefer: []string{"nmi", "second"}}}
@@ -275,7 +275,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.Equal(t, billing.PaymentMethodRemovalNeedsSupport, removal.Status)
 		var cardStatus string
 		var operation uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT m.status, i.id FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" m JOIN "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT m.status, i.id FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" m JOIN "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" i ON i.merchant_id = m.merchant_id AND i.idempotency_key = 'payment_method_delete:' || m.id::text WHERE m.merchant_id = $1 AND m.id = $2",
 			a.alpha.MerchantID().UUID(), saved.ID.UUID()).Scan(&cardStatus, &operation))
 		require.Equal(t, "removed", cardStatus, "the unconfirmed removal ends the card")
@@ -325,11 +325,11 @@ func TestPaymentMethodContracts(t *testing.T) {
 		}
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "shared-address", DisplayName: "Shared address"})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 		require.NoError(t, err)
 		pay := func(bearer string, method billing.PaymentMethodID, key string) (int, []byte) {
 			return a.request(t, http.MethodPost, "/v1/me/checkout-sessions", bearer, billing.CreateMyCheckoutSessionParams{
-				Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
+				Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)),
 				Payment: &billing.PaymentParams{PaymentMethodID: &method},
 			}, map[string]string{"Idempotency-Key": key})
 		}
@@ -356,9 +356,9 @@ func TestPaymentMethodContracts(t *testing.T) {
 			t.Cleanup(hyperswitch.Close)
 			w.cfg.HyperSwitch = billing.HyperSwitchConfig{APIBaseURL: hyperswitch.URL, SDKURL: hyperswitch.URL + "/sdk"}
 			merchant := cfgMerchant(w.cfg, "alpha")
-			merchant.Custodians = billing.Custodians{"hs": {Kind: billing.CardVaultHyperSwitch, Environment: billing.EnvironmentTest, AccountID: "merchant_critical",
+			merchant.CardVaults = billing.CardVaults{"hs": {Kind: billing.CardVaultHyperSwitch, Environment: billing.EnvironmentTest, AccountID: "merchant_critical",
 				Settings: map[string]any{"public_api_key": "pk_snd_critical", "profile_id": "pro_critical"}, Secrets: map[string]string{"api_key": "snd_critical_private"}}}
-			merchant.PSPs["hs"] = openrails.NMIPSP{GatewayID: "critical-hyperswitch", Environment: billing.EnvironmentTest, Custodian: "hs", SecurityKey: "critical-hs-key", WebhookSigningSecret: "critical-hs-webhook"}.PSPConfig()
+			merchant.PSPs["hs"] = embedded.NMIPSP{GatewayID: "critical-hyperswitch", Environment: billing.EnvironmentTest, CardVault: "hs", SecurityKey: "critical-hs-key", WebhookSigningSecret: "critical-hs-webhook"}.PSPConfig()
 			setCfgMerchant(&w.cfg, "alpha", merchant)
 		})
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
@@ -440,7 +440,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		payment, err := a.alpha.Payments().Get(t.Context(), *paid.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
-		require.EqualValues(t, 30_000_000, payment.Amount)
+		require.Equal(t, decUSD(30_000_000), payment.Amount)
 		require.Len(t, p.effects(t), 1)
 		require.EqualValues(t, 3000, p.effects(t)[0].Amount)
 	})
@@ -476,7 +476,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.Empty(t, p.effects(t))
 		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
-		require.Empty(t, facts.Events)
+		require.Empty(t, facts.Data)
 
 		// NMI owns the public removal contract; a truly removed stored method
 		// must be unusable afterward, even with its formerly valid public ID.
@@ -490,19 +490,19 @@ func TestPaymentMethodContracts(t *testing.T) {
 		var old billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &old))
 		status, raw = nmi.request(t, http.MethodDelete, "/v1/me/payment-methods/"+old.ID.String(), nmi.aliceToken, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		product, err := invoke[*billing.Product](t.Context(), nmi.alpha, "CreateProduct", billing.CreateProductParams{Key: "removed-card", DisplayName: "Removed card purchase"})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(30_000_000)}})
 		require.NoError(t, err)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &old.ID}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(30_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &old.ID}}
 		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, input, map[string]string{"Idempotency-Key": "removed-card-purchase"})
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_stale"`)
 		journal.money(t, 0, 0)
 		facts, err = invoke[*billing.EventPage](t.Context(), nmi.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
-		require.Empty(t, facts.Events)
+		require.Empty(t, facts.Data)
 	})
 	t.Run("OR-J12-S03/default-and-attached-card-change-preserve-accepted-instrument", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
@@ -542,7 +542,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 2)
 		for _, payment := range payments.Items {
-			require.EqualValues(t, 10_000_000, payment.Amount)
+			require.Equal(t, decUSD(10_000_000), payment.Amount)
 		}
 		calls := p.core.Submitted("/v1/payment_intents")
 		require.Len(t, calls, 2)

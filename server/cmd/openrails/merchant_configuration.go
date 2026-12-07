@@ -143,9 +143,9 @@ func localMerchantConfigurationClient(ctx context.Context, slug string) (*openra
 		return nil, cleanup, err
 	}
 	cleanup = func() { closeMerchants(); database.Close() }
-	rt.MoneyService, rt.EntitlementService = checkout.NewMoneyService(database), entitlements.NewEntitlementService(database)
-	rt.LedgerService = ledger.NewService(database, rt.MoneyService.CanCollectUsage)
+	rt.Collector, rt.EntitlementService = checkout.NewCollector(checkout.Deps{DB: database}), entitlements.NewEntitlementService(database)
+	rt.LedgerService = ledger.NewService(database, rt.Collector.CanCollectUsage)
 	table := &router.Table{Log: slog.Default()}
-	httproutes.RegisterStaffRoutesUnder(router.NewMux(table, "/v1", rt), rt, httproutes.HostOptions(), "/v1/merchant/configuration")
+	httproutes.RegisterStaffRoutesUnder(router.NewMux(table, "/v1", rt), rt, httproutes.HostOptions(), "/v1/configuration")
 	return inprocessClient(inprocess.NewTransport(table.Handler()), selected.ID), cleanup, nil
 }

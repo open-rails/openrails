@@ -49,7 +49,7 @@ func (w *PSPImportWorker) Work(ctx context.Context, job *river.Job[pspimport.Job
 	if err == nil || !errors.As(err, &permanent) && job.Attempt < job.MaxAttempts && (pspimport.Transient(err) || job.Attempt < pspimport.RetryBudget) {
 		return err
 	}
-	if ferr := im.DB.RunInMerchantScope(ctx, mid, "psp import failure", func(ctx context.Context) error { return im.Fail(ctx, id, err) }); ferr != nil {
+	if ferr := im.DB.RunInMerchantScope(ctx, mid, "psp import failure", func(ctx context.Context) error { return im.Fail(ctx, id, job.Args.Step, err) }); ferr != nil {
 		return errors.Join(err, ferr)
 	}
 	return river.JobCancel(err)

@@ -39,7 +39,7 @@ type waitingOp struct {
 // opsOf are alpha's operations of intentType, oldest first.
 func opsOf(t *testing.T, w *world, intentType string) []waitingOp {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT id, status, attempts, blocked_by, updated_at FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+	rows, err := w.pool.Query(t.Context(), "SELECT id, status, attempts, blocked_by, updated_at FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND intent_type = $2 ORDER BY id", w.alpha.MerchantID().UUID(), intentType)
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[waitingOp])
@@ -74,7 +74,7 @@ func allHeld(t *testing.T, w *world, client *openrails.Client, intentType string
 		return false
 	}
 	f := incidentByID(t, client, id)
-	return f.State == billing.IncidentOpen && f.Type == typ && f.Subject == subject
+	return f.Status == billing.IncidentOpen && f.Type == typ && f.Subject == subject
 }
 
 // incidentByID is client's incident id as it stands.
@@ -103,18 +103,7 @@ func incidentClosed(t *testing.T, client *openrails.Client, id billing.IncidentI
 	t.Helper()
 	f, err := invoke[*billing.Incident](t.Context(), client, "GetIncident", id)
 	require.NoError(t, err)
-	return f.State != billing.IncidentOpen
-}
-
-// serialFleet is a started fleet of one worker and no periodic pass: it runs
-// what is available one job at a time, in River's order.
-func serialFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
-	t.Helper()
-	fleet := hostFleet(t, w, 1)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, w.engine.Start(t.Context()))
-	require.NoError(t, fleet.Start(t.Context()))
-	return fleet
+	return f.Status != billing.IncidentOpen
 }
 
 // destructiveActionCount is alpha's admitted destructive actions.
@@ -176,9 +165,10 @@ func credentialsGone(t *testing.T) (*heldWorld, *river.Client[pgx.Tx], []string,
 	for _, sub := range subs {
 		canceled, err := c.a.alphaRemote.Subscriptions().Cancel(t.Context(), sub, billing.CancelSubscriptionParams{Reason: "support request"})
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+		require.Equal(t, billing.SubscriptionActive, canceled.Status)
+		require.True(t, canceled.CancelAtPeriodEnd)
 	}
-	fleet := serialFleet(t, c.a.world)
+	fleet := quietFleet(t, c.a.world, 1)
 	var held billing.IncidentID
 	eventually(t, func() bool {
 		wakeOperations(t, fleet)
@@ -236,7 +226,7 @@ func TestBlocks(t *testing.T) {
 		// One incident holds them, and counts what waits on it.
 		f := incidentByID(t, c.a.alpha, held)
 		require.Len(t, incidentsOf(t, c.a.alpha, incidents.HoldPSPCredentials, "", ""), 1, "one incident")
-		require.Equal(t, billing.IncidentOpen, f.State)
+		require.Equal(t, billing.IncidentOpen, f.Status)
 		require.True(t, f.NeedsPerson)
 		require.NotNil(t, f.Hold)
 		require.Equal(t, "psp", *f.Hold)
@@ -268,7 +258,7 @@ func TestBlocks(t *testing.T) {
 			return true
 		}, 20*time.Second, 50*time.Millisecond, "each delete is recorded done")
 		f := incidentByID(t, c.a.alpha, held)
-		require.Equal(t, billing.IncidentResolved, f.State, "the credentials resolve the hold, which runs what it held")
+		require.Equal(t, billing.IncidentResolved, f.Status, "the credentials resolve the hold, which runs what it held")
 		require.Nil(t, f.ResolvedBy, "OpenRails resolved it")
 	})
 
@@ -310,7 +300,7 @@ func TestBlocks(t *testing.T) {
 		eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 50*time.Millisecond, "the trip's end runs the held delete")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
 		ended := incidentByID(t, a.alpha, trip.ID)
-		require.Equal(t, billing.IncidentResolved, ended.State)
+		require.Equal(t, billing.IncidentResolved, ended.Status)
 		require.True(t, trip.ExpiresAt.Equal(*ended.ResolvedAt), "it ended at its expiry: %s", ended.ResolvedAt)
 		require.Nil(t, ended.ResolvedBy, "no person ended it")
 		require.Equal(t, spent, destructiveActionCount(t, a.world), "no destructive action ended it")
@@ -321,7 +311,8 @@ func TestBlocks(t *testing.T) {
 		schedule := *sub.RailSubscriptionID
 		canceled, err := a.alphaRemote.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
 		require.NoError(t, err, "a staff cancel is never refused for the arming")
-		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+		require.Equal(t, billing.SubscriptionActive, canceled.Status)
+		require.True(t, canceled.CancelAtPeriodEnd)
 
 		// Its NMI delete waits on the arming, sending nothing.
 		fleet := quietFleet(t, a.world)
@@ -416,7 +407,7 @@ func TestBlocks(t *testing.T) {
 		a.clock.advanceTo(trip.ExpiresAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.hold_recheck", 1)
 		ended := incidentByID(t, a.alpha, trip.ID)
-		require.Equal(t, billing.IncidentResolved, ended.State, "the trip ends at its lapse")
+		require.Equal(t, billing.IncidentResolved, ended.Status, "the trip ends at its lapse")
 		require.True(t, trip.ExpiresAt.Equal(*ended.ResolvedAt), "at its expiry: %s", ended.ResolvedAt)
 	})
 
@@ -436,7 +427,7 @@ func TestBlocks(t *testing.T) {
 		// action), the merchant still disarmed: nothing waits on the hold,
 		// and the recheck closes its incident.
 		op := opsOf(t, a.world, "provider_cancel")[0]
-		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(op.ID)}, Reason: "the schedule is stopped by hand"})
+		canceled, err := invoke[*billing.ProviderOperationCancelResult](t.Context(), a.alpha, "CancelProviderOperations", billing.CancelProviderOperationsParams{IDs: []billing.ProviderOperationID{billing.ProviderOperationID(op.ID)}, Reason: "the schedule is stopped by hand"})
 		require.NoError(t, err)
 		require.Len(t, canceled.Canceled, 1)
 		runRegistered(t, fleet, "openrails.hold_recheck", 1)
@@ -471,9 +462,9 @@ func TestBlocks(t *testing.T) {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "stale-pack", DisplayName: "Pack"})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "stale-pack", Currency: "USD", Kind: "fixed",
-			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000}})
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000)}})
 		require.NoError(t, err)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(5_000_000)),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(5_000_000)),
 			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "stale-psp-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -487,7 +478,7 @@ func TestBlocks(t *testing.T) {
 			return err
 		}))
 		eventually(t, func() bool { return len(p.effects(t)) == 3 }, 20*time.Second, 50*time.Millisecond, "the released rebill charges")
-		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, stale.ID).State)
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, stale.ID).Status)
 	})
 
 	t.Run("OR-J62-S19/a-psps-hold-leaves-another-psps-writes-alone", func(t *testing.T) {
@@ -507,7 +498,7 @@ func TestBlocks(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &method))
 		vaults := len(c.p.core.Vaults())
 		status, raw = c.a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), c.a.aliceToken, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Len(t, c.p.core.Vaults(), vaults-1, "the spare PSP's removal reaches NMI")
 		removed := opsOf(t, c.a.world, "method_delete")
 		require.Len(t, removed, 1)

@@ -321,6 +321,8 @@ func (m *Mock) route(r *http.Request, form url.Values) (int, any) {
 		return m.paymentMethodDomain(r, form, seg)
 	case seg[0] == "webhook_endpoints":
 		return m.webhookEndpoint(r, form, seg)
+	case seg[0] == "subscription_items":
+		return m.subscriptionItemRoute(r, form, seg, q)
 	case r.Method == http.MethodGet && (seg[0] == "invoices" || seg[0] == "invoice_payments"):
 		return m.invoiceRead(seg, q)
 	case r.Method == http.MethodGet && p == "/v1/customers/search":
@@ -338,7 +340,16 @@ func (m *Mock) route(r *http.Request, form url.Values) (int, any) {
 		}
 		return 200, Object{"object": "search_result", "data": data, "has_more": false}
 	case r.Method == http.MethodGet && p == "/v1/customers":
-		return 200, stripeList(m.customers, q)
+		list := stripeList(m.customers, q)
+		if slices.Contains(q["expand[]"], "data.invoice_settings.default_payment_method") {
+			data, _ := list["data"].([]any)
+			for i, item := range data {
+				if c, ok := item.(Object); ok {
+					data[i] = m.withCustomerDefaultMethodLocked(c)
+				}
+			}
+		}
+		return 200, list
 	case r.Method == http.MethodGet && p == "/v1/payment_methods":
 		return 200, stripeList(m.methods, q)
 	case r.Method == http.MethodPost && p == "/v1/customers":
@@ -347,6 +358,9 @@ func (m *Mock) route(r *http.Request, form url.Values) (int, any) {
 		return 200, c
 	case r.Method == http.MethodGet && seg[0] == "customers" && len(seg) == 2:
 		if c, ok := m.customers[seg[1]]; ok {
+			if slices.Contains(q["expand[]"], "invoice_settings.default_payment_method") {
+				return 200, m.withCustomerDefaultMethodLocked(c)
+			}
 			return 200, c
 		}
 		return 404, stripeErr("resource_missing")
@@ -492,10 +506,15 @@ func (m *Mock) route(r *http.Request, form url.Values) (int, any) {
 		}
 		return 200, stripeList(matching, q)
 	case r.Method == http.MethodGet && p == "/v1/subscriptions":
+		expandPM := slices.Contains(q["expand[]"], "data.default_payment_method")
 		data := []any{}
 		for _, s := range m.subs {
 			if q.Get("customer") == "" || s["customer"] == q.Get("customer") {
-				data = append(data, s)
+				if expandPM {
+					data = append(data, m.withSubscriptionDefaultMethodLocked(s))
+				} else {
+					data = append(data, s)
+				}
 			}
 		}
 		return 200, Object{"object": "list", "data": data, "has_more": false}
@@ -527,11 +546,16 @@ func (m *Mock) route(r *http.Request, form url.Values) (int, any) {
 		case http.MethodDelete:
 			m.endLocked(s, "cancellation_requested")
 		}
+		if r.Method == http.MethodGet && slices.Contains(q["expand[]"], "default_payment_method") {
+			return 200, m.withSubscriptionDefaultMethodLocked(s)
+		}
 		return 200, s
 	case r.Method == http.MethodPost && p == "/v1/subscription_schedules":
 		return m.createScheduleLocked(form)
 	case seg[0] == "subscription_schedules" && len(seg) == 2:
 		return m.scheduleLocked(r.Method, seg[1], form)
+	case r.Method == http.MethodPost && seg[0] == "subscription_schedules" && len(seg) == 3 && seg[2] == "release":
+		return m.releaseScheduleLocked(seg[1])
 	case r.Method == http.MethodPost && p == "/v1/billing_portal/sessions":
 		if _, ok := m.customers[form.Get("customer")]; !ok {
 			return 400, stripeErr("resource_missing")
@@ -714,6 +738,30 @@ func (m *Mock) withBalanceLocked(o Object) Object {
 	out := clone(o)
 	if bt, ok := m.balances[fmt.Sprint(o["balance_transaction"])]; ok {
 		out["balance_transaction"] = clone(bt)
+	}
+	return out
+}
+
+func (m *Mock) withCustomerDefaultMethodLocked(c Object) Object {
+	out := clone(c)
+	settings, _ := out["invoice_settings"].(Object)
+	if settings == nil {
+		return out
+	}
+	if pmID, ok := settings["default_payment_method"].(string); ok {
+		if pm, exists := m.methods[pmID]; exists {
+			settings["default_payment_method"] = clone(pm)
+		}
+	}
+	return out
+}
+
+func (m *Mock) withSubscriptionDefaultMethodLocked(s Object) Object {
+	out := clone(s)
+	if pmID, ok := out["default_payment_method"].(string); ok {
+		if pm, exists := m.methods[pmID]; exists {
+			out["default_payment_method"] = clone(pm)
+		}
 	}
 	return out
 }

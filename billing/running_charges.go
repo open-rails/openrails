@@ -7,113 +7,113 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// A running charge bills a customer at a rate per hour from StartedAt until it
+// A usage session bills a customer at a rate per hour from StartedAt until it
 // is stopped: round_half_up(RatePerHour x whole seconds / 3600), per second,
 // no minimum. Nothing is written while it runs, and a stop only records its
 // instant. What it has accrued is taken off the customer's available balance
-// on every read (Balance.AccruedAmount), and reaches the balance in the usage
+// on every read (CreditBalance.AccruedAmount), and reaches the balance in the usage
 // postings: once a day, through midnight in the merchant's
-// accounting.timezone, and before a usage invoice bills or a wallet grant it
+// accounting.timezone, and before a usage invoice bills or a credit grant it
 // draws is expired, revoked or refunded.
 
-// RunningChargeID names one running charge; on the wire "rch_<uuid>".
-type RunningChargeID uuid.UUID
+// UsageSessionID names one usage session; on the wire "us_<uuid>".
+type UsageSessionID uuid.UUID
 
-const runningChargeIDPrefix = "rch_"
+const usageSessionIDPrefix = "us_"
 
-func ParseRunningChargeID(s string) (RunningChargeID, error) {
-	u, err := parsePrefixedID("running charge", runningChargeIDPrefix, s)
-	return RunningChargeID(u), err
+func ParseUsageSessionID(s string) (UsageSessionID, error) {
+	u, err := parsePrefixedID("usage session", usageSessionIDPrefix, s)
+	return UsageSessionID(u), err
 }
 
-func (id RunningChargeID) UUID() uuid.UUID { return uuid.UUID(id) }
-func (id RunningChargeID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
-func (id RunningChargeID) String() string {
-	return formatPrefixedID(runningChargeIDPrefix, uuid.UUID(id))
+func (id UsageSessionID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id UsageSessionID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
+func (id UsageSessionID) String() string {
+	return formatPrefixedID(usageSessionIDPrefix, uuid.UUID(id))
 }
-func (id RunningChargeID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
-func (id *RunningChargeID) UnmarshalText(text []byte) error {
-	parsed, err := ParseRunningChargeID(string(text))
+func (id UsageSessionID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+func (id *UsageSessionID) UnmarshalText(text []byte) error {
+	parsed, err := ParseUsageSessionID(string(text))
 	*id = parsed
 	return err
 }
 
-type RunningChargeState string
+type UsageSessionStatus string
 
 const (
-	RunningChargeRunning RunningChargeState = "running"
-	RunningChargeStopped RunningChargeState = "stopped"
+	UsageSessionRunning UsageSessionStatus = "running"
+	UsageSessionStopped UsageSessionStatus = "stopped"
 )
 
-// MaxRunningChargeRatePerHour bounds RatePerHour, in native units.
-const MaxRunningChargeRatePerHour = 1_000_000_000_000
+// MaxUsageSessionRatePerHour bounds RatePerHour, in native units.
+const MaxUsageSessionRatePerHour = 1_000_000_000_000
 
-// StartRunningChargeParams starts charging a customer RatePerHour, in native
+// StartUsageSessionParams starts charging a customer RatePerHour, in native
 // units of Currency, from StartedAt.
 //
 // Reference is the host's name for what it charges for: 1 to 255 bytes, unique
-// per merchant, and the charge's identity. Starting it again with the same
-// terms answers the charge; with a changed term it is ErrIdempotencyKeyReused.
+// per merchant, and the session's identity. Starting it again with the same
+// terms answers the session; with a changed term it is ErrIdempotencyKeyReused.
 //
 // StartedAt is the host's instant, now when nil: at most 60 seconds ahead of
 // OpenRails' clock and 35 days behind it.
 //
 // MinimumAmount above 0 refuses the start (ErrInsufficientCredits, nothing
 // written) unless the customer's capacity covers it; 0 never refuses. It is a
-// gate for this call, not a term of the charge.
+// gate for this call, not a term of the session.
 //
-// OverdraftAmount is how far below zero the charge lets a prepaid customer's
+// OverdraftAmount is how far below zero the session lets a prepaid customer's
 // capacity reach before the customer counts as depleted; among a customer's
-// running charges the smallest applies. Resource is attribution only.
-type StartRunningChargeParams struct {
+// usage sessions the smallest applies. Resource is attribution only.
+type StartUsageSessionParams struct {
 	Reference       string           `json:"reference"`
 	CustomerID      CustomerID       `json:"customer_id"`
 	Currency        catalog.Currency `json:"currency"`
-	RatePerHour     int64            `json:"rate_per_hour,string"`
+	RatePerHour     catalog.Decimal  `json:"rate_per_hour"`
 	StartedAt       *time.Time       `json:"started_at,omitempty"`
-	MinimumAmount   int64            `json:"minimum_amount,omitempty,string"`
-	OverdraftAmount int64            `json:"overdraft_amount,omitempty,string"`
+	MinimumAmount   catalog.Decimal  `json:"minimum_amount,omitempty"`
+	OverdraftAmount catalog.Decimal  `json:"overdraft_amount,omitempty"`
 	Resource        string           `json:"resource,omitempty"`
 }
 
-// StopRunningChargeParams stops a running charge at StoppedAt, the host's
+// StopUsageSessionParams stops a usage session at StoppedAt, the host's
 // instant (now when nil): at most 60 seconds ahead of OpenRails' clock, and
-// not before the charge started or was last posted. Stopping a stopped charge
+// not before the session started or was last posted. Stopping a stopped session
 // at the same instant, or with none, answers it; at another instant it is
 // ErrIdempotencyKeyReused.
-type StopRunningChargeParams struct {
+type StopUsageSessionParams struct {
 	StoppedAt *time.Time `json:"stopped_at,omitempty"`
 }
 
-// RunningCharge is one charge that runs, or ran, at a rate. ChargedAmount is
+// UsageSession is one session that runs, or ran, at a rate. ChargedAmount is
 // what it has charged as of AsOf: now while it runs, StoppedAt once stopped,
 // when it is final. PostedAmount is the part the balance took; the rest is
 // held against the customer's balance.
-type RunningCharge struct {
-	ID              RunningChargeID    `json:"id"`
+type UsageSession struct {
+	ID              UsageSessionID     `json:"id"`
 	Reference       string             `json:"reference"`
 	CustomerID      CustomerID         `json:"customer_id"`
 	Currency        catalog.Currency   `json:"currency"`
-	RatePerHour     int64              `json:"rate_per_hour,string"`
-	State           RunningChargeState `json:"state"`
+	RatePerHour     catalog.Decimal    `json:"rate_per_hour"`
+	Status          UsageSessionStatus `json:"status"`
 	StartedAt       time.Time          `json:"started_at"`
 	StoppedAt       *time.Time         `json:"stopped_at"`
-	ChargedAmount   int64              `json:"charged_amount,string"`
-	PostedAmount    int64              `json:"posted_amount,string"`
+	ChargedAmount   catalog.Decimal    `json:"charged_amount"`
+	PostedAmount    catalog.Decimal    `json:"posted_amount"`
 	AsOf            time.Time          `json:"as_of"`
-	OverdraftAmount int64              `json:"overdraft_amount,string"`
+	OverdraftAmount catalog.Decimal    `json:"overdraft_amount"`
 	Resource        *string            `json:"resource"`
 	CreatedAt       time.Time          `json:"created_at"`
 	UpdatedAt       time.Time          `json:"updated_at"`
 }
 
-// RunningChargeListParams pages the merchant's running charges, newest first:
-// of CustomerID and in State when set. Depleted lists only the running charges
-// of customers whose capacity has run out: confirm with GetBalance, then stop
+// UsageSessionListParams pages the merchant's usage sessions, newest first:
+// of CustomerID and in Status when set. Depleted lists only the usage sessions
+// of customers whose capacity has run out: confirm with GetCreditBalance, then stop
 // what they pay for.
-type RunningChargeListParams struct {
+type UsageSessionListParams struct {
 	PageRequest
 	CustomerID CustomerID         `form:"customer_id"`
-	State      RunningChargeState `form:"state"`
+	Status     UsageSessionStatus `form:"status"`
 	Depleted   bool               `form:"depleted"`
 }

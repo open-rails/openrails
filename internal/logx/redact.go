@@ -24,9 +24,10 @@ var (
 	secretKeyRe  = regexp.MustCompile(secretKey)
 )
 
-// secretKey is a Stripe secret or restricted key, a webhook signing secret or
-// a Vault token.
-const secretKey = `\b(?:(?:sk|rk)_(?:live|test)_[0-9A-Za-z_]+|whsec_[0-9A-Za-z_]+|hvs\.[0-9A-Za-z_-]+)`
+// secretKey is a Stripe secret or restricted key, a Basis Theory API key, a
+// webhook signing secret, a payment page secret, a customer session secret, or
+// a Vault service/batch token.
+const secretKey = `\b(?:(?:sk|rk)_(?:live|test)_[0-9A-Za-z_]+|key_(?:prod|test)_[0-9A-Za-z_-]+|whsec_[0-9A-Za-z_+/=-]+|pus_[0-9A-Za-z_-]+|csess_[0-9A-Za-z_-]+|hv[sb]\.[0-9A-Za-z_-]+)`
 
 // ContainsSecretKey reports whether s holds a key Redact redacts by its shape.
 func ContainsSecretKey(s string) bool { return secretKeyRe.MatchString(s) }

@@ -10,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/eventstore"
 )
 
@@ -118,10 +117,11 @@ func TestUsageRollup(t *testing.T) {
 		computeQuota(t, w.alpha)
 		customer, _ := fundedCustomer(t, w)
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "template", 1))
-		// The window whose recheck falls due 20 to 80 seconds from now, the
-		// store's first.
+		// The window whose recheck falls due 5 to 65 seconds from now, the
+		// store's first: past the three inserts before the first roll-up
+		// reads the store's clock.
 		now := storeNow(t, w)
-		end := now.Add(20*time.Second - eventstore.RecheckAfter).Truncate(eventstore.RollupWindow).Add(eventstore.RollupWindow)
+		end := now.Add(5*time.Second - eventstore.RecheckAfter).Truncate(eventstore.RollupWindow).Add(eventstore.RollupWindow)
 		start := end.Add(-eventstore.RollupWindow)
 		for i := range 3 {
 			seedUsage(t, w, "template", start.Add(time.Duration(10+i)*time.Second), fmt.Sprintf("on-time-%d", i))
@@ -138,12 +138,12 @@ func TestUsageRollup(t *testing.T) {
 		seedUsage(t, w, "template", start.Add(40*time.Second), "late")
 		all := rawSums(t, w, everything)
 		require.Equal(t, all.Requests-1, readUsage(t, w, w.alpha.MerchantID()).Requests, "the late copy waits for its window's recheck")
-		eventually(t, func() bool { return !storeNow(t, w).Before(end.Add(eventstore.RecheckAfter)) }, 3*time.Minute, time.Second, "the window's recheck falls due")
+		eventually(t, func() bool { return !storeNow(t, w).Before(end.Add(eventstore.RecheckAfter)) }, 3*time.Minute, 100*time.Millisecond, "the window's recheck falls due")
 		rollUp(t, w)
 		mark = rollupMark(t, w)
 		require.Equal(t, rawSums(t, w, mark), rolledSums(t, w), "the recheck added the late copy to the running totals")
 		require.Equal(t, billedAs(rawSums(t, w, everything)), readUsage(t, w, w.alpha.MerchantID()))
-		require.Equal(t, usageSums{5, 5 * catalog.Unit, 5 * catalog.Unit}, all, "the quota's usage is its limit units in the store")
+		require.Equal(t, usageSums{5, qty("5"), qty("5")}, all, "the quota's usage is its limit units in the store")
 		walletBalance(t, w.alpha, customer, 995, 5, 1000)
 	})
 
@@ -160,7 +160,7 @@ func TestUsageRollup(t *testing.T) {
 			seedUsage(t, w, []string{"alice", "bob"}[k%2], now.Add(time.Duration(k)*time.Second-time.Duration(k+1)*5*time.Minute), fmt.Sprintf("seed-%d", k))
 		}
 		want := billedAs(rawSums(t, w, everything))
-		require.Equal(t, billedUsage{Requests: 26, Quantity: 39 * catalog.Unit, PeriodQuantity: 39 * catalog.Unit, Units: 39 * catalog.Unit}, want, "the quota's usage is its limit units in the store")
+		require.Equal(t, billedUsage{Requests: 26, Quantity: qty("39"), PeriodQuantity: qty("39"), Units: qty("39")}, want, "the quota's usage is its limit units in the store")
 
 		// Every read while the job rolls them up is the raw events' sums: a
 		// window's totals and the mark past it land together.

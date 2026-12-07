@@ -147,7 +147,7 @@ type Descriptor struct {
 
 	// SettingKeys are the rail's other non-secret PSP fields, flat beside
 	// rail and environment in a PSP document. The root package's typed
-	// declarations (openrails.NMIPSP, ...) cover exactly these, Fields and
+	// declarations (embedded.NMIPSP, ...) cover exactly these, Fields and
 	// CredentialKeys.
 	SettingKeys []string
 
@@ -158,8 +158,9 @@ type Descriptor struct {
 	// Existing and imported agreements keep working regardless.
 	NewSubscription NewSubscription
 
-	// ServerCardEntry: the gateway has a server-side vault call, so a PSP of
-	// this rail may declare card_entry: server.
+	// ServerCardEntry: the gateway has a server-side card submission path
+	// (vault and sale), so non-custodial PSPs on this rail support direct-card
+	// pass-through when deployment pci_compliance is saq_d.
 	ServerCardEntry bool
 
 	// Environments are the environments a PSP on the rail may declare. The
@@ -289,11 +290,12 @@ func autoBilledAlways(*models.Subscription) bool { return true }
 func cancelReversible(*models.Subscription, time.Time) CancelMode  { return CancelModeReversible }
 func cancelDestructive(*models.Subscription, time.Time) CancelMode { return CancelModeDestructive }
 
-// nmiCancelMode: reversible only while the subscription is canceled, its
-// deferred delete_subscription has not executed (the River finalizer clears
-// DeletionScheduledAt), and the paid period is still ahead.
+// nmiCancelMode: reversible only while the subscription is canceled or
+// scheduled to cancel at period end, its deferred delete_subscription has not
+// executed (the River finalizer clears DeletionScheduledAt), and the paid
+// period is still ahead.
 func nmiCancelMode(sub *models.Subscription, now time.Time) CancelMode {
-	if sub.Status != models.StatusCanceled {
+	if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd {
 		return CancelModeDestructive
 	}
 	if sub.DeletionScheduledAt == nil || sub.DeletionScheduledAt.IsZero() {
@@ -379,13 +381,13 @@ var descriptors = []Descriptor{
 		// webhook_signing_secret_previous verifies only until
 		// webhook_overlap_expires_at.
 		[]CredentialKey{{"security_key", true, true}, {"webhook_signing_secret", true, true}, {"webhook_signing_secret_previous", true, false}},
-		[]string{"tokenization_key", "tokenization_url", "card_entry", "webhook_overlap_expires_at", "dispute_ratio_limit"},
+		[]string{"tokenization_key", "tokenization_url", "webhook_overlap_expires_at", "dispute_ratio_limit"},
 		true,                                // OneOffSale (direct gateway sale)
 		NewSubscriptionEngine,               // saved vault card charged by OpenRails
 		true,                                // ServerCardEntry (Direct Post customer_vault=add_customer)
 		[]string{"live", "test", "sandbox"}, // test: a gateway account in test mode; sandbox: sandbox.nmi.com
 		[]string{"gateway_id"},              // the dashboard's Gateway ID
-		[]string{"gateway_id", "custodian"},
+		[]string{"gateway_id", "card_vault"},
 		"security_key",               // AccountCredentialKey
 		"webhook_signing_secret",     // WebhookSecretKey
 		[]string{"tokenization_key"}, // APISettingKeys
@@ -707,6 +709,13 @@ func CanSellNew(rail models.Rail, recurring bool) bool {
 // terms, so a price needs no provider link to sell on it.
 func SellsOnLocalTerms(rail models.Rail) bool {
 	return NewSubscriptionFor(rail) == NewSubscriptionEngine
+}
+
+// SupportsRecurringCreditGrant reports whether recurring prices carrying a
+// credit_grant can sell on the rail. Unknown rails: false.
+func SupportsRecurringCreditGrant(rail models.Rail) bool {
+	d, ok := Lookup(rail)
+	return ok && d.SupportsRecurringCreditGrant
 }
 
 // SupportsServerCardEntry reports whether a PSP of this rail may take cards on

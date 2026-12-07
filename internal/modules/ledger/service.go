@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -86,7 +87,7 @@ type Service struct {
 // customer's usage can be collected; nil only for a service that never
 // judges it, which then fails any judgment.
 func NewService(database *db.DB, collectible UsageCollectibility, clocks ...clockwork.Clock) *Service {
-	s := &Service{db: database, clock: timeutil.FirstClock(clocks...), usageCollectible: collectible, opened: &openedAccounts{seen: map[openedAccount]time.Time{}}}
+	s := &Service{db: database, clock: timeutil.FirstClock(clocks...), usageCollectible: collectible, opened: newOpenedAccounts()}
 	s.views = newViewPending(s)
 	return s
 }
@@ -155,17 +156,48 @@ func (s *Service) GetBalanceForCustomer(ctx context.Context, customer billing.Cu
 	return out, err
 }
 
+// GetWalletBalance is GetBalanceForCustomer with what the customer's credit
+// allowances in currency hold beside the balance (allowanceCredit), read in
+// the same snapshot: a staff or host read counts the credit owed as held and
+// an ended window's credit beyond its usage as gone, and a grant issued while
+// it reads is counted once, as owed or in the balance.
+func (s *Service) GetWalletBalance(ctx context.Context, customer billing.CustomerID, currency string, now time.Time) (*models.MoneyBalance, int64, error) {
+	if s == nil || s.db == nil {
+		return nil, 0, fmt.Errorf("ledger service not initialized")
+	}
+	cur := normalizeCurrency(currency)
+	if err := moneyutil.ValidateBalanceCurrency(cur); err != nil {
+		return nil, 0, err
+	}
+	tid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	var out *models.MoneyBalance
+	var credit map[uuid.UUID]windowCredit
+	err = s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		svc, q := s.WithDatabase(s.db.NewWithPgxTx(tx)), gen.New(tx)
+		if out, err = svc.deriveBalance(ctx, q, tid.UUID(), customer.UUID(), cur); err != nil {
+			return err
+		}
+		credit, err = svc.allowanceCredit(ctx, q, tid.UUID(), []uuid.UUID{customer.UUID()}, cur, now.UTC().Truncate(time.Microsecond))
+		return err
+	})
+	return out, credit[customer.UUID()].held(), err
+}
+
 // AdmissionCapacity is the affordability snapshot consumed by the SQL
 // service-admit gate.
 type AdmissionCapacity struct {
-	// Balance is the account's balance; Pending is usage not yet posted,
-	// priced from the event store's totals; Accrued is running charges'
-	// accrual since their last posting.
-	Balance, Pending, Accrued int64
-	BillingMode               string
+	// Balance is the account's balance; Overdraft what a unit's usage took
+	// beyond its grants; Pending is usage not yet posted, priced from the
+	// event store's totals; Accrued is running charges' accrual since their
+	// last posting.
+	Balance, Overdraft, Pending, Accrued int64
+	BillingMode                          string
 	// CreditLimit is the arrears credit line once usageAdmissionCapacity
-	// resolved it: the customer's own, else its policy's cap, else the
-	// merchant's usage terms'.
+	// resolved it: the customer's own, else the merchant's per-currency
+	// usage_billing default.
 	CreditLimit int64
 	// OutstandingOwed is what the customer owes (its receivable's
 	// amount_due), read in the same lookup. The credit line caps debt, so the
@@ -186,12 +218,12 @@ func (c AdmissionCapacity) CreditLine() int64 {
 }
 
 // Standing is what the customer may spend before its pending usage: the
-// balance and credit line less what it owes (prepaid; the credit line has
-// it already) and its running charges' accrual. It is PostgreSQL's alone and
-// moves only with a posting, payment, grant or grant; admission takes pending
-// usage off it.
+// balance less its overdraft and the credit line less what it owes
+// (prepaid; the credit line has it already) and its running charges' accrual.
+// It is PostgreSQL's alone and moves only with a posting, payment or grant;
+// admission takes pending usage off it.
 func (c AdmissionCapacity) Standing() int64 {
-	s := satAdd(satSub(c.Balance, c.Accrued), c.CreditLine())
+	s := satAdd(satSub(satSub(c.Balance, c.Overdraft), c.Accrued), c.CreditLine())
 	if c.BillingMode != BillingModeArrears {
 		s = satSub(s, c.OutstandingOwed)
 	}
@@ -201,6 +233,7 @@ func (c AdmissionCapacity) Standing() int64 {
 func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, pending, accrued int64) AdmissionCapacity {
 	return AdmissionCapacity{
 		Balance:         row.Balance,
+		Overdraft:       row.Overdraft,
 		Pending:         pending,
 		Accrued:         accrued,
 		BillingMode:     row.BillingMode,
@@ -211,10 +244,14 @@ func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, pending, accrued 
 
 // ListWalletTransactions lists a customer's wallet transactions in one currency,
 // newest first.
-func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.CustomerID, params billing.WalletTransactionListParams) (billing.ListPage[billing.WalletTransaction], error) {
-	var page billing.ListPage[billing.WalletTransaction]
+func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.CustomerID, params billing.CreditTransactionListParams) (billing.ListPage[billing.CreditTransaction], error) {
+	var page billing.ListPage[billing.CreditTransaction]
 	if s == nil || s.db == nil {
 		return page, fmt.Errorf("ledger service not initialized")
+	}
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return page, err
 	}
 	if params.IDs != nil {
 		tid, err := merchant.Require(ctx)
@@ -226,7 +263,11 @@ func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.C
 			return page, err
 		}
 		for _, r := range rows {
-			page.Items = append(page.Items, walletTransactionFrom(r))
+			t, err := walletTransactionFrom(reg, r)
+			if err != nil {
+				return page, err
+			}
+			page.Items = append(page.Items, t)
 		}
 		return page, nil
 	}
@@ -253,29 +294,17 @@ func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.C
 	if err != nil {
 		return page, err
 	}
-	items := make([]billing.WalletTransaction, 0, len(rows))
+	items := make([]billing.CreditTransaction, 0, len(rows))
 	for _, r := range rows {
-		items = append(items, walletTransactionFrom(r))
+		t, err := walletTransactionFrom(reg, r)
+		if err != nil {
+			return page, err
+		}
+		items = append(items, t)
 	}
-	return pagination.Cut(items, limit, func(t billing.WalletTransaction) any {
+	return pagination.Cut(items, limit, func(t billing.CreditTransaction) any {
 		return pagination.TimeID{At: t.CreatedAt, ID: t.ID.UUID()}
 	}), nil
-}
-
-// GetAccountSettingsForCustomer returns the customer's stored money-account
-// settings (billing mode and expiry default) in the request merchant. Never
-// nil: missing rows return the defaults.
-func (s *Service) GetAccountSettingsForCustomer(ctx context.Context, customer billing.CustomerID, currency string) (*models.ReceivableTerms, error) {
-	var out *models.ReceivableTerms
-	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		st, e := s.GetAccountSettings(ctx, customer, currency)
-		if e != nil {
-			return e
-		}
-		out = st
-		return nil
-	})
-	return out, err
 }
 
 type DepositParams struct {
@@ -500,7 +529,7 @@ func (s *Service) DepositTx(ctx context.Context, d *db.DB, params DepositParams)
 	}
 
 	funding := params.funding()
-	if !funding.Valid() {
+	if !funding.Valid() || funding == Recurring {
 		return nil, fmt.Errorf("a deposit is a grant, a promotion, an import or a purchase at face")
 	}
 	invoker := params.Invoker
@@ -666,7 +695,7 @@ func (s *Service) deriveBalance(ctx context.Context, q *gen.Queries, tenantID, c
 		return nil, err
 	}
 	// A balance read never opens a wallet: none is a zero balance, its
-	// unposted usage pending all the same (a real currency has no wallet).
+	// unposted usage pending all the same.
 	row, found, err := s.balances(q, tenantID).Get(ctx, customerID, cur)
 	if err != nil {
 		return nil, err
@@ -675,6 +704,7 @@ func (s *Service) deriveBalance(ctx context.Context, q *gen.Queries, tenantID, c
 		Pending: unposted.Pending, Accrued: unposted.Accrued}
 	if found {
 		out.Balance = row.Balance
+		out.Overdraft = row.Overdraft
 	}
 	return out, nil
 }

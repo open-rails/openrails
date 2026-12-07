@@ -98,6 +98,11 @@ jobs:
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
 
+      - name: Install @openrails/billing-admin dependencies
+        working-directory: web/billing-admin
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+
       - name: Build only this snapshot's operating system
         if: matrix.goos != 'all'
         env:
@@ -177,7 +182,7 @@ jobs:
             helm push dist/chart/openrails-*.tgz oci://ghcr.io/open-rails/charts
 
   npm:
-    name: Publish @openrails/billing-ui to npm
+    name: Publish @openrails/billing-ui and @openrails/billing-admin to npm
     needs: goreleaser
     if: ${{ !cancelled() && !inputs.snapshot && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.goreleaser.result == 'success')) }}
     runs-on: ubuntu-latest
@@ -187,7 +192,6 @@ jobs:
       id-token: write # npm trusted publishing
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
-      PKG: '@openrails/billing-ui'
     steps:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -197,27 +201,48 @@ jobs:
         if: github.event_name == 'push'
         with:
           name: billing-ui
-      - name: Download the release's tarball
+      - name: Download the release's tarballs
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "openrails-billing-ui-${TAG#v}.tgz"
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "openrails-billing-ui-${TAG#v}.tgz"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "openrails-billing-admin-${TAG#v}.tgz" || true
       - name: Publish
         run: |
+          set -euo pipefail
           v="${TAG#v}"
-          if npm view "$PKG@$v" version >/dev/null 2>&1; then
-            echo "$PKG@$v is already on npm"
-            exit 0
-          fi
-          latest="$(npm view "$PKG" dist-tags.latest 2>/dev/null || true)"
-          if [[ "$v" == *-* ]]; then
-            dist_tag=next
-          elif [[ -n "$latest" && "$(printf '%s\n%s\n' "$latest" "$v" | sort -V | tail -1)" != "$v" ]]; then
-            dist_tag="release-${v%.*}"
-          else
-            dist_tag=latest
-          fi
           # Provenance names this run's commit, so only a tarball built in it gets one.
           provenance=true
           [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] && provenance=false
-          npm publish "openrails-billing-ui-$v.tgz" --tag "$dist_tag" --access public --provenance="$provenance" --ignore-scripts
+          publish_pkg() {
+            local pkg="$1"
+            local tgz="$2"
+            local allow_missing="${3:-false}"
+            if [[ ! -f "$tgz" ]]; then
+              if [[ "$allow_missing" == true ]]; then
+                echo "$tgz not present for historical release $TAG; skipping $pkg"
+                return 0
+              fi
+              echo "::error::missing expected tarball $tgz for $pkg"
+              exit 1
+            fi
+            if npm view "$pkg@$v" version >/dev/null 2>&1; then
+              echo "$pkg@$v is already on npm"
+              return 0
+            fi
+            local latest dist_tag
+            latest="$(npm view "$pkg" dist-tags.latest 2>/dev/null || true)"
+            if [[ "$v" == *-* ]]; then
+              dist_tag=next
+            elif [[ -n "$latest" && "$(printf '%s\n%s\n' "$latest" "$v" | sort -V | tail -1)" != "$v" ]]; then
+              dist_tag="release-${v%.*}"
+            else
+              dist_tag=latest
+            fi
+            npm publish "$tgz" --tag "$dist_tag" --access public --provenance="$provenance" --ignore-scripts
+          }
+          allow_missing_admin=false
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] && allow_missing_admin=true
+          publish_pkg "@openrails/billing-ui" "openrails-billing-ui-$v.tgz" false
+          publish_pkg "@openrails/billing-admin" "openrails-billing-admin-$v.tgz" "$allow_missing_admin"

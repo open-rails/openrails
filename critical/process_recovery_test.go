@@ -24,9 +24,9 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/keys"
-	"github.com/open-rails/openrails"
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -43,7 +43,7 @@ type wireGate struct {
 func (g *wireGate) unblock() { g.released.Do(func() { close(g.release) }) }
 
 type workerProcessConfig struct {
-	Config                             openrails.Config
+	Config                             embedded.Config
 	At                                 time.Time
 	StripeURL, FXURL, Ready, ClockFile string
 	NMIURL                             string
@@ -117,7 +117,7 @@ func TestWorkerProcess(t *testing.T) {
 	clock := fakeBusinessClock(t, config.At)
 	wire := http.DefaultTransport.(*http.Transport).Clone()
 	defer wire.CloseIdleConnections()
-	deps := openrails.Deps{Postgres: pool, Clock: clock, StripeTransport: loopbackWire{target: stripe, wire: wire}, FXTransport: loopbackWire{target: fx, wire: wire}}
+	deps := embedded.Deps{Postgres: pool, Clock: clock, StripeTransport: loopbackWire{target: stripe, wire: wire}, FXTransport: loopbackWire{target: fx, wire: wire}}
 	if config.EventStore {
 		// The parent's store: this process never drops its database.
 		conn, err := clickhouse.Open(&clickhouse.Options{Addr: []string{os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR")}})
@@ -155,7 +155,7 @@ func TestWorkerProcess(t *testing.T) {
 		}))
 		deps.UserInfo, deps.Contacts = realAuth.UserInfo(), realAuth.Contacts()
 	}
-	engine, err := openrails.New(t.Context(), config.Config, deps)
+	engine, err := embedded.New(t.Context(), config.Config, deps)
 	require.NoError(t, err)
 	defer engine.Close(context.Background()) //nolint:errcheck
 	w := &world{pool: pool, schema: config.Config.Database.Schema, engine: engine, clock: clock}
@@ -163,7 +163,7 @@ func TestWorkerProcess(t *testing.T) {
 	if realAuth != nil {
 		hostFleet(t, w) // accepts durable jobs without executing them in the request process
 		mux := http.NewServeMux()
-		require.NoError(t, openrailshttp.Mount(mux, engine, openrails.Routes{Auth: realAuth.Authenticator()}))
+		require.NoError(t, openrailshttp.Mount(mux, engine, embedded.Routes{Auth: realAuth.Authenticator()}))
 		server := httptest.NewServer(mux)
 		defer server.Close()
 		ready = server.URL
@@ -171,7 +171,7 @@ func TestWorkerProcess(t *testing.T) {
 		if !config.BeforeStop {
 			client, err := declaredMerchant(engine, "alpha")
 			require.NoError(t, err)
-			_, err = client.Charges().Stop(t.Context(), config.StopReference, billing.StopRunningChargeParams{StoppedAt: &config.At})
+			_, err = client.UsageSessions().Stop(t.Context(), config.StopReference, billing.StopUsageSessionParams{StoppedAt: &config.At})
 			require.NoError(t, err)
 		}
 	} else if config.AfterWork == "" {

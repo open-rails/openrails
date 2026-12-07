@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -368,14 +369,17 @@ func (h *retractionHold) why(ctx context.Context) string {
 }
 
 // remediate decides a finding's ledger status and applies its repair. The
-// destructive gate keeps a retraction in reconcile_required while it refuses;
-// held is its reason.
+// destructive gate keeps a retraction in reconcile_required while it refuses
+// and stages a concrete reconcile_apply action in billing.actions.
 func (e *ConvergeEngine) remediate(ctx context.Context, hold *retractionHold, f ConvergeFinding) (status, held string, err error) {
 	switch f.Class {
 	case ClassAuto:
 		if f.Repair != nil {
 			if f.Shape == ShapeExcess || f.Retracts {
 				if why := hold.why(ctx); why != "" {
+					if serr := e.stageHeldRetraction(ctx, hold.merchant, f); serr != nil {
+						return "", "", fmt.Errorf("converge: stage held retraction %s (%s): %w", f.Kind.Name, f.SubjectKey, serr)
+					}
 					return "reconcile_required", why, nil
 				}
 			}
@@ -391,6 +395,54 @@ func (e *ConvergeEngine) remediate(ctx context.Context, hold *retractionHold, f 
 	default:
 		return "requires_review", "", nil // queued for human review
 	}
+}
+
+func (e *ConvergeEngine) stageHeldRetraction(ctx context.Context, merchantID uuid.UUID, f ConvergeFinding) error {
+	if f.Kind != KindGrantEffect || !f.Retracts {
+		return nil
+	}
+	subID := subjectSubscription(f.SubjectKey)
+	if subID == uuid.Nil {
+		return nil
+	}
+	now := e.Now()
+	closeAt := now
+	boundKey := "none"
+	if bound, ok := f.Evidence["entitled_bound"].(time.Time); ok && !bound.IsZero() {
+		closeAt = bound.UTC()
+		boundKey = closeAt.Format(time.RFC3339Nano)
+	}
+	var custID *uuid.UUID
+	if raw, ok := f.Evidence["customer_id"].(string); ok {
+		if id, err := uuid.Parse(raw); err == nil && id != uuid.Nil {
+			custID = &id
+		}
+	}
+	expectedStatus, _ := f.Evidence["status"].(string)
+	digest := intents.ReconcileStateDigest(expectedStatus, boundKey)
+	reason := "bound live access of dead subscription"
+	_, err := intents.NewStore(e.DB).Enqueue(ctx, intents.EnqueueParams{
+		MerchantID:     merchantID,
+		Provider:       intents.RailLocal,
+		IntentType:     intents.TypeReconcileApply,
+		SubscriptionID: &subID,
+		CustomerID:     custID,
+		Payload: intents.ReconcileApplyPayload{
+			Kind:           intents.ReconcileKindBoundSubscriptionAccess,
+			SubjectKey:     f.SubjectKey,
+			StateDigest:    digest,
+			Reason:         reason,
+			SubscriptionID: &subID,
+			CustomerID:     custID,
+			ExpectedStatus: expectedStatus,
+			CloseAt:        &closeAt,
+		},
+		IdempotencyKey: intents.ReconcileApplyKey(intents.ReconcileKindBoundSubscriptionAccess, f.SubjectKey, digest),
+		NextAttemptAt:  now,
+		Origin:         intents.OriginSystem,
+		OriginReason:   reason,
+	})
+	return err
 }
 
 // persist raises a finding as an item of its kind's incident, cleared when

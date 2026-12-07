@@ -5,6 +5,8 @@ go 1.27.4
 // Frontend dependencies can contain Go files; they are not Go packages.
 ignore ./web/billing-ui/node_modules
 
+ignore ./web/billing-admin/node_modules
+
 ignore ./web/console/node_modules
 
 ignore ./web/pay/node_modules

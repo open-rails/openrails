@@ -55,7 +55,9 @@ func (c *RPCClient) CheckPosture(ctx context.Context) (providerposture.Verdict, 
 		return providerposture.Unknown, fmt.Errorf("solana: no RPC endpoints")
 	}
 	for i, client := range c.clients {
-		hash, err := client.GetGenesisHash(ctx)
+		callCtx, cancel := c.withCallTimeout(ctx)
+		hash, err := client.GetGenesisHash(callCtx)
+		cancel()
 		if err != nil {
 			return providerposture.Unknown, fmt.Errorf("solana genesis read (%s): %s", c.endpoints[i].Name, logx.RedactSecrets(err.Error()))
 		}

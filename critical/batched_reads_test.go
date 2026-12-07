@@ -90,7 +90,7 @@ func TestBatchedProviderReads(t *testing.T) {
 
 		// Read-only: nothing reached NMI but reads, and nothing waits to.
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
-		require.Zero(t, c.count(t, "provider_intents", "true"), "no provider write, the account updater's included, is queued")
+		require.Zero(t, c.count(t, "actions", "true"), "no provider write, the account updater's included, is queued")
 	})
 	t.Run("OR-J60-S14/a-read-writes-mrr-history-at-what-the-provider-charged-and-flags-a-price-that-differs-once", func(t *testing.T) {
 		c := newClaimWorld(t)
@@ -231,7 +231,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		// movement, none dated when it was found.
 		sub := onlySubscription(t, c.a.alpha, m.customer)
 		require.Nil(t, sub.StartedAt)
-		require.Zero(t, mrrOf(t, c.a.alpha, sub.ID).Amount, "no start, no MRR")
+		require.Equal(t, decUSD(0), mrrOf(t, c.a.alpha, sub.ID).Amount, "no start, no MRR")
 		require.Zero(t, c.derivedCount(t, "mrr_mv", "customer_id = $2", m.customer.UUID()), "no movement")
 		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2", sub.ID.UUID()), "no line")
 
@@ -249,7 +249,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		require.Equal(t, 1, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND cause = 'subscribed' AND mrr_before = 0 AND mrr_after = $3",
 			sub.ID.UUID(), weeklyTenMRR))
 		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND NOT imported", sub.ID.UUID()), "nothing dated at the read")
-		require.EqualValues(t, weeklyTenMRR, mrrOf(t, c.a.alpha, sub.ID).Amount)
+		require.Equal(t, decUSD(weeklyTenMRR), mrrOf(t, c.a.alpha, sub.ID).Amount)
 	})
 }
 
@@ -408,11 +408,11 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 			c.a.alpha.MerchantID().UUID(), later).Scan(&started, &granted), "its grant states a start")
 		require.True(t, started.Equal(again.UTC().Truncate(24*time.Hour)), "its start is NMI's: %s", started)
 		require.False(t, granted.Before(c.now), "recorded when it landed, not dated by NMI: %s", granted)
-		windows, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), c.a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{m.customer}})
+		windows, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), c.a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{m.customer}})
 		require.NoError(t, err)
 		paid := 0
 		for _, w := range windows.Items {
-			if w.SourceType == billing.ProductAccessSourceSubscription {
+			if w.SourceType == billing.EntitlementGrantSourceSubscription {
 				paid++
 				require.True(t, w.StartsAt.Equal(granted), "the wire states it: %s", w.StartsAt)
 			}
@@ -512,7 +512,7 @@ func TestFirstRead(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "product_access", "customer_id = $2 AND source_type = 'subscription' AND source_id = $3 AND starts_at = $4 AND (ends_at IS NULL OR ends_at >= $5) AND revoked_at IS NULL AND deleted_at IS NULL",
 			ann.customer.UUID(), annID.String(), current, next), "her access window is the period NMI's schedule is in")
 		for _, at := range []time.Time{c.now, next.Add(-time.Hour)} {
-			got, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:member"}, At: at})
+			got, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:member"}, At: at})
 			require.NoError(t, err)
 			require.True(t, got.Entitlements["nmi:member"], "entitled through the period at %s", at)
 		}

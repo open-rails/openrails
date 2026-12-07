@@ -71,8 +71,8 @@ func TestFinancialFailures(t *testing.T) {
 		}
 		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid", "checkout.session.completed"}, Limit: 100})
 		require.NoError(t, err)
-		require.Empty(t, facts.Events)
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		require.Empty(t, facts.Data)
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["sale:owned"])
 		require.Len(t, p.effects(t), 1, "the storage abort occurs after the actual external debit")
@@ -106,7 +106,7 @@ func TestFinancialFailures(t *testing.T) {
 		var outputs bytes.Buffer
 		outputs.Write(refused)
 		outputs.Write(purchase)
-		for _, path := range []string{"/v1/config", "/v1/me/config", "/v1/me/payment-methods", "/v1/me/checkout-sessions", "/v1/me/invoices", "/v1/me/agreements"} {
+		for _, path := range []string{"/v1/config", "/v1/me/config", "/v1/me/payment-methods", "/v1/me/checkout-sessions", "/v1/me/invoices", "/v1/me/mandates"} {
 			status, raw := a.request(t, http.MethodGet, path, a.aliceToken, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			outputs.Write(raw)

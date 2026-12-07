@@ -5,12 +5,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"maps"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // invoiceCreationDigest keeps the established request digest independent of a
@@ -50,8 +54,8 @@ func (s *Service) invoiceCreationDigest(ctx context.Context, params any, lines [
 }
 
 // invoiceLinesDigest names lines for finding the customer's open invoice of the
-// same lines, whatever the spelling of each price; nil when a price is
-// unknown (the invoice's quote refuses it).
+// same lines, whatever the spelling of each price or amount; nil when a price
+// or an amount is unknown (the invoice's quote refuses it).
 func (s *Service) invoiceLinesDigest(ctx context.Context, lines []billing.LineParams) ([]byte, error) {
 	if len(lines) == 0 {
 		return nil, nil
@@ -72,13 +76,30 @@ func (s *Service) invoiceLinesDigest(ctx context.Context, lines []billing.LinePa
 	for _, row := range rows {
 		stored[row.PublicID] = row.ID
 	}
+	currencies := map[uuid.UUID]string{}
+	if slices.ContainsFunc(lines, func(l billing.LineParams) bool { return l.Amount != nil }) {
+		priced, err := s.rt.DB.Gen(ctx).ListPricesWithProductByIDs(ctx, gen.ListPricesWithProductByIDsParams{MerchantID: mid.UUID(), Ids: slices.Collect(maps.Values(stored))})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range priced {
+			currencies[row.BillingPrice.ID] = models.DerefStr(row.BillingPrice.Currency)
+		}
+	}
 	keys := make([]invoices.LineKey, len(lines))
 	for i, line := range lines {
 		id, ok := stored[line.PriceID.String()]
 		if !ok {
 			return nil, nil
 		}
-		keys[i] = invoices.LineKey{Price: id, Quantity: line.Quantity, Amount: line.Amount}
+		keys[i] = invoices.LineKey{Price: id, Quantity: line.Quantity}
+		if line.Amount != nil {
+			amount, err := moneyutil.ParseMoney(currencies[id], *line.Amount)
+			if err != nil {
+				return nil, nil
+			}
+			keys[i].Amount = &amount
+		}
 	}
 	return invoices.LinesDigest(keys), nil
 }

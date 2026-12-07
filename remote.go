@@ -12,15 +12,14 @@ import (
 	"net/url"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/http/inprocess"
+	"github.com/open-rails/openrails/internal/clientcache"
 	"github.com/open-rails/openrails/internal/http/wireform"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/sdktransport"
+	"github.com/open-rails/openrails/internal/shared/urlcheck"
 )
 
 // RemoteCredential is how a remote handle proves itself: exactly one of
@@ -87,7 +86,7 @@ type Remote struct {
 	baseURL string
 	client  *http.Client
 	handles map[billing.MerchantID]*Client
-	reads   *reads
+	reads   *clientcache.Reads
 }
 
 // NewRemote builds the client of a standalone or hosted server, the one this
@@ -106,8 +105,10 @@ func NewRemote(baseURL string, opts RemoteOptions) (*Remote, error) {
 	if err != nil {
 		return nil, err
 	}
-	var refused []config.Degradation
-	if r.reads, refused, err = newReads(overHTTP, opts.ReadCache, opts.Timeout, func(id billing.MerchantID) *Client { return r.handles[id] }); err != nil {
+	var refused []clientcache.Refusal
+	if r.reads, refused, err = clientcache.New(clientcache.OverHTTP, opts.ReadCache, opts.Timeout, func(ctx context.Context, id billing.MerchantID, route string, q url.Values) ([]byte, error) {
+		return r.handles[id].fetchRead(ctx, route, q)
+	}); err != nil {
 		return nil, err
 	}
 	warnRefused(logx.New(opts.Logger), refused)
@@ -126,7 +127,7 @@ func NewRemote(baseURL string, opts RemoteOptions) (*Remote, error) {
 }
 
 // warnRefused logs each RemoteOptions setting the client ignored.
-func warnRefused(logger *slog.Logger, refused []config.Degradation) {
+func warnRefused(logger *slog.Logger, refused []clientcache.Refusal) {
 	for _, d := range refused {
 		logger.Warn("openrails: RemoteOptions setting ignored", "subject", d.Field, logx.Err(d.Err))
 	}
@@ -187,7 +188,7 @@ func (r *Remote) Ready(ctx context.Context) error {
 func (r *Remote) Close(context.Context) error {
 	if r != nil {
 		r.client.CloseIdleConnections()
-		r.reads.close()
+		r.reads.Close()
 	}
 	return nil
 }
@@ -213,7 +214,7 @@ func (e *BoundMerchantError) Error() string {
 func (c *Client) checkBound(resp *http.Response) error {
 	values := resp.Header.Values(merchant.BoundHeader)
 	if len(values) == 0 {
-		if c.inprocess || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return nil
 		}
 		return fmt.Errorf("%w: the response names no merchant in %s", billing.ErrUnreachable, merchant.BoundHeader)
@@ -252,7 +253,7 @@ func validateBaseURL(baseURL string) error {
 	if u.ForceQuery || strings.Contains(baseURL, "#") {
 		return fmt.Errorf("openrails: base URL must not contain credentials, query or fragment")
 	}
-	if err := config.ValidatePublicURL(baseURL, true, false); err != nil {
+	if err := urlcheck.ValidatePublicURL(baseURL, true, false); err != nil {
 		return fmt.Errorf("openrails: invalid base URL %q: %w", baseURL, err)
 	}
 	return nil
@@ -261,7 +262,7 @@ func validateBaseURL(baseURL string) error {
 // invalidErr builds the canonical client-side "bad request" error so errors.Is
 // matches ErrInvalid identically to the embedded transport.
 func invalidErr(msg string) error {
-	return &billing.StatusError{Status: http.StatusBadRequest, ErrorDetails: billing.ErrorDetails{Type: billing.ErrorTypeInvalidRequest, Code: billing.CodeInvalidParam, Message: msg}}
+	return sdktransport.InvalidErr(msg)
 }
 
 // bearer mints the credential for the next call. There is no fallback; a mint
@@ -284,77 +285,11 @@ func (c *Client) bearer(ctx context.Context) (string, error) {
 // request id and Retry-After header names. Foreign proxy responses retain a
 // bounded diagnostic excerpt but never gain a machine code.
 func statusErrorFromBody(status int, header http.Header, raw []byte) *billing.StatusError {
-	var envelope struct {
-		Error *billing.ErrorDetails `json:"error"`
-	}
-	out := &billing.StatusError{Status: status, ErrorDetails: billing.ErrorDetails{Message: excerptErrorBody(raw)}, RetryAfter: header.Get("Retry-After")}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(&envelope); err == nil && envelope.Error != nil {
-		var extra any
-		if decoder.Decode(&extra) == io.EOF {
-			out.ErrorDetails = *envelope.Error
-		}
-	}
-	if out.Code == "" {
-		// A host's own router answers a path or method it routes nowhere in
-		// its own words (an embedded mount): the miss is still the registry's.
-		switch status {
-		case http.StatusNotFound:
-			out.Code = billing.CodeRouteNotFound
-		case http.StatusMethodNotAllowed:
-			out.Code = billing.CodeMethodNotAllowed
-		}
-		if info, ok := billing.LookupErrorCode(out.Code); ok {
-			out.Type = info.Type
-		}
-	}
-	if out.RequestID == "" {
-		out.RequestID = header.Get("X-Request-ID")
-	}
-	return out
+	return sdktransport.StatusErrorFromBody(status, header, raw)
 }
 
-// maxErrorMessageBytes bounds the excerpt taken from an unrecognized (non-
-// envelope) error body before it becomes a StatusError message.
-const maxErrorMessageBytes = 512
-
-// excerptErrorBody turns an opaque error body into a safe, single-line excerpt:
-// it strips control characters (collapsing runs of whitespace), trims, and
-// truncates to maxErrorMessageBytes with an ellipsis. This keeps a foreign
-// upstream payload (HTML page, stack trace) from polluting the caller's error
-// strings/logs while preserving a useful hint.
 func excerptErrorBody(raw []byte) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(raw))
-	prevSpace := false
-	for _, r := range string(raw) {
-		if r == '\uFFFD' {
-			continue
-		}
-		if r == '\n' || r == '\r' || r == '\t' || unicode.IsControl(r) || unicode.IsSpace(r) {
-			if !prevSpace {
-				b.WriteByte(' ')
-				prevSpace = true
-			}
-			continue
-		}
-		b.WriteRune(r)
-		prevSpace = false
-	}
-	msg := strings.TrimSpace(b.String())
-	if len(msg) > maxErrorMessageBytes {
-		// Truncate on a rune boundary.
-		cut := maxErrorMessageBytes
-		for cut > 0 && !utf8.RuneStart(msg[cut]) {
-			cut--
-		}
-		msg = strings.TrimSpace(msg[:cut]) + "…"
-	}
-	return msg
+	return sdktransport.ExcerptErrorBody(raw)
 }
 
 type clientResponse struct {
@@ -363,9 +298,22 @@ type clientResponse struct {
 	body   []byte
 }
 
+// maxResponseBytes is the longest answer the client reads of any route but
+// a stream's sync, which may answer billing.MaxSyncResponseBytes.
+const maxResponseBytes = 1 << 20
+
+// responseLimit is the longest answer the client reads of method and path.
+func responseLimit(method, path string) int64 {
+	if method == http.MethodPost && path == "/v1/usage/sync" {
+		return billing.MaxSyncResponseBytes
+	}
+	return maxResponseBytes
+}
+
 // doRaw issues a single authed request and returns (response, body) for 2xx and
 // the verdict statuses the caller wants to interpret; the caller decides what
-// is an error. Transport failures wrap ErrUnreachable.
+// is an error. Transport failures wrap ErrUnreachable; an answer longer than
+// its route's limit is ErrResponseTooLarge.
 func (c *Client) doRaw(ctx context.Context, method, path string, body any, headers http.Header) (*clientResponse, error) {
 	var rdr io.Reader
 	var raw []byte
@@ -383,12 +331,13 @@ func (c *Client) doRaw(ctx context.Context, method, path string, body any, heade
 	}
 	var response *clientResponse
 	err := c.withHTTPResponse(ctx, method, path, rdr, headers, func(resp *http.Response) error {
-		out, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+		limit := responseLimit(method, path)
+		out, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		if err != nil {
 			return fmt.Errorf("%w: read response: %w", billing.ErrUnreachable, err)
 		}
-		if len(out) > 1<<20 {
-			return fmt.Errorf("%w: response exceeds 1 MiB", billing.ErrUnreachable)
+		if int64(len(out)) > limit {
+			return fmt.Errorf("%w: %s %s answered more than %d bytes", billing.ErrResponseTooLarge, method, path, limit)
 		}
 		response = &clientResponse{status: resp.StatusCode, header: resp.Header, body: out}
 		return nil
@@ -405,7 +354,7 @@ func (c *Client) withHTTPResponse(ctx context.Context, method, path string, rdr 
 	}
 	if changesReads(method, path) {
 		// Even a failed write may have landed, or found the cache stale.
-		defer c.reads.forget(c.merchantID)
+		defer c.reads.Forget(c.merchantID)
 	}
 	// Enforce the per-call timeout via a context deadline so it holds even when
 	// the host injected its own http.Client (which may have no Timeout). Only
@@ -418,20 +367,9 @@ func (c *Client) withHTTPResponse(ctx context.Context, method, path string, rdr 
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%w: %w", billing.ErrUnreachable, err)
 	}
-	var bearer string
-	if c.inprocess {
-		// Holding the engine is the authority: the handle's merchant and
-		// invoker reach the in-process transport as context values, never as
-		// headers.
-		ctx = inprocess.WithMerchant(ctx, c.merchantID)
-		if c.invoker != nil {
-			ctx = inprocess.WithInvoker(ctx, *c.invoker)
-		}
-	} else {
-		var err error
-		if bearer, err = c.bearer(ctx); err != nil {
-			return err
-		}
+	bearer, err := c.bearer(ctx)
+	if err != nil {
+		return err
 	}
 	req, rerr := http.NewRequestWithContext(ctx, method, c.baseURL+path, rdr)
 	if rerr != nil {
@@ -448,10 +386,7 @@ func (c *Client) withHTTPResponse(ctx context.Context, method, path string, rdr 
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	// Expectations come from the handle, never caller-supplied headers.
-	req.Header.Del(merchant.ExpectedHeader)
-	if !c.inprocess {
-		req.Header.Set(merchant.ExpectedHeader, c.merchantID.String())
-	}
+	req.Header.Set(merchant.ExpectedHeader, c.merchantID.String())
 	if req.Header.Get("Accept") == "" {
 		req.Header.Set("Accept", "application/json")
 	}
@@ -504,7 +439,7 @@ func (c *Client) remote(ctx context.Context, route string, args []string, key st
 		return err
 	}
 	var body any
-	if method != http.MethodGet {
+	if method != http.MethodGet && method != http.MethodDelete {
 		body = in
 	} else if in != nil {
 		q, ok := in.(url.Values)
@@ -521,27 +456,16 @@ func (c *Client) remote(ctx context.Context, route string, args []string, key st
 	if err != nil || out == nil || response.status == http.StatusNoContent {
 		return err
 	}
-	return decodeJSON(response.body, out)
+	return clientcache.DecodeJSON(response.body, out)
+}
+
+func changesReads(method, path string) bool {
+	return clientcache.ChangesReads(method, path)
 }
 
 // fillPath sets each {wildcard} of route to the next of args, escaped as one
 // segment. A segment no path can carry, empty (a zero id) or a dot segment
 // that path cleaning would remove, is refused before any I/O.
 func fillPath(route string, args []string) (string, error) {
-	segments := strings.Split(route, "/")
-	next := 0
-	for i, segment := range segments {
-		name, ok := strings.CutPrefix(segment, "{")
-		if !ok {
-			continue
-		}
-		name = strings.TrimSuffix(name, "}")
-		value := args[next]
-		next++
-		if value == "" || value == "." || value == ".." {
-			return "", invalidErr(name + " is required")
-		}
-		segments[i] = url.PathEscape(value)
-	}
-	return strings.Join(segments, "/"), nil
+	return sdktransport.FillPath(route, args)
 }

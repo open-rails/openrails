@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -18,7 +19,7 @@ import (
 // a terminal outcome revokes it.
 //
 // A renewal with nothing sent past its allowance is held (collection stopped:
-// fleet halted, rebills held, breaker, readonly). By default the member keeps
+// fleet halted, limited/readonly writes, breaker). By default the member keeps
 // access, and life.renewal.held reports the backlog. With
 // access_while_renewal_held=suspend, access ends at the allowance while nothing
 // is sent. An active subscription's sent renewal keeps access while unresolved
@@ -64,12 +65,34 @@ func renewalAllowance(period time.Duration) time.Duration {
 // renewal's period, the same bound as its access.
 const EngineAuthenticationWindow = time.Hour
 
-// pushRenewalGrace appends explicit grace of the subscription's product after
+// pushRenewalGrace appends explicit grace of every live item on sub after
 // matched paid access and billing boundaries: open-ended by default, bounded
 // when the merchant suspends held renewals of an engine subscription. Paid
 // grants remain finite for both engine and provider schedules.
 func pushRenewalGrace(ctx context.Context, d *db.DB, ent *entitlements.EntitlementService, sub *models.Subscription, periodStart *time.Time, periodEnd time.Time) error {
-	if ent == nil || sub == nil || sub.CanceledAt != nil || !lifecycle.Status(sub.Status).Live() || !accessMatchesBillingPeriod(sub, periodStart, periodEnd) {
+	if ent == nil || sub == nil || sub.CanceledAt != nil || !lifecycle.Status(sub.Status).Live() {
+		return nil
+	}
+	policy, err := DunningPolicy(ctx, d)
+	if err != nil {
+		return err
+	}
+	liveItems, err := d.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+	})
+	if err != nil {
+		return fmt.Errorf("load live items for renewal grace %s: %w", sub.ID, err)
+	}
+	if len(liveItems) > 0 {
+		for _, item := range liveItems {
+			if err := pushItemRenewalGraceWithPolicy(ctx, ent, sub, item, policy, periodStart, periodEnd); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if !accessMatchesBillingPeriod(sub, periodStart, periodEnd) {
 		return nil
 	}
 	duration := periodSpan(sub, periodStart, periodEnd)
@@ -78,10 +101,6 @@ func pushRenewalGrace(ctx context.Context, d *db.DB, ent *entitlements.Entitleme
 	}
 	// No cycle known (no period start, no price): the widest grace.
 	grace := renewalAllowance(duration)
-	policy, err := DunningPolicy(ctx, d)
-	if err != nil {
-		return err
-	}
 	start := *subscriptionAccessEnd(sub, periodStart)
 	end := start.Add(grace)
 	p := entitlements.PushAccessParams{UserID: sub.CustomerID.String(), ProductID: sub.ProductID, NotBefore: &start, EndsAt: &end, SourceType: models.AccessSourceGrace, SourceID: sub.ID.String(), Quantity: sub.Quantity}
@@ -92,6 +111,50 @@ func pushRenewalGrace(ctx context.Context, d *db.DB, ent *entitlements.Entitleme
 	}
 	if _, err := ent.PushAccess(ctx, p); err != nil {
 		return fmt.Errorf("grant renewal grace %s: %w", sub.ID, err)
+	}
+	return nil
+}
+
+func pushItemRenewalGrace(ctx context.Context, d *db.DB, ent *entitlements.EntitlementService, sub *models.Subscription, item gen.BillingSubscriptionItem, periodStart *time.Time, periodEnd time.Time) error {
+	if ent == nil || sub == nil || sub.CanceledAt != nil || !lifecycle.Status(sub.Status).Live() {
+		return nil
+	}
+	policy, err := DunningPolicy(ctx, d)
+	if err != nil {
+		return err
+	}
+	return pushItemRenewalGraceWithPolicy(ctx, ent, sub, item, policy, periodStart, periodEnd)
+}
+
+func pushItemRenewalGraceWithPolicy(ctx context.Context, ent *entitlements.EntitlementService, sub *models.Subscription, item gen.BillingSubscriptionItem, policy collection.Policy, periodStart *time.Time, periodEnd time.Time) error {
+	if !itemAccessMatchesBillingPeriod(sub, item, periodStart, periodEnd) {
+		return nil
+	}
+	duration := periodSpan(sub, periodStart, periodEnd)
+	if !item.ProviderAccessDefaultSnapshot && item.AccessDurationHoursSnapshot != nil {
+		duration = time.Duration(*item.AccessDurationHoursSnapshot) * time.Hour
+	}
+	grace := renewalAllowance(duration)
+	endPtr := itemAccessEnd(sub, item, periodStart)
+	if endPtr == nil {
+		return nil
+	}
+	start := *endPtr
+	end := start.Add(grace)
+	p := entitlements.PushAccessParams{
+		UserID:     sub.CustomerID.String(),
+		ProductID:  item.ProductID,
+		NotBefore:  &start,
+		EndsAt:     &end,
+		SourceType: models.AccessSourceGrace,
+		SourceID:   sub.ID.String(),
+		Quantity:   models.DerefIntPtr(item.Quantity),
+	}
+	if !policy.SuspendWhenHeld || sub.CollectionPolicy != models.CollectionPolicyEngine {
+		p.EndsAt, p.Indefinite = nil, true
+	}
+	if _, err := ent.PushAccess(ctx, p); err != nil {
+		return fmt.Errorf("grant renewal grace %s item %s: %w", sub.ID, item.ID, err)
 	}
 	return nil
 }
@@ -156,6 +219,29 @@ func (s *SubscriptionLifecycleService) SetSubmittedRenewalGrace(ctx context.Cont
 			return fmt.Errorf("end submitted renewal grace %s: %w", sub.ID, err)
 		}
 		return s.EnsureRenewalGrace(ctx, d, sub)
+	}
+	liveItems, err := d.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+	})
+	if err != nil {
+		return fmt.Errorf("load live items for submitted renewal grace %s: %w", sub.ID, err)
+	}
+	if len(liveItems) > 0 {
+		for _, item := range liveItems {
+			if !itemAccessMatchesBillingPeriod(sub, item, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
+				continue
+			}
+			endPtr := itemAccessEnd(sub, item, sub.CurrentPeriodStartsAt)
+			if endPtr == nil {
+				continue
+			}
+			start := *endPtr
+			if _, err := ent.PushAccess(ctx, entitlements.PushAccessParams{UserID: sub.CustomerID.String(), ProductID: item.ProductID, NotBefore: &start, Indefinite: true, SourceType: models.AccessSourceGrace, SourceID: sub.ID.String(), Quantity: models.DerefIntPtr(item.Quantity)}); err != nil {
+				return fmt.Errorf("keep access for submitted renewal %s item %s: %w", sub.ID, item.ID, err)
+			}
+		}
+		return nil
 	}
 	start := *subscriptionAccessEnd(sub, sub.CurrentPeriodStartsAt)
 	if _, err := ent.PushAccess(ctx, entitlements.PushAccessParams{UserID: sub.CustomerID.String(), ProductID: sub.ProductID, NotBefore: &start, Indefinite: true, SourceType: models.AccessSourceGrace, SourceID: sub.ID.String(), Quantity: sub.Quantity}); err != nil {

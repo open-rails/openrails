@@ -44,12 +44,12 @@ func (h *NMIRecurringConfirmationHandler) Backoff(n int32) time.Duration {
 }
 func (h *NMIRecurringConfirmationHandler) PrunePolicy() (bool, bool)    { return true, true }
 func (h *NMIRecurringConfirmationHandler) CommitsTerminalOutcome() bool { return true }
-func (h *NMIRecurringConfirmationHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *NMIRecurringConfirmationHandler) CheckRelevance(context.Context, gen.BillingAction) (intents.Relevance, error) {
 	// A submitted verification still needs its answer after a local card change.
 	return intents.StillRelevant(), nil
 }
 
-func (h *NMIRecurringConfirmationHandler) client(ctx context.Context, in gen.BillingProviderIntent) (*nmiint.NMIClient, error) {
+func (h *NMIRecurringConfirmationHandler) client(ctx context.Context, in gen.BillingAction) (*nmiint.NMIClient, error) {
 	client, ok, err := resolveIntentClient(ctx, h.Resolver, in)
 	if err != nil {
 		return nil, err
@@ -64,7 +64,7 @@ func (h *NMIRecurringConfirmationHandler) client(ctx context.Context, in gen.Bil
 	return client, nil
 }
 
-func (h *NMIRecurringConfirmationHandler) Execute(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *NMIRecurringConfirmationHandler) Execute(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	ctx = intents.PinIntentAddress(ctx, in)
 	p, err := intents.DecodeConfirmation(in)
 	if err != nil {
@@ -141,7 +141,7 @@ func (h *NMIRecurringConfirmationHandler) Execute(ctx context.Context, in gen.Bi
 	return h.retainAndComplete(ctx, in, answer)
 }
 
-func (h *NMIRecurringConfirmationHandler) Verify(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *NMIRecurringConfirmationHandler) Verify(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	ctx = intents.PinIntentAddress(ctx, in)
 	current, err := intents.NewStore(h.DB).Get(ctx, in.ID)
 	if err != nil {
@@ -177,7 +177,7 @@ func (h *NMIRecurringConfirmationHandler) Verify(ctx context.Context, in gen.Bil
 	return h.retainAndComplete(ctx, current, answer)
 }
 
-func (h *NMIRecurringConfirmationHandler) retainAndComplete(ctx context.Context, in gen.BillingProviderIntent, answer nmiint.VerificationEvidence) intents.Outcome {
+func (h *NMIRecurringConfirmationHandler) retainAndComplete(ctx context.Context, in gen.BillingAction, answer nmiint.VerificationEvidence) intents.Outcome {
 	ctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
 	if _, err := intents.NewStore(h.DB).RecordProgressIfAbsent(ctx, in.ID, confirmationAnswer, answer); err != nil {
@@ -187,7 +187,7 @@ func (h *NMIRecurringConfirmationHandler) retainAndComplete(ctx context.Context,
 	return h.Verify(ctx, in)
 }
 
-func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.BillingProviderIntent, p intents.RecurringConfirmation, answer nmiint.VerificationEvidence) intents.Outcome {
+func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.BillingAction, p intents.RecurringConfirmation, answer nmiint.VerificationEvidence) intents.Outcome {
 	if err := hitFailpoint(ctx, in, failpoint.BeforeComplete); err != nil {
 		return intents.Ambiguous(err.Error())
 	}

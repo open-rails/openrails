@@ -11,8 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,8 +34,8 @@ func TestSkipMigrations(t *testing.T) {
 		skipping.Database.SkipMigrations = true
 		deps := w.deps
 		deps.ClickHouse = criticalClickHouse(t, schema)
-		start := func(cfg openrails.Config) (*openrails.Engine, error) {
-			engine, err := openrails.New(t.Context(), cfg, deps)
+		start := func(cfg embedded.Config) (*embedded.Engine, error) {
+			engine, err := embedded.New(t.Context(), cfg, deps)
 			if err == nil {
 				t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 			}
@@ -43,15 +44,15 @@ func TestSkipMigrations(t *testing.T) {
 
 		_, err := start(skipping)
 		require.ErrorIs(t, err, billing.ErrMigrationsRequired)
-		require.ErrorContains(t, err, "run openrails.Migrate before application startup")
+		require.ErrorContains(t, err, "run embedded.Migrate before application startup")
 		var created int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_namespace WHERE nspname IN ($1, $2)", schema, schema+"_river").Scan(&created))
 		require.Zero(t, created, "the refused start applies nothing")
 
-		require.NoError(t, openrails.Migrate(t.Context(), w.pool, skipping.Database), "Migrate migrates whatever SkipMigrations says")
+		require.NoError(t, embedded.Migrate(t.Context(), w.pool, skipping.Database), "Migrate migrates whatever SkipMigrations says")
 		_, err = start(skipping)
 		require.ErrorIs(t, err, billing.ErrMigrationsRequired, "the event store's ledger is checked too")
-		require.ErrorContains(t, err, "run openrails.MigrateClickHouse before application startup")
+		require.ErrorContains(t, err, "run embedded.MigrateClickHouse before application startup")
 
 		normal, err := start(migrating)
 		require.NoError(t, err, "a start that does not skip still migrates: the event store here")
@@ -65,7 +66,7 @@ func TestSkipMigrations(t *testing.T) {
 		served, err := declaredMerchant(skipped, "alpha")
 		require.NoError(t, err)
 		require.Equal(t, provisioned.MerchantID(), served.MerchantID(), "it serves the merchants the database holds")
-		_, err = invoke[*billing.MerchantControls](t.Context(), served, "GetMerchantControls")
+		_, err = invoke[*ops.MerchantControls](t.Context(), served, "GetMerchantControls")
 		require.NoError(t, err)
 		require.Equal(t, before, migrationLedgers(t, w.pool, schema), "a start that skips migrations writes no ledger")
 

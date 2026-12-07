@@ -21,10 +21,21 @@ const (
 	// viewPendingRefresh is how often a replica reads again what it knows
 	// of an account its views use: what other replicas stored and posted.
 	viewPendingRefresh = time.Second
-	// viewPendingFresh is how long a read is answered from: an account the
-	// background did not read again since (idle on the replica, or its read
-	// failed) is read with its next view.
-	viewPendingFresh = 2*viewPendingRefresh + viewPendingRefresh/2
+	// viewPendingIdleFresh is how long an idle account's read is answered
+	// from: an account views left alone is read again on its next view once
+	// this passes.
+	viewPendingIdleFresh = 2*viewPendingRefresh + viewPendingRefresh/2
+	// viewPendingFresh is how long an actively viewed account's read stays
+	// fresh without triggering a foreground event-store read.
+	viewPendingFresh = 5 * time.Second
+	// viewPendingMaxStale is how long a cached read may still be served
+	// while a background refresh for its merchant and currency is in flight
+	// (stale-while-revalidate).
+	viewPendingMaxStale = 15 * time.Second
+	// viewPendingMerchantWide is the customer count at which a background
+	// refresh issues one merchant-wide ClickHouse read instead of chunking
+	// customer IDs.
+	viewPendingMerchantWide = 500
 	// viewPendingIdle forgets an account no view used for this long.
 	viewPendingIdle = 10 * time.Minute
 	// viewPendingMax bounds the accounts a replica keeps; past it a view
@@ -42,10 +53,15 @@ const (
 // sync's views read the event store only for an account the replica does
 // not know; the rest are read again in the background, one read per
 // merchant and currency at most once a viewPendingRefresh, so another
-// replica's usage counts within about a second. A posting the replica
-// commits forgets its account.
+// replica's usage counts within about a second. While a background refresh is
+// in flight, cached entries (which already include local replica commits) are
+// served stale-while-revalidate up to viewPendingMaxStale. Concurrent cold
+// reads for the same customer coalesce in-process via fetching.
 type viewPending struct {
-	root *Service
+	root   *Service
+	now    func() time.Time
+	readFn func(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID, now time.Time,
+		merchantWide bool, preloaded map[uuid.UUID][]gen.ListUsagePositionsRow, chargeSnap *ChargeSnapshot) (map[uuid.UUID]*customerUsage, error)
 
 	mu       sync.Mutex
 	accounts map[pendingKey]*pendingEntry
@@ -54,11 +70,20 @@ type viewPending struct {
 	reading  map[pendingKey]int
 	adds     map[pendingKey][]pendingAdd
 	seq      uint64
+	readID   uint64
 	versions priceVersions
 	running  bool
 	closed   bool
 	// refreshing are the merchants and currencies being read again.
 	refreshing map[pendingKey]bool
+	// fetching coalesces concurrent foreground cold reads per account.
+	fetching map[pendingKey]chan struct{}
+	// postedGen tracks per-key posting generations incremented whenever
+	// posted(k) commits, preventing a pre-posting cold read from polluting
+	// the cache or pairing pre-posting balance with post-posting positions.
+	postedGen    map[pendingKey]uint64
+	postedFloor  uint64
+	maxPostedGen uint64
 }
 
 type pendingKey struct {
@@ -68,6 +93,7 @@ type pendingKey struct {
 
 type pendingEntry struct {
 	usage          *customerUsage
+	readID         uint64
 	readAt, usedAt time.Time
 }
 
@@ -79,46 +105,247 @@ type pendingAdd struct {
 	quantity, stated int64
 }
 
+// apply adds a to u.
+func (a pendingAdd) apply(u *customerUsage) {
+	u.total.add(a.period, a.key, a.quantity, a.stated)
+}
+
 func newViewPending(root *Service) *viewPending {
-	return &viewPending{root: root, accounts: map[pendingKey]*pendingEntry{}, reading: map[pendingKey]int{},
-		adds: map[pendingKey][]pendingAdd{}, versions: priceVersions{}, refreshing: map[pendingKey]bool{}}
+	return &viewPending{
+		root:       root,
+		now:        time.Now, //openrails:clock ages the replica's in-memory copy (freshness, last use) by wall time
+		accounts:   map[pendingKey]*pendingEntry{},
+		reading:    map[pendingKey]int{},
+		adds:       map[pendingKey][]pendingAdd{},
+		versions:   priceVersions{},
+		refreshing: map[pendingKey]bool{},
+		fetching:   map[pendingKey]chan struct{}{},
+		postedGen:  map[pendingKey]uint64{},
+	}
+}
+
+func (vp *viewPending) clockNow() time.Time {
+	if vp != nil && vp.now != nil {
+		return vp.now()
+	}
+	return time.Now() //openrails:clock wall time fallback for in-memory view cache
+}
+
+// effectiveReadAt stamps a completed read's freshness timestamp: fast reads
+// (<= viewPendingFresh/2) stamp doneAt so they are not born stale, while a
+// genuinely slow read (> viewPendingFresh/2) stamps startedAt so it cannot
+// mask cross-replica staleness.
+func effectiveReadAt(startedAt, doneAt time.Time) time.Time {
+	if doneAt.Sub(startedAt) > viewPendingFresh/2 {
+		return startedAt
+	}
+	return doneAt
+}
+
+// postedGenOfLocked returns k's current posting generation. Callers hold vp.mu.
+func (vp *viewPending) postedGenOfLocked(k pendingKey) uint64 {
+	return max(vp.postedGen[k], vp.postedFloor)
+}
+
+// bumpPostedLocked advances k's posting generation while bounding map memory.
+// Callers hold vp.mu.
+func (vp *viewPending) bumpPostedLocked(k pendingKey) {
+	if len(vp.postedGen) >= viewPendingMax {
+		vp.postedFloor = vp.maxPostedGen + 1
+		vp.maxPostedGen = vp.postedFloor
+		clear(vp.postedGen)
+	}
+	next := max(vp.postedGen[k], vp.postedFloor) + 1
+	vp.postedGen[k] = next
+	if next > vp.maxPostedGen {
+		vp.maxPostedGen = next
+	}
+}
+
+// isFresh reports whether cached entry e can serve a view at now without
+// triggering a foreground read. Callers hold vp.mu.
+func (vp *viewPending) isFresh(e *pendingEntry, g pendingKey, now time.Time) bool {
+	if e == nil {
+		return false
+	}
+	age := now.Sub(e.readAt)
+	if vp.refreshing[g] && age < viewPendingMaxStale {
+		return true
+	}
+	if e.usedAt.After(e.readAt) && now.Sub(e.usedAt) < viewPendingIdleFresh {
+		return age < viewPendingFresh
+	}
+	return age < viewPendingIdleFresh
+}
+
+// snapshotFresh captures cloned fresh entries directly from viewPending while
+// the caller holds its PostgreSQL ReadSnapshot, and returns every remaining
+// account (including any currently fetching) in cold along with its current
+// posting generation so the caller can preload ListUsagePositions inside the
+// same ReadSnapshot. This prevents a posting that commits between Phase 1 and
+// Phase 2 from pairing pre-posting balance with post-posting usage_totals.
+func (vp *viewPending) snapshotFresh(merchantID uuid.UUID, currency string, customers []uuid.UUID) (fresh map[uuid.UUID]*customerUsage, cold []uuid.UUID, gens map[uuid.UUID]uint64) {
+	if vp == nil || len(customers) == 0 {
+		return nil, customers, nil
+	}
+	now := vp.clockNow()
+	g := pendingKey{merchant: merchantID, currency: currency}
+	fresh = map[uuid.UUID]*customerUsage{}
+	gens = map[uuid.UUID]uint64{}
+	vp.mu.Lock()
+	for _, c := range customers {
+		k := pendingKey{merchantID, c, currency}
+		if e := vp.accounts[k]; vp.isFresh(e, g, now) {
+			e.usedAt = now
+			fresh[c] = e.usage.clone()
+			continue
+		}
+		cold = append(cold, c)
+		gens[c] = vp.postedGenOfLocked(k)
+	}
+	vp.mu.Unlock()
+	return fresh, cold, gens
 }
 
 // viewPendingUsage is each customer's pending usage in currency as views
 // answer it, the customers being accounts queued for posting.
-func (s *Service) viewPendingUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID) (map[uuid.UUID]int64, error) {
+func (s *Service) viewPendingUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID,
+	fresh map[uuid.UUID]*customerUsage, preloaded map[uuid.UUID][]gen.ListUsagePositionsRow, postedGens map[uuid.UUID]uint64, chargeSnap *ChargeSnapshot) (map[uuid.UUID]int64, error) {
 	vp := s.views
 	if vp == nil || len(customers) == 0 {
 		return s.pendingUsage(ctx, q, merchantID, currency, customers)
 	}
-	now := time.Now() //openrails:clock ages the replica's in-memory copy (freshness, last use) by wall time; the read takes the engine clock
 	usages := make(map[uuid.UUID]*customerUsage, len(customers))
-	var cold []uuid.UUID
-	vp.mu.Lock()
+	var remaining []uuid.UUID
 	for _, c := range customers {
-		k := pendingKey{merchantID, c, currency}
-		if e := vp.accounts[k]; e != nil && now.Sub(e.readAt) < viewPendingFresh {
-			e.usedAt = now
-			usages[c] = e.usage.clone()
+		if u, ok := fresh[c]; ok && u != nil {
+			usages[c] = u
 			continue
 		}
-		cold = append(cold, c)
+		remaining = append(remaining, c)
 	}
-	seq := vp.startReading(merchantID, currency, cold)
-	vp.mu.Unlock()
-	if len(cold) > 0 {
-		read, err := s.readUsage(ctx, q, merchantID, currency, cold, s.now())
+	g := pendingKey{merchant: merchantID, currency: currency}
+	var direct []uuid.UUID
+	for len(remaining) > 0 {
+		now := vp.clockNow()
+		var mine, wait []uuid.UUID
+		var waitChs []chan struct{}
+		var done chan struct{}
+		var seq, readID uint64
+		mineGens := map[uuid.UUID]uint64{}
+		seenWait := map[chan struct{}]bool{}
+
 		vp.mu.Lock()
-		if err == nil {
-			for c, u := range read {
-				usages[c] = vp.install(pendingKey{merchantID, c, currency}, u, seq, now, now).clone()
+		for _, c := range remaining {
+			if _, ok := usages[c]; ok {
+				continue
 			}
-			vp.trim()
+			k := pendingKey{merchantID, c, currency}
+			curGen := vp.postedGenOfLocked(k)
+			if snapGen, hasSnap := postedGens[c]; hasSnap && curGen != snapGen {
+				// A posting committed after this view's Phase 1 ReadSnapshot:
+				// resolve directly against Phase 1's preloaded positions
+				// without reusing or polluting the post-posting replica cache.
+				direct = append(direct, c)
+				continue
+			}
+			if e := vp.accounts[k]; vp.isFresh(e, g, now) {
+				e.usedAt = now
+				usages[c] = e.usage.clone()
+				continue
+			}
+			if ch := vp.fetching[k]; ch != nil {
+				wait = append(wait, c)
+				if !seenWait[ch] {
+					seenWait[ch] = true
+					waitChs = append(waitChs, ch)
+				}
+				continue
+			}
+			if done == nil {
+				done = make(chan struct{})
+			}
+			vp.fetching[k] = done
+			mine = append(mine, c)
+			mineGens[c] = curGen
 		}
-		vp.stopReading(merchantID, currency, cold)
+		if len(mine) > 0 {
+			seq, readID = vp.startReading(merchantID, currency, mine)
+		}
 		vp.mu.Unlock()
+
+		if len(mine) > 0 {
+			startedAt := vp.clockNow()
+			var read map[uuid.UUID]*customerUsage
+			var err error
+			func() {
+				defer func() {
+					doneAt := vp.clockNow()
+					readAt := effectiveReadAt(startedAt, doneAt)
+					vp.mu.Lock()
+					if err == nil && read != nil {
+						installedAny := false
+						for c, u := range read {
+							k := pendingKey{merchantID, c, currency}
+							if vp.postedGenOfLocked(k) == mineGens[c] {
+								usages[c] = vp.install(k, u, seq, readID, readAt, doneAt).clone()
+								installedAny = true
+							} else {
+								// A posting committed while this read was in
+								// flight: answer this caller's Phase 1 snapshot
+								// without installing stale pre-posting totals.
+								usages[c] = vp.applyAddsOnly(k, u, seq)
+							}
+						}
+						if installedAny {
+							vp.trim()
+						}
+					}
+					vp.stopReading(merchantID, currency, mine)
+					for _, c := range mine {
+						k := pendingKey{merchantID, c, currency}
+						if vp.fetching[k] == done {
+							delete(vp.fetching, k)
+						}
+					}
+					close(done)
+					vp.mu.Unlock()
+				}()
+				if vp.readFn != nil {
+					read, err = vp.readFn(ctx, q, merchantID, currency, mine, s.now(), false, preloaded, chargeSnap)
+				} else {
+					read, err = s.readViewUsage(ctx, q, merchantID, currency, mine, s.now(), false, preloaded, chargeSnap)
+				}
+			}()
+			if err != nil {
+				return nil, err
+			}
+		}
+		if len(wait) == 0 {
+			break
+		}
+		for _, ch := range waitChs {
+			select {
+			case <-ch:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		remaining = wait
+	}
+	if len(direct) > 0 {
+		var read map[uuid.UUID]*customerUsage
+		var err error
+		if vp.readFn != nil {
+			read, err = vp.readFn(ctx, q, merchantID, currency, direct, s.now(), false, preloaded, chargeSnap)
+		} else {
+			read, err = s.readViewUsage(ctx, q, merchantID, currency, direct, s.now(), false, preloaded, chargeSnap)
+		}
 		if err != nil {
 			return nil, err
+		}
+		for c, u := range read {
+			usages[c] = u
 		}
 	}
 	vp.start()
@@ -136,12 +363,14 @@ func (s *Service) viewPendingUsage(ctx context.Context, q *gen.Queries, merchant
 }
 
 // startReading marks a read of customers' accounts in flight: the adds
-// after the number it answers apply to what it reads.
-func (vp *viewPending) startReading(merchantID uuid.UUID, currency string, customers []uuid.UUID) uint64 {
+// after the number it answers apply to what it reads, and readID orders
+// concurrent reads so an older slower read cannot overwrite a newer one.
+func (vp *viewPending) startReading(merchantID uuid.UUID, currency string, customers []uuid.UUID) (uint64, uint64) {
 	for _, c := range customers {
 		vp.reading[pendingKey{merchantID, c, currency}]++
 	}
-	return vp.seq
+	vp.readID++
+	return vp.seq, vp.readID
 }
 
 func (vp *viewPending) stopReading(merchantID uuid.UUID, currency string, customers []uuid.UUID) {
@@ -154,22 +383,44 @@ func (vp *viewPending) stopReading(merchantID uuid.UUID, currency string, custom
 	}
 }
 
+// applyAddsOnly applies local commits recorded after seq to u without
+// storing u in vp.accounts. Callers hold vp.mu.
+func (vp *viewPending) applyAddsOnly(k pendingKey, u *customerUsage, seq uint64) *customerUsage {
+	for _, a := range vp.adds[k] {
+		if a.seq <= seq {
+			continue
+		}
+		a.apply(u)
+	}
+	return u
+}
+
 // install keeps what a read started after add seq found, with the adds
 // committed since: an add the read already saw counts twice until the
-// next read, which never leaves a view more to spend.
-func (vp *viewPending) install(k pendingKey, u *customerUsage, seq uint64, readAt, usedAt time.Time) *customerUsage {
-	if prior := vp.accounts[k]; prior != nil && prior.readAt.After(readAt) {
+// next read, which never leaves a view more to spend. A read that missed
+// usage of a meter an allowance includes counts it whole for its view and is
+// not kept.
+func (vp *viewPending) install(k pendingKey, u *customerUsage, seq, readID uint64, readAt, usedAt time.Time) *customerUsage {
+	if prior := vp.accounts[k]; prior != nil && prior.readID > readID {
 		return prior.usage
 	}
+	missed := false
 	for _, a := range vp.adds[k] {
-		if a.seq > seq {
-			u.total.add(a.period, a.key, a.quantity, a.stated)
+		if a.seq <= seq {
+			continue
 		}
+		// Usage of a meter an allowance includes counts whole, as if none
+		// were included, in the view that read it; the next view reads it.
+		missed = missed || u.charged[a.key.meter]
+		a.apply(u)
+	}
+	if missed {
+		return u
 	}
 	if prev := vp.accounts[k]; prev != nil && prev.usedAt.After(usedAt) {
 		usedAt = prev.usedAt
 	}
-	vp.accounts[k] = &pendingEntry{usage: u, readAt: readAt, usedAt: usedAt}
+	vp.accounts[k] = &pendingEntry{usage: u, readID: readID, readAt: readAt, usedAt: usedAt}
 	return u
 }
 
@@ -196,7 +447,7 @@ func (vp *viewPending) committed(merchantID uuid.UUID, events []*eventstore.Usag
 	vp.mu.Lock()
 	defer vp.mu.Unlock()
 	for _, e := range events {
-		if e == nil || e.Outcome == eventstore.UsageRefused || len(e.Charges) == 0 {
+		if e == nil || e.Outcome == eventstore.UsageRefused || !postsUsage(*e) {
 			continue
 		}
 		k := pendingKey{merchantID, e.CustomerID.UUID(), e.Currency}
@@ -205,25 +456,36 @@ func (vp *viewPending) committed(merchantID uuid.UUID, events []*eventstore.Usag
 		if !known && !reading {
 			continue
 		}
-		period := e.PeriodStartsAt.UTC()
-		for _, c := range e.Charges {
+		add := func(a pendingAdd) {
 			vp.seq++
-			a := pendingAdd{seq: vp.seq, period: period, key: lineKey{c.Meter, c.Cell, c.PriceID}, quantity: c.Quantity, stated: c.Stated}
+			a.seq = vp.seq
 			if reading {
 				vp.adds[k] = append(vp.adds[k], a)
 			}
-			if known {
-				entry.usage.total.add(a.period, a.key, a.quantity, a.stated)
+			// A known account's usage of a meter an allowance includes is read
+			// again by its next view.
+			if known && entry.usage.charged[a.key.meter] {
+				delete(vp.accounts, k)
+				known = false
 			}
+			if known {
+				a.apply(entry.usage)
+			}
+		}
+		period := e.PeriodStartsAt.UTC()
+		for _, c := range e.Charges {
+			add(pendingAdd{period: period, key: lineKey{c.Meter, c.Cell, c.PriceID}, quantity: c.Quantity, stated: c.Stated})
 		}
 	}
 }
 
-// posted forgets an account a posting moved: its next view reads it.
+// posted forgets an account a posting moved and advances its posting
+// generation so in-flight pre-posting reads cannot reinstall stale totals.
 func (vp *viewPending) posted(k pendingKey) {
 	vp.mu.Lock()
 	defer vp.mu.Unlock()
 	delete(vp.accounts, k)
+	vp.bumpPostedLocked(k)
 }
 
 // load is the price versions the usages name, read once each.
@@ -275,7 +537,7 @@ func (vp *viewPending) run() {
 	for {
 		time.Sleep(viewPendingRefresh)
 		due := map[pendingKey][]uuid.UUID{}
-		now := time.Now() //openrails:clock paces the in-memory copy's background reads and idle eviction by wall time
+		now := vp.clockNow()
 		vp.mu.Lock()
 		for k, e := range vp.accounts {
 			g := pendingKey{merchant: k.merchant, currency: k.currency}
@@ -313,17 +575,32 @@ func (vp *viewPending) refresh(merchantID uuid.UUID, currency string, customers 
 	ctx, cancel := context.WithTimeout(merchant.WithID(context.Background(), billing.MerchantID(merchantID)), viewPendingBudget)
 	defer cancel()
 	s := vp.root
-	readAt := time.Now() //openrails:clock stamps when the in-memory copy's background read began, for its wall-time freshness
+	startedAt := vp.clockNow()
+	gens := make(map[uuid.UUID]uint64, len(customers))
 	vp.mu.Lock()
-	seq := vp.startReading(merchantID, currency, customers)
+	seq, readID := vp.startReading(merchantID, currency, customers)
+	for _, c := range customers {
+		gens[c] = vp.postedGenOfLocked(pendingKey{merchantID, c, currency})
+	}
 	vp.mu.Unlock()
-	read, err := s.readUsage(ctx, s.db.Gen(ctx), merchantID, currency, customers, s.now())
+	var read map[uuid.UUID]*customerUsage
+	var err error
+	if vp.readFn != nil {
+		read, err = vp.readFn(ctx, nil, merchantID, currency, customers, s.now(), len(customers) >= viewPendingMerchantWide, nil, nil)
+	} else {
+		read, err = s.readViewUsage(ctx, s.db.Gen(ctx), merchantID, currency, customers, s.now(), len(customers) >= viewPendingMerchantWide, nil, nil)
+	}
+	doneAt := vp.clockNow()
+	readAt := effectiveReadAt(startedAt, doneAt)
 	vp.mu.Lock()
 	if err == nil {
 		for c, u := range read {
 			k := pendingKey{merchantID, c, currency}
+			if vp.postedGenOfLocked(k) != gens[c] {
+				continue
+			}
 			if e := vp.accounts[k]; e != nil {
-				vp.install(k, u, seq, readAt, e.usedAt)
+				vp.install(k, u, seq, readID, readAt, e.usedAt)
 			}
 		}
 	}
@@ -345,7 +622,8 @@ func (s *Service) CloseViews() {
 
 // clone copies the usage a view prices outside the lock.
 func (u *customerUsage) clone() *customerUsage {
-	out := &customerUsage{total: periodTotals{}, posted: periodTotals{}}
+	out := newCustomerUsage()
+	out.charged = u.charged
 	for _, from := range []struct{ src, dst periodTotals }{{u.total, out.total}, {u.posted, out.posted}} {
 		for period, lines := range from.src {
 			for k, q := range lines {

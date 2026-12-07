@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
@@ -185,9 +186,9 @@ func TestBackgroundJobs(t *testing.T) {
 	t.Run("OR-J29-S07/one-merchants-failed-pass-fails-the-job-after-the-others-finish", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		ids := map[*openrails.Client]billing.WalletGrantID{}
+		ids := map[*openrails.Client]billing.CreditGrantID{}
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
-			grants, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: 1000, Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
+			grants, err := client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: decCredits(1000), Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
 			require.NoError(t, err)
 			ids[client] = grants[0].ID
 		}
@@ -195,26 +196,23 @@ func TestBackgroundJobs(t *testing.T) {
 		w.clock.Advance(time.Hour)
 		fleet := startFleet(t, w)
 		runRegisteredFails(t, fleet, "openrails.billing_pass")
-		beta, err := invoke[*billing.WalletGrant](t.Context(), w.beta, "GetWalletGrant", ids[w.beta])
+		beta, err := invoke[*billing.CreditGrant](t.Context(), w.beta, "GetCreditGrant", ids[w.beta])
 		require.NoError(t, err)
-		require.EqualValues(t, 1000, beta.ExpiredAmount, "the other merchant's pass finishes")
-		alpha, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", ids[w.alpha])
+		require.Equal(t, decCredits(1000), beta.ExpiredAmount, "the other merchant's pass finishes")
+		alpha, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", ids[w.alpha])
 		require.NoError(t, err)
-		require.Zero(t, alpha.ExpiredAmount)
+		require.Equal(t, decCredits(0), alpha.ExpiredAmount)
 		restore()
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		alpha, err = invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", ids[w.alpha])
+		alpha, err = invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", ids[w.alpha])
 		require.NoError(t, err)
-		require.EqualValues(t, 1000, alpha.ExpiredAmount)
+		require.Equal(t, decCredits(1000), alpha.ExpiredAmount)
 	})
 	t.Run("OR-J29-S08/cleanup-alone-ages-out-unpaid-invoices-and-usage-streams", func(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		w := a.world
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
-		_, price := publicSale(t, a, "retained-invoice", 9_990_000, nil)
+		fleet := quietFleet(t, w)
+		_, price := publicSale(t, a, "retained-invoice", amount("9.99 USD"), nil)
 		unpaid := openPurchase(t, a, price.ID, 1)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+unpaid.ID.String()+"/expire", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -228,10 +226,10 @@ func TestBackgroundJobs(t *testing.T) {
 		// verifier while the customer authenticates.
 		attempt := func() string {
 			var state string
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE checkout_session_id = $1", waiting.ID.UUID()).Scan(&state))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "payment_collections"}.Sanitize()+" WHERE checkout_session_id = $1", waiting.ID.UUID()).Scan(&state))
 			return state
 		}
-		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, attempt())
+		require.Equal(t, "processing", attempt())
 		// A gate's usage stream that stopped syncing; it is kept 61 days past its last sync.
 		streams := pgx.Identifier{w.schema, "usage_streams"}.Sanitize()
 		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+streams+" (merchant_id, id, created_at, last_sync_at, stored_at) VALUES ($1, $2, $3, $3, now())",
@@ -246,12 +244,12 @@ func TestBackgroundJobs(t *testing.T) {
 		w.clock.Advance(25 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		require.Equal(t, 1, streamCount(), "a stream is kept through the replay horizon")
-		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, attempt(), "only the checkout expiry closes a collection")
+		require.Equal(t, "processing", attempt(), "only the checkout expiry closes a collection")
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		// The expired session's challenged sale is canceled at Stripe and
 		// closes unpaid: it no longer holds the session or the customer.
 		var challenge uuid.UUID
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE checkout_session_id = $1", waiting.ID.UUID()).Scan(&challenge))
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT action_id FROM "+pgx.Identifier{w.schema, "payment_collections"}.Sanitize()+" WHERE checkout_session_id = $1", waiting.ID.UUID()).Scan(&challenge))
 		runToEnd(t, w, challenge, "failed_terminal")
 		require.Equal(t, "failed_terminal", attempt())
 
@@ -302,10 +300,7 @@ func TestBackgroundJobs(t *testing.T) {
 	})
 	t.Run("OR-J29-S40/cleanup-continues-past-a-full-batch-of-merchants", func(t *testing.T) {
 		w := newWorld(t)
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w)
 		resolved := pgx.Identifier{w.schema, "incidents"}.Sanitize()
 		// More merchants than one job's batch each hold a resolved incident
 		// past its retention.
@@ -420,10 +415,10 @@ func declareCCBill(w *world, dataLink string) { declareCCBillAccount(w, "945280"
 // accnum-0001, with DataLink at dataLink when set.
 func declareCCBillAccount(w *world, accnum, dataLink string) {
 	m := cfgMerchant(w.cfg, "alpha")
-	psp := openrails.CCBillPSP{ClientAccnum: accnum, ClientSubacc: "0001", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}
+	psp := embedded.CCBillPSP{ClientAccnum: accnum, ClientSubacc: "0001", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}
 	if dataLink != "" {
 		psp.DatalinkUsername, psp.DatalinkPassword = "critical-datalink", "critical-datalink-password"
-		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillDataLinkURL: dataLink}
+		w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillDataLinkURL: dataLink}
 	}
 	m.PSPs = billing.PSPs{"ccbill": psp.PSPConfig()}
 	setCfgMerchant(&w.cfg, "alpha", m)
@@ -436,7 +431,7 @@ func importCCBillAttribution(t *testing.T, w *world) billing.CustomerID {
 	product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-member", DisplayName: "CCBill member", Entitlements: []string{"ccbill:member"}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), w.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "ccbill-monthly", PSP: "ccbill", FlexID: "critical-flex",
-		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
+		Currency: "USD", UnitAmount: ptr(decUSD(10_000_000)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	customer := billing.CustomerID(uuid.New())
 	book := billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
@@ -530,7 +525,7 @@ func ccbillPayments(t *testing.T, w *world, customer billing.CustomerID) map[str
 	require.NoError(t, err)
 	out := map[string]int64{}
 	for _, payment := range payments.Items {
-		out[payment.TransactionID] = payment.Amount
+		out[payment.TransactionID] = parseDec(t, payment.Amount, knownScale(string(payment.Currency)))
 	}
 	return out
 }

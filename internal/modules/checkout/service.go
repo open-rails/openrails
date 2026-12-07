@@ -4,28 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/billing"
-
 	"github.com/google/uuid"
-	"github.com/jonboulle/clockwork"
-	"github.com/open-rails/openrails/internal/custodians"
+
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
-	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // TierChangeResponse represents the response from a tier change operation.
@@ -37,93 +27,15 @@ type TierChangeResponse = billing.SubscriptionChange
 // "Right now: $X / On <date>: $Y" confirmation before calling change.
 type TierChangePreviewResponse = billing.SubscriptionChangePreview
 
-// PurchaseService handles unified purchase for subscriptions and one-time purchases
-type PurchaseService struct {
-	SubscriptionRepo         *subscriptions.SubscriptionRepo
-	ProductService           *catalog.ProductService
-	PriceService             *catalog.PriceService
-	PaymentService           *payments.PaymentService
-	EntitlementService       *entitlements.EntitlementService
-	NMISaleService           *NMISaleService
-	CustodianSaleService     *CustodianSaleService
-	RailPaymentMethodService *payments.RailPaymentMethodService
-	MerchantSecrets          merchants.MerchantSecretReader
-	ProviderSecrets          *merchants.Service
-	// Intents executes durable write-ahead provider intents; a new
-	// membership's charge goes through it.
-	Intents   *intents.Runner
-	Lifecycle *subscriptions.SubscriptionLifecycleService
-	clock     clockwork.Clock
-	Config    *billing.Config
-	// Posture gates provider writes per merchant; nil parks them.
-	Posture intents.ModeView
-	Rails   railresolve.Source
-	// RailsRegistry dispatches rail-specific checkout, vault, hosted checkout,
-	// and subscription change capabilities.
-	RailsRegistry *rails.Registry
-	// Custodians is the runtime's unified custodian capability registry.
-	Custodians *custodians.Registry
-	Log        *slog.Logger
-}
-
-func (s *PurchaseService) SetSubscriptionLifecycleService(l *subscriptions.SubscriptionLifecycleService) {
-	s.Lifecycle = l
-}
-
-func (s *PurchaseService) Clock() clockwork.Clock {
-	return s.clock
-}
-
-// now returns the current time from the service's clock, or time.Now() if no clock is set.
-func (s *PurchaseService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
-
-// NewPurchaseService creates a new PurchaseService
-func NewPurchaseService(logger *slog.Logger,
-	subscriptionRepo *subscriptions.SubscriptionRepo,
-	productService *catalog.ProductService,
-	priceService *catalog.PriceService,
-	paymentService *payments.PaymentService,
-	entitlementService *entitlements.EntitlementService,
-	railPMService *payments.RailPaymentMethodService,
-	cfg *billing.Config,
-	railSet railresolve.Source,
-	clocks ...clockwork.Clock,
-) *PurchaseService {
-	clock := timeutil.FirstClock(clocks...)
-	service := &PurchaseService{
-		SubscriptionRepo:         subscriptionRepo,
-		ProductService:           productService,
-		PriceService:             priceService,
-		PaymentService:           paymentService,
-		EntitlementService:       entitlementService,
-		RailPaymentMethodService: railPMService,
-		clock:                    clock,
-		Config:                   cfg,
-		Rails:                    railSet,
-		Log:                      logger,
-	}
-	service.NMISaleService = NewNMISaleService(clock, railPMService)
-	service.CustodianSaleService = &CustodianSaleService{
-		clock: clock,
-		Rails: railSet,
-		Log:   logger,
-	}
-	if railPMService != nil {
-		service.CustodianSaleService.DB = railPMService.DB
-	}
-	service.NMISaleService.Custody = service.CustodianSaleService
-	return service
-}
-
 // processCCBillUpgrade handles CCBill subscription upgrades
 // Returns a FlexForm URL for the upgrade that the client can redirect to
-func (s *PurchaseService) processCCBillUpgrade(
+func (s *Collector) processCCBillUpgrade(
 	ctx context.Context,
 	user *CustomerIdentity,
 	newPrice *models.Price,
 	existingSub *models.Subscription,
 ) (*PurchaseResponse, error) {
-	hosted, ok := rails.As[rails.HostedCheckoutAdapter](s.RailsRegistry, models.RailCCBill)
+	hosted, ok := rails.As[rails.HostedCheckoutAdapter](s.deps.railsRegistry, models.RailCCBill)
 	if !ok {
 		return nil, errors.New("CCBill hosted checkout adapter is not configured")
 	}
@@ -170,7 +82,7 @@ func (s *PurchaseService) processCCBillUpgrade(
 		return nil, fmt.Errorf("failed to generate CCBill upgrade FlexForm URL: %w", err)
 	}
 
-	s.Log.InfoContext(ctx, "Generated CCBill upgrade FlexForm URL via purchase", "user_id", user.ID, "subscription_id", existingSub.ID, "current_price_id", existingSub.PriceID, "target_price_id", newPrice.ID, "rail_subscription_id", existingSub.RailSubscriptionID)
+	s.logger().InfoContext(ctx, "Generated CCBill upgrade FlexForm URL via purchase", "user_id", user.ID, "subscription_id", existingSub.ID, "current_price_id", existingSub.PriceID, "target_price_id", newPrice.ID, "rail_subscription_id", existingSub.RailSubscriptionID)
 
 	return &PurchaseResponse{
 		Status:         "redirect_required",
@@ -189,11 +101,11 @@ func (s *PurchaseService) processCCBillUpgrade(
 // another account's mapping is never read.
 // "" (no error) only when the dependencies are unavailable; the caller then
 // falls back to customer_email.
-func resolveStripeCustomerWith(ctx context.Context, database *db.DB, vault rails.CardVaultAdapter, target rails.PSPTarget, user *CustomerIdentity) (string, error) {
+func resolveStripeCustomerWith(ctx context.Context, database *db.DB, setup rails.CardSetupAdapter, target rails.PSPTarget, user *CustomerIdentity) (string, error) {
 	if user == nil || strings.TrimSpace(user.ID) == "" {
 		return "", nil
 	}
-	if database == nil || vault == nil {
+	if database == nil || setup == nil {
 		// Without these wired we cannot manage a durable customer; fall back to
 		// the email-only path rather than failing the purchase.
 		return "", nil
@@ -216,7 +128,7 @@ func resolveStripeCustomerWith(ctx context.Context, database *db.DB, vault rails
 
 	// 2. Remote search / idempotent create via the rail adapter.
 	if customerID == "" {
-		resolved, err := vault.EnsureRemoteCustomer(ctx, target, userEmail(user), "", user.ID)
+		resolved, err := setup.EnsureRemoteCustomer(ctx, target, userEmail(user), "", user.ID)
 		if err != nil {
 			return "", fmt.Errorf("resolve stripe customer: %w", err)
 		}
@@ -277,20 +189,27 @@ type stripeCheckoutSession struct {
 	Currency      string `json:"currency"`
 }
 
-func (s *PurchaseService) createStripeCheckoutSession(ctx context.Context, params stripeCheckoutParams) (stripeCheckoutSession, error) {
+func (s *Collector) createStripeCheckoutSession(ctx context.Context, params stripeCheckoutParams) (stripeCheckoutSession, error) {
 	if err := moneyutil.RequireFiatCurrency(params.InlinePrice.Currency); err != nil {
 		return stripeCheckoutSession{}, err
 	}
 	if params.InlinePrice.AmountMinor < 0 || strings.TrimSpace(params.InlinePrice.Name) == "" || params.InvoiceID == "" {
 		return stripeCheckoutSession{}, errors.New("invalid invoice purchase price")
 	}
-	hosted, ok := rails.As[rails.HostedCheckoutAdapter](s.RailsRegistry, models.RailStripe)
+	hosted, ok := rails.As[rails.HostedCheckoutAdapter](s.deps.railsRegistry, models.RailStripe)
 	if !ok {
 		return stripeCheckoutSession{}, errors.New("stripe checkout adapter is not configured")
 	}
 	mid, _ := merchant.Require(ctx)
 	target := rails.PSPTarget{MerchantID: mid, ID: db.PSPIDFromContext(ctx), Rail: models.RailStripe}
-	opID, _ := uuid.Parse(strings.TrimSpace(params.OperationID))
+	var opID uuid.UUID
+	if raw := strings.TrimSpace(params.OperationID); raw != "" {
+		if parsed, err := billing.ParseProviderOperationID(raw); err == nil {
+			opID = parsed.UUID()
+		} else if parsedUUID, err := uuid.Parse(raw); err == nil {
+			opID = parsedUUID
+		}
+	}
 	res, err := hosted.CreateHostedCheckout(ctx, target, rails.HostedCheckoutRequest{
 		OperationID:    opID,
 		MerchantID:     mid.UUID(),
@@ -321,13 +240,13 @@ func utcPtr(t *time.Time) *time.Time {
 }
 
 func validateTierChangeSubscriptionStatus(subscription *models.Subscription) error {
-	if subscription.Status == models.StatusActive || subscription.Status == models.StatusPastDue {
+	if (subscription.Status == models.StatusActive || subscription.Status == models.StatusPastDue) && !subscription.CancelAtPeriodEnd {
 		return nil
 	}
 	return &TierChangeError{Code: billing.CodeSubscriptionNotActive, Message: "only active or past-due subscriptions can change tier"}
 }
 
-func (s *PurchaseService) validateTierChangePreviewTarget(
+func (s *Collector) validateTierChangePreviewTarget(
 	ctx context.Context,
 	existingSub *models.Subscription,
 	currentPrice, newPrice *models.Price,
@@ -392,7 +311,7 @@ func formatMinorAmount(micros int64, currency string) string {
 // durable operation (stripe_tier_change_intent.go). Upgrades are billed
 // immediately with a reset cycle; downgrades are scheduled for period end so
 // the customer keeps the tier already paid for.
-func (s *PurchaseService) processTierChangeStripe(
+func (s *Collector) processTierChangeStripe(
 	ctx context.Context,
 	req *SubscriptionChangeRequest,
 	user *CustomerIdentity,
@@ -412,7 +331,7 @@ func (s *PurchaseService) processTierChangeStripe(
 	currentPrice := existingSub.Price
 	if currentPrice == nil {
 		var err error
-		if currentPrice, err = s.PriceService.GetByID(ctx, existingSub.PriceID); err != nil {
+		if currentPrice, err = s.deps.prices.GetByID(ctx, existingSub.PriceID); err != nil {
 			return nil, &TierChangeError{Code: billing.CodeInternalError, Message: "current price not found"}
 		}
 	}
@@ -422,15 +341,18 @@ func (s *PurchaseService) processTierChangeStripe(
 	}
 	if existingSub.Pending != nil {
 		return &TierChangeResponse{
-			Status:  "blocked",
-			PriceID: newPrice.PublicID, Rail: "stripe",
-			Message: "You already have a tier change scheduled. Please wait for the current period to end or cancel the scheduled change first.",
+			Status:           "blocked",
+			PriceID:          newPrice.PublicID,
+			Rail:             "stripe",
+			AmountDueNow:     "0",
+			NextChargeAmount: "0",
+			Message:          "You already have a tier change scheduled. Please wait for the current period to end or cancel the scheduled change first.",
 		}, nil
 	}
 	// The Stripe object is read once before anything is frozen: the item the
 	// change targets, and proof that Stripe bills the price the local
 	// subscription says it does. Nothing is written here.
-	changer, ok := rails.As[rails.SubscriptionChangeAdapter](s.RailsRegistry, models.RailStripe)
+	changer, ok := rails.As[rails.SubscriptionChangeAdapter](s.deps.railsRegistry, models.RailStripe)
 	if !ok {
 		return nil, &TierChangeError{Code: billing.CodeServiceUnavailable, Message: "stripe subscription change adapter is not configured"}
 	}
@@ -496,7 +418,7 @@ func (s *PurchaseService) processTierChangeStripe(
 // are immutable and a subscription is bound to one plan, so a change is
 // cancel-old plus subscribe-new in one atomic transaction the customer's
 // wallet signs.
-func (s *PurchaseService) processTierChangeSolana(
+func (s *Collector) processTierChangeSolana(
 	ctx context.Context,
 	req *SubscriptionChangeRequest,
 	user *CustomerIdentity,
@@ -520,7 +442,7 @@ func (s *PurchaseService) processTierChangeSolana(
 
 // processTierChangeCCBill redirects an upgrade to CCBill's upgrade FlexForm
 // and refuses a downgrade, which CCBill cannot make programmatically.
-func (s *PurchaseService) processTierChangeCCBill(
+func (s *Collector) processTierChangeCCBill(
 	ctx context.Context,
 	req *SubscriptionChangeRequest,
 	user *CustomerIdentity,
@@ -532,10 +454,12 @@ func (s *PurchaseService) processTierChangeCCBill(
 ) (*TierChangeResponse, error) {
 	if action == "downgrade" {
 		return &TierChangeResponse{
-			Status:  "blocked",
-			PriceID: newPrice.PublicID,
-			Rail:    "ccbill",
-			Message: "CCBill subscription downgrades are not supported. Please cancel your current subscription and wait for it to expire, then subscribe to the lower tier.",
+			Status:           "blocked",
+			PriceID:          newPrice.PublicID,
+			Rail:             "ccbill",
+			AmountDueNow:     "0",
+			NextChargeAmount: "0",
+			Message:          "CCBill subscription downgrades are not supported. Please cancel your current subscription and wait for it to expire, then subscribe to the lower tier.",
 		}, nil
 	}
 
@@ -546,12 +470,14 @@ func (s *PurchaseService) processTierChangeCCBill(
 
 	subID := billing.SubscriptionID(existingSub.ID)
 	resp := &TierChangeResponse{
-		Status:         "requires_action",
-		Effective:      "now",
-		PriceID:        newPrice.PublicID,
-		SubscriptionID: &subID,
-		Rail:           "ccbill",
-		Message:        "Redirect to CCBill to complete upgrade",
+		Status:           "requires_action",
+		Effective:        "now",
+		PriceID:          newPrice.PublicID,
+		SubscriptionID:   &subID,
+		Rail:             "ccbill",
+		AmountDueNow:     "0",
+		NextChargeAmount: "0",
+		Message:          "Redirect to CCBill to complete upgrade",
 	}
 
 	if purchaseResp.RedirectURL != "" {

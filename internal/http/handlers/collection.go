@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 
+	"github.com/open-rails/openrails/billing"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
@@ -22,11 +23,15 @@ func readInvoiceCollection(r *httprequest.Request, actor *billingservice.Invoice
 	if !ok {
 		return
 	}
+	var query billing.GetPaymentIntentParams
+	if !r.BindQuery(&query) {
+		return
+	}
 	svc := invoiceService(r)
 	if svc == nil {
 		return
 	}
-	receipt, err := svc.GetInvoiceCollection(r.Request.Context(), actor, id, r.Header("Idempotency-Key"))
+	receipt, err := svc.GetInvoiceCollection(r.Request.Context(), actor, id, query.IdempotencyKey)
 	if err != nil {
 		writeRefusal(r, err, "invoice request failed")
 		return
@@ -51,11 +56,15 @@ func readCheckoutCollection(r *httprequest.Request, actor *billingservice.Invoic
 	if !ok {
 		return
 	}
+	var query billing.GetPaymentIntentParams
+	if !r.BindQuery(&query) {
+		return
+	}
 	svc := invoiceService(r)
 	if svc == nil {
 		return
 	}
-	result, err := svc.GetCheckoutSessionCollection(r.Request.Context(), actor, id, r.Header("Idempotency-Key"))
+	result, err := svc.GetCheckoutSessionCollection(r.Request.Context(), actor, id, query.IdempotencyKey)
 	if err != nil {
 		writeRefusal(r, err, "invoice request failed")
 		return

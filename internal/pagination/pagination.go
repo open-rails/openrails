@@ -95,16 +95,29 @@ func Cut[T any](rows []T, limit int, position func(T) any) billing.ListPage[T] {
 	if len(rows) <= limit {
 		return billing.ListPage[T]{Items: rows}
 	}
-	return billing.ListPage[T]{Items: rows[:limit], Next: Encode(position(rows[limit-1]))}
+	return billing.ListPage[T]{Items: rows[:limit], HasMore: true, Next: Encode(position(rows[limit-1]))}
 }
 
 // Map converts a page's items, keeping its cursor.
 func Map[T, U any](page billing.ListPage[T], convert func(T) U) billing.ListPage[U] {
-	out := billing.ListPage[U]{Items: make([]U, len(page.Items)), Next: page.Next}
+	out := billing.ListPage[U]{Items: make([]U, len(page.Items)), HasMore: page.HasMore || page.Next != "", Next: page.Next}
 	for i, item := range page.Items {
 		out.Items[i] = convert(item)
 	}
 	return out
+}
+
+// MapErr is Map with a conversion that can fail: the first failure is
+// returned.
+func MapErr[T, U any](page billing.ListPage[T], convert func(T) (U, error)) (billing.ListPage[U], error) {
+	out := billing.ListPage[U]{Items: make([]U, len(page.Items)), HasMore: page.HasMore || page.Next != "", Next: page.Next}
+	for i, item := range page.Items {
+		var err error
+		if out.Items[i], err = convert(item); err != nil {
+			return billing.ListPage[U]{}, err
+		}
+	}
+	return out, nil
 }
 
 // TimeID is the usual keyset position: a list ordered by (time, id). Its

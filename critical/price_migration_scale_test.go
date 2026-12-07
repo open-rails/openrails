@@ -14,7 +14,12 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/destructive"
+	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/eventlog"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -51,20 +56,28 @@ func noticeJobs(t *testing.T, fleet *river.Client[pgx.Tx], id billing.PriceMigra
 	return out
 }
 
-// scheduledNotices are the customer's price-change notices of one type.
+// scheduledNotices are the customer's internal notification facts of one type.
 func scheduledNotices(t *testing.T, client *openrails.Client, eventType string, customer billing.CustomerID) []billing.NotificationData {
 	t.Helper()
-	page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{eventType}, Limit: 100})
+	rawWorld, ok := worldsByMerchant.Load(client.MerchantID())
+	require.True(t, ok, "merchant world registered")
+	w := rawWorld.(*world)
+	rows, err := w.pool.Query(t.Context(), "SELECT data FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE merchant_id = $1 AND source = 'notification' AND event_type = $2 AND subject_id = $3 AND erased_at IS NULL ORDER BY position",
+		client.MerchantID().UUID(), eventType, customer.String())
 	require.NoError(t, err)
+	defer rows.Close()
 	var out []billing.NotificationData
-	for _, e := range page.Events {
-		if e.Subject.ID != customer.String() {
-			continue
-		}
+	for rows.Next() {
+		var raw []byte
+		require.NoError(t, rows.Scan(&raw))
+		wire, err := eventlog.WireData(currency.Registry{}, raw)
+		require.NoError(t, err)
 		var data billing.NotificationData
-		require.NoError(t, json.Unmarshal(e.Data, &data))
+		require.NoError(t, json.Unmarshal(wire, &data))
 		out = append(out, data)
 	}
+	require.NoError(t, rows.Err())
 	return out
 }
 
@@ -100,7 +113,7 @@ func weeklyTarget(t *testing.T, c *claimWorld, source billing.PriceID, key strin
 	price, err := invoke[*billing.Price](t.Context(), c.a.alpha, "GetPrice", source)
 	require.NoError(t, err)
 	target, err := invoke[*billing.Price](t.Context(), c.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: price.ProductID, Key: key, Currency: "USD", Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 	require.NoError(t, err)
 	return target.ID
 }
@@ -192,7 +205,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		source, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", price)
 		require.NoError(t, err)
 		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: source.ProductID, Key: "ccbill-monthly-v2", Currency: "USD", Kind: "fixed",
-			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 		require.NoError(t, err)
 		params := billing.CreatePriceMigrationParams{FromPriceID: price, ToPriceID: target.ID, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)}
 		preview, err := a.alpha.Catalog().PreviewMigration(t.Context(), params)
@@ -268,8 +281,8 @@ func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S23/the-same-create-answers-the-live-migration-and-an-overlapping-one-is-refused", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
 		membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "repeated-bob")
-		target := migrationPrice(t, a, alice, "repeated-target", 30_000_000)
-		other := migrationPrice(t, a, alice, "other-target", 40_000_000)
+		target := migrationPrice(t, a, alice, "repeated-target", amount("30 USD"))
+		other := migrationPrice(t, a, alice, "other-target", amount("40 USD"))
 		params := billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, EffectiveAt: *alice.CurrentPeriodEndsAt, AcknowledgeShortNotice: true}
 		first, err := a.alpha.Catalog().Migrate(t.Context(), params)
 		require.NoError(t, err)
@@ -333,7 +346,7 @@ func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S25/notices-are-a-job-committed-with-the-migration-not-the-request", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
 		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "told-bob")
-		target := migrationPrice(t, a, alice, "told-target", 30_000_000)
+		target := migrationPrice(t, a, alice, "told-target", amount("30 USD"))
 		// The request's context ends the moment it answers: nothing after
 		// the commit tells anyone.
 		ctx, cancel := context.WithCancel(t.Context())
@@ -373,7 +386,7 @@ func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S11/a-solana-subscription-is-blocked-and-nothing-is-sent", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
-		target, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "chain-weekly-v2", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000,
+		target, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "chain-weekly-v2", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000),
 			SellVia: []catalog.SellVia{catalog.SellViaSolana}, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		sent := s.wire.sends()
@@ -391,10 +404,10 @@ func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S12/by-key-and-cross-product-moves-send-their-notices-and-apply-at-renewal", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
 		// The key's next version: bob subscribes to it.
-		second, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: alice.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 11_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		second, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: alice.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(11_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		require.NotEqual(t, *alice.PriceID, second.ID)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: second.ID}}, ExpectedTotal: ptr(int64(11_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: second.ID}}, ExpectedTotal: ptr(decUSD(11_000_000)), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, input, map[string]string{"Idempotency-Key": "bob-second-version"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -408,7 +421,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 2, counted.Matched)
 		require.Nil(t, counted.ToPriceID)
-		third, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: alice.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		third, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: alice.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		byKey.ToPriceID, byKey.AcknowledgeShortNotice, byKey.EffectiveAt = third.ID, true, *bob.CurrentPeriodEndsAt
 		migration, err := a.alpha.Catalog().Migrate(t.Context(), byKey)
@@ -428,8 +441,8 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Len(t, notices, 1, "a same-product move is a price change")
 		require.Equal(t, second.ID, notices[0].FromPriceID)
 		require.Equal(t, third.ID, notices[0].ToPriceID)
-		require.EqualValues(t, 11_000_000, *notices[0].OldAmount)
-		require.EqualValues(t, 12_000_000, *notices[0].NewAmount)
+		require.Equal(t, decUSD(11_000_000), *notices[0].OldAmount)
+		require.Equal(t, decUSD(12_000_000), *notices[0].NewAmount)
 		require.Equal(t, migration.ID, notices[0].PriceMigrationID)
 		require.Empty(t, scheduledNotices(t, a.alpha, "subscription_plan_change_scheduled", customerOf(a.bob)))
 
@@ -445,7 +458,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Len(t, plan, 1)
 		require.Equal(t, higher.ProductID, plan[0].ToProductID)
 		require.Equal(t, "Higher membership", plan[0].ToProductName)
-		require.EqualValues(t, 20_000_000, *plan[0].NewAmount)
+		require.Equal(t, decUSD(20_000_000), *plan[0].NewAmount)
 		a.clock.advanceTo(*alice.CurrentPeriodEndsAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		eventually(t, func() bool {
@@ -469,7 +482,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Equal(t, higher.ID, *moved.To.PriceID)
 	})
 
-	t.Run("OR-J19-S13/canceling-a-pushed-stripe-move-names-the-schedule-to-release", func(t *testing.T) {
+	t.Run("OR-J19-S13/canceling-a-pushed-stripe-move-releases-the-schedule-it-tagged", func(t *testing.T) {
 		s := stripeSeatMembership(t)
 		s.stripe.AddPrice(stripemock.Price{ID: "price_gold_v3", Product: "prod_gold", Amount: 2500, Interval: "month"})
 		target, err := invoke[*billing.Price](t.Context(), s.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: s.gold.ProductID, Key: "stripe-gold-v3", PSP: "seats", PriceID: "price_gold_v3"})
@@ -492,12 +505,21 @@ func TestPriceMigrationScale(t *testing.T) {
 		canceled, err := invoke[*billing.PriceMigrationCancel](t.Context(), s.alpha, "CancelPriceMigration", migration.ID)
 		require.NoError(t, err)
 		require.Equal(t, 1, canceled.Canceled)
-		require.Equal(t, []billing.SubscriptionID{s.sub.ID}, canceled.RailReleaseRequired, "Stripe still holds the schedule")
+		require.Empty(t, canceled.RailReleaseRequired, "Stripe schedule release is queued automatically")
 		require.Equal(t, 1, canceled.PriceMigration.Canceled)
 		require.Zero(t, canceled.PriceMigration.Pushed)
 		require.NotNil(t, canceled.PriceMigration.CanceledAt)
-		attached, _ := s.stripe.Subscription(remote)["schedule"].(string)
-		require.Equal(t, schedule, attached, "OpenRails does not release it")
+		releaseID := subscriptionOperation(t, s.world, intents.TypePriceMigrationRelease, s.sub.ID)
+		runner := internalengine.Graph(s.engine).Runtime.IntentRunner()
+		mctx := merchant.WithID(t.Context(), s.alpha.MerchantID())
+		eventually(t, func() bool {
+			wakeOperations(t, fleet)
+			row, err := runner.Store.Get(mctx, releaseID)
+			return err == nil && row.Status == intents.StatusSucceeded
+		}, 20*time.Second, 50*time.Millisecond, "the cancel queues and executes the Stripe schedule release")
+		require.Len(t, s.stripe.Mutations("/v1/subscription_schedules/"+schedule+"/release"), 1)
+		require.Nil(t, s.stripe.Subscription(remote)["schedule"], "Stripe schedule is detached from the subscription")
+		require.Equal(t, "released", s.stripe.Schedule(schedule)["status"])
 		current, err := s.alpha.Subscriptions().Get(t.Context(), s.sub.ID)
 		require.NoError(t, err)
 		require.Nil(t, current.ScheduledChange)

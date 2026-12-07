@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +34,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -43,9 +43,9 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/admission"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -87,13 +87,10 @@ const (
 // Syncer takes the context's merchant's usage events: syncs of its streams
 // (Sync) and the endpoint's batches (Create).
 type Syncer struct {
-	DB       *db.DB
-	Ledger   *ledger.Service
-	Admitter *admission.Admitter
-	FX       *fx.Rates
-	// FailedWindows are the windows a failed event counts toward; read
-	// before intake's transaction.
-	FailedWindows func(ctx context.Context, customer billing.CustomerID, invokerType billing.InvokerType, currency string) ([]ledger.FailedUsageWindow, error)
+	DB     *db.DB
+	Ledger *ledger.Service
+	FX     *fx.Rates
+	Fair   *FairGate
 	// Allows is the credential's customer scope.
 	Allows func(billing.CustomerID) bool
 	Now    func() time.Time
@@ -110,47 +107,71 @@ var (
 
 // validate refuses a sync whose shape is wrong before anything is read. A
 // view request or event is refused alone, never the sync.
-func validate(p billing.SyncUsageParams) error {
+func validateAndParseHolds(reg currency.Registry, p billing.SyncUsageParams) ([]admissionstate.Hold, error) {
 	switch {
-	case p.StreamID.IsZero():
-		return invalid("stream_id", "stream_id is required")
-	case p.StreamID.UUID().Version() != 7:
-		return invalid("stream_id", "stream_id must be a UUIDv7")
+	case p.SessionID.IsZero():
+		return nil, invalid("session_id", "session_id is required")
+	case p.SessionID.UUID().Version() != 7:
+		return nil, invalid("session_id", "session_id must be a UUIDv7")
 	case len(p.Events) > billing.MaxUsageEvents:
-		return invalid("events", "a sync carries at most %d events", billing.MaxUsageEvents)
+		return nil, invalid("events", "a sync carries at most %d events", billing.MaxUsageEvents)
 	case len(p.Holds) > billing.MaxSyncHolds:
-		return invalid("holds", "a sync carries at most %d usage holds", billing.MaxSyncHolds)
+		return nil, invalid("holds", "a sync carries at most %d usage holds", billing.MaxSyncHolds)
 	case len(p.Views) > billing.MaxSyncViews:
-		return invalid("views", "a sync asks for at most %d views", billing.MaxSyncViews)
+		return nil, invalid("views", "a sync asks for at most %d views", billing.MaxSyncViews)
 	}
+	holds := make([]admissionstate.Hold, 0, len(p.Holds))
 	for i, h := range p.Holds {
 		switch {
 		case h.CustomerID.IsZero():
-			return invalid(fmt.Sprintf("holds[%d].customer_id", i), "customer_id is required")
+			return nil, invalid(fmt.Sprintf("holds[%d].customer_id", i), "customer_id is required")
 		case h.Allowance == catalog.BalanceAllowance && (moneyutil.ValidateBalanceCurrency(h.Unit) != nil || moneyutil.NormalizeCurrency(h.Unit) != h.Unit):
-			return invalid(fmt.Sprintf("holds[%d].unit", i), "a balance hold's unit is its currency code")
+			return nil, invalid(fmt.Sprintf("holds[%d].unit", i), "a balance hold's unit is its currency code")
 		case !allowanceKeyPattern.MatchString(h.Allowance):
-			return invalid(fmt.Sprintf("holds[%d].allowance", i), "allowance must be an allowance key or a spend window")
+			return nil, invalid(fmt.Sprintf("holds[%d].allowance", i), "allowance must be an allowance key or a spend window")
 		case !unitPattern.MatchString(h.Unit):
-			return invalid(fmt.Sprintf("holds[%d].unit", i), "unit must be a unit or currency code")
-		case h.Amount < 0:
-			return invalid(fmt.Sprintf("holds[%d].amount", i), "amount must be nonnegative")
+			return nil, invalid(fmt.Sprintf("holds[%d].unit", i), "unit must be a unit or currency code")
+		case !h.Amount.Valid():
+			return nil, invalid(fmt.Sprintf("holds[%d].amount", i), "amount must be a valid decimal")
+		case h.Amount.Sign() < 0:
+			return nil, invalid(fmt.Sprintf("holds[%d].amount", i), "amount must be nonnegative")
+		}
+		amt, err := moneyutil.ParseLineWire(reg, h.Unit, h.Amount)
+		if err != nil {
+			if strings.Contains(err.Error(), "overflows") {
+				amt = admissionstate.MaxAmount
+			} else {
+				return nil, invalid(fmt.Sprintf("holds[%d].amount", i), "amount: %v", err)
+			}
+		}
+		amt = min(amt, admissionstate.MaxAmount)
+		if amt > 0 {
+			holds = append(holds, admissionstate.Hold{Customer: h.CustomerID.UUID(), Allowance: h.Allowance, Unit: h.Unit, Amount: amt})
 		}
 	}
-	return nil
+	return holds, nil
 }
 
 // Sync is one sync of a stream.
 func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.SyncUsageResult, error) {
-	if err := validate(p); err != nil {
+	reg, err := merchantconfig.NewStore(s.DB).Registry(ctx)
+	if err != nil {
 		return nil, err
 	}
-	p.Holds = clampHolds(p.Holds)
+	parsedHolds, err := validateAndParseHolds(reg, p)
+	if err != nil {
+		return nil, err
+	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	b, err := s.prepare(ctx, mid.UUID(), p.Events)
+	release, err := s.Fair.Acquire(ctx, mid.UUID())
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	b, err := s.prepare(ctx, mid.UUID(), p.SessionID.UUID(), p.Events)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +187,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 			return err
 		}
 		now := s.Now()
-		run = &syncRun{intake: s.newIntake(ctx, q, tx, mid.UUID(), now, b, p.StreamID.UUID(), FailpointKind), p: p, began: began}
+		run = &syncRun{intake: s.newIntake(ctx, q, tx, mid.UUID(), now, b, p.SessionID.UUID(), FailpointKind), p: p, parsedHolds: parsedHolds, reg: reg, began: began}
 		var err error
 		if out, err = run.sync(); err != nil {
 			return err
@@ -211,7 +232,9 @@ func setLockTimeout(ctx context.Context, q *gen.Queries, d time.Duration) error 
 // syncRun is one sync's transaction: its intake, and its stream.
 type syncRun struct {
 	*intake
-	p billing.SyncUsageParams
+	p           billing.SyncUsageParams
+	parsedHolds []admissionstate.Hold
+	reg         currency.Registry
 	// began is the sync's start by the real clock.
 	began time.Time
 
@@ -270,7 +293,7 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.result.Stream = billing.UsageStream{ID: r.p.StreamID, ExpiresAt: expires}
+	r.result.Session = billing.GateSession{ID: r.p.SessionID, ExpiresAt: expires}
 	r.result.Gates = int(max(live, 1))
 	if err := r.store(); err != nil {
 		return nil, err
@@ -278,20 +301,31 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 	return r.result, nil
 }
 
+// mintedAt is when a stream id was minted: its UUIDv7 time.
+func mintedAt(id uuid.UUID) time.Time {
+	sec, nsec := id.Time().UnixTime()
+	return time.Unix(sec, nsec).UTC()
+}
+
+// mayBeForgotten reports a stream id older than the replay horizon: with no
+// stream row it names one that may already be forgotten.
+func mayBeForgotten(id uuid.UUID, now time.Time) bool {
+	return mintedAt(id).Before(now.Add(-(retention.UsageStreams - streamIDSkew)))
+}
+
 // lockStream locks the stream, creating it on its first sync, and renews it
 // unless it was closed. An id older than the replay horizon with no stream
 // names one that may already be forgotten: its events are not taken.
 func (r *syncRun) lockStream() error {
-	id := r.p.StreamID.UUID()
+	id := r.p.SessionID.UUID()
 	row, err := r.q.LockUsageStream(r.ctx, gen.LockUsageStreamParams{MerchantID: r.merchant, ID: id})
 	switch {
 	case err == nil:
 	case errors.Is(err, pgx.ErrNoRows):
-		sec, nsec := id.Time().UnixTime()
-		if time.Unix(sec, nsec).Before(r.now.Add(-(retention.UsageStreams - streamIDSkew))) {
-			return apperr.New(http.StatusNotFound, billing.CodeUsageStreamNotFound, "the stream is older than the replay horizon and no longer kept").WithParam("stream_id")
+		if mayBeForgotten(id, r.now) {
+			return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "the gate session is older than the replay horizon and no longer kept").WithParam("session_id")
 		}
-		row, err = r.q.InsertUsageStream(r.ctx, gen.InsertUsageStreamParams{MerchantID: r.merchant, ID: id, Now: r.now, MintedAt: time.Unix(sec, nsec).UTC()})
+		row, err = r.q.InsertUsageStream(r.ctx, gen.InsertUsageStreamParams{MerchantID: r.merchant, ID: id, Now: r.now, MintedAt: mintedAt(id)})
 		if errors.Is(err, pgx.ErrNoRows) {
 			row, err = r.q.LockUsageStream(r.ctx, gen.LockUsageStreamParams{MerchantID: r.merchant, ID: id})
 		}
@@ -320,9 +354,9 @@ func (r *syncRun) replaceHolds(ctx context.Context) {
 	}
 	var holds []admissionstate.Hold
 	if !r.closed {
-		for _, h := range r.p.Holds {
-			if h.Amount > 0 && (r.Allows == nil || r.Allows(h.CustomerID)) {
-				holds = append(holds, admissionstate.Hold{Customer: h.CustomerID.UUID(), Allowance: h.Allowance, Unit: h.Unit, Amount: h.Amount})
+		for _, h := range r.parsedHolds {
+			if h.Amount > 0 && (r.Allows == nil || r.Allows(billing.CustomerID(h.Customer))) {
+				holds = append(holds, h)
 			}
 		}
 	}
@@ -382,8 +416,8 @@ func (r *syncRun) attemptedSince(undated time.Time) time.Time {
 func (r *syncRun) raiseExpired() error {
 	events := r.b.events
 	from, to := events[0].ID, events[len(events)-1].ID
-	stream := billing.UsageStreamID(r.stream.ID).String()
-	evidence, err := json.Marshal(map[string]any{"stream_id": stream, "first_id": from, "last_id": to, "events": len(events),
+	stream := billing.GateSessionID(r.stream.ID).String()
+	evidence, err := json.Marshal(map[string]any{"session_id": stream, "first_id": from, "last_id": to, "events": len(events),
 		"stored_at": r.stream.StoredAt.UTC().Format(time.RFC3339Nano)})
 	if err != nil {
 		return err
@@ -477,16 +511,3 @@ func subSat(a, b int64) int64 {
 }
 
 const maxInt64 = int64(^uint64(0) >> 1)
-
-// clampHolds caps each usage hold, on the balance too, at the most the
-// admission store counts (admissionstate.MaxAmount). A
-// hold is short, each sync replaces it and it only makes allowances stricter, so
-// an absurd one (open tickets of absurd estimates) holds the most rather than
-// failing the sync, which would leave the gate's every customer unsettled.
-func clampHolds(holds []billing.UsageHold) []billing.UsageHold {
-	out := slices.Clone(holds)
-	for i := range out {
-		out[i].Amount = min(out[i].Amount, admissionstate.MaxAmount)
-	}
-	return out
-}

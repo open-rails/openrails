@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -62,28 +63,29 @@ func balanceAgrees(t *testing.T, w *world, customer billing.CustomerID, currency
 	}
 	all, err := pgx.CollectRows(rows, pgx.RowToStructByPos[grant])
 	require.NoError(t, err)
+	scale := decScale(t, w.alpha, currency)
 	for _, l := range all {
 		require.Equal(t, l.Logged, l.Remaining, "a grant's remaining amount is its transactions")
 		require.Equal(t, l.Remaining == 0, l.Emptied, "a grant is emptied exactly when nothing is left")
-		read, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", billing.WalletGrantID(l.ID))
+		read, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", billing.CreditGrantID(l.ID))
 		require.NoError(t, err)
-		require.Equal(t, l.Remaining, read.RemainingAmount)
-		require.Equal(t, read.Amount, read.SpentAmount+read.ExpiredAmount+read.RefundedAmount+read.RemainingAmount)
+		require.Equal(t, l.Remaining, parseDec(t, read.RemainingAmount, scale))
+		require.Equal(t, parseDec(t, read.Amount, scale), parseDec(t, read.SpentAmount, scale)+parseDec(t, read.ExpiredAmount, scale)+parseDec(t, read.RefundedAmount, scale)+parseDec(t, read.RemainingAmount, scale))
 	}
 
-	funds, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: catalog.Currency(currency)})
+	funds, err := invoke[*billing.CreditBalance](t.Context(), w.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: catalog.Currency(currency)})
 	require.NoError(t, err)
-	require.Equal(t, amount, funds.Balance)
+	require.Equal(t, amount, parseDec(t, funds.Balance, scale))
 	require.Equal(t, owed, owedOf(funds))
-	page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: catalog.Currency(currency), PageRequest: billing.PageRequest{Limit: 100}})
+	page, err := invoke[*billing.ListPage[billing.CreditTransaction]](t.Context(), w.alpha, "ListCreditTransactions", customer, billing.CreditTransactionListParams{Currency: catalog.Currency(currency), PageRequest: billing.PageRequest{Limit: 100}})
 	require.NoError(t, err)
 	var listed int64
 	for _, tx := range page.Items {
-		listed += tx.Amount
+		listed += parseDec(t, tx.Amount, scale)
 	}
 	require.Equal(t, amount, listed, "the listed movements sum to the balance")
 	if len(page.Items) > 0 {
-		require.Equal(t, amount, page.Items[0].EndingBalance, "the newest movement ends at the balance")
+		require.Equal(t, amount, parseDec(t, page.Items[0].EndingBalance, scale), "the newest movement ends at the balance")
 	}
 	return amount
 }
@@ -114,27 +116,36 @@ func balanceIsGrantsAndTransactions(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
 	_, first := s.buy(t, s.pack(t, "s64-pack", 11_000_000, 10_000_000, 1), 10_000_000, "s64-pack")
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "s64-gift"}})
+	gifts, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: decCredits(5_000_000), Source: "critical", SourceID: "s64-gift"}})
 	require.NoError(t, err)
+	require.Len(t, gifts, 1)
 	require.EqualValues(t, 16_000_000, balanceAgrees(t, w, s.customer, walletUnit))
 
 	s.spend(t, 12_000_000, "s64-spend")
-	require.EqualValues(t, 4_000_000, balanceAgrees(t, w, s.customer, walletUnit), "the pack expiring first went first, then the gift")
-	read, err := invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", first)
+	require.EqualValues(t, 4_000_000, balanceAgrees(t, w, s.customer, walletUnit), "the free gift went first, then the paid pack")
+	read, err := invoke[*billing.CreditGrant](t.Context(), a.alpha, "GetCreditGrant", gifts[0].ID)
 	require.NoError(t, err)
-	require.Equal(t, billing.WalletGrantSpent, read.State)
+	require.Equal(t, billing.CreditGrantSpent, read.Status)
+	read, err = invoke[*billing.CreditGrant](t.Context(), a.alpha, "GetCreditGrant", first)
+	require.NoError(t, err)
+	require.Equal(t, billing.CreditGrantActive, read.Status)
+	require.Equal(t, decCredits(4_000_000), read.RemainingAmount)
 
 	a.clock.Advance(49 * time.Hour)
 	expireLapsed(t, s)
-	require.EqualValues(t, 4_000_000, balanceAgrees(t, w, s.customer, walletUnit), "the spent pack had nothing left to lapse")
+	require.EqualValues(t, 0, balanceAgrees(t, w, s.customer, walletUnit), "the pack lapsed what it still held")
+	read, err = invoke[*billing.CreditGrant](t.Context(), a.alpha, "GetCreditGrant", first)
+	require.NoError(t, err)
+	require.Equal(t, billing.CreditGrantExpired, read.Status)
+	require.Equal(t, decCredits(4_000_000), read.ExpiredAmount)
 
 	payment, second := s.buy(t, s.pack(t, "s64-second", 10_000_000, 10_000_000, 30), 10_000_000, "s64-second")
-	_, err = a.alpha.Payments().Refund(t.Context(), "s64-refund", payment, billing.RefundPaymentParams{Amount: 4_000_000, Reason: "Partial refund"})
+	_, err = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("s64-refund"))
 	require.NoError(t, err)
-	require.EqualValues(t, 10_000_000, balanceAgrees(t, w, s.customer, walletUnit), "the refund withdrew what its cash bought")
-	read, err = invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", second)
+	require.EqualValues(t, 6_000_000, balanceAgrees(t, w, s.customer, walletUnit), "the refund withdrew what its cash bought")
+	read, err = invoke[*billing.CreditGrant](t.Context(), a.alpha, "GetCreditGrant", second)
 	require.NoError(t, err)
-	require.EqualValues(t, 4_000_000, read.RefundedAmount)
+	require.Equal(t, decCredits(4_000_000), read.RefundedAmount)
 
 	// The facts never change: a transaction is never rewritten, a grant's
 	// remaining amount only falls, a wallet is never below zero, a
@@ -156,7 +167,7 @@ func balanceIsGrantsAndTransactions(t *testing.T) {
 		_, err := w.pool.Exec(t.Context(), statement, mid)
 		require.Error(t, err, statement)
 	}
-	require.EqualValues(t, 10_000_000, balanceAgrees(t, w, s.customer, walletUnit))
+	require.EqualValues(t, 6_000_000, balanceAgrees(t, w, s.customer, walletUnit))
 }
 
 // Two spends, an expiry and a refund race on one customer while another
@@ -167,11 +178,11 @@ func concurrentBalanceMoves(t *testing.T) {
 	a, w := s.a, s.a.world
 	mid := w.alpha.MerchantID().UUID()
 	payment, _ := s.buy(t, s.pack(t, "s65-pack", 10_000_000, 10_000_000, 30), 10_000_000, "s65-pack")
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 2_000_000, Source: "critical", SourceID: "s65-gift",
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: decCredits(2_000_000), Source: "critical", SourceID: "s65-gift",
 		ExpiresAt: ptr(a.clock.Now().Add(time.Hour))}})
 	require.NoError(t, err)
 	other := billing.CustomerID(uuid.New())
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: other, Currency: walletUnit, Amount: 1_000_000, Source: "critical", SourceID: "s65-other"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: other, Currency: walletUnit, Amount: decCredits(1_000_000), Source: "critical", SourceID: "s65-other"}})
 	require.NoError(t, err)
 	a.clock.Advance(2 * time.Hour)
 
@@ -205,7 +216,7 @@ func concurrentBalanceMoves(t *testing.T) {
 			})
 		},
 		func() error {
-			_, err := a.alpha.Payments().Refund(context.Background(), "s65-refund", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Partial refund"})
+			_, err := a.alpha.Payments().Refund(context.Background(), payment, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("s65-refund"))
 			return err
 		},
 	} {
@@ -246,7 +257,7 @@ func concurrentBalanceMoves(t *testing.T) {
 	// The transactions are in commit order: a running sum never goes below
 	// zero.
 	rows, err := w.pool.Query(t.Context(), "SELECT amount FROM "+booksTable(w, "wallet_transactions")+
-		" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD' ORDER BY created_at, id", mid, s.customer.UUID())
+		" WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3 ORDER BY created_at, id", mid, s.customer.UUID(), walletUnit)
 	require.NoError(t, err)
 	amounts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	require.NoError(t, err)
@@ -264,7 +275,7 @@ func concurrentBalanceMoves(t *testing.T) {
 func unitScaleIsItsGrants(t *testing.T) {
 	a := unitWorld(t)
 	alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: 400, Source: "critical", SourceID: "s66-gold"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: decIn(400, "GOLD"), Source: "critical", SourceID: "s66-gold"}})
 	require.NoError(t, err)
 	var scale int
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+booksTable(a.world, "wallet_grants")+" WHERE merchant_id = $1 AND currency = 'GOLD'",
@@ -272,17 +283,17 @@ func unitScaleIsItsGrants(t *testing.T) {
 	require.Equal(t, goldUnit.Scale, scale, "the grant records the scale its units were written at")
 	potion, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "s66-potion", DisplayName: "Potion", Ownership: "consumable"})
 	require.NoError(t, err)
-	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: potion.ID, Key: "s66-credits", Currency: "CREDITS", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50}})
+	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: potion.ID, Key: "s66-credits", Currency: "CREDITS", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decCredits(50)}})
 	require.NoError(t, err)
 
 	alpha := cfgMerchant(a.cfg, "alpha")
-	alpha.Currencies = []billing.MerchantCurrency{{Code: "GOLD", Name: goldUnit.Name, Symbol: goldUnit.Symbol, Scale: 2}, {Code: "CREDITS", Name: "Credits", Scale: 3}}
+	alpha.PricingUnits = []billing.PricingUnit{{Code: "GOLD", Name: goldUnit.Name, Symbol: goldUnit.Symbol, Scale: 2}, {Code: "CREDITS", Name: "Credits", Scale: 3}}
 	setCfgMerchant(&a.cfg, "alpha", alpha)
 	a.restart(t)
 	served := customerUnits(t, a, a.aliceToken)
-	require.Contains(t, served, billing.MerchantCurrency{Code: "GOLD", Name: goldUnit.Name, Symbol: goldUnit.Symbol, Scale: goldUnit.Scale}, "GOLD's grants keep it whole")
-	require.Contains(t, served, billing.MerchantCurrency{Code: "CREDITS", Name: "Credits", Symbol: "CREDITS", Scale: 3}, "a unit no grant holds takes its new scale")
-	gold, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", alice, billing.GetWalletParams{Currency: "GOLD"})
+	require.Contains(t, served, billing.PricingUnit{Code: "GOLD", Name: goldUnit.Name, Symbol: goldUnit.Symbol, Scale: goldUnit.Scale}, "GOLD's grants keep it whole")
+	require.Contains(t, served, billing.PricingUnit{Code: "CREDITS", Name: "Credits", Symbol: "CREDITS", Scale: 3}, "a unit no grant holds takes its new scale")
+	gold, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", alice, billing.GetCreditBalanceParams{Currency: "GOLD"})
 	require.NoError(t, err)
-	require.EqualValues(t, 400, gold.Balance)
+	require.Equal(t, decIn(400, "GOLD"), gold.Balance)
 }

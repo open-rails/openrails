@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -32,7 +33,7 @@ allowances:
     amount: "0"
     levels: [{entitlement: basic, amount: "100"}]
     meter: tokens
-    usage_period: {interval: "1 day", anchor: first_use}
+    usage_period: {interval: "1 day"}
 products:
   basic:
     entitlements: [basic]
@@ -110,9 +111,9 @@ func noStoreRefusals(t *testing.T) {
 	// Every event-store route answers 409 once its caller is authenticated,
 	// in process and over HTTP alike. Meters and limits need no store
 	// (OR-J23-S67).
-	_, err = invoke[*billing.SyncUsageResult](ctx, a.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
+	_, err = invoke[*billing.SyncUsageResult](ctx, a.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: billing.GateSessionID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
-	_, err = invoke[*billing.SyncUsageResult](ctx, a.alphaRemote, "SyncUsage", billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
+	_, err = invoke[*billing.SyncUsageResult](ctx, a.alphaRemote, "SyncUsage", billing.SyncUsageParams{SessionID: billing.GateSessionID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
 	for _, path := range []string{"/v1/me/usage?currency=USD"} {
 		status, raw := a.request(t, http.MethodGet, path, "", nil)
@@ -135,8 +136,8 @@ func noStoreRefusals(t *testing.T) {
 	remote, _ := gateRemote(t, a)
 	for _, md := range []clientMode{{"embedded", a.alpha}, {"remote", remote}} {
 		g := newGate(t, md.c, openrails.GateDeps{})
-		work := billing.AdmitParams{RequestID: "gate-no-store-" + md.name, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-			Usage: &billing.UsageEstimate{EventType: "chat", Properties: billing.UsageProperties{"tokens": 1}, Amount: ptr(int64(0))}}
+		work := billing.AdmitParams{RequestID: "gate-no-store-" + md.name, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
+			Usage: &billing.UsageEstimate{EventType: "chat", Properties: billing.UsageProperties{"tokens": 1}, Amount: ptr(decUSD(0))}}
 		admitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		_, err = g.Admit(admitCtx, work)
 		require.ErrorIs(t, err, billing.ErrEventStoreRequired, md.name)
@@ -154,14 +155,6 @@ func noStoreRefusals(t *testing.T) {
 func noStoreSettings(t *testing.T) {
 	a, _ := newPSPWorld(t, withoutEventStore)
 	ctx := t.Context()
-	window := []billing.BudgetWindow{{Key: "day", WindowSeconds: 86400, Limit: 1_000_000, Currency: "USD"}}
-	for _, settings := range []billing.MerchantSettings{
-		{DelegatedInvokerWastedSpendLimits: window},
-		{BillingPolicy: &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &window}}},
-	} {
-		_, err := a.alphaRemote.Merchant().Update(ctx, billing.UpdateMerchantConfigurationParams{MerchantSettings: &settings})
-		requireNoStore(t, err)
-	}
 	updated, err := a.alphaRemote.Merchant().Update(ctx, billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha without usage")})
 	require.NoError(t, err)
 	require.Equal(t, "Alpha without usage", updated.DisplayName)
@@ -173,28 +166,28 @@ func noStorePurchases(t *testing.T) {
 	ctx := t.Context()
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	pack, err := invoke[*billing.Product](ctx, a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credit-pack", DisplayName: "Credit pack", Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(decCredits(25_000_000)), ExpiresAfterDays: ptr(365)}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](ctx, a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	price, err := invoke[*billing.Price](ctx, a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 	require.NoError(t, err)
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "credit-pack"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
-	b, err := invoke[*billing.Wallet](ctx, a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+	b, err := invoke[*billing.CreditBalance](ctx, a.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: walletUnit})
 	require.NoError(t, err)
-	require.EqualValues(t, 25_000_000, b.AvailableAmount)
+	require.Equal(t, decCredits(25_000_000), b.AvailableAmount)
 
-	charge := billing.StartRunningChargeParams{Reference: "no-store", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600}
-	_, err = a.alpha.Charges().Start(ctx, charge)
+	charge := billing.StartUsageSessionParams{Reference: "no-store", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
+	_, err = a.alpha.UsageSessions().Start(ctx, charge)
 	require.NoError(t, err)
 	a.clock.Advance(900 * time.Second)
-	stopped, err := a.alpha.Charges().Stop(ctx, charge.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(a.clock.Now())})
+	stopped, err := a.alpha.UsageSessions().Stop(ctx, charge.Reference, billing.StopUsageSessionParams{StoppedAt: ptr(a.clock.Now())})
 	require.NoError(t, err)
-	require.EqualValues(t, 900, stopped.ChargedAmount)
-	require.Zero(t, stopped.PostedAmount, "a stop posts nothing; its period's end posting takes it")
+	require.Equal(t, decCredits(900), stopped.ChargedAmount)
+	require.Equal(t, decCredits(0), stopped.PostedAmount, "a stop posts nothing; its period's end posting takes it")
 }
 
 // A running charge leaves owed what the balance does not cover, and a usage
@@ -202,14 +195,14 @@ func noStorePurchases(t *testing.T) {
 func noStoreUsageInvoices(t *testing.T) {
 	a, p, customer := usageBillingAccount(t, false, withoutEventStore)
 	ctx := t.Context()
-	charge := billing.StartRunningChargeParams{Reference: "owed", CustomerID: customer, Currency: "USD", RatePerHour: 10_000_000}
-	_, err := a.alpha.Charges().Start(ctx, charge)
+	charge := billing.StartUsageSessionParams{Reference: "owed", CustomerID: customer, Currency: "USD", RatePerHour: decUSD(10_000_000)}
+	_, err := a.alpha.UsageSessions().Start(ctx, charge)
 	require.NoError(t, err)
 	a.clock.Advance(2 * time.Hour)
-	stopped, err := a.alpha.Charges().Stop(ctx, charge.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(a.clock.Now())})
+	stopped, err := a.alpha.UsageSessions().Stop(ctx, charge.Reference, billing.StopUsageSessionParams{StoppedAt: ptr(a.clock.Now())})
 	require.NoError(t, err)
-	require.EqualValues(t, 20_000_000, stopped.ChargedAmount)
-	require.Zero(t, stopped.PostedAmount, "the bill's posting takes it")
+	require.Equal(t, decUSD(20_000_000), stopped.ChargedAmount)
+	require.Equal(t, decUSD(0), stopped.PostedAmount, "the bill's posting takes it")
 	fleet := startFleet(t, a.world)
 	a.clock.Advance(12 * time.Hour)
 	runUsageDue(t, fleet)
@@ -218,8 +211,8 @@ func noStoreUsageInvoices(t *testing.T) {
 		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
-	require.EqualValues(t, 20_000_000, invoice.Total)
-	require.EqualValues(t, 20_000_000, invoice.Usage.AmountPaid)
+	require.Equal(t, decUSD(20_000_000), invoice.Total)
+	require.Equal(t, decUSD(20_000_000), invoice.Usage.AmountPaid)
 	p.money(t, 1, 2000)
 }
 
@@ -227,11 +220,11 @@ func storeMigrationsAndIdentity(t *testing.T) {
 	w := newWorld(t)
 	ctx := t.Context()
 	conn := w.deps.ClickHouse
-	reopen := func(cfg openrails.Config, deps openrails.Deps) error {
+	reopen := func(cfg embedded.Config, deps embedded.Deps) error {
 		t.Helper()
 		require.NoError(t, w.engine.Close(context.Background()))
 		w.engine = nil
-		engine, err := openrails.New(ctx, cfg, deps)
+		engine, err := embedded.New(ctx, cfg, deps)
 		if err == nil {
 			w.engine = engine
 		}
@@ -251,32 +244,34 @@ func storeMigrationsAndIdentity(t *testing.T) {
 		require.NoError(t, rows.Err())
 		return names
 	}
-	installed := []string{"limit_usage", "schema_migrations", "store", "usage_events", "usage_history", "usage_periods"}
+	installed := []string{"limit_usage", "limit_usage_tail", "limit_usage_tail_mv", "raw_usage_events", "schema_migrations", "store", "usage_events", "usage_events_by_id", "usage_events_by_id_mv", "usage_history", "usage_periods", "usage_periods_tail", "usage_periods_tail_mv"}
 	require.Equal(t, installed, tables())
 
 	// A restart and an explicit migration change nothing.
 	require.NoError(t, reopen(w.cfg, w.deps))
-	require.NoError(t, openrails.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse))
+	require.NoError(t, embedded.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse))
 	require.Equal(t, installed, tables())
 	var applied uint64
 	require.NoError(t, conn.QueryRow(ctx, "SELECT count() FROM `"+w.schema+"`.schema_migrations FINAL").Scan(&applied))
-	require.EqualValues(t, 1, applied)
+	migrations, err := eventstore.Migrations()
+	require.NoError(t, err)
+	require.EqualValues(t, len(migrations), applied)
 
 	// An emptied ClickHouse is not the store this database's usage is in:
 	// once migrated it is another store.
 	require.NoError(t, conn.Exec(ctx, "DROP DATABASE `"+w.schema+"` SYNC"))
-	err := openrailsNewErr(ctx, w.cfg, w.deps)
+	err = openrailsNewErr(ctx, w.cfg, w.deps)
 	require.ErrorContains(t, err, "empty or different ClickHouse")
 
 	// Without ClickHouse the database starts: usage is off.
 	without := w.deps
 	without.ClickHouse = nil
-	engine, err := openrails.New(ctx, w.cfg, without)
+	engine, err := embedded.New(ctx, w.cfg, without)
 	require.NoError(t, err)
 	w.engine = engine
 	client, err := declaredMerchant(engine, "alpha")
 	require.NoError(t, err)
-	_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
+	_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{SessionID: billing.GateSessionID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
 }
 
@@ -287,23 +282,29 @@ func rawEventsKept(t *testing.T) {
 	w := newWorld(t)
 	ctx := t.Context()
 	conn := w.deps.ClickHouse
-	ttl := func() string {
+	ttl := func(table string) string {
 		t.Helper()
 		var engine string
-		require.NoError(t, conn.QueryRow(ctx, "SELECT engine_full FROM system.tables WHERE database = ? AND name = 'usage_events'", w.schema).Scan(&engine))
+		require.NoError(t, conn.QueryRow(ctx, "SELECT engine_full FROM system.tables WHERE database = ? AND name = ?", w.schema, table).Scan(&engine))
 		return engine
 	}
-	require.Contains(t, ttl(), "PARTITION BY toDate(ingested_at)")
-	require.Contains(t, ttl(), "TTL toDateTime(ingested_at) + toIntervalDay(7) ")
+	require.Contains(t, ttl("usage_events"), "PARTITION BY toDate(ingested_at)", "usage_events")
+	require.Contains(t, ttl("usage_events"), "TTL toDateTime(ingested_at) + toIntervalDay(7) ", "usage_events")
+	for _, table := range []string{"usage_events_by_id", "raw_usage_events"} {
+		require.Contains(t, ttl(table), "PARTITION BY toDate(ingested_at)", table)
+		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(30) ", table)
+	}
 
 	require.NoError(t, w.engine.Close(context.Background()))
 	w.engine = nil
 	cfg := w.cfg
 	cfg.ClickHouse.EventsKeptDays = 30
-	engine, err := openrails.New(ctx, cfg, w.deps)
+	engine, err := embedded.New(ctx, cfg, w.deps)
 	require.NoError(t, err)
 	w.engine = engine
-	require.Contains(t, ttl(), "TTL toDateTime(ingested_at) + toIntervalDay(30) ")
+	for _, table := range []string{"usage_events", "usage_events_by_id", "raw_usage_events"} {
+		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(30) ", table)
+	}
 	client, err := declaredMerchant(engine, "alpha")
 	require.NoError(t, err)
 	walletMeter(t, client, 100)
@@ -319,13 +320,16 @@ func rawEventsKept(t *testing.T) {
 	code, ok := billing.ErrorCodeFrom(read(now.Add(-31 * 24 * time.Hour)))
 	require.True(t, ok)
 	require.Equal(t, billing.CodeUsageEventsExpired, code)
-	require.NoError(t, openrails.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse))
-	require.Contains(t, ttl(), "TTL toDateTime(ingested_at) + toIntervalDay(7) ", "a migration takes the deployment's setting it is given")
+	require.NoError(t, embedded.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse))
+	require.Contains(t, ttl("usage_events"), "TTL toDateTime(ingested_at) + toIntervalDay(7) ", "a migration takes the deployment's setting it is given (usage_events)")
+	for _, table := range []string{"usage_events_by_id", "raw_usage_events"} {
+		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(30) ", "dedup index and raw events keep at least 30 days (%s)", table)
+	}
 }
 
 // openrailsNewErr is New's refusal; an engine it opens is closed.
-func openrailsNewErr(ctx context.Context, cfg openrails.Config, deps openrails.Deps) error {
-	engine, err := openrails.New(ctx, cfg, deps)
+func openrailsNewErr(ctx context.Context, cfg embedded.Config, deps embedded.Deps) error {
+	engine, err := embedded.New(ctx, cfg, deps)
 	if err == nil {
 		_ = engine.Close(context.Background())
 	}
@@ -347,14 +351,14 @@ func concurrentStoreMigrations(t *testing.T) {
 		_ = w.deps.ClickHouse.Exec(cleanup, "DROP DATABASE IF EXISTS `"+fresh+"` SYNC")
 		_, _ = w.pool.Exec(cleanup, "DROP SCHEMA IF EXISTS "+pgx.Identifier{fresh}.Sanitize()+", "+pgx.Identifier{fresh + "_river"}.Sanitize()+" CASCADE")
 	})
-	var engines [2]*openrails.Engine
+	var engines [2]*embedded.Engine
 	var errs [2]error
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for i := range engines {
 		wg.Go(func() {
 			<-start
-			engines[i], errs[i] = openrails.New(ctx, cfg, w.deps)
+			engines[i], errs[i] = embedded.New(ctx, cfg, w.deps)
 		})
 	}
 	close(start)

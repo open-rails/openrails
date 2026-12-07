@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -22,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 // ProtectionWaiting is the disputes subject of payment protection held by a
@@ -59,12 +61,124 @@ func (s *Service) ApplyProtection(ctx context.Context, args jobargs.DisputeRespo
 	}
 	var wait *waitError
 	if errors.As(err, &wait) {
+		if serr := s.stageHeldProtection(ctx, c); serr != nil {
+			return serr
+		}
 		return s.raiseWaiting(ctx, wait.Reason)
 	}
 	if err != nil {
 		return err
 	}
 	return s.resolveWaiting(ctx)
+}
+
+// stageHeldProtection stages concrete provider_cancel (and under non-ReadOnly,
+// fraud-warning refund) actions into billing.actions while payment protection
+// is held by controls, without mutating subscriptions or payments under
+// ReadOnly / BookArmed=false.
+func (s *Service) stageHeldProtection(ctx context.Context, dispute gen.BillingDispute) error {
+	if dispute.PaymentID == nil {
+		return nil
+	}
+	payment, err := payments.NewPaymentService(s.DB, s.Clock).GetByID(ctx, *dispute.PaymentID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("load payment for held dispute protection: %w", err)
+	}
+	now := s.now()
+	limited := (controls.View{DB: s.DB}).Posture(ctx, dispute.MerchantID).Limited()
+	if dispute.Kind == string(billing.DisputeFraudWarning) {
+		if !limited && dispute.EndedAt == nil && dispute.Response != nil && billing.DisputeResponse(*dispute.Response) == billing.DisputeResponsePending {
+			refunds, rerr := merchantconfig.FraudWarningRefunds(ctx, s.DB)
+			if rerr != nil {
+				return fmt.Errorf("read fraud warning refund setting: %w", rerr)
+			}
+			if refunds {
+				disputed, derr := s.DB.Gen(ctx).PaymentDisputeDecides(ctx, gen.PaymentDisputeDecidesParams{MerchantID: dispute.MerchantID, PaymentID: *dispute.PaymentID})
+				if derr != nil {
+					return fmt.Errorf("check payment dispute status: %w", derr)
+				}
+				if !disputed {
+					if txErr := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+						_, qerr := intents.QueueFraudWarningRefund(ctx, s.DB.NewWithPgxTx(tx), payment, s.Clock)
+						return qerr
+					}); txErr != nil {
+						return fmt.Errorf("stage fraud warning refund: %w", txErr)
+					}
+				}
+			}
+		}
+		cause := fmt.Sprintf("FRAUD WARNING %s: %s", dispute.ProviderRef, models.DerefStr(dispute.ProviderReason))
+		return s.stageProviderCancels(ctx, payment, cause, "", now)
+	}
+	if dispute.Kind == string(billing.DisputeChargeback) && dispute.Status != string(billing.DisputeWon) {
+		cause := fmt.Sprintf("CHARGEBACK %s on the card", billing.DisputeID(dispute.ID))
+		cb := ""
+		if dispute.ObservedVia != "pull" {
+			cb = billing.DisputeID(dispute.ID).String()
+		}
+		return s.stageProviderCancels(ctx, payment, cause, cb, now)
+	}
+	return nil
+}
+
+func (s *Service) stageProviderCancels(ctx context.Context, payment *models.Payment, cause, chargeback string, now time.Time) error {
+	if payment == nil {
+		return nil
+	}
+	stops := intents.NewProviderCancelScheduler(s.DB, intents.OriginProvider, cause)
+	if chargeback != "" {
+		stops = stops.ForChargeback(chargeback)
+	}
+	own, err := ChargeSubscriptions(ctx, s.DB, payment)
+	if err != nil {
+		return fmt.Errorf("list charge subscriptions for held cancel staging: %w", err)
+	}
+	for _, id := range own {
+		sub, serr := subscriptions.NewSubscriptionRepo(s.DB).GetByID(ctx, id)
+		if serr != nil {
+			if db.IsNotFound(serr) {
+				continue
+			}
+			return fmt.Errorf("load subscription %s for held cancel staging: %w", id, serr)
+		}
+		if _, ok := intents.ProviderCancelType(sub); ok {
+			if sub.Rail == models.RailNMI {
+				queued, qerr := intents.NMIDeleteQueued(ctx, s.DB, sub)
+				if qerr != nil {
+					return fmt.Errorf("check NMI delete for subscription %s: %w", sub.ID, qerr)
+				}
+				if queued {
+					continue
+				}
+			}
+			if err := stops.StageProviderCancel(ctx, sub, now); err != nil {
+				return fmt.Errorf("stage provider cancel for subscription %s: %w", sub.ID, err)
+			}
+		}
+	}
+	others, err := providerBilledOnCard(ctx, s.DB, payment)
+	if err != nil {
+		return fmt.Errorf("list card subscriptions for held cancel staging: %w", err)
+	}
+	otherStops := intents.NewProviderCancelScheduler(s.DB, intents.OriginSystem, cause)
+	for _, id := range others {
+		sub, serr := subscriptions.NewSubscriptionRepo(s.DB).GetByID(ctx, id)
+		if serr != nil {
+			if db.IsNotFound(serr) {
+				continue
+			}
+			return fmt.Errorf("load card subscription %s for held cancel staging: %w", id, serr)
+		}
+		if _, ok := intents.ProviderCancelType(sub); ok {
+			if err := otherStops.StageProviderCancel(ctx, sub, now); err != nil {
+				return fmt.Errorf("stage provider cancel for card subscription %s: %w", sub.ID, err)
+			}
+		}
+	}
+	return nil
 }
 
 // applyFraudWarningPolicy follows the merchant setting for a fraud warning.

@@ -28,9 +28,9 @@
 // Each card PSP names where it stores the cards it takes (its custodian):
 // its own vault (""), a declared custodian of its environment whose
 // descriptor charges through its rail, or platform, the deployment's hosted
-// vault, for a rail the hosted vault's proxy reaches and no card_entry:
-// server. Changing it moves no card; renewals charge through the PSP that
-// holds the agreement, a custodian's card through the PSP naming it.
+// vault, for a rail the hosted vault's proxy reaches. Changing it moves no
+// card; renewals charge through the PSP that holds the agreement, a
+// custodian's card through the PSP naming it.
 //
 // The hosted (platform) vault is deployment configuration (Config.CardVault):
 // a Basis Theory tenant whose credential document lives at

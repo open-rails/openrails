@@ -454,13 +454,18 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		}
 	}
 
+	traits := TraitsFor(provider)
+	unwrapped := UnwrapFetcher(fetcher)
+	// A pass that cannot confirm unsigned callbacks would leave what they
+	// reported unchecked: it does nothing.
+	if _, ok := unwrapped.(CallbackRebillConfirmer); traits.UnsignedCallbacks && !params.Reversals && !ok {
+		return rep, nil, nil, nil, fmt.Errorf("%s fetcher cannot confirm the rebills its unsigned callbacks reported", provider)
+	}
 	// Circuit breaker: on absence-based providers, refuse to treat absence as
 	// truth when the remote live set is implausibly small against local live
 	// state; a truncated report would otherwise cancel the whole roster as
 	// mass PS-2. It guards small books too, and only where the roster claims
 	// to be an absence proof (a non-exhaustive one yields no absence findings).
-	traits := TraitsFor(provider)
-	unwrapped := UnwrapFetcher(fetcher)
 	if (params.Mutations == nil || params.Mutations.Overwrite) && traits.AbsenceMeansCanceled && snap.Capabilities.Subscriptions && snap.Coverage.SubscriptionsExhaustive {
 		tripped, reason := e.rosterBreaker().Implausible(provider, len(snap.Subscriptions), localLive)
 		// The ratio is emitted on every absence-capable pass, not only when it
@@ -630,6 +635,9 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		switch {
 		case correction && !params.Mutations.allows(f):
 			rep.WithheldChanges++
+			if stageErr := e.stagePullOverwrite(ctx, f, now); stageErr != nil {
+				return rep, records, planned, appliedChanges, stageErr
+			}
 		case correction && capExceeded:
 			rep.ApplySkipped++
 		case correction && params.Mode == ModeEnforce:

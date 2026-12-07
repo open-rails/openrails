@@ -10,33 +10,48 @@ import {
 } from "./errors"
 import { OPENRAILS_CURRENCY_SCALES } from "./generated/currencies"
 import type * as wire from "./generated/wire"
-import { isTokenSource } from "./token-source"
 import {
+  clientSecretSource,
+  isTokenSource,
+  type ClientSecretFetcher,
+} from "./token-source"
+import {
+  accessTenureSchema,
   accountSchema,
+  mandateRevocationSchema,
+  mandateSchema,
   customerConfigSchema,
   customerEntitlementSchema,
   customerAllowanceSchema,
   lowBalanceLineSchema,
   publicConfigSchema,
+  publicPricingTableSchema,
   listPageSchema,
   invoiceSchema,
   checkoutPreviewSchema,
   checkoutSessionSchema,
-  collectionSchema,
+  paymentIntentSchema,
   paymentMethodSchema,
   paymentSchema,
+  stripePortalSessionSchema,
+  subscriptionRetryNowResultSchema,
   subscriptionSchema,
   subscriptionChangeOptionSchema,
   subscriptionChangePreviewSchema,
   subscriptionChangeSchema,
   usageSchema,
   usageSeriesSchema,
+  creditTransactionSchema,
+  type AccessTenure,
   type Account,
+  type Mandate,
+  type MandateRevocation,
   type CustomerConfig,
   type CustomerEntitlement,
   type CustomerAllowance,
   type LowBalanceLine,
   type PublicConfig,
+  type PublicPricingTable,
   type CurrencyScales,
   type ListPage,
   type NewCard,
@@ -45,16 +60,20 @@ import {
   type CheckoutPreview,
   type CheckoutSession,
   type Invoice,
-  type Collection,
+  type PaymentIntent,
   type PaymentInput,
   type Payment,
   type PaymentMethod,
+  type StripePortalSession,
   type Subscription,
   type SubscriptionChange,
   type SubscriptionChangeOption,
   type SubscriptionChangePreview,
+  type SubscriptionRetryNowResult,
   type Usage,
   type UsageSeries,
+  type CreditTransaction,
+  type ReportPortalFailureParams,
 } from "./types"
 
 export interface BillingClientOptions {
@@ -67,12 +86,26 @@ export interface BillingClientOptions {
   fetch?: (input: string, init: RequestInit) => Promise<Response>
   /**
    * The customer's access token, sent as the bearer of every request but
-   * the public read (`getConfig`); omit when `fetch` authenticates. A
+   * public reads (`getConfig`, `getPublicPricing`); omit when `fetch`
+   * authenticates or when using `clientSecret` / `fetchClientSecret`. A
    * `tokenSource` keeps it fresh: a call answered 401
    * `credential_expired` is then retried once with a new token.
    */
   getToken?: () =>
     string | null | undefined | Promise<string | null | undefined>
+  /**
+   * Static short-lived customer session secret (`csess_...`), sent as the
+   * bearer of authenticated `/me/*` requests. Mutually exclusive with
+   * `getToken` and `fetchClientSecret`.
+   */
+  clientSecret?: string
+  /**
+   * Fetches a short-lived customer session secret (`csess_...`). Cached in
+   * memory, refreshed proactively before `expires_at`, and retried once on
+   * 401 `credential_expired`. Mutually exclusive with `getToken` and
+   * `clientSecret`.
+   */
+  fetchClientSecret?: ClientSecretFetcher
   /**
    * Sent as Accept-Language: the language the checkout is shown in, which
    * an invoice records. Default: the `locale` of the `BillingProvider` the
@@ -86,13 +119,14 @@ export interface BillingClientOptions {
   currencies?: CurrencyScales
 }
 
-export interface ListOptions {
+export interface CursorOptions {
   limit?: number
-  offset?: number
   /** A cursor list's next page: the previous page's `next_cursor`. */
-  cursor?: string
+  cursor?: string | null
   signal?: AbortSignal
 }
+
+export type ListOptions = CursorOptions
 
 /**
  * A subscription change: another price of its tier group, other seats of a
@@ -102,12 +136,6 @@ export interface ListOptions {
 export interface SubscriptionChangeInput {
   priceId?: string
   quantity?: number
-}
-
-export interface CursorOptions {
-  limit?: number
-  cursor?: string | null
-  signal?: AbortSignal
 }
 
 /**
@@ -205,6 +233,8 @@ interface RequestOptions {
   headers?: Record<string, string>
   /** A public route: it reads no credential, so none is sent. */
   public?: boolean
+  /** Keep the request alive across page navigation / unload. */
+  keepalive?: boolean
 }
 
 /** Total wait a GET may spend on its one retry. */
@@ -285,7 +315,10 @@ function paymentRequest(input: PayInput): RequestOptions {
   }
 }
 
-export function createBillingClient(options: BillingClientOptions = {}) {
+function buildBillingClient(
+  options: BillingClientOptions,
+  fallbackLanguage?: string
+) {
   const base = (options.baseUrl ?? "/billing/v1").replace(/\/+$/, "")
   const doFetch =
     options.fetch ?? ((input: string, init: RequestInit) => fetch(input, init))
@@ -314,11 +347,12 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     const lang = options.language ? options.language() : uiLanguage
     if (lang) headers.set("Accept-Language", lang)
     const method = opts.method ?? "GET"
-    const init = {
+    const init: RequestInit = {
       method,
       headers,
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
       signal: opts.signal,
+      ...(opts.keepalive ? { keepalive: true } : {}),
     }
     // Only a GET is retried: once, on a network error or 502/503/504 (and a
     // 429 that names its wait), within RETRY_BUDGET_MS. Writes never are.
@@ -403,44 +437,73 @@ export function createBillingClient(options: BillingClientOptions = {}) {
   const entitlementPage = listPageSchema(customerEntitlementSchema)
   const allowancePage = listPageSchema(customerAllowanceSchema)
   const changeOptionPage = listPageSchema(subscriptionChangeOptionSchema)
+  const mandatePage = listPageSchema(mandateSchema)
+  const creditTransactionPage = listPageSchema(creditTransactionSchema)
   const cursorQuery = (opts: CursorOptions, limit: number) => ({
     limit: opts.limit ?? limit,
     cursor: opts.cursor ?? undefined,
   })
 
-  // An invoice answer: the invoice, or a failed payment's 402 with it.
-  async function invoiceResult(
+  // A payable answer: the resource, or a failed payment's 402 carrying it.
+  async function payableResult<
+    S extends z.ZodType,
+    K extends "invoice" | "session",
+  >(
+    schema: S,
+    key: K,
+    extract: (error: BillingError) => unknown,
+    path: string,
+    opts: RequestOptions
+  ): Promise<Record<K, z.output<S>> & { error?: BillingError }> {
+    try {
+      return { [key]: await json(schema, path, opts) } as Record<
+        K,
+        z.output<S>
+      > & { error?: BillingError }
+    } catch (cause) {
+      if (isBillingError(cause) && cause.status === 402) {
+        const embedded = extract(cause)
+        if (embedded !== undefined) {
+          const parsed = schema.safeParse(embedded)
+          if (parsed.success)
+            return { [key]: parsed.data, error: cause } as Record<
+              K,
+              z.output<S>
+            > & { error?: BillingError }
+        }
+      }
+      throw cause
+    }
+  }
+
+  function invoiceResult(
     path: string,
     opts: RequestOptions
   ): Promise<InvoiceResult> {
-    try {
-      return { invoice: await json(invoiceSchema, path, opts) }
-    } catch (cause) {
-      if (isBillingError(cause) && cause.status === 402 && cause.invoice) {
-        const invoice = invoiceSchema.safeParse(cause.invoice)
-        if (invoice.success) return { invoice: invoice.data, error: cause }
-      }
-      throw cause
-    }
+    return payableResult(
+      invoiceSchema,
+      "invoice",
+      (err) => err.invoice,
+      path,
+      opts
+    )
   }
 
-  async function checkoutSessionResult(
+  function checkoutSessionResult(
     path: string,
     opts: RequestOptions
   ): Promise<CheckoutSessionResult> {
-    try {
-      return { session: await json(checkoutSessionSchema, path, opts) }
-    } catch (cause) {
-      if (isBillingError(cause) && cause.status === 402 && cause.checkoutSession) {
-        const session = checkoutSessionSchema.safeParse(cause.checkoutSession)
-        if (session.success) return { session: session.data, error: cause }
-      }
-      throw cause
-    }
+    return payableResult(
+      checkoutSessionSchema,
+      "session",
+      (err) => err.checkoutSession,
+      path,
+      opts
+    )
   }
 
   // The BillingProvider's locale, when the client names no language.
-  let uiLanguage: string | undefined
+  let uiLanguage: string | undefined = fallbackLanguage
 
   const client = {
     baseUrl: base,
@@ -510,15 +573,15 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       })
     },
 
-    getCheckoutSessionCollection(
+    getCheckoutSessionPaymentIntent(
       sessionId: string,
       idempotencyKey: string,
       signal?: AbortSignal
-    ): Promise<Collection> {
+    ): Promise<PaymentIntent> {
       return json(
-        collectionSchema,
-        `/me/checkout-sessions/${id(sessionId)}/collection`,
-        { headers: { "Idempotency-Key": idempotencyKey }, signal }
+        paymentIntentSchema,
+        `/me/checkout-sessions/${id(sessionId)}/payment-intent`,
+        { query: { idempotency_key: idempotencyKey }, signal }
       )
     },
 
@@ -552,6 +615,25 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       })
     },
 
+    /**
+     * Fire-and-forget structured client-side payment portal failure report
+     * (`POST /me/portal-failures`, `keepalive: true`). Never throws so telemetry
+     * cannot disrupt checkout.
+     */
+    async reportPortalFailure(
+      input: ReportPortalFailureParams
+    ): Promise<void> {
+      try {
+        await send("/me/portal-failures", {
+          method: "POST",
+          body: input,
+          keepalive: true,
+        })
+      } catch {
+        // Best-effort telemetry: swallow transport or refusal errors.
+      }
+    },
+
     /** One page of the customer's subscriptions, newest first. */
     listSubscriptions(
       opts: CursorOptions & { status?: string } = {}
@@ -577,20 +659,28 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     },
 
     /**
-     * Cancels at period end without a wallet. `revokeOnChain` also requests
-     * an optional Solana wallet step in `next_action`; the local cancellation
-     * is already effective. Complete the step and repeat with `signature`.
+     * Cancels at period end without a wallet. `reason` optionally records a
+     * brief customer-provided cancellation reason (at most 500 characters).
+     * `revokeOnChain` also requests an optional Solana wallet step in
+     * `next_action`; the local cancellation is already effective. Complete the
+     * step and repeat with `signature`.
      */
     cancelSubscription(
       subscriptionId: string,
-      input: { revokeOnChain?: boolean; signature?: string } = {}
+      input: {
+        reason?: string
+        revokeOnChain?: boolean
+        signature?: string
+      } = {}
     ): Promise<Subscription> {
+      const reason = input.reason?.trim()
       return json(
         subscriptionSchema,
         `/me/subscriptions/${id(subscriptionId)}/cancel`,
         {
           method: "POST",
           body: {
+            ...(reason ? { reason } : {}),
             revoke_on_chain: input.revokeOnChain,
             signature: input.signature,
           } satisfies wire.CustomerCancelSubscriptionParams,
@@ -604,6 +694,32 @@ export function createBillingClient(options: BillingClientOptions = {}) {
         subscriptionSchema,
         `/me/subscriptions/${id(subscriptionId)}/resume`,
         { method: "POST", body: {} }
+      )
+    },
+
+    /**
+     * Retries collection for a past-due or awaiting-method subscription now.
+     * `idempotencyKey` is required and reused across retries of the same attempt.
+     */
+    retrySubscriptionNow(
+      subscriptionId: string,
+      input: {
+        paymentMethodId?: string
+        idempotencyKey: string
+        signal?: AbortSignal
+      }
+    ): Promise<SubscriptionRetryNowResult> {
+      return json(
+        subscriptionRetryNowResultSchema,
+        `/me/subscriptions/${id(subscriptionId)}/retry-now`,
+        {
+          method: "POST",
+          body: (input.paymentMethodId
+            ? { payment_method_id: input.paymentMethodId }
+            : {}) satisfies wire.RetrySubscriptionNowParams,
+          headers: { "Idempotency-Key": input.idempotencyKey },
+          signal: input.signal,
+        }
       )
     },
 
@@ -813,17 +929,17 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       return json(invoiceSchema, `/me/invoices/${id(invoiceId)}`, { signal })
     },
 
-    /** Reads the collection the original payInvoice key made. */
-    getInvoiceCollection(
+    /** Reads the payment intent the original payInvoice key made. */
+    getInvoicePaymentIntent(
       invoiceId: string,
       idempotencyKey: string,
       signal?: AbortSignal
-    ): Promise<Collection> {
+    ): Promise<PaymentIntent> {
       return json(
-        collectionSchema,
-        `/me/invoices/${id(invoiceId)}/collection`,
+        paymentIntentSchema,
+        `/me/invoices/${id(invoiceId)}/payment-intent`,
         {
-          headers: { "Idempotency-Key": idempotencyKey },
+          query: { idempotency_key: idempotencyKey },
           signal,
         }
       )
@@ -882,7 +998,7 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       const res = await send(`/me/payment-methods/${id(paymentMethodId)}`, {
         method: "DELETE",
       })
-      if (res.status !== 204)
+      if (res.status !== 200)
         throw localError(
           "invalid_response",
           "Card removal was not confirmed. Please try again."
@@ -1002,6 +1118,68 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       return json(allowancePage, "/me/allowances", { signal })
     },
 
+    /** One page of the customer's live charge mandates, newest first. */
+    listMandates(opts: CursorOptions = {}): Promise<ListPage<Mandate>> {
+      return json(mandatePage, "/me/mandates", {
+        query: cursorQuery(opts, 100),
+        signal: opts.signal,
+      })
+    },
+
+    /** Revokes a customer charge mandate so the merchant charges its card no more. */
+    revokeMandate(
+      mandateId: string,
+      signal?: AbortSignal
+    ): Promise<MandateRevocation> {
+      return json(
+        mandateRevocationSchema,
+        `/me/mandates/${id(mandateId)}/revoke`,
+        { method: "POST", signal }
+      )
+    },
+
+    /** One page of the customer's credit ledger in `currency`, newest first. */
+    listCreditTransactions(
+      opts: CursorOptions & { currency: string }
+    ): Promise<ListPage<CreditTransaction>> {
+      return json(creditTransactionPage, "/me/credit-transactions", {
+        query: { ...cursorQuery(opts, 20), currency: opts.currency },
+        signal: opts.signal,
+      })
+    },
+
+    /**
+     * Elapsed access in whole seconds per requested entitlement key, as of `at`
+     * (RFC 3339; omitted uses the server's clock).
+     */
+    getAccessTenure(opts: {
+      entitlements: string[]
+      at?: string
+      signal?: AbortSignal
+    }): Promise<AccessTenure> {
+      return json(accessTenureSchema, "/me/access-tenure", {
+        query: {
+          entitlement: opts.entitlements,
+          at: opts.at,
+        },
+        signal: opts.signal,
+      })
+    },
+
+    /**
+     * Opens a Stripe Customer Portal session for the signed-in customer.
+     * Mounted only when the merchant has an armed Stripe PSP.
+     */
+    createStripeBillingPortalSession(
+      signal?: AbortSignal
+    ): Promise<StripePortalSession> {
+      return json(
+        stripePortalSessionSchema,
+        "/me/stripe/billing-portal-sessions",
+        { method: "POST", signal }
+      )
+    },
+
     /**
      * The deployment's configuration, a public read: what the mount serves,
      * the currency registry and the captcha. React components share one
@@ -1009,6 +1187,30 @@ export function createBillingClient(options: BillingClientOptions = {}) {
      */
     getConfig(signal?: AbortSignal): Promise<PublicConfig> {
       return json(publicConfigSchema, "/config", { signal, public: true })
+    },
+
+    /**
+     * Public buyer-facing catalog for one active merchant (`GET
+     * /merchants/{slug}/pricing`). Sends no `Authorization` header.
+     */
+    getPublicPricing(
+      merchantSlug: string,
+      signal?: AbortSignal
+    ): Promise<PublicPricingTable> {
+      const slug = merchantSlug.trim()
+      if (!slug || slug === "." || slug === "..") {
+        return Promise.reject(
+          localError(
+            "invalid_param",
+            "merchantSlug must be a non-empty merchant slug"
+          )
+        )
+      }
+      return json(
+        publicPricingTableSchema,
+        `/merchants/${id(slug)}/pricing`,
+        { signal, public: true }
+      )
     },
 
     /**
@@ -1035,7 +1237,74 @@ function normalizeScales(scales: CurrencyScales): CurrencyScales {
   )
 }
 
-export type BillingClient = ReturnType<typeof createBillingClient>
+export type BillingClient = ReturnType<typeof buildBillingClient> & {
+  /**
+   * Returns a client sharing this client's configuration with `locale` as its
+   * fallback `Accept-Language`, without mutating this client.
+   */
+  withLanguage(locale: string | undefined): BillingClient
+}
+
+function attachWithLanguage(
+  options: BillingClientOptions,
+  fallbackLanguage: string | undefined
+): BillingClient {
+  const core = buildBillingClient(options, fallbackLanguage)
+  let currentLanguage = fallbackLanguage
+  const client: BillingClient = {
+    ...core,
+    setLanguage(locale: string | undefined) {
+      currentLanguage = locale
+      core.setLanguage(locale)
+    },
+    withLanguage(locale: string | undefined): BillingClient {
+      if (options.language || locale === currentLanguage) return client
+      return attachWithLanguage(options, locale)
+    },
+  }
+  return client
+}
+
+function normalizeAuthOptions(
+  options: BillingClientOptions
+): BillingClientOptions {
+  const authMethods = [
+    options.getToken !== undefined ? "getToken" : null,
+    options.clientSecret !== undefined ? "clientSecret" : null,
+    options.fetchClientSecret !== undefined ? "fetchClientSecret" : null,
+  ].filter((name): name is string => name !== null)
+  if (authMethods.length > 1) {
+    throw new Error(
+      `createBillingClient: cannot combine ${authMethods.join(" and ")}; pass at most one of getToken, clientSecret, or fetchClientSecret`
+    )
+  }
+  if (options.clientSecret !== undefined) {
+    const trimmed = options.clientSecret.trim()
+    if (!trimmed) {
+      throw new Error(
+        "createBillingClient: clientSecret must be a non-empty string"
+      )
+    }
+    const { clientSecret: _, fetchClientSecret: __, ...rest } = options
+    void _
+    void __
+    return { ...rest, getToken: () => trimmed }
+  }
+  if (options.fetchClientSecret !== undefined) {
+    const source = clientSecretSource(options.fetchClientSecret)
+    const { clientSecret: _, fetchClientSecret: __, ...rest } = options
+    void _
+    void __
+    return { ...rest, getToken: source }
+  }
+  return options
+}
+
+export function createBillingClient(
+  options: BillingClientOptions = {}
+): BillingClient {
+  return attachWithLanguage(normalizeAuthOptions(options), undefined)
+}
 
 export const isWalletRejection = (error: unknown): boolean =>
   error instanceof WalletRejectedError ||

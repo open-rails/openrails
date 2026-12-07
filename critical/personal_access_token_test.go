@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/iam"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -23,7 +24,7 @@ func TestPersonalAccessTokens(t *testing.T) {
 		a, provider := newPaymentWorldWithAuth(t, personalAccessTokens)
 		input := saleInput(t, a, provider)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "pat-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines}, openrails.WithIdempotencyKey("pat-invoice"))
 		require.NoError(t, err)
 		session, _ := authenticateCustomerProof(t, a.auth, a.auth.Authenticator(), a.aliceToken, nil)
 		pat, err := a.auth.CreatePersonalAccessToken(t.Context(), session.Identity(), iam.NewPersonalAccessToken{
@@ -38,7 +39,7 @@ func TestPersonalAccessTokens(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, "a personal access token reads as its customer: %s", raw)
 		pay := func() billing.PayParams {
 			token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-			return billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: 30_000_000, Reusable: ptr(true)}
+			return billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: decUSD(30_000_000), Reusable: ptr(true)}
 		}
 		status, raw = a.request(t, http.MethodPost, path+"/pay", pat.Secret, pay(), map[string]string{"Idempotency-Key": "pat-pay"})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
@@ -54,11 +55,11 @@ func TestPersonalAccessTokens(t *testing.T) {
 		require.Equal(t, billing.InvoicePaid, paid.Status)
 		require.Len(t, provider.effects(t), 1)
 
-		status, raw = a.request(t, http.MethodGet, "/v1/merchant/incidents?limit=10", pat.Secret, nil)
+		status, raw = a.request(t, http.MethodGet, "/v1/incidents?limit=10", pat.Secret, nil)
 		require.Equal(t, http.StatusOK, status, "the token reads the merchant's incidents: %s", raw)
 		body := map[string]any{"reason": "automation"}
-		action := "/v1/merchant/incidents/" + billing.IncidentID(uuid.New()).String() + "/actions/refund_charge"
-		for _, route := range []string{action, "/v1/merchant/psp-imports/" + uuid.NewString() + "/apply"} {
+		action := "/v1/incidents/" + billing.IncidentID(uuid.New()).String() + "/actions/refund_charge"
+		for _, route := range []string{action, "/v1/psp-imports/" + uuid.NewString() + "/apply"} {
 			key := map[string]string{"Idempotency-Key": "person" + route}
 			status, raw = a.request(t, http.MethodPost, route, pat.Secret, body, key)
 			require.Equal(t, http.StatusForbidden, status, "%s: %s", route, raw)

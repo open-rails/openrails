@@ -19,7 +19,7 @@ imagePullSecrets: []
 # The command; the chart appends --config=/etc/openrails/config.yaml.
 args: [run-server]
 
-# config.yaml, rendered as is (config.example.yaml lists every key). Keep
+# config.yaml, rendered as is (config/config.example.yaml lists every key). Keep
 # secrets out: they come from `secrets`, as environment variables or files
 # named like them (database.url is DATABASE_URL). host, port and metrics_port
 # are the chart's: host is 0.0.0.0, the others ports.http and metrics.port.
@@ -88,7 +88,7 @@ ports:
 # GET /metrics (dependency up/down, abuse-state fallbacks, per-job-kind
 # health), on its own ClusterIP Service (<fullname>-metrics) so it is never
 # public; the ingress never routes it. Not the merchant dashboard's business
-# metrics, which are the /v1/metrics API on ports.http.
+# metrics (/v1/metrics/query, /v1/dashboard, etc.) on ports.http.
 metrics:
   enabled: true
   port: 9090

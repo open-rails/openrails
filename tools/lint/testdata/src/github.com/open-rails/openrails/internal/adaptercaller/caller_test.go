@@ -10,3 +10,9 @@ import (
 	_ "github.com/open-rails/openrails/internal/integrations/stripeapi"
 	_ "github.com/open-rails/openrails/internal/rails/alpha"
 )
+
+const (
+	testStripe = "https://api.stripe.com/v1/invoices"
+	testNMI    = "https://secure.nmi.com/api/query.php"
+	testCCBill = "https://datalink.ccbill.com/data/main"
+)

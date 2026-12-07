@@ -32,12 +32,12 @@ func AdminChangeSubscription(r *httprequest.Request) {
 	req.IdempotencyKey = strings.TrimSpace(r.Header("Idempotency-Key"))
 	// A replay is answered from the durable operation before the admission
 	// guards: once the change committed, the subscription no longer passes them.
-	resp, found, err := r.State.PurchaseService.ReplayTierChange(r.Request.Context(), req, customer)
+	resp, found, err := r.State.Collector.ReplayTierChange(r.Request.Context(), req, customer)
 	if !found && err == nil {
 		if !adminTierChangeAdmissible(r, subscription) {
 			return
 		}
-		resp, err = r.State.PurchaseService.ChangeSubscription(r.Request.Context(), req, customer)
+		resp, err = r.State.Collector.ChangeSubscription(r.Request.Context(), req, customer)
 	}
 	if err != nil {
 		logAdminTierChange(r, req, nil, err)
@@ -57,7 +57,7 @@ func AdminPreviewSubscriptionChange(r *httprequest.Request) {
 		return
 	}
 
-	resp, err := r.State.PurchaseService.PreviewSubscriptionChange(r.Request.Context(), req, customer)
+	resp, err := r.State.Collector.PreviewSubscriptionChange(r.Request.Context(), req, customer)
 	if err != nil {
 		writeChangeTierError(r, err)
 		return
@@ -89,7 +89,7 @@ func adminChangeRequest(
 // adminChangeCustomer reads the subscription a staff change names and the
 // customer it changes for, with the customer's email from the directory.
 func adminChangeCustomer(r *httprequest.Request, subscriptionID uuid.UUID) (*checkout.CustomerIdentity, *models.Subscription, bool) {
-	if r.State.PurchaseService == nil || r.State.SubscriptionRepo == nil {
+	if r.State.Collector == nil || r.State.SubscriptionRepo == nil {
 		r.ErrorCode(billing.CodeInternalError, "subscription service unavailable")
 		return nil, nil, false
 	}
@@ -136,7 +136,7 @@ func AdminSubscriptionChangeOptions(r *httprequest.Request) {
 	if !ok || !adminTierChangeAdmissible(r, subscription) {
 		return
 	}
-	options, err := r.State.PurchaseService.SubscriptionChangeOptions(r.Request.Context(), id.UUID(), user, true)
+	options, err := r.State.Collector.SubscriptionChangeOptions(r.Request.Context(), id.UUID(), user, true)
 	if err != nil {
 		writeChangeTierError(r, err)
 		return
@@ -147,7 +147,7 @@ func AdminSubscriptionChangeOptions(r *httprequest.Request) {
 // adminTierChangeAdmissible applies the operator-route guards to a new tier
 // change; a replay never reaches them.
 func adminTierChangeAdmissible(r *httprequest.Request, subscription *models.Subscription) bool {
-	if subscription.Status != models.StatusActive && subscription.Status != models.StatusPastDue {
+	if (subscription.Status != models.StatusActive && subscription.Status != models.StatusPastDue) || subscription.CancelAtPeriodEnd {
 		r.ErrorCode(billing.CodeResourceConflict, "only active or past-due subscriptions can change")
 		return false
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/hostevents"
 )
@@ -218,10 +219,10 @@ func TestEventNotices(t *testing.T) {
 		require.Equal(t, eventnotice.MessageID(mid, 1), n.id)
 		require.ElementsMatch(t, []string{"type", "data"}, fieldNames(n.raw), "a notice carries no event")
 		require.ElementsMatch(t, []string{"merchant_id", "position"}, fieldNames(n.raw["data"].(map[string]any)))
-		page, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{After: start.NextCursor})
+		page, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Cursor: start.NextCursor})
 		require.NoError(t, err)
-		require.Len(t, page.Events, 1, "the host reads what it was told of from its cursor")
-		require.Equal(t, hostevents.ID("told-1"), page.Events[0].ID)
+		require.Len(t, page.Data, 1, "the host reads what it was told of from its cursor")
+		require.Equal(t, hostevents.ID("told-1"), page.Data[0].ID)
 		require.Len(t, eventNoticeJobs(t, fleet), 1, "one fact, one job")
 	})
 
@@ -334,6 +335,41 @@ func TestEventNotices(t *testing.T) {
 		got, _ = ep.deliveries()
 		require.Len(t, got, 1)
 		require.Equal(t, eventnotice.MessageID(mid, 3), got[0].id)
+	})
+
+	t.Run("internal-notification-facts-do-not-trigger-event-log-notices", func(t *testing.T) {
+		var ep *noticeEndpoint
+		w := newWorld(t, withoutEventStore, fullWrites, eventNoticesTo(t, &ep))
+		database := configuredDB(t, w)
+		mid := w.alpha.MerchantID()
+		fleet := manualFleet(t, w)
+		require.NoError(t, database.DataPool().MerchantTx(t.Context(), mid, func(ctx context.Context, tx pgx.Tx) error {
+			return eventlog.Append(ctx, gen.New(tx), eventlog.Event{
+				MerchantID:  mid.UUID(),
+				ID:          "ntf_" + uuid.NewString(),
+				Source:      "notification",
+				Type:        "one_off_purchase_completed",
+				OccurredAt:  time.Now(),
+				SubjectType: "customer",
+				SubjectID:   uuid.NewString(),
+				Data:        []byte(`{}`),
+			})
+		}))
+		require.Equal(t, int64(1), streamHead(t, database, mid))
+		require.Empty(t, eventNoticeJobs(t, fleet), "internal notification facts must not queue event_log.updated notices")
+		got, refused := ep.deliveries()
+		require.Empty(t, got)
+		require.Empty(t, refused)
+
+		// A subsequent host fact queues and delivers one notice, and ListEvents returns only the host fact.
+		hostFact(t, database, mid, "host-after-ntf")
+		require.Equal(t, int64(2), streamHead(t, database, mid))
+		noticesSettle(t, fleet, ep, []int64{2})
+		page, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{})
+		require.NoError(t, err)
+		require.Len(t, page.Data, 1)
+		require.Equal(t, "host", page.Data[0].Source)
+		require.Equal(t, hostevents.ID("host-after-ntf"), page.Data[0].ID)
 	})
 }
 

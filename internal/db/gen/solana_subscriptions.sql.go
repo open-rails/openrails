@@ -21,7 +21,7 @@ SELECT s.id, s.psp_id, s.rail_subscription_id::text AS subscription_pda,
                   ORDER BY i.created_at, i.id LIMIT 1), s.current_period_ends_at)::timestamptz AS due_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND s.rail = 'solana' AND s.collection_policy = 'engine'
-  AND s.status <> 'canceled' AND s.deleted_at IS NULL AND s.rail_subscription_id IS NOT NULL AND s.rail_state IS NOT NULL
+  AND s.status <> 'canceled' AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL AND s.rail_subscription_id IS NOT NULL AND s.rail_state IS NOT NULL
   AND s.current_period_ends_at IS NOT NULL
 `
 
@@ -112,7 +112,7 @@ func (q *Queries) GetSolanaSubscriptionChain(ctx context.Context, arg GetSolanaS
 const listDueSolanaSubscriptionPDAs = `-- name: ListDueSolanaSubscriptionPDAs :many
 SELECT s.rail_subscription_id::text AS subscription_pda
 FROM billing.subscriptions s
-WHERE s.merchant_id = $1::uuid AND s.collection_policy = 'engine' AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL
+WHERE s.merchant_id = $1::uuid AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL
   AND s.rail = 'solana' AND s.rail_subscription_id IS NOT NULL
   AND s.current_period_ends_at <= $2::timestamptz
   AND COALESCE((SELECT i.next_collection_attempt_at FROM billing.invoices i
@@ -253,7 +253,7 @@ func (q *Queries) SetSolanaSubscriptionState(ctx context.Context, arg SetSolanaS
 
 const solanaPullLive = `-- name: SolanaPullLive :one
 SELECT EXISTS (
-    SELECT 1 FROM billing.provider_intents p
+    SELECT 1 FROM billing.actions p
     WHERE p.merchant_id = $1::uuid AND p.subscription_id = $2::uuid AND p.intent_type = 'solana_pull'
       AND (p.status IN ('in_flight', 'unknown_needs_verify')
            OR (p.status IN ('pending', 'failed_retryable') AND (p.next_attempt_at <= $3::timestamptz OR p.result_evidence ? 'transaction_id')))

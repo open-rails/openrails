@@ -11,7 +11,7 @@ WHERE s.merchant_id=sqlc.arg(merchant_id)::uuid AND s.customer_id=sqlc.arg(custo
 ORDER BY s.id LIMIT 1;
 
 -- name: GetConflictingInitialEnrollmentOperation :one
-SELECT i.* FROM billing.provider_intents i
+SELECT i.* FROM billing.actions i
 JOIN billing.products accepted ON accepted.merchant_id=i.merchant_id AND accepted.id=sqlc.arg(product_id)::uuid
 JOIN billing.products existing ON existing.merchant_id=i.merchant_id AND existing.id::text=i.payload->'terms'->>'product_id'
 WHERE i.merchant_id=sqlc.arg(merchant_id)::uuid AND i.intent_type='initial_membership'
@@ -28,7 +28,19 @@ JOIN billing.products accepted ON accepted.merchant_id=s.merchant_id AND accepte
 JOIN billing.products existing ON existing.merchant_id=s.merchant_id AND existing.id=s.product_id
 WHERE s.merchant_id=sqlc.arg(merchant_id)::uuid AND s.customer_id=sqlc.arg(customer_id)::uuid
  AND (s.product_id=accepted.id OR (accepted.tier_group IS NOT NULL AND existing.tier_group=accepted.tier_group))
- AND s.status='canceled' AND s.current_period_ends_at > sqlc.arg(now)::timestamptz AND s.deleted_at IS NULL
+ AND (s.status='canceled' OR s.cancel_at_period_end) AND s.current_period_ends_at > sqlc.arg(now)::timestamptz AND s.deleted_at IS NULL
  AND s.cancel_type NOT IN ('chargeback','upgrade')
 ORDER BY s.current_period_ends_at DESC, s.id LIMIT 1;
+
+-- name: GetUnresolvedSubscriptionInitialMembership :one
+-- Any unresolved initial_membership action targeting this subscription (tier
+-- upgrade, seat increase, or mid-cycle item mutation) blocks renewals and
+-- concurrent mutations until it settles.
+SELECT * FROM billing.actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND intent_type = 'initial_membership'
+  AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+ORDER BY created_at
+LIMIT 1;
 

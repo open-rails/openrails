@@ -52,7 +52,7 @@ func (h *NMICancelAdapter) now() time.Time { return timeutil.FirstClock(h.Clock)
 // canceled with a pending deferred delete. This execution-time re-check is the
 // authoritative resume guard: a missed advisory supersede cannot cause an
 // erroneous delete.
-func (h *NMICancelAdapter) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *NMICancelAdapter) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -60,13 +60,13 @@ func (h *NMICancelAdapter) CheckRelevance(ctx context.Context, intent gen.Billin
 		}
 		return intents.Relevance{}, err
 	}
-	if sub.Status != models.StatusCanceled || sub.DeletionScheduledAt == nil {
-		return intents.SupersededBy(fmt.Sprintf("subscription no longer awaiting deferred delete (status=%s, marker_set=%t) — resumed or already finalized", sub.Status, sub.DeletionScheduledAt != nil)), nil
+	if (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) || sub.DeletionScheduledAt == nil {
+		return intents.SupersededBy(fmt.Sprintf("subscription no longer awaiting deferred delete (status=%s, cancel_at_period_end=%t, marker_set=%t) — resumed or already finalized", sub.Status, sub.CancelAtPeriodEnd, sub.DeletionScheduledAt != nil)), nil
 	}
 	return intents.StillRelevant(), nil
 }
 
-func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	if _, err := intents.AcceptedNMIDeleteTarget(intent); err != nil {
 		return intents.ParkedBeforeEffect(err.Error())
 	}
@@ -90,7 +90,7 @@ func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingProvid
 		// (no provider write attempted) retryable failure.
 		return intents.Retryable("load subscription: " + err.Error())
 	}
-	if sub.Status != models.StatusCanceled || sub.DeletionScheduledAt == nil {
+	if (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) || sub.DeletionScheduledAt == nil {
 		return intents.ParkedBeforeEffect("subscription is no longer awaiting this deletion")
 	}
 	psid := strings.TrimSpace(sub.RailSubscriptionID)
@@ -119,7 +119,7 @@ func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingProvid
 		if current.MerchantID != intent.MerchantID || current.PspID != *intent.PspID || current.RailSubscriptionID != psid {
 			return intents.ErrNMIDeleteTargetChanged
 		}
-		if current.Status != models.StatusCanceled || current.DeletionScheduledAt == nil {
+		if (current.Status != models.StatusCanceled && !current.CancelAtPeriodEnd) || current.DeletionScheduledAt == nil {
 			return errors.New("subscription is no longer awaiting this deletion")
 		}
 		return nil
@@ -150,7 +150,7 @@ func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingProvid
 // Verify resolves an ambiguous delete by reading the provider: absent means
 // the delete (whenever it happened) is done; present means it definitely has
 // not happened and the executor may retry.
-func (h *NMICancelAdapter) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *NMICancelAdapter) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
 		return intents.Ambiguous("load subscription: " + err.Error())
@@ -173,7 +173,7 @@ func (h *NMICancelAdapter) Verify(ctx context.Context, intent gen.BillingProvide
 	return intents.Retryable("subscription still present at provider; delete verified not executed")
 }
 
-func (h *NMICancelAdapter) loadSubscription(ctx context.Context, intent gen.BillingProviderIntent) (*models.Subscription, error) {
+func (h *NMICancelAdapter) loadSubscription(ctx context.Context, intent gen.BillingAction) (*models.Subscription, error) {
 	target, err := intents.AcceptedNMIDeleteTarget(intent)
 	if err != nil {
 		return nil, err
@@ -194,7 +194,7 @@ func (h *NMICancelAdapter) loadSubscription(ctx context.Context, intent gen.Bill
 // finalize clears the DeletionScheduledAt read model: the cancellation is now
 // destructive (no longer resumable). Idempotent — a cleared marker is left
 // alone.
-func (h *NMICancelAdapter) finalize(ctx context.Context, intent gen.BillingProviderIntent) error {
+func (h *NMICancelAdapter) finalize(ctx context.Context, intent gen.BillingAction) error {
 	target, err := intents.AcceptedNMIDeleteTarget(intent)
 	if err != nil {
 		return err

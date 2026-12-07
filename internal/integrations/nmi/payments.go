@@ -9,16 +9,20 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 type SaleParams struct {
-	// CustomerVaultID charges a stored card; PaymentToken (Collect.js) charges
-	// a card just entered instead.
+	// CustomerVaultID charges a stored card; PaymentToken (Collect.js) or Card
+	// (direct-card pass-through under saq_d) charges a card just entered instead.
 	CustomerVaultID string
 	PaymentToken    string
-	// SaveCard, with PaymentToken, stores the card in a new vault in the same
-	// sale (customer_vault=add_customer) under these billing details.
+	// Card is an ephemeral server-entered card (never persisted, wiped before
+	// RunSale returns); mutually exclusive with CustomerVaultID and PaymentToken.
+	Card *cardguard.Card
+	// SaveCard, with PaymentToken or Card, stores the card in a new vault in
+	// the same sale (customer_vault=add_customer) under these billing details.
 	SaveCard *CreateCustomerVaultData
 	// BillingID targets one stored card in the vault; empty charges the
 	// priority-1 entry. Set it when the vault may hold several.
@@ -59,14 +63,25 @@ type RefundResponse struct {
 // lane whose wire contract exposes the credential-on-file fields. It also
 // supports billing_id so a shared vault can target one exact card.
 func (c *NMIClient) RunSale(ctx context.Context, params SaleParams) (*SaleResponse, error) {
+	defer params.Card.Zero()
 	if err := c.checkConfiguration(); err != nil {
 		return nil, err
 	}
-	if (strings.TrimSpace(params.CustomerVaultID) == "") == (strings.TrimSpace(params.PaymentToken) == "") {
-		return nil, errors.New("a sale charges either a customer vault or a payment token")
+	sources := 0
+	if strings.TrimSpace(params.CustomerVaultID) != "" {
+		sources++
 	}
-	if params.SaveCard != nil && (params.PaymentToken == "" || params.BillingID != "") {
-		return nil, errors.New("only a payment token sale saves its card")
+	if strings.TrimSpace(params.PaymentToken) != "" {
+		sources++
+	}
+	if params.Card != nil {
+		sources++
+	}
+	if sources != 1 {
+		return nil, errors.New("a sale charges exactly one of customer vault, payment token, or card")
+	}
+	if params.SaveCard != nil && ((strings.TrimSpace(params.PaymentToken) == "" && params.Card == nil) || strings.TrimSpace(params.BillingID) != "") {
+		return nil, errors.New("only a payment token or direct card sale saves its card")
 	}
 	if params.Amount <= 0 {
 		return nil, errors.New("amount must be greater than 0")
@@ -110,7 +125,7 @@ func (c *NMIClient) runClassicSale(ctx context.Context, params SaleParams, curre
 	}
 	if params.PaymentToken != "" {
 		values.Set("payment_token", strings.TrimSpace(params.PaymentToken))
-	} else {
+	} else if params.Card == nil {
 		values.Set("customer_vault_id", params.CustomerVaultID)
 	}
 	if data := params.SaveCard; data != nil {
@@ -134,6 +149,45 @@ func (c *NMIClient) runClassicSale(ctx context.Context, params SaleParams, curre
 	params.StoredCredential.ApplyToForm(values)
 	ApplyCustomerAddress(ctx, values, params.StoredCredential)
 	SettleOnlyInFull(values)
+
+	if params.Card != nil {
+		encoded := values.Encode()
+		body := make([]byte, 0, len(encoded)+cardFieldsCap+bookTagCap)
+		body = append(body, encoded...)
+		defer func() { clear(body[:cap(body)]) }()
+		if !cardguard.Unseal(params.Card, func(number, cvc []byte, month, year int) {
+			body = append(body, "&ccnumber="...)
+			body = append(body, number...)
+			body = append(body, "&ccexp="...)
+			body = append(body, fmt.Sprintf("%02d%02d", month, year%100)...)
+			body = append(body, "&cvv="...)
+			body = append(body, cvc...)
+		}) {
+			return nil, errors.New("card is required")
+		}
+		raw, err := c.sendDirectBody(ctx, "sale", body)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := ParseSaleResponse(raw, params.Amount, currency)
+		if err != nil {
+			var vaultErr *CustomerVaultError
+			if errors.As(err, &vaultErr) {
+				vaultErr.RawResponse = ""
+				if cardguard.ContainsPAN(vaultErr.ResponseText) {
+					vaultErr.ResponseText = "refused"
+				}
+				if cardguard.ContainsPAN(vaultErr.Detail) {
+					vaultErr.Detail = ""
+				}
+			}
+			return nil, err
+		}
+		if resp != nil && cardguard.ContainsPAN(resp.ResponseText) {
+			resp.ResponseText = ""
+		}
+		return resp, nil
+	}
 
 	response, err := c.sendDirectRequest(ctx, values)
 	if err != nil {

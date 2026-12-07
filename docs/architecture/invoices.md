@@ -1,6 +1,6 @@
 # Invoices
 
-An invoice records an issued bill and its frozen line items. A merchant can issue an open invoice for later payment. A completed [checkout session](checkout.md) issues a numbered, paid invoice. [Subscription renewals](subscriptions.md) and [usage billing](usage-billing.md) also issue invoices. [Collection and dunning](dunning.md) covers recovery of unpaid renewals and usage charges.
+An invoice records an issued bill and its frozen line items. A merchant can issue a numbered, open invoice for later payment. A completed [checkout session](checkout.md) issues a numbered, paid invoice. [Subscription renewals](subscriptions.md) and [usage billing](usage-billing.md) also issue numbered invoices on finalization. [Collection and dunning](dunning.md) covers recovery of unpaid renewals and usage charges.
 
 ## Concepts
 
@@ -14,9 +14,11 @@ An invoice records an issued bill and its frozen line items. A merchant can issu
 
 **Issue.** `Invoices.Create` quotes requested lines and freezes the total under the customer lock. Repeating its creation key returns the same bill. Its `collection_method` says how it is collected: `send_invoice` (the default) waits for the customer to pay it; `charge_automatically` charges their default card at once and retries a decline on the merchant's dunning policy ([dunning](dunning.md)). One charged automatically is in a card currency, in whole minor units, and sells no recurring price. An invoice in a merchant's own unit can draw from the customer's balance as it is issued.
 
+**Number.** An invoice is numbered when it is finalized (issued `open` or `paid`) and keeps its number through `paid`, `void` and `uncollectible`; a `draft` usage invoice has none until it is issued. Each merchant numbers its own invoices from 1 (`invoice_counters`): finalizing takes the next number under the merchant's counter row lock, held until the transaction ends, so the numbers follow one another in commit order with no gaps, and a rolled-back finalization takes none. One merchant's finalizations therefore commit one at a time. A database upgraded from an earlier build keeps the numbers its invoices had, and each merchant continues from its highest.
+
 **Collect.** The customer pays the bill in person on the merchant's site or through an invoice pay link. The payment carries the amount the customer saw and its own idempotency key. After a lost response the application can read the attempt by that key. A challenge asks the customer to authenticate or use a provider's page or wallet before confirming. OpenRails uses provider evidence to finish the attempt. An open bill holds nothing: its payment's start and its settlement follow the [ownership](checkout.md#ownership) rules, and money that lands after the customer owns every line closes the bill `void` holding it for refund.
 
-**Settle.** The payment, numbered invoice, fulfilment, notice and `invoice.paid` event commit together. A recorded off-channel payment must equal the total and is replayed by `transaction_id`. A second payment of an already paid invoice is recorded for refund or review.
+**Settle.** The payment, invoice completion, fulfilment, notice and `invoice.paid` event commit together, preserving the `number` assigned at issue. A recorded off-channel payment must equal the total and is replayed by `transaction_id`. A second payment of an already paid invoice is recorded for refund or review.
 
 **Service.** The service record on each paid line describes when the service was delivered. It can be a subscription period, an access window or delivery at payment. Purchased credit carries its value in the wallet grant. [Revenue and balances](revenue.md) uses the service records and payments to compute revenue.
 
@@ -28,12 +30,12 @@ An invoice records an issued bill and its frozen line items. A merchant can issu
 
 | Caller | Routes |
 |---|---|
-| Customer | `GET /v1/me/invoices`, `GET /v1/me/invoices/{id}`, `GET …/collection`, `POST …/pay`, `POST …/confirm` |
-| Merchant application | `POST /v1/app/invoices/preview`, `POST /v1/app/invoices`, `GET /v1/app/invoices/{id}/collection`, `POST …/void` |
-| Staff | `GET /v1/admin/invoices`, `GET /v1/admin/invoices/{id}`, `POST /v1/admin/payments` |
+| Customer | `GET /v1/me/invoices`, `GET /v1/me/invoices/{id}`, `GET …/payment-intent`, `POST …/pay`, `POST …/confirm` |
+| Merchant application | `POST /v1/invoices/preview`, `POST /v1/invoices`, `GET /v1/invoices/{id}/payment-intent`, `POST …/void` |
+| Staff | `GET /v1/invoices`, `GET /v1/invoices/{id}`, `POST /v1/payments` |
 | Wallet | `GET/POST /v1/invoices/{id}/solana-pay` |
 
-- Go: `Invoices.Create`, `Invoices.Get`; HTTP also `POST /v1/app/invoices/preview`, `POST /v1/app/invoices/{id}/void`, `GET /v1/app/invoices/{id}/collection`, `GET /v1/admin/invoices` and `POST /v1/admin/payments`.
+- Go: `Invoices.Create`, `Invoices.Get`; HTTP also `POST /v1/invoices/preview`, `POST /v1/invoices/{id}/void`, `GET /v1/invoices/{id}/payment-intent`, `GET /v1/invoices` and `POST /v1/payments`.
 - See the [integration guide](../client.md#invoices-and-checkout) and [provider intents](../standalone.md#provider-intents).
 
 ## Guarantees
@@ -109,7 +111,7 @@ Checks:
 `/v1/me` routes act on the authenticated customer. Paying needs an interactive customer credential or a pay URL tied to that exact invoice and checkout origin. The application routes require `merchant:invoices:manage` or `root:invoices:manage`. Staff invoice reads use customer-support permissions. Invoice queries use the merchant scope.
 
 Checks:
-- Each `/v1/app` route in `internal/http/routes/invoices.go` has `Permission: needInvoices`.
+- Each programmatic (`Group: App`) route in `internal/http/routes/invoices.go` has `Permission: needInvoices`.
 - `payURLScope` refuses another invoice's `{id}` and saved cards the URL does not offer.
 - OR-J03-S01 to S03: a secret pays its invoice only; API and checkout authority stay apart.
 - OR-J01-S17: a personal access token reads the invoice but cannot pay it; the session pays.
@@ -138,10 +140,10 @@ Checks:
 - `payURLPayment` checks the hosted link's decline limit before payment.
 
 ### 9. Destructive-action safeguards
-`POST /v1/app/invoices/{id}/void` closes an issued bill without moving money. `POST /v1/admin/payments` records money received elsewhere, is limited per staff member and uses `transaction_id` for retries. [Dunning](dunning.md) covers usage waivers and write-offs.
+`POST /v1/invoices/{id}/void` closes an issued bill without moving money. `POST /v1/payments` records money received elsewhere, is limited per staff member and uses `transaction_id` for retries. [Dunning](dunning.md) covers usage waivers and write-offs.
 
 Checks:
-- The `POST /v1/admin/payments` route declares `Limit: middleware.AdminOperationOffChannel`.
+- The `POST /v1/payments` route declares `Limit: middleware.AdminOperationOffChannel`.
 - `RecordRemittance` replays a repeated `transaction_id` and refuses changed terms.
 
 ## Tests

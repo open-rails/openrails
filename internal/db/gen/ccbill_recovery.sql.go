@@ -39,7 +39,7 @@ const cCBillHistoryWaitsForStart = `-- name: CCBillHistoryWaitsForStart :one
 SELECT EXISTS (
     SELECT 1 FROM billing.subscriptions
     WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
-      AND deleted_at IS NULL AND started_at IS NULL
+      AND deleted_at IS NULL AND (started_at IS NULL OR provider_read_at IS NULL)
 ) AS waits
 `
 
@@ -198,7 +198,7 @@ SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND rail_subscription_key = ANY($3::text[])
   AND rail = 'ccbill' AND deleted_at IS NULL
-  AND (price_id IS NULL OR started_at IS NULL OR rail_subscription_key = ANY($4::text[]) OR status = 'canceled' AND cancel_type = 'unknown')
+  AND (price_id IS NULL OR started_at IS NULL OR provider_read_at IS NULL OR rail_subscription_key = ANY($4::text[]) OR status = 'canceled' AND cancel_type = 'unknown')
 `
 
 type ListCCBillUnknownsByKeyParams struct {
@@ -262,13 +262,37 @@ func (q *Queries) ListCCBillUnknownsByKey(ctx context.Context, arg ListCCBillUnk
 	return items, nil
 }
 
+const markCCBillSignupRead = `-- name: MarkCCBillSignupRead :exec
+UPDATE billing.subscriptions
+SET provider_read_at = COALESCE(provider_read_at, $1::timestamptz),
+    updated_at = GREATEST(updated_at, $1::timestamptz)
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND status = 'canceled'
+  AND provider_read_at IS NULL
+  AND deleted_at IS NULL
+`
+
+type MarkCCBillSignupReadParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Records that CCBill's authoritative DataLink NEW signup settled an already-ended
+// subscription's start so history backfill does not keep walking back past it.
+func (q *Queries) MarkCCBillSignupRead(ctx context.Context, arg MarkCCBillSignupReadParams) error {
+	_, err := q.db.Exec(ctx, markCCBillSignupRead, arg.Now, arg.MerchantID, arg.ID)
+	return err
+}
+
 const recoverCCBillEndReason = `-- name: RecoverCCBillEndReason :many
 UPDATE billing.subscriptions
 SET cancel_type = $1::text,
     canceled_at = COALESCE(canceled_at, CASE WHEN $2::timestamptz IS NOT NULL THEN LEAST($2::timestamptz, ended_at) END),
     row_version = row_version + 1, updated_at = $3::timestamptz
 WHERE merchant_id = $4::uuid AND id = $5::uuid AND status = 'canceled' AND cancel_type = 'unknown'
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type RecoverCCBillEndReasonParams struct {
@@ -345,6 +369,8 @@ func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillE
 			&i.PendingEffectiveAt,
 			&i.PendingAt,
 			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}

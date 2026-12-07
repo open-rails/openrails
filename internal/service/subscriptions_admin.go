@@ -40,12 +40,12 @@ func (s *Service) ListSubscriptions(ctx context.Context, p billing.SubscriptionL
 	}
 	defer release()
 	filters := subscriptions.GetSubscriptionsFilters{
-		CustomerID: p.CustomerID, Status: string(p.Status), PriceID: p.PriceID, Rail: string(p.Rail),
+		CustomerID: p.CustomerID, Status: string(p.Status), CancelAtPeriodEnd: p.CancelAtPeriodEnd, PriceID: p.PriceID, Rail: string(p.Rail),
 		CreatedAfter: timeutil.Instant(p.CreatedAfter), CreatedBefore: timeutil.Instant(p.CreatedBefore), CanceledAfter: timeutil.Instant(p.CanceledAfter),
 		CanceledBefore: timeutil.Instant(p.CanceledBefore), ExpiresBefore: timeutil.Instant(p.ExpiresBefore),
 		ScheduledChangeBefore: timeutil.Instant(p.ScheduledChangeBefore), AtRisk: p.AtRisk, RiskReason: p.RiskReason,
 		Dunning: p.Dunning, Sort: p.Sort,
-		State: p.State, ProductID: p.ProductID, StartedAfter: timeutil.Instant(p.StartedAfter), StartedBefore: timeutil.Instant(p.StartedBefore),
+		ProductID: p.ProductID, StartedAfter: timeutil.Instant(p.StartedAfter), StartedBefore: timeutil.Instant(p.StartedBefore),
 		IDs: uuidutil.Of(ids),
 	}
 	subs, err := svc.ListSubscriptions(ctx, filters, p.PageRequest)
@@ -53,9 +53,12 @@ func (s *Service) ListSubscriptions(ctx context.Context, p billing.SubscriptionL
 		return out, err
 	}
 	now := s.now()
-	out = pagination.Map(subs, func(sub *subscriptions.AdminSubscriptionResponse) billing.Subscription {
+	out, err = pagination.MapErr(subs, func(sub *subscriptions.AdminSubscriptionResponse) (billing.Subscription, error) {
 		return subscriptions.SubscriptionView(sub.Subscription, sub.Price, sub.Dunning, now)
 	})
+	if err != nil {
+		return out, err
+	}
 	customers := make([]billing.CustomerID, len(out.Items))
 	for i, sub := range out.Items {
 		customers[i] = sub.CustomerID
@@ -86,7 +89,11 @@ func (s *Service) GetSubscription(ctx context.Context, id billing.SubscriptionID
 	if err != nil {
 		return nil, err
 	}
-	one := []billing.Subscription{subscriptions.SubscriptionView(sub.Subscription, sub.Price, sub.Dunning, s.now())}
+	view, err := subscriptions.SubscriptionView(sub.Subscription, sub.Price, sub.Dunning, s.now())
+	if err != nil {
+		return nil, err
+	}
+	one := []billing.Subscription{view}
 	if err := s.MerchantSubscriptionViews(ctx, one); err != nil {
 		return nil, err
 	}

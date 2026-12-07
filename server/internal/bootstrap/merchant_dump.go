@@ -59,17 +59,17 @@ func dumpDeclaration(set merchantdocs.Set, slug string) billing.MerchantDocument
 	}
 	for _, key := range set.CustodianKeys() {
 		c := set.Custodians[key].Value
-		if out.Custodians == nil {
-			out.Custodians = map[string]billing.CustodianConfig{}
+		if out.CardVaults == nil {
+			out.CardVaults = map[string]billing.CardVaultDeclaration{}
 		}
-		out.Custodians[key] = billing.CustodianConfig{Kind: billing.CardVaultKind(c.Kind), Environment: billing.Environment(c.Environment), AccountID: c.AccountID, Archived: c.Archived, Settings: maps.Clone(c.Settings)}
+		out.CardVaults[key] = billing.CardVaultDeclaration{Kind: billing.CardVaultKind(c.Kind), Environment: billing.Environment(c.Environment), AccountID: c.AccountID, Archived: c.Archived, Settings: maps.Clone(c.Settings)}
 	}
 	for _, key := range set.PSPKeys() {
 		p := set.PSPs[key].Value
 		if out.PSPs == nil {
 			out.PSPs = map[string]billing.PSPConfig{}
 		}
-		cfg := billing.PSPConfig{Rail: billing.Rail(p.Rail), Environment: billing.Environment(p.Environment), AccountID: p.AccountID, Archived: p.Archived, Custodian: p.Custodian, Settings: maps.Clone(p.Settings)}
+		cfg := billing.PSPConfig{Rail: billing.Rail(p.Rail), Environment: billing.Environment(p.Environment), AccountID: p.AccountID, Archived: p.Archived, CardVault: p.Custodian, Settings: maps.Clone(p.Settings)}
 		if !p.TakesNewPayments {
 			cfg.TakesNewPayments = new(bool)
 		}

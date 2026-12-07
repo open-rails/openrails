@@ -15,7 +15,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/iam"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
@@ -26,11 +29,7 @@ import (
 // hosted product calling server.Server's merchant operations.
 func newServerOpsWorld(t *testing.T) (*standaloneWorld, *nmimock.Mock, *vaulttest.Vault) {
 	t.Helper()
-	addr, token := os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"), os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN")
-	require.NotEmpty(t, addr, "critical configuration cases require real Vault")
-	t.Setenv(vaulttest.AddrEnv, addr)
-	t.Setenv(vaulttest.TokenEnv, token)
-	vault := vaulttest.New(t)
+	vault := standaloneVault(t)
 	gateway := nmimock.New(nmimock.Options{})
 	t.Cleanup(gateway.Close)
 	w := newStandaloneWorld(t, func(s map[string]any) {
@@ -38,9 +37,20 @@ func newServerOpsWorld(t *testing.T) (*standaloneWorld, *nmimock.Mock, *vaulttes
 		s["MappedCustomers"] = true
 	})
 	for _, slug := range []string{"alpha", "beta"} {
-		require.Empty(t, w.hostResult(t, map[string]any{"Op": "host-writes", "Merchant": w.Merchants[slug].ID.String(), "ID": string(billing.ProviderWritesFull)}, nil))
+		require.Empty(t, w.hostResult(t, map[string]any{"Op": "host-writes", "Merchant": w.Merchants[slug].ID.String(), "ID": string(ops.ProviderWritesFull)}, nil))
 	}
 	return w, gateway, vault
+}
+
+// standaloneVault is a fresh KV mount of the critical Vault for a standalone
+// world's merchant configuration: its merchants then declare CREDITS.
+func standaloneVault(t *testing.T) *vaulttest.Vault {
+	t.Helper()
+	addr, token := os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"), os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN")
+	require.NotEmpty(t, addr, "critical configuration cases require real Vault")
+	t.Setenv(vaulttest.AddrEnv, addr)
+	t.Setenv(vaulttest.TokenEnv, token)
+	return vaulttest.New(t)
 }
 
 // serverCall runs fixture command op, one server.Server method for merchant
@@ -135,7 +145,7 @@ func TestServerOperations(t *testing.T) {
 
 		// Another merchant's call never reaches alpha's PSP.
 		code, status = w.serverCall(t, "server-update-psp", "beta", created.ID.String(), billing.UpdatePSPParams{TakesNewPayments: ptr(false)}, nil)
-		require.Equal(t, billing.CodePSPNotFound, code)
+		require.Equal(t, billing.CodeResourceNotFound, code)
 		require.Equal(t, http.StatusNotFound, status)
 		var foreign billing.ListPage[billing.PSP]
 		code, _ = w.serverCall(t, "server-list-psps", "beta", "", billing.PSPListParams{IDs: []billing.PSPID{created.ID}}, &foreign)
@@ -171,28 +181,21 @@ func TestServerOperations(t *testing.T) {
 		// The host provisions a merchant and another process writes its
 		// document: the server has never loaded its configuration.
 		m := hostProvision(t, w, "first-apply")
-		revision := vault.Put(t, "openrails/merchants/"+m.MerchantID.String()+"/merchant", map[string]any{
-			"display_name": "First Apply",
-			"trust_tiers":  []any{map[string]any{"name": "graduated", "requirements": []any{map[string]any{"net_paid_amount": "10 USD"}}}},
+		vault.Put(t, "openrails/merchants/"+m.MerchantID.String()+"/merchant", map[string]any{
+			"display_name":  "First Apply",
+			"pricing_units": []any{map[string]any{"code": "CREDITS", "name": "Credits", "scale": 2}},
 		})
 		var key iam.APIKeyCreated
 		w.command(t, map[string]any{"Op": "host-key", "Merchant": m.MerchantID}, &key)
 
-		// The first load publishes the trust rules on the merchant's row,
-		// which the apply holds while it reads the configuration.
-		document := json.RawMessage(`{"schema_version":1,"products":{"pass":{"display_name":"Pass","prices":{"once":{"kind":"fixed","fixed":{"amount":"5 USD"}}}}}}`)
+		// The first load makes the merchant's declared unit available to the
+		// catalog apply.
+		document := json.RawMessage(`{"schema_version":1,"products":{"pack":{"display_name":"Pack","credit_grant":{"amount":"10 CREDITS"},"prices":{"once":{"kind":"fixed","fixed":{"amount":"5 USD"}}}}}}`)
 		status, raw := w.request(t, http.MethodPost, "/v1/catalog/apply", key.Secret, document)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var receipt billing.CatalogApplicationReceipt
 		require.NoError(t, json.Unmarshal(raw, &receipt))
 		require.Len(t, receipt.Changes, 2, "the product and its price")
-
-		var active int64
-		var digest *string
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT tier_rules_revision, tier_rules_digest FROM "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+" WHERE id = $1",
-			m.MerchantID.UUID()).Scan(&active, &digest))
-		require.EqualValues(t, revision, active, "the document's trust rules are active")
-		require.NotNil(t, digest)
 	})
 
 	t.Run("OR-J32-S22/a-hosted-products-wallet-reads-and-removes-a-customers-cards-and-reads-its-invoice-receipt", func(t *testing.T) {
@@ -205,26 +208,32 @@ func TestServerOperations(t *testing.T) {
 
 		// The customer pays an invoice with a pay key.
 		price := hostProduct(t, w.alpha, "wallet-pass")
-		invoice, err := w.alpha.Invoices().Create(t.Context(), "wallet-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		invoice, err := w.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("wallet-invoice"))
 		require.NoError(t, err)
-		pay, err := json.Marshal(billing.PayParams{ExpectedTotal: 10_000_000, Reusable: ptr(true),
+		pay, err := json.Marshal(billing.PayParams{ExpectedTotal: decUSD(10_000_000), Reusable: ptr(true),
 			Payment: billing.PaymentParams{Token: gateway.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}})
 		require.NoError(t, err)
 		status, _, body := w.exchange(t, http.MethodPost, "/__mapped/alpha/me/invoices/"+invoice.ID.String()+"/pay", w.AliceToken, pay,
 			map[string]string{"Content-Type": "application/json", "Idempotency-Key": "wallet-pay"})
 		require.Equal(t, http.StatusOK, status, string(body))
 
-		var receipt billing.Collection
+		var receipt billing.PaymentIntent
 		code, _ := w.serverCall(t, "wallet-receipt", "alpha", "", walletCall{Invoice: invoice.ID, Key: "wallet-pay"}, &receipt)
 		require.Empty(t, code)
-		require.Equal(t, billing.CollectionSucceeded, receipt.Status)
+		require.Equal(t, billing.PaymentIntentSucceeded, receipt.Status)
 		require.NotNil(t, receipt.InvoiceID)
 		require.Equal(t, invoice.ID, *receipt.InvoiceID)
 		require.Equal(t, customer, receipt.CustomerID)
 		require.Equal(t, psp.ID, receipt.PSPID)
-		require.EqualValues(t, 10_000_000, receipt.Amount)
+		require.Equal(t, decUSD(10_000_000), receipt.Amount)
 		require.NotNil(t, receipt.PaymentID)
-		overHTTP, err := invoke[*billing.Collection](t.Context(), w.alpha, "GetInvoiceCollection", "wallet-pay", invoice.ID)
+		readCustomer, err := w.alpha.Customers().Get(t.Context(), customer)
+		require.NoError(t, err)
+		require.Len(t, readCustomer.PaymentSummaries, 1)
+		require.Equal(t, catalog.Currency("USD"), readCustomer.PaymentSummaries[0].Currency)
+		require.Equal(t, decUSD(10_000_000), readCustomer.PaymentSummaries[0].NetPaidAmount)
+		require.NotNil(t, readCustomer.PaymentSummaries[0].FirstPaidAt)
+		overHTTP, err := invoke[*billing.PaymentIntent](t.Context(), w.alpha, "GetInvoicePaymentIntent", invoice.ID, billing.GetPaymentIntentParams{IdempotencyKey: "wallet-pay"})
 		require.NoError(t, err)
 		require.Equal(t, *overHTTP, receipt, "the server answers the route's receipt")
 		code, status = w.serverCall(t, "wallet-receipt", "alpha", "", walletCall{Invoice: invoice.ID, Key: "another-pay"}, nil)

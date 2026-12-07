@@ -43,7 +43,7 @@ type MethodDeletePayload struct {
 
 // DecodeMethodDelete validates and decodes a Basis Theory or platform card
 // removal intent.
-func DecodeMethodDelete(in gen.BillingProviderIntent) (MethodDeletePayload, error) {
+func DecodeMethodDelete(in gen.BillingAction) (MethodDeletePayload, error) {
 	var p MethodDeletePayload
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
 		return p, err
@@ -99,21 +99,21 @@ func (*MethodDeleteAdapter) Rails() []string {
 
 func (*MethodDeleteAdapter) Refuse(context.Context, *models.PaymentMethod) error { return nil }
 
-func (*MethodDeleteAdapter) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
+func (*MethodDeleteAdapter) CheckRelevance(context.Context, gen.BillingAction) (intents.Relevance, error) {
 	return intents.StillRelevant(), nil
 }
 
-func (*MethodDeleteAdapter) ValidateRequest(in gen.BillingProviderIntent) error {
+func (*MethodDeleteAdapter) ValidateRequest(in gen.BillingAction) error {
 	_, err := DecodeMethodDelete(in)
 	return err
 }
 
-func (*MethodDeleteAdapter) MatchesCard(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool {
+func (*MethodDeleteAdapter) MatchesCard(in gen.BillingAction, pm *models.PaymentMethod) bool {
 	p, err := DecodeMethodDelete(in)
 	return err == nil && p.PaymentMethodID == pm.ID && p.CustomerID == pm.CustomerID
 }
 
-func (*MethodDeleteAdapter) TargetCard(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, bool) {
+func (*MethodDeleteAdapter) TargetCard(in gen.BillingAction) (uuid.UUID, uuid.UUID, bool) {
 	p, err := DecodeMethodDelete(in)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, false
@@ -121,7 +121,7 @@ func (*MethodDeleteAdapter) TargetCard(in gen.BillingProviderIntent) (uuid.UUID,
 	return p.PaymentMethodID, p.CustomerID, true
 }
 
-func (*MethodDeleteAdapter) ValidateArchived(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
+func (*MethodDeleteAdapter) ValidateArchived(in gen.BillingAction) (uuid.UUID, uuid.UUID, error) {
 	invalid := errors.New("invalid terminal payment-method deletion")
 	p, err := DecodeMethodDelete(in)
 	if err != nil {
@@ -137,16 +137,16 @@ func (*MethodDeleteAdapter) ValidateArchived(in gen.BillingProviderIntent) (uuid
 	return p.PaymentMethodID, p.CustomerID, nil
 }
 
-func (h *MethodDeleteAdapter) Verify(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *MethodDeleteAdapter) Verify(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	return h.resolve(ctx, in, false)
 }
 
-func (h *MethodDeleteAdapter) Execute(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *MethodDeleteAdapter) Execute(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	return h.resolve(ctx, in, true)
 }
 
-func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, pm *models.PaymentMethod) (gen.BillingProviderIntent, error) {
-	var operation gen.BillingProviderIntent
+func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, pm *models.PaymentMethod) (gen.BillingAction, error) {
+	var operation gen.BillingAction
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return operation, err
@@ -244,7 +244,7 @@ func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, p
 	return operation, err
 }
 
-func (h *MethodDeleteAdapter) checkRemoval(ctx context.Context, in gen.BillingProviderIntent, p MethodDeletePayload) error {
+func (h *MethodDeleteAdapter) checkRemoval(ctx context.Context, in gen.BillingAction, p MethodDeletePayload) error {
 	return h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.CustomerID}); err != nil {
@@ -272,7 +272,7 @@ func (h *MethodDeleteAdapter) checkRemoval(ctx context.Context, in gen.BillingPr
 	})
 }
 
-func (h *MethodDeleteAdapter) resolve(ctx context.Context, in gen.BillingProviderIntent, execute bool) intents.Outcome {
+func (h *MethodDeleteAdapter) resolve(ctx context.Context, in gen.BillingAction, execute bool) intents.Outcome {
 	current, err := intents.NewStore(h.DB).Get(ctx, in.ID)
 	if err != nil {
 		return intents.Ambiguous("cannot load accepted platform card removal")
@@ -344,7 +344,7 @@ func deletionEvidence(p MethodDeletePayload) map[string]any {
 	return map[string]any{"verified_absent": true, "vendor_method_id": p.Instrument.RailMethodRef}
 }
 
-func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingProviderIntent, p MethodDeletePayload) error {
+func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingAction, p MethodDeletePayload) error {
 	ctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
 	return h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -366,6 +366,16 @@ func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingProvid
 		if current.Status == intents.StatusSucceeded {
 			return nil
 		}
+		if current.Status != intents.StatusInFlight && current.Status != intents.StatusUnknownNeedsVerify {
+			return intents.ErrClaimLost
+		}
+		claimToken, err := intents.ClaimTokenForRow(ctx, in)
+		if err != nil {
+			return err
+		}
+		if current.ClaimToken != claimToken {
+			return intents.ErrClaimLost
+		}
 		method, err := q.LockPaymentMethodForCustodyRemap(ctx, gen.LockPaymentMethodForCustodyRemapParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID})
 		if err != nil {
 			return err
@@ -380,12 +390,12 @@ func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingProvid
 		if err != nil {
 			return err
 		}
-		n, err := q.CompleteCustodianMethodDelete(ctx, gen.CompleteCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID, Evidence: evidence, Now: h.Clock.Now()})
+		n, err := q.CompleteCustodianMethodDelete(ctx, gen.CompleteCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID, ClaimToken: claimToken, Evidence: evidence, Now: h.Clock.Now()})
 		if err != nil {
 			return err
 		}
 		if n != 1 {
-			return payments.ErrPaymentMethodDeleteUnsafe
+			return intents.ErrClaimLost
 		}
 		return intents.FinishIntentActionTx(ctx, tx, in, destructive.OutcomeSucceeded)
 	})

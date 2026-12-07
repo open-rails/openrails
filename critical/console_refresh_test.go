@@ -41,7 +41,7 @@ func TestConsoleRefresh(t *testing.T) {
 		counts := consoleBrowser(t, s.a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
 			"console-dashboard-reads-each-figure-once")
 		t.Logf("dashboard metrics requests: %d", counts["POST /v1/metrics/batch"])
-		require.Equal(t, 1, counts["GET /v1/metrics/dashboard"], "the layout is read once")
+		require.Equal(t, 1, counts["GET /v1/dashboard"], "the layout is read once")
 		require.Empty(t, writes(counts), "opening the dashboard writes nothing")
 	})
 
@@ -92,7 +92,7 @@ func TestConsoleRefresh(t *testing.T) {
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "open": before}, nil, "console-bell-reads-when-opened-and-on-navigation")
 		resolved := 0
 		for k, n := range counts {
-			if strings.HasPrefix(k, "POST /v1/merchant/incidents/") && strings.HasSuffix(k, "/resolve") {
+			if strings.HasPrefix(k, "POST /v1/incidents/") && strings.HasSuffix(k, "/resolve") {
 				resolved += n
 			}
 		}
@@ -111,7 +111,7 @@ func TestConsoleRefresh(t *testing.T) {
 		counts := consoleBrowser(t, iw.authorityWorld,
 			map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, iw.authorityWorld)}, "import": imp.ID.String()},
 			nil, "console-import-polls-stop-after-a-failed-read")
-		require.NotZero(t, counts["GET /v1/merchant/psp-imports/"+imp.ID.String()])
+		require.NotZero(t, counts["GET /v1/psp-imports/"+imp.ID.String()])
 		require.Empty(t, writes(counts), "reading the import writes nothing")
 	})
 }
@@ -124,7 +124,7 @@ func twoProductConsole(t *testing.T) (*authorityWorld, map[string]any) {
 	t.Helper()
 	a, p := newPaymentWorld(t)
 	monthly := func(amount int64) billing.CreatePriceParams {
-		return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalMonths: ptr(1)}}
+		return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), BillingIntervalMonths: ptr(1)}}
 	}
 	gold, silver := mrrPlan(t, a.alpha, "Gold", monthly(20_000_000)), mrrPlan(t, a.alpha, "Silver", monthly(13_000_000))
 	buyAs(t, a, p, a.aliceToken, gold, 20_000_000, "picker-alice-gold")

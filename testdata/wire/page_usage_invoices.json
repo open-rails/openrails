@@ -10,7 +10,7 @@
       "source": null,
       "number": null,
       "currency": "USD",
-      "total": "9223372036854775807",
+      "total": "9223372036854.775807",
       "lines": [
         {
           "id": "il_99999999-9999-4999-8999-999999999997",
@@ -19,8 +19,8 @@
           "source": "metered:tokens",
           "description": "tokens",
           "quantity": 1,
-          "unit_amount": "9223372036854775807",
-          "amount": "9223372036854775807",
+          "unit_amount": "9223372036854.775807",
+          "amount": "9223372036854.775807",
           "ownership": null,
           "billing_interval_hours": null,
           "access_duration_hours": null,
@@ -48,7 +48,7 @@
         "period_ends_at": "2026-09-16T00:00:00.123456789Z",
         "due_at": "2026-09-16T00:00:00.123456789Z",
         "amount_paid": "0",
-        "amount_due": "9223372036854775807",
+        "amount_due": "9223372036854.775807",
         "collection_method": "charge_automatically",
         "next_collection_attempt_at": null,
         "po_number": null,

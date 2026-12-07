@@ -23,9 +23,9 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
           AND sc.kind NOT IN ('terms', 'pending_change')
     )
     OR EXISTS (
-        SELECT 1 FROM billing.provider_intents ca
+        SELECT 1 FROM billing.payment_collections ca
         WHERE ca.merchant_id = m.id
-          AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
+          AND ca.status = 'expired' AND ca.collection_type IN ('stripe_checkout', 'solana_pay')
           AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
           AND ca.expires_at < sqlc.arg(abandoned_collection_cutoff)::timestamptz
           AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
@@ -33,11 +33,15 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
     OR EXISTS (
         SELECT 1 FROM billing.checkout_sessions c
         WHERE c.merchant_id = m.id
-          AND c.status = 'expired' AND c.payment_id IS NULL AND c.operation_id IS NULL
+          AND c.status = 'expired' AND c.payment_id IS NULL AND c.collection_id IS NULL
           AND c.expired_at < sqlc.arg(abandoned_checkout_cutoff)::timestamptz
           AND NOT EXISTS (
-              SELECT 1 FROM billing.provider_intents ca
+              SELECT 1 FROM billing.payment_collections ca
               WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.discount_redemptions dr
+              WHERE dr.merchant_id = c.merchant_id AND dr.checkout_session_id = c.id
           )
     )
     OR EXISTS (
@@ -50,9 +54,9 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
           AND GREATEST(rf.resolved_at, rf.last_seen_at) < sqlc.arg(incident_cutoff)::timestamptz
     )
     OR EXISTS (
-        SELECT 1 FROM billing.provider_intents pi
+        SELECT 1 FROM billing.actions pi
         WHERE pi.merchant_id = m.id
-          AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
+          AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
           AND pi.intent_type IN ('provider_cancel', 'stripe_resume_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
           AND pi.updated_at < sqlc.arg(provider_write_cutoff)::timestamptz
     )
@@ -73,6 +77,17 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
         SELECT 1 FROM billing.usage_totals ut
         WHERE ut.merchant_id = m.id
           AND ut.period_starts_at < sqlc.arg(usage_totals_cutoff)::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.webhook_deliveries wd
+        WHERE wd.merchant_id = m.id
+          AND wd.created_at < sqlc.arg(webhook_delivery_cutoff)::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.webhook_endpoints wep
+        WHERE wep.merchant_id = m.id
+          AND wep.deleted_at IS NOT NULL
+          AND wep.deleted_at < sqlc.arg(webhook_delivery_cutoff)::timestamptz
     )
   )
 ORDER BY m.id
@@ -132,12 +147,12 @@ WHERE merchant_id IS NULL
 -- CCBill FlexForm link never expires: a sale on it can come any time, so its
 -- collection is kept for it.
 -- name: DeleteAbandonedCollectionsBefore :execrows
-DELETE FROM billing.provider_intents
+DELETE FROM billing.payment_collections
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
-    SELECT ca.id FROM billing.provider_intents ca
+    SELECT ca.id FROM billing.payment_collections ca
     WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
+      AND ca.status = 'expired' AND ca.collection_type IN ('stripe_checkout', 'solana_pay')
       AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
       AND ca.expires_at < sqlc.arg(cutoff)::timestamptz
       AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
@@ -145,16 +160,16 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     LIMIT sqlc.arg(row_limit)::int
 );
 
--- Finished intents that only carried an instruction to a provider. An intent
+-- Finished actions that only carried an instruction to a provider. An action
 -- that moved or refused money, enrolled a membership or erased a card is the
 -- record of that: it is not one of these types and is never deleted here.
 -- name: DeleteFinishedOutboxIntentsBefore :execrows
-DELETE FROM billing.provider_intents
+DELETE FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
-    SELECT pi.id FROM billing.provider_intents pi
+    SELECT pi.id FROM billing.actions pi
     WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
+      AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
       AND pi.intent_type IN ('provider_cancel', 'stripe_resume_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
       AND pi.updated_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY pi.updated_at
@@ -206,3 +221,31 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND (body ? 'event' OR body ? 't
   AND last_seen_at < sqlc.arg(cutoff)::timestamptz
 ORDER BY last_seen_at
 LIMIT sqlc.arg(row_limit)::int;
+
+-- Outbound webhook delivery records past their 90-day retention.
+-- name: DeleteWebhookDeliveriesBefore :execrows
+DELETE FROM billing.webhook_deliveries wd
+WHERE (wd.merchant_id, wd.id) IN (
+    SELECT e.merchant_id, e.id
+    FROM billing.webhook_deliveries e
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND e.created_at < sqlc.arg(cutoff)::timestamptz
+    ORDER BY e.created_at
+    LIMIT sqlc.arg(row_limit)::int
+    FOR UPDATE SKIP LOCKED
+);
+
+-- Soft-deleted outbound webhook endpoints past their 90-day retention
+-- (ON DELETE CASCADE removes any remaining deliveries of those endpoints).
+-- name: DeleteSoftDeletedWebhookEndpointsBefore :execrows
+DELETE FROM billing.webhook_endpoints wep
+WHERE (wep.merchant_id, wep.id) IN (
+    SELECT e.merchant_id, e.id
+    FROM billing.webhook_endpoints e
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND e.deleted_at IS NOT NULL
+      AND e.deleted_at < sqlc.arg(cutoff)::timestamptz
+    ORDER BY e.deleted_at
+    LIMIT sqlc.arg(row_limit)::int
+    FOR UPDATE SKIP LOCKED
+);

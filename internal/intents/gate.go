@@ -3,37 +3,17 @@ package intents
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/holds"
-	"github.com/open-rails/openrails/internal/incidents"
 )
-
-// RebillHold is the park of a charge its merchant's rebill brake holds: one
-// OpenRails initiates (system origin) waits on the held rebills; one its
-// customer started, or a person approved, never does. held is false when it
-// may run.
-func RebillHold(ctx context.Context, view controls.View, in gen.BillingProviderIntent) (out Outcome, held bool) {
-	if ActingOrigin(in) != OriginSystem {
-		return Outcome{}, false
-	}
-	c, err := view.Get(ctx, in.MerchantID)
-	switch {
-	case err != nil:
-		return Parked("rebills wait: " + err.Error()), true
-	case c.RebillsHeld:
-		return Blocked(holds.Control(in.MerchantID, incidents.ControlRebills, controls.RebillsHeldReason(c))), true
-	}
-	return Outcome{}, false
-}
 
 // ActingOrigin is the origin an intent's gates read: a person's approval of a
 // waiting system intent makes it that person's request.
-func ActingOrigin(in gen.BillingProviderIntent) Origin {
+func ActingOrigin(in gen.BillingAction) Origin {
 	if Origin(in.Origin) == OriginSystem && in.ApprovedAt != nil {
 		return OriginAdmin
 	}
@@ -45,12 +25,12 @@ func ActingOrigin(in gen.BillingProviderIntent) Origin {
 type ModeView = controls.Reader
 
 // Work is in as the gate asks of it (holds.Check): a provider write, its PSP,
-// whether it is the system's own, a rebill, a write the merchant's
-// destructive arming holds, and the breaker class it spends from.
-func Work(ctx context.Context, in gen.BillingProviderIntent) holds.Work {
+// whether it is the system's own, a write the merchant's destructive arming
+// holds, and the breaker class it spends from.
+func Work(ctx context.Context, in gen.BillingAction) holds.Work {
 	system := ActingOrigin(in) == OriginSystem
 	w := holds.Work{Merchant: in.MerchantID, Write: true, PSP: in.PspID, System: system,
-		Rebill: slices.Contains(RebillTypes(), in.IntentType), Armed: WaitsOnArming(in) && !requestedPaymentMethodDelete(ctx, in)}
+		Armed: WaitsOnArming(in) && !requestedPaymentMethodDelete(ctx, in)}
 	if IsIrreversibleIntentType(in.IntentType) {
 		w.Breaker = string(writeSpend(in).Class)
 	}

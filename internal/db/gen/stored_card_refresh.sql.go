@@ -35,7 +35,7 @@ SELECT DISTINCT s.merchant_id FROM billing.subscriptions s
 LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
  AND pm.id = COALESCE(s.payment_method_id, cu.default_payment_method_id)
-WHERE s.status = 'active' AND s.deleted_at IS NULL
+WHERE s.status = 'active' AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
   AND s.current_period_ends_at > $1::timestamptz AND s.current_period_ends_at <= $2::timestamptz
   AND pm.status = 'active' AND pm.card_exp_year IS NOT NULL AND pm.card_exp_month IS NOT NULL
   AND (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
@@ -83,7 +83,7 @@ SELECT s.id FROM billing.subscriptions s
 LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
  AND pm.id = COALESCE(s.payment_method_id, cu.default_payment_method_id)
-WHERE s.merchant_id = $1::uuid AND s.status = 'active' AND s.deleted_at IS NULL
+WHERE s.merchant_id = $1::uuid AND s.status = 'active' AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
   AND s.current_period_ends_at > $2::timestamptz AND s.current_period_ends_at <= $3::timestamptz
   AND pm.status = 'active' AND pm.card_exp_year IS NOT NULL AND pm.card_exp_month IS NOT NULL
   AND (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
@@ -230,7 +230,7 @@ WHERE v.merchant_id = $2::uuid AND v.key = $3::text
       LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
       WHERE s.merchant_id = pm.merchant_id AND s.customer_id = pm.customer_id
         AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = pm.id
-        AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method')
+        AND s.deleted_at IS NULL AND NOT s.cancel_at_period_end AND s.status IN ('active', 'past_due', 'awaiting_method')
         AND s.current_period_ends_at IS NOT NULL)
 ORDER BY pm.id
 LIMIT $6::int
@@ -326,7 +326,7 @@ JOIN billing.subscriptions s ON s.merchant_id = pm.merchant_id AND s.customer_id
 LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 WHERE pm.merchant_id = $1::uuid AND pm.id = $2::uuid
   AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = pm.id
-  AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method')
+  AND s.deleted_at IS NULL AND NOT s.cancel_at_period_end AND s.status IN ('active', 'past_due', 'awaiting_method')
   AND s.current_period_ends_at IS NOT NULL
 ORDER BY s.current_period_ends_at
 LIMIT 1

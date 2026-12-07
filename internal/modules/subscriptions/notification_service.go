@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // AccessEndedLookback bounds access-ended notices: a close older than this is
@@ -62,24 +63,57 @@ func CreateNotificationIfAbsent(ctx context.Context, database *db.DB, notificati
 	})
 }
 
-// RecordAccessEnded records the customer's access-ended notice once per product and close.
+// RecordAccessEnded records the customer's access-ended notice once per product and close,
+// and emits subscription.ended for the named subscription when it is canceled.
 func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID, product billing.ProductID, subscription billing.SubscriptionID, closedAt, now time.Time, source string) error {
 	if closedAt.Before(now.Add(-AccessEndedLookback)) {
 		return nil
 	}
-	return CreateNotificationIfAbsent(ctx, database, &models.NotificationEvent{
-		ID:         uuidutil.DerivedV7(closedAt, customer, "access-ended:"+product.String()+":"+closedAt.Format(time.RFC3339Nano)),
-		CustomerID: customer,
-		EventType:  models.NotificationPremiumEnded,
-		CreatedAt:  now,
-		Data: billing.NotificationData{
-			Reason:         string(PremiumEndReasonAccessEnded),
-			EndedAt:        &closedAt,
-			AccessEnded:    true,
-			ProductID:      product,
-			Source:         source,
-			SubscriptionID: subscription,
-		},
+	return database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return err
+		}
+		q := txdb.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customer}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		already, err := q.SubscriptionEndedNotificationExistsSince(ctx, gen.SubscriptionEndedNotificationExistsSinceParams{
+			MerchantID: mid.UUID(), CustomerID: customer, ProductID: product.String(), Since: closedAt,
+		})
+		if err != nil {
+			return err
+		}
+		if !already {
+			if err := CreateNotificationIfAbsent(ctx, txdb, &models.NotificationEvent{
+				ID:         uuidutil.DerivedV7(closedAt, customer, "access-ended:"+product.String()+":"+closedAt.Format(time.RFC3339Nano)),
+				CustomerID: customer,
+				EventType:  models.NotificationSubscriptionEnded,
+				CreatedAt:  now,
+				Data: models.NotificationData{
+					Reason:         string(SubscriptionEndReasonAccessEnded),
+					EndedAt:        &closedAt,
+					AccessEnded:    true,
+					ProductID:      product,
+					Source:         source,
+					SubscriptionID: subscription,
+				},
+			}); err != nil {
+				return err
+			}
+		}
+		if subscription.IsZero() {
+			return nil
+		}
+		sub, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: subscription.UUID()})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return subscriptionlog.RecordEnded(ctx, q, &sub, closedAt)
 	})
 }
 
@@ -112,7 +146,7 @@ func buildNotificationFact(ctx context.Context, database *db.DB, notification *m
 // in the same transaction. A canceled renewal cannot claim that retained paid
 // access ended.
 func qualifyMembershipAccessNotification(ctx context.Context, database *db.DB, n *models.NotificationEvent) error {
-	if n.EventType != models.NotificationPremiumEnded || n.Data.SubscriptionID.IsZero() {
+	if n.EventType != models.NotificationSubscriptionEnded || n.Data.SubscriptionID.IsZero() {
 		return nil
 	}
 	if n.CreatedAt.IsZero() {

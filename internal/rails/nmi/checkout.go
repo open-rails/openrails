@@ -101,8 +101,9 @@ func (r *Rail) ProxyTarget(ctx context.Context, target rails.PSPTarget) (rails.P
 	}, nil
 }
 
-// SubmitCardSale submits one direct NMI sale (token or saved vault card).
+// SubmitCardSale submits one direct NMI sale (token, raw card, or saved vault card).
 func (r *Rail) SubmitCardSale(ctx context.Context, target rails.PSPTarget, params rails.CardSaleParams) (rails.CardSaleResult, error) {
+	defer params.Card.Zero()
 	scope, err := r.resolveScope(ctx, target)
 	if err != nil {
 		return rails.CardSaleResult{}, err
@@ -117,6 +118,7 @@ func (r *Rail) SubmitCardSale(ctx context.Context, target rails.PSPTarget, param
 	}
 	saleParams := nmiint.SaleParams{
 		PaymentToken:     strings.TrimSpace(params.PaymentToken),
+		Card:             params.Card,
 		CustomerVaultID:  strings.TrimSpace(params.CustomerRef),
 		BillingID:        strings.TrimSpace(params.MethodRef),
 		Amount:           params.AmountMinor,
@@ -257,14 +259,13 @@ func (r *Rail) ScanRemoteSubscriptions(ctx context.Context, target rails.PSPTarg
 	if err != nil {
 		return nil, err
 	}
+	return scanRemoteSubscriptions(ctx, client, customerRef, planID)
+}
+
+func scanRemoteSubscriptions(ctx context.Context, client *nmiint.NMIClient, customerRef, planID string) ([]rails.RemoteSubscriptionMatch, error) {
 	var out []rails.RemoteSubscriptionMatch
-	cursor := ""
-	for page := 0; page < 200; page++ {
-		res, err := client.ListSubscriptionsPage(ctx, cursor, 100)
-		if err != nil {
-			return nil, err
-		}
-		for _, s := range res.Subscriptions {
+	if err := client.PageSubscriptions(ctx, func(page []nmiint.V5Subscription) error {
+		for _, s := range page {
 			if strings.TrimSpace(s.CustomerVaultID) != customerRef {
 				continue
 			}
@@ -281,10 +282,9 @@ func (r *Rail) ScanRemoteSubscriptions(ctx context.Context, target rails.PSPTarg
 				PlanID:          pid,
 			})
 		}
-		if !res.HasMore || res.NextCursor == "" {
-			break
-		}
-		cursor = string(res.NextCursor)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

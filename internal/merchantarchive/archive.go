@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 type Result struct {
@@ -313,6 +312,12 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := validateRestoredState(ctx, tx, id); err != nil {
 			return err
 		}
+		if err := refuseNumbersPastCounter(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := refuseCreditNoteNumbersPastSequence(ctx, tx, id); err != nil {
+			return err
+		}
 		if err := validateRetainedOperations(ctx, tx, id, "invalid_artifact"); err != nil {
 			return err
 		}
@@ -360,15 +365,7 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := landReadonly(ctx, q, id, restoreNow); err != nil {
 			return err
 		}
-		// The archive carries no payment rollups: they are rebuilt from the
-		// payments it restored. Balances are proved at commit.
-		if err := payments.RebuildPaymentLog(ctx, q, id.UUID(), restoreNow); err != nil {
-			return err
-		}
-		if err := finishRestore(ctx, q, id, receipt, info.Digest, info.Rows); err != nil {
-			return err
-		}
-		return restartInvoiceNumbers(ctx, tx, q, id)
+		return finishRestore(ctx, q, id, receipt, info.Digest, info.Rows)
 	})
 	if err != nil {
 		if cleanupErr := usage.discard(ctx, database, id); cleanupErr != nil {

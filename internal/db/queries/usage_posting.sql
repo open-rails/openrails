@@ -17,6 +17,19 @@ ORDER BY m.customer_id, m.currency
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
     post_due_at = LEAST(u.post_due_at, EXCLUDED.post_due_at), post_checked_at = NULL, updated_at = EXCLUDED.updated_at;
 
+-- name: QueueUsagePostingIfEarlier :exec
+-- Pre-sync account opening queues postings in (customer, currency) order,
+-- updating an existing row only when it is not queued, was marked checked, or
+-- the new due date is earlier: concurrent syncs for already-queued accounts
+-- avoid redundant row locks and heap updates.
+INSERT INTO billing.usage_accounts AS u (merchant_id, customer_id, currency, post_due_at, created_at, updated_at)
+SELECT sqlc.arg(merchant_id)::uuid, m.customer_id, m.currency, m.due_at, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(currencies)::text[], sqlc.arg(due_ats)::timestamptz[]) AS m(customer_id, currency, due_at)
+ORDER BY m.customer_id, m.currency
+ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
+    post_due_at = LEAST(u.post_due_at, EXCLUDED.post_due_at), post_checked_at = NULL, updated_at = EXCLUDED.updated_at
+WHERE u.post_due_at IS NULL OR u.post_checked_at IS NOT NULL OR EXCLUDED.post_due_at < u.post_due_at;
+
 -- name: ShareUsagePosting :many
 -- A sync's hold on its queued accounts, taken in (customer, currency) order
 -- before the event store takes its usage and kept until it commits: a
@@ -41,13 +54,6 @@ FOR UPDATE;
 SELECT post_due_at::timestamptz AS due_at FROM billing.usage_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
   AND post_due_at IS NOT NULL;
-
--- name: GetPendingUsagePosting :one
--- When an account's queued usage is due to post, unless a posting found
--- nothing pending (checked).
-SELECT post_due_at::timestamptz AS due_at FROM billing.usage_accounts
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND post_due_at IS NOT NULL AND post_checked_at IS NULL;
 
 -- name: SetUsagePostingDue :exec
 -- NULL dequeues the account: nothing is left to post. checked_at is when a
@@ -127,9 +133,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND post_due_at IS NOT NULL
 ORDER BY customer_id, currency;
 
 -- name: ListCustomersUsageAccounts :many
--- The customers' usage accounts in every currency: the units whose
--- shortfalls a real currency's line is shared with, and those a customer has
--- a balance line in without a wallet.
+-- The customers' usage accounts in every currency: currencies with recorded or
+-- pending usage even before a wallet or receivable row opens.
 SELECT customer_id, currency FROM billing.usage_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
 ORDER BY customer_id, currency;

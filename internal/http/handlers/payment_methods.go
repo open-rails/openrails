@@ -32,6 +32,7 @@ import (
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/rails"
 	billingservice "github.com/open-rails/openrails/internal/service"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 const createPaymentMethodTimeout = 28 * time.Second
@@ -93,7 +94,7 @@ func listPaymentMethods(r *httprequest.Request, customer billing.CustomerID, end
 	if _, ok := paymentpage.FromContext(r.Request.Context()); ok {
 		out = paymentpage.SavedCards(out)
 	}
-	r.SuccessJSON(billing.ListPage[billing.PaymentMethod]{Items: out, Next: methods.Next})
+	r.SuccessJSON(billing.ListPage[billing.PaymentMethod]{Items: out, HasMore: methods.HasMore, Next: methods.Next})
 }
 
 // CreatePaymentMethod (POST /me/payment-methods) saves a card with a PSP in
@@ -107,11 +108,17 @@ func CreatePaymentMethod(r *httprequest.Request) {
 		return
 	}
 	var req billing.CreatePaymentMethodParams
+	defer func() { req.Card.Zero() }()
 	if !r.BindJSON(&req) {
 		return
 	}
-	defer req.Card.Zero()
-	if refuseCardNumber(r, req) || refuseBlockedCardAttempt(r, user.ID, false) {
+	if refuseCardNumber(r, req) {
+		return
+	}
+	if req.Card != nil && !cardFieldAdmitted(r, req.Card, strings.TrimSpace(req.Token) != "") {
+		return
+	}
+	if refuseBlockedCardAttempt(r, user.ID, false) {
 		return
 	}
 	key := strings.TrimSpace(r.Header("Idempotency-Key"))
@@ -144,12 +151,22 @@ type savedCardReplay struct {
 // savedOnce saves the card under its customer's key: a saved card is
 // answered again; a refusal, or a card still awaiting the bank, runs again.
 func savedOnce(r *httprequest.Request, user *checkout.CustomerIdentity, req billing.CreatePaymentMethodParams, key string) {
+	var cardDisplay *models.Card
+	if req.Card != nil {
+		month, year := req.Card.ExpiryMonthYear()
+		cardDisplay = &models.Card{
+			Brand:    req.Card.Brand(),
+			Last4:    req.Card.LastFour(),
+			ExpMonth: month,
+			ExpYear:  year,
+		}
+	}
 	terms, err := json.Marshal(struct {
 		PSPID          billing.PSPID           `json:"psp_id"`
 		Token          string                  `json:"token"`
-		Card           bool                    `json:"card"`
+		Card           *models.Card            `json:"card,omitempty"`
 		BillingDetails *billing.BillingDetails `json:"billing_details"`
-	}{req.PSPID, strings.TrimSpace(req.Token), req.Card != nil, req.BillingDetails})
+	}{req.PSPID, strings.TrimSpace(req.Token), cardDisplay, req.BillingDetails})
 	if err != nil {
 		r.InternalError("encode card save", err)
 		return
@@ -230,12 +247,16 @@ func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, 
 			vault = &custodian
 			vaultDesc, _ = custodians.DescriptorOf(custodian.Kind)
 		}
+		if vault != nil && req.Card != nil {
+			r.APIError(api.Coded(billing.CodeInvalidParam, "direct card pass-through is not supported on a custodial PSP").WithParam("card"))
+			return
+		}
 		if vault != nil && !vault.Archived && vaultDesc.CaptureMode == custodians.CaptureTokenIntent {
 			if !found || psp.Archived || !vaultDesc.SupportsRail(models.Rail(psp.Rail)) {
 				r.APIError(api.Coded(billing.CodeInvalidParam, "card setup through a token vault requires an available NMI PSP").WithParam("psp_id"))
 				return
 			}
-			if r.State.PurchaseService == nil {
+			if r.State.Collector == nil {
 				r.ErrorCode(billing.CodeServiceUnavailable, "card capture unavailable")
 				return
 			}
@@ -244,24 +265,24 @@ func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, 
 			}
 			ctx, cancel := r.Budget(createPaymentMethodTimeout)
 			defer cancel()
-			saved, err := r.State.PurchaseService.SaveTokenVaultCard(db.WithCustodianID(ctx, vault.ID), req, user)
+			saved, err := r.State.Collector.SaveTokenVaultCard(db.WithCustodianID(ctx, vault.ID), req, user)
 			writeSavedCard(r, user, http.StatusCreated, saved, err)
 			return
 		}
 		if vault != nil && vaultDesc.CaptureMode == custodians.CaptureSession {
-			if r.State.CollectionService == nil {
+			if r.State.Collector == nil {
 				r.ErrorCode(billing.CodeServiceUnavailable, "card capture unavailable")
 				return
 			}
 			ctx, cancel := r.Budget(createPaymentMethodTimeout)
 			defer cancel()
-			saved, err := r.State.CollectionService.SaveCustodianCard(ctx, req, r.Header("Idempotency-Key"), user, billingDetailsInput(req.BillingDetails).stored())
+			saved, err := r.State.Collector.SaveCustodianCard(ctx, req, r.Header("Idempotency-Key"), user, billingDetailsInput(req.BillingDetails).stored())
 			writeSavedCard(r, user, http.StatusCreated, saved, err)
 			return
 		}
 	}
 	if req.Card != nil {
-		if !cardFieldAdmitted(r, strings.TrimSpace(req.Token) != "") {
+		if !cardFieldAdmitted(r, req.Card, strings.TrimSpace(req.Token) != "") {
 			return
 		}
 	} else if strings.TrimSpace(req.Token) == "" {
@@ -324,6 +345,14 @@ func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, 
 			return
 		case writeCardEntryError(r, err):
 			return
+		default:
+			var appErr *apperr.Error
+			if errors.As(err, &appErr) {
+				if out := Refusal(err); out != nil {
+					r.APIError(out)
+					return
+				}
+			}
 		}
 		if ambiguous := createPaymentMethodProviderError(err); ambiguous != nil {
 			r.APIError(ambiguous)
@@ -356,13 +385,13 @@ func pspRail(r *httprequest.Request, merchantID, pspID uuid.UUID) string {
 
 // saveStripeCard saves a card the page's Stripe fields tokenized.
 func saveStripeCard(r *httprequest.Request, user *checkout.CustomerIdentity, psp uuid.UUID, token string) {
-	if r.State.Rails == nil || r.State.PurchaseService == nil {
+	if r.State.Rails == nil || r.State.Collector == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "Stripe card save unavailable")
 		return
 	}
 	ctx, cancel := r.Budget(createPaymentMethodTimeout)
 	defer cancel()
-	saved, err := r.State.PurchaseService.SaveStripeCard(ctx, psp, token, user, r.State.Rails)
+	saved, err := r.State.Collector.SaveStripeCard(ctx, psp, token, user, r.State.Rails)
 	writeSavedCard(r, user, http.StatusCreated, saved, err)
 }
 
@@ -389,13 +418,13 @@ func ConfirmPaymentMethod(r *httprequest.Request) {
 		return
 	}
 	if desc, ok := custodians.DescriptorOf(method.Custodian); ok && desc.CaptureMode == custodians.CaptureSession {
-		if r.State.CollectionService == nil {
+		if r.State.Collector == nil {
 			r.ErrorCode(billing.CodeServiceUnavailable, "card capture unavailable")
 			return
 		}
 		ctx, cancel := r.Budget(createPaymentMethodTimeout)
 		defer cancel()
-		saved, err := r.State.CollectionService.ConfirmCustodianCard(ctx, id.UUID(), user, req.Capture)
+		saved, err := r.State.Collector.ConfirmCustodianCard(ctx, id.UUID(), user, req.Capture)
 		writeSavedCard(r, user, http.StatusOK, saved, err)
 		return
 	}
@@ -403,11 +432,11 @@ func ConfirmPaymentMethod(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeInvalidParam, "capture belongs to a custodian payment method")
 		return
 	}
-	if r.State.Rails == nil || r.State.PurchaseService == nil {
+	if r.State.Rails == nil || r.State.Collector == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "Stripe card save unavailable")
 		return
 	}
-	saved, err := r.State.PurchaseService.ConfirmStripeCard(r.Request.Context(), id.UUID(), user, r.State.Rails)
+	saved, err := r.State.Collector.ConfirmStripeCard(r.Request.Context(), id.UUID(), user, r.State.Rails)
 	writeSavedCard(r, user, http.StatusOK, saved, err)
 }
 
@@ -491,7 +520,7 @@ func deletePaymentMethod(r *httprequest.Request, customer billing.CustomerID) {
 		writeRefusal(r, err, "Failed to delete payment method")
 		return
 	}
-	r.Status(http.StatusNoContent)
+	r.SuccessJSON(billing.DeleteResult{ID: id.String(), Deleted: true})
 }
 
 // ownedPaymentMethod loads a method the customer owns; another customer's is

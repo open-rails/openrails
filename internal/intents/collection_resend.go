@@ -41,7 +41,7 @@ type SubmissionHistory struct {
 	Latest  time.Time
 }
 
-func LoadSubmissionHistory(in gen.BillingProviderIntent) (SubmissionHistory, error) {
+func LoadSubmissionHistory(in gen.BillingAction) (SubmissionHistory, error) {
 	raw := EvidenceString(in, "submitted_at")
 	if raw == "" {
 		return SubmissionHistory{}, errors.New("operation has no submission fence")
@@ -80,32 +80,40 @@ func (h SubmissionHistory) StripeReplaySafe(now time.Time) bool {
 
 // RecordDuplicateRefusal marks that NMI refused the charge as a duplicate of
 // a recent one. Such an operation is never resent.
-func (s *Store) RecordDuplicateRefusal(ctx context.Context, in gen.BillingProviderIntent, at time.Time) error {
-	_, err := s.RecordProgressIfAbsent(ctx, in.ID, duplicateRefusedKey, at.UTC().Format(time.RFC3339Nano))
+func (s *Store) RecordDuplicateRefusal(ctx context.Context, in gen.BillingAction, at time.Time) error {
+	status, token, err := claimForRow(ctx, in)
+	if err != nil {
+		return err
+	}
+	_, err = s.recordProgressIfAbsentWithClaim(ctx, in.ID, status, token, duplicateRefusedKey, at.UTC().Format(time.RFC3339Nano))
 	return err
 }
 
 // DuplicateRefusedAt is when NMI refused the operation as a duplicate.
-func DuplicateRefusedAt(in gen.BillingProviderIntent) (time.Time, bool) {
+func DuplicateRefusedAt(in gen.BillingAction) (time.Time, bool) {
 	at, err := time.Parse(time.RFC3339Nano, EvidenceString(in, duplicateRefusedKey))
 	return at, err == nil
 }
 
 // ArmLostSubmissionResend arms one Stripe replay of the original idempotency
 // key after its retention and observation checks.
-func (s *Store) ArmLostSubmissionResend(ctx context.Context, in gen.BillingProviderIntent, attempt int) error {
+func (s *Store) ArmLostSubmissionResend(ctx context.Context, in gen.BillingAction, attempt int) error {
 	if in.Rail != "stripe" {
 		return errors.New("only Stripe renewals support idempotent resubmission")
 	}
 	if attempt < 1 || attempt > MaxLostSubmissionResends {
 		return errors.New("resend attempt is outside the cap")
 	}
-	n, err := s.db.Gen(ctx).ArmProviderIntentResend(ctx, gen.ArmProviderIntentResendParams{ID: in.ID, MerchantID: in.MerchantID, Attempt: int32(attempt)})
+	token, err := ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return err
+	}
+	n, err := s.db.Gen(ctx).ArmProviderIntentResend(ctx, gen.ArmProviderIntentResendParams{ID: in.ID, MerchantID: in.MerchantID, Attempt: int32(attempt), ClaimToken: token})
 	if err != nil {
 		return err
 	}
 	if n != 1 {
-		return errors.New("resend arming rejected a changed or completed operation")
+		return fmt.Errorf("resend arming rejected a changed or completed operation: %w", ErrClaimLost)
 	}
 	return nil
 }
@@ -113,7 +121,7 @@ func (s *Store) ArmLostSubmissionResend(ctx context.Context, in gen.BillingProvi
 // BeginLostSubmissionResend is the fence for one armed resend. Only its
 // writer may send; a crash after it counts toward the cap. The proof it mints
 // stays bound to the operation's original fence and to this claim.
-func (s *Store) BeginLostSubmissionResend(ctx context.Context, in gen.BillingProviderIntent, attempt int, now time.Time) (CollectionNonexecutionProof, bool, error) {
+func (s *Store) BeginLostSubmissionResend(ctx context.Context, in gen.BillingAction, attempt int, now time.Time) (CollectionNonexecutionProof, bool, error) {
 	if in.Rail != "stripe" || in.IntentType != subscriptions.TypeSubscriptionCollection {
 		return CollectionNonexecutionProof{}, false, errors.New("only Stripe engine collections resend lost submissions")
 	}
@@ -124,16 +132,20 @@ func (s *Store) BeginLostSubmissionResend(ctx context.Context, in gen.BillingPro
 	if err != nil {
 		return CollectionNonexecutionProof{}, false, err
 	}
-	first, err := s.RecordProgressIfAbsent(ctx, in.ID, resentKey(attempt), now.UTC().Format(time.RFC3339Nano))
+	status, token, err := claimForRow(ctx, in)
+	if err != nil {
+		return CollectionNonexecutionProof{}, false, err
+	}
+	first, err := s.recordProgressIfAbsentWithClaim(ctx, in.ID, status, token, resentKey(attempt), now.UTC().Format(time.RFC3339Nano))
 	if err != nil || !first {
 		return CollectionNonexecutionProof{}, false, err
 	}
-	return CollectionNonexecutionProof{binding: binding, submittedAt: EvidenceString(in, "submitted_at"), claim: in.ClaimToken}, true, nil
+	return CollectionNonexecutionProof{binding: binding, submittedAt: EvidenceString(in, "submitted_at"), claim: token}, true, nil
 }
 
 // ReadNMIOrderAttempts reads this attempt's transactions under the
 // obligation's shared order from its accepted account.
-func ReadNMIOrderAttempts(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry) (rails.OrderAttempts, error) {
+func ReadNMIOrderAttempts(ctx context.Context, in gen.BillingAction, railReg *rails.Registry) (rails.OrderAttempts, error) {
 	p, err := decodeCollectedTerms(in)
 	if err != nil {
 		return rails.OrderAttempts{}, err
@@ -160,7 +172,7 @@ const CustomerIssuerRead = 2 * time.Second
 // operation's accepted account, read from the Query API; empty when the read
 // fails, which leaves NMI's own code to classify the decline. customer: the
 // customer is waiting, so the read gives up after CustomerIssuerRead.
-func ReadNMIIssuerAnswer(ctx context.Context, logger *slog.Logger, in gen.BillingProviderIntent, railReg *rails.Registry, transactionID string, customer bool) decline.Evidence {
+func ReadNMIIssuerAnswer(ctx context.Context, logger *slog.Logger, in gen.BillingAction, railReg *rails.Registry, transactionID string, customer bool) decline.Evidence {
 	target, err := intentPSPTarget(in)
 	if err != nil {
 		logger.WarnContext(ctx, "NMI decline classified without the issuer's answer", "transaction_id", transactionID, logx.Err(err))
@@ -176,7 +188,7 @@ func ReadNMIIssuerAnswer(ctx context.Context, logger *slog.Logger, in gen.Billin
 
 // ReadNMIVaultTransactions reads every transaction on the operation's frozen
 // vault since since, of any order and outcome.
-func ReadNMIVaultTransactions(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, since time.Time) ([]rails.VaultTransaction, error) {
+func ReadNMIVaultTransactions(ctx context.Context, in gen.BillingAction, railReg *rails.Registry, since time.Time) ([]rails.VaultTransaction, error) {
 	p, err := decodeCollectedTerms(in)
 	if err != nil {
 		return nil, err
@@ -195,7 +207,7 @@ func ReadNMIVaultTransactions(ctx context.Context, in gen.BillingProviderIntent,
 	return checkout.ReadVaultTransactions(ctx, target, p.Instrument.RailCustomerRef, since)
 }
 
-func evidenceInt(in gen.BillingProviderIntent, key string) int {
+func evidenceInt(in gen.BillingAction, key string) int {
 	var evidence map[string]json.RawMessage
 	if json.Unmarshal(in.ResultEvidence, &evidence) != nil {
 		return 0

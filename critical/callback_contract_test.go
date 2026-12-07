@@ -116,11 +116,11 @@ func settledSale(t *testing.T, a *authorityWorld, p *providerLedger, id billing.
 	require.NotNil(t, invoice.Payment.PaymentID)
 	payment, err := a.alpha.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
 	require.NoError(t, err)
-	require.EqualValues(t, 30_000_000, payment.Amount)
+	require.Equal(t, decUSD(30_000_000), payment.Amount)
 	require.Equal(t, billing.PaymentSucceeded, payment.Status)
 	events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 	require.NoError(t, err)
-	require.Len(t, events.Events, 2)
+	require.Len(t, events.Data, 2)
 	require.Len(t, p.effects(t), 1)
 	require.EqualValues(t, 3000, p.effects(t)[0].Amount)
 	return invoice
@@ -191,12 +191,13 @@ func TestCallbackContracts(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		a.clock.advanceTo(due.Add(time.Hour))
 		queue := hostFleet(t, a.world)
+		queue.PeriodicJobs().Clear()
 		gate := p.core.Hold(func(r *http.Request) bool {
 			if !strings.HasSuffix(r.URL.Path, "/query.php") {
 				return false
 			}
 			_ = r.ParseForm()
-			return r.Form.Get("report_type") == "transaction"
+			return r.Form.Get("report_type") == "transaction" && r.Form.Get("subscription_id") == *sub.RailSubscriptionID
 		}, nmimock.HoldResponse)
 		defer gate.Release()
 		notice := func(id string) { nmiScheduleNotice(t, a, id, *sub.RailSubscriptionID) }
@@ -282,7 +283,7 @@ func TestCallbackContracts(t *testing.T) {
 				require.Nil(t, current.InvoiceID)
 				facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 				require.NoError(t, err)
-				require.Empty(t, facts.Events)
+				require.Empty(t, facts.Data)
 				require.Len(t, p.effects(t), 1)
 				jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 				require.NoError(t, err)
@@ -343,7 +344,7 @@ func TestCallbackContracts(t *testing.T) {
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		// No pass runs: only the thin notice can settle the invoice.
-		passlessFleet(t, a.world)
+		quietFleet(t, a.world)
 		p.core.SendThinEventsTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_thin")
 		sale := saleInput(t, a, p)
 		hosted := billing.CreateMyCheckoutSessionParams{Lines: sale.Lines, ExpectedTotal: sale.ExpectedTotal, Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}
@@ -364,7 +365,7 @@ func TestCallbackContracts(t *testing.T) {
 		payment, err := a.alpha.Payments().Get(t.Context(), *settled.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
-		require.EqualValues(t, 30_000_000, payment.Amount)
+		require.Equal(t, decUSD(30_000_000), payment.Amount)
 
 		require.NoError(t, p.core.Redeliver(t.Context(), event))
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})

@@ -9,8 +9,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -24,10 +26,14 @@ type renewalEffects struct {
 	Reinstate    bool
 	KeepCanceled bool
 	// SeatsChanged ends access of the old seats where the new period starts.
-	SeatsChanged    bool
-	ProductName     string
-	FromProductID   uuid.UUID
-	FromProductName string
+	SeatsChanged bool
+	// ResizedProductIDs names non-primary item products whose seat count or
+	// product changed on this renewal so prior subscription windows end at
+	// PeriodStart before the new period's grant opens.
+	ResizedProductIDs []uuid.UUID
+	ProductName       string
+	FromProductID     uuid.UUID
+	FromProductName   string
 }
 
 // applyRenewalEffects owns the local projection for both observed provider
@@ -61,17 +67,50 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 		if err := entitlementsService.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, effects.PeriodStart, models.AccessRevokeSuperseded, sources...); err != nil {
 			return nil, err
 		}
+		if !effects.SeatsChanged && len(effects.ResizedProductIDs) > 0 {
+			subSource := models.AccessSourceSubscription
+			subIDStr := sub.ID.String()
+			for _, pid := range effects.ResizedProductIDs {
+				asOf := effects.PeriodStart
+				if err := entitlementsService.RevokeAccess(ctx, entitlements.RevokeAccessParams{
+					UserID:     sub.CustomerID.String(),
+					ProductID:  pid,
+					SourceType: &subSource,
+					SourceID:   &subIDStr,
+					Reason:     models.AccessRevokeSuperseded,
+					AsOf:       &asOf,
+				}); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
-	access := subscriptionAccessForPeriod(sub, effects.PeriodStart, &effects.PeriodEnd)
-	if _, err := entitlementsService.PushAccess(ctx, access); err != nil {
-		return nil, fmt.Errorf("grant renewal access %s: %w", sub.ID, err)
+	liveItems, err := d.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("load live subscription items for renewal access %s: %w", sub.ID, err)
+	}
+	if len(liveItems) > 0 {
+		for _, item := range liveItems {
+			access := itemAccessForPeriod(sub, item, effects.PeriodStart, &effects.PeriodEnd)
+			if _, err := entitlementsService.PushAccess(ctx, access); err != nil {
+				return nil, fmt.Errorf("grant renewal access %s item %s: %w", sub.ID, item.ID, err)
+			}
+		}
+	} else {
+		access := subscriptionAccessForPeriod(sub, effects.PeriodStart, &effects.PeriodEnd)
+		if _, err := entitlementsService.PushAccess(ctx, access); err != nil {
+			return nil, fmt.Errorf("grant renewal access %s: %w", sub.ID, err)
+		}
 	}
 	if !effects.PreserveLifecycle && effects.PeriodEnd.After(s.now()) {
 		if err := pushRenewalGrace(ctx, d, entitlementsService, sub, &effects.PeriodStart, effects.PeriodEnd); err != nil {
 			return nil, err
 		}
 	}
-	data := billing.NotificationData{SubscriptionID: billing.SubscriptionID(sub.ID), PeriodStartsAt: &effects.PeriodStart, PeriodEndsAt: &effects.PeriodEnd}
+	data := models.NotificationData{SubscriptionID: billing.SubscriptionID(sub.ID), PeriodStartsAt: &effects.PeriodStart, PeriodEndsAt: &effects.PeriodEnd}
 	if effects.Amount > 0 {
 		data.Amount, data.Currency = &effects.Amount, effects.Currency
 	}
@@ -82,7 +121,7 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 		data.EffectiveAt = &effects.PeriodStart
 	}
 	key := renewalNoticeKey(effects.PeriodStart, effects.PeriodEnd)
-	notification := &models.NotificationEvent{ID: uuidutil.DerivedV7(effects.PeriodStart, sub.ID, key), CustomerID: sub.CustomerID, EventType: models.NotificationPremiumRenewed, Data: data}
+	notification := &models.NotificationEvent{ID: uuidutil.DerivedV7(effects.PeriodStart, sub.ID, key), CustomerID: sub.CustomerID, EventType: models.NotificationSubscriptionRenewed, Data: data}
 	if err := CreateNotificationIfAbsent(ctx, d, notification); err != nil {
 		return nil, fmt.Errorf("queue renewed notification: %w", err)
 	}

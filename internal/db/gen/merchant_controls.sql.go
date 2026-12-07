@@ -90,7 +90,7 @@ func (q *Queries) GetBookTag(ctx context.Context) (GetBookTagRow, error) {
 }
 
 const getMerchantControls = `-- name: GetMerchantControls :one
-SELECT m.writes, m.rebills_held, m.destructive_armed, m.first_pull_completed_at,
+SELECT m.writes, m.destructive_armed, m.first_pull_completed_at,
     l.changes #>> '{fields,changed_by,after}' AS changed_by, l.reason, l.occurred_at AS changed_at,
     EXISTS (SELECT 1 FROM billing.book_identity b, pg_control_system() s, pg_database d
         WHERE b.singleton AND b.system_identifier = s.system_identifier::text
@@ -111,7 +111,6 @@ WHERE m.id = $1::uuid
 
 type GetMerchantControlsRow struct {
 	Writes               string
-	RebillsHeld          bool
 	DestructiveArmed     bool
 	FirstPullCompletedAt *time.Time
 	ChangedBy            *string
@@ -137,7 +136,6 @@ func (q *Queries) GetMerchantControls(ctx context.Context, merchantID *uuid.UUID
 	var i GetMerchantControlsRow
 	err := row.Scan(
 		&i.Writes,
-		&i.RebillsHeld,
 		&i.DestructiveArmed,
 		&i.FirstPullCompletedAt,
 		&i.ChangedBy,
@@ -150,7 +148,7 @@ func (q *Queries) GetMerchantControls(ctx context.Context, merchantID *uuid.UUID
 }
 
 const listMerchantControls = `-- name: ListMerchantControls :many
-SELECT m.id AS merchant_id, m.slug, m.writes, m.rebills_held, m.destructive_armed, m.first_pull_completed_at,
+SELECT m.id AS merchant_id, m.slug, m.writes, m.destructive_armed, m.first_pull_completed_at,
     l.changes #>> '{fields,changed_by,after}' AS changed_by, l.reason, l.occurred_at AS changed_at
 FROM billing.merchants m
 LEFT JOIN billing.merchant_config_changes l ON l.merchant_id = m.id AND l.id = (
@@ -165,7 +163,6 @@ type ListMerchantControlsRow struct {
 	MerchantID           uuid.UUID
 	Slug                 string
 	Writes               string
-	RebillsHeld          bool
 	DestructiveArmed     bool
 	FirstPullCompletedAt *time.Time
 	ChangedBy            *string
@@ -188,7 +185,6 @@ func (q *Queries) ListMerchantControls(ctx context.Context) ([]ListMerchantContr
 			&i.MerchantID,
 			&i.Slug,
 			&i.Writes,
-			&i.RebillsHeld,
 			&i.DestructiveArmed,
 			&i.FirstPullCompletedAt,
 			&i.ChangedBy,
@@ -233,24 +229,18 @@ func (q *Queries) RecordFirstPullCompleted(ctx context.Context, arg RecordFirstP
 }
 
 const setMerchantControls = `-- name: SetMerchantControls :exec
-UPDATE billing.merchants SET writes = $1::text, rebills_held = $2::boolean,
-    destructive_armed = $3::boolean
-WHERE id = $4::uuid
+UPDATE billing.merchants SET writes = $1::text,
+    destructive_armed = $2::boolean
+WHERE id = $3::uuid
 `
 
 type SetMerchantControlsParams struct {
 	Writes           string
-	RebillsHeld      bool
 	DestructiveArmed bool
 	MerchantID       uuid.UUID
 }
 
 func (q *Queries) SetMerchantControls(ctx context.Context, arg SetMerchantControlsParams) error {
-	_, err := q.db.Exec(ctx, setMerchantControls,
-		arg.Writes,
-		arg.RebillsHeld,
-		arg.DestructiveArmed,
-		arg.MerchantID,
-	)
+	_, err := q.db.Exec(ctx, setMerchantControls, arg.Writes, arg.DestructiveArmed, arg.MerchantID)
 	return err
 }

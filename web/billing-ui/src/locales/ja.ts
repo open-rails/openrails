@@ -7,7 +7,7 @@ export const ja: BillingUiMessageBundle = {
     collectionStoppedTitle: "自動支払いが停止されました",
 
     paymentFailed: "支払いに失敗しました",
-    membershipEnded: "プレミアム会員期間が終了しました",
+    membershipEnded: "サブスクリプションが終了しました",
     membershipDowngraded: "会員プランがダウングレードされました",
     retryScheduled:
       "この通知の作成時点では、次の支払い試行は{date}に予定されていました。",
@@ -15,8 +15,8 @@ export const ja: BillingUiMessageBundle = {
       "再度支払いを試す前に、新しい支払い方法が必要でした。",
     retryStopped: "自動支払いの再試行は予定されていませんでした。",
     retryUnknown: "この通知の作成時点では、再試行の日程は未定でした。",
-    endedAt: "プレミアムアクセスは{date}に終了しました。",
-    ended: "プレミアムアクセスが終了しました。",
+    endedAt: "サブスクリプションのアクセスは{date}に終了しました。",
+    ended: "サブスクリプションのアクセスが終了しました。",
     downgradedTo: "会員プランが{from}から{to}に変更されました。",
     downgraded: "予定されていた会員プランのダウングレードが適用されました。",
     instructions: {
@@ -192,6 +192,7 @@ export const ja: BillingUiMessageBundle = {
     addTitle: "カードを追加",
     addDescription:
       "カード情報は決済代行会社に直接送信され、このサイトには届きません。",
+    addDescriptionServer: "カード情報は暗号化された接続で決済代行会社に送信されます。",
     save: "カードを保存",
     added: "カードを保存しました。",
     provider: "決済プロバイダー",
@@ -265,6 +266,7 @@ export const ja: BillingUiMessageBundle = {
     timezone: "タイムゾーン",
     total: "合計",
     requests: "リクエスト",
+    chart: "利用状況グラフ",
     discount: "ボリューム割引",
     empty: "この期間の利用はありません",
     emptyDescription: "利用は記録されるとここに表示されます。",
@@ -319,5 +321,60 @@ export const ja: BillingUiMessageBundle = {
       "このプランは現在ご利用いただけません。",
     subscription_not_active:
       "プランを変更できるのは有効なサブスクリプションのみです。",
+  },
+  cart: {
+    empty: "カートは空です。",
+    quantity: "数量 {quantity}",
+    remove: "削除",
+    total: "合計",
+    checkout: "購入手続きへ",
+    emptyCart: "カートを空にする",
+  },
+  embeddedPayment: {
+    title: "お支払い",
+    loading: "安全な支払いページを読み込んでいます…",
+    loadErrorTitle: "安全な支払いページを読み込めませんでした。",
+    loadErrorDescription: "しばらくしてからもう一度お試しください。",
+  },
+  cardForm: {
+    setupAriaLabel: "安全なカード設定",
+    platformSetupAriaLabel: "安全なプラットフォームカード設定",
+    platformPaymentAriaLabel: "安全なプラットフォームカード決済",
+    fullNameLabel: "氏名",
+    countryLabel: "国または地域",
+    countryLabelOptional: "国または地域（任意）",
+    selectCountry: "国を選択",
+    zipCode: "郵便番号",
+    postcode: "郵便番号",
+    postalCode: "郵便番号",
+    optionalField: "{label}（任意）",
+    cardNumber: "カード番号",
+    expiry: "有効期限",
+    cvc: "セキュリティコード",
+    processing: "処理中…",
+    securedBy: "保護:",
+    saveOptIn: "今後の購入のために{merchant}に支払い情報を保存する",
+    statementDescriptor:
+      "カード明細には「{descriptor}」として請求が表示されます。",
+    checkBillingDetails: "請求先情報を確認してください",
+    saveUnconfirmed:
+      "カードの保存結果を確認できませんでした。再試行する前に保存済みカードを確認してください。",
+    entryIncomplete: "カード入力を完了できませんでした。",
+    platformLoadError: "安全なカード入力を読み込めませんでした。",
+    retrySavingCard: "カードの保存を再試行",
+    retryPayment: "支払いを再試行",
+    platformSaveUnconfirmed:
+      "カードの保存が確認されていません。再試行して同じカードを確認してください。",
+    platformPaymentUnconfirmed:
+      "支払い結果が確認されていません。再試行して同じ支払いを確認してください。",
+    checkCardDetails: "カード情報を確認してもう一度お試しください。",
+    validation: {
+      fullNameRequired: "氏名を入力してください",
+      fullNameTooLong: "氏名が長すぎます",
+      selectCountry: "国を選択してください",
+      postalCodeTooLong: "郵便番号が長すぎます",
+      fieldRequired: "{label}を入力してください",
+      invalidZipCode: "有効な郵便番号を入力してください",
+    },
   },
 }

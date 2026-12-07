@@ -197,13 +197,13 @@ jobs:
               - "**/{go.mod,go.sum,package.json,pnpm-lock.yaml,package-lock.json,yarn.lock,Chart.lock}"
               - "web/billing-ui/src/{client,api,types,hooks}/**"
               - web/billing-ui/src/index.ts
-              - "web/{billing-ui,pay,console}/src/**/{api,client,types,hooks,services,store,stores}/**"
-              - "web/{billing-ui,pay,console}/src/**/*{[aA][pP][iI],[cC][lL][iI][eE][nN][tT],[rR][eE][qQ][uU][eE][sS][tT],[fF][eE][tT][cC][hH]}*"
+              - "web/{billing-ui,billing-admin,pay,console}/src/**/{api,client,types,hooks,services,store,stores}/**"
+              - "web/{billing-ui,billing-admin,pay,console}/src/**/*{[aA][pP][iI],[cC][lL][iI][eE][nN][tT],[rR][eE][qQ][uU][eE][sS][tT],[fF][eE][tT][cC][hH]}*"
               - "!web/**/*.md"
             # Browser and security only.
             isolated:
-              - "web/{billing-ui,pay,console}/src/{components,ui,styles,locales,assets}/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
-              - "web/{billing-ui,pay,console}/tests/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
+              - "web/{billing-ui,billing-admin,pay,console}/src/{components,ui,styles,locales,assets}/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
+              - "web/{billing-ui,billing-admin,pay,console}/tests/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
             # Core, browser and security.
             examples:
               - "examples/**"
@@ -220,8 +220,8 @@ jobs:
               - "!web/**/*.md"
               - "!compatibility/**/*.md"
               - "!.claude/CLAUDE.md"
-              - "!web/{billing-ui,pay,console}/src/{components,ui,styles,locales,assets}/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
-              - "!web/{billing-ui,pay,console}/tests/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
+              - "!web/{billing-ui,billing-admin,pay,console}/src/{components,ui,styles,locales,assets}/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
+              - "!web/{billing-ui,billing-admin,pay,console}/tests/**/*.{ts,tsx,js,jsx,css,svg,png,webp}"
               - "!examples/**"
               - "!deploy/helm/openrails/**"
       - name: Select the suites and the critical runs
@@ -446,9 +446,10 @@ jobs:
           --tmpfs /var/lib/postgresql:rw,size=2g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d openrails_test"
           --health-interval 2s --health-timeout 5s --health-retries 60
-      # The event store: the default user without a password. Each critical
-      # world creates its own database. Port 19000, not 9000: the server's
-      # default clickhouse.url must find nothing there.
+      # The event store: the default user without a password, on a small
+      # merge pool (clickhouse-small, after checkout). Each critical world
+      # creates its own database. Port 19000, not 9000: the server's default
+      # clickhouse.url must find nothing there.
       clickhouse:
         image: mirror.gcr.io/clickhouse/clickhouse-server@sha256:d426d2f612e1e189c90f9a3f8dcd85a03c6851273833817a296bb327e63aa7a7 # 26.8.36.3
         env:
@@ -462,6 +463,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/clickhouse-small
+        with:
+          container: ${{ job.services.clickhouse.id }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -501,6 +505,13 @@ jobs:
       - name: Reviewed contracts are current
         if: ${{ !cancelled() }}
         run: go -C tools run ./contracts -dsn 'postgres://postgres:postgres@127.0.0.1:5432/openrails_test?sslmode=disable' -clickhouse 127.0.0.1:19000
+      # A database and event store the latest release's migrations built, migrated by these,
+      # equal a fresh build: pg_dump (the server's, 18) and ClickHouse's table definitions.
+      - name: Migrations upgrade the latest release in place
+        if: ${{ !cancelled() }}
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: go -C tools run ./contracts upgrade -dsn 'postgres://postgres:postgres@127.0.0.1:5432/openrails_test?sslmode=disable' -clickhouse 127.0.0.1:19000 -pg-dump "docker exec $POSTGRES_CONTAINER pg_dump"
       # Snapshots are written against a database; a drifted run offers them as a patch to review and commit.
       # The SQL bindings are the regenerated-sqlc patch's, so the two never overlap.
       - name: Regenerate the drifted contracts as a patch
@@ -543,16 +554,19 @@ jobs:
           cache: pnpm
           cache-dependency-path: |
             web/billing-ui/pnpm-lock.yaml
+            web/billing-admin/pnpm-lock.yaml
             web/console/pnpm-lock.yaml
             web/pay/pnpm-lock.yaml
+            examples/*/web/pnpm-lock.yaml
       - uses: ./.github/actions/tool
         with:
           name: task
       - run: task check:browser
 
   # The whole suite on CRITICAL_SHARDS runners (the Scope job), or a
-  # focused selection on one. The binaries compile while the browser builds,
-  # PgBouncer and the browser install; the runner then runs the prebuilt test
+  # focused selection on one. The test binary compiles while the browser
+  # builds, and the binaries embedding the console after it, beside PgBouncer
+  # and the browser install; the runner then runs the prebuilt test
   # binary and stops a top-level test past its limit (three times its
   # measured seconds, at least 2m) and runs the rest. Shards save no cache.
   critical:
@@ -590,9 +604,10 @@ jobs:
           --tmpfs /var/lib/postgresql:rw,size=2g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d openrails_test"
           --health-interval 2s --health-timeout 5s --health-retries 60
-      # The event store: the default user without a password. Each critical
-      # world creates its own database. Port 19000, not 9000: the server's
-      # default clickhouse.url must find nothing there.
+      # The event store: the default user without a password, on a small
+      # merge pool (clickhouse-small, after checkout). Each critical world
+      # creates its own database. Port 19000, not 9000: the server's default
+      # clickhouse.url must find nothing there.
       clickhouse:
         image: mirror.gcr.io/clickhouse/clickhouse-server@sha256:d426d2f612e1e189c90f9a3f8dcd85a03c6851273833817a296bb327e63aa7a7 # 26.8.36.3
         env:
@@ -625,6 +640,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/clickhouse-small
+        with:
+          container: ${{ job.services.clickhouse.id }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -647,6 +665,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: |
             web/billing-ui/pnpm-lock.yaml
+            web/billing-admin/pnpm-lock.yaml
             web/console/pnpm-lock.yaml
             web/pay/pnpm-lock.yaml
       # The browser job checks them; the journeys load the builds.
@@ -655,6 +674,9 @@ jobs:
           name: task
       - name: Build the browser artifacts
         run: task check:browser-build
+      - uses: ./.github/actions/critical-binaries
+        with:
+          step: console
       # PgBouncer in transaction mode before PostgreSQL, as production runs
       # it: server-side prepared statements off, four server connections for
       # the critical database (OPENRAILS_CRITICAL_PGBOUNCER_DSN), so its
@@ -786,6 +808,9 @@ jobs:
       - uses: ./.github/actions/critical-binaries
         with:
           step: start
+      - uses: ./.github/actions/critical-binaries
+        with:
+          step: console
       - uses: ./.github/actions/critical-binaries
         with:
           step: wait

@@ -57,7 +57,7 @@ raw, err := os.ReadFile("merchant.yaml")
 if err != nil {
 	return nil, nil, err
 }
-merchant, ignored, err := openrails.ParseMerchantDocument(raw)
+merchant, ignored, err := embedded.ParseMerchantDocument(raw)
 if err != nil {
 	return nil, nil, err // a field that looks like a typo refuses the file
 }
@@ -65,7 +65,7 @@ for _, field := range ignored {
 	log.Printf("merchant.yaml: ignoring a field OpenRails does not read: %s", field)
 }
 
-cfg := openrails.Config{
+cfg := embedded.Config{
 	Database: billing.DatabaseConfig{Schema: "billing"}, // the Postgres schema OpenRails' tables go in
 	Merchants: []billing.MerchantDeclaration{{
 		MerchantDocument: merchant,
@@ -75,7 +75,7 @@ cfg := openrails.Config{
 
 // Build the billing engine; it creates or upgrades its own tables. It has no logins
 // of its own: your auth guards its routes when you mount them.
-bill, err := openrails.New(ctx, cfg, openrails.Deps{
+bill, err := embedded.New(ctx, cfg, embedded.Deps{
 	Postgres: db,            // the same pool your app uses
 	UserInfo: ak.UserInfo(), // AuthKit's user lookup: each answer is the user's current email, name and username
 })
@@ -102,10 +102,10 @@ and their roles hold `billing.Permissions()` ([auth](embedded.md#auth)).
 
 ```go guide:embedded-mount
 // Billing. Public, customer (/me) and webhook routes are always mounted.
-err = openrailsgin.Mount(r, bill, openrails.Routes{
+err = openrailsgin.Mount(r, bill, embedded.Routes{
 	Auth:        ak.Authenticator(), // says who a request is; OpenRails decides what to admit
 	Prefix:      "/billing",         // the API is served at /billing/v1/*
-	RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true},
+	RouteGroups: embedded.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true},
 })
 if err != nil {
 	return err
@@ -117,8 +117,9 @@ Point the PSP's webhooks at `/billing/v1/webhooks/{rail}/{account_id}` on your
 server. Starting OpenRails never changes the catalog.
 
 **4. Apply a catalog.** Products grant entitlements, plain strings your app gives
-meaning to; prices are their terms. Amounts are written `4.99 USD` and stored as
-native units (micros for USD).
+meaning to; prices are their terms. Amounts are written `4.99 USD` in catalog
+documents, carried on the API as major-unit decimal strings (`"4.99"`), and
+stored internally as integer native units (micros for USD).
 
 ```yaml guide:catalog
 schema_version: 1 # the file format
@@ -240,7 +241,7 @@ customer, err := billing.ParseCustomerID(claims.UserID)
 if err != nil {
 	return nil, err
 }
-check, err := bill.Access().Check(c, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: entitlements})
+check, err := bill.Entitlements().Check(c, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: entitlements})
 if err != nil {
 	return nil, err
 }
@@ -269,7 +270,7 @@ OpenRails tells customers about their billing. Each notice is a notification [ev
 
 OpenRails keeps no record of what it told.
 
-**On by default:** receipts (`one_off_purchase_completed`, `premium_started`, `refund_completed`), payment problems (`payment_method_failed`, `payment_method_update_required`, `payment_authentication_required`), the cancellation confirmations (`subscription_canceled`; `premium_ended` when the customer, staff or failed payments ended it; `invoice_collection_stopped`) and the price-change notice (`subscription_reprice_scheduled`). Every other notification type has an English message and is off. A declined checkout, the failure that ended a subscription and a refund the provider reports more than seven days late send none.
+**On by default:** receipts (`one_off_purchase_completed`, `subscription_started`, `refund_completed`), payment problems (`payment_method_failed`, `payment_method_update_required`, `payment_authentication_required`), the cancellation confirmations (`subscription_canceled`; `subscription_ended` when the customer, staff or failed payments ended it; `invoice_collection_stopped`) and the price-change notice (`subscription_reprice_scheduled`). Every other notification type has an English message and is off. A declined checkout, the failure that ended a subscription and a refund the provider reports more than seven days late send none.
 
 Nothing is emailed about money on a test or sandbox PSP: a publishing destination receives such a notice marked `livemode: false`, as its PSP was when the fact was recorded, and decides. Nothing is told of a one-time fact while the merchant's provider writes are readonly (nor later, once they change), and nothing is emailed to a customer without an address. A customer is emailed at most ten messages an hour; more wait for the next hour, with a `messages.rate_limited` incident. A failed send is retried; a destination the sender refuses for good is not, and a message still waiting 48 hours after its fact is dropped.
 
@@ -282,7 +283,7 @@ Each notice is a `message.Message`: category `openrails.<event type>`, a title, 
 ```yaml guide:messages
 messages:
   events:
-    premium_renewed:
+    subscription_renewed:
       enabled: true # on: renewals send their message
     one_off_purchase_completed:
       enabled: false # off: you send receipts yourself

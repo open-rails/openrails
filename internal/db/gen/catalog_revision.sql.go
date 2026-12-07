@@ -144,7 +144,7 @@ func (q *Queries) LockMerchantCatalogNowait(ctx context.Context, merchantID uuid
 }
 
 const productTierGroupBlocked = `-- name: ProductTierGroupBlocked :one
-SELECT EXISTS (
+SELECT (EXISTS (
     SELECT 1 FROM billing.subscriptions s
     WHERE s.merchant_id = $1::uuid AND s.product_id = $2::uuid
       AND s.deleted_at IS NULL
@@ -155,11 +155,15 @@ SELECT EXISTS (
                      AND (m.from_price_id = p.id
                           OR (m.from_product_id = p.product_id AND m.from_price_key = p.key AND m.to_price_id <> p.id AND m.created_at >= p.created_at))
                    WHERE p.merchant_id = s.merchant_id AND p.id = s.price_id)
-        OR EXISTS (SELECT 1 FROM billing.provider_intents i
+        OR EXISTS (SELECT 1 FROM billing.actions i
                    WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
                      AND ((i.intent_type = 'tier_change' AND i.rail <> 'solana') OR i.intent_type = 'initial_membership')
                      AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')))
-)::boolean AS blocked
+) OR EXISTS (
+    SELECT 1 FROM billing.subscription_items si
+    WHERE si.merchant_id = $1::uuid AND si.product_id = $2::uuid
+      AND si.subscription_live_engine AND si.removed_at IS NULL AND si.pending_effective_at IS NOT NULL
+))::boolean AS blocked
 `
 
 type ProductTierGroupBlockedParams struct {
@@ -181,7 +185,7 @@ const setSubscriptionsTierGroup = `-- name: SetSubscriptionsTierGroup :many
 UPDATE billing.subscriptions SET tier_group = $1::text, row_version = row_version + 1
 WHERE merchant_id = $2::uuid AND id = ANY($3::uuid[]) AND product_id = $4::uuid
   AND deleted_at IS NULL AND tier_group IS DISTINCT FROM $1::text
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type SetSubscriptionsTierGroupParams struct {
@@ -255,6 +259,8 @@ func (q *Queries) SetSubscriptionsTierGroup(ctx context.Context, arg SetSubscrip
 			&i.PendingEffectiveAt,
 			&i.PendingAt,
 			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}

@@ -13,12 +13,12 @@ agreement, and keeps each card true to its vault.
 - **Custodian** (`custodians`): the vault holding a card; every card has one. A PSP's own vault (`nmi`, `stripe`) is created with its PSP and bound to it (`custodians.psp_id`): only that PSP charges its cards, so a card in NMI gateway A's vault is never charged through gateway B. A neutral vault (`basis_theory`, `hyperswitch`, or `platform`, the deployment's vault, one partition per merchant) is declared by key and bound to no PSP: any PSP of the merchant on a rail it reaches, in its money class, may charge its cards. Each kind is a `custodians.Custodian` (bound or not, the rails it reaches, how a charge presents its card, the operation that erases one, whether it is asked for reissues); a merchant declares neutral custodians of a kind. Concrete custodian adapters (`internal/custodians/<custodian>`) and their vendor clients (`internal/integrations/{basistheory,hyperswitch}`) stay behind `internal/custodians` capability interfaces, enforced by `tools/lint`'s `adapterboundary` analyzer (with Basis Theory and HyperSwitch proxy packages explicitly allowed to use `internal/integrations/nmi` for NMI Direct Post forwarding).
 - **Who may charge a card**: `payments.MayCharge` answers from the card's record. Routing, renewals, dunning, retries and moves of a subscription onto a card ask it; it refuses any other PSP with `409 payment_method_psp_mismatch` (`payments.ErrPSPCannotCharge`) before any provider call. The database holds a card's `custodian` and `psp_id` equal to its custodian's kind and PSP (`payment_methods_custodian_id_custodian_fkey`, `payment_methods_custodian_id_psp_id_fkey`, `payment_methods_psp_vault_check`).
 - **Card storage**: a card PSP's `custodian`, where the cards it takes are held: its own vault, a declared custodian of its environment, or `platform`. A PSP's `takes_new_payments` decides whether new checkouts may use it.
-- **`card_entry`**: an NMI PSP setting: `browser` (a Collect.js token, the default) or `server` (the card is posted to OpenRails).
+- **`pci_compliance`**: a deployment-level setting (`saq_a` by default, or opt-in `saq_d`). Under `saq_a`, raw card input is refused (`403 direct_card_not_enabled`) and browsers tokenize with the gateway or custodian. Under `saq_d`, non-custodial NMI PSPs also accept ephemeral direct-card pass-through (`card` field on card saves, checkout sessions, and invoice payments) with no per-merchant or per-PSP toggle.
 - **Status**: `requires_action`, `active`, then `closed`, `replaced` or `removed`; chargeable only when `active` (`payments.Chargeable`). A card's state is its status: nothing else on the row stops a charge.
 - **Card change**: a card is changed in place. `card_changed_at` and `card_change_source` record its last change of number, expiry, brand, holder handle or network token and who reported it; `version` counts every change and advice (`updated`, `brand_changed`, `closed`, `contact_cardholder`, `gone`), and a decision computed on the card compares it.
 - **Default card** (`customers.default_payment_method_id`): one per customer and merchant. A card subscription without a card of its own (`subscriptions.payment_method_id` null) follows it; a purchase's settlement makes the card paid with the default (`subscriptions.AdoptPurchaseCard`), moving every follower's recurring mandate onto it in the same transaction and queueing each following NMI schedule's payment-source swap there, which the operation executor runs (settlement calls no provider), and the purchase's subscriptions keep the card as their own only when the customer kept their default or the default cannot move there. Only the customer's or staff's explicit choice gives an existing subscription its own card.
 - **Mandate** (`mdt_`, `mandates`): one agreement on one card: `recurring` (a subscription), `unscheduled` (collection on the customer's default card, one per customer) or `card_on_file` (one-click reuse); `active`, `requires_reconsent`, `revoked` or `ended`.
-- **Shared card**: a card two or more customers hold on file (not `requires_action` or `removed`), each with a live subscription: one `fingerprint`, else (NMI stores none) one brand, last four and expiry. `GET /v1/admin/shared-cards` lists them for staff, newest shared subscription first, `customer_id` keeping one customer's: separate accounts that may be one person's. It is a view, never an incident: separate accounts are not duplicates.
+- **Shared card**: a card two or more customers hold on file (not `requires_action` or `removed`), each with a live subscription: one `fingerprint`, else (NMI stores none) one brand, last four and expiry. `GET /v1/shared-cards` lists them for staff, newest shared subscription first, `customer_id` keeping one customer's: separate accounts that may be one person's. It is a view, never an incident: separate accounts are not duplicates.
 - **Lineage**: the ids of the transaction that stored the card (`initial_transaction_id`, `network_transaction_id`), written once and cited by later charges.
 
 ## How it works
@@ -28,11 +28,11 @@ agreement, and keeps each card true to its vault.
 `POST /v1/me/payment-methods` follows the card storage of the PSP it names:
 
 - **NMI** (`RailPaymentMethodService.CreatePaymentMethod`): vault a Collect.js
-  token (`CreateCustomerVault`), or with `card_entry: server` the `card` field
-  through the `nmi_card_vault` operation, whose vault and billing ids derive
-  from the operation. A `validate` that moves no money verifies it for reuse
-  (`VerifyStoredCredential`); then the row and the `card_on_file` mandate
-  commit together (`CreateStored`). One vault per card.
+  token (`CreateCustomerVault`), or when deployment `pci_compliance` is `saq_d`
+  the `card` field through the `nmi_card_vault` operation, whose vault and
+  billing ids derive from the operation. A `validate` that moves no money
+  verifies it for reuse (`VerifyStoredCredential`); then the row and the
+  `card_on_file` mandate commit together (`CreateStored`). One vault per card.
 - **Stripe** (`SaveStripeCard`): a SetupIntent on the PSP's own Stripe customer
   (`psp_customers`), keyed by the card's deterministic id; a bank challenge
   answers `requires_action`, finished by `POST /v1/me/payment-methods/{id}/confirm`.
@@ -97,10 +97,10 @@ When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new defau
 
 ### Removal
 
-`DELETE /v1/admin/customers/{customer_id}/payment-methods/{id}` is refused while a subscription that is not canceled (`unverified` and `awaiting_method` included), an unresolved
+`DELETE /v1/customers/{customer_id}/payment-methods/{id}` is refused while a subscription that is not canceled (`unverified` and `awaiting_method` included), an unresolved
 operation or an in-flight charge uses the card. The customer's own removal is admitted against the
 destructive-action breaker with its operation, which counts it; a staff or host removal is admitted as
-`delete_payment_method` instead. The removal is one request-only operation per card, keyed `payment_method_delete:<card id>`, so a person's retry finds and reuses it, never a second; one set aside (`POST /v1/merchant/provider-intents/cancel`) or expired before it ran is admitted again and revived. Its type is `method_delete` (`custodians.Custodian.DeleteOperation`), dispatched by the card's custodian (`rail`). The transaction that admits it ends the card (`RemovePaymentMethodForDeletion`): a live card is `removed` and stops being the default, one already final keeps its status. The operation then verifies and erases the card from its vault; on the provider's confirmation its mandates end and the card leaves the customer's list. The row stays, and an erased handle cannot be saved again. A removal the merchant's readonly writes hold waits on their `hold.controls` incident; raising the writes runs it once, as the request it was, with no new request.
+`delete_payment_method` instead. The removal is one request-only operation per card, keyed `payment_method_delete:<card id>`, so a person's retry finds and reuses it, never a second; one set aside (`POST /v1/provider-operations/cancel`) or expired before it ran is admitted again and revived. Its type is `method_delete` (`custodians.Custodian.DeleteOperation`), dispatched by the card's custodian (`rail`). The transaction that admits it ends the card (`RemovePaymentMethodForDeletion`): a live card is `removed` and stops being the default, one already final keeps its status. The operation then verifies and erases the card from its vault; on the provider's confirmation its mandates end and the card leaves the customer's list. The row stays, and an erased handle cannot be saved again. A removal the merchant's readonly writes hold waits on their `hold.controls` incident; raising the writes runs it once, as the request it was, with no new request.
 
 An NMI removal that NMI cannot confirm under the key that saw the card answers `needs_support`, and no retry finishes it. Its `operation.unsettled` incident names the command that does: `openrails intents resolve --merchant id:<merchant> --intent <pin_ reference> --receipt <vault id> --reason <evidence>`.
 
@@ -108,22 +108,22 @@ An NMI vault OpenRails will not delete whole is refused before removal is admitt
 
 ### Card-number firewall
 
-`cardguard.ContainsPAN` is the one detector: 13 to 19 digits in a plausible grouping, Luhn-valid and in an issued range. Only a phone field (`billing_details.phone`) exempts one unseparated run of at most 15 digits right after a `+` (an E.164 phone number), unless it has a shape only a card has: an Amex number (15 digits from 34 or 37) or a 14-digit Diners one (36, 300-305), which no calling code there numbers (`cardOnlyShape`). Unknown request fields are refused, and every field of a card save, edit or confirmation, of a checkout session create and of a payment is scanned before anything else (`refuseCardNumber`, `cardguard.PANField`; `400 invalid_param` naming the field), as are idempotency keys, external transaction ids and declared books; an unknown field named by a card number is refused without echoing it. Checkout attribution is the exception: a field holding a card number is dropped, never stored and never refusing the sale. The typed `card` field (`billing.Card`), the one field a card number belongs in, is admitted only on a `card_entry: server` PSP (`ErrCardEntryNotEnabled`), over HTTPS unless the merchant has no live card PSP (`cardFieldAdmitted`); it prints as `[card]`, is read only by `Unseal`, is wiped by `Zero` once NMI has it, and only brand, last four and expiry are kept.
+`cardguard.ContainsPAN` is the one detector: 13 to 19 digits in a plausible grouping, Luhn-valid and in an issued range. Only a phone field (`billing_details.phone`) exempts one unseparated run of at most 15 digits right after a `+` (an E.164 phone number), unless it has a shape only a card has: an Amex number (15 digits from 34 or 37) or a 14-digit Diners one (36, 300-305), which no calling code there numbers (`cardOnlyShape`). Unknown request fields are refused, and every field of a card save, edit or confirmation, of a checkout session create and of a payment is scanned before anything else (`refuseCardNumber`, `cardguard.PANField`; `400 invalid_param` naming the field), as are idempotency keys, external transaction ids and declared books; an unknown field named by a card number is refused without echoing it. Checkout attribution is the exception: a field holding a card number is dropped, never stored and never refusing the sale. The typed `card` field (`billing.Card`), the one field a card number belongs in, is admitted only when deployment `pci_compliance` is `saq_d` (`403 direct_card_not_enabled` / `ErrDirectCardNotEnabled`), on a non-custodial NMI PSP, and over HTTPS unless the merchant has no live card PSP (`cardFieldAdmitted` / `cardPaymentAdmitted`); it prints as `[card]`, is read only by `Unseal`, is wiped by `Zero` once NMI has it (along with request body buffers), and only brand, last four and expiry are kept.
 
 Tables owned: `payment_methods`, `mandates`, `custodians`, `psp_customers`,
 `stored_card_checks`.
 
 ## Interfaces
 
-- **HTTP**: `GET /v1/admin/customers/{customer_id}/payment-methods`, `DELETE /v1/admin/customers/{customer_id}/payment-methods/{id}`, `PUT /v1/admin/subscriptions/{id}/payment-method`, `GET /v1/merchant/custodians`, `PUT /v1/merchant/custodians/{key}`.
+- **HTTP**: `GET /v1/customers/{customer_id}/payment-methods`, `DELETE /v1/customers/{customer_id}/payment-methods/{id}`, `PUT /v1/subscriptions/{id}/payment-method`, `GET /v1/card-vaults`, `PUT /v1/card-vaults/{key}`.
 - **HTTP**: `/v1/me/payment-methods` (GET, POST), `/v1/me/payment-methods/{id}`
   (PATCH, DELETE), `POST /v1/me/payment-methods/{id}/confirm`,
-  `PUT /v1/me/default-payment-method`, `GET /v1/me/agreements`,
-  `POST /v1/me/agreements/{id}/revoke`,
-  `GET /v1/admin/customers/{customer_id}/payment-methods`,
-  `DELETE /v1/admin/customers/{customer_id}/payment-methods/{id}`,
-  `GET /v1/merchant/custodians`, `PUT /v1/merchant/custodians/{key}`.
-- **Configuration**: a PSP's `custodian`, `card_entry` and `takes_new_payments`, the deployment's `card_vault` (`tenant_id`, `kv_mount`).
+  `PUT /v1/me/default-payment-method`, `GET /v1/me/mandates`,
+  `POST /v1/me/mandates/{id}/revoke`,
+  `GET /v1/customers/{customer_id}/payment-methods`,
+  `DELETE /v1/customers/{customer_id}/payment-methods/{id}`,
+  `GET /v1/card-vaults`, `PUT /v1/card-vaults/{key}`.
+- **Configuration**: a PSP's `card_vault` and `takes_new_payments`, the deployment's `pci_compliance` (`saq_a` or `saq_d`) and `card_vault` (`tenant_id`, `kv_mount`).
 - **Docs**: [custody](../client.md#merchant-configuration-and-psps), [agreements](../client.md#payments-and-refunds), [limits](../standalone.md#abuse-limits).
 
 ## Guarantees
@@ -184,7 +184,7 @@ Checks:
 ### 5. Contracts match the code
 
 Routes are declared in `internal/http/routes/payment_methods.go`,
-`agreements.go` and `psps.go`, and snapshotted in `api/openapi.json`; `Client`
+`mandates.go` and `psps.go`, and snapshotted in `api/openapi.json`; `Client`
 methods in `api/go.txt`; the custody keys and CHECKs (`custodians_binding_check`,
 `payment_methods_psp_vault_check`) in `api/schema.txt`.
 
@@ -247,6 +247,6 @@ The only package tests are `internal/integrations/basistheory/accountupdater_tes
 
 Gaps:
 
-- No scenario covers a HyperSwitch capture or charge, `card_entry: server` (`nmi_card_vault`), Stripe card-updater events, re-consent after a brand change, or a card edit's expiry.
+- No scenario covers a HyperSwitch capture or charge, Stripe card-updater events, re-consent after a brand change, or a card edit's expiry.
 - No test asserts the stored-credential fields NMI receives (`initiated_by`, `stored_credential_indicator`, `initial_transaction_id`), though `nmimock` records them.
 - The `payment` bucket and the customer-action budget have no scenario here.

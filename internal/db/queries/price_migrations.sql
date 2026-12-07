@@ -53,6 +53,13 @@ WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY m.created_at DESC, m.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
+-- name: LockLivePriceMigration :one
+-- A live migration, share-locked while a push records that it is sending:
+-- a cancel waits for that record, or the push finds it canceled.
+SELECT id FROM billing.price_migrations
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND canceled_at IS NULL
+FOR SHARE;
+
 -- name: LockMigrationProduct :one
 -- A creation holds its sources' product: creations of one product's rules
 -- take turns.
@@ -89,10 +96,10 @@ JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
 JOIN billing.price_migrations m ON m.merchant_id = s.merchant_id AND m.canceled_at IS NULL AND m.created_at >= s.created_at
   AND (m.from_price_id = p.id
        OR (m.from_product_id = p.product_id AND m.from_price_key = p.key AND m.to_price_id <> p.id AND m.created_at >= p.created_at))
-LEFT JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
+LEFT JOIN billing.actions i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(subscription_ids)::uuid[])
-  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL;
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL;
 
 -- name: CountMigrationCohort :many
 -- A rule's cohort still on its sources, grouped by what decides each one's
@@ -105,8 +112,8 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
-  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
-LEFT JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
+LEFT JOIN billing.actions i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid
 GROUP BY 1, 2, 3, 4, 5, 6;
@@ -134,7 +141,7 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
-  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail IN ('ccbill', 'solana')
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL AND s.rail IN ('ccbill', 'solana')
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid
 ON CONFLICT (merchant_id, price_migration_id, subscription_id) WHERE kind = 'price_migration_blocked' DO NOTHING;
 
@@ -158,10 +165,10 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.collection_policy <> 'engine'
   AND s.current_period_ends_at >= greatest(m.effective_at, m.notice_ends_at)
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid AND m.canceled_at IS NULL
-  AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+  AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > sqlc.arg(after_id)::uuid
   AND s.pending_price_id IS NULL
-  AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i
+  AND NOT EXISTS (SELECT 1 FROM billing.actions i
                   WHERE i.merchant_id = s.merchant_id AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text)
 ORDER BY s.id
 LIMIT sqlc.arg(row_limit)::int;
@@ -174,22 +181,41 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
-  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid AND m.canceled_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > sqlc.arg(after_id)::uuid
 ORDER BY s.id
 LIMIT sqlc.arg(row_limit)::int;
 
+-- name: ListPriceCohortCredits :many
+-- The credit promises the prices' subscribers a migration moves carry,
+-- distinct: each one's latest invoice line of its product, which its
+-- renewals take (GetSubscriptionLastLine).
+SELECT DISTINCT l.credit_grant
+FROM billing.subscriptions s
+CROSS JOIN LATERAL (
+    SELECT line.credit_grant FROM billing.invoice_lines line
+    JOIN billing.invoices o ON o.merchant_id = line.merchant_id AND o.id = line.invoice_id
+    WHERE line.merchant_id = s.merchant_id AND line.subscription_id = s.id AND line.product_id = s.product_id AND line.source IS NULL
+    ORDER BY o.created_at DESC, line.position DESC LIMIT 1
+) l
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.price_id = ANY(sqlc.arg(price_ids)::uuid[])
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
+  AND s.collection_policy = 'engine' AND s.rail NOT IN ('ccbill', 'solana');
+
 -- name: ListPushedStripeMigrationMoves :many
--- A rule's Stripe subscribers still on a source whose schedule was planted.
-SELECT s.id FROM billing.price_migrations m
+-- A rule's Stripe subscribers still on a source whose push was sent, and
+-- whether the schedule it planted carries the move's key.
+SELECT s.id, (COALESCE(i.result_evidence, '{}'::jsonb) ? 'schedule_tagged')::boolean AS tagged
+FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
   AND s.rail = 'stripe' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
-JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
-  AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text AND i.status = 'succeeded'
+JOIN billing.actions i ON i.merchant_id = s.merchant_id
+  AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
+  AND (i.status = 'succeeded' OR COALESCE(i.result_evidence, '{}'::jsonb) ? 'push_sent_at')
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid
 ORDER BY s.id;
 
@@ -197,7 +223,7 @@ ORDER BY s.id;
 -- The migration whose push carried the subscription to price_id: its
 -- provider switched it.
 SELECT (i.payload->>'price_migration_id')::uuid AS price_migration_id
-FROM billing.provider_intents i
+FROM billing.actions i
 WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.subscription_id = sqlc.arg(subscription_id)::uuid
   AND i.intent_type = 'price_migration_push' AND i.status = 'succeeded' AND i.price_id = sqlc.arg(price_id)::uuid
 ORDER BY i.created_at DESC

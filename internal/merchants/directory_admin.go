@@ -58,7 +58,7 @@ func (s *Service) ListDirectory(ctx context.Context, params billing.MerchantList
 		return nil, err
 	}
 	cut := pagination.Cut(rows, limit, func(row gen.ListPlatformMerchantsRow) any { return pagination.TimeID{At: row.CreatedAt, ID: row.ID} })
-	out := &billing.ListPage[billing.Merchant]{Items: make([]billing.Merchant, 0, len(cut.Items)), Next: cut.Next}
+	out := &billing.ListPage[billing.Merchant]{Items: make([]billing.Merchant, 0, len(cut.Items)), HasMore: cut.HasMore, Next: cut.Next}
 	for _, row := range cut.Items {
 		m := s.directoryMerchant(ctx, row.ID, row.Slug, row.Status)
 		m.CreatedAt, m.UpdatedAt, m.DeletedAt = row.CreatedAt, row.UpdatedAt, row.DeletedAt
@@ -198,7 +198,7 @@ func (s *Service) softDeleteIdle(ctx context.Context, id billing.MerchantID) (ge
 			}
 			if len(running) > 0 {
 				slices.Sort(running)
-				return fmt.Errorf("%w: merchant %s still bills or serves its customers (%s): cancel, settle or let them run out first; to stop its charges now, hold its rebills, which leaves its customers able to cancel", billing.ErrConflict, id, strings.Join(running, ", "))
+				return fmt.Errorf("%w: merchant %s still bills or serves its customers (%s): cancel, settle or let them run out first; to stop its automated charges now, set its writes to limited, which leaves its customers able to cancel", billing.ErrConflict, id, strings.Join(running, ", "))
 			}
 		}
 		row, err = q.SoftDeletePlatformMerchant(ctx, id.UUID())

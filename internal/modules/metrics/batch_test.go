@@ -1,0 +1,81 @@
+package metrics
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+)
+
+func TestGroupDashboardProducts(t *testing.T) {
+	if got := GroupDashboardProducts(nil); got == nil || len(got) != 0 {
+		t.Fatalf("empty input = %#v, want non-nil empty slice", got)
+	}
+	tg := "membership"
+	id1, id2, id3, id4 := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	rows := []gen.ListDashboardProductsRow{
+		{ID: id1, DisplayName: "Legacy", Archived: true},
+		{ID: id2, DisplayName: "Silver", Archived: true, TierGroup: &tg},
+		{ID: id3, DisplayName: "Gold", Archived: false, TierGroup: &tg},
+		{ID: id4, DisplayName: "Add-on", Archived: false},
+	}
+	got := GroupDashboardProducts(rows)
+	if len(got) != 3 {
+		t.Fatalf("len = %d, want 3: %+v", len(got), got)
+	}
+	if got[0].ID != billing.ProductID(id4).String() || got[0].Name != "Add-on" || got[0].Archived {
+		t.Errorf("[0] = %+v", got[0])
+	}
+	if got[1].ID != "tier_group:membership" || got[1].Name != "membership" || got[1].Archived {
+		t.Errorf("[1] = %+v (mixed archived tier group must stay active)", got[1])
+	}
+	if !slices.Equal(got[1].ProductIDs, []billing.ProductID{billing.ProductID(id2), billing.ProductID(id3)}) {
+		t.Errorf("[1].ProductIDs = %v", got[1].ProductIDs)
+	}
+	if got[2].ID != billing.ProductID(id1).String() || got[2].Name != "Legacy" || !got[2].Archived {
+		t.Errorf("[2] = %+v (archived must sort after active)", got[2])
+	}
+}
+
+func TestAllLogStatementsReferenceKnownTempTables(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	mid := uuid.New()
+	rng := &billing.MetricsRange{Last: "90d"}
+	next := &billing.MetricsRange{Next: "12w"}
+	for _, m := range Measures {
+		if m.Internal {
+			continue
+		}
+		q := billing.QueryMetricsParams{Measures: []string{m.Name}, Range: rng}
+		if m.Name == "scheduled_mrr" || m.Name == "renewals_due" || m.Name == "expected_renewal_revenue" {
+			q.Range = next
+		}
+		if m.Name == "cohort_retention" {
+			q.By = []string{"cohort", "months_since_start"}
+		} else if m.Per != "" {
+			q.By = []string{m.Per}
+		}
+		plan, invalid := ValidateIn(&q, now, time.UTC)
+		if invalid != nil {
+			t.Fatalf("%s: unexpected validation error: %+v", m.Name, invalid)
+		}
+		stmts, err := compileRaw(plan, mid, nil, delinquentSet{})
+		if err != nil {
+			t.Fatalf("%s: compileRaw: %v", m.Name, err)
+		}
+		for _, st := range stmts {
+			if !st.usesLog {
+				continue
+			}
+			refs := mrrhistory.ReferencedTables(st.sql)
+			if len(refs) == 0 {
+				t.Errorf("%s (%s): usesLog statement references no known derived MRR temp table", m.Name, st.family)
+			}
+		}
+	}
+}

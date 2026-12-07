@@ -20,7 +20,7 @@ import (
 // SQL text comes ONLY from fragments declared here; client strings are bind
 // parameters, never SQL.
 //
-// A funnel is one measure (attempts, purchases, rebills, payments) whose
+// A funnel is one measure (attempts, rebills, checkouts, payments) whose
 // family exposes an outcome or kind dimension, and its rates are ratios over
 // slices of it (NumSlice, DenSlice): a rate and the dimension it slices share
 // one SQL expression, so they cannot disagree.
@@ -43,7 +43,7 @@ type Group = billing.MetricsGroup
 
 const (
 	GroupBusiness Group = "business" // the health overview and reports
-	GroupOps      Group = "ops"      // operator signals: the ops view and incidents
+	GroupOps      Group = "ops"      // operator-only telemetry (requires root:metrics:read)
 )
 
 // Direction is which way a change is good news.
@@ -60,52 +60,47 @@ const (
 type Family string
 
 const (
-	FamPayments       Family = "payments"        // flow over billing.payments (occurred_at)
-	FamGrants         Family = "grants"          // flow over credit-purchase wallet grants (created_at)
-	FamUsage          Family = "usage"           // flow over the event store's usage history (day)
-	FamUsageCharged   Family = "usage_charged"   // flow over usage history, one row per charge (day)
-	FamSubsSnapshot   Family = "subs_snapshot"   // interval reconstruction over subscriptions
-	FamEntitlSnapshot Family = "entitl_snapshot" // interval reconstruction over product access and product keys
-	FamRevenue        Family = "revenue"         // recognised revenue, folded in Go from the billing record (revenue.go)
-	FamCreditsSold    Family = "credits_sold"    // flow over wallet_grants (created_at): what paid grants cost
-	FamBalances       Family = "balances"        // deferred revenue, credit money, credit held and owed at t, folded in Go (revenue.go)
-	FamRunoff         Family = "runoff"          // what paid lines will still recognise, folded in Go (revenue.go)
-	FamDepletion      Family = "depletion"       // per-customer balance vs trailing-7d burn
-	FamWebhookHealth  Family = "webhook_health"  // snapshot over psp_sync_state webhook watermarks
-	FamSignals        Family = "signals"         // flow over signal_counts' hourly counts
-	FamAttempts       Family = "attempts"        // flow over payment_attempts (attempted_at)
-	FamPurchases      Family = "purchases"       // flow over purchases, one per purchase_id (first attempt)
-	FamRebillCycles   Family = "rebill_cycles"   // cohort over renewals (due_at: the period that came due)
-	FamIncidents      Family = "incidents"       // snapshot over incidents: open at t
-	FamCheckouts      Family = "checkouts"       // flow over checkouts: purchases frozen for a customer (created_at)
-	FamSales          Family = "sales"           // flow over paid checkouts (completed_at)
-	FamDisputes       Family = "disputes"        // flow over disputes but fraud warnings (a chargeback when it became one, else disputed_at)
-	FamFraudWarnings  Family = "fraud_warnings"  // flow over the fraud warnings in disputes (disputed_at)
-	FamNetwork        Family = "network"         // flow over card sales, chargebacks and fraud warnings, by UTC day
-	FamNetworkPrior   Family = "network_prior"   // the same, each fact counted a month later
-	FamRisk           Family = "risk"            // at-risk MRR at t: its moves before t, state at or after the as-of instant
-	FamRiskFlows      Family = "risk_flows"      // flow over at-risk cases as they closed (closed_at)
-	FamRiskMoves      Family = "risk_moves"      // flow over at-risk MRR's moves (at)
-	FamMRR            Family = "mrr"             // the movements before t; by product their lines, without a currency the customer-level logos
-	FamMRRFlows       Family = "mrr_movements"   // flow over the movements by kind (occurred_at)
-	FamMRRBase        Family = "mrr_base"        // flow over the movements of the customers with MRR at each period's start: its opening base
-	FamMRRTrailing    Family = "mrr_trailing"    // the opening base and its churn over the three months ending at each bucket's end
-	FamExpansion      Family = "expansion"       // the opening base's expansion and contraction movements; by product their lines
-	FamPlanMoves      Family = "plan_moves"      // subscriptions' moves between plans and the plans they held at each period's start, from the lines
-	FamEntries        Family = "entries"         // new customers' movements; by plan or product the lines they entered with
-	FamFirstUpgrade   Family = "first_upgrade"   // customers' first upgrades, from the lines and their movements' customers
-	FamScheduled      Family = "scheduled_mrr"   // scheduled movements still ahead and scheduled changes priced now, by when they take effect
-	FamCommitted      Family = "committed"       // the MRR at t of cancel decisions and downgrades pending at t
-	FamUnconfirmed    Family = "unconfirmed"     // the MRR at t of subscriptions unverified at t (their status history)
-	FamMembers        Family = "members"         // customers holding access at t, each in one state
-	FamMemberMoves    Family = "member_moves"    // flow over customers' joins and leaves of holding access
-	FamCohort         Family = "mrr_cohort"      // movements by cohort month and months since it
-	FamCancellations  Family = "cancellations"   // flow over cancel decisions (decided_at)
-	FamRenewalsDue    Family = "renewals_due"    // flow over live subscriptions' renewals still ahead (each cycle from current_period_ends_at)
-	FamForecast       Family = "forecast"        // the same renewals at the rates of the months before the range, read after them (runForecast)
-	FamFirstPayments  Family = "first_payments"  // first-purchase attempts, card testing left out (compileFirstPayments)
-	FamBuyers         Family = "buyers"          // customers' checkouts, dated at their first attempt (compileBuyers)
-	FamCardTesting    Family = "card_testing"    // customer-present card attempts, suspected card testers marked (compileCardTesting)
+	FamPayments      Family = "payments"       // flow over billing.payments (occurred_at)
+	FamUsage         Family = "usage"          // flow over the event store's usage history (day)
+	FamUsageCharged  Family = "usage_charged"  // flow over usage history, one row per charge (day)
+	FamSubsSnapshot  Family = "subs_snapshot"  // interval reconstruction over subscriptions
+	FamRevenue       Family = "revenue"        // recognised revenue, folded in Go from the billing record (revenue.go)
+	FamCreditsSold   Family = "credits_sold"   // flow over wallet_grants (created_at): what paid grants cost
+	FamBalances      Family = "balances"       // deferred revenue, credit money, credit held and owed at t, folded in Go (revenue.go)
+	FamRunoff        Family = "runoff"         // what paid lines will still recognise, folded in Go (revenue.go)
+	FamDepletion     Family = "depletion"      // per-customer balance vs trailing-7d burn
+	FamWebhookHealth Family = "webhook_health" // snapshot over psp_sync_state webhook watermarks
+	FamSignals       Family = "signals"        // flow over signal_counts' hourly counts
+	FamAttempts      Family = "attempts"       // flow over payment_attempts (attempted_at)
+	FamRebillCycles  Family = "rebill_cycles"  // cohort over renewals (due_at: the period that came due)
+	FamIncidents     Family = "incidents"      // snapshot over incidents: open at t
+	FamCheckouts     Family = "checkouts"      // flow over checkouts: purchases frozen for a customer (created_at)
+	FamSales         Family = "sales"          // flow over paid checkouts (completed_at)
+	FamDisputes      Family = "disputes"       // flow over disputes but fraud warnings (a chargeback when it became one, else disputed_at)
+	FamFraudWarnings Family = "fraud_warnings" // flow over the fraud warnings in disputes (disputed_at)
+	FamNetwork       Family = "network"        // flow over card sales, chargebacks and fraud warnings, by UTC day
+	FamNetworkPrior  Family = "network_prior"  // the same, each fact counted a month later
+	FamRisk          Family = "risk"           // at-risk MRR at t: its moves before t, state at or after the as-of instant
+	FamRiskMoves     Family = "risk_moves"     // flow over at-risk MRR's moves (at)
+	FamMRR           Family = "mrr"            // the movements before t; by product their lines, without a currency the customer-level logos
+	FamMRRFlows      Family = "mrr_movements"  // flow over the movements by kind (occurred_at)
+	FamMRRBase       Family = "mrr_base"       // flow over the movements of the customers with MRR at each period's start: its opening base
+	FamMRRTrailing   Family = "mrr_trailing"   // the opening base and its churn over the three months ending at each bucket's end
+	FamExpansion     Family = "expansion"      // the opening base's expansion and contraction movements; by product their lines
+	FamPlanMoves     Family = "plan_moves"     // subscriptions' moves between plans and the plans they held at each period's start, from the lines
+	FamEntries       Family = "entries"        // new customers' movements; by plan or product the lines they entered with
+	FamScheduled     Family = "scheduled_mrr"  // scheduled movements still ahead and scheduled changes priced now, by when they take effect
+	FamCommitted     Family = "committed"      // the MRR at t of cancel decisions and downgrades pending at t
+	FamUnconfirmed   Family = "unconfirmed"    // the MRR at t of subscriptions unverified at t (their status history)
+	FamMembers       Family = "members"        // customers holding access at t, each in one state
+	FamMemberMoves   Family = "member_moves"   // flow over customers' joins and leaves of holding access
+	FamCohort        Family = "mrr_cohort"     // movements by cohort month and months since it
+	FamCancellations Family = "cancellations"  // flow over cancel decisions (decided_at)
+	FamRenewalsDue   Family = "renewals_due"   // flow over live subscriptions' renewals still ahead (each cycle from current_period_ends_at)
+	FamForecast      Family = "forecast"       // the same renewals at the rates of the months before the range, read after them (runForecast)
+	FamFirstPayments Family = "first_payments" // first-purchase attempts, card testing left out (compileFirstPayments)
+	FamBuyers        Family = "buyers"         // customers' checkouts, dated at their first attempt (compileBuyers)
+	FamCardTesting   Family = "card_testing"   // customer-present card attempts, suspected card testers marked (compileCardTesting)
 )
 
 // familySpec describes how a family's single statement is assembled.
@@ -260,11 +255,11 @@ var billingCycleExpr = cadence.CycleLabelSQL("COALESCE(pr.billing_interval_hours
 
 // Dimensions is the dimension registry.
 var Dimensions = []Dimension{
-	{Name: "time", Description: "bucket by the query grain (auto|day|week|month|quarter|year), on the calendar of the merchant's accounting timezone"},
+	{Name: "time", Description: "bucket by the query grain (auto|hour|day|week|month|quarter|year), on the calendar of the merchant's accounting timezone"},
 	{Name: "currency", Description: "currency code; added implicitly when a money measure is grouped without a single-currency filter"},
 	{Name: "rail", Description: "payment rail: nmi, ccbill, stripe or solana"},
 	{Name: "psp", Description: "the PSP's id (psp_…), empty when none"},
-	{Name: "account", Description: "where the money sits. On recognized_revenue: subscription_revenue | one_time_revenue | usage_revenue (usage owed as it accrued, and credit spent at its grant's rate) | breakage_revenue (credit that lapsed or a reversal withdrew) (revenue, adding) | refunds | chargebacks | revenue_adjustments (non-cash settlement, usage given back, owed written off, owed repaid from credit below its face) (contra revenue, subtracting). On balance: deferred_revenue (paid service not yet delivered) | deferred_revenue_credit (prepaid credit, in money) | usage_receivable (usage owed) | customer_units (credit held, per unit at face). On cash and payments the revenue account the payment's bill funds: subscription_revenue | one_time_revenue | usage_revenue (a usage invoice or a bill of credit only)", Values: accountValues},
+	{Name: "account", Description: "where the money sits. On recognized_revenue: subscription_revenue | one_time_revenue | usage_revenue (usage owed as it accrued, and credit spent at its grant's rate) | breakage_revenue (credit that lapsed) (revenue, adding) | refunds | chargebacks | revenue_adjustments (non-cash settlement, usage given back, owed written off, owed repaid from credit below its face) (contra revenue, subtracting). On balance: deferred_revenue (paid service not yet delivered) | deferred_revenue_credit (prepaid credit, in money) | usage_receivable (usage owed) | customer_units (credit held, per unit at face). On cash and payments the revenue account the payment's bill funds: subscription_revenue | one_time_revenue | usage_revenue (a usage invoice or a bill of credit only)", Values: accountValues},
 	{Name: "product_id", Description: "product id (prod_<uuid>, the catalog's spelling)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseProductID(s) })},
 	{Name: "product_group", Description: "what a customer holds as one product: a tier group, whose tiers are one product (tier_group:<name>), else the product (prod_<uuid>)"},
 	{Name: "price_id", Description: "immutable price id (product:price:v1)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParsePriceID(s) })},
@@ -273,7 +268,7 @@ var Dimensions = []Dimension{
 	{Name: "reversed", Description: "whether a cancellation was later reversed (a resume): true | false", Values: []string{"true", "false"}},
 	{Name: "movement", Description: "what moved MRR: new (from none: never having paid for a subscription, or a first currency while another has MRR) | expansion | contraction | churn (to none) | reactivation (from none after MRR, or with none after paying for an earlier subscription, its end known or not) | correction (a prune); on scheduled_mrr churn | contraction | expansion", Values: []string{"new", "expansion", "contraction", "churn", "reactivation", "correction"}},
 	{Name: "plan", Description: "the plan a new customer began on: its price's product and price keys (product:price), a price's revisions one plan, a provider's price on the terms of another of its product that one's plan (the same plan through another PSP)"},
-	{Name: "from_plan", Description: "the plan a subscription held: its price's product and price keys (product:price), a price's revisions one plan, a provider's price on the terms of another of its product that one's plan; on plan_holders the plan it held as the period began"},
+	{Name: "from_plan", Description: "the plan a subscription held: its price's product and price keys (product:price), a price's revisions one plan, a provider's price on the terms of another of its product that one's plan"},
 	{Name: "to_plan", Description: "the plan a subscription moved to (product:price)"},
 	{Name: "plan_move", Description: "a move between plans: upgrade (the subscription's MRR rose) | downgrade (it fell)", Values: []string{"upgrade", "downgrade"}},
 	{Name: "churn_type", Description: "why a customer churned: voluntary (their or the merchant's cancel) | chargeback | involuntary (a failed payment) | unknown (an end no one recorded a reason for)", Values: []string{"voluntary", "involuntary", "chargeback", "unknown"}},
@@ -281,9 +276,9 @@ var Dimensions = []Dimension{
 	{Name: "months_since_start", Description: "whole months since the cohort's month: 0 is the cohort's own month"},
 	{Name: "basis", Description: "what cohort_retention counts: subscribers (customers with MRR; default) | mrr", Values: []string{"subscribers", "mrr"}},
 	{Name: "customer", Description: "the customer id (usage measures)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseCustomerID(s) })},
-	{Name: "invoker", Description: "the invoker that fired a usage event (usage measures; read from raw usage events, kept 90 days, so the range must start within them)"},
+	{Name: "invoker", Description: "the invoker that fired a usage event (usage measures; read from raw usage events, kept 7 days by default, configurable via clickhouse.events_kept_days, so the range must start within them)"},
 	{Name: "checkout_outcome", Description: "how a customer's checkout ended, dated at their first attempt: paid_first_try | paid_after_failure (an approval within 7 days of the first failure) | lost (none within 7 days: they gave up) | pending (failed under 7 days ago, nothing approved yet)", Values: checkoutOutcomes},
-	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported; fraud_warnings pending | recorded | refunded | nothing_to_refund | disputed"},
+	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); rebills approved | recovered | lost | open; checkouts paid | abandoned | open; usage succeeded; disputes open | won | lost | closed | unreported; fraud_warnings pending | recorded | refunded | nothing_to_refund | disputed"},
 	// Checkouts: from a checkout's creation to its payment, and who paid.
 	{Name: "step", Description: "how far a checkout got as of the range end: created | opened (its payment form loaded) | submitted (its customer asked to pay) | paid", Values: checkoutSteps},
 	{Name: "surface", Description: "where a checkout was paid: direct (the merchant's page, billing-ui or its own) | pay_url (the hosted payment page) | embedded (the payment page framed on the merchant's site)", Values: []string{"direct", "pay_url", "embedded"}},
@@ -299,12 +294,10 @@ var Dimensions = []Dimension{
 	{Name: "attribution_affiliate", Description: "the affiliate the merchant reported, empty when none"},
 	{Name: "cash_kind", Description: "what moved the cash: payment | refund | chargeback | dispute_won (a won dispute's return)", Values: []string{"payment", "refund", "chargeback", "dispute_won"}},
 	{Name: "payment_kind", Description: "sale | refund | chargeback | dispute_won", Values: []string{"sale", "refund", "chargeback", "dispute_won"}},
-	{Name: "charge", Description: "priced usage: charged (billed to the customer) | forgiven (failed usage the customer's grace absorbed)", Values: []string{"charged", "forgiven"}},
-	{Name: "rate_card", Description: "metered event type (the usage's event_type; the key rate cards price)"},
+	{Name: "event_type", Description: "metered event type (the usage's event_type)"},
 	{Name: "card_brand", Description: "card brand on the payment (empty when not card-based)"},
 	{Name: "token_type", Description: "credential form presented at charge time: network_token | pan_via_proxy (custodian-held FPAN via proxy) | psp_token (the PSP's own stored credential) | unknown (legacy/non-card); authorization_rate by token_type = the network-token uplift", Values: []string{"network_token", "pan_via_proxy", "psp_token", "unknown"}},
 	{Name: "customer_type", Description: "who bought, when the checkout was created: new (a first purchase, never a subscriber) | returning (bought before, or subscribes now) | reactivated (subscribed before, to nothing now); on cash, the payment's own checkout's, empty for renewals", Values: []string{"", "new", "returning", "reactivated"}},
-	{Name: "entitlement", Description: "entitlement key string (e.g. premium)"},
 	{Name: "owner", Description: "who collects the subscription: engine (OpenRails) | nmi_schedule (NMI charges, OpenRails duns) | provider (Stripe Billing, CCBill) | none (no subscription)", Values: []string{"engine", "nmi_schedule", "provider", "none"}},
 	{Name: "kind", Description: "what was charged; on attempts verify ($0 card verification) | initial | upgrade | rebill (a cycle's first try) | dunning_retry | customer_retry | collection (a usage invoice's); on cash, payments and disputes (the disputed charge) what its invoice billed: initial (a sale, or a subscription's first bill or seat increase) | renewal | unknown (a provider's bill no read dated)"},
 	{Name: "network", Description: "card network: visa | mastercard | amex | discover | jcb | diners | unionpay | other | unknown", Values: networkValues},
@@ -338,7 +331,7 @@ var Dimensions = []Dimension{
 	{Name: "severity", Description: "incident severity", Values: []string{"critical", "high", "medium", "low"}},
 	{Name: "needs_person", Description: "true (a person is told) | false (OpenRails is repairing it)", Values: []string{"true", "false"}},
 	{Name: "member_state", Description: "a member's one state at t, the first that holds: at_risk (dunning, delinquent, or a card expiring before the renewal) | leaving (a decided cancel) | unknown (a subscription its provider has not confirmed) | new (a subscription's first period, first or returning) | stable (a later period) | no_subscription (grants, comps and one-off purchases)", Values: MemberStates},
-	{Name: "risk_reason", Description: "why MRR is at risk: past_due | needs_payment_method | unverified (a read of its provider could not confirm it; awaiting the provider is no risk) | card_expiring (its card expires before the renewal; never before one its source only claims, an unverified provider-run subscription's) | delinquent (its customer, in its currency); card_expiring and delinquent are read now only; on at_risk_recovery_rate, the reason the case entered with", Values: riskReasonValues()},
+	{Name: "risk_reason", Description: "why MRR is at risk: past_due | needs_payment_method | unverified (a read of its provider could not confirm it; awaiting the provider is no risk) | card_expiring (its card expires before the renewal; never before one its source only claims, an unverified provider-run subscription's) | delinquent (its customer, in its currency); card_expiring and delinquent are read now only", Values: riskReasonValues()},
 }
 
 // A payment settles its whole invoice, not each line independently. Attribute
@@ -357,7 +350,7 @@ LEFT JOIN billing.prices pr ON pr.merchant_id=p.merchant_id AND pr.id=paid_line.
 
 var (
 	attemptOutcomes = attemptOutcomeValues()
-	usageOutcomes   = []string{"succeeded", "failed"}
+	usageOutcomes   = []string{"succeeded"}
 	networkValues   = []string{"visa", "mastercard", "amex", "discover", "jcb", "diners", "unionpay", "other", "unknown"}
 	// Sales and other reversals have no reason: "".
 	refundReasonValues  = []string{"", "requested_by_customer", "duplicate", "fraudulent", "fraud_warning", "dispute_prevention", "charged_after_cancel", "overpayment", "other", "unknown"}
@@ -554,11 +547,6 @@ var families = map[Family]familySpec{
 		TimeExpr: `m.occurred_at`,
 		DimExprs: map[string]string{"currency": `x.currency`, "plan": `x.plan`, "product_id": `x.product`, "product_group": `x.product`},
 	},
-	// Customers' first upgrades (compileFirstUpgrade).
-	FamFirstUpgrade: {
-		Kind:     "first_upgrade",
-		DimExprs: map[string]string{"product_id": `pk.product`, "product_group": `pk.product`},
-	},
 	// Each window is the three months ending at a bucket's end, labelled by
 	// the bucket.
 	FamMRRTrailing: {
@@ -660,19 +648,6 @@ var families = map[Family]familySpec{
 			"risk_reason": `x.reason`,
 		},
 	},
-	FamRiskFlows: {
-		Kind:      "flow",
-		From:      `mrr_rc c`,
-		TimeExpr:  `c.closed_at`,
-		BaseWhere: `c.outcome IN ('recovered', 'churned')`,
-		DimExprs: map[string]string{
-			"currency":      `c.currency`,
-			"risk_reason":   `c.entry_reason`,
-			"product_id":    `'prod_' || c.product_id::text`,
-			"product_group": productGroupKey("c"),
-		},
-		AsOf: true,
-	},
 	FamCheckouts: {
 		Kind:     "flow",
 		From:     checkoutRows,
@@ -760,17 +735,6 @@ var families = map[Family]familySpec{
 			"psp":  `'psp_' || nap.psp_id::text`,
 		},
 	},
-	FamGrants: {
-		Kind:     "flow",
-		From:     `billing.wallet_grants g`,
-		TimeExpr: `g.created_at`,
-		DimExprs: map[string]string{
-			"currency":   `g.currency`,
-			"product_id": `COALESCE('prod_' || g.product_id::text, '')`,
-			"customer":   `g.customer_id::text`,
-		},
-		BaseWhere: `g.funding_source = 'purchase'`,
-	},
 	// Usage is the event store's history at intake's prices (usage.go), or
 	// by invoker its raw events: each row once for what it charged and once
 	// for what grace forgave, so charge splits one total. The expressions
@@ -778,23 +742,22 @@ var families = map[Family]familySpec{
 	FamUsage: {
 		Kind: "store",
 		DimExprs: map[string]string{
-			"currency":  `currency`,
-			"customer":  `customer_id`,
-			"invoker":   `invoker`,
-			"outcome":   `outcome`,
-			"rate_card": `event_type`,
+			"currency":   `currency`,
+			"customer":   `customer_id`,
+			"invoker":    `invoker`,
+			"outcome":    `outcome`,
+			"event_type": `event_type`,
 		},
 		DimValues: map[string][]string{"outcome": usageOutcomes},
 	},
 	FamUsageCharged: {
 		Kind: "store",
 		DimExprs: map[string]string{
-			"currency":  `currency`,
-			"customer":  `customer_id`,
-			"invoker":   `invoker`,
-			"outcome":   `outcome`,
-			"rate_card": `event_type`,
-			"charge":    `charge`,
+			"currency":   `currency`,
+			"customer":   `customer_id`,
+			"invoker":    `invoker`,
+			"outcome":    `outcome`,
+			"event_type": `event_type`,
 		},
 		DimValues: map[string][]string{"outcome": usageOutcomes},
 	},
@@ -811,18 +774,6 @@ var families = map[Family]familySpec{
 			"product_id":    `'prod_' || s.product_id::text`,
 			"price_id":      `COALESCE(pr.public_id, '')`,
 			"billing_cycle": billingCycleExpr,
-		},
-	},
-	FamEntitlSnapshot: {
-		Kind: "snapshot",
-		From: `billing.product_access e
-		JOIN billing.products p ON p.merchant_id = e.merchant_id AND p.id = e.product_id
-		CROSS JOIN LATERAL unnest(p.entitlements) AS pe(entitlement)`,
-		BaseWhere: `e.starts_at <= edge.bucket AND (e.ends_at IS NULL OR e.ends_at > edge.bucket)
-		  AND (e.revoked_at IS NULL OR e.revoked_at > edge.bucket) AND e.deleted_at IS NULL`,
-		DimExprs: map[string]string{
-			"entitlement": `pe.entitlement`,
-			"product_id":  `'prod_' || e.product_id::text`,
 		},
 	},
 	// Revenue recognised on read, signed by account: revenue adds, contra
@@ -913,20 +864,6 @@ var families = map[Family]familySpec{
 			"outcome": attemptOutcomes,
 		},
 	},
-	FamPurchases: {
-		Kind:     "flow",
-		From:     purchasesFrom,
-		TimeExpr: `ck.started_at`,
-		DimExprs: map[string]string{
-			"currency":   `ck.currency`,
-			"rail":       `ck.rail`,
-			"psp":        `COALESCE('psp_' || ck.psp_id::text, '')`,
-			"owner":      `ck.owner`,
-			"card_entry": `CASE WHEN ck.new_card THEN 'new' ELSE 'saved' END`,
-			"outcome":    purchaseOutcome,
-		},
-		DimValues: map[string][]string{"outcome": {"approved", "recovered", "failed", "open"}},
-	},
 	FamFirstPayments: {
 		Kind:     "first_payments",
 		TimeExpr: `x.at`,
@@ -980,8 +917,9 @@ var families = map[Family]familySpec{
 		Kind: "snapshot",
 		From: `billing.incidents f`,
 		// Open at t: seen by t and unresolved then. An incident that reopened
-		// counts from its first sighting.
-		BaseWhere: `f.created_at <= edge.bucket AND (f.resolved_at IS NULL OR f.resolved_at > edge.bucket)`,
+		// counts from its first sighting. Deployment/ops-audience incident
+		// types are excluded from merchant-facing incident counts.
+		BaseWhere: merchantIncidentWhere(),
 		DimExprs: map[string]string{
 			"incident_type":  `f.type`,
 			"incident_group": incidentGroup,
@@ -1032,11 +970,11 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id, COALES
 			ELSE 'not_attempted' END::text
 		FROM billing.subscriptions s
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-		WHERE s.collection_policy = 'engine' AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
+		WHERE s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
 		AND s.current_period_ends_at + %[1]s <= @to
 		AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a
 			WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.renewal_due_at = s.current_period_ends_at)
-		AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i
+		AND NOT EXISTS (SELECT 1 FROM billing.actions i
 			WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
 			AND i.intent_type IN ('subscription_collection', 'solana_pull')
 			AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')))`,
@@ -1092,35 +1030,21 @@ const rebillOutcome = `CASE WHEN cy.won_at <= @to AND NOT cy.first_failed THEN '
 	WHEN cy.closed_at <= @to THEN 'lost'
 	ELSE 'open' END`
 
-// A purchase is one buyer's attempts on one target (purchase_id). It is
-// approved when its target is: a verification for a card save, an initial or
-// upgrade charge for a purchase.
-const purchasesFrom = `(SELECT a.merchant_id, a.purchase_id,
-		MIN(a.attempted_at) AS started_at, MAX(a.attempted_at) AS last_at, COUNT(*) AS attempts,
-		bool_or(a.outcome = 'approved' AND CASE WHEN a.purchase_target = 'card_save' THEN a.kind = 'verify' ELSE a.kind IN ('initial', 'upgrade') END) AS approved,
-		bool_or(a.outcome <> 'approved') AS had_failure,
-		bool_or(a.card_entry = 'new') AS new_card,
-		(array_agg(a.rail ORDER BY a.attempted_at, a.id))[1] AS rail,
-		(array_agg(a.psp_id ORDER BY a.attempted_at, a.id))[1] AS psp_id,
-		(array_agg(a.owner ORDER BY a.attempted_at, a.id))[1] AS owner,
-		COALESCE((array_agg(a.currency ORDER BY a.attempted_at, a.id) FILTER (WHERE a.currency IS NOT NULL))[1], '') AS currency
-	FROM billing.payment_attempts a
-	WHERE a.purchase_id IS NOT NULL
-	GROUP BY a.merchant_id, a.purchase_id) ck`
-
-// purchaseOutcome: approved at the first try, recovered after a failure,
-// failed when quiet for an hour before the range end without an approval,
-// open otherwise.
-const purchaseOutcome = `CASE WHEN ck.approved AND NOT ck.had_failure THEN 'approved'
-	WHEN ck.approved THEN 'recovered'
-	WHEN ck.last_at < @to - interval '1 hour' THEN 'failed'
-	ELSE 'open' END`
-
 // incidentGroup sorts open incidents into what they mean for the merchant.
 var incidentGroup = `CASE WHEN f.type IN (` + quoted([]string{incidents.AccessMissing}) + `) THEN 'orphaned'
 	WHEN f.type IN (` + quoted([]string{incidents.AccessUnjustified}) + `) THEN 'freeloader'
 	WHEN f.type IN (` + quoted([]string{incidents.BillingDuplicate, incidents.PullSubscriptionDuplicate}) + `) THEN 'duplicate_coverage'
 	ELSE 'other' END`
+
+// merchantIncidentWhere restricts open-incident counts to merchant-audience
+// incidents open at edge.bucket.
+func merchantIncidentWhere() string {
+	base := `f.created_at <= edge.bucket AND (f.resolved_at IS NULL OR f.resolved_at > edge.bucket)`
+	if ops := incidents.OpsTypes(); len(ops) > 0 {
+		base += ` AND f.type NOT IN (` + quoted(ops) + `)`
+	}
+	return base
+}
 
 func quoted(values []string) string {
 	out := make([]string, len(values))
@@ -1135,17 +1059,15 @@ func quoted(values []string) string {
 
 // Dimension sets.
 var (
-	attemptDims  = []string{"currency", "rail", "psp", "owner", "kind", "card_entry", "source", "observed_via", "decline_cause", "reason", "response_code", "issuer_code", "avs_result", "cvv_result", "card_brand", "card_bin", "token_type", "advice_code", "network_advice_code", "visa_category", "network_transaction_id"}
-	purchaseDims = []string{"currency", "rail", "psp", "owner", "card_entry"}
-	cycleDims    = []string{"currency", "rail", "psp", "owner", "first_outcome", "first_decline_cause", "first_failure_reason", "miss_reason", "recovered_by", "recovery_attempt", "days_to_recover", "card_brand", "card_bin", "token_type", "network_transaction_id", "product_id", "product_group"}
-	cashDims     = append([]string{"currency", "rail", "psp", "account", "product_id", "price_id", "billing_cycle", "card_brand", "network", "kind"}, checkoutFactDims...)
-	disputeDims  = []string{"currency", "rail", "psp", "network", "kind", "dispute_kind", "dispute_reason", "outcome"}
-	networkDims  = []string{"rail", "psp"}
+	attemptDims = []string{"currency", "rail", "psp", "owner", "kind", "card_entry", "source", "observed_via", "decline_cause", "reason", "response_code", "issuer_code", "avs_result", "cvv_result", "card_brand", "card_bin", "token_type", "advice_code", "network_advice_code", "visa_category", "network_transaction_id"}
+	cycleDims   = []string{"currency", "rail", "psp", "owner", "first_outcome", "first_decline_cause", "first_failure_reason", "miss_reason", "recovered_by", "recovery_attempt", "days_to_recover", "card_brand", "card_bin", "token_type", "network_transaction_id", "product_id", "product_group"}
+	cashDims    = append([]string{"currency", "rail", "psp", "account", "product_id", "price_id", "billing_cycle", "card_brand", "network", "kind"}, checkoutFactDims...)
+	disputeDims = []string{"currency", "rail", "psp", "network", "kind", "dispute_kind", "dispute_reason", "outcome"}
+	networkDims = []string{"rail", "psp"}
 	// A checkout's facts, on checkouts, sales and the cash they brought.
 	checkoutFactDims = []string{"customer_type", "country", "country_source", "language", "attribution_source", "attribution_medium", "attribution_campaign", "attribution_referrer", "attribution_affiliate"}
 	checkoutDims     = append([]string{"currency", "origin", "surface", "purchase_number", "product_id", "price_id"}, checkoutFactDims...)
-	usageDims        = []string{"currency", "customer", "invoker", "outcome", "rate_card"}
-	creditDims       = []string{"currency", "product_id", "customer"}
+	usageDims        = []string{"currency", "customer", "invoker", "outcome", "event_type"}
 	creditsSoldDims  = []string{"currency", "product_id"}
 	webhookDims      = []string{"rail", "psp"}
 	// What a sale and its reversals both carry.
@@ -1170,24 +1092,26 @@ const trailingBase = `(s.subs + COALESCE(SUM(ev.logo_delta) FILTER (WHERE ev.kin
 // renewal off as scheduled.
 const decidedBefore = `COALESCE(ev.decided_at < w.starts_at, false)`
 
-// renewalsFrom is each renewal still ahead of a live subscription: at its
-// period's end and every cycle after it until the range's end (@to), its
-// price's cycle as mrrhistory.PriceCycle reads it, d.k counting them from 0,
-// each with the scheduled change, or the price migration's move, in force at
-// it.
+// renewalsFrom is each renewal still ahead of a live subscription's recurring
+// items: at its period's end and every cycle after it until the range's end
+// (@to), its primary price's cycle as mrrhistory.PriceCycle reads it, d.k
+// counting them from 0, each item with the scheduled change, scheduled
+// removal, or primary price migration move in force at it.
 var renewalsFrom = `billing.subscriptions s
 		JOIN mrr_now sm ON sm.subscription_id = s.id
-		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-		CROSS JOIN LATERAL ` + mrrhistory.PriceCycleSQL("pr") + ` cy
+		JOIN billing.prices ppr ON ppr.merchant_id = s.merchant_id AND ppr.id = s.price_id
+		JOIN billing.subscription_items si ON si.merchant_id = s.merchant_id AND si.subscription_id = s.id AND si.removed_at IS NULL AND si.price_id IS NOT NULL
+		JOIN billing.prices pr ON pr.merchant_id = si.merchant_id AND pr.id = si.price_id
+		CROSS JOIN LATERAL ` + mrrhistory.PriceCycleSQL("ppr") + ` cy
 		CROSS JOIN LATERAL generate_series(0, CASE
 			WHEN cy.months > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.months * 2419200))::integer
 			WHEN cy.hours > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.hours * 3600))::integer
 			ELSE 0 END) AS g(k)
 		CROSS JOIN LATERAL (SELECT g.k, CASE WHEN cy.months > 0 THEN ((s.current_period_ends_at AT TIME ZONE 'UTC') + make_interval(months => cy.months * g.k)) AT TIME ZONE 'UTC'
 			ELSE s.current_period_ends_at + make_interval(hours => COALESCE(cy.hours, 0) * g.k) END AS due_at) d
-		LEFT JOIN LATERAL (SELECT s.pending_price_id AS price_id, s.pending_quantity AS quantity WHERE s.pending_effective_at <= d.due_at) sc ON true
-		LEFT JOIN LATERAL ` + mrrhistory.MigrationMoveOfS + ` mv ON mv.effective_at <= d.due_at
-		LEFT JOIN billing.prices np ON np.merchant_id = s.merchant_id AND np.id = COALESCE(sc.price_id, mv.price_id)`
+		LEFT JOIN LATERAL (SELECT si.pending_price_id AS price_id, si.pending_quantity AS quantity, si.pending_remove AS removed WHERE si.pending_effective_at <= d.due_at) sc ON true
+		LEFT JOIN LATERAL ` + mrrhistory.MigrationMoveOfS + ` mv ON si.is_primary AND mv.effective_at <= d.due_at
+		LEFT JOIN billing.prices np ON np.merchant_id = si.merchant_id AND np.id = COALESCE(sc.price_id, mv.price_id)`
 
 // monthSeconds is a month's seconds, 30.4375 days: a forecast's month.
 const monthSeconds = "2629800.0"
@@ -1196,11 +1120,11 @@ const monthSeconds = "2629800.0"
 // query's instant and whose MRR has not ended by it.
 const renewalsWhere = `s.deleted_at IS NULL AND sm.mrr > 0 AND s.current_period_ends_at > @as_of AND (sm.ends_at IS NULL OR sm.ends_at > @as_of)`
 
-// renewalNet is what a renewal will charge as scheduled: none at or after a
-// scheduled end, a scheduled change's or migration move's price and seats
-// where it applies.
-const renewalNet = `CASE WHEN sm.ends_at IS NOT NULL AND d.due_at >= sm.ends_at THEN 0
-		ELSE COALESCE(np.amount, pr.amount) * greatest(COALESCE(sc.quantity, mv.quantity, s.quantity), 1) END`
+// renewalNet is what a renewal item will charge as scheduled: none at or after
+// a scheduled subscription end or item removal, else a scheduled change's or
+// migration move's price and seats where it applies.
+const renewalNet = `CASE WHEN (sm.ends_at IS NOT NULL AND d.due_at >= sm.ends_at) OR COALESCE(sc.removed, false) THEN 0
+		ELSE COALESCE(np.amount, pr.amount) * CASE WHEN np.id IS NOT NULL AND np.quantity IS NULL THEN 1 ELSE greatest(COALESCE(sc.quantity, mv.quantity, si.quantity), 1) END END`
 
 // UnitMoney marks a measure whose cells are MoneyCell values: exact native
 // units of the row's currency (the registry scale, not always millionths).
@@ -1282,31 +1206,11 @@ var declared = []Measure{
 		Formula:     "COUNT(checkouts)",
 		Agg:         count(""),
 		Dims:        with(checkoutDims, "step", "outcome")},
-	{Name: "checkout_value", Class: ClassAdditive, Family: FamCheckouts, Money: true, Unit: UnitMoney, Direction: Neutral,
-		Description: "the totals of checkouts created in the bucket; by outcome, the value paid, abandoned or still open",
-		Formula:     "SUM(total) of checkouts",
-		Agg:         sum(`o.total`, ""),
-		Dims:        with(checkoutDims, "step", "outcome")},
 	{Name: "checkout_conversion_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood,
 		Num: "checkouts", NumSlice: Slice{"outcome": {"paid"}},
 		Den: "checkouts", DenSlice: Slice{"outcome": {"paid", "abandoned"}, "step": {"opened", "submitted", "paid"}},
 		Description: "paid / settled checkouts whose payment form loaded: of the customers who saw it, the share who paid",
 		Formula:     "checkouts(paid) / checkouts(paid, abandoned; opened, submitted, paid)"},
-	{Name: "checkout_submission_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood,
-		Num: "checkouts", NumSlice: Slice{"outcome": {"paid", "abandoned"}, "step": {"submitted", "paid"}},
-		Den: "checkouts", DenSlice: Slice{"outcome": {"paid", "abandoned"}, "step": {"opened", "submitted", "paid"}},
-		Description: "settled checkouts whose customer asked to pay / those whose payment form loaded; 1 - this is opened and left",
-		Formula:     "checkouts(paid, abandoned; submitted, paid) / checkouts(paid, abandoned; opened, submitted, paid)"},
-	{Name: "checkout_customers", Class: ClassDistinct, Family: FamCheckouts, Unit: "count", Direction: Neutral,
-		Description: "distinct customers with a checkout created in the bucket; by outcome, those who paid one or left one",
-		Formula:     "COUNT(DISTINCT customers) over checkouts",
-		Agg:         distinct(`o.customer_id`, ""),
-		Dims:        with(checkoutDims, "step", "outcome")},
-	{Name: "customer_conversion_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood,
-		Num: "checkout_customers", NumSlice: Slice{"outcome": {"paid"}},
-		Den: "checkout_customers", DenSlice: Slice{"outcome": {"paid", "abandoned"}, "step": {"opened", "submitted", "paid"}},
-		Description: "customers who paid a checkout / customers with a settled checkout whose payment form loaded: conversion per customer, whatever they retried",
-		Formula:     "checkout_customers(paid) / checkout_customers(paid, abandoned; opened, submitted, paid)"},
 	{Name: "sales", Class: ClassAdditive, Family: FamSales, Unit: "count", Direction: UpIsGood,
 		Description: "checkouts paid in the bucket, dated when paid; by purchase_number, first and repeat purchases",
 		Formula:     "COUNT(paid checkouts)",
@@ -1317,10 +1221,6 @@ var declared = []Measure{
 		Formula:     "COUNT(DISTINCT customers) over paid checkouts",
 		Agg:         distinct(`o.customer_id`, ""),
 		Dims:        checkoutDims},
-	{Name: "repeat_purchase_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood,
-		Num: "sales_customers", NumSlice: Slice{"purchase_number": {"2", "3", "4", "5+"}}, Den: "sales_customers",
-		Description: "customers whose sale in the bucket was not their first purchase / customers with a sale",
-		Formula:     "sales_customers(purchase_number 2+) / sales_customers"},
 	{Name: "vamp_count", Class: ClassAdditive, Family: FamNetwork, Unit: "count", Internal: true,
 		Expr: `COALESCE(SUM(na.chargebacks + na.fraud_warnings) FILTER (WHERE na.network = 'visa'), 0)::bigint`, Dims: networkDims},
 	{Name: "vamp_sales", Class: ClassAdditive, Family: FamNetwork, Unit: "count", Internal: true,
@@ -1344,10 +1244,6 @@ var declared = []Measure{
 		Formula:     "COUNT(disputes opened in the bucket)",
 		Agg:         count(""),
 		Dims:        disputeDims},
-	{Name: "dispute_win_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood,
-		Num: "disputes", NumSlice: Slice{"outcome": {"won"}}, Den: "disputes", DenSlice: Slice{"outcome": {"won", "lost"}},
-		Description: "disputes won / disputes decided (won or lost), by when they opened; NMI and CCBill report no outcome",
-		Formula:     "disputes(won) / disputes(won, lost)"},
 	{Name: "fraud_warnings", Class: ClassAdditive, Family: FamFraudWarnings, Unit: "count", Direction: DownIsGood,
 		Description: "issuer fraud reports (Visa TC40, Mastercard SAFE) a rail passed on as fraud warnings, by outcome: what OpenRails did (pending, recorded, refunded, nothing_to_refund, disputed); Stripe passes them on as early fraud warnings",
 		Formula:     "COUNT(fraud warnings in the bucket)",
@@ -1408,19 +1304,19 @@ var declared = []Measure{
 		Description: "committed MRR at t: mrr less what was scheduled by t to leave after it: each subscription with a cancel decision made before t and not reversed by then, at its MRR at t, and each downgrade scheduled by then and neither applied nor canceled, by how far it lowers its subscription's MRR (the target priced at the read, at the change's seats). Facts only, no expected churn; a series reads what was committed as known at each point",
 		Formula:     "mrr - (MRR at t of subscriptions with an open cancel decision + MRR the pending downgrades take away)",
 		Dims:        []string{"currency"}},
-	{Name: "unconfirmed_mrr", Class: ClassSnapshot, Family: FamUnconfirmed, Money: true, Unit: UnitMoney, Direction: DownIsGood,
+	{Name: "unconfirmed_mrr", Class: ClassSnapshot, Family: FamUnconfirmed, Money: true, Unit: UnitMoney, Group: GroupOps, Direction: DownIsGood,
 		Description: "MRR at t of the subscriptions unverified at t, awaiting their provider or unconfirmed by a read: what OpenRails cannot confirm, not at risk (mrr_at_risk counts risk_reason unverified only once a read could not confirm it). From each one's status history; before its first recorded status a subscription reads that status",
 		Formula:     "SUM(MRR at t of subscriptions unverified at t)",
 		Dims:        []string{"currency"}},
 	{Name: "renewals_due", Class: ClassAdditive, Family: FamRenewalsDue, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "what existing subscribers' renewals in the range would charge at their current price, after the query's instant: each live subscription adding MRR whose period ends after it, at its period's end (a provider-run one's as its provider's schedule reports it) and each cycle after, its price's amount times its seats, before scheduled cancels and changes (scheduled_renewal_loss) and expected ones (expected_renewal_loss); read with range.next",
 		Formula:     "SUM(price amount × seats) over each renewal of a live subscription in the range",
-		Expr:        `COALESCE(SUM(pr.amount * greatest(s.quantity, 1)), 0)::bigint`,
+		Expr:        `COALESCE(SUM(pr.amount * greatest(si.quantity, 1)), 0)::bigint`,
 		Dims:        []string{"currency", "rail", "psp", "product_id", "product_group", "price_id"}},
 	{Name: "scheduled_renewal_loss", Class: ClassAdditive, Family: FamRenewalsDue, Money: true, Unit: UnitMoney, Direction: DownIsGood,
 		Description: "what cancels and changes already scheduled take off renewals_due: a renewal at or after a scheduled end in full, one a scheduled change applies to by its current amount less the change's (an upgrade subtracts); read with range.next",
 		Formula:     "SUM(amount of renewals at or after a scheduled end) + SUM(current - scheduled amount at renewals a scheduled change applies to)",
-		Expr:        `COALESCE(SUM(pr.amount * greatest(s.quantity, 1) - ` + renewalNet + `), 0)::bigint`,
+		Expr:        `COALESCE(SUM(pr.amount * greatest(si.quantity, 1) - ` + renewalNet + `), 0)::bigint`,
 		Dims:        []string{"currency", "rail", "psp", "product_id", "product_group", "price_id"}},
 	{Name: "prior_base", Class: ClassSnapshot, Family: FamMRRTrailing, Unit: "count", Internal: true, Prior: true,
 		Expr: trailingBase + ` + COALESCE(SUM(ev.logo_delta) FILTER (WHERE ev.kind = 'churn' AND ` + decidedBefore + `), 0)::bigint`, Dims: []string{"currency", "product_id", "product_group"}},
@@ -1499,45 +1395,29 @@ var declared = []Measure{
 		Formula:     "SUM(expansion + contraction movements of the customers with MRR at the period's start); by product, of each customer's holding of it",
 		Expr:        `COALESCE(SUM(x.delta), 0)::bigint`,
 		Dims:        []string{"currency", "movement", "product_id", "product_group"}},
-	{Name: "net_expansion_rate", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Num: "net_expansion_mrr", Den: "retention_base",
-		Description: "net_expansion_mrr over the opening base's MRR at the period's start (less its corrections, nrr's base): the part of nrr that is not churn, so nrr = 1 + net_expansion_rate - the base's churned MRR / base MRR while no customer loses more than it had; negative when downgrades outweigh upgrades",
-		Formula:     "(expansion - contraction of the opening base) / base MRR, base MRR = MRR at start less the base's corrections",
-		Dims:        []string{"currency", "product_id", "product_group"}},
 	{Name: "plan_moves", Class: ClassAdditive, Family: FamPlanMoves, Unit: "count", Direction: Neutral,
-		Description: "subscriptions that moved to another plan in the period, by from_plan, to_plan and plan_move: of those holding a plan as it began (plan_holders), each's first move in it, in place (a change of price or product) or replaced in one transaction (an engine upgrade). A new subscription's move, a cancel and a move at an equal MRR are none; a move between products counts like one between a product's prices",
+		Description: "subscriptions that moved to another plan in the period, by from_plan, to_plan and plan_move: of those holding a plan as it began, each's first move in it, in place (a change of price or product) or replaced in one transaction (an engine upgrade). A new subscription's move, a cancel and a move at an equal MRR are none; a move between products counts like one between a product's prices",
 		Formula:     "COUNT(first moves to another plan of the subscriptions holding a plan at the period's start)",
 		Expr:        `COALESCE(xm.moves, 0)::bigint`,
 		Dims:        []string{"from_plan", "to_plan", "plan_move"}},
-	{Name: "plan_holders", Class: ClassAdditive, Family: FamPlanMoves, Unit: "count", Direction: Neutral,
-		Description: "subscriptions adding MRR as the period began, by the plan they held (from_plan): the base plan_move_rate divides by",
-		Formula:     "COUNT(subscriptions adding MRR at the period's start, by plan)",
-		Expr:        `COALESCE(hh.holders, 0)::bigint`,
-		Dims:        []string{"from_plan"}},
 	{Name: "plan_base", Class: ClassAdditive, Family: FamPlanMoves, Unit: "count", Internal: true,
 		Expr: `COALESCE(hh.holders, 0)::bigint`, Dims: []string{"from_plan", "to_plan", "plan_move"}},
 	{Name: "plan_move_rate", Class: ClassRatio, Unit: "ratio", Direction: Neutral, Num: "plan_moves", Den: "plan_base", Per: "from_plan",
 		Description: "the share of the subscriptions holding from_plan as the period began that moved to another plan in it; by to_plan each destination's, by plan_move upgrades and downgrades apart: by from_plan and to_plan it is the plan movement matrix",
-		Formula:     "plan_moves / plan_holders, per from_plan",
+		Formula:     "plan_moves / subscriptions holding from_plan at period start, per from_plan",
 		Dims:        []string{"from_plan", "to_plan", "plan_move"}},
 	{Name: "entries", Class: ClassAdditive, Family: FamEntries, Unit: "count", Direction: UpIsGood,
 		Description: "customers new in the period (their first MRR in the currency: a reactivation is none), by the plan they began on: a customer beginning on two plans counts on each; the entry plan mix is it by plan. By product_id or product_group as members read them: a customer new to a product while holding another is new on it; filtered to products, new to them",
 		Formula:     "COUNT(new movements); by plan or product, those with a line entering it",
 		Expr:        `COUNT(DISTINCT x.movement)::bigint`,
 		Dims:        []string{"currency", "plan", "product_id", "product_group"}},
-	{Name: "entry_mrr", Class: ClassAdditive, Family: FamEntries, Money: true, Unit: UnitMoney, Direction: UpIsGood,
-		Description: "the MRR new customers began with in the period; by plan or product, what they began on it",
-		Formula:     "SUM(new movements); by plan or product, SUM(their lines entering it)",
-		Expr:        `COALESCE(SUM(x.mrr), 0)::bigint`,
-		Dims:        []string{"currency", "plan", "product_id", "product_group"}},
+	{Name: "entry_mrr", Class: ClassAdditive, Family: FamEntries, Money: true, Unit: UnitMoney, Internal: true,
+		Expr: `COALESCE(SUM(x.mrr), 0)::bigint`,
+		Dims: []string{"currency", "plan", "product_id", "product_group"}},
 	{Name: "entry_arpa", Class: ClassRatio, Money: true, Unit: UnitMoney, Direction: UpIsGood, Num: "entry_mrr", Den: "entries",
-		Description: "average MRR a new customer began with in the period (entry_mrr / entries); by plan, of those beginning on it",
-		Formula:     "entry_mrr / entries",
+		Description: "average MRR a new customer began with in the period; by plan, of those beginning on it",
+		Formula:     "SUM(new customers' starting MRR) / entries",
 		Dims:        []string{"currency", "plan", "product_id", "product_group"}},
-	{Name: "first_upgrade_days", Class: ClassMedian, Family: FamFirstUpgrade, Unit: "days", Direction: Neutral,
-		Description: "the median days from when a customer first had MRR to its first upgrade (a move to another plan at a higher MRR, as plan_moves reads one, of any subscription of theirs), of the customers whose first upgrade fell in the period; unknown when no customer's first upgrade fell in it. Filtered to products, their subscriptions alone (a move out of them is none); by product_id or product_group, each customer's holding of each",
-		Formula:     "MEDIAN(first upgrade - first MRR, in days) over customers whose first upgrade is in the period",
-		Expr:        `percentile_cont(0.5) WITHIN GROUP (ORDER BY y.days)`,
-		Dims:        []string{"product_id", "product_group"}},
 	{Name: "arpa", Class: ClassRatio, Money: true, Unit: UnitMoney, Direction: UpIsGood, Num: "mrr", Den: "subscribers",
 		Description: "average MRR per customer with MRR at t",
 		Formula:     "mrr / subscribers",
@@ -1564,14 +1444,6 @@ var declared = []Measure{
 		Formula:     "SUM(MRR at entry of the episodes entering in the bucket) - SUM(MRR at entry of those leaving in it)",
 		Expr:        `COALESCE(SUM(x.amount), 0)::bigint`,
 		Dims:        []string{"currency", "risk_reason", "product_id", "product_group"}},
-	{Name: "at_risk_recovered_mrr", Class: ClassAdditive, Family: FamRiskFlows, Money: true, Unit: UnitMoney, Internal: true,
-		Expr: `COALESCE(SUM(c.mrr_at_exit) FILTER (WHERE c.outcome = 'recovered'), 0)::bigint`, Dims: []string{"currency", "risk_reason", "product_id", "product_group"}},
-	{Name: "at_risk_closed_mrr", Class: ClassAdditive, Family: FamRiskFlows, Money: true, Unit: UnitMoney, Internal: true,
-		Expr: `COALESCE(SUM(c.mrr_at_exit), 0)::bigint`, Dims: []string{"currency", "risk_reason", "product_id", "product_group"}},
-	{Name: "at_risk_recovery_rate", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Num: "at_risk_recovered_mrr", Den: "at_risk_closed_mrr",
-		Description: "recovered MRR over recovered and churned MRR of the at-risk cases closed in the bucket, by risk_reason the case entered with; cases follow the subscription's own status (past_due, needs_payment_method, unverified)",
-		Formula:     "SUM(recovered MRR) / SUM(recovered + churned MRR) of closed cases",
-		Dims:        []string{"currency", "risk_reason", "product_id", "product_group"}},
 	// --- payment health: one measure per funnel, its rates slice it ---------------
 	{Name: "attempts", Class: ClassAdditive, Family: FamAttempts, Unit: "count", Direction: Neutral,
 		Description: "authorizations a PSP answered (card verifications, sales, rebills and retries), by outcome (approved, declined, refused, error) and decline_cause; the decline mix is attempts by decline_cause with outcome declined",
@@ -1586,11 +1458,14 @@ var declared = []Measure{
 		Num: "attempts", NumSlice: Slice{"outcome": {"declined"}, "decline_cause": {"issuer", "fraud"}}, Den: "attempts", DenSlice: Slice{"outcome": {"approved", "declined"}},
 		Description: "declines at the issuer's discretion (do not honor, generic, not permitted, restricted, suspected fraud) / authorizations the issuer answered",
 		Formula:     "attempts(declined: issuer, fraud) / attempts(approved, declined)"},
-	{Name: "purchases", Class: ClassAdditive, Family: FamPurchases, Unit: "count", Direction: Neutral,
-		Description: "purchases (a buyer's attempts on one invoice or card save) started in the bucket, by outcome as of the range end: approved at the first try, recovered after a failure, failed (no approval and quiet for an hour), open",
-		Formula:     "COUNT(purchases)",
-		Agg:         count(""),
-		Dims:        with(purchaseDims, "outcome")},
+	{Name: "processing_error_rate", Class: ClassRatio, Unit: "ratio", Direction: DownIsGood,
+		Num: "attempts", NumSlice: Slice{"outcome": {"error"}}, Den: "attempts", DenSlice: Slice{"outcome": {"approved", "declined", "refused", "error"}},
+		Description: "attempts that errored before completing (PSP, network, vault, or processing outages) / all payment attempts; isolates processing failures excluded from authorization_rate",
+		Formula:     "attempts(error) / attempts(approved, declined, refused, error)"},
+	{Name: "merchant_refusal_rate", Class: ClassRatio, Unit: "ratio", Direction: DownIsGood,
+		Num: "attempts", NumSlice: Slice{"outcome": {"refused"}}, Den: "attempts", DenSlice: Slice{"outcome": {"approved", "declined", "refused", "error"}},
+		Description: "attempts refused by the merchant or its gateway (config, risk rules, or pre-issuer blocks) / all payment attempts; isolates merchant/gateway refusals excluded from authorization_rate",
+		Formula:     "attempts(refused) / attempts(approved, declined, refused, error)"},
 	{Name: "failed_first_payments", Class: ClassAdditive, Family: FamFirstPayments, Unit: "count", Direction: DownIsGood,
 		Description: "first purchases' card attempts (a customer's charge to start a subscription or buy, kind initial) that did not go through, by decline_cause; a suspected card tester's (card_testers) are left out. Product: the subscription's, its price's, else the first line of its invoice or checkout session",
 		Formula:     "COUNT(first-purchase attempts not approved, card testing left out)",
@@ -1610,18 +1485,6 @@ var declared = []Measure{
 		Description: "accounts suspected of card testing with a card attempt (a first purchase or a card added) in the bucket: on a UTC day, 3 distinct cards declined in 15 minutes, 6 declines in 15 minutes or 10 in the day (the card-testing ledger's captcha and blocks), declines from 3 client networks, or declines from a client network 3 accounts declined from that day. Their attempts that day are card testing, in no customer figure",
 		Formula:     "COUNT(DISTINCT accounts) over suspected card-testing attempts",
 		Agg:         distinct(`x.customer_id`, "x.tester")},
-	{Name: "card_test_attempts", Class: ClassAdditive, Family: FamCardTesting, Unit: "count", Direction: DownIsGood,
-		Description: "card attempts (first purchases and cards added) by suspected card testers on the days they were (card_testers)",
-		Formula:     "COUNT(suspected card-testing attempts)",
-		Agg:         count("x.tester")},
-	{Name: "card_trying_customers", Class: ClassDistinct, Family: FamCardTesting, Unit: "count", Direction: Neutral,
-		Description: "customers trying cards in the bucket: accounts with a card attempt (a first purchase or a card added) that were no suspected card tester that day",
-		Formula:     "COUNT(DISTINCT accounts) over card attempts, card testing left out",
-		Agg:         distinct(`x.customer_id`, "NOT x.tester")},
-	{Name: "card_trying_attempts", Class: ClassAdditive, Family: FamCardTesting, Unit: "count", Direction: Neutral,
-		Description: "card attempts (first purchases and cards added) by customers that were no suspected card tester that day",
-		Formula:     "COUNT(card attempts, card testing left out)",
-		Agg:         count("NOT x.tester")},
 	{Name: "rebills", Class: ClassAdditive, Family: FamRebillCycles, Unit: "count", Direction: Neutral,
 		Description: "rebill cycles by the period that came due, attempted or missed; by outcome as of the range end: approved (the first try collected), recovered (collected after a failed or missed first try), lost (closed uncollected after a failed or missed try), open (in dunning)",
 		Formula:     "COUNT(rebill cycles)",
@@ -1646,28 +1509,13 @@ var declared = []Measure{
 		Formula:     "SUM(paid_amount) of paid wallet grants, as each was made",
 		Expr:        `COALESCE(SUM(cl.paid_amount), 0)::bigint`,
 		Dims:        creditsSoldDims},
-	{Name: "credit_topups", Class: ClassAdditive, Family: FamGrants, Unit: "count", Internal: true,
-		Expr: `COUNT(*)`,
-		Dims: creditDims},
-	{Name: "repeat_topups", Class: ClassAdditive, Family: FamGrants, Unit: "count", Internal: true,
-		Expr: `COALESCE(SUM(CASE WHEN EXISTS (
-			SELECT 1 FROM billing.wallet_grants g2
-			WHERE g2.merchant_id = g.merchant_id AND g2.customer_id = g.customer_id
-			  AND g2.funding_source = 'purchase'
-			  AND g2.created_at < g.created_at
-		) THEN 1 ELSE 0 END), 0)::bigint`,
-		Dims: creditDims},
-	{Name: "repeat_topup_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood, Num: "repeat_topups", Den: "credit_topups",
-		Description: "share of credit purchases in the bucket made by customers with an earlier credit purchase",
-		Formula:     "repeat top-ups / all top-ups",
-		Dims:        []string{"currency", "product_id"}},
 	{Name: "usage_charged", Class: ClassAdditive, Family: FamUsageCharged, Money: true, Unit: UnitMoney, Direction: UpIsGood,
-		Description: "priced usage from usage history, by charge: charged (the price intake took less volume-tier discounts, and failed usage charged) or forgiven (failed usage the customer's grace absorbed, or usage in a merchant's unit its grants could not take when it posted, moved out of charged); cash-in is credits_sold",
-		Formula:     "SUM(charged amount) + SUM(forgiven amount) of usage history",
+		Description: "priced usage from usage history (the price intake took less volume-tier discounts); cash-in is credits_sold",
+		Formula:     "SUM(charged amount) of usage history",
 		Agg:         sum(`uc.amount`, ""),
-		Dims:        with(usageDims, "charge")},
+		Dims:        usageDims},
 	{Name: "usage_units", Class: ClassAdditive, Family: FamUsage, Unit: "count", Direction: UpIsGood,
-		Description: "count of settled usage items (raw volume; per-dimension token counts live host-side)",
+		Description: "count of settled usage event requests (SUM(requests) on event rows, not meter quantities; per-dimension token counts live host-side)",
 		Formula:     "SUM(requests) of usage history's event rows",
 		Expr:        `COALESCE(SUM(ud.requests) FILTER (WHERE ud.meter_key = ''), 0)::bigint`,
 		Dims:        usageDims},
@@ -1675,7 +1523,7 @@ var declared = []Measure{
 		Description: "distinct customers with any usage in the bucket (the API platform's WAU/MAU)",
 		Formula:     "COUNT(DISTINCT customers) over usage history",
 		Expr:        `COUNT(DISTINCT ud.customer_id)`,
-		Dims:        []string{"currency", "rate_card"}},
+		Dims:        []string{"currency", "event_type"}},
 	// --- revenue on the accrual basis, and balances, computed on read ----------------
 	{Name: "recognized_revenue", Class: ClassAdditive, Family: FamRevenue, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "revenue on the accrual basis, signed by account: subscription, one-time, usage and breakage revenue add; refunds, chargebacks and revenue adjustments subtract; the total is net revenue. A paid line's service earns its money as each accounting month ends, at each change to its money and at its end; usage as it accrues; credit as it is spent or lapses, at its grant's rate. cash is the cash basis",
@@ -1693,12 +1541,16 @@ var declared = []Measure{
 		Description: "customers whose prepaid balance at t covers <= 7 days of their trailing-7d burn (in any currency)",
 		Formula:     "COUNT(customers with balance / (7d burn / 7) <= 7 days)",
 		Dims:        []string{}},
-	// --- ops: operator signals, off the business overview ------------------------------
-	{Name: "open_incidents", Class: ClassSnapshot, Family: FamIncidents, Unit: "count", Group: GroupOps, Direction: DownIsGood,
-		Description: "incidents open at t: problems OpenRails found that need a person or that it is repairing (needs_person), by incident_group: orphaned (payment without access; nonzero after a full sweep means the billing state machine is failing), freeloader (access without payment), duplicate_coverage, other",
-		Formula:     "COUNT(incidents open at t)",
+	// --- incidents (merchant-audience, GroupBusiness) ----------------------------
+	// open_incidents scopes strictly to merchant-audience incidents via
+	// merchantIncidentWhere() and powers the 4 merchant incident gauge tiles on
+	// /ops/incidents for merchant staff.
+	{Name: "open_incidents", Class: ClassSnapshot, Family: FamIncidents, Unit: "count", Direction: DownIsGood,
+		Description: "merchant-audience incidents open at t: problems OpenRails found that need a person or that it is repairing (needs_person), by incident_group: orphaned (payment without access; nonzero after a full sweep means the billing state machine is failing), freeloader (access without payment), duplicate_coverage, other",
+		Formula:     "COUNT(merchant-audience incidents open at t)",
 		Expr:        `COUNT(f.id)`,
 		Dims:        []string{"incident_type", "incident_group", "severity", "needs_person"}},
+	// --- ops: operator-only telemetry (requires root:metrics:read) ---------------
 	{Name: "verification_pressure", Class: ClassSnapshot, Family: FamSubsSnapshot, Unit: "count", Group: GroupOps, Direction: DownIsGood,
 		Description: "subscriptions awaiting provider verification past their paid-through date at t; its age trending up means verification (pull, probe, converge) is down",
 		Formula:     "COUNT(unverified subscriptions past paid-through at t)",
@@ -1732,11 +1584,6 @@ var declared = []Measure{
 		Description: "customers holding access at t (a live window of a product granting a key: a subscription period or its renewal grace, a grant or a purchase), each once; by product_id, each product's holders apart (a customer holding two products counts in each, its state from that product's windows and subscriptions), filtered to products, those holding any of them; by member_state, the first that holds: at_risk (a subscription of theirs past_due or awaiting_method, a renewing one whose card expires by the end of its period (not one unverified on its provider's schedule), or the customer delinquent); leaving (access running on a subscription whose cancel is decided); unknown (a subscription unverified: not yet read from its provider, or a read could not confirm it); new (the first period of a subscription, their first or after earlier access); stable (any later period, none of the above); no_subscription (grants, comps and one-off purchases only). Each t reads the windows, the subscriptions' status history (before its first record a subscription reads that status, a cancel from its decision when recorded), their cards' versions and delinquency (its current episode only); t after the query's instant reads it",
 		Formula:     "COUNT(customers with a live access window at t), each in its first state; by product_id, each product's holders",
 		Dims:        []string{"member_state", "product_id", "product_group"}, PerProduct: true},
-	{Name: "entitled_customers", Class: ClassSnapshot, Family: FamEntitlSnapshot, Unit: "count", Group: GroupOps, Direction: UpIsGood,
-		Description: "distinct customers holding a live entitlement at t: a key of a product they hold (includes timed/comped access, not just subscribers)",
-		Formula:     "COUNT(DISTINCT customers) with an entitlement at t",
-		Expr:        `COUNT(DISTINCT e.customer_id)`,
-		Dims:        []string{"entitlement", "product_id"}},
 }
 
 // Deferred names the measures later phases build; naming one is refused as
@@ -1751,10 +1598,10 @@ var Caveats = []string{
 	"recognized_revenue, scheduled_revenue and balance are computed on read from paid invoice lines, payments, wallet grants and their wallet transactions; a past month reads the same once later activity lands. A balance movement is dated when it happened, usage owed as it accrued",
 	"money never sums across currencies; when a money measure is grouped without a single-currency filter, 'currency' is added as an implicit group-by dimension",
 	"cash is signed: refunds and chargebacks are negative, a won dispute's return positive; its total is net cash. recognized_revenue is signed by account the same way; its total is net revenue",
-	"MRR measures read the MRR movements as of the query, cached for 60 seconds: a cancellation at period end is a movement dated at its end, counted once it passes; netted per customer and currency per transaction. At-risk MRR now reads state; its past reads cases of the subscriptions' own status, so card_expiring and delinquent have no history",
+	"MRR measures read the MRR movements as of the query, cached for 10 minutes: a cancellation at period end is a movement dated at its end, counted once it passes; netted per customer and currency per transaction. At-risk MRR now reads state; its past reads cases of the subscriptions' own status, so card_expiring and delinquent have no history",
 	"a level's series (a snapshot: mrr, members, balance, at-risk MRR) reads each bucket as it ends, the range's end for the last and never after the query's instant, so its last point is its figure; without a time grouping it reads the range's end. A rate's opening base reads each bucket's start",
 	"token_type exists from its instrumentation onward: NULL/legacy rows read 'unknown' and are excluded from token_type-filtered analyses; kind on payments exists from instrumentation onward; older and imported rows read 'unknown'. Declines are measured on attempts, not payments: Stripe- and CCBill-owned renewals are recorded as their providers report them",
-	"attempts, purchases and rebill cycles begin at their instrumentation: earlier history lives in payments and the provider. Purchases and cycles are dated by their first attempt and due date; their outcome is as of the range end: a purchase quiet for an hour has failed, a cycle past its 15-day dunning window is lost. A renewal its provider collects is a cycle once an attempt or a miss records it",
+	"attempts and rebill cycles begin at their instrumentation: earlier history lives in payments and the provider. Cycles are dated by their due date; their outcome is as of the range end: a cycle past its 15-day dunning window is lost. A renewal its provider collects is a cycle once an attempt or a miss records it",
 	"time buckets zero-fill: a bucket present with zeros means genuinely zero activity, not missing data",
 	"checkouts and sales count checkouts from their instrumentation (a purchase number set), dated by creation and payment; a zero-total checkout is a sale but not a checkout. Step and outcome are as of the range end; a checkout past its expiry is abandoned. Unpaid checkouts that never reached a payment attempt are kept 397 days, so checkout measures reach back 13 months. Attribution is the merchant's, unverified; country and language are the customer's, never their address",
 }

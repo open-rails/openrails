@@ -30,6 +30,9 @@ func (r probePSPReader) Read(ctx context.Context, subs []*models.Subscription, n
 			PeriodStart: sub.CurrentPeriodStartsAt, PeriodEnd: sub.CurrentPeriodEndsAt, ObservedAt: now})
 		if err != nil {
 			read.Err = fmt.Errorf("%s probe: %w", r.provider, err)
+			if _, ok := BackoffUntil(err); ok {
+				return out
+			}
 			continue
 		}
 		// A record a cycle past the one we hold may name only its latest bill.
@@ -39,6 +42,9 @@ func (r probePSPReader) Read(ctx context.Context, subs []*models.Subscription, n
 				CustomerID: snap.Subscriptions[0].CustomerID, PspID: r.psp.String(), Scope: FetchScopeSkipPlanDiscovery})
 			if err != nil {
 				read.Err = fmt.Errorf("%s history read: %w", r.provider, err)
+				if _, ok := BackoffUntil(err); ok {
+					return out
+				}
 				continue
 			}
 		}
@@ -48,16 +54,31 @@ func (r probePSPReader) Read(ctx context.Context, subs []*models.Subscription, n
 }
 
 // Verify is Read: a probe is already one subscription's decision read. When
-// every row failed, the provider was not read.
+// any row hits a provider backoff, Verify surfaces that backoff so the batch
+// pauses cleanly without retrying through lockout/pacing. When every row
+// failed, the provider was not read.
 func (r probePSPReader) Verify(ctx context.Context, subs []*models.Subscription, now time.Time) (map[uuid.UUID]*PSPRead, error) {
 	reads := r.Read(ctx, subs, now)
 	var first error
+	succeeded := false
 	for _, sub := range subs {
-		if err := reads[sub.ID].Err; err == nil {
-			return reads, nil
-		} else if first == nil {
-			first = err
+		read := reads[sub.ID]
+		if read == nil {
+			continue
 		}
+		if read.Err == nil {
+			succeeded = true
+			continue
+		}
+		if _, ok := BackoffUntil(read.Err); ok {
+			return nil, read.Err
+		}
+		if first == nil {
+			first = read.Err
+		}
+	}
+	if succeeded {
+		return reads, nil
 	}
 	if first != nil {
 		return nil, first

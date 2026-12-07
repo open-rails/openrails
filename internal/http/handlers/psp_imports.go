@@ -20,7 +20,7 @@ func pspImporter(r *httprequest.Request) (*pspimport.Importer, bool) {
 	return im, true
 }
 
-// CreatePSPImport handles POST /v1/merchant/psp-imports: stage a PSP and
+// CreatePSPImport handles POST /v1/psp-imports: stage a PSP and
 // queue its read-only pull.
 func CreatePSPImport(r *httprequest.Request) {
 	var params billing.CreatePSPImportParams
@@ -124,7 +124,7 @@ func DeletePSPImport(r *httprequest.Request) {
 		writeRefusal(r, err, "PSP import delete failed")
 		return
 	}
-	r.NoContent()
+	r.SuccessJSON(billing.DeleteResult{ID: id.String(), Deleted: true})
 }
 
 func ListPSPImportRecords(r *httprequest.Request) {
@@ -151,7 +151,7 @@ func ListPSPImportRecords(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// LinkPSPImport handles POST /v1/merchant/psp-imports/{id}/link: it stores
+// LinkPSPImport handles POST /v1/psp-imports/{id}/link: it stores
 // manual links and price picks and queues the relink.
 func LinkPSPImport(r *httprequest.Request) {
 	id, ok := pathID(r, billing.ParsePSPImportID)
@@ -174,7 +174,7 @@ func LinkPSPImport(r *httprequest.Request) {
 	r.JSON(http.StatusAccepted, out)
 }
 
-// ApplyPSPImport handles POST /v1/merchant/psp-imports/{id}/apply: the
+// ApplyPSPImport handles POST /v1/psp-imports/{id}/apply: the
 // import's linked records land in the background, in the name of the person
 // who asked. A subscription whose plan no provider price maps stays blocked
 // until a person maps it, links and applies again.
@@ -195,7 +195,7 @@ func ApplyPSPImport(r *httprequest.Request) {
 	r.JSON(http.StatusAccepted, out)
 }
 
-// ListPSPImportPlans handles GET /v1/merchant/psp-imports/{id}/plans: the
+// ListPSPImportPlans handles GET /v1/psp-imports/{id}/plans: the
 // plans its staged subscriptions name, from what it staged.
 func ListPSPImportPlans(r *httprequest.Request) {
 	id, ok := pathID(r, billing.ParsePSPImportID)
@@ -218,7 +218,7 @@ func ListPSPImportPlans(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// ListProviderCatalog handles GET /v1/merchant/provider-catalog: one PSP's
+// ListProviderCatalog handles GET /v1/provider-catalog: one PSP's
 // prices read from the provider now, each with the provider price mapping it.
 func ListProviderCatalog(r *httprequest.Request) {
 	var params billing.ProviderCatalogListParams

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -11,6 +13,15 @@ import (
 // DataLinkInterval is how often DataLink answers one live account: CCBill
 // allows a request once every 60 minutes; test mode is exempt.
 const DataLinkInterval = time.Hour
+
+const (
+	// smsMaxInFlight caps concurrent subscriptionManagement.cgi requests per
+	// CCBill account in this process so queued probes/reads cannot burst.
+	smsMaxInFlight = 2
+	// smsMinSpacing spaces consecutive subscriptionManagement.cgi sends per
+	// CCBill account so bulk reads remain polite.
+	smsMinSpacing = 200 * time.Millisecond
+)
 
 // Slots keeps each CCBill account's next DataLink request slot, shared by
 // every process that reads the account (abusestate.Store).
@@ -128,4 +139,96 @@ func (m *memorySlots) Reopen(_ context.Context, key string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.next, key)
+}
+
+// smsPacer bounds concurrent subscriptionManagement.cgi requests and spaces
+// sends for one CCBill account in this process.
+type smsPacer struct {
+	sem  chan struct{}
+	mu   sync.Mutex
+	next time.Time
+}
+
+const maxSMSPacers = 1024
+
+var (
+	smsPacersMu sync.Mutex
+	smsPacers   = map[string]*smsPacer{}
+)
+
+func (c *DataLinkClient) smsPacerKey() string {
+	host := c.BaseURL
+	if u, err := url.Parse(host); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	return "ccbill:sms:" + c.ClientAccNum + ":" + strings.ToLower(host)
+}
+
+func (c *DataLinkClient) smsPacer() *smsPacer {
+	key := c.smsPacerKey()
+	smsPacersMu.Lock()
+	defer smsPacersMu.Unlock()
+	if p, ok := smsPacers[key]; ok {
+		return p
+	}
+	if len(smsPacers) >= maxSMSPacers {
+		now := time.Now()
+		for k, existing := range smsPacers {
+			existing.mu.Lock()
+			idle := len(existing.sem) == 0 && !existing.next.After(now)
+			existing.mu.Unlock()
+			if idle {
+				delete(smsPacers, k)
+			}
+		}
+	}
+	p := &smsPacer{
+		sem: make(chan struct{}, smsMaxInFlight),
+	}
+	smsPacers[key] = p
+	return p
+}
+
+func (c *DataLinkClient) smsSpacing() time.Duration {
+	if c.smsMinSpacing < 0 {
+		return 0
+	}
+	if c.smsMinSpacing > 0 {
+		return c.smsMinSpacing
+	}
+	return smsMinSpacing
+}
+
+// acquireSMS acquires one in-flight slot and waits for the account's next send
+// instant on subscriptionManagement.cgi. Both waits respect ctx cancellation.
+func (c *DataLinkClient) acquireSMS(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p := c.smsPacer()
+	select {
+	case p.sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	release := func() { <-p.sem }
+
+	if spacing := c.smsSpacing(); spacing > 0 {
+		now := time.Now()
+		p.mu.Lock()
+		sendAt := now
+		if p.next.After(sendAt) {
+			sendAt = p.next
+		}
+		p.next = sendAt.Add(spacing)
+		p.mu.Unlock()
+
+		if wait := time.Until(sendAt); wait > 0 {
+			if err := sleepWithContext(ctx, wait); err != nil {
+				release()
+				return nil, err
+			}
+		}
+	}
+	return release, nil
 }

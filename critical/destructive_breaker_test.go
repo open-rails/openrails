@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
@@ -44,13 +45,13 @@ func engineMembers(t *testing.T, a *authorityWorld, journal *nmiJournal, n int) 
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "breaker-membership", DisplayName: "Membership"})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "breaker-day", Currency: "USD", Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 	require.NoError(t, err)
 	members := make([]breakerMember, n)
 	for i := range members {
 		user := authtest.NewUser(t, a.auth)
 		token := signIn(t, a.auth, user).AccessToken
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": fmt.Sprintf("breaker-member-%d", i)})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -160,7 +161,7 @@ func requireTrip(t *testing.T, trip billing.Incident, scope, window string, obse
 
 // resolveHoldPath is the route that resolves a hold's incident.
 func resolveHoldPath(id billing.IncidentID) string {
-	return "/v1/merchant/incidents/" + id.String() + "/resolve"
+	return "/v1/incidents/" + id.String() + "/resolve"
 }
 
 // incidentEvents counts client's host events of eventType about incident.
@@ -169,7 +170,7 @@ func incidentEvents(t *testing.T, client *openrails.Client, eventType billing.Ho
 	events, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{string(eventType)}, Limit: 100})
 	require.NoError(t, err)
 	n := 0
-	for _, e := range events.Events {
+	for _, e := range events.Data {
 		if strings.Contains(string(e.Data), incident.String()) {
 			n++
 		}
@@ -193,30 +194,31 @@ func withGamma(w *world) {
 }
 
 // accessGrants are n product-access windows at client's merchant.
-func accessGrants(t *testing.T, client *openrails.Client, n int, key string) []billing.ProductAccessGrant {
+func accessGrants(t *testing.T, client *openrails.Client, n int, key string) []billing.EntitlementGrant {
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key})
 	require.NoError(t, err)
-	items := make([]billing.CreateProductAccessParams, n)
+	items := make([]billing.CreateEntitlementGrantParams, n)
 	for i := range items {
-		items[i] = billing.CreateProductAccessParams{CustomerID: billing.CustomerID(uuid.New()), ProductID: product.ID}
+		items[i] = billing.CreateEntitlementGrantParams{CustomerID: billing.CustomerID(uuid.New()), ProductID: product.ID}
 	}
-	grants, err := client.Access().Grant(t.Context(), "breaker-"+key, items)
+	grants, err := client.Entitlements().Grant(t.Context(), items, openrails.WithIdempotencyKey("breaker-"+key))
 	require.NoError(t, err)
 	require.Len(t, grants, n)
 	return grants
 }
 
-func accessOf(t *testing.T, client *openrails.Client, id billing.ProductAccessID) billing.ProductAccessGrant {
+func accessOf(t *testing.T, client *openrails.Client, id billing.EntitlementGrantID) billing.EntitlementGrant {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), client, "ListProductAccess", billing.ProductAccessListParams{IDs: []billing.ProductAccessID{id}})
+	page, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), client, "ListEntitlementGrants", billing.EntitlementGrantListParams{IDs: []billing.EntitlementGrantID{id}})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	return page.Items[0]
 }
 
-func revokeAccess(ctx context.Context, client *openrails.Client, grant billing.ProductAccessGrant) error {
-	return client.Access().Revoke(ctx, grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+func revokeAccess(ctx context.Context, client *openrails.Client, grant billing.EntitlementGrant) error {
+	_, err := client.Entitlements().Revoke(ctx, grant.ID, billing.RevokeEntitlementGrantParams{Reason: "operator correction"})
+	return err
 }
 
 // configManager is a person holding alpha's configuration authority alone.
@@ -342,7 +344,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.NoError(t, err)
 		requireTripped(t, code, retry, raw)
 		require.Equal(t, billing.SubscriptionActive, statusOf(t, a.alpha, bobs.Items[0].ID))
-		_, err = a.alphaRemote.Payments().Refund(t.Context(), "tripped-refund", *sale.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"})
+		_, err = a.alphaRemote.Payments().Refund(t.Context(), *sale.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"}, openrails.WithIdempotencyKey("tripped-refund"))
 		require.Equal(t, http.StatusTooManyRequests, requireCode(t, err, billing.CodeRateLimitExceeded).Status)
 		p.money(t, 3, 2500)
 
@@ -377,7 +379,7 @@ func TestDestructiveBreaker(t *testing.T) {
 			return !p.core.ScheduleLive(schedule)
 		}, 20*time.Second, 100*time.Millisecond, "the held delete runs once the trip ends")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
-		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, trip.ID).State)
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, trip.ID).Status)
 		p.money(t, 3, 2500)
 	})
 
@@ -390,7 +392,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		deleteAt := sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin)
 		// Its window ends half an hour after it is due.
 		window := deleteAt.Add(30 * time.Minute)
-		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" SET expires_at = $2 WHERE merchant_id = $1 AND intent_type = 'provider_cancel'",
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" SET expires_at = $2 WHERE merchant_id = $1 AND intent_type = 'provider_cancel'",
 			a.alpha.MerchantID().UUID(), window)
 		require.NoError(t, err)
 
@@ -425,7 +427,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		// The trip ends: nothing runs.
 		a.clock.advanceTo(*trip.ExpiresAt)
 		runRegistered(t, fleet, "openrails.hold_recheck", 1)
-		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, trip.ID).State)
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, trip.ID).Status)
 		wakeJobs(t, fleet, "openrails.provider_operation")
 		settleOperations(t, fleet)
 		require.True(t, p.core.ScheduleLive(schedule), "an expired write is dropped, never run")
@@ -451,7 +453,7 @@ func TestDestructiveBreaker(t *testing.T) {
 			a.clock.advanceTo(at)
 			requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
 			require.Nil(t, destructiveAccess(t, a, grants[2].ID).RevokedAt)
-			require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, trip.ID).State)
+			require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, trip.ID).Status)
 		}
 
 		// A day after the trip the next action is admitted, and the trip ends
@@ -460,7 +462,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]))
 		require.NotNil(t, destructiveAccess(t, a, grants[2].ID).RevokedAt)
 		ended := incidentByID(t, a.alpha, trip.ID)
-		require.Equal(t, billing.IncidentResolved, ended.State)
+		require.Equal(t, billing.IncidentResolved, ended.Status)
 		require.True(t, release.Equal(*ended.ResolvedAt), "it ended at its expiry: %s", ended.ResolvedAt)
 		require.Nil(t, ended.ResolvedBy, "OpenRails ended it")
 		require.Equal(t, 1, incidentEvents(t, a.alpha, billing.HostEventIncidentResolved, trip.ID))
@@ -497,7 +499,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		manager, managerToken := configManager(t, a)
 
 		// Dismissing a hold is refused: it is resolved, saying why.
-		status, raw := a.request(t, "POST", "/v1/merchant/incidents/"+trip.ID.String()+"/dismiss", managerToken, billing.DismissIncidentParams{Reason: "not ours"})
+		status, raw := a.request(t, "POST", "/v1/incidents/"+trip.ID.String()+"/dismiss", managerToken, billing.DismissIncidentParams{Reason: "not ours"})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"incident_not_actionable"`)
 		status, raw = a.request(t, "POST", resolveHoldPath(trip.ID), managerToken, billing.ResolveIncidentParams{})
@@ -507,7 +509,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		status, raw = a.request(t, "POST", resolveHoldPath(trip.ID), managerToken, billing.ResolveIncidentParams{Reason: "reviewed the revocations"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		reset := incidentByID(t, a.alpha, trip.ID)
-		require.Equal(t, billing.IncidentResolved, reset.State)
+		require.Equal(t, billing.IncidentResolved, reset.Status)
 		require.NotNil(t, reset.ResolvedBy, "a person resolved it")
 		require.Contains(t, *reset.ResolvedBy, manager.ID)
 		require.Equal(t, "reviewed the revocations", *reset.Reason)
@@ -519,12 +521,12 @@ func TestDestructiveBreaker(t *testing.T) {
 			a := newAuthorityWorld(t, merchantHourly(2))
 			grants := destructiveAccesses(t, a, 5, "reset-access")
 			// Alice, who holds the merchant's configuration authority, trips it.
-			revoke := func(g billing.ProductAccessGrant) (int, []byte) {
-				return a.request(t, "POST", "/v1/admin/product-access/"+g.ID.String()+"/revoke", a.aliceToken, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			revoke := func(g billing.EntitlementGrant) (int, []byte) {
+				return a.request(t, "POST", "/v1/entitlement-grants/"+g.ID.String()+"/revoke", a.aliceToken, billing.RevokeEntitlementGrantParams{Reason: "operator correction"})
 			}
 			for _, g := range grants[:2] {
 				status, raw := revoke(g)
-				require.Equal(t, http.StatusNoContent, status, string(raw))
+				require.Equal(t, http.StatusOK, status, string(raw))
 			}
 			status, raw := revoke(grants[2])
 			require.Equal(t, http.StatusTooManyRequests, status, string(raw))
@@ -551,11 +553,11 @@ func TestDestructiveBreaker(t *testing.T) {
 				require.Contains(t, string(raw), `"code":"`+string(c.code)+`"`, c.who)
 			}
 			// Nor by the host naming the person who tripped it.
-			self, err := a.alpha.ActingFor(trigger)
+			self, err := embedded.ActingFor(a.alpha, trigger)
 			require.NoError(t, err)
 			_, err = invoke[*billing.Incident](t.Context(), self, "ResolveIncident", trip.ID, reason)
 			requireCode(t, err, billing.CodePermissionRequired)
-			require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, trip.ID).State)
+			require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, trip.ID).Status)
 
 			// The merchant's configuration manager resets it.
 			status, raw = a.request(t, "POST", resolve, managerToken, reason)
@@ -570,7 +572,7 @@ func TestDestructiveBreaker(t *testing.T) {
 			a.clock.Advance(time.Minute)
 			for _, g := range grants[2:4] {
 				status, raw := revoke(g)
-				require.Equal(t, http.StatusNoContent, status, string(raw))
+				require.Equal(t, http.StatusOK, status, string(raw))
 			}
 			status, raw = revoke(grants[4])
 			require.Equal(t, http.StatusTooManyRequests, status, string(raw))
@@ -605,7 +607,7 @@ func TestDestructiveBreaker(t *testing.T) {
 				status, raw := a.request(t, "POST", resolve, token, reason)
 				require.Equal(t, http.StatusNotFound, status, string(raw))
 			}
-			require.Equal(t, billing.IncidentOpen, onlyDeploymentTrip(t, a.alpha).State)
+			require.Equal(t, billing.IncidentOpen, onlyDeploymentTrip(t, a.alpha).Status)
 
 			// A root operator holding the unlock resets it.
 			user := authtest.NewUser(t, a.auth)
@@ -685,7 +687,9 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Equal(t, map[int]int{http.StatusOK: 3, http.StatusTooManyRequests: 3}, statuses)
 		canceled := 0
 		for _, m := range members {
-			if statusOf(t, a.alpha, m.sub) == billing.SubscriptionCanceled {
+			sub, err := a.alpha.Subscriptions().Get(t.Context(), m.sub)
+			require.NoError(t, err)
+			if sub.Status == billing.SubscriptionActive && sub.CancelAtPeriodEnd {
 				canceled++
 			}
 		}
@@ -721,7 +725,7 @@ func TestDestructiveBreaker(t *testing.T) {
 				for _, listed := range []billing.Incident{onlyDeploymentTrip(t, client), incidentByID(t, client, trip.ID)} {
 					require.Equal(t, trip.ID, listed.ID)
 					require.True(t, listed.Deployment)
-					require.Equal(t, billing.IncidentOpen, listed.State)
+					require.Equal(t, billing.IncidentOpen, listed.Status)
 					require.NotNil(t, listed.ExpiresAt)
 					require.True(t, trippedAt(t, trip).Add(24*time.Hour).Equal(*listed.ExpiresAt), "%s", listed.ExpiresAt)
 				}
@@ -731,12 +735,12 @@ func TestDestructiveBreaker(t *testing.T) {
 
 		// A reviewer at beta resets it while it holds; the deployment's windows
 		// restarted, alpha's refused revoke fits.
-		reviewer, err := w.beta.ActingFor(holdReviewer)
+		reviewer, err := embedded.ActingFor(w.beta, holdReviewer)
 		require.NoError(t, err)
 		resolved, err := invoke[*billing.Incident](t.Context(), reviewer, "ResolveIncident", trip.ID, billing.ResolveIncidentParams{Reason: "reviewed the deployment's revocations"})
 		require.NoError(t, err)
 		require.Equal(t, trip.ID, resolved.ID)
-		require.Equal(t, billing.IncidentResolved, resolved.State)
+		require.Equal(t, billing.IncidentResolved, resolved.Status)
 		require.Empty(t, deploymentTrips(t, w.alpha))
 		require.NoError(t, revokeAccess(t.Context(), w.alpha, alphas[0]))
 	})
@@ -753,7 +757,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		}
 		require.Len(t, p.core.Vaults(), 2)
 		setPosture(t, a, "limited")
-		rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND intent_type = 'nmi_vault_discard' AND origin = 'system'", a.alpha.MerchantID().UUID())
 		require.NoError(t, err)
 		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
@@ -764,7 +768,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Len(t, p.core.Vaults(), 2, "limited writes hold them")
 		held := incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlLimited, "")
 		require.Len(t, held, 1)
-		release := billing.IncidentActionParams{Reason: "reviewed: declined cards' vaults", Operations: []billing.ProviderIntentID{billing.ProviderIntentID(ids[0]), billing.ProviderIntentID(ids[1])}}
+		release := billing.IncidentActionParams{Reason: "reviewed: declined cards' vaults", Operations: []billing.ProviderOperationID{billing.ProviderOperationID(ids[0]), billing.ProviderOperationID(ids[1])}}
 		status, raw := actOn(t, a, a.aliceToken, held[0].ID, incidents.ActionReleaseHeld, release)
 		require.Equal(t, http.StatusOK, status, string(raw))
 
@@ -783,7 +787,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		status, raw = a.request(t, http.MethodPost, resolveHoldPath(trip.ID), a.aliceToken, reason)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
-		require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, trip.ID).State)
+		require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, trip.ID).Status)
 		manager, managerToken := configManager(t, a)
 		status, raw = a.request(t, http.MethodPost, resolveHoldPath(trip.ID), managerToken, reason)
 		require.Equal(t, http.StatusOK, status, string(raw))

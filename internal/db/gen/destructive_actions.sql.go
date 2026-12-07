@@ -115,9 +115,9 @@ func (q *Queries) CreateDestructiveAction(ctx context.Context, arg CreateDestruc
 }
 
 const destructiveActionProviderState = `-- name: DestructiveActionProviderState :one
-SELECT EXISTS(SELECT 1 WHERE EXISTS(SELECT 1 FROM billing.provider_intents WHERE merchant_id=$1::uuid AND destructive_action_id=$2::uuid AND status NOT IN ('succeeded','failed_terminal','superseded','expired'))
+SELECT EXISTS(SELECT 1 WHERE EXISTS(SELECT 1 FROM billing.actions WHERE merchant_id=$1::uuid AND destructive_action_id=$2::uuid AND status NOT IN ('succeeded','failed_terminal','superseded','discarded','expired'))
 )::boolean AS pending,
- EXISTS(SELECT 1 FROM billing.provider_intents WHERE merchant_id=$1::uuid AND destructive_action_id=$2::uuid AND status='succeeded')::boolean AS succeeded
+ EXISTS(SELECT 1 FROM billing.actions WHERE merchant_id=$1::uuid AND destructive_action_id=$2::uuid AND status='succeeded')::boolean AS succeeded
 `
 
 type DestructiveActionProviderStateParams struct {

@@ -204,7 +204,7 @@ func (im *Importer) psp(ctx context.Context, mid billing.MerchantID, ref billing
 		return scope, err
 	}
 	if !found {
-		return scope, apperr.New(404, billing.CodePSPNotFound, fmt.Sprintf("PSP %s not found", ref.String())).WithParam("psp")
+		return scope, apperr.New(404, billing.CodeResourceNotFound, fmt.Sprintf("PSP %s not found", ref.String())).WithParam("psp")
 	}
 	return scope, nil
 }
@@ -370,8 +370,8 @@ func (im *Importer) ListRecords(ctx context.Context, id billing.PSPImportID, p b
 		return out, err
 	}
 	params := gen.ListPSPImportRecordsPageParams{MerchantID: row.MerchantID, ImportID: row.ID, AfterID: after.ID, RowLimit: pagination.Fetch(limit)}
-	if p.State != "" {
-		params.State = new(string(p.State))
+	if p.Status != "" {
+		params.State = new(string(p.Status))
 	}
 	if p.Kind != "" {
 		params.Kind = new(string(p.Kind))
@@ -481,11 +481,30 @@ func (im *Importer) RequestApply(ctx context.Context, id billing.PSPImportID, re
 	return im.view(ctx, out)
 }
 
+// stepStatus maps a job step to the in-progress import status it owns.
+func stepStatus(step Step) (billing.PSPImportStatus, bool) {
+	switch step {
+	case StepPull, StepRelink:
+		return billing.PSPImportPulling, true
+	case StepApply:
+		return billing.PSPImportApplying, true
+	}
+	return "", false
+}
+
 // Fail records why an import's job gave up, with the PermanentError's code
 // when cause has one. The person who created the import reads it there. A
-// failed import holds nothing: what it staged becomes orphans.
-func (im *Importer) Fail(ctx context.Context, id billing.PSPImportID, cause error) error {
+// failed import holds nothing: what it staged becomes orphans. A rescued job
+// whose phase already settled leaves the import untouched.
+func (im *Importer) Fail(ctx context.Context, id billing.PSPImportID, step Step, cause error) error {
+	from, ok := stepStatus(step)
+	if !ok {
+		return nil
+	}
 	row, err := im.row(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -493,14 +512,17 @@ func (im *Importer) Fail(ctx context.Context, id billing.PSPImportID, cause erro
 	if msg == "" {
 		msg = "failed"
 	}
-	params := gen.SetPSPImportStatusParams{MerchantID: row.MerchantID, ID: row.ID, Status: string(billing.PSPImportFailed), Error: &msg}
+	params := gen.FailPSPImportParams{MerchantID: row.MerchantID, ID: row.ID, FromStatus: string(from), Error: &msg}
 	var permanent PermanentError
 	if errors.As(cause, &permanent) && permanent.Code != "" {
 		params.ErrorCode = new(string(permanent.Code))
 	}
 	return im.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := im.DB.NewWithPgxTx(tx)
-		failed, err := d.Gen(ctx).SetPSPImportStatus(ctx, params)
+		failed, err := d.Gen(ctx).FailPSPImport(ctx, params)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -523,7 +545,7 @@ func (im *Importer) view(ctx context.Context, row gen.BillingImport) (*billing.P
 		return nil, err
 	}
 	for _, c := range counts {
-		out.Counts = append(out.Counts, billing.PSPImportCount{Kind: billing.PSPImportRecordKind(c.Kind), State: billing.PSPImportRecordState(c.State), Records: int(c.Records)})
+		out.Counts = append(out.Counts, billing.PSPImportCount{Kind: billing.PSPImportRecordKind(c.Kind), Status: billing.PSPImportRecordStatus(c.State), Records: int(c.Records)})
 	}
 	return out, nil
 }
@@ -555,7 +577,7 @@ func (im *Importer) recordViews(ctx context.Context, rows []gen.BillingImportRec
 
 func recordView(r gen.BillingImportRecord) billing.PSPImportRecord {
 	out := billing.PSPImportRecord{ID: billing.PSPImportRecordID(r.ID), Import: billing.PSPImportID(r.ImportID), Kind: billing.PSPImportRecordKind(r.Kind), Ref: refOf(r),
-		CustomerRef: r.CustomerRef, SubscriptionRef: r.SubscriptionRef, OccurredAt: r.OccurredAt, State: billing.PSPImportRecordState(r.State),
+		CustomerRef: r.CustomerRef, SubscriptionRef: r.SubscriptionRef, OccurredAt: r.OccurredAt, Status: billing.PSPImportRecordStatus(r.State),
 		LinkedVia: r.LinkedVia, Reason: r.Reason, UpdatedAt: r.UpdatedAt, Facts: []billing.PSPImportFact{}}
 	if r.CustomerID != nil {
 		c := billing.CustomerID(*r.CustomerID)

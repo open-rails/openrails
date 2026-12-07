@@ -19,32 +19,40 @@ import (
 
 // balanceHold is a usage hold of amount on the customer's USD balance.
 func balanceHold(customer billing.CustomerID, amount int64) []billing.UsageHold {
-	return []billing.UsageHold{{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: "USD", Amount: amount}}
+	return []billing.UsageHold{{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: "USD", Amount: decUSD(amount)}}
 }
 
 // balanceView is the customer's CREDITS balance as the observer stream's view
 // reads it: what other streams hold, never the observer's own.
-func balanceView(t *testing.T, w *world, observer billing.UsageStreamID, customer billing.CustomerID) billing.ViewAllowance {
+func balanceView(t *testing.T, w *world, observer billing.GateSessionID, customer billing.CustomerID) billing.ViewAllowance {
 	t.Helper()
-	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: observer, Views: []billing.ViewParams{walletView(customer)}})
-	line := lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance)
-	require.Equal(t, line.Capacity-line.Used-line.Held, line.Remaining)
+	return balanceLineOf(t, w, observer, walletView(customer))
+}
+
+// balanceLineOf is the balance line of view's customer in its currency, as
+// the observer's view reads it.
+func balanceLineOf(t *testing.T, w *world, observer billing.GateSessionID, view billing.ViewParams) billing.ViewAllowance {
+	t.Helper()
+	out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: observer, Views: []billing.ViewParams{view}})
+	line := lineOf(t, viewOf(t, out, view.CustomerID), catalog.BalanceAllowance)
+	scale := decScale(t, w.alpha, line.Unit)
+	require.Equal(t, parseDec(t, line.Capacity, scale)-parseDec(t, line.Used, scale)-parseDec(t, line.Held, scale), parseDec(t, line.Remaining, scale))
 	return line
 }
 
 // balanceHeldReaches waits until other gates hold held of the customer's
 // balance, as the observer's view reads it: an open ticket is a usage hold
 // once a sync has passed it.
-func balanceHeldReaches(t *testing.T, w *world, observer billing.UsageStreamID, customer billing.CustomerID, held int64) billing.ViewAllowance {
+func balanceHeldReaches(t *testing.T, w *world, observer billing.GateSessionID, customer billing.CustomerID, held int64) billing.ViewAllowance {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		line := balanceView(t, w, observer, customer)
-		if line.Held == held {
+		if parseCredits(t, line.Held) == held {
 			return line
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("other gates hold %d of the balance, want %d", line.Held, held)
+			t.Fatalf("other gates hold %s of the balance, want %s", line.Held, decCredits(held))
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -74,10 +82,10 @@ func TestBalanceHolds(t *testing.T) {
 		// Another gate's view states the balance, what is spent, what the
 		// first gate holds and what is left for it.
 		line := balanceHeldReaches(t, w, newStream(), customer, 600)
-		require.EqualValues(t, 1000, line.Capacity)
-		require.EqualValues(t, 100, line.Used, "pending usage is spent for sure")
-		require.EqualValues(t, 300, line.Remaining, "available is the balance less what is spent and held")
-		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: "USD", Capacity: 1000, Used: 100, Held: 600, Remaining: 300},
+		require.Equal(t, decCredits(1000), line.Capacity)
+		require.Equal(t, decCredits(100), line.Used, "pending usage is spent for sure")
+		require.Equal(t, decCredits(300), line.Remaining, "available is the balance less what is spent and held")
+		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: walletUnit, Capacity: decCredits(1000), Used: decCredits(100), Held: decCredits(600), Remaining: decCredits(300)},
 			customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance), "the customer's limits read the same")
 		// A hold is not money: the balance moves only as usage settles.
 		walletBalance(t, w.alpha, customer, 900, 100, 1000)
@@ -112,18 +120,18 @@ func TestBalanceHolds(t *testing.T) {
 		observer := newStream()
 		g := newGate(t, w.alpha, openrails.GateDeps{})
 		long := gateAdmit(t, g, walletWork(customer, "long", 6))
-		require.EqualValues(t, 400, balanceHeldReaches(t, w, observer, customer, 600).Remaining)
+		require.Equal(t, decCredits(400), balanceHeldReaches(t, w, observer, customer, 600).Remaining)
 		// The job ends at two units: the sync that settles its usage drops its
 		// hold, and the 400 it did not use is available again.
 		require.NoError(t, long.Capture(t.Context(), new(computeUnits(2))))
 		gateFlush(t, g)
 		line := balanceView(t, w, observer, customer)
-		require.Equal(t, [3]int64{200, 0, 800}, [3]int64{line.Used, line.Held, line.Remaining})
+		require.Equal(t, [3]catalog.Decimal{decCredits(200), decCredits(0), decCredits(800)}, [3]catalog.Decimal{line.Used, line.Held, line.Remaining})
 		// A job released unused resolves to nothing.
 		abandoned := gateAdmit(t, g, walletWork(customer, "abandoned", 3))
-		require.EqualValues(t, 500, balanceHeldReaches(t, w, observer, customer, 300).Remaining)
+		require.Equal(t, decCredits(500), balanceHeldReaches(t, w, observer, customer, 300).Remaining)
 		require.NoError(t, abandoned.Release(t.Context()))
-		require.EqualValues(t, 800, balanceHeldReaches(t, w, observer, customer, 0).Remaining)
+		require.Equal(t, decCredits(800), balanceHeldReaches(t, w, observer, customer, 0).Remaining)
 		// Another gate admits exactly what is left.
 		other := newGate(t, w.alpha, openrails.GateDeps{})
 		require.NoError(t, gateAdmit(t, other, walletWork(customer, "difference", 8)).Release(t.Context()))
@@ -135,15 +143,15 @@ func TestBalanceHolds(t *testing.T) {
 		walletMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 1000)
-		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Holds: walletHold(customer, 600)})
-		require.EqualValues(t, 400, balanceView(t, w, newStream(), customer).Remaining)
-		require.EqualValues(t, 600, customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance).Held)
+		syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Holds: walletHold(customer, 600)})
+		require.Equal(t, decCredits(400), balanceView(t, w, newStream(), customer).Remaining)
+		require.Equal(t, decCredits(600), customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance).Held)
 		// Its gate stops syncing: once the stream lapses its hold counts
 		// nowhere, though no sync cleared it.
 		w.clock.Advance(allowances.StreamLifetime + time.Second)
 		line := balanceView(t, w, newStream(), customer)
-		require.Equal(t, [3]int64{0, 0, 1000}, [3]int64{line.Used, line.Held, line.Remaining})
-		require.Zero(t, customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance).Held)
+		require.Equal(t, [3]catalog.Decimal{decCredits(0), decCredits(0), decCredits(1000)}, [3]catalog.Decimal{line.Used, line.Held, line.Remaining})
+		require.Equal(t, decCredits(0), customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance).Held)
 		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 	})
 
@@ -191,18 +199,18 @@ func TestBalanceHolds(t *testing.T) {
 			gateFlush(t, g)
 		}
 		line := customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance)
-		require.Zero(t, line.Held, "settled usage took every hold's place")
-		require.Equal(t, admitted.Load(), line.Used, "every admitted job settled once")
+		require.Equal(t, decCredits(0), line.Held, "settled usage took every hold's place")
+		require.Equal(t, admitted.Load(), parseCredits(t, line.Used), "every admitted job settled once")
 		// The bound: what the other gate admits before its holds reach this
 		// gate's view (two of its syncs and one of this gate's, about four
 		// intervals with their latency allowed for, here five), plus one
 		// request a gate. Without balance holds each gate would spend all of it.
 		bound := int64(len(gates)-1)*10*5*100 + int64(len(gates))*100
-		require.GreaterOrEqual(t, line.Remaining, -bound, "long jobs overshoot at most the bound, whatever they run for")
+		require.GreaterOrEqual(t, parseCredits(t, line.Remaining), -bound, "long jobs overshoot at most the bound, whatever they run for")
 	})
 }
 
 // walletHold is balanceHold in walletUnit.
 func walletHold(customer billing.CustomerID, amount int64) []billing.UsageHold {
-	return []billing.UsageHold{{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: walletUnit, Amount: amount}}
+	return []billing.UsageHold{{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: walletUnit, Amount: decCredits(amount)}}
 }

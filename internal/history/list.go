@@ -19,10 +19,10 @@ func List(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, p billing.L
 	switch p.ObjectType {
 	case "":
 	case billing.LogObjectProduct, billing.LogObjectPrice, billing.LogObjectMeter, billing.LogObjectAllowance, billing.LogObjectGrant,
-		billing.LogObjectMerchant, billing.LogObjectMessages, billing.LogObjectPSP, billing.LogObjectCustodian, billing.LogObjectControls:
+		billing.LogObjectMerchant, billing.LogObjectMessages, billing.LogObjectPSP, billing.LogObjectCustodian, billing.LogObjectControls, billing.LogObjectCustomer, billing.LogObjectWebhookEndpoint, billing.LogObjectTaxRate:
 		params.ObjectType = new(string(p.ObjectType))
 	default:
-		return out, apperr.Invalidf("object_type is product, price, meter, allowance, grant, merchant, messages, psp, custodian or controls").WithParam("object_type")
+		return out, apperr.Invalidf("object_type is product, price, meter, allowance, grant, merchant, messages, psp, custodian, controls, customer, webhook_endpoint or tax_rate").WithParam("object_type")
 	}
 	if id := strings.TrimSpace(p.ObjectID); id != "" {
 		if params.ObjectType == nil {
@@ -30,11 +30,11 @@ func List(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, p billing.L
 		}
 		params.ObjectID = &id
 	}
-	if !p.Since.IsZero() {
-		params.Since = new(p.Since.UTC())
+	if !p.From.IsZero() {
+		params.Since = new(p.From.UTC())
 	}
-	if !p.Until.IsZero() {
-		params.Until = new(p.Until.UTC())
+	if !p.To.IsZero() {
+		params.Until = new(p.To.UTC())
 	}
 	if params.Since != nil && params.Until != nil && !params.Until.After(*params.Since) {
 		return out, apperr.Invalidf("until must be after since").WithParam("until")

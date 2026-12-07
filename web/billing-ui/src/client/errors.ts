@@ -9,8 +9,10 @@ export interface BillingErrorBody {
   metadata?: Record<string, unknown>
   /** The invoice a failed payment left open (402 card_error). */
   invoice?: unknown
-  /** The checkout session a failed payment left open. */
+  /** The checkout session a failed payment left open (402 card_error). */
   checkout_session?: unknown
+  /** A catalog application some of whose objects did not apply (catalog_apply_failed). */
+  catalog_receipt?: unknown
 }
 
 // Local codes: network_error (no server reached), server_unavailable (a
@@ -27,6 +29,7 @@ export class BillingError extends Error {
   /** The invoice a failed payment left open, unvalidated. */
   readonly invoice?: unknown
   readonly checkoutSession?: unknown
+  readonly catalogReceipt?: unknown
 
   constructor(status: number, body: BillingErrorBody) {
     super(body.message)
@@ -39,6 +42,7 @@ export class BillingError extends Error {
     this.metadata = body.metadata ?? {}
     this.invoice = body.invoice
     this.checkoutSession = body.checkout_session
+    this.catalogReceipt = body.catalog_receipt
   }
 }
 
@@ -79,6 +83,7 @@ export async function readBillingError(res: Response): Promise<BillingError> {
           e.metadata && typeof e.metadata === "object" ? e.metadata : undefined,
         invoice: e.invoice,
         checkout_session: e.checkout_session,
+        catalog_receipt: e.catalog_receipt,
       })
     }
   }

@@ -7,7 +7,7 @@ export const es: BillingUiMessageBundle = {
     collectionStoppedTitle: "Pagos automáticos detenidos",
 
     paymentFailed: "Error de pago",
-    membershipEnded: "La membresía premium ha terminado",
+    membershipEnded: "La suscripción ha terminado",
     membershipDowngraded: "Membresía reducida",
     retryScheduled:
       "Cuando se creó este aviso, había otro intento de pago programado para {date}.",
@@ -16,8 +16,8 @@ export const es: BillingUiMessageBundle = {
     retryStopped: "No había más intentos de pago automáticos programados.",
     retryUnknown:
       "No había una fecha de reintento disponible al crear este aviso.",
-    endedAt: "Tu acceso premium terminó el {date}.",
-    ended: "Tu acceso premium ha terminado.",
+    endedAt: "Tu acceso a la suscripción terminó el {date}.",
+    ended: "Tu acceso a la suscripción ha terminado.",
     downgradedTo: "Tu membresía cambió de {from} a {to}.",
     downgraded: "La reducción programada de tu membresía se ha aplicado.",
     instructions: {
@@ -194,6 +194,7 @@ export const es: BillingUiMessageBundle = {
     addTitle: "Añadir una tarjeta",
     addDescription:
       "Los datos de la tarjeta van directamente al procesador de pagos; este sitio nunca los ve.",
+    addDescriptionServer: "Los datos de la tarjeta se envían de forma segura al procesador de pagos.",
     save: "Guardar tarjeta",
     added: "Tarjeta guardada.",
     provider: "Proveedor de pago",
@@ -268,6 +269,7 @@ export const es: BillingUiMessageBundle = {
     timezone: "Zona horaria",
     total: "Total",
     requests: "Solicitudes",
+    chart: "Gráfico de uso",
     discount: "Descuento por volumen",
     empty: "Sin uso en este periodo",
     emptyDescription: "El uso aparece aquí a medida que se registra.",
@@ -320,5 +322,61 @@ export const es: BillingUiMessageBundle = {
     subscription_change_target_inactive: "Ese plan ya no está disponible.",
     subscription_not_active:
       "Solo una suscripción activa puede cambiar de plan.",
+  },
+  cart: {
+    empty: "Tu carrito está vacío.",
+    quantity: "Cantidad {quantity}",
+    remove: "Eliminar",
+    total: "Total",
+    checkout: "Finalizar compra",
+    emptyCart: "Vaciar carrito",
+  },
+  embeddedPayment: {
+    title: "Pago",
+    loading: "Cargando página de pago segura…",
+    loadErrorTitle: "No se pudo cargar la página de pago segura.",
+    loadErrorDescription: "Inténtalo de nuevo en un momento.",
+  },
+  cardForm: {
+    setupAriaLabel: "Configuración segura de tarjeta",
+    platformSetupAriaLabel: "Configuración segura de tarjeta de la plataforma",
+    platformPaymentAriaLabel: "Pago seguro con tarjeta de la plataforma",
+    fullNameLabel: "Nombre completo",
+    countryLabel: "País o región",
+    countryLabelOptional: "País o región (opcional)",
+    selectCountry: "Seleccionar país",
+    zipCode: "Código postal",
+    postcode: "Código postal",
+    postalCode: "Código postal",
+    optionalField: "{label} (opcional)",
+    cardNumber: "Número de tarjeta",
+    expiry: "Caducidad",
+    cvc: "CVC",
+    processing: "Procesando…",
+    securedBy: "Protegido por",
+    saveOptIn:
+      "Guardar los datos de pago en {merchant} para futuras compras",
+    statementDescriptor:
+      "El cargo aparecerá como «{descriptor}» en el extracto de tu tarjeta.",
+    checkBillingDetails: "Revisa los datos de facturación",
+    saveUnconfirmed:
+      "No se confirmó el guardado de la tarjeta. Revisa tus tarjetas guardadas antes de intentarlo de nuevo.",
+    entryIncomplete: "No se pudo completar el ingreso de la tarjeta.",
+    platformLoadError: "No se pudo cargar la entrada segura de tarjeta.",
+    retrySavingCard: "Reintentar guardar tarjeta",
+    retryPayment: "Reintentar pago",
+    platformSaveUnconfirmed:
+      "No se confirmó el guardado de la tarjeta. Reintenta para comprobar la misma tarjeta.",
+    platformPaymentUnconfirmed:
+      "No se confirmó el resultado del pago. Reintenta para comprobar el mismo pago.",
+    checkCardDetails: "Revisa los datos de tu tarjeta e inténtalo de nuevo.",
+    validation: {
+      fullNameRequired: "El nombre completo es obligatorio",
+      fullNameTooLong: "El nombre completo es demasiado largo",
+      selectCountry: "Selecciona un país",
+      postalCodeTooLong: "El código postal es demasiado largo",
+      fieldRequired: "{label} es obligatorio",
+      invalidZipCode: "Introduce un código postal válido",
+    },
   },
 }

@@ -142,30 +142,42 @@ func TestCustomerErasure(t *testing.T) {
 		// The fact commits with the erasure or neither does: refused, the
 		// erasure erases nothing, and its retry runs both.
 		restore := storageFault(t, a.world, a.schema, "eventlog_events", "NEW.event_type = '"+erasedEvent+"'")
-		require.Error(t, support.Customers().Delete(t.Context(), erased), "an erasure whose fact cannot be written fails")
+		{
+			_, err := support.Customers().Delete(t.Context(), erased)
+			require.Error(t, err, "an erasure whose fact cannot be written fails")
+		}
 		require.NotNil(t, contact(erased), "and erases nothing")
 		restore()
 		require.Empty(t, erasureFacts(t, a))
-		require.NoError(t, support.Customers().Delete(t.Context(), erased), "its retry runs it")
+		{
+			_, err := support.Customers().Delete(t.Context(), erased)
+			require.NoError(t, err, "its retry runs it")
+		}
 		require.Nil(t, contact(erased))
 		facts := erasureFacts(t, a)
 		require.Len(t, facts, 1, "one fact of the one erasure")
 		f := facts[0]
-		require.True(t, strings.HasPrefix(f.ID, "hev_"), f.ID)
+		require.True(t, strings.HasPrefix(f.ID, "evt_"), f.ID)
 		require.Equal(t, "host", f.Source)
 		require.Equal(t, "customer", f.SubjectType)
 		require.Equal(t, erased.String(), f.SubjectID)
-		require.Equal(t, map[string]any{"customer_id": erased.String(), "account_id": erased.String(), "account_issuer": ""}, f.Data,
+		require.Equal(t, map[string]any{"customer_id": erased.String(), "account_issuer": ""}, f.Data,
 			"it names the customer and nothing of its person")
 
 		// An erasure that waits for the budget has erased nothing, so it says
 		// nothing yet.
-		require.NoError(t, support.Customers().Delete(t.Context(), waiting))
+		{
+			_, err := support.Customers().Delete(t.Context(), waiting)
+			require.NoError(t, err)
+		}
 		require.NotNil(t, contact(waiting), "it waits")
 		require.Len(t, erasureFacts(t, a), 1, "a waiting erasure records no fact")
 
 		// The host's own erasure in process runs at once, and is recorded.
-		require.NoError(t, a.alpha.Customers().Delete(t.Context(), hosted))
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), hosted)
+			require.NoError(t, err)
+		}
 		require.Nil(t, contact(hosted))
 		facts = erasureFacts(t, a)
 		require.Len(t, facts, 2)
@@ -191,7 +203,10 @@ func TestCustomerErasure(t *testing.T) {
 			cursors[name] = page.NextCursor
 		}
 
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), erased))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), erased)
+			require.NoError(t, err)
+		}
 		for name, reader := range readers {
 			page, err := reader.ListEvents(t.Context(), eventlog.Query{After: cursors[name], Types: erasures})
 			require.NoError(t, err, name)
@@ -203,7 +218,7 @@ func TestCustomerErasure(t *testing.T) {
 			require.Equal(t, eventlog.Subject{Type: "customer", ID: erased.String()}, e.Subject, name)
 			var data map[string]any
 			require.NoError(t, json.Unmarshal(e.Data, &data), name)
-			require.Equal(t, map[string]any{"customer_id": erased.String(), "account_id": erased.String(), "account_issuer": issuer}, data,
+			require.Equal(t, map[string]any{"customer_id": erased.String(), "account_issuer": issuer}, data,
 				"%s: the customer as the issuer whose subject it is", name)
 			next, err := reader.ListEvents(t.Context(), eventlog.Query{After: page.NextCursor, Types: erasures})
 			require.NoError(t, err, name)
@@ -227,7 +242,10 @@ func TestCustomerErasure(t *testing.T) {
 		// A PSP import holds records naming her email, in another case, one
 		// of them matched to no customer.
 		linked, unmatched, other := importedCopies(t, a.world, alice.UUID(), strings.ToUpper(a.alice.Email))
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), alice))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), alice)
+			require.NoError(t, err)
+		}
 		requireRefsOnly(t, a.world, linked, unmatched)
 		facts, data := importedCopy(t, a.world, other)
 		require.Contains(t, facts, "name", "another person's record keeps its facts")
@@ -249,8 +267,14 @@ func TestCustomerErasure(t *testing.T) {
 		linked, unmatched, other := importedCopies(t, a.world, alice.UUID(), strings.ToUpper(a.alice.Email))
 
 		// The first erasure spends the budget; hers is admitted and waits.
-		require.NoError(t, support.Customers().Delete(t.Context(), spent))
-		require.NoError(t, support.Customers().Delete(t.Context(), alice))
+		{
+			_, err := support.Customers().Delete(t.Context(), spent)
+			require.NoError(t, err)
+		}
+		{
+			_, err := support.Customers().Delete(t.Context(), alice)
+			require.NoError(t, err)
+		}
 		_, state := erasureState(t, a, alice)
 		require.Equal(t, "reserved", state)
 		facts, _ := importedCopy(t, a.world, unmatched)
@@ -292,10 +316,19 @@ func TestCustomerErasure(t *testing.T) {
 
 		// Two spend the budget; hers waits, and the next behind it.
 		for _, id := range spent {
-			require.NoError(t, support.Customers().Delete(t.Context(), id))
+			{
+				_, err := support.Customers().Delete(t.Context(), id)
+				require.NoError(t, err)
+			}
 		}
-		require.NoError(t, support.Customers().Delete(t.Context(), alice))
-		require.NoError(t, support.Customers().Delete(t.Context(), kept))
+		{
+			_, err := support.Customers().Delete(t.Context(), alice)
+			require.NoError(t, err)
+		}
+		{
+			_, err := support.Customers().Delete(t.Context(), kept)
+			require.NoError(t, err)
+		}
 
 		// Released while the directory cannot read her: hers waits, the next
 		// runs, and the drain sleeps without spending its attempts.
@@ -351,7 +384,10 @@ func TestCustomerErasure(t *testing.T) {
 		declareContact(t, a.alpha, sharer, "shared-too", "Shared-Address@directory.invalid")
 		linked, unmatched, _ := importedCopies(t, a.world, erased.UUID(), "shared-address@directory.invalid")
 		theirs, _, _ := importedCopies(t, a.world, sharer.UUID(), "shared-address@directory.invalid")
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), erased))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), erased)
+			require.NoError(t, err)
+		}
 		requireRefsOnly(t, a.world, linked, unmatched)
 		facts, data := importedCopy(t, a.world, theirs)
 		require.Contains(t, facts, "email", "a record linked to another customer keeps its facts")
@@ -369,8 +405,14 @@ func TestCustomerErasure(t *testing.T) {
 		direct, published := keptCustomer(t, a, "direct-only"), issuedCustomer(t, a, "published", issuer)
 		paidExternally(t, a, direct, messageSale(t, a), "direct-only")
 		paidExternally(t, a, published, messageSale(t, a), "published")
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), direct))
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), published))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), direct)
+			require.NoError(t, err)
+		}
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), published)
+			require.NoError(t, err)
+		}
 		facts := erasureFacts(t, a)
 		require.Len(t, facts, 2)
 		var withdrawals []notice.Args
@@ -402,7 +444,10 @@ func TestCustomerErasure(t *testing.T) {
 		}), "150 receipts' facts, not yet told")
 		endpoint.set(func(e *signedEndpoint) { e.refuseOrigin = keys[0] })
 
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customer))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), customer)
+			require.NoError(t, err)
+		}
 		startFleet(t, a.world)
 		noticesDelivered(t, a.world)
 		var withdrawn []string

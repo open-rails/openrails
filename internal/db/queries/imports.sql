@@ -82,29 +82,44 @@ UPDATE billing.imports SET rules = sqlc.arg(rules)::jsonb, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster'
 RETURNING *;
 
--- name: SetPSPImportStatus :one
--- error is set exactly when the status is failed; error_code only then.
-UPDATE billing.imports SET status = sqlc.arg(status)::text, error = sqlc.narg(error)::text, error_code = sqlc.narg(error_code)::text, updated_at = now()
+-- name: MarkPSPImportPulled :execrows
+-- Finishes an active pull or relink without overwriting a later phase.
+UPDATE billing.imports SET status = 'pulled', error = NULL, error_code = NULL, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster' AND status = 'pulling';
+
+-- name: RequestPSPImportRelink :one
+UPDATE billing.imports SET status = 'pulling', error = NULL, error_code = NULL, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster'
+  AND status IN ('pulled', 'applied')
+RETURNING *;
+
+-- name: FailPSPImport :one
+-- Marks an active pull or apply failed; error_code is set only on permanent
+-- failure. A rescued job from another phase or an already-settled import is
+-- left untouched.
+UPDATE billing.imports SET status = 'failed', error = sqlc.narg(error)::text, error_code = sqlc.narg(error_code)::text, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster'
+  AND status IN ('pulling', 'applying') AND status = sqlc.arg(from_status)::text
 RETURNING *;
 
 -- name: SetPSPImportRoster :exec
 -- The roster was read at pulled_at; history then starts at history_since.
 UPDATE billing.imports SET as_of = sqlc.arg(pulled_at)::timestamptz, history_since = sqlc.narg(history_since)::timestamptz,
     history_through = sqlc.narg(history_since)::timestamptz, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster';
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster' AND status = 'pulling';
 
 -- name: SetPSPImportHistoryThrough :exec
 UPDATE billing.imports SET history_through = sqlc.arg(history_through)::timestamptz, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster';
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster' AND status = 'pulling';
 
--- name: SetPSPImportApplied :exec
+-- name: SetPSPImportApplied :execrows
 UPDATE billing.imports SET status = 'applied', error = NULL, error_code = NULL, applied_at = sqlc.arg(applied_at)::timestamptz, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster';
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster' AND status = 'applying';
 
 -- name: RequestPSPImportApply :one
 UPDATE billing.imports SET status = 'applying', error = NULL, apply_requested_by = sqlc.arg(requested_by)::text, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster'
+  AND status IN ('pulled', 'applied')
 RETURNING *;
 
 -- name: DeletePSPImport :execrows

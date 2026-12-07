@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
@@ -168,7 +169,7 @@ func TestCustomerDirectory(t *testing.T) {
 			user(fmt.Sprintf("%sp%02d", prefix, i))
 		}
 		buyer := billing.CustomerID(uuid.MustParse(user(prefix + "buyer").ID))
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: buyer, Currency: walletUnit, Amount: 1000, Source: "host", SourceID: "searched-customer"}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: buyer, Currency: walletUnit, Amount: decCredits(1000), Source: "host", SourceID: "searched-customer"}})
 		require.NoError(t, err)
 		for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
 			found, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), client, "ListCustomers", billing.CustomerListParams{Search: prefix, PageRequest: billing.PageRequest{Limit: 10}})
@@ -233,7 +234,10 @@ func TestCustomerDirectory(t *testing.T) {
 			FROM `+table("custodians")+` c WHERE c.merchant_id = $1 AND c.psp_id = $4`, merchant, method, customer, psp.ID.UUID())
 		require.NoError(t, err)
 
-		require.NoError(t, a.alpha.Customers().Delete(t.Context(), billing.CustomerID(customer)))
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), billing.CustomerID(customer))
+			require.NoError(t, err)
+		}
 		var contacts, details bool
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT c.invoice_billing_contacts IS NULL, m.billing_details IS NULL FROM "+table("customers")+" c JOIN "+
 			table("payment_methods")+" m ON m.merchant_id = c.merchant_id AND m.customer_id = c.id WHERE c.merchant_id = $1 AND c.id = $2",
@@ -251,7 +255,10 @@ func TestCustomerDirectory(t *testing.T) {
 		imported := billing.CustomerID(uuid.New())
 		declareContact(t, a.alpha, imported, "imported", "Imported@Directory.invalid")
 		linked, unmatched, other := importedCopies(t, a.world, imported.UUID(), "imported@directory.invalid")
-		require.NoError(t, a.alpha.Customers().Delete(t.Context(), imported))
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), imported)
+			require.NoError(t, err)
+		}
 		requireRefsOnly(t, a.world, linked, unmatched)
 		facts, data := importedCopy(t, a.world, other)
 		require.Contains(t, facts, "name", "another person's record keeps its facts")
@@ -286,7 +293,10 @@ func TestCustomerDirectory(t *testing.T) {
 		contact = signedIn(a.aliceToken)
 		require.Equal(t, "alice@directory.invalid", deref(contact.Email), "undated claims never replace an import's dated report")
 		require.Equal(t, "alice-directory", deref(contact.Username))
-		require.NoError(t, a.alpha.Customers().Delete(t.Context(), alice))
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), alice)
+			require.NoError(t, err)
+		}
 		contact = signedIn(a.aliceToken)
 		require.True(t, contact == nil || contact.Email == nil && contact.Username == nil, "claims restore no erased contact: %+v", contact)
 		declareContact(t, a.alpha, alice, "alice-again", "alice@again.invalid")
@@ -325,7 +335,7 @@ func TestCustomerDirectory(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, string(raw))
 		}
 		// Beta's staff make a customer of Alice, who never signed in there.
-		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5_000_000}}}
+		settings := billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: decUSD(5_000_000)}}}
 		_, err := w.beta.Customers().Update(t.Context(), alice, settings)
 		require.NoError(t, err)
 		made, err := w.beta.Customers().Get(t.Context(), alice)
@@ -420,7 +430,7 @@ func TestCustomerDirectory(t *testing.T) {
 		carol := billing.CustomerID(uuid.New()) // the merchant's customer, in no directory
 		tag := uuid.NewString()[:8]
 		for _, id := range []billing.CustomerID{alice, carol} {
-			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: id, Currency: walletUnit, Amount: 1000, Source: "host", SourceID: "declared-" + id.String()}})
+			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: walletUnit, Amount: decCredits(1000), Source: "host", SourceID: "declared-" + id.String()}})
 			require.NoError(t, err)
 		}
 		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
@@ -473,7 +483,7 @@ func TestCustomerDirectory(t *testing.T) {
 		// Both merchants make a customer of Alice, who signed in at neither;
 		// beta declares her contact, in words her account's hold none of.
 		record := "beta-own-record-" + uuid.NewString()[:8]
-		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5_000_000}}}
+		settings := billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: decUSD(5_000_000)}}}
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
 			_, err := client.Customers().Update(t.Context(), alice, settings)
 			require.NoError(t, err)
@@ -562,7 +572,10 @@ func TestCustomerDirectory(t *testing.T) {
 		status, raw := a.request(t, http.MethodGet, "/v1/me", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		erased := keptCustomer(t, a, "erased-carol")
-		require.NoError(t, a.alpha.Customers().Delete(t.Context(), erased))
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), erased)
+			require.NoError(t, err)
+		}
 		alice := customerOf(a.alice)
 		require.ElementsMatch(t, []uuid.UUID{alice.UUID(), bob.UUID(), erased.UUID()}, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()),
 			"the direct customers' claims and declared contacts are kept, the published one's import is not, and the erasure is marked")
@@ -574,7 +587,7 @@ func TestCustomerDirectory(t *testing.T) {
 		// that configuration forgets nothing (another may still serve the old
 		// one and email from the copy): the change, recorded, queues the
 		// forget an hour later.
-		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
+		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *embedded.Config, _ *embedded.Deps) {
 			endpoint := httptest.NewServer(http.NotFoundHandler())
 			t.Cleanup(endpoint.Close)
 			m := cfgMerchant(*cfg, "alpha")
@@ -618,7 +631,7 @@ func TestCustomerDirectory(t *testing.T) {
 			} else {
 				a = newAuthorityWorld(t, profile)
 			}
-			for _, path := range []string{"/v1/app/scim/v2/Users", "/v1/merchant/provisioning-tokens"} {
+			for _, path := range []string{"/v1/scim/v2/Users", "/v1/provisioning-tokens"} {
 				status, raw := a.request(t, "POST", path, a.alphaKey.Secret, map[string]any{"externalId": uuid.NewString(), "userName": "pushed"})
 				require.Equal(t, http.StatusNotFound, status, path+": "+string(raw))
 			}

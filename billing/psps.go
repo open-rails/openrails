@@ -71,9 +71,9 @@ type PSP struct {
 	Freshness PSPFreshness `json:"freshness"`
 	PSPFields
 	// CardStorageOptions are where the PSP may store the cards it takes, the
-	// values its Custodian can name: "" (its own vault) first, then each
-	// declared custodian of its environment whose cards its rail charges,
-	// then PlatformCustodian when the deployment has a hosted vault for it.
+	// values its CardVault can name: "" (its own vault) first, then each
+	// declared card vault of its environment whose cards its rail charges,
+	// then PlatformCardVault when the deployment has a hosted vault for it.
 	// Null when its rail stores no cards.
 	CardStorageOptions []string                 `json:"card_storage_options"`
 	Credentials        map[string]PSPCredential `json:"credentials"`
@@ -103,8 +103,8 @@ const (
 )
 
 // PSPAccount is a PSP's account in its rail's own terms
-// (RailDefinition.AccountFields); a PSP sets only its rail's. It never
-// changes.
+// (RailDefinition.AccountFields); a PSP sets only its rail's. On card rails it
+// never changes; on solana UpdatePSP may move a PSP's key to a new Treasury.
 type PSPAccount struct {
 	// GatewayID is an NMI PSP's account: the dashboard's Gateway ID.
 	GatewayID string `json:"gateway_id,omitempty"`
@@ -125,22 +125,20 @@ func (a PSPAccount) Fields() map[string]string {
 }
 
 // PSPFields are a PSP's own non-secret fields. A rail takes its own:
-// gateway_id, custodian, tokenization_key, tokenization_url, card_entry and
+// gateway_id, card_vault, tokenization_key, tokenization_url and
 // webhook_overlap_expires_at on nmi; account_id, publishable_key and
 // webhook_overlap_expires_at on stripe; client_accnum and client_subacc on
 // ccbill; treasury on solana.
 type PSPFields struct {
 	PSPAccount
-	// Custodian is where the PSP stores the cards it takes: a declared
-	// custodian's key, or PlatformCustodian for the hosted vault; empty when
+	// CardVault is where the PSP stores the cards it takes: a declared
+	// card vault's key, or PlatformCardVault for the hosted vault; empty when
 	// the PSP holds its own.
-	Custodian string `json:"custodian,omitempty"`
+	CardVault string `json:"card_vault,omitempty"`
 	// TokenizationKey is NMI's public Collect.js key; TokenizationURL
 	// overrides the script URL.
 	TokenizationKey string `json:"tokenization_key,omitempty"`
 	TokenizationURL string `json:"tokenization_url,omitempty"`
-	// CardEntry is browser or server.
-	CardEntry string `json:"card_entry,omitempty"`
 	// PublishableKey is Stripe's public key for embedded Elements.
 	PublishableKey string `json:"publishable_key,omitempty"`
 	// WebhookOverlapExpiresAt is when a rotated-out webhook signing secret
@@ -180,28 +178,37 @@ type CreatePSPParams struct {
 	Key         string      `json:"key"`
 	Rail        Rail        `json:"rail"`
 	Environment Environment `json:"environment,omitempty"`
-	// Custodian is where the PSP stores the cards it takes, one of its
+	// CardVault is where the PSP stores the cards it takes, one of its
 	// CardStorageOptions; empty keeps them in its own vault.
-	Custodian string `json:"custodian,omitempty"`
+	CardVault string `json:"card_vault,omitempty"`
 	PSPAccount
 	TokenizationKey string            `json:"tokenization_key,omitempty"`
 	PublishableKey  string            `json:"publishable_key,omitempty"`
 	Credentials     map[string]string `json:"credentials"`
 }
 
-// UpdatePSPParams changes a PSP's public keys, rotates its credentials or
-// archives it. ExpectedRevision, when set, is the revision the caller read: a
-// PSP changed since is refused with revision_mismatch. Omitted credentials and
-// keys keep their values; an empty key removes it.
+// UpdatePSPParams changes a PSP's public keys, updates a Solana PSP's treasury
+// wallet address, rotates its credentials or archives it. ExpectedRevision,
+// when set, is the revision the caller read: a PSP changed since is refused
+// with revision_mismatch. Omitted credentials and keys keep their values; an
+// empty key removes it.
 type UpdatePSPParams struct {
-	ExpectedRevision *int64            `json:"expected_revision"`
-	TokenizationKey  *string           `json:"tokenization_key,omitempty"`
-	PublishableKey   *string           `json:"publishable_key,omitempty"`
-	Credentials      map[string]string `json:"credentials"`
-	// Custodian changes where the PSP stores the cards it takes next, one of
+	ExpectedRevision *int64 `json:"expected_revision"`
+	// Treasury changes a Solana PSP's treasury wallet address (the Solana
+	// public key where customer payments are received). Only valid on solana
+	// PSPs; changing it moves the PSP key to a new PSP identity for the new
+	// address while preserving historical records on the superseded one.
+	// One-time payments use the new wallet immediately; existing subscriptions
+	// keep renewing on their published on-chain plans, and existing recurring
+	// Solana prices need new plans published for the new wallet.
+	Treasury        *string           `json:"treasury,omitempty"`
+	TokenizationKey *string           `json:"tokenization_key,omitempty"`
+	PublishableKey  *string           `json:"publishable_key,omitempty"`
+	Credentials     map[string]string `json:"credentials"`
+	// CardVault changes where the PSP stores the cards it takes next, one of
 	// its CardStorageOptions; empty selects its own vault. It moves no saved
 	// card: existing cards and subscriptions keep where they are.
-	Custodian *string `json:"custodian,omitempty"`
+	CardVault *string `json:"card_vault,omitempty"`
 	// TakesNewPayments turns new checkouts through the PSP on or off. Off,
 	// its subscriptions still renew, and refunds and webhooks still work.
 	TakesNewPayments *bool `json:"takes_new_payments,omitempty"`
@@ -238,9 +245,7 @@ type RailDefinition struct {
 // routing picks.
 type PreviewPSPRoutingParams struct {
 	PriceID PriceID `json:"price_id"`
-	// Country routing is unsupported; nonempty values are rejected.
-	Country string `json:"country"`
-	PSP     string `json:"psp"`
+	PSP     string  `json:"psp"`
 }
 
 // PSPRoutingPreview is the routing decision a purchase would get, and why

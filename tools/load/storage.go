@@ -12,8 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 )
 
 // StorageResult is what the event store keeps per usage event. Usage is taken
@@ -70,8 +70,8 @@ type HistoryRows struct {
 func (e *env) runStorage(ctx context.Context) *StorageResult {
 	plan := e.plan
 	r := &StorageResult{Shape: fmt.Sprintf("%d customers, %d events a customer a day over %d days, at random instants, each from one of %d invokers (the customer and its API keys); "+
-		"%d to %d units at %d micros a unit, a unique source_id, metadata {model, region}, and one daily spend window; %d reporters, each a stream a day, syncing its customers' items in time order",
-		plan.StorageCustomers, plan.StoragePerDay, plan.StorageDays, plan.StorageInvokers, plan.Units[0], plan.Units[1], plan.UnitPrice, plan.StorageReporters)}
+		"%d to %d units at %s a unit, a unique source_id, metadata {model, region}, and one daily spend window; %d reporters, each a stream a day, syncing its customers' items in time order",
+		plan.StorageCustomers, plan.StoragePerDay, plan.StorageDays, plan.StorageInvokers, plan.Units[0], plan.Units[1], credits(plan.UnitPrice), plan.StorageReporters)}
 	end := time.Now().UTC().Add(-time.Hour).Truncate(time.Hour)
 	span := time.Duration(plan.StorageDays) * 24 * time.Hour
 	r.Worlds = append(r.Worlds, e.storageWorld(ctx, "recent", end.Add(-span), end))
@@ -88,7 +88,7 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 	}
 	clock := clockwork.NewFakeClockAt(from)
 	cfg := embeddedConfig(schema, schema, []string{"store"})
-	eng, err := openrails.New(ctx, cfg, openrails.Deps{Postgres: e.pool, ClickHouse: e.ch, Clock: clock, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
+	eng, err := embedded.New(ctx, cfg, embedded.Deps{Postgres: e.pool, ClickHouse: e.ch, Clock: clock, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
 	if err != nil {
 		w.fail("engine: %v", err)
 		return w
@@ -133,7 +133,7 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 			for range plan.StoragePerDay {
 				invoker := invokers[ci][rng.IntN(len(invokers[ci]))]
 				units := plan.Units[0] + rng.Int64N(plan.Units[1]-plan.Units[0]+1)
-				shares[ci%reporters] = append(shares[ci%reporters], billing.UsageEvent{CustomerID: cu, Invoker: invoker, InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+				shares[ci%reporters] = append(shares[ci%reporters], billing.UsageEvent{CustomerID: cu, Invoker: invoker, Currency: loadCurrency,
 					EventType: "compute", Properties: billing.UsageProperties{"units": units, "model": models[rng.IntN(len(models))], "region": regions[rng.IntN(len(regions))]},
 					Source: "api", ID: uuid.NewString(), Timestamp: day.Add(time.Duration(rng.Int64N(int64(end.Sub(day)))))})
 			}
@@ -146,9 +146,10 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 		for _, items := range shares {
 			slices.SortFunc(items, func(a, b billing.UsageEvent) int { return a.Timestamp.Compare(b.Timestamp) })
 			w.Sent += int64(len(items))
+			stream := streamMintedAt(day)
 			wg.Go(func() {
 				h := newHist()
-				err := e.sendAll(ctx, c, items, h)
+				err := e.syncAll(ctx, c, stream, items, h)
 				mu.Lock()
 				defer mu.Unlock()
 				w.Syncs.Merge(h)
@@ -254,4 +255,15 @@ func (e *env) columns(ctx context.Context, database, table string) ([]ColumnStor
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// streamMintedAt is a UUIDv7 stream id minted at an instant, as a reporter
+// would mint it then.
+func streamMintedAt(at time.Time) billing.GateSessionID {
+	id := uuid.Must(uuid.NewV7())
+	ms := uint64(at.UnixMilli())
+	for i := range 6 {
+		id[i] = byte(ms >> (40 - 8*i))
+	}
+	return billing.GateSessionID(id)
 }

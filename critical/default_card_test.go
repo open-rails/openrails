@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
 )
@@ -88,7 +89,7 @@ func scheduleUpdates(j *nmiJournal) int {
 // scheduleSwaps are the statuses of sub's payment-source swaps, oldest first.
 func scheduleSwaps(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []string {
 	t.Helper()
-	rows, err := a.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+	rows, err := a.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'nmi_payment_source_update' ORDER BY created_at, id", a.alpha.MerchantID().UUID(), sub.UUID())
 	require.NoError(t, err)
 	statuses, err := pgx.CollectRows(rows, pgx.RowTo[string])
@@ -118,9 +119,9 @@ func buyWithNewCard(t *testing.T, a *authorityWorld, j *nmiJournal, key, last4 s
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
 	require.NoError(t, err)
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), KeepDefault: keep,
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true), KeepDefault: keep,
 		Payment: &billing.PaymentParams{Token: j.core.Tokenize(nmimock.Card{Brand: "visa", Last4: last4, Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -272,7 +273,7 @@ func TestDefaultCard(t *testing.T) {
 	t.Run("OR-J12-S211/one-customer-has-a-default-at-each-merchant", func(t *testing.T) {
 		a, journal := newNMIWorld(t, func(w *world) {
 			beta := cfgMerchant(w.cfg, "beta")
-			beta.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{GatewayID: "critical-gateway-beta", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key-beta",
+			beta.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway-beta", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key-beta",
 				WebhookSigningSecret: "critical-nmi-webhook-beta", TokenizationKey: "critical-collect-key-beta"}.PSPConfig()}
 			setCfgMerchant(&w.cfg, "beta", beta)
 		})
@@ -338,10 +339,7 @@ func TestDefaultCard(t *testing.T) {
 		require.Equal(t, vaultHolding(t, j, "1881"), j.core.Schedule(*sub.RailSubscriptionID).Vault)
 
 		// The operation executor runs it.
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		quietFleet(t, a.world)
 		eventually(t, func() bool {
 			return j.core.Schedule(*sub.RailSubscriptionID).Vault == vaultHolding(t, j, "3003") && scheduleSwaps(t, a, sub.ID)[swaps] == "succeeded"
 		}, 20*time.Second, 20*time.Millisecond, "the schedule bills the new default")
@@ -380,9 +378,9 @@ func TestDefaultCard(t *testing.T) {
 		setDefaultCard(t, a, a.aliceToken, kept.ID)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "keep-default", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "keep-default", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "keep-default", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 		require.NoError(t, err)
-		issued, err := a.alpha.Invoices().Create(t.Context(), "keep-default-invoice", billing.CreateInvoiceParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		issued, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("keep-default-invoice"))
 		require.NoError(t, err)
 
 		// The customer pays with their other card in billing-ui, ticking keep.
@@ -394,4 +392,14 @@ func TestDefaultCard(t *testing.T) {
 		require.Equal(t, 1, approvedSales(j, "2992"))
 		require.Equal(t, &kept.ID, defaultCard(t, a.alpha, alice), "the customer kept their default")
 	})
+}
+
+func approvedSales(p *nmiJournal, last4 string) int {
+	n := 0
+	for _, sale := range p.core.Sales() {
+		if sale.Card.Last4 == last4 && sale.Declined == "" {
+			n++
+		}
+	}
+	return n
 }

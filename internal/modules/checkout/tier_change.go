@@ -78,6 +78,7 @@ func RequireSameCurrency(old, new PriceAmount) error {
 // which fixes the HTTP status.
 type TierChangeError struct {
 	Code    billing.ErrorCode
+	Param   string
 	Message string
 }
 
@@ -134,7 +135,7 @@ func (e *TierChangeInFlightError) Unwrap() error { return ErrTierChangePending }
 // difference is pulled in the same transaction) unless the new plan costs no
 // more per hour than the current one. Rank never makes a costlier plan free.
 func SolanaTierChange(sub *models.Subscription, current, next *models.Product, currentPrice, nextPrice *models.Price) (upgrade bool, err error) {
-	if sub == nil || sub.Status != models.StatusActive {
+	if sub == nil || sub.Status != models.StatusActive || sub.CancelAtPeriodEnd {
 		return false, &TierChangeError{Code: billing.CodeSubscriptionNotActive, Message: "only an active subscription can change tier on Solana"}
 	}
 	if current.ID == next.ID {

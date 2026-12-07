@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/blocks"
-	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/railresolve"
 
 	"github.com/google/uuid"
@@ -93,8 +92,6 @@ type SubscriptionConvergeWorker struct {
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
-	MoneyService                 *checkout.MoneyService
-	CollectionService            *checkout.CollectionService
 	// Importer adopts live NMI subscriptions OpenRails does not hold.
 	Importer func() *pspimport.Importer
 	Log      *slog.Logger
@@ -156,8 +153,6 @@ func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args Subsc
 		SubscriptionRepo:             w.SubscriptionRepo,
 		SubscriptionLifecycleService: w.SubscriptionLifecycleService,
 		PaymentService:               w.PaymentService,
-		MoneyService:                 w.MoneyService,
-		CollectionService:            w.CollectionService,
 		Log:                          w.Log,
 	}
 	if w.Importer != nil {

@@ -33,10 +33,10 @@ func TestTheCustomersIssuerPicksItsEndpoint(t *testing.T) {
 }
 
 // What an endpoint answers decides whether it is misconfigured, raising its
-// incident at once (ErrMisconfigured: a refused credential or a blocked
-// address), refuses the notice (notify.ErrInvalid), or failed for now; and
-// what a person may read of it, an endpoint's own code only when it is a
-// short code.
+// incident at once (ErrMisconfigured: a refused credential, a wrong route or
+// method/media type — 404/405/415 — a 3xx redirect, or a blocked address),
+// refuses the notice (notify.ErrInvalid), or failed for now; and what a person
+// may read of it, an endpoint's own code only when it is a short code.
 func TestAnEndpointsAnswerClassifiesItsFailure(t *testing.T) {
 	var status int
 	var body string
@@ -67,8 +67,12 @@ func TestAnEndpointsAnswerClassifiesItsFailure(t *testing.T) {
 		{http.StatusForbidden, `{"error":{"code":"forbidden"}}`, true, false, "the endpoint answered HTTP 403 forbidden"},
 		{http.StatusUnauthorized, `{"error":{"code":"stale_timestamp"}}`, false, false, "the endpoint answered HTTP 401 stale_timestamp"},
 		{http.StatusBadRequest, `{"error":{"code":"malformed_batch"}}`, false, false, "the endpoint answered HTTP 400 malformed_batch"},
-		{http.StatusNotFound, `{"error":{"code":"not_found"}}`, false, false, "the endpoint answered HTTP 404 not_found"},
-		{http.StatusFound, ``, false, false, "the endpoint answered HTTP 302"},
+		{http.StatusNotFound, `{"error":{"code":"not_found"}}`, true, false, "the endpoint answered HTTP 404 not_found"},
+		{http.StatusMethodNotAllowed, ``, true, false, "the endpoint answered HTTP 405"},
+		{http.StatusUnsupportedMediaType, ``, true, false, "the endpoint answered HTTP 415"},
+		{http.StatusMovedPermanently, ``, true, false, "the endpoint answered HTTP 301"},
+		{http.StatusFound, ``, true, false, "the endpoint answered HTTP 302"},
+		{http.StatusTemporaryRedirect, ``, true, false, "the endpoint answered HTTP 307"},
 		{http.StatusBadRequest, `{"error":{"code":"invalid_request","message":"no title"}}`, false, true, ""},
 		{http.StatusTooManyRequests, ``, false, false, "the endpoint answered HTTP 429"},
 		{http.StatusServiceUnavailable, ``, false, false, "the endpoint answered HTTP 503"},

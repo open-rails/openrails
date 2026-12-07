@@ -109,14 +109,15 @@ const customerEventTypes = new Set([
   "payment_method_auto_updated",
   "payment_method_failed",
   "payment_method_update_required",
-  "premium_ended",
-  "premium_renewed",
-  "premium_started",
+  "receivable_high",
   "refund_completed",
   "subscription_canceled",
   "subscription_changed",
+  "subscription_ended",
   "subscription_plan_change_scheduled",
+  "subscription_renewed",
   "subscription_reprice_scheduled",
+  "subscription_started",
   "usage_charged",
 ])
 

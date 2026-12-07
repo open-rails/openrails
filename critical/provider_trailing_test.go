@@ -21,9 +21,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -183,7 +183,7 @@ func (tw *trailWorld) orphan(t *testing.T, ref string) orphan {
 func (tw *trailWorld) incidentsOf(t *testing.T, typ, prefix string) map[string]billing.Incident {
 	t.Helper()
 	out := map[string]billing.Incident{}
-	for _, state := range []billing.IncidentState{billing.IncidentResolved, billing.IncidentOpen} {
+	for _, state := range []billing.IncidentStatus{billing.IncidentResolved, billing.IncidentOpen} {
 		for _, f := range incidentsOf(t, tw.alpha, typ, prefix, state) {
 			if f.Subject != "" {
 				out[f.Subject] = f
@@ -274,7 +274,7 @@ func paidAmounts(t *testing.T, tw *trailWorld, customer billing.CustomerID) []in
 	require.NoError(t, err)
 	out := make([]int64, 0, len(page.Items))
 	for _, p := range page.Items {
-		out = append(out, p.Amount)
+		out = append(out, parseDec(t, p.Amount, knownScale(string(p.Currency))))
 	}
 	slices.Sort(out)
 	return out
@@ -582,7 +582,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, "price.unmapped", tw.orphan(t, earlySub).Kind, "no import holds it")
 		require.Equal(t, "high", tw.incidentsOf(t, incidents.OrphanUnplaced, "price.unmapped:")["silver"].Severity)
 		imp := tw.pulled(t, "nmi")
-		require.Equal(t, billing.PSPImportUnmatched, tw.records(t, imp.ID)[earlySub].State)
+		require.Equal(t, billing.PSPImportUnmatched, tw.records(t, imp.ID)[earlySub].Status)
 		nmiNotice(t, tw.server.URL, "evt_early_again", "recurring.subscription.update", map[string]any{"subscription_id": earlySub})
 		completedOnce(t, tw.fleet, kindConverge)
 		require.NotContains(t, tw.orphans(t), earlySub, "the import stages it unlanded")
@@ -683,10 +683,10 @@ func TestProviderTrailing(t *testing.T) {
 
 		imp := tw.pulled(t, "nmi")
 		recs := tw.records(t, imp.ID)
-		require.Equal(t, billing.PSPImportUnmatched, recs[sub].State)
+		require.Equal(t, billing.PSPImportUnmatched, recs[sub].Status)
 		require.NoError(t, tw.link(t, imp.ID, billing.LinkPSPImportParams{Links: []billing.PSPImportLink{{Record: recs[vault].ID, Customer: new(customerOf(tw.alice))}}}))
 		recs = tw.apply(t, imp.ID)
-		require.Contains(t, []billing.PSPImportRecordState{billing.PSPImportAwaitingRead, billing.PSPImportRead}, recs[sub].State, "it landed: %v", deref(recs[sub].Reason))
+		require.Contains(t, []billing.PSPImportRecordStatus{billing.PSPImportAwaitingRead, billing.PSPImportRead}, recs[sub].Status, "it landed: %v", deref(recs[sub].Reason))
 		subs := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, subs, 1)
 		// Linking the vault also places the sale a history read kept on it.
@@ -700,11 +700,11 @@ func TestProviderTrailing(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
 		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
 		// A second host on the same schema and merchant, with its own workers.
-		replica, err := openrails.New(t.Context(), tw.cfg, tw.deps)
+		replica, err := embedded.New(t.Context(), tw.cfg, tw.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, replica.Close(context.Background())) })
 		mux := http.NewServeMux()
-		require.NoError(t, openrailshttp.Mount(mux, replica, openrails.Routes{Auth: tw.auth.Authenticator(), RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}}))
+		require.NoError(t, openrailshttp.Mount(mux, replica, embedded.Routes{Auth: tw.auth.Authenticator(), RouteGroups: embedded.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}}))
 		second := httptest.NewServer(mux)
 		t.Cleanup(second.Close)
 		engineRiver(t, replica, billingWorkers(2))
@@ -938,7 +938,7 @@ func TestProviderTrailing(t *testing.T) {
 		// item leaves and the incident resolves.
 		tw.nmi.ClearIntercepts()
 		imp := tw.pulled(t, "nmi")
-		require.Equal(t, billing.PSPImportUnmatched, tw.records(t, imp.ID)[sub].State)
+		require.Equal(t, billing.PSPImportUnmatched, tw.records(t, imp.ID)[sub].Status)
 		nmiNotice(t, tw.server.URL, "evt_staged", "recurring.subscription.update", map[string]any{"subscription_id": sub})
 		completedOnce(t, tw.fleet, kindConverge)
 		require.NotContains(t, tw.orphans(t), sub, "its pull stages it unlanded")
@@ -1027,7 +1027,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), tw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-bronze", PSP: "nmi", PlanID: "bronze", Archived: true})
 		require.NoError(t, err, "a plan gone from the gateway maps on what its orphan's schedule stated")
-		require.EqualValues(t, 5_000_000, price.UnitAmount)
+		require.Equal(t, decUSD(5_000_000), price.UnitAmount)
 		require.Equal(t, 720, *price.BillingIntervalHours)
 		completedOnce(t, tw.fleet, kindPlace, kindConverge)
 		subs := tw.subscriptions(t, customerOf(tw.bob))

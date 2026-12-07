@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
@@ -65,7 +66,7 @@ func TestRosterGaps(t *testing.T) {
 		for _, s := range sales {
 			require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2", s.TransactionID), "its charges are recorded")
 		}
-		check, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: member, Entitlements: []string{"nmi:member"}})
+		check, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: member, Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
 		require.True(t, check.Entitlements["nmi:member"], "what NMI bills for is granted")
 		require.Equal(t, string(billing.SubscriptionActive), c.stored(t, held).Status, "the book's schedule is untouched")
@@ -144,11 +145,11 @@ func TestRosterGaps(t *testing.T) {
 		// The PSP is archived: it drains, and takes no new subscriptions.
 		require.NoError(t, c.a.engine.Close(context.Background()))
 		m := cfgMerchant(c.a.cfg, "alpha")
-		m.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
+		m.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
 			WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key", Archived: true}.PSPConfig()}
 		setCfgMerchant(&c.a.cfg, "alpha", m)
 		var err error
-		c.a.engine, err = openrails.New(t.Context(), c.a.cfg, c.a.deps)
+		c.a.engine, err = embedded.New(t.Context(), c.a.cfg, c.a.deps)
 		require.NoError(t, err)
 		c.a.alpha, err = declaredMerchant(c.a.engine, "alpha")
 		require.NoError(t, err)

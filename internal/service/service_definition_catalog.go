@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -24,6 +23,9 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/tax"
+	railreg "github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -62,16 +64,10 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 		return nil, apperr.Invalidf("display_name required")
 	}
 
-	credit, err := normalizeCreditGrant(req.CreditGrant)
+	credit, err := s.storedCreditGrant(ctx, req.CreditGrant)
 	if err != nil {
 		return nil, err
 	}
-	if credit != nil {
-		if err := s.ownUnit(ctx, "credit_grant.currency", string(credit.Currency)); err != nil {
-			return nil, err
-		}
-	}
-	req.CreditGrant = credit
 	req.Entitlements, err = syntax.NormalizeProductEntitlements(req.Entitlements)
 	if err != nil {
 		return nil, apperr.Invalidf("%v", err)
@@ -86,6 +82,10 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 	if req.TierGroup != nil && *req.TierGroup == "" {
 		req.TierGroup = nil // The INSERT stores an empty tier group as NULL.
 	}
+	req.TaxCode, err = tax.NormalizeTaxCode(req.TaxCode, "tax_code")
+	if err != nil {
+		return nil, err
+	}
 	// catalogMutation holds the merchant's catalog row lock across this lookup
 	// and the insert, so concurrent creates compare against the committed winner.
 	existing, err := products.GetByKey(ctx, req.Key)
@@ -93,12 +93,13 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 		if existing.DisplayName != req.DisplayName || existing.Description != req.Description ||
 			!slices.Equal(existing.Entitlements, req.Entitlements) ||
 			!slices.Equal(existing.RequiredEntitlements, req.RequiredEntitlements) ||
-			!reflect.DeepEqual(existing.CreditGrant, req.CreditGrant) ||
+			!reflect.DeepEqual(existing.CreditGrant, credit) ||
 			!reflect.DeepEqual(existing.TierGroup, req.TierGroup) ||
+			!reflect.DeepEqual(existing.TaxCode, req.TaxCode) ||
 			existing.TierRank != req.TierRank || existing.Ownership != req.Ownership || existing.Archived != req.Archived {
 			return nil, ErrCatalogConflict
 		}
-		return productToCatalogProduct(existing), nil
+		return s.productView(ctx, existing)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, productLookup(err)
@@ -116,11 +117,12 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 		Key:          req.Key,
 		DisplayName:  req.DisplayName,
 		Description:  req.Description,
-		Entitlements: req.Entitlements, CreditGrant: req.CreditGrant,
+		Entitlements: req.Entitlements, CreditGrant: credit,
 		RequiredEntitlements: req.RequiredEntitlements,
 		TierGroup:            req.TierGroup,
 		TierRank:             req.TierRank,
 		Ownership:            req.Ownership,
+		TaxCode:              req.TaxCode,
 		Archived:             req.Archived,
 		CreatedAt:            now,
 		UpdatedAt:            now,
@@ -133,7 +135,7 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 	if err != nil {
 		return nil, productLookup(err)
 	}
-	return productToCatalogProduct(created), nil
+	return s.productView(ctx, created)
 }
 
 // ErrProductTierGroupInUse reports a product identity conflict with live subscriptions.
@@ -160,6 +162,8 @@ type UpdateProductRequest struct {
 	TierRank                   *int
 	Ownership                  catalogwire.Ownership
 	SetOwnership               bool
+	TaxCode                    *string
+	SetTaxCode                 bool
 	Archived                   *bool
 	SkipRailSync               bool
 	// ExpectedRevision refuses the edit unless the product is at it.
@@ -210,6 +214,16 @@ func productPatch(p billing.UpdateProductParams) (UpdateProductRequest, error) {
 	if p.Ownership.Set {
 		req.SetOwnership, req.Ownership = true, p.Ownership.Value
 	}
+	if p.TaxCode.Set {
+		req.SetTaxCode = true
+		if !p.TaxCode.Null {
+			normalized, err := tax.NormalizeTaxCode(&p.TaxCode.Value, "tax_code")
+			if err != nil {
+				return req, err
+			}
+			req.TaxCode = normalized
+		}
+	}
 	if p.Archived.Set {
 		req.Archived = &p.Archived.Value
 	}
@@ -257,17 +271,12 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 			return nil, err
 		}
 	}
+	var credit *models.CreditGrant
 	if req.SetCreditGrant {
-		credit, err := normalizeCreditGrant(req.CreditGrant)
-		if err != nil {
+		var err error
+		if credit, err = s.storedCreditGrant(ctx, req.CreditGrant); err != nil {
 			return nil, err
 		}
-		if credit != nil {
-			if err := s.ownUnit(ctx, "credit_grant.currency", string(credit.Currency)); err != nil {
-				return nil, err
-			}
-		}
-		req.CreditGrant = credit
 		current, err := products.GetByID(ctx, id.UUID())
 		if err != nil {
 			return nil, productLookup(err)
@@ -278,10 +287,13 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 				return nil, err
 			}
 			for _, price := range prices {
-				if price.BillingIntervalHours != nil {
+				if price.FixedPriceTerms != nil && (price.BillingIntervalHours != nil || price.BillingIntervalMonths != nil) {
 					return nil, apperr.Invalidf("a product with recurring prices cannot change between service credit and access; create a new product")
 				}
 			}
+		}
+		if err := subscriptions.RefuseMigrationCreditCut(ctx, s.catalogDatabase(), id.UUID(), current.CreditGrant, credit); err != nil {
+			return nil, err
 		}
 	}
 	if !req.DeferCreditPriceValidation && (req.SetCreditGrant || req.Archived != nil && !*req.Archived) {
@@ -289,15 +301,15 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 		if err != nil {
 			return nil, productLookup(err)
 		}
-		credit, archived := current.CreditGrant, current.Archived
+		grant, archived := current.CreditGrant, current.Archived
 		if req.SetCreditGrant {
-			credit = req.CreditGrant
+			grant = credit
 		}
 		if req.Archived != nil {
 			archived = *req.Archived
 		}
 		if !archived {
-			if err := s.validateProductCreditUpdate(ctx, id, credit); err != nil {
+			if err := s.validateProductCreditUpdate(ctx, id, storedCreditSale(grant)); err != nil {
 				return nil, err
 			}
 		}
@@ -312,18 +324,17 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 		DisplayName:     req.DisplayName,
 		Description:     req.Description,
 		Entitlements:    req.Entitlements,
-		SetEntitlements: req.SetEntitlements, CreditGrant: req.CreditGrant, SetCreditGrant: req.SetCreditGrant,
+		SetEntitlements: req.SetEntitlements, CreditGrant: credit, SetCreditGrant: req.SetCreditGrant,
 		RequiredEntitlements: req.RequiredEntitlements, SetRequiredEntitlements: req.SetRequiredEntitlements,
 		TierGroup:    req.TierGroup,
 		SetTierGroup: req.SetTierGroup,
 		TierRank:     req.TierRank,
 		Ownership:    req.Ownership,
 		SetOwnership: req.SetOwnership,
+		TaxCode:      req.TaxCode,
+		SetTaxCode:   req.SetTaxCode,
 		Archived:     req.Archived,
 	})
-	if conflict := listPriceConflict(err); conflict != nil {
-		return nil, conflict
-	}
 	if err != nil {
 		return nil, productLookup(err)
 	}
@@ -341,12 +352,24 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 		}
 	}
 
-	return productToCatalogProduct(p), nil
+	return s.productView(ctx, p)
 }
 
-func productToCatalogProduct(p *models.Product) *billing.Product {
-	v := p.View()
-	return &v
+// productView is p on the wire: its credit in its currency's major units.
+func (s *Service) productView(ctx context.Context, p *models.Product) (*billing.Product, error) {
+	code := ""
+	if p.CreditGrant != nil {
+		code = string(p.CreditGrant.Currency)
+	}
+	reg, err := s.registryFor(ctx, code)
+	if err != nil {
+		return nil, err
+	}
+	v, err := p.View(reg)
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
 }
 
 // priceNaturalKeyNull is the canonical encoding of a SQL NULL price field for
@@ -377,26 +400,6 @@ func priceDeterministicID(productID uuid.UUID, key string, amount int64, currenc
 		accessDur,
 		billingInterval,
 	)
-}
-
-// newPriceID is the id a price with req's complete terms at key takes when no
-// stored price already holds them.
-func newPriceID(productID uuid.UUID, key string, req billing.CreatePriceParams) uuid.UUID {
-	if req.Metered != nil {
-		raw, _ := json.Marshal(req.Metered)
-		return uuidutil.DeterministicID(productID, "metered_price", key, string(req.Currency), string(raw))
-	}
-	id := priceDeterministicID(productID, key, req.UnitAmount, string(req.Currency), req.AccessDurationHours, req.BillingIntervalHours)
-	if req.BillingIntervalMonths != nil {
-		id = uuidutil.DeterministicID(id, "calendar_months", strconv.Itoa(*req.BillingIntervalMonths))
-	}
-	if req.CustomerAmount != nil {
-		id = uuidutil.DeterministicID(id, "customer_amount", strconv.FormatInt(req.CustomerAmount.MinAmount, 10), strconv.FormatInt(req.CustomerAmount.MaxAmount, 10))
-	}
-	if req.Quantity != nil {
-		id = uuidutil.DeterministicID(id, "quantity", strconv.Itoa(req.Quantity.Min), strconv.Itoa(req.Quantity.Max))
-	}
-	return id
 }
 
 // CreatePrice is the public entry point.
@@ -477,18 +480,26 @@ func (s *Service) inlinePriceLinks(ctx context.Context, req billing.CreatePriceP
 	req.ProductID = billing.ProductID(product.ID)
 	req.Currency = catalogwire.Currency(ledger.NormalizeCurrency(string(req.Currency)))
 	defaultRecurringAccess(&req)
-	if err := validateCatalogPriceTerms(req); err != nil {
+	reg, err := s.registryFor(ctx, string(req.Currency))
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCatalogPriceTerms(reg, &req); err != nil {
+		return nil, err
+	}
+	terms, err := storedTerms(reg, req)
+	if err != nil {
 		return nil, err
 	}
 	key, _ := resolvePriceKey(product, req)
-	priceID := newPriceID(product.ID, key, req)
-	existing, err := prices.FindByTerms(ctx, req, key)
+	priceID := terms.id(product.ID, key)
+	existing, err := prices.FindByTerms(ctx, terms.row(key))
 	if err == nil {
 		priceID = existing.ID
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	links, err := s.createPriceLinks(ctx, req, priceID, existing)
+	links, err := s.createPriceLinks(ctx, product, req, priceID, existing)
 	if err != nil {
 		return nil, err
 	}
@@ -520,12 +531,19 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 		return nil, err
 	}
 	defaultRecurringAccess(&req)
-	if err := validateCatalogPriceTerms(req); err != nil {
+	reg, err := s.registryFor(ctx, string(req.Currency))
+	if err != nil {
 		return nil, err
 	}
-	if req.Kind == catalogwire.PriceMetered {
-		req.Metered, err = meteredTerms(req)
-		if err != nil {
+	if err := validateCatalogPriceTerms(reg, &req); err != nil {
+		return nil, err
+	}
+	terms, err := storedTerms(reg, req)
+	if err != nil {
+		return nil, err
+	}
+	if terms.metered != nil {
+		if req.Metered, err = terms.metered.Wire(reg, req.Currency); err != nil {
 			return nil, err
 		}
 	}
@@ -541,7 +559,7 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 	}
 	req.ProductID = billing.ProductID(product.ID)
 	if req.FixedPriceTerms != nil {
-		if err := validateCreditPrice(product.CreditGrant, req); err != nil {
+		if err := validateCreditPrice(storedCreditSale(product.CreditGrant), req); err != nil {
 			return nil, err
 		}
 	}
@@ -550,9 +568,10 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 	// exactly the prices_product_amount_window_key columns. A reprice hashes
 	// to a NEW id (the archived old row keeps its own); equal terms always hash
 	// equal, so the id can never violate that unique constraint.
+	terms.req = req
 	key, _ := resolvePriceKey(product, req)
-	priceID := newPriceID(req.ProductID.UUID(), key, req)
-	existing, err := prices.FindByTerms(ctx, req, key)
+	priceID := terms.id(req.ProductID.UUID(), key)
+	existing, err := prices.FindByTerms(ctx, terms.row(key))
 	if err == nil {
 		priceID = existing.ID
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -572,7 +591,7 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 	} else if s.catalog.writeLocked {
 		// A provider call never runs under the catalog lock.
 		return nil, fmt.Errorf("price %q has no provider links prepared before the catalog transaction", key)
-	} else if rails, err = s.createPriceLinks(ctx, req, priceID, existing); err != nil {
+	} else if rails, err = s.createPriceLinks(ctx, product, req, priceID, existing); err != nil {
 		return nil, err
 	}
 
@@ -589,13 +608,21 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 		if err != nil {
 			return nil, productLookup(err)
 		}
-		if !reflect.DeepEqual(productToCatalogProduct(current), productToCatalogProduct(product)) {
+		read, err := scoped.productView(ctx, current)
+		if err != nil {
+			return nil, err
+		}
+		was, err := scoped.productView(ctx, product)
+		if err != nil {
+			return nil, err
+		}
+		if !reflect.DeepEqual(read, was) {
 			return nil, ErrCatalogConflict
 		}
 		if err := scoped.expectCatalogRevision(priceObject(product.Key, key), req.ExpectedRevision); err != nil {
 			return nil, err
 		}
-		price, err := scoped.writeCatalogPrice(ctx, priceWrite{req: req, product: current, id: priceID, links: rails})
+		price, err := scoped.writeCatalogPrice(ctx, priceWrite{terms: terms, product: current, id: priceID, links: rails})
 		if err != nil {
 			return nil, err
 		}
@@ -613,14 +640,14 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 	if err != nil {
 		return nil, err
 	}
-	return priceToCatalogPrice(price), nil
+	return s.priceView(ctx, price)
 }
 
 // createPriceLinks are the bindings a price of ours created outside a catalog
 // application takes: its stored version's, else the Solana plan a recurring
 // price sells on, published when missing. A price that sells only on Solana
 // and cannot is refused; otherwise it sells without Solana.
-func (s *Service) createPriceLinks(ctx context.Context, req billing.CreatePriceParams, priceID uuid.UUID, existing *models.Price) (map[string]map[string]string, error) {
+func (s *Service) createPriceLinks(ctx context.Context, product *models.Product, req billing.CreatePriceParams, priceID uuid.UUID, existing *models.Price) (map[string]map[string]string, error) {
 	links := map[string]map[string]string{}
 	if existing != nil {
 		maps.Copy(links, cloneRails(existing.PSPLinks))
@@ -633,12 +660,16 @@ func (s *Service) createPriceLinks(ctx context.Context, req billing.CreatePriceP
 	if err != nil {
 		return nil, err
 	}
-	if why := sellViaRefusal(req, accounts); why != "" && !req.Archived {
+	hasCreditGrant := product != nil && product.CreditGrant != nil
+	if why := sellViaRefusal(req, accounts, hasCreditGrant); why != "" && !req.Archived {
 		return nil, fmt.Errorf("%w: %s", ErrPriceNotSellable, why)
 	}
 	account := solanaPSP(accounts)
 	solanaOnly := len(req.SellVia) == 1 && req.SellVia[0] == catalogwire.SellViaSolana
 	if req.Archived || req.BillingIntervalHours == nil || account == nil || !sellsVia(req.SellVia, catalogwire.SellViaSolana) || len(models.PSPLinksOnRail(links, models.RailSolana)) > 0 {
+		return links, nil
+	}
+	if hasCreditGrant && !railreg.SupportsRecurringCreditGrant(models.RailSolana) {
 		return links, nil
 	}
 	if why := solanaPlanRefusal(req); why != "" {
@@ -754,6 +785,23 @@ func (s *Service) updatePrice(ctx context.Context, id billing.PriceID, req Updat
 			return nil, ErrCatalogConflict
 		}
 		if req.SetSellVia && !slices.Equal(current.SellVia, req.SellVia) {
+			if !current.Archived && current.IsRecurring() {
+				products, err := scoped.requireProductService()
+				if err != nil {
+					return nil, err
+				}
+				product, err := products.GetByID(ctx, current.ProductID)
+				if err != nil {
+					return nil, productLookup(err)
+				}
+				if product.CreditGrant != nil {
+					for _, ch := range req.SellVia {
+						if !sellViaSupportsRecurringCreditGrant(ch) {
+							return nil, apperr.Invalidf("recurring credit_grant prices cannot sell via %s: recurring credit requires an engine-owned card rail", ch).WithParam("sell_via")
+						}
+					}
+				}
+			}
 			if err := prices.SetSellVia(ctx, priceID, req.SellVia); err != nil {
 				return nil, priceLookup(err)
 			}
@@ -775,14 +823,30 @@ func (s *Service) updatePrice(ctx context.Context, id billing.PriceID, req Updat
 	if err != nil {
 		return nil, err
 	}
-	return priceToCatalogPrice(updated), nil
+	return s.priceView(ctx, updated)
 }
 
-// priceToCatalogPrice maps the DB row into the response shape. A provider
-// price's sync status is unknown until a verifying read fills it.
-func priceToCatalogPrice(p *models.Price) *billing.Price {
-	v := p.View()
-	return &v
+// priceView is p on the wire. A provider price's sync status is unknown
+// until a verifying read fills it.
+func (s *Service) priceView(ctx context.Context, p *models.Price) (*billing.Price, error) {
+	reg, err := s.registryFor(ctx, p.Currency)
+	if err != nil {
+		return nil, err
+	}
+	v, err := p.View(reg)
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// registryFor is the registry codes are read in: OpenRails' currencies, with
+// the merchant's units when one of codes is a unit.
+func (s *Service) registryFor(ctx context.Context, codes ...string) (currency.Registry, error) {
+	if !slices.ContainsFunc(codes, currency.IsUnitCode) {
+		return currency.Registry{}, nil
+	}
+	return s.merchantUnits(ctx)
 }
 
 // defaultRecurringAccess gives a recurring price without access its billing
@@ -796,9 +860,9 @@ func defaultRecurringAccess(req *billing.CreatePriceParams) {
 	}
 }
 
-func validateCatalogPriceTerms(req billing.CreatePriceParams) error {
+func validateCatalogPriceTerms(reg currency.Registry, req *billing.CreatePriceParams) error {
 	if req.Kind == catalogwire.PriceMetered {
-		_, err := meteredTerms(req)
+		_, err := meteredTerms(reg, *req)
 		return err
 	}
 	if req.Kind != catalogwire.PriceFixed || req.FixedPriceTerms == nil || req.Metered != nil {
@@ -808,8 +872,25 @@ func validateCatalogPriceTerms(req billing.CreatePriceParams) error {
 		if req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil || req.CustomerAmount != nil || req.Quantity != nil || len(req.SellVia) > 0 {
 			return apperr.Invalidf("a price in a merchant's unit is a one-off price the customer's balance pays: it has no billing interval, customer_amount, quantity or sell_via")
 		}
-		if req.UnitAmount < 0 {
-			return apperr.Invalidf("unit_amount must be non-negative")
+		if req.UnitAmount == "" {
+			req.UnitAmount = "0"
+		}
+		if u, ok := reg.Unit(string(req.Currency)); ok {
+			amt, err := req.UnitAmount.ParseInt64(u.Decimals)
+			if err != nil {
+				return apperr.Invalidf("unit_amount: %v", err)
+			}
+			if amt < 0 {
+				return apperr.Invalidf("unit_amount must be non-negative")
+			}
+			req.UnitAmount = catalogwire.FormatDecimal(amt, u.Decimals)
+		} else {
+			if !req.UnitAmount.Valid() {
+				return apperr.Invalidf("unit_amount is invalid")
+			}
+			if req.UnitAmount.Sign() < 0 {
+				return apperr.Invalidf("unit_amount must be non-negative")
+			}
 		}
 		for _, hours := range []*int{req.AccessDurationHours} {
 			if hours != nil && (*hours <= 0 || *hours > syntax.MaxDurationHours) {
@@ -832,18 +913,48 @@ func validateCatalogPriceTerms(req billing.CreatePriceParams) error {
 	if err := syntax.ValidateSellVia(req.SellVia, catalogwire.SellViaCard, catalogwire.SellViaSolana); err != nil {
 		return apperr.Invalidf("%v", err)
 	}
+	if req.Currency == "" {
+		return apperr.Invalidf("currency required")
+	}
+	u, err := currency.ForPrice(string(req.Currency))
+	if err != nil {
+		return apperr.Invalidf("%v", err)
+	}
+	if req.UnitAmount == "" {
+		req.UnitAmount = "0"
+	}
+	unitAmount, err := req.UnitAmount.ParseInt64(u.Decimals)
+	if err != nil {
+		return apperr.Invalidf("unit_amount: %v", err)
+	}
+	if unitAmount < 0 {
+		return apperr.Invalidf("unit_amount must be non-negative")
+	}
+	req.UnitAmount = catalogwire.FormatDecimal(unitAmount, u.Decimals)
 	if req.CustomerAmount != nil {
-		if req.UnitAmount != 0 || req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil || req.AccessDurationHours != nil {
+		if unitAmount != 0 || req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil || req.AccessDurationHours != nil {
 			return apperr.Invalidf("customer_amount requires a one-off price with unit_amount zero and no access duration")
 		}
-		if req.CustomerAmount.MinAmount <= 0 || req.CustomerAmount.MaxAmount < req.CustomerAmount.MinAmount {
+		minAmt, err := req.CustomerAmount.MinAmount.ParseInt64(u.Decimals)
+		if err != nil {
+			return apperr.Invalidf("customer_amount.min_amount: %v", err)
+		}
+		maxAmt, err := req.CustomerAmount.MaxAmount.ParseInt64(u.Decimals)
+		if err != nil {
+			return apperr.Invalidf("customer_amount.max_amount: %v", err)
+		}
+		if minAmt <= 0 || maxAmt < minAmt {
 			return apperr.Invalidf("customer_amount requires positive inclusive min_amount and max_amount")
 		}
-		for _, amount := range []int64{req.CustomerAmount.MinAmount, req.CustomerAmount.MaxAmount} {
+		for _, amount := range []int64{minAmt, maxAmt} {
 			if _, err := moneyutil.NativeToRailMinorExact(string(req.Currency), amount); err != nil {
 				return apperr.Invalidf("customer_amount: %v", err)
 			}
 		}
+		ca := *req.CustomerAmount
+		ca.MinAmount = catalogwire.FormatDecimal(minAmt, u.Decimals)
+		ca.MaxAmount = catalogwire.FormatDecimal(maxAmt, u.Decimals)
+		req.CustomerAmount = &ca
 	}
 	if req.Quantity != nil {
 		if req.BillingIntervalHours == nil || req.CustomerAmount != nil {
@@ -852,12 +963,6 @@ func validateCatalogPriceTerms(req billing.CreatePriceParams) error {
 		if err := req.Quantity.Validate(); err != nil {
 			return apperr.Invalidf("%v", err)
 		}
-	}
-	if req.UnitAmount < 0 {
-		return apperr.Invalidf("unit_amount must be non-negative")
-	}
-	if req.Currency == "" {
-		return apperr.Invalidf("currency required")
 	}
 	// Access and billing are independent. Every finite value must fit the time
 	// arithmetic used for access grants and scheduled billing.
@@ -871,9 +976,6 @@ func validateCatalogPriceTerms(req billing.CreatePriceParams) error {
 		if duration.hours != nil && (*duration.hours <= 0 || *duration.hours > syntax.MaxDurationHours) {
 			return apperr.Invalidf("%s must be between 1 and %d hours or null", duration.name, syntax.MaxDurationHours)
 		}
-	}
-	if _, err := currency.ForPrice(string(req.Currency)); err != nil {
-		return apperr.Invalidf("%v", err)
 	}
 	return nil
 }

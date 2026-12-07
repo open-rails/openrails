@@ -3,11 +3,13 @@ package subscriptions
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -44,7 +46,7 @@ func waitEnded(ctx context.Context, d *db.DB, locked *models.Subscription, wait 
 // decision is the end's lifecycle event at now, its effects' options and the
 // premise it re-checks on the locked row.
 func (e DueEnd) decision(now time.Time) (lifecycle.Event, EffectOptions, Premise) {
-	ev, opts := lifecycle.DunningExhausted{At: now}, EffectOptions{EndedReason: PremiumEndReasonExpired}
+	ev, opts := lifecycle.DunningExhausted{At: now}, EffectOptions{EndedReason: SubscriptionEndReasonExpired}
 	switch e {
 	case EndAwaitingMethod:
 		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
@@ -113,11 +115,60 @@ func (s *SubscriptionLifecycleService) EndDue(ctx context.Context, d *db.DB, sub
 	return s.Decide(ctx, d, sub.ID, ev, opts, premise)
 }
 
-// PreviewDueEnd is what EndDue would do with sub at now with nothing blocking
-// it.
-func (s *SubscriptionLifecycleService) PreviewDueEnd(ctx context.Context, d *db.DB, sub *models.Subscription, e DueEnd, now time.Time) (Preview, error) {
+// CheckDueEndRelevance re-checks e's premise and stale-record guard on the
+// locked subscription row at now without mutating it.
+func (s *SubscriptionLifecycleService) CheckDueEndRelevance(ctx context.Context, d *db.DB, subID uuid.UUID, e DueEnd, now time.Time) (applicable bool, staleHold TerminalHold, err error) {
+	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := d.NewWithPgxTx(tx)
+		sub, err := NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				applicable = false
+				return nil
+			}
+			return err
+		}
+		ev, _, premise := e.decision(now)
+		dec, err := decide(ctx, txdb, sub, ev, premise, now)
+		if err != nil {
+			return err
+		}
+		if dec.Held.Reason != "" {
+			applicable = true
+			staleHold = dec.Held
+			return nil
+		}
+		if !dec.Applies {
+			applicable = false
+			return nil
+		}
+		if err := checkRecordKnown(ctx, txdb, sub, now); err != nil {
+			if errors.Is(err, ErrRecordStale) {
+				hold, herr := StaleRecord(ctx, txdb.Gen(ctx), sub, now)
+				if herr != nil {
+					return herr
+				}
+				applicable = true
+				staleHold = hold
+				if staleHold.Reason == "" {
+					staleHold.Reason = err.Error()
+				}
+				return nil
+			}
+			return err
+		}
+		applicable = true
+		return nil
+	})
+	return applicable, staleHold, err
+}
+
+// ApplyDueEnd applies e to subID unconditionally (control gates are enforced by
+// the action runner before calling this).
+func (s *SubscriptionLifecycleService) ApplyDueEnd(ctx context.Context, d *db.DB, subID uuid.UUID, e DueEnd) (bool, error) {
+	now := s.now()
 	ev, opts, premise := e.decision(now)
-	return s.PreviewDecide(ctx, d, sub, ev, opts, premise, now)
+	return s.Decide(ctx, d, subID, ev, opts, premise)
 }
 
 // heldSubject is a held outcome's item on the hold of its control.

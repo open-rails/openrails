@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -26,13 +25,15 @@ import (
 )
 
 var (
-	_ rails.RefundReadinessChecker    = (*Rail)(nil)
-	_ rails.WriteReadinessChecker     = (*Rail)(nil)
-	_ rails.CardVaultAdapter          = (*Rail)(nil)
-	_ rails.CardEngineAdapter         = (*Rail)(nil)
-	_ rails.HostedCheckoutAdapter     = (*Rail)(nil)
-	_ rails.SubscriptionChangeAdapter = (*Rail)(nil)
-	_ rails.PriceMigrationPusher      = (*Rail)(nil)
+	_ rails.RefundReadinessChecker        = (*Rail)(nil)
+	_ rails.WriteReadinessChecker         = (*Rail)(nil)
+	_ rails.CardSetupAdapter              = (*Rail)(nil)
+	_ rails.CardEngineAdapter             = (*Rail)(nil)
+	_ rails.HostedCheckoutAdapter         = (*Rail)(nil)
+	_ rails.SubscriptionChangeAdapter     = (*Rail)(nil)
+	_ rails.StripeSubscriptionItemAdapter = (*Rail)(nil)
+	_ rails.PriceMigrationPusher          = (*Rail)(nil)
+	_ rails.PriceMigrationReleaser        = (*Rail)(nil)
 )
 
 func (r *Rail) scopedContext(ctx context.Context, target rails.PSPTarget) context.Context {
@@ -111,17 +112,9 @@ func (r *Rail) CheckWritable(ctx context.Context, target rails.PSPTarget) error 
 	return nil
 }
 
-// CardVaultAdapter
+// CardSetupAdapter
 
-func (r *Rail) CreateVaultedCard(context.Context, rails.PSPTarget, rails.CardVaultBilling) (rails.VaultedCardResult, error) {
-	return rails.VaultedCardResult{}, errors.New("stripe cards are saved through Stripe SetupIntent, not a server vault call")
-}
-
-func (r *Rail) DeleteEphemeralVault(context.Context, rails.PSPTarget, string) error {
-	return nil
-}
-
-func (r *Rail) ReadVaultedCard(ctx context.Context, target rails.PSPTarget, methodRef string) (rails.VaultedCardResult, bool, error) {
+func (r *Rail) ReadPaymentMethodCard(ctx context.Context, target rails.PSPTarget, methodRef string) (rails.VaultedCardResult, bool, error) {
 	svc, err := r.accountService(ctx, target)
 	if err != nil {
 		return rails.VaultedCardResult{}, false, err
@@ -146,10 +139,6 @@ func (r *Rail) ReadVaultedCard(ctx context.Context, target rails.PSPTarget, meth
 	}, true, nil
 }
 
-func (r *Rail) VerifyStoredCredential(context.Context, rails.PSPTarget, string, string, string, bool) (string, error) {
-	return "", errors.New("stripe uses VerifyPaymentMethod SetupIntent for stored-credential verification")
-}
-
 func (r *Rail) EditVaultedCard(ctx context.Context, target rails.PSPTarget, _, methodRef string, expMonth, expYear int, details *billing.BillingDetails, idempotencyKey string) error {
 	svc, err := r.accountService(ctx, target)
 	if err != nil {
@@ -158,10 +147,13 @@ func (r *Rail) EditVaultedCard(ctx context.Context, target rails.PSPTarget, _, m
 	return svc.EditPaymentMethodCard(ctx, methodRef, expMonth, expYear, details, idempotencyKey)
 }
 
-func (r *Rail) ConfirmCardSetup(ctx context.Context, target rails.PSPTarget, params rails.CardSetupParams, _ string) (rails.CardSetupResult, error) {
+func (r *Rail) ConfirmCardSetup(ctx context.Context, target rails.PSPTarget, params rails.CardSetupParams, methodRef string) (rails.CardSetupResult, error) {
 	svc, err := r.accountService(ctx, target)
 	if err != nil {
 		return rails.CardSetupResult{}, err
+	}
+	if strings.TrimSpace(methodRef) == "" {
+		methodRef = params.MethodRef
 	}
 	setup, err := svc.ConfirmEngineSetup(ctx, StripeEngineSetupParams{
 		MerchantID:  params.MerchantID,
@@ -169,7 +161,7 @@ func (r *Rail) ConfirmCardSetup(ctx context.Context, target rails.PSPTarget, par
 		CustomerID:  params.CustomerID,
 		SessionID:   params.SessionID,
 		CustomerRef: params.CustomerRef,
-	}, params.MethodRef)
+	}, methodRef)
 	if err != nil {
 		return rails.CardSetupResult{}, err
 	}
@@ -205,10 +197,19 @@ func (r *Rail) CancelCardSetup(ctx context.Context, target rails.PSPTarget, setu
 func (r *Rail) EnsureRemoteCustomer(ctx context.Context, target rails.PSPTarget, email, _, userID string) (string, error) {
 	ctx = r.scopedContext(ctx, target)
 	svc := r.requestService()
-	if existing, err := svc.FindCustomerIDByAppUserID(ctx, userID); err == nil && existing != "" {
+	// A failed search proves no customer absent: creating one could duplicate it.
+	existing, err := svc.FindCustomerIDByAppUserID(ctx, userID)
+	if err != nil {
+		return "", fmt.Errorf("search stripe customer: %w", err)
+	}
+	if existing = strings.TrimSpace(existing); existing != "" {
 		return existing, nil
 	}
-	return svc.CreateCustomer(ctx, email, userID)
+	created, err := svc.CreateCustomer(ctx, email, userID)
+	if err != nil {
+		return "", fmt.Errorf("create stripe customer: %w", err)
+	}
+	return created, nil
 }
 
 func cardSetupFromEngine(customerRef string, s StripeEngineSetup) rails.CardSetupResult {
@@ -300,10 +301,14 @@ func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget,
 	if err != nil {
 		return rails.HostedCheckoutResult{}, err
 	}
-	if len(req.Lines) == 0 || req.Lines[0].UnitAmount < 0 || strings.TrimSpace(req.Lines[0].Name) == "" || req.OrderID == "" {
+	if len(req.Lines) == 0 || req.OrderID == "" {
 		return rails.HostedCheckoutResult{}, errors.New("invalid invoice purchase price")
 	}
-	line := req.Lines[0]
+	for _, line := range req.Lines {
+		if line.UnitAmount < 0 || strings.TrimSpace(line.Name) == "" {
+			return rails.HostedCheckoutResult{}, errors.New("invalid invoice purchase price")
+		}
+	}
 	values := url.Values{}
 	values.Set("mode", "payment")
 	values.Set("success_url", req.SuccessURL)
@@ -314,14 +319,21 @@ func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget,
 	} else if email := strings.TrimSpace(req.CustomerEmail); email != "" {
 		values.Set("customer_email", email)
 	}
-	values.Set("line_items[0][price_data][currency]", strings.ToLower(req.Currency))
-	values.Set("line_items[0][price_data][unit_amount]", strconv.FormatInt(int64(line.UnitAmount), 10))
-	values.Set("line_items[0][price_data][product_data][name]", line.Name)
-	values.Set("line_items[0][quantity]", "1")
+	for i, line := range req.Lines {
+		prefix := fmt.Sprintf("line_items[%d]", i)
+		qty := line.Quantity
+		if qty <= 0 {
+			qty = 1
+		}
+		values.Set(prefix+"[price_data][currency]", strings.ToLower(req.Currency))
+		values.Set(prefix+"[price_data][unit_amount]", strconv.FormatInt(int64(line.UnitAmount), 10))
+		values.Set(prefix+"[price_data][product_data][name]", line.Name)
+		values.Set(prefix+"[quantity]", strconv.FormatInt(qty, 10))
+	}
 	values.Set("adaptive_pricing[enabled]", "false")
 	values.Set("metadata[user_id]", req.UserID)
 	if req.OperationID != uuid.Nil {
-		values.Set("metadata[order_attempt_id]", req.OperationID.String())
+		values.Set("metadata[order_attempt_id]", billing.ProviderOperationID(req.OperationID).String())
 	}
 	if req.OrderID != "" {
 		values.Set("metadata[order_id]", req.OrderID)
@@ -340,7 +352,10 @@ func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget,
 		return rails.HostedCheckoutResult{}, fmt.Errorf("stripe checkout failed: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
+	if err != nil {
+		return rails.HostedCheckoutResult{}, fmt.Errorf("read stripe checkout response: %w", err)
+	}
 	if resp.StatusCode >= 400 {
 		msg := ParseStripeAPIError(body)
 		if msg == "" {
@@ -379,7 +394,7 @@ func (r *Rail) stripeCheckoutSessionOp(ctx context.Context, target rails.PSPTarg
 	if err != nil {
 		return rails.HostedCheckoutSession{}, err
 	}
-	method, path := http.MethodGet, stripeapi.APIBase+"/v1/checkout/sessions/"+id
+	method, path := http.MethodGet, stripeapi.APIBase+"/v1/checkout/sessions/"+url.PathEscape(id)
 	if expire {
 		method, path = http.MethodPost, path+"/expire"
 	}
@@ -396,7 +411,10 @@ func (r *Rail) stripeCheckoutSessionOp(ctx context.Context, target rails.PSPTarg
 		return rails.HostedCheckoutSession{}, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := stripeapi.ReadBody(resp.Body, 1<<20)
+	if err != nil {
+		return rails.HostedCheckoutSession{}, fmt.Errorf("read stripe checkout session %s: %w", id, err)
+	}
 	if resp.StatusCode >= 400 {
 		if expire && resp.StatusCode == http.StatusBadRequest {
 			return r.stripeCheckoutSessionOp(ctx, target, id, false)
@@ -511,6 +529,9 @@ func (r *Rail) PushPriceMigration(ctx context.Context, target rails.PSPTarget, r
 	if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.IsZero() {
 		return &rails.PriceMigrationBlockedError{Reason: "rail_push_failed", Detail: "subscription's current period start is unknown"}
 	}
+	if sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.IsZero() {
+		return &rails.PriceMigrationBlockedError{Reason: "rail_push_failed", Detail: "subscription's current period end is unknown"}
+	}
 	ctx = r.scopedContext(ctx, target)
 	return r.requestService().ScheduleSubscriptionPriceChange(
 		ctx,
@@ -523,4 +544,28 @@ func (r *Rail) PushPriceMigration(ctx context.Context, target rails.PSPTarget, r
 		req.BillingCycleDays,
 		req.BillingIntervalMonths,
 	)
+}
+
+// PriceMigrationReleaser
+
+func (r *Rail) ReleaseSubscriptionSchedule(ctx context.Context, target rails.PSPTarget, scheduleID, idempotencyKey string) (rails.StripeScheduleState, error) {
+	ctx = r.scopedContext(ctx, target)
+	return r.requestService().ReleaseSubscriptionSchedule(ctx, scheduleID, idempotencyKey)
+}
+
+// StripeSubscriptionItemAdapter
+
+func (r *Rail) CreateSubscriptionItem(ctx context.Context, target rails.PSPTarget, params rails.StripeCreateSubscriptionItemParams) (rails.StripeSubscriptionItemState, error) {
+	ctx = r.scopedContext(ctx, target)
+	return r.requestService().CreateSubscriptionItem(ctx, params)
+}
+
+func (r *Rail) UpdateSubscriptionItem(ctx context.Context, target rails.PSPTarget, params rails.StripeUpdateSubscriptionItemParams) (rails.StripeSubscriptionItemState, error) {
+	ctx = r.scopedContext(ctx, target)
+	return r.requestService().UpdateSubscriptionItem(ctx, params)
+}
+
+func (r *Rail) DeleteSubscriptionItem(ctx context.Context, target rails.PSPTarget, params rails.StripeDeleteSubscriptionItemParams) (rails.StripeSubscriptionItemState, error) {
+	ctx = r.scopedContext(ctx, target)
+	return r.requestService().DeleteSubscriptionItem(ctx, params)
 }

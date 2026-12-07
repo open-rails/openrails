@@ -47,7 +47,7 @@ func (h *NMISchedulePauseHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
-func decodeNMISchedulePause(intent gen.BillingProviderIntent) (intents.NMISchedulePausePayload, error) {
+func decodeNMISchedulePause(intent gen.BillingAction) (intents.NMISchedulePausePayload, error) {
 	var p intents.NMISchedulePausePayload
 	if intent.SubscriptionID == nil || intent.PspID == nil {
 		return p, errors.New("nmi schedule pause names no subscription or PSP")
@@ -61,7 +61,7 @@ func decodeNMISchedulePause(intent gen.BillingProviderIntent) (intents.NMISchedu
 	return p, nil
 }
 
-func (h *NMISchedulePauseHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *NMISchedulePauseHandler) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
 	p, err := decodeNMISchedulePause(intent)
 	if err != nil {
 		return intents.StillRelevant(), nil // Execute reports it
@@ -77,14 +77,14 @@ func (h *NMISchedulePauseHandler) CheckRelevance(ctx context.Context, intent gen
 }
 
 // pauseRelevance is whether the pause (or resume) p still applies to sub.
-func pauseRelevance(intent gen.BillingProviderIntent, p intents.NMISchedulePausePayload, sub *models.Subscription) intents.Relevance {
+func pauseRelevance(intent gen.BillingAction, p intents.NMISchedulePausePayload, sub *models.Subscription) intents.Relevance {
 	switch {
 	case sub.RailSubscriptionID != p.RailSubscriptionID || sub.PspID != *intent.PspID:
 		return intents.SupersededBy("the subscription is on another schedule")
 	case p.Paused && sub.Status != models.StatusAwaitingMethod:
 		return intents.SupersededBy(fmt.Sprintf("the subscription no longer waits for a card (status=%s)", sub.Status))
-	case !p.Paused && sub.Status != models.StatusActive && sub.Status != models.StatusPastDue:
-		return intents.SupersededBy(fmt.Sprintf("the subscription does not rebill (status=%s)", sub.Status))
+	case !p.Paused && (sub.CancelAtPeriodEnd || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue)):
+		return intents.SupersededBy(fmt.Sprintf("the subscription does not rebill (status=%s, cancel_at_period_end=%t)", sub.Status, sub.CancelAtPeriodEnd))
 	}
 	return intents.StillRelevant()
 }
@@ -92,7 +92,7 @@ func pauseRelevance(intent gen.BillingProviderIntent, p intents.NMISchedulePause
 // stillWanted re-reads, under the subscription lock a card change takes,
 // whether the pause applies just before it is written: a change that
 // committed first holds it. It answers why it no longer applies.
-func (h *NMISchedulePauseHandler) stillWanted(ctx context.Context, intent gen.BillingProviderIntent, p intents.NMISchedulePausePayload) (string, error) {
+func (h *NMISchedulePauseHandler) stillWanted(ctx context.Context, intent gen.BillingAction, p intents.NMISchedulePausePayload) (string, error) {
 	reason := ""
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		sub, err := subscriptions.NewSubscriptionRepo(h.DB.NewWithPgxTx(tx)).GetByIDForUpdate(ctx, *intent.SubscriptionID)
@@ -107,7 +107,7 @@ func (h *NMISchedulePauseHandler) stillWanted(ctx context.Context, intent gen.Bi
 	return reason, err
 }
 
-func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	p, err := decodeNMISchedulePause(intent)
 	if err != nil {
 		return intents.Terminal(err.Error())
@@ -149,7 +149,7 @@ func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.Billin
 
 // Verify reads the schedule's paused flag: as wanted is done, otherwise the
 // update did not apply and may be sent again.
-func (h *NMISchedulePauseHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *NMISchedulePauseHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	p, err := decodeNMISchedulePause(intent)
 	if err != nil {
 		return intents.Terminal(err.Error())

@@ -108,3 +108,67 @@ func TestDecideApplyPopulatesCycleFields(t *testing.T) {
 		t.Fatalf("NewPeriodEnd = %v, want %v", d.NewPeriodEnd, wantEnd)
 	}
 }
+
+func TestDecideCancelAtPeriodEndNeverRenewsOrParks(t *testing.T) {
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
+	now := time.Date(2026, time.February, 2, 0, 0, 0, 0, time.UTC)
+
+	sub := SubscriptionState{
+		Status:             "active",
+		CancelAtPeriodEnd:  true,
+		Rail:               "stripe",
+		RailSubscriptionID: "sub_stripe_1",
+		PeriodStart:        &start,
+		PeriodEnd:          &end,
+		CycleMonths:        1,
+	}
+
+	// Without a snapshot past PeriodEnd, a scheduled period-end cancel stays
+	// TransitionNone (never parks unverified on the clock).
+	if d := Decide(sub, EvidenceBundle{}, now, DefaultDunningWindow); d.Kind != TransitionNone {
+		t.Fatalf("no-snapshot cancel_at_period_end = %+v, want TransitionNone", d)
+	}
+
+	// With an active remote subscription and a renewal sale, it still never renews
+	// (leaving charge-after-cancel handling to backfill).
+	paidAt := end.Add(time.Hour)
+	liveSnap := &RemoteSnapshot{
+		Provider:     ProviderStripe,
+		FetchedAt:    now,
+		Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+		Subscriptions: []RemoteSubscription{{
+			RailSubscriptionID: "sub_stripe_1",
+			Status:             SubscriptionStatusActive,
+		}},
+		Transactions: []RemoteTransaction{{
+			TransactionID:  "ch_after_cancel",
+			SubscriptionID: "sub_stripe_1",
+			Type:           TransactionTypeSale,
+			Success:        true,
+			OccurredAt:     paidAt,
+		}},
+	}
+	d := Decide(sub, EvidenceBundle{Snapshot: liveSnap, EvidenceFloor: start}, now, DefaultDunningWindow)
+	if d.Kind != TransitionNone {
+		t.Fatalf("live-snapshot cancel_at_period_end = %+v, want TransitionNone", d)
+	}
+	if len(d.Backfill) != 1 || d.Backfill[0].TransactionID != "ch_after_cancel" {
+		t.Fatalf("expected backfill to retain charge-after-cancel txn, got %+v", d.Backfill)
+	}
+
+	// With a provider-confirmed canceled subscription, it transitions to TransitionCancel.
+	endedSnap := &RemoteSnapshot{
+		Provider:     ProviderStripe,
+		FetchedAt:    now,
+		Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+		Subscriptions: []RemoteSubscription{{
+			RailSubscriptionID: "sub_stripe_1",
+			Status:             SubscriptionStatusCanceled,
+		}},
+	}
+	d = Decide(sub, EvidenceBundle{Snapshot: endedSnap, EvidenceFloor: start}, now, DefaultDunningWindow)
+	if d.Kind != TransitionCancel || !d.RemoteGone {
+		t.Fatalf("canceled-snapshot cancel_at_period_end = %+v, want TransitionCancel (RemoteGone)", d)
+	}
+}

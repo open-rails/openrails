@@ -40,7 +40,7 @@ func renewalAmountDue(ctx context.Context, prices *catalog.PriceService, sub *mo
 // cutoff): the reason, and the renewal it did not pay.
 func UnpaidEndOptions(ctx context.Context, d *db.DB, sub *models.Subscription) EffectOptions {
 	amount, currency := renewalAmountDue(ctx, catalog.NewPriceService(d), sub, &FailMembershipParams{})
-	return EffectOptions{EndedReason: PremiumEndReasonExpired, Notice: billing.NotificationData{AmountDue: amount, Currency: currency}}
+	return EffectOptions{EndedReason: SubscriptionEndReasonExpired, Notice: models.NotificationData{AmountDue: amount, Currency: currency}}
 }
 
 // retriesLeft is how many more times a case's renewal is retried under the
@@ -58,8 +58,8 @@ func retriesLeft(policy collection.Policy, c collection.Case) (*int, error) {
 
 // subscriptionFailureNotice describes the committed collection decision. It
 // never derives a retry promise from a decline code alone.
-func subscriptionFailureNotice(sub *models.Subscription, c collection.Case, failure *FailMembershipParams, held bool) billing.NotificationData {
-	data := billing.NotificationData{
+func subscriptionFailureNotice(sub *models.Subscription, c collection.Case, failure *FailMembershipParams, held bool) models.NotificationData {
+	data := models.NotificationData{
 		SubscriptionID: billing.SubscriptionID(sub.ID), ProductID: billing.ProductID(sub.ProductID),
 		FailureCode: normalize.FromPtr(failure.FailureCode), FailureReason: normalize.FromPtr(failure.FailureReason),
 		DeclineOutcome: failure.Decline.String(), Rail: billing.Rail(sub.Rail), RailSubscriptionID: sub.RailSubscriptionID,

@@ -48,21 +48,12 @@ func told(f gen.BillingIncident) bool {
 // changed tells of an incident's transition from before (zero when new) to
 // after, in the transaction that made it: a holding incident that closed
 // releases what it held; the notice job is queued, and a merchant's incident
-// records its incident.* host event. Opening, or growing graver, while it
-// needs a person publishes; closing withdraws.
+// of AudienceMerchant records its incident.* host event. Opening, or growing
+// graver, while it needs a person publishes; closing withdraws.
 func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncident) error {
 	if before.State == StateOpen && after.State != StateOpen {
 		if t, _ := Lookup(after.Type); t.Hold != "" {
 			if err := release(ctx, q, after.ID); err != nil {
-				return err
-			}
-		}
-		if after.Type == NoticesEndpoint && after.MerchantID != nil {
-			// Its notices call again at once, whatever their circuits' backoff.
-			if _, err := q.CloseMerchantNoticeCircuits(ctx, *after.MerchantID); err != nil {
-				return err
-			}
-			if err := WakeCustomerNotices(ctx, q, *after.MerchantID); err != nil {
 				return err
 			}
 		}
@@ -85,7 +76,7 @@ func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncid
 	if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
 		return fmt.Errorf("queue the notice of incident %s: %w", after.ID, err)
 	}
-	if after.MerchantID == nil {
+	if after.MerchantID == nil || IsOps(after.Type) {
 		return nil
 	}
 	data, err := json.Marshal(HostEvent(after))
@@ -100,10 +91,25 @@ func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncid
 		SubjectID: after.ID, OccurredAt: after.UpdatedAt, Data: data, DedupeKey: key})
 }
 
+// resetNoticeEndpoints closes the merchant's notice circuits and wakes its
+// waiting customer notices when its notices.endpoint incident is closed
+// directly (resolved or dismissed). Auto-resolving the incident because an
+// individual endpoint or held-notice item cleared must not disturb unrelated
+// endpoints' open circuits or waiting jobs.
+func resetNoticeEndpoints(ctx context.Context, q *gen.Queries, before, after gen.BillingIncident) error {
+	if before.State != StateOpen || after.State == StateOpen || after.Type != NoticesEndpoint || after.MerchantID == nil {
+		return nil
+	}
+	if _, err := q.CloseMerchantNoticeCircuits(ctx, *after.MerchantID); err != nil {
+		return err
+	}
+	return WakeCustomerNotices(ctx, q, *after.MerchantID)
+}
+
 // HostEvent is f as its incident.* event states it.
 func HostEvent(f gen.BillingIncident) billing.IncidentHostEvent {
 	e := billing.IncidentHostEvent{IncidentID: billing.IncidentID(f.ID), Type: f.Type, Subject: f.Subject, Severity: f.Severity,
-		State: billing.IncidentState(f.State), Episode: f.Episode}
+		Status: billing.IncidentStatus(f.State), Episode: f.Episode}
 	if f.PspID != nil {
 		psp := billing.PSPID(*f.PspID)
 		e.PSPID = &psp

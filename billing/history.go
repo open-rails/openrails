@@ -67,8 +67,8 @@ const (
 	LogObjectPrice     LogObjectType = "price"
 	LogObjectMeter     LogObjectType = "meter"
 	LogObjectAllowance LogObjectType = "allowance"
-	// LogObjectGrant is the keys granted without a product: its object id is
-	// default (every customer) or tier:<tier>.
+	// LogObjectGrant is the keys every customer is granted without a
+	// product: its object id is default.
 	LogObjectGrant LogObjectType = "grant"
 	// LogObjectMerchant is the merchant document: its object id is the
 	// merchant's id.
@@ -81,6 +81,14 @@ const (
 	// LogObjectControls is the merchant's operator controls: its object id is
 	// the merchant's id.
 	LogObjectControls LogObjectType = "controls"
+	// LogObjectCustomer is a customer's own terms, limits and usage
+	// suspension: its object id is the customer's id.
+	LogObjectCustomer LogObjectType = "customer"
+	// LogObjectWebhookEndpoint is one outbound webhook endpoint: its object id
+	// is the endpoint's id (we_<uuid>).
+	LogObjectWebhookEndpoint LogObjectType = "webhook_endpoint"
+	// LogObjectTaxRate is one manual tax rate: its object id is the rate's id (txr_<uuid>).
+	LogObjectTaxRate LogObjectType = "tax_rate"
 )
 
 // LogAction is what happened to the object.
@@ -128,11 +136,11 @@ type LogEntry struct {
 }
 
 // LogListParams filters a history, newest first: one object's entries
-// (ObjectID needs ObjectType), and those at or after Since and before Until.
+// (ObjectID needs ObjectType), and those in [From, To).
 type LogListParams struct {
 	PageRequest
 	ObjectType LogObjectType `form:"object_type"`
 	ObjectID   string        `form:"object_id"`
-	Since      time.Time     `form:"since"`
-	Until      time.Time     `form:"until"`
+	From       time.Time     `form:"from"`
+	To         time.Time     `form:"to"`
 }

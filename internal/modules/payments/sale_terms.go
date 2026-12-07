@@ -17,10 +17,10 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// TypeNMISale is the one-time card sale on a saved PSP-held card, on every
-// card rail that charges a saved method directly (NMI vault sale, Stripe
-// engine PaymentIntent).
-const TypeNMISale = "nmi_sale"
+// TypeCardSale is the one-time card sale on every rail that charges a card
+// directly (NMI vault or token sale, a custodian proxy's sale, Stripe engine
+// PaymentIntent). Its stored value is a matched spelling: never renamed.
+const TypeCardSale = "nmi_sale"
 
 // saleRails are the rails whose one-time sale charges a saved PSP card.
 var saleRails = map[string]bool{"nmi": true, "stripe": true}
@@ -54,11 +54,15 @@ type NMISalePayload struct {
 	// ReuseConsent permits presenting a saved platform card to open a new
 	// recurring agreement. Its one-time reference does not authorize renewals.
 	ReuseConsent *charge.Mandate `json:"reuse_consent,omitempty"`
-	// NewCard: the sale saved its card from the buyer's token, so a decline
-	// removes it. On an invoice it is a card just entered: the charge saves it
-	// and is its storing transaction (Token on NMI, Instrument's pm_ on
-	// Stripe), and PaymentMethodID names the method its success creates.
+	// NewCard: the sale saved its card from the buyer's token or direct card,
+	// so a decline removes any vault it created. On an invoice it is a card
+	// just entered: the charge saves it and is its storing transaction (Token
+	// or DirectCard on NMI, Instrument's pm_ on Stripe), and PaymentMethodID
+	// names the method its success creates.
 	NewCard bool `json:"new_card,omitempty"`
+	// DirectCard: an NMI new-card sale whose card rides only in the request
+	// context (never persisted); mutually exclusive with Token.
+	DirectCard bool `json:"direct_card,omitempty"`
 	// Token is an invoice's NMI Collect.js token, or the Basis Theory token
 	// intent that collected a custodian-held card; Billing the vault's
 	// details.
@@ -116,7 +120,7 @@ func (p NMISalePayload) SavesCard() bool {
 	return p.NewCard && !p.PurchaseScoped
 }
 
-func DecodeNMISalePayload(in gen.BillingProviderIntent) (NMISalePayload, error) {
+func DecodeNMISalePayload(in gen.BillingAction) (NMISalePayload, error) {
 	var p NMISalePayload
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
 		return p, err
@@ -128,19 +132,19 @@ func DecodeNMISalePayload(in gen.BillingProviderIntent) (NMISalePayload, error) 
 	return p, validateInvoiceSale(in, p, customer, err)
 }
 
-// boundTo reports a sale operation that is the collection of exactly the
-// payable, customer and terms its payload froze.
-func boundTo(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID) bool {
+// boundTo reports a sale action that carries the payable context, customer and
+// terms its payload froze (checkout_session_id lives on payment_collections).
+func boundTo(in gen.BillingAction, p NMISalePayload, customer uuid.UUID) bool {
 	same := func(column *uuid.UUID, frozen uuid.UUID) bool {
 		return column == nil && frozen == uuid.Nil || column != nil && *column == frozen
 	}
-	return same(in.InvoiceID, p.InvoiceID) && same(in.CheckoutSessionID, p.CheckoutSessionID) && same(in.CustomerID, customer) &&
+	return same(in.InvoiceID, p.InvoiceID) && same(in.CustomerID, customer) &&
 		in.Amount != nil && *in.Amount == p.Amount && in.Currency != nil && *in.Currency == p.Currency
 }
 
 // validateInvoiceSale checks an invoice sale: money, instrument and binding.
-func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID, parseErr error) error {
-	if parseErr != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeNMISale || !saleRails[in.Rail] || in.PspID == nil || *in.PspID != p.Instrument.PSPID || invalidInvoiceCustodianAddress(in, p.Instrument) || in.PriceID != nil ||
+func validateInvoiceSale(in gen.BillingAction, p NMISalePayload, customer uuid.UUID, parseErr error) error {
+	if parseErr != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeCardSale || !saleRails[in.Rail] || in.PspID == nil || *in.PspID != p.Instrument.PSPID || invalidInvoiceCustodianAddress(in, p.Instrument) || in.PriceID != nil ||
 		(p.InvoiceID == uuid.Nil) == (p.CheckoutSessionID == uuid.Nil) || !boundTo(in, p, customer) ||
 		p.PaymentID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Amount <= 0 || p.Currency != strings.ToUpper(strings.TrimSpace(p.Currency)) || p.AcceptedAt.IsZero() || !p.AcceptedAt.Equal(p.AcceptedAt.Truncate(time.Microsecond)) {
 		return errors.New("card sale contradicts its payable")
@@ -152,7 +156,7 @@ func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, custome
 	if err := p.Instrument.Validate(); err != nil {
 		return err
 	}
-	nmiToken := in.Rail != "stripe" && p.NewCard
+	nmiNewCard := in.Rail != "stripe" && p.NewCard
 	// A HyperSwitch-held card pays an invoice that opens a subscription, as its
 	// recurring storing charge. A merchant Basis Theory card pays one-time lines as
 	// its token intent presents it: a new card, or one the customer holds.
@@ -180,13 +184,17 @@ func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, custome
 		custody = desc.SupportsRail(models.Rail(in.Rail)) && source && p.Instrument.RailCustomerRef == "" && p.NewCard == (p.Instrument.RailMethodRef == "")
 	}
 	tokenVault := descOK && desc.CaptureMode == custodians.CaptureTokenIntent
+	if p.DirectCard && (in.Rail != string(models.RailNMI) || !p.NewCard || p.Token != "" || !descOK || !desc.Bound || p.Instrument.RailCustomerRef != "") {
+		return errors.New("direct card sale is only valid for a new non-custodial NMI card without a token")
+	}
 	if p.ReuseConsent != nil && (!p.Recurring || p.NewCard || p.Token != "" || !tokenVault || p.Instrument.Mandate != nil) {
 		return errors.New("reuse consent is only for a saved platform card opening a recurring agreement")
 	}
 	if !custody {
 		return errors.New("invoice sale custody contradicts its invoice")
 	}
-	if p.Provider != in.Rail || !tokenVault && ((p.Instrument.RailCustomerRef == "") != nmiToken || (p.Token != "") != nmiToken) || in.Rail == "stripe" && p.Instrument.RailMethodRef == "" ||
+	wantToken := nmiNewCard && !p.DirectCard
+	if p.Provider != in.Rail || !tokenVault && ((p.Instrument.RailCustomerRef == "") != nmiNewCard || (p.Token != "") != wantToken) || in.Rail == "stripe" && p.Instrument.RailMethodRef == "" ||
 		p.PurchaseScoped != (p.NewCard && !p.Recurring && !p.Reuse) || p.Reuse && !p.NewCard || p.NewCard && p.Instrument.Mandate != nil {
 		return errors.New("invoice sale instrument contradicts its invoice")
 	}
@@ -204,7 +212,7 @@ func NMISaleOrderReference(id uuid.UUID, runID string) string {
 
 // invalidInvoiceCustodianAddress: a sale of a token-intent custodian card is
 // addressed to exactly its custodian, any other sale to none.
-func invalidInvoiceCustodianAddress(in gen.BillingProviderIntent, instrument FrozenInstrument) bool {
+func invalidInvoiceCustodianAddress(in gen.BillingAction, instrument FrozenInstrument) bool {
 	desc, ok := custodians.DescriptorOf(instrument.Custodian)
 	if !ok || desc.CaptureMode != custodians.CaptureTokenIntent {
 		return in.CustodianID != nil

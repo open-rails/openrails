@@ -37,6 +37,7 @@ import (
 	"github.com/open-rails/openrails"
 	openrailsgin "github.com/open-rails/openrails/adapters/gin"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 )
 
 // issuer is your AuthKit's: the tokens it issues act at your merchant.
@@ -58,7 +59,7 @@ func newAuth(ctx context.Context, db *pgxpool.Pool, rbac *authkit.Roles) (*authk
 
 // newBilling builds the billing engine and the handle of your merchant: the
 // engine runs and mounts, the handle has every billing operation.
-func newBilling(ctx context.Context, db *pgxpool.Pool, ak *authkit.Client) (*openrails.Engine, *openrails.Client, error) {
+func newBilling(ctx context.Context, db *pgxpool.Pool, ak *authkit.Client) (*embedded.Engine, *openrails.Client, error) {
 	// guide:embedded-new
 	// You, the seller, and your payment processor accounts (PSPs), declared in
 	// merchant.yaml. It carries PSP credentials: keep it out of version control.
@@ -66,7 +67,7 @@ func newBilling(ctx context.Context, db *pgxpool.Pool, ak *authkit.Client) (*ope
 	if err != nil {
 		return nil, nil, err
 	}
-	merchant, ignored, err := openrails.ParseMerchantDocument(raw)
+	merchant, ignored, err := embedded.ParseMerchantDocument(raw)
 	if err != nil {
 		return nil, nil, err // a field that looks like a typo refuses the file
 	}
@@ -74,7 +75,7 @@ func newBilling(ctx context.Context, db *pgxpool.Pool, ak *authkit.Client) (*ope
 		log.Printf("merchant.yaml: ignoring a field OpenRails does not read: %s", field)
 	}
 
-	cfg := openrails.Config{
+	cfg := embedded.Config{
 		Database: billing.DatabaseConfig{Schema: "billing"}, // the Postgres schema OpenRails' tables go in
 		Merchants: []billing.MerchantDeclaration{{
 			MerchantDocument: merchant,
@@ -84,7 +85,7 @@ func newBilling(ctx context.Context, db *pgxpool.Pool, ak *authkit.Client) (*ope
 
 	// Build the billing engine; it creates or upgrades its own tables. It has no logins
 	// of its own: your auth guards its routes when you mount them.
-	bill, err := openrails.New(ctx, cfg, openrails.Deps{
+	bill, err := embedded.New(ctx, cfg, embedded.Deps{
 		Postgres: db,            // the same pool your app uses
 		UserInfo: ak.UserInfo(), // AuthKit's user lookup: each answer is the user's current email, name and username
 	})
@@ -168,10 +169,10 @@ func run(ctx context.Context) error {
 	}
 	// guide:embedded-mount
 	// Billing. Public, customer (/me) and webhook routes are always mounted.
-	err = openrailsgin.Mount(r, bill, openrails.Routes{
+	err = openrailsgin.Mount(r, bill, embedded.Routes{
 		Auth:        ak.Authenticator(), // says who a request is; OpenRails decides what to admit
 		Prefix:      "/billing",         // the API is served at /billing/v1/*
-		RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true},
+		RouteGroups: embedded.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true},
 	})
 	if err != nil {
 		return err

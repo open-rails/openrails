@@ -60,7 +60,7 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 			_, err = client.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr(name)})
 			require.NoError(t, err)
 		}
-		status, raw := a.request(t, http.MethodGet, "/v1/merchant/custodians", a.alphaKey.Secret, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/card-vaults", a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var page struct {
 			Data []struct {
@@ -76,63 +76,63 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 		require.True(t, page.Data[0].Credentials["api_key"].Configured)
 		require.NotContains(t, string(raw), "private-alpha")
 		require.NotContains(t, string(raw), "private-beta")
-		status, raw = a.request(t, http.MethodGet, "/v1/merchant/custodians", a.betaKey.Secret, nil)
+		status, raw = a.request(t, http.MethodGet, "/v1/card-vaults", a.betaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NoError(t, json.Unmarshal(raw, &page))
 		require.Len(t, page.Data, 1)
 		require.Equal(t, "tenant-beta", page.Data[0].AccountID)
-		status, raw = a.request(t, http.MethodGet, "/v1/merchant/custodians", a.bobToken, nil)
+		status, raw = a.request(t, http.MethodGet, "/v1/card-vaults", a.bobToken, nil)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
-		status, raw = a.request(t, http.MethodPut, "/v1/merchant/custodians/owned", a.alphaKey.Secret, map[string]any{
+		status, raw = a.request(t, http.MethodPut, "/v1/card-vaults/owned", a.alphaKey.Secret, map[string]any{
 			"expected_revision": 0, "kind": "basis_theory", "environment": "test",
 			"account_id":  "00000000-0000-4000-8000-000000000011",
 			"settings":    map[string]any{"public_api_key": "public-owned"},
 			"credentials": map[string]string{"api_key": "private-owned"},
 		})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var saved billing.Custodian
+		var saved billing.CardVault
 		require.NoError(t, json.Unmarshal(raw, &saved))
 		require.Equal(t, "owned", saved.Key)
 		require.EqualValues(t, 1, saved.Revision)
 		require.True(t, saved.Credentials["api_key"].Configured)
 		require.NotContains(t, string(raw), "private-owned")
-		request := billing.SetCustodianParams{ExpectedRevision: 1, Kind: "basis_theory", Environment: "test", AccountID: "00000000-0000-4000-8000-000000000011"}
-		before, err := invoke[*billing.ListPage[billing.Custodian]](t.Context(), a.alphaRemote, "ListCustodians")
+		request := billing.SetCardVaultParams{ExpectedRevision: 1, Kind: "basis_theory", Environment: "test", AccountID: "00000000-0000-4000-8000-000000000011"}
+		before, err := invoke[*billing.ListPage[billing.CardVault]](t.Context(), a.alphaRemote, "ListCardVaults")
 		require.NoError(t, err)
 		require.Len(t, before.Items, 2)
 		for _, check := range []struct {
 			name, key string
 			merchant  *openrails.Client
-			change    func(*billing.SetCustodianParams)
+			change    func(*billing.SetCardVaultParams)
 			status    int
 		}{
-			{"stale", "owned", a.alphaRemote, func(r *billing.SetCustodianParams) {
+			{"stale", "owned", a.alphaRemote, func(r *billing.SetCardVaultParams) {
 				r.ExpectedRevision = 0
 				r.Settings = map[string]any{"public_api_key": "stale-public"}
 			}, 409},
-			{"identity change", "owned", a.alphaRemote, func(r *billing.SetCustodianParams) {
+			{"identity change", "owned", a.alphaRemote, func(r *billing.SetCardVaultParams) {
 				r.AccountID = "00000000-0000-4000-8000-000000000012"
 				r.Credentials = map[string]string{"api_key": "private-foreign"}
 			}, 409},
-			{"wrong account proof", "wrong-account", a.alphaRemote, func(r *billing.SetCustodianParams) {
+			{"wrong account proof", "wrong-account", a.alphaRemote, func(r *billing.SetCardVaultParams) {
 				r.ExpectedRevision = 0
 				r.AccountID = "00000000-0000-4000-8000-000000000012"
 				r.Settings = map[string]any{"public_api_key": "public-owned"}
 				r.Credentials = map[string]string{"api_key": "private-owned"}
 			}, 400},
-			{"other merchant", "owned", a.betaRemote, func(r *billing.SetCustodianParams) {
+			{"other merchant", "owned", a.betaRemote, func(r *billing.SetCardVaultParams) {
 				r.ExpectedRevision = 0
 				r.Settings = map[string]any{"public_api_key": "public-owned"}
 				r.Credentials = map[string]string{"api_key": "private-owned"}
 			}, 409},
-			{"private key in public settings", "owned", a.alphaRemote, func(r *billing.SetCustodianParams) { r.Settings = map[string]any{"public_api_key": "private-owned"} }, 400},
-			{"rejected credential", "owned", a.alphaRemote, func(r *billing.SetCustodianParams) { r.Credentials = map[string]string{"api_key": "private-rejected"} }, 400},
-			{"credential redirect", "owned", a.alphaRemote, func(r *billing.SetCustodianParams) { r.Credentials = map[string]string{"api_key": "private-redirect"} }, 503},
+			{"private key in public settings", "owned", a.alphaRemote, func(r *billing.SetCardVaultParams) { r.Settings = map[string]any{"public_api_key": "private-owned"} }, 400},
+			{"rejected credential", "owned", a.alphaRemote, func(r *billing.SetCardVaultParams) { r.Credentials = map[string]string{"api_key": "private-rejected"} }, 400},
+			{"credential redirect", "owned", a.alphaRemote, func(r *billing.SetCardVaultParams) { r.Credentials = map[string]string{"api_key": "private-redirect"} }, 503},
 		} {
 			t.Run(check.name, func(t *testing.T) {
 				in := request
 				check.change(&in)
-				_, err := invoke[*billing.Custodian](t.Context(), check.merchant, "SetCustodian", check.key, in)
+				_, err := invoke[*billing.CardVault](t.Context(), check.merchant, "SetCardVault", check.key, in)
 				var refusal *billing.StatusError
 				require.ErrorAs(t, err, &refusal)
 				require.Equal(t, check.status, refusal.Status)
@@ -142,7 +142,7 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 			})
 		}
 		require.Zero(t, redirected.Load(), "provider redirects cannot forward a private key to another endpoint")
-		after, err := invoke[*billing.ListPage[billing.Custodian]](t.Context(), a.alphaRemote, "ListCustodians")
+		after, err := invoke[*billing.ListPage[billing.CardVault]](t.Context(), a.alphaRemote, "ListCardVaults")
 		require.NoError(t, err)
 		same(t, before, after)
 		for _, check := range []struct {
@@ -154,7 +154,7 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 			require.Nil(t, unwritten, "refused account claims do not write credential documents")
 		}
 		request.Credentials = map[string]string{"api_key": "private-rotated"}
-		rotated, err := invoke[*billing.Custodian](t.Context(), a.alphaRemote, "SetCustodian", "owned", request)
+		rotated, err := invoke[*billing.CardVault](t.Context(), a.alphaRemote, "SetCardVault", "owned", request)
 		require.NoError(t, err)
 		require.Equal(t, saved.AccountID, rotated.AccountID)
 		require.EqualValues(t, 2, rotated.Revision)
@@ -162,15 +162,15 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 		raw, err = json.Marshal(rotated)
 		require.NoError(t, err)
 		require.NotContains(t, string(raw), "private-rotated")
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/psps", a.alphaKey.Secret, map[string]any{
+		status, raw = a.request(t, http.MethodPost, "/v1/psps", a.alphaKey.Secret, map[string]any{
 			"key": "nmi", "rail": "nmi", "environment": "test", "gateway_id": "gateway-config-alpha",
-			"custodian": "owned", "tokenization_key": "collect-alpha",
+			"card_vault": "owned", "tokenization_key": "collect-alpha",
 			"credentials": map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"},
 		})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var processor billing.PSP
 		require.NoError(t, json.Unmarshal(raw, &processor))
-		require.Equal(t, "owned", processor.Custodian)
+		require.Equal(t, "owned", processor.CardVault)
 	})
 }
 

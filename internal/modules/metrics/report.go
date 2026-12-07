@@ -11,8 +11,11 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // ErrRevenueMonth refuses a report month that is not YYYY-MM.
@@ -125,12 +128,26 @@ func (s *Service) RevenueReport(ctx context.Context, month string, now time.Time
 			sums[key{currency, product, figure}] += v.n
 		}
 	}
+	var reg currency.Registry
+	for k := range sums {
+		if currency.IsUnitCode(k.currency) {
+			reg, err = merchantconfig.NewStore(s.db).Registry(ctx)
+			if err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
 	out := &billing.RevenueReport{Month: start.Format("2006-01"), Timezone: zone.String(), From: from.UTC(), To: to.UTC(), Lines: []billing.RevenueReportLine{}}
 	for k, amount := range sums {
 		if amount == 0 {
 			continue
 		}
-		line := billing.RevenueReportLine{Currency: catalog.Currency(k.currency), Figure: k.figure, Amount: amount}
+		figure, err := moneyutil.FormatWire(reg, amount, k.currency)
+		if err != nil {
+			return nil, err
+		}
+		line := billing.RevenueReportLine{Currency: catalog.Currency(k.currency), Figure: k.figure, Amount: figure}
 		if k.product != "" {
 			if id, err := billing.ParseProductID(k.product); err == nil {
 				line.ProductID = &id

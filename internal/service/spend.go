@@ -11,18 +11,18 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // GetWallet returns a customer's wallet in one currency, with what it owes
-// there.
-func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, currency string) (*billing.Wallet, error) {
+// there. A staff or host read issues nothing: its balance counts what credit
+// allowances owe the customer and have not issued, as views do.
+func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, currency string) (*billing.CreditBalance, error) {
 	currency, err := s.balanceCurrency(ctx, "currency", currency)
 	if err != nil {
 		return nil, err
@@ -30,12 +30,12 @@ func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, cu
 	if customer.IsZero() {
 		return nil, fmt.Errorf("customer_id required")
 	}
-	var out *billing.Wallet
+	bal, owed, err := s.ledgerService().GetWalletBalance(ctx, customer, currency, s.now())
+	if err != nil {
+		return nil, err
+	}
+	var out *billing.CreditBalance
 	err = s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		bal, err := s.ledgerService().GetBalanceForCustomer(ctx, customer, currency)
-		if err != nil {
-			return err
-		}
 		var receivable *billing.Receivable
 		if !ledger.IsMerchantUnit(currency) {
 			billingMode, err := s.ledgerService().GetAdmissionBillingMode(ctx, customer, currency)
@@ -46,15 +46,19 @@ func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, cu
 			if err != nil {
 				return err
 			}
-			receivable = &billing.Receivable{BillingMode: billing.BillingMode(billingMode), AmountDue: due}
+			amountDue, err := moneyutil.FormatMoney(due, currency)
+			if err != nil {
+				return err
+			}
+			receivable = &billing.Receivable{BillingMode: billing.BillingMode(billingMode), AmountDue: amountDue}
 		}
-		out, err = s.ledgerService().PublicWallet(ctx, bal, receivable)
+		out, err = s.ledgerService().PublicWallet(ctx, bal, receivable, owed)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	one := []billing.Wallet{*out}
+	one := []billing.CreditBalance{*out}
 	if err := s.withUnits(ctx, one); err != nil {
 		return nil, err
 	}
@@ -185,7 +189,7 @@ func (s *Service) GetUsage(ctx context.Context, customer billing.CustomerID, par
 	if err := s.rt.RequireEventStore("usage history"); err != nil {
 		return nil, err
 	}
-	out := &billing.Usage{CustomerID: customer, Currency: catalog.Currency(report.currency), From: report.from, To: report.to, GroupBy: report.groupBy, Rows: []billing.UsageRow{}}
+	out := &billing.Usage{CustomerID: customer, Currency: catalog.Currency(report.currency), From: report.from, To: report.to, GroupBy: report.groupBy, Data: []billing.UsageRow{}}
 	err = s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		zone := report.zone
 		if zone == nil {
@@ -199,9 +203,16 @@ func (s *Service) GetUsage(ctx context.Context, customer billing.CustomerID, par
 		if err != nil {
 			return err
 		}
-		for _, r := range rows {
-			out.Discount += r.Discount
+		reg, err := s.registryFor(ctx, report.currency)
+		if err != nil {
+			return err
 		}
+		money := moneyutil.Wire{Reg: reg}
+		var discount int64
+		for _, r := range rows {
+			discount += r.Discount
+		}
+		out.Discount = money.Amount(discount, report.currency)
 		groups := usageGroups(rows, report.groupBy)
 		if report.after != nil {
 			groups = slices.DeleteFunc(groups, func(g usageGroup) bool {
@@ -214,11 +225,12 @@ func (s *Service) GetUsage(ctx context.Context, customer billing.CustomerID, par
 		page := pagination.Cut(groups, report.limit, func(g usageGroup) any {
 			return usageCursor{Amount: g.amount, Key: g.key, Currency: report.currency, Zone: params.Timezone, GroupBy: report.groupBy, From: report.from, To: report.to}
 		})
+		out.HasMore = page.HasMore
 		if page.Next != "" {
 			out.NextCursor = &page.Next
 		}
-		out.Rows = groupRows(page.Items, report.groupBy)
-		return nil
+		out.Data = groupRows(&money, report.currency, page.Items, report.groupBy)
+		return money.Err
 	})
 	if err != nil {
 		return nil, err
@@ -295,14 +307,20 @@ func (s *Service) GetUsageSeries(ctx context.Context, customer billing.CustomerI
 				in[i] = append(in[i], r)
 			}
 		}
+		reg, err := s.registryFor(ctx, currency)
+		if err != nil {
+			return err
+		}
+		money := moneyutil.Wire{Reg: reg}
 		for i, start := range starts {
-			b := billing.UsageBucket{StartsAt: start, Rows: groupRows(usageGroups(in[i], groupBy), groupBy)}
+			var discount int64
 			for _, r := range in[i] {
-				b.Discount += r.Discount
+				discount += r.Discount
 			}
+			b := billing.UsageBucket{StartsAt: start, Discount: money.Amount(discount, currency), Rows: groupRows(&money, currency, usageGroups(in[i], groupBy), groupBy)}
 			out.Buckets = append(out.Buckets, b)
 		}
-		return nil
+		return money.Err
 	})
 	if err != nil {
 		return nil, err
@@ -330,13 +348,13 @@ func (s *Service) usageRows(ctx context.Context, by billing.UsageGroupBy, f even
 }
 
 // groupRows are groups as a usage read answers them.
-func groupRows(groups []usageGroup, by billing.UsageGroupBy) []billing.UsageRow {
+func groupRows(money *moneyutil.Wire, code string, groups []usageGroup, by billing.UsageGroupBy) []billing.UsageRow {
 	out := make([]billing.UsageRow, 0, len(groups))
 	for _, g := range groups {
-		row := billing.UsageRow{Key: g.key, EventCount: g.events, Amount: g.amount}
+		row := billing.UsageRow{Key: g.key, EventCount: g.events, Amount: money.Amount(g.amount, code)}
 		if by == billing.UsageByMeter {
 			meter, cell, _ := strings.Cut(g.key, "\x1f")
-			quantity := g.quantity
+			quantity := catalog.FormatQuantity(g.quantity)
 			row.Key, row.Quantity = meter, &quantity
 			if cell != "" {
 				row.Cell = &cell
@@ -356,7 +374,7 @@ type usageGroup struct {
 // usageGroups groups usage rows: by event type or invoker, counting the
 // events once, on their rows with no meter; by meter, what each meter and
 // matrix cell (joined by U+001F) charged. An amount is the charges at
-// intake's price and what failed usage charged, before any volume discount.
+// intake's price, before any volume discount.
 // Ordered by amount, largest first, then key in byte order.
 func usageGroups(rows []eventstore.UsageBucket, by billing.UsageGroupBy) []usageGroup {
 	sums := map[string]*usageGroup{}
@@ -377,7 +395,7 @@ func usageGroups(rows []eventstore.UsageBucket, by billing.UsageGroupBy) []usage
 			g = &usageGroup{key: key}
 			sums[key] = g
 		}
-		g.amount += r.Amount + r.FailedAmount
+		g.amount += r.Amount
 		switch {
 		case by == billing.UsageByMeter:
 			g.events += r.Requests
@@ -397,38 +415,4 @@ func usageGroups(rows []eventstore.UsageBucket, by billing.UsageGroupBy) []usage
 		return strings.Compare(a.key, b.key)
 	})
 	return out
-}
-
-// SetCreditAccountSettings upserts a customer's spend policy in one currency.
-func (s *Service) SetCreditAccountSettings(ctx context.Context, customer billing.CustomerID, currency string, in ledger.AccountSettingsInput) error {
-	if customer.IsZero() {
-		return fmt.Errorf("customer required")
-	}
-	currency, err := s.registryCurrency(ctx, "currency", currency)
-	if err != nil {
-		return err
-	}
-	return s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		_, err := s.ledgerService().UpsertAccountSettings(ctx, customer, currency, in)
-		return err
-	})
-}
-
-// GetCreditAccountSettings returns a customer's stored account settings in one
-// currency (billing mode, default card, credit limit).
-func (s *Service) GetCreditAccountSettings(ctx context.Context, customer billing.CustomerID, currency string) (*models.ReceivableTerms, error) {
-	ctx, release, pinErr := s.pin(ctx)
-	if pinErr != nil {
-		return nil, pinErr
-	}
-	defer release()
-
-	if customer.IsZero() {
-		return nil, fmt.Errorf("customer required")
-	}
-	currency, err := s.registryCurrency(ctx, "currency", currency)
-	if err != nil {
-		return nil, err
-	}
-	return s.ledgerService().GetAccountSettingsForCustomer(ctx, customer, currency)
 }

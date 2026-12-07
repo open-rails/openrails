@@ -7,6 +7,7 @@ import (
 
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
+	"github.com/open-rails/openrails/internal/ratecard"
 )
 
 // Meter is a meter's definition: what it counts and how it aggregates.
@@ -105,7 +106,7 @@ func BillingSupported(aggregation catalog.Aggregation) bool {
 }
 
 // ValidateRatePrice normalizes and validates one charge-model price.
-func ValidateRatePrice(where string, price *catalog.RatePrice) error {
+func ValidateRatePrice(where string, price *ratecard.RatePrice) error {
 	if price == nil {
 		return fmt.Errorf("%s: price is required", where)
 	}
@@ -195,7 +196,7 @@ func ValidateRatePrice(where string, price *catalog.RatePrice) error {
 // volume band reached later reprices the period: a unit amount that rose
 // with quantity, or a flat amount, would cost one unit more than any band's
 // unit amount.
-func ValidateUsagePrice(where string, price *catalog.RatePrice) error {
+func ValidateUsagePrice(where string, price *ratecard.RatePrice) error {
 	if err := ValidateRatePrice(where, price); err != nil {
 		return err
 	}
@@ -210,25 +211,12 @@ func ValidateUsagePrice(where string, price *catalog.RatePrice) error {
 }
 
 // ValidateMeterPrice verifies that a meter can supply a price's quantity.
-func ValidateMeterPrice(where string, aggregation catalog.Aggregation, price catalog.RatePrice) error {
+func ValidateMeterPrice(where string, aggregation catalog.Aggregation, price ratecard.RatePrice) error {
 	if !BillingSupported(aggregation) {
 		return fmt.Errorf("%s: aggregation %q is not supported for billing", where, aggregation)
 	}
 	if price.Model == catalog.ModelDynamic && aggregation != catalog.AggregationSum {
 		return fmt.Errorf("%s: dynamic pricing requires a sum meter", where)
-	}
-	return nil
-}
-
-// ValidateIncluded refuses negative included usage, and any on an
-// event-stated price: its amount is not a cumulative quantity price from
-// which included units deduct.
-func ValidateIncluded(where string, price catalog.RatePrice, included int64) error {
-	if included < 0 {
-		return fmt.Errorf("%s: included must be >= 0", where)
-	}
-	if price.Model == catalog.ModelDynamic && included != 0 {
-		return fmt.Errorf("%s: a dynamic price cannot include usage", where)
 	}
 	return nil
 }
@@ -276,7 +264,7 @@ func ValidateDimensions(
 	where string,
 	dimensions map[string]string,
 	filter map[string][]string,
-	price *catalog.RatePrice,
+	price *ratecard.RatePrice,
 ) error {
 	if price != nil && price.PerUnit != nil && price.PerUnit.Matrix != nil {
 		dimension := price.PerUnit.Matrix.Dimension
@@ -296,7 +284,7 @@ func ValidateDimensions(
 // fit an int64.
 const maxDivideBy = int64(^uint64(0)>>1) / catalog.Unit
 
-func validateTiers(where string, tiers []catalog.RateTier) error {
+func validateTiers(where string, tiers []ratecard.RateTier) error {
 	if len(tiers) == 0 {
 		return fmt.Errorf("%s: tiered price requires tiers", where)
 	}
@@ -327,7 +315,7 @@ func validateTiers(where string, tiers []catalog.RateTier) error {
 	return nil
 }
 
-func validateMatrix(where string, matrix *catalog.Matrix) error {
+func validateMatrix(where string, matrix *ratecard.Matrix) error {
 	matrix.Dimension = strings.TrimSpace(matrix.Dimension)
 	if matrix.Dimension == "" {
 		return fmt.Errorf("%s: matrix requires a dimension", where)

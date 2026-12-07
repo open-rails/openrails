@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -59,7 +60,7 @@ func Resolve(ctx context.Context, q *gen.Queries, customer uuid.UUID, at time.Ti
 // over the notice, unread again. The same content again, or one naming no
 // subscription or invoice, records nothing, so a repeated call never marks the
 // notice unread. Its case's email is not sent again.
-func Update(ctx context.Context, q *gen.Queries, customer uuid.UUID, kind string, data billing.NotificationData, at time.Time) error {
+func Update(ctx context.Context, q *gen.Queries, customer uuid.UUID, kind string, data models.NotificationData, at time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -103,28 +104,28 @@ func Open(ctx context.Context, q *gen.Queries, customer uuid.UUID, ref notice.Re
 
 // latest is the notice's latest change on the log, with the content it
 // carries; found is false when the log holds none.
-func latest(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, ref notice.Ref) (notice.Change, billing.NotificationData, bool, error) {
+func latest(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, ref notice.Ref) (notice.Change, models.NotificationData, bool, error) {
 	subject := billing.InvoiceID(ref.Invoice).String()
 	if ref.Subscription != uuid.Nil {
 		subject = billing.SubscriptionID(ref.Subscription).String()
 	}
 	rows, err := q.ListNoticeChanges(ctx, gen.ListNoticeChangesParams{MerchantID: merchantID, CustomerID: customer, Kind: ref.Kind, Subject: subject})
 	if err != nil {
-		return notice.Change{}, billing.NotificationData{}, false, err
+		return notice.Change{}, models.NotificationData{}, false, err
 	}
 	for _, row := range rows {
-		var data billing.NotificationData
+		var data models.NotificationData
 		if err := json.Unmarshal(row.Data, &data); err != nil {
-			return notice.Change{}, billing.NotificationData{}, false, fmt.Errorf("notice history %s: %w", row.ID, err)
+			return notice.Change{}, models.NotificationData{}, false, fmt.Errorf("notice history %s: %w", row.ID, err)
 		}
 		if c, ok := notice.Of(row.EventType, data, row.ID); ok && c.Key == ref.Key() {
 			return c, data, true, nil
 		}
 	}
-	return notice.Change{}, billing.NotificationData{}, false, nil
+	return notice.Change{}, models.NotificationData{}, false, nil
 }
 
-func refOf(data billing.NotificationData, kind string) (notice.Ref, bool) {
+func refOf(data models.NotificationData, kind string) (notice.Ref, bool) {
 	switch {
 	case !data.SubscriptionID.IsZero():
 		return notice.Subscription(data.SubscriptionID.UUID(), kind), true
@@ -135,7 +136,7 @@ func refOf(data billing.NotificationData, kind string) (notice.Ref, bool) {
 }
 
 // sameContent reports whether two notices show the same thing.
-func sameContent(a, b billing.NotificationData) bool {
+func sameContent(a, b models.NotificationData) bool {
 	a.NoticeKind, b.NoticeKind = "", ""
 	ja, errA := json.Marshal(a)
 	jb, errB := json.Marshal(b)

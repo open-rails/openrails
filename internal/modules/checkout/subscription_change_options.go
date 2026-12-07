@@ -20,13 +20,13 @@ import (
 // re-derives the tier rules; a subscription that cannot change at all answers
 // why. Staff pass the subscription's customer as user, and every preview is
 // then a staff change: one that waits for the next renewal.
-func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscriptionID uuid.UUID, user *CustomerIdentity, staff bool) ([]billing.SubscriptionChangeOption, error) {
-	if s.SubscriptionRepo == nil || s.ProductService == nil || s.PriceService == nil {
+func (s *Collector) SubscriptionChangeOptions(ctx context.Context, subscriptionID uuid.UUID, user *CustomerIdentity, staff bool) ([]billing.SubscriptionChangeOption, error) {
+	if s == nil || s.deps == nil || s.deps.subscriptions == nil || s.deps.products == nil || s.deps.prices == nil {
 		return nil, errors.New("subscription change services unavailable")
 	}
-	sub, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
+	sub, err := s.deps.subscriptions.GetByID(ctx, subscriptionID)
 	if customer, _ := billing.ParseCustomerID(user.ID); err != nil || customer.IsZero() || sub.CustomerID != customer.UUID() {
-		return nil, &TierChangeError{Code: billing.CodeSubscriptionNotFound, Message: "subscription not found"}
+		return nil, &TierChangeError{Code: billing.CodeResourceNotFound, Param: "subscription", Message: "subscription not found"}
 	}
 	if err := validateTierChangeSubscriptionStatus(sub); err != nil {
 		return nil, err
@@ -34,7 +34,7 @@ func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscri
 	if err := s.refuseTierChangeInFlight(ctx, sub); err != nil {
 		return nil, err
 	}
-	current, err := s.ProductService.GetByID(ctx, sub.ProductID)
+	current, err := s.deps.products.GetByID(ctx, sub.ProductID)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +42,7 @@ func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscri
 		return []billing.SubscriptionChangeOption{}, nil
 	}
 	live := false
-	products, err := s.ProductService.List(ctx, catalog.ProductFilter{TierGroup: *current.TierGroup, Archived: &live}, billing.PageRequest{Limit: 100})
+	products, err := s.deps.products.List(ctx, catalog.ProductFilter{TierGroup: *current.TierGroup, Archived: &live}, billing.PageRequest{Limit: 100})
 	if err != nil {
 		return nil, err
 	}
@@ -52,11 +52,15 @@ func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscri
 			others = append(others, product.ID)
 		}
 	}
-	prices, err := s.PriceService.CurrentByProducts(ctx, others)
+	prices, err := s.deps.prices.CurrentByProducts(ctx, others)
 	if err != nil {
 		return nil, err
 	}
-	out := []billing.SubscriptionChangeOption{}
+	type option struct {
+		billing.SubscriptionChangeOption
+		amount int64
+	}
+	var options []option
 	for _, product := range products.Items {
 		for _, price := range prices[product.ID] {
 			if price.Metered != nil {
@@ -76,15 +80,23 @@ func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscri
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, billing.SubscriptionChangeOption{Product: *product.Summary(), Price: *subscriptions.BuyerPrice(price), Preview: *preview})
+			buyer, err := subscriptions.BuyerPrice(price)
+			if err != nil {
+				return nil, err
+			}
+			options = append(options, option{billing.SubscriptionChangeOption{Product: *product.Summary(), Price: *buyer, Preview: *preview}, price.Amount})
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Product.TierRank != out[j].Product.TierRank {
-			return out[i].Product.TierRank < out[j].Product.TierRank
+	sort.SliceStable(options, func(i, j int) bool {
+		if options[i].Product.TierRank != options[j].Product.TierRank {
+			return options[i].Product.TierRank < options[j].Product.TierRank
 		}
-		return out[i].Price.UnitAmount < out[j].Price.UnitAmount
+		return options[i].amount < options[j].amount
 	})
+	out := make([]billing.SubscriptionChangeOption, len(options))
+	for i, o := range options {
+		out[i] = o.SubscriptionChangeOption
+	}
 	return out, nil
 }
 

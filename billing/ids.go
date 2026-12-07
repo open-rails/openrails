@@ -21,11 +21,12 @@ import (
 // are the only boundary between the two.
 type (
 	// CustomerID is the host's stable subject UUID under the bound merchant.
-	CustomerID      uuid.UUID
-	ProductID       uuid.UUID
-	SubscriptionID  uuid.UUID
-	PaymentID       uuid.UUID
-	PaymentMethodID uuid.UUID
+	CustomerID         uuid.UUID
+	ProductID          uuid.UUID
+	SubscriptionID     uuid.UUID
+	SubscriptionItemID uuid.UUID
+	PaymentID          uuid.UUID
+	PaymentMethodID    uuid.UUID
 	// MandateID names one stored-credential agreement on a saved card.
 	MandateID uuid.UUID
 	// PaymentAttemptID names one authorization a PSP answered.
@@ -35,19 +36,45 @@ type (
 	// InvoiceID names one purchase; InvoiceLineID one of its lines.
 	InvoiceID     uuid.UUID
 	InvoiceLineID uuid.UUID
+	// WebhookEndpointID names one outbound webhook endpoint; WebhookDeliveryID one delivery record.
+	WebhookEndpointID uuid.UUID
+	WebhookDeliveryID uuid.UUID
+	// CustomerSessionID names one short-lived browser customer session.
+	CustomerSessionID uuid.UUID
+	// DiscountID names one reusable discount; DiscountCodeID one promo code; SubscriptionDiscountID one recurring subscription discount attachment.
+	DiscountID             uuid.UUID
+	DiscountCodeID         uuid.UUID
+	SubscriptionDiscountID uuid.UUID
+	// CreditNoteID names one immutable credit note; CreditNoteLineID one of its lines.
+	CreditNoteID     uuid.UUID
+	CreditNoteLineID uuid.UUID
+	// TaxRateID names one manual tax rate; InvoiceTaxLineID one immutable invoice tax line.
+	TaxRateID        uuid.UUID
+	InvoiceTaxLineID uuid.UUID
 )
 
 const (
-	productIDPrefix        = "prod_"
-	subscriptionIDPrefix   = "sub_"
-	paymentIDPrefix        = "pay_"
-	paymentMethodIDPrefix  = "pm_"
-	mandateIDPrefix        = "mdt_"
-	paymentAttemptIDPrefix = "att_"
-	renewalIDPrefix        = "cyc_"
-	pspIDPrefix            = "psp_"
-	invoiceIDPrefix        = "in_"
-	invoiceLineIDPrefix    = "il_"
+	productIDPrefix              = "prod_"
+	subscriptionIDPrefix         = "sub_"
+	subscriptionItemIDPrefix     = "si_"
+	paymentIDPrefix              = "pay_"
+	paymentMethodIDPrefix        = "pm_"
+	mandateIDPrefix              = "mdt_"
+	paymentAttemptIDPrefix       = "att_"
+	renewalIDPrefix              = "cyc_"
+	pspIDPrefix                  = "psp_"
+	invoiceIDPrefix              = "in_"
+	invoiceLineIDPrefix          = "il_"
+	webhookEndpointIDPrefix      = "we_"
+	webhookDeliveryIDPrefix      = "whd_"
+	customerSessionIDPrefix      = "cs_"
+	discountIDPrefix             = "dsc_"
+	discountCodeIDPrefix         = "dco_"
+	subscriptionDiscountIDPrefix = "sds_"
+	creditNoteIDPrefix           = "cn_"
+	creditNoteLineIDPrefix       = "cnl_"
+	taxRateIDPrefix              = "txr_"
+	invoiceTaxLineIDPrefix       = "itl_"
 )
 
 // MerchantID is the merchant's own UUID (billing.merchants.id, never an
@@ -79,6 +106,10 @@ func ParseSubscriptionID(s string) (SubscriptionID, error) {
 	u, err := parsePrefixedID("subscription", subscriptionIDPrefix, s)
 	return SubscriptionID(u), err
 }
+func ParseSubscriptionItemID(s string) (SubscriptionItemID, error) {
+	u, err := parsePrefixedID("subscription item", subscriptionItemIDPrefix, s)
+	return SubscriptionItemID(u), err
+}
 func ParsePaymentID(s string) (PaymentID, error) {
 	u, err := parsePrefixedID("payment", paymentIDPrefix, s)
 	return PaymentID(u), err
@@ -107,6 +138,46 @@ func ParsePSPID(s string) (PSPID, error) {
 	u, err := parsePrefixedID("PSP", pspIDPrefix, s)
 	return PSPID(u), err
 }
+func ParseWebhookEndpointID(s string) (WebhookEndpointID, error) {
+	u, err := parsePrefixedID("webhook endpoint", webhookEndpointIDPrefix, s)
+	return WebhookEndpointID(u), err
+}
+func ParseWebhookDeliveryID(s string) (WebhookDeliveryID, error) {
+	u, err := parsePrefixedID("webhook delivery", webhookDeliveryIDPrefix, s)
+	return WebhookDeliveryID(u), err
+}
+func ParseCustomerSessionID(s string) (CustomerSessionID, error) {
+	u, err := parsePrefixedID("customer session", customerSessionIDPrefix, s)
+	return CustomerSessionID(u), err
+}
+func ParseDiscountID(s string) (DiscountID, error) {
+	u, err := parsePrefixedID("discount", discountIDPrefix, s)
+	return DiscountID(u), err
+}
+func ParseDiscountCodeID(s string) (DiscountCodeID, error) {
+	u, err := parsePrefixedID("discount code", discountCodeIDPrefix, s)
+	return DiscountCodeID(u), err
+}
+func ParseSubscriptionDiscountID(s string) (SubscriptionDiscountID, error) {
+	u, err := parsePrefixedID("subscription discount", subscriptionDiscountIDPrefix, s)
+	return SubscriptionDiscountID(u), err
+}
+func ParseCreditNoteID(s string) (CreditNoteID, error) {
+	u, err := parsePrefixedID("credit note", creditNoteIDPrefix, s)
+	return CreditNoteID(u), err
+}
+func ParseCreditNoteLineID(s string) (CreditNoteLineID, error) {
+	u, err := parsePrefixedID("credit note line", creditNoteLineIDPrefix, s)
+	return CreditNoteLineID(u), err
+}
+func ParseTaxRateID(s string) (TaxRateID, error) {
+	u, err := parsePrefixedID("tax rate", taxRateIDPrefix, s)
+	return TaxRateID(u), err
+}
+func ParseInvoiceTaxLineID(s string) (InvoiceTaxLineID, error) {
+	u, err := parsePrefixedID("invoice tax line", invoiceTaxLineIDPrefix, s)
+	return InvoiceTaxLineID(u), err
+}
 
 // ParseCustomerID reads the plain UUID spelling of a customer id.
 func ParseCustomerID(s string) (CustomerID, error) {
@@ -114,33 +185,58 @@ func ParseCustomerID(s string) (CustomerID, error) {
 	return CustomerID(u), err
 }
 
-func (id CustomerID) UUID() uuid.UUID       { return uuid.UUID(id) }
-func (id ProductID) UUID() uuid.UUID        { return uuid.UUID(id) }
-func (id SubscriptionID) UUID() uuid.UUID   { return uuid.UUID(id) }
-func (id PaymentID) UUID() uuid.UUID        { return uuid.UUID(id) }
-func (id PaymentMethodID) UUID() uuid.UUID  { return uuid.UUID(id) }
-func (id MandateID) UUID() uuid.UUID        { return uuid.UUID(id) }
-func (id InvoiceID) UUID() uuid.UUID        { return uuid.UUID(id) }
-func (id InvoiceLineID) UUID() uuid.UUID    { return uuid.UUID(id) }
-func (id PaymentAttemptID) UUID() uuid.UUID { return uuid.UUID(id) }
-func (id PSPID) UUID() uuid.UUID            { return uuid.UUID(id) }
+func (id CustomerID) UUID() uuid.UUID             { return uuid.UUID(id) }
+func (id ProductID) UUID() uuid.UUID              { return uuid.UUID(id) }
+func (id SubscriptionID) UUID() uuid.UUID         { return uuid.UUID(id) }
+func (id SubscriptionItemID) UUID() uuid.UUID     { return uuid.UUID(id) }
+func (id PaymentID) UUID() uuid.UUID              { return uuid.UUID(id) }
+func (id PaymentMethodID) UUID() uuid.UUID        { return uuid.UUID(id) }
+func (id MandateID) UUID() uuid.UUID              { return uuid.UUID(id) }
+func (id InvoiceID) UUID() uuid.UUID              { return uuid.UUID(id) }
+func (id InvoiceLineID) UUID() uuid.UUID          { return uuid.UUID(id) }
+func (id PaymentAttemptID) UUID() uuid.UUID       { return uuid.UUID(id) }
+func (id PSPID) UUID() uuid.UUID                  { return uuid.UUID(id) }
+func (id WebhookEndpointID) UUID() uuid.UUID      { return uuid.UUID(id) }
+func (id WebhookDeliveryID) UUID() uuid.UUID      { return uuid.UUID(id) }
+func (id CustomerSessionID) UUID() uuid.UUID      { return uuid.UUID(id) }
+func (id DiscountID) UUID() uuid.UUID             { return uuid.UUID(id) }
+func (id DiscountCodeID) UUID() uuid.UUID         { return uuid.UUID(id) }
+func (id SubscriptionDiscountID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id CreditNoteID) UUID() uuid.UUID           { return uuid.UUID(id) }
+func (id CreditNoteLineID) UUID() uuid.UUID       { return uuid.UUID(id) }
+func (id TaxRateID) UUID() uuid.UUID              { return uuid.UUID(id) }
+func (id InvoiceTaxLineID) UUID() uuid.UUID       { return uuid.UUID(id) }
 
-func (id CustomerID) IsZero() bool       { return uuid.UUID(id) == uuid.Nil }
-func (id ProductID) IsZero() bool        { return uuid.UUID(id) == uuid.Nil }
-func (id SubscriptionID) IsZero() bool   { return uuid.UUID(id) == uuid.Nil }
-func (id PaymentID) IsZero() bool        { return uuid.UUID(id) == uuid.Nil }
-func (id PaymentMethodID) IsZero() bool  { return uuid.UUID(id) == uuid.Nil }
-func (id MandateID) IsZero() bool        { return uuid.UUID(id) == uuid.Nil }
-func (id InvoiceID) IsZero() bool        { return uuid.UUID(id) == uuid.Nil }
-func (id InvoiceLineID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
-func (id PaymentAttemptID) IsZero() bool { return uuid.UUID(id) == uuid.Nil }
-func (id PSPID) IsZero() bool            { return uuid.UUID(id) == uuid.Nil }
+func (id CustomerID) IsZero() bool             { return uuid.UUID(id) == uuid.Nil }
+func (id ProductID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
+func (id SubscriptionID) IsZero() bool         { return uuid.UUID(id) == uuid.Nil }
+func (id SubscriptionItemID) IsZero() bool     { return uuid.UUID(id) == uuid.Nil }
+func (id PaymentID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
+func (id PaymentMethodID) IsZero() bool        { return uuid.UUID(id) == uuid.Nil }
+func (id MandateID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
+func (id InvoiceID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
+func (id InvoiceLineID) IsZero() bool          { return uuid.UUID(id) == uuid.Nil }
+func (id PaymentAttemptID) IsZero() bool       { return uuid.UUID(id) == uuid.Nil }
+func (id PSPID) IsZero() bool                  { return uuid.UUID(id) == uuid.Nil }
+func (id WebhookEndpointID) IsZero() bool      { return uuid.UUID(id) == uuid.Nil }
+func (id WebhookDeliveryID) IsZero() bool      { return uuid.UUID(id) == uuid.Nil }
+func (id CustomerSessionID) IsZero() bool      { return uuid.UUID(id) == uuid.Nil }
+func (id DiscountID) IsZero() bool             { return uuid.UUID(id) == uuid.Nil }
+func (id DiscountCodeID) IsZero() bool         { return uuid.UUID(id) == uuid.Nil }
+func (id SubscriptionDiscountID) IsZero() bool { return uuid.UUID(id) == uuid.Nil }
+func (id CreditNoteID) IsZero() bool           { return uuid.UUID(id) == uuid.Nil }
+func (id CreditNoteLineID) IsZero() bool       { return uuid.UUID(id) == uuid.Nil }
+func (id TaxRateID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
+func (id InvoiceTaxLineID) IsZero() bool       { return uuid.UUID(id) == uuid.Nil }
 
 // String is the wire spelling; the zero id is "".
 func (id CustomerID) String() string { return formatPrefixedID("", uuid.UUID(id)) }
 func (id ProductID) String() string  { return formatPrefixedID(productIDPrefix, uuid.UUID(id)) }
 func (id SubscriptionID) String() string {
 	return formatPrefixedID(subscriptionIDPrefix, uuid.UUID(id))
+}
+func (id SubscriptionItemID) String() string {
+	return formatPrefixedID(subscriptionItemIDPrefix, uuid.UUID(id))
 }
 func (id PaymentID) String() string { return formatPrefixedID(paymentIDPrefix, uuid.UUID(id)) }
 func (id PaymentMethodID) String() string {
@@ -153,17 +249,58 @@ func (id PaymentAttemptID) String() string {
 	return formatPrefixedID(paymentAttemptIDPrefix, uuid.UUID(id))
 }
 func (id PSPID) String() string { return formatPrefixedID(pspIDPrefix, uuid.UUID(id)) }
+func (id WebhookEndpointID) String() string {
+	return formatPrefixedID(webhookEndpointIDPrefix, uuid.UUID(id))
+}
+func (id WebhookDeliveryID) String() string {
+	return formatPrefixedID(webhookDeliveryIDPrefix, uuid.UUID(id))
+}
+func (id CustomerSessionID) String() string {
+	return formatPrefixedID(customerSessionIDPrefix, uuid.UUID(id))
+}
+func (id DiscountID) String() string {
+	return formatPrefixedID(discountIDPrefix, uuid.UUID(id))
+}
+func (id DiscountCodeID) String() string {
+	return formatPrefixedID(discountCodeIDPrefix, uuid.UUID(id))
+}
+func (id SubscriptionDiscountID) String() string {
+	return formatPrefixedID(subscriptionDiscountIDPrefix, uuid.UUID(id))
+}
+func (id CreditNoteID) String() string {
+	return formatPrefixedID(creditNoteIDPrefix, uuid.UUID(id))
+}
+func (id CreditNoteLineID) String() string {
+	return formatPrefixedID(creditNoteLineIDPrefix, uuid.UUID(id))
+}
+func (id TaxRateID) String() string {
+	return formatPrefixedID(taxRateIDPrefix, uuid.UUID(id))
+}
+func (id InvoiceTaxLineID) String() string {
+	return formatPrefixedID(invoiceTaxLineIDPrefix, uuid.UUID(id))
+}
 
-func (id CustomerID) MarshalText() ([]byte, error)       { return []byte(id.String()), nil }
-func (id ProductID) MarshalText() ([]byte, error)        { return []byte(id.String()), nil }
-func (id SubscriptionID) MarshalText() ([]byte, error)   { return []byte(id.String()), nil }
-func (id PaymentID) MarshalText() ([]byte, error)        { return []byte(id.String()), nil }
-func (id PaymentMethodID) MarshalText() ([]byte, error)  { return []byte(id.String()), nil }
-func (id MandateID) MarshalText() ([]byte, error)        { return []byte(id.String()), nil }
-func (id InvoiceID) MarshalText() ([]byte, error)        { return []byte(id.String()), nil }
-func (id InvoiceLineID) MarshalText() ([]byte, error)    { return []byte(id.String()), nil }
-func (id PaymentAttemptID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
-func (id PSPID) MarshalText() ([]byte, error)            { return []byte(id.String()), nil }
+func (id CustomerID) MarshalText() ([]byte, error)             { return []byte(id.String()), nil }
+func (id ProductID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
+func (id SubscriptionID) MarshalText() ([]byte, error)         { return []byte(id.String()), nil }
+func (id SubscriptionItemID) MarshalText() ([]byte, error)     { return []byte(id.String()), nil }
+func (id PaymentID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
+func (id PaymentMethodID) MarshalText() ([]byte, error)        { return []byte(id.String()), nil }
+func (id MandateID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
+func (id InvoiceID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
+func (id InvoiceLineID) MarshalText() ([]byte, error)          { return []byte(id.String()), nil }
+func (id PaymentAttemptID) MarshalText() ([]byte, error)       { return []byte(id.String()), nil }
+func (id PSPID) MarshalText() ([]byte, error)                  { return []byte(id.String()), nil }
+func (id WebhookEndpointID) MarshalText() ([]byte, error)      { return []byte(id.String()), nil }
+func (id WebhookDeliveryID) MarshalText() ([]byte, error)      { return []byte(id.String()), nil }
+func (id CustomerSessionID) MarshalText() ([]byte, error)      { return []byte(id.String()), nil }
+func (id DiscountID) MarshalText() ([]byte, error)             { return []byte(id.String()), nil }
+func (id DiscountCodeID) MarshalText() ([]byte, error)         { return []byte(id.String()), nil }
+func (id SubscriptionDiscountID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+func (id CreditNoteID) MarshalText() ([]byte, error)           { return []byte(id.String()), nil }
+func (id CreditNoteLineID) MarshalText() ([]byte, error)       { return []byte(id.String()), nil }
+func (id TaxRateID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
+func (id InvoiceTaxLineID) MarshalText() ([]byte, error)       { return []byte(id.String()), nil }
 
 func (id *CustomerID) UnmarshalText(text []byte) error {
 	parsed, err := ParseCustomerID(string(text))
@@ -178,6 +315,11 @@ func (id *ProductID) UnmarshalText(text []byte) error {
 
 func (id *SubscriptionID) UnmarshalText(text []byte) error {
 	parsed, err := ParseSubscriptionID(string(text))
+	*id = parsed
+	return err
+}
+func (id *SubscriptionItemID) UnmarshalText(text []byte) error {
+	parsed, err := ParseSubscriptionItemID(string(text))
 	*id = parsed
 	return err
 }
@@ -213,6 +355,56 @@ func (id *PaymentAttemptID) UnmarshalText(text []byte) error {
 }
 func (id *PSPID) UnmarshalText(text []byte) error {
 	parsed, err := ParsePSPID(string(text))
+	*id = parsed
+	return err
+}
+func (id *WebhookEndpointID) UnmarshalText(text []byte) error {
+	parsed, err := ParseWebhookEndpointID(string(text))
+	*id = parsed
+	return err
+}
+func (id *WebhookDeliveryID) UnmarshalText(text []byte) error {
+	parsed, err := ParseWebhookDeliveryID(string(text))
+	*id = parsed
+	return err
+}
+func (id *CustomerSessionID) UnmarshalText(text []byte) error {
+	parsed, err := ParseCustomerSessionID(string(text))
+	*id = parsed
+	return err
+}
+func (id *DiscountID) UnmarshalText(text []byte) error {
+	parsed, err := ParseDiscountID(string(text))
+	*id = parsed
+	return err
+}
+func (id *DiscountCodeID) UnmarshalText(text []byte) error {
+	parsed, err := ParseDiscountCodeID(string(text))
+	*id = parsed
+	return err
+}
+func (id *SubscriptionDiscountID) UnmarshalText(text []byte) error {
+	parsed, err := ParseSubscriptionDiscountID(string(text))
+	*id = parsed
+	return err
+}
+func (id *CreditNoteID) UnmarshalText(text []byte) error {
+	parsed, err := ParseCreditNoteID(string(text))
+	*id = parsed
+	return err
+}
+func (id *CreditNoteLineID) UnmarshalText(text []byte) error {
+	parsed, err := ParseCreditNoteLineID(string(text))
+	*id = parsed
+	return err
+}
+func (id *TaxRateID) UnmarshalText(text []byte) error {
+	parsed, err := ParseTaxRateID(string(text))
+	*id = parsed
+	return err
+}
+func (id *InvoiceTaxLineID) UnmarshalText(text []byte) error {
+	parsed, err := ParseInvoiceTaxLineID(string(text))
 	*id = parsed
 	return err
 }

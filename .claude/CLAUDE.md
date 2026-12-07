@@ -19,8 +19,9 @@ through `host-four`; these are placeholders, not customer or repository names.
   (controlplane, operator, hostconfig, …). It may
   import the root's `internal/` packages; the root never imports it. In the repo it builds
   against the root's source (`replace … => ../`).
-- `web/` is the browser code, in the root module: `web/billing-ui` (the npm library
-  `@openrails/billing-ui`), and the payment page `web/pay` and admin console `web/console`,
+- `web/` is the browser code, in the root module: `web/billing-ui` (the buyer npm library
+  `@openrails/billing-ui`), `web/billing-admin` (the staff admin npm library
+  `@openrails/billing-admin`), and the payment page `web/pay` and admin console `web/console`,
   which each `go:embed` their own `dist/` (only `dist/.gitkeep` is committed).
 - `examples/`, `critical/` (the end-to-end suite, test files only, so its
   dependencies stay out of the library's) and `tools/` (the repository's tooling: `lint`, `contracts`,
@@ -57,16 +58,8 @@ through `host-four`; these are placeholders, not customer or repository names.
 - A removed or changed snapshot line is a break. Don't make one without the owner.
 
 ## Public surface
-- The root package is the interface: `openrails.New` (in process) returns the `*Engine`
-  (workers, routes, every declared merchant), and `engine.Merchant(id)` the `*Client` bound
-  to one merchant; over HTTP, `openrails.NewRemote` (a credential per merchant id) and
-  `Remote.Merchant(id)` return the same `*Client`. Methods use the verbs of the closed
-  list in `tools/internal/apisurface/lint.go`, `ctx` first, request structs, typed IDs
-  (`billing.CustomerID`, `billing.PSPID`, …), typed enums and `catalog.Currency`. A positional `string` is only a host-chosen `key`, `reference`,
-  `requestID(s)` or `idempotencyKey`. Types live in `billing`; the catalog document in `catalog`. Everything
-  else is `internal/`. `Config` is plain data; anything that reaches outside the process
-  is in `Deps`.
-- Settings are one type: `openrails.Config` is `billing.Config` (the API's one alias),
+- The root package (`openrails`) is the thin HTTP client + `Gate`, with zero server/DB/runtime imports: `openrails.NewRemote` (a credential per merchant id) and `Remote.Merchant(id)` return a `*Client`. The full in-process engine lives in `embedded` (`github.com/open-rails/openrails/embedded`): `embedded.New` returns the `*embedded.Engine` (workers, routes, every declared merchant), and `engine.Merchant(id)` returns the same `*openrails.Client`; `embedded.WithTx` and `embedded.ActingFor` derive transaction-bound and person-attributed handles. Methods use the verbs of the closed list in `tools/internal/apisurface/lint.go`, `ctx` first, request structs, typed IDs (`billing.CustomerID`, `billing.PSPID`, …), typed enums and `catalog.Currency`. A positional `string` is only a host-chosen `key`, `reference`, `requestID(s)` or `idempotencyKey`. Types live in `billing`; the catalog document in `catalog`. Everything else is `internal/`. `embedded.Config` is plain data; anything that reaches outside the process is in `embedded.Deps`.
+- Settings are one type: `embedded.Config` is `billing.Config` (the API's one alias),
   which internal packages use directly; its `yaml` tags are the standalone file's keys.
   `billing.DefaultConfig()` is the one defaults table (`New` fills zero fields from it);
   an optional section is a value, on once set. The binary's file decodes one tree into
@@ -84,9 +77,8 @@ through `host-four`; these are placeholders, not customer or repository names.
   `docs/api/routes.md` / `error-codes.md`.
 - Route groups: public, customer (`/v1/me`) and webhooks are always mounted. The staff
   groups (`Routes.RouteGroups`: `Admin`, `Catalog`, `MerchantConfig`, `Metrics`) are off
-  unless the host turns them on; `Programmatic` (`/v1/app`) admits applications.
-  Customer support uses `/v1/admin`, Metrics uses `/v1/metrics`, Catalog uses `/v1/catalog`,
-  MerchantConfig uses `/v1/merchant`, including incidents (and their actions) and PSP imports.
+  unless the host turns them on; `Programmatic` admits applications.
+  All staff, catalog, metrics, merchant-config, and programmatic routes live directly under resource-first `/v1/<resource>` paths (keeping `/v1/catalog/{apply,document}` and `/v1/metrics/{query,batch,schema}` as sub-namespaces, plus `/v1/me/*` for customers and `/v1/webhooks/*` for inbound PSP callbacks).
   No public route reads the catalog: a host's server reads it with the Go client and puts products in its
   own pages (`billing.BuyerPrices`). Customer-support permissions
   are `merchant:customer:read` and `merchant:customer:manage` (or their `root:` twins); catalog, config
@@ -114,15 +106,32 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Vocabulary: customer (not payer or user); subject (the native account acted as), invoker (the party actually acting, may be foreign), credential (how it was proven); `canceled`.
 
 ## Money
-- All amounts are **micros** (millionths of a currency unit) for USD; every currency's
-  scale is in the registry (`GET /v1/config`'s `currencies`; a merchant's own units, such as
-  credits or in-game coins, are in `GET /v1/me/config` and never revenue). Not cents, not millicents.
-- In Go an `int64`, on the wire a decimal string named `amount` beside a `currency`;
-  never a currency in a field name.
+- Stored and computed, every amount is an `int64` of native units: **micros** for USD; every
+  currency's scale is in the registry (`GET /v1/config`'s `currencies`; a merchant's own units,
+  such as credits or in-game coins, are in `GET /v1/me/config` and never revenue). Not cents.
+- On the wire (HTTP JSON, the Go `*Client`, the event log's and webhooks' data, OpenAPI and
+  billing-ui) an amount is a major-unit decimal string (`catalog.Decimal`: `"9.99"`, `"0.001"`)
+  named `amount` beside a `currency`; never a currency in a field name.
+- The decimal lives only at that boundary: the service layer converts with the currency's or
+  unit's scale in the merchant's registry (`moneyutil.FormatWire`/`ParseWire`; an unknown code is
+  an error, never another scale). Stored JSON (`prices.metered_terms`, `customer_amount`,
+  `products.credit_grant`, event log and notification payloads, incident evidence, history) keeps
+  native units in its own Go types (`internal/ratecard`, `models.MeteredPrice`, `hostevents.Balance`,
+  `models.NotificationData`), never a type carrying `catalog.Decimal`; price ids hash native terms.
+  The event log converts at read (`eventlog.WireData`); incident evidence and the change history
+  are diagnostic documents served as stored, in native units.
+- An amount a person writes (catalog documents, merchant configuration, Vault documents) is major
+  units with its currency (`"0.001 USD"`), parsed exactly by `catalog`'s parser.
 - Money's record is payments and invoices with their lines' service periods; credit balances
-  are grants and an append-only `wallet_transactions` log; revenue, deferred revenue and credit
+  are `wallets` with their `wallet_grants` and an append-only `wallet_transactions` log; revenue, deferred revenue and credit
   liability are computed on read; OpenRails keeps no general ledger. No FX: money never moves
   between currencies.
+- Credit is in a registry currency or a merchant's unit: a closed-loop offset against the
+  merchant's own charges, deferred revenue until spent, never withdrawn as cash or transferred.
+  Usage draws it first as it posts; the rest is owed in a currency (`receivables`) and the
+  wallet's `overdraft` in a unit, which the grants live then or its next grant pay. A price fall
+  splits by what paid each fallen period's lines (`invoice_lines.credit`): credit back for what
+  credit paid, cash off what is due or refunded for the rest, never one for the other.
 - Every provider money boundary has a test pinning the exact value sent on the wire
   (micros, cents or major units), beside a typed conversion.
 - Quantities are **micro-units** the same way: an `int64` of millionths of a meter's unit
@@ -136,7 +145,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   `billing.Rail` enum). A **PSP** (payment service provider) is a merchant's concrete
   ACCOUNT on a rail (e.g. "mobius", "paykings" on nmi): credentials + `account_id` + key
   (`psps.key`). A PSP is NOT the acquiring bank. Solana is the self-custody wallet slot.
-- PSP routes are `/v1/merchant/psps` (`ListPSPs`, `CreatePSP`, `UpdatePSP`, which also archives), run in process by `server.Server`'s methods of the same names for a hosted product;
+- PSP routes are `/v1/psps` (`ListPSPs`, `CreatePSP`, `UpdatePSP`, which also archives), run in process by `server.Server`'s methods of the same names for a hosted product;
   rails are read in `GET /v1/config` (`rails`). Provider callbacks land on
   `/v1/webhooks/{rail}/{account_id}`.
 - A table that stores both `rail` and `psp_id` keeps them in agreement by a composite
@@ -209,12 +218,9 @@ through `host-four`; these are placeholders, not customer or repository names.
 - SQL is authored in `billing` (`sqlschema.Authored`) and runs there verbatim; any
   other schema is reached by one token-aware rewriter (`internal/sqlschema`) that moves
   schema references only.
-- One hand-written baseline, `internal/migrate/postgres/0001_schema.up.sql`: tables in
-  foreign-key order, each followed by its constraints, indexes and triggers.
-- Pre-launch (owner, 2026-12-01): there are no numbered migrations and no legacy support. A
-  schema change edits `0001` directly and every database is rebuilt (dropped, migrated fresh,
-  data re-imported); never write a data migration, backfill or compatibility shim. Numbered
-  migrations start at v1.0.0, when `0001` becomes immutable.
+- Two hand-written baselines, `internal/migrate/postgres/0001_schema.up.sql` (tables in foreign-key order, each followed by its constraints, indexes and triggers) and the event store's `internal/eventstore/migrations/0001_usage.sql`, are v0.290.0's and never change (owner, 2026-12-05); nor does any migration a release shipped (`contracts released`).
+- Databases are no longer rebuilt: every schema change is a new numbered migration, applied in place to tables holding data. PostgreSQL's is `NNNN_<what>.up.sql`, listed in `sqlc.yaml`, its name ending `_contract.up.sql` when it removes what the previous release uses; the event store's is `NNNN_<what>.sql`, each statement safe to run again. A migration converts the rows its change affects; Go still carries no shim or reader of an old shape.
+- `api/schema.txt` and `api/clickhouse.txt` come from CI's regenerated-contracts patch, never by hand. CI's `contracts upgrade` proves that the databases the latest release's migrations built, migrated by the branch's, equal a fresh build (pg_dump; the event store's ledger and table definitions); OR-J04-S138 upgrades the baselines holding data.
 - The database holds data and its invariants only: tables, CHECKs, foreign and tenant keys,
   non-negative balances and append-only guards. Business logic and derived state (MRR
   history, risk, rollups, totals) are written by Go in the domain transaction, never by
@@ -262,7 +268,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   invoice's lines.
 - Spellings matched against stored or provider records keep their old words: NMI's `orderid` and order references, Stripe metadata `order_id`/`order_attempt_id`, intent payload keys, the `waive_order` destructive kind, idempotency and derived-id namespaces, wallet transaction sources (`order`, `order_line`), and the spend scope value `payer` (hashed into spend window keys). Never rename them; River kinds and Go names are free to rename.
 - A new table is archived by default: the merchant archive carries every table reachable by foreign key from `merchants` (`internal/merchantarchive/schema.go`) and a restore requires each but `freshTables` empty. Deployment state goes in `excludedTables`, a source-only column in `omittedColumns`; every text value is screened for card numbers and secrets either way.
-- Usage is events (`billing.UsageEvent`: `id`, `source`, `customer_id` or `customer_key`, `event_type`, `timestamp`, `properties`), sent in batches to `POST /v1/app/usage/events` (`Usage().Create`) or by a gate's sync, and stored in ClickHouse (`Deps.ClickHouse`, `internal/eventstore`, its own embedded migrations): raw events for `ClickHouseConfig.EventsKeptDays` (7 by default), then rollups per pricing period, 15-minute history and limit windows. An event's identity is (merchant, source, id), a name-based `event_id`, one event of one customer: a copy sent again by either path counts once per customer while raw events are kept and is answered as its first copy was (the events route, and a sync marked `resend`, look copies up by id); the same id for two customers is a sender error and may count for both. The gate's usage stream is its session (holds, liveness, close, `usage_expired` from `stored_at`), not a numbering. Meters read `properties` (a key or a JSONPath); a sum meter refuses an event without its value. Money stays in PostgreSQL: pending usage is the store's period totals less what postings took (`usage_totals`); a posting (at the end of the pricing period, and into the period's draft before any other movement of the balance) posts usage and running charges together onto the period's usage invoice: each period's total price per price version less what it already billed, as invoice lines and wallet transactions naming the invoice. Intake still takes metered entitlements and charges failed usage per event in its transaction, which a resend after a lost answer can repeat until both derive from the store. A running charge's stop posts nothing; the next posting takes it. Whether `Deps.ClickHouse` is set decides usage: without it the event-backed routes (`Route.EventStore`), catalog declarations and settings answer 409 `event_store_required`.
+- Usage is events (`billing.UsageEvent`: `id`, `source`, `customer_id` or `customer_key`, `event_type`, `timestamp`, `properties`), sent in batches to `POST /v1/usage/events` (`Usage().Create`) or by a gate's sync, and stored in ClickHouse (`Deps.ClickHouse`, `internal/eventstore`, its own embedded migrations): raw events for `ClickHouseConfig.EventsKeptDays` (7 by default), then rollups per pricing period, 15-minute history and limit windows. An event's identity is (merchant, source, id), a name-based `event_id`, one event of one customer: a copy sent again by either path counts once per customer while raw events are kept and is answered as its first copy was (the events route, and a sync marked `resend`, look copies up by id); the same id for two customers is a sender error and may count for both. The gate's usage stream is its session (holds, liveness, close, `usage_expired` from `stored_at`), not a numbering. Meters read `properties` (a key or a JSONPath); a sum meter refuses an event without its value. Money stays in PostgreSQL: pending usage is the store's period totals less what postings took (`usage_totals`); a posting (at the end of the pricing period, and into the period's draft before any other movement of the balance) posts usage and running charges together onto the period's usage invoice: each period's total price per price version less what it already billed, as invoice lines and wallet transactions naming the invoice. Intake writes nothing per event to PostgreSQL: an allowance's balance derives from its windows in the store. A running charge's stop posts nothing; the next posting takes it. Whether `Deps.ClickHouse` is set decides usage: without it the event-backed routes (`Route.EventStore`), catalog declarations and settings answer 409 `event_store_required`.
 - User-facing records soft-delete: `deleted_at`, and reads filter `deleted_at IS NULL`.
   Hard deletes only for privacy erasure and derived or short-lived rows.
 - Abuse state (rate limits, lockouts, captcha, card-testing counts, replay ids) and
@@ -280,7 +286,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 ## Incidents
 - Every problem OpenRails sees is an `incidents` row (merchant, or deployment when `merchant_id` is NULL) with its `incident_items`; `internal/incidents` registers every type with its severity, who resolves it and its fix. Raise with `incidents.Raise`, clear items with `incidents.Clear*`; no other writer touches the tables.
 - Operators hear of incidents only as notices through `notify.Publisher` (`incidents.Inbox`); OpenRails sends no alert email or webhook. Add a type only when someone acts on it, and merge types that differ only in label.
-- A person acts on an incident only through its type's actions (`POST /v1/merchant/incidents/{id}/actions/{action}`, `incidents.Spec` names each one's permission pair): each re-checks its facts at the provider first (`incident_facts_moved`), runs its provider work through `provider_intents`, and records who approved it on the item, which clears when that work completes. A correction that adopts what a provider states is applied where it is found and raises no incident; there are no proposals.
+- A person acts on an incident only through its type's actions (`POST /v1/incidents/{id}/actions/{action}`, `incidents.Spec` names each one's permission pair): each re-checks its facts at the provider first (`incident_facts_moved`), runs its provider work through `provider_intents`, and records who approved it on the item, which clears when that work completes. A correction that adopts what a provider states is applied where it is found and raises no incident; there are no proposals.
 
 ## Engineering rules
 - Background work scales with activity, not records: watermarks, indexed due work and
@@ -313,9 +319,10 @@ through `host-four`; these are placeholders, not customer or repository names.
 
 ## Tests
 - The suite is `critical/`: named end-to-end scenarios over real PostgreSQL, Redis, Vault and ClickHouse (`OPENRAILS_CRITICAL_DSN`, `_REDIS_URL`, `_VAULT_ADDR`, `_VAULT_TOKEN`, `_CLICKHOUSE_ADDR`, all owned and disposable; each world creates its own PostgreSQL schema and ClickHouse database). The `t.Run` name is the registry: `t.Run("OR-J04-S12/what-it-proves", …)` directly under a Test is scenario OR-J04-S12, at one call site and nowhere else (no table of ids), and the literal `t.Run` names beneath it must each run and pass once. `go -C tools run ./critical next J04` names a new scenario's id, past every origin branch's; `critical scenarios -base REF` lists the ids the checkout adds and removes. `go -C tools run ./critical -case OR-Jxx-Syy` (or `-journey Jxx`) runs a selection against disposable services (`OPENRAILS_CRITICAL_*`); CI runs them all in shards (`-shard K/N`, the test binary prebuilt: `-binary FILE`), and `critical prove` checks the shards' reports together. A `Validate` dispatch with `critical: "J24 OR-J04-S80"` runs only those in CI, on one runner, and qualifies nothing.
-- A full run's `Critical coverage` job uploads the shard balance it measured; `go -C tools run ./critical durations -run RUN` writes it to `critical/durations.json` to commit (`durations REPORT...` keeps each test's longest pass among the reports). A test missing from it weighs its scenarios at the measured seconds per scenario. Each test's measurement also sets its watchdog limit, three times it and at least 2m (10m unmeasured): the runner stops a top-level test past its limit with SIGQUIT, so the log has its goroutine dump, fails it and runs the shard's remaining tests.
-- A behaviour change gets a scenario that fails first, and sweeps `critical/` for the codes,
-  constants and statuses it changed. Green-in-my-package is not green.
+- A full run's `Critical coverage` job uploads the shard balance it measured; `go -C tools run ./critical durations -run RUN` writes it to `critical/durations.json` to commit (`durations REPORT...` keeps each test's longest pass among the reports), and `critical shards N` prints the plan it balances. A test whose parent runs past about 3 minutes is split into parents scheduled on their own. A test missing from it weighs its scenarios at the measured seconds per scenario. Each test's measurement also sets its watchdog limit, three times it and at least 2m (10m unmeasured): the runner stops a top-level test past its limit with SIGQUIT, so the log has its goroutine dump, fails it and runs the shard's remaining tests.
+- Behaviour is tested by `critical/` scenarios where one earns its keep; no scenario is
+  required per change and none has to be shown failing first (owner, 2026-12-05). A change
+  sweeps `critical/` for the codes, constants and statuses it changed. Green-in-my-package is not green.
 - A world's clock starts at the wall and only moves forward (`advanceTo`, `nextMonthStart`, `nextLocalMidnight`, `nextZoneShift`); a scenario about the past passes past times through the API that takes them. `behindWall(by, reason)` is the one escape, for a store that judges on its own clock. Its fakes read the world's clock.
 - Compare meanings: `same` (instants inside values compare as instants), `sameInstant`, `sameMoney`; the `testequal` analyzer refuses testify's `Equal`/`NotEqual`/`Exactly` on a value holding a `time.Time` or on two types, and `go -C tools run ./lint -fix -testequal` rewrites them. Wait with `eventually`, `holds` and `await`, which check on the test's own goroutine: testify's `Eventually` and `Never` return while a check may still run past the test, and the `eventually` analyzer refuses them in `critical/`.
 - A test that needs PostgreSQL, Redis, Vault or a fixture process is tagged `integration`, like
@@ -323,4 +330,4 @@ through `host-four`; these are placeholders, not customer or repository names.
   `task check:vet` (`go -C tools run ./lint`: go vet and OpenRails' analyzers, each module,
   every build tag) and `task check:unit` (each module's untagged tests).
 - CI also runs the shared injected-code scan, `open-rails/helpers`' `injection-scan.yml` pinned by commit; it has no local copy.
-- Static checks: `task check:guards`, `go -C tools run ./lint`, `sqlc vet` and `go -C tools run ./contracts`. A lint rule that takes exceptions (`clock`, `connection`, `pull`, `session`, `testequal`) takes them inline, `//openrails:<rule> <reason>` at the end of the line. `go -C tools run ./contracts lint` (in guards) checks the Go API's conventions; it has no baseline left, so any new finding fails. `contracts docs` checks the documentation, `contracts released` that released migrations are unchanged, `contracts sqlc-db` makes the database `sqlc vet` prepares against and `contracts proof -ref REV` proves a migration squash. `go -C server test ./internal/hostconfig -run TestExamples -update` rewrites `.env.example` and `merchant.example.yaml`.
+- Static checks: `task check:guards`, `go -C tools run ./lint`, `sqlc vet` and `go -C tools run ./contracts`. A lint rule that takes exceptions (`clock`, `connection`, `pull`, `session`, `testequal`) takes them inline, `//openrails:<rule> <reason>` at the end of the line. `go -C tools run ./contracts lint` (in guards) checks the Go API's conventions; it has no baseline left, so any new finding fails. `contracts docs` checks the documentation, `contracts released` that released migrations are unchanged, `contracts upgrade` that they upgrade in place to a fresh build, `contracts sqlc-db` makes the database `sqlc vet` prepares against and `contracts proof -ref REV` proves a migration squash. `go -C server test ./internal/hostconfig -run TestExamples -update` rewrites `.env.example` and `config/merchant.example.yaml`.

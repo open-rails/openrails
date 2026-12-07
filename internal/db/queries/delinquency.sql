@@ -25,15 +25,6 @@ WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
   AND o.due_at < sqlc.arg(at)::timestamptz
 ORDER BY o.customer_id, o.currency, o.due_at, o.id;
 
--- name: ListCustomerPolicyInputs :many
--- What sets each named customer's billing policy in its currency, settings
--- or not: its tiers.
-SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, a.assigned_tier, a.earned_tier,
-    (a.earned_tier IS NULL AND a.tier_next_at IS NOT NULL)::boolean AS tier_waiting
-FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(currencies)::text[]) AS k (customer_id, currency)
-JOIN billing.customers c ON c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = k.customer_id
-LEFT JOIN billing.receivables a ON a.merchant_id = c.merchant_id AND a.customer_id = c.id AND a.currency = k.currency;
-
 -- name: ListOverdueUsageMerchants :many
 -- CROSS-MERCHANT: the merchants owed an open usage invoice past its due date.
 SELECT m.id FROM billing.merchants m
@@ -53,3 +44,18 @@ JOIN billing.invoices o ON o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.sta
   AND o.due_at > w.lo AND o.due_at <= w.hi
 WHERE o.origin = 'usage' AND o.amount_paid < o.total
 ORDER BY o.customer_id, o.currency;
+
+-- name: ListCustomerDelinquencyTerms :many
+-- The named customers' own delinquency grace and floor, by currency.
+SELECT customer_id, currency, delinquency_grace_days, delinquency_floor
+FROM billing.receivables
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND (delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL)
+ORDER BY customer_id, currency;
+
+-- name: ListDelinquencyGraceDays :many
+-- Every grace a customer of the merchant has of its own.
+SELECT DISTINCT delinquency_grace_days::int AS grace_days
+FROM billing.receivables
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND delinquency_grace_days IS NOT NULL
+ORDER BY 1;

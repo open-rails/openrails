@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -38,6 +39,37 @@ func (e *ProbeLimitedError) Error() string {
 	return fmt.Sprintf("ccbill credential probe: CCBill refused this login within the hour, or it is being probed; probe again after %s", e.Until.UTC().Format(time.RFC3339))
 }
 
+// BackoffUntil reports when the login's probe hold opens.
+func (e *ProbeLimitedError) BackoffUntil() time.Time { return e.Until }
+
+// AuthLockoutError is returned when a CCBill login's shared auth-failure
+// circuit breaker is open (either tripped by this call or blocking a call
+// before hitting the wire), preventing CCBill's 1-hour -12 account lockout.
+// It wraps ErrDataLinkAuth and implements BackoffUntil so background readers
+// pause cleanly until Until.
+type AuthLockoutError struct {
+	Until time.Time
+	Wait  time.Duration
+	Cause error
+}
+
+func (e *AuthLockoutError) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf("%s (login backoff until %s)", e.Cause.Error(), e.Until.UTC().Format(time.RFC3339))
+	}
+	return fmt.Sprintf("%v: login backoff until %s", ErrDataLinkAuth, e.Until.UTC().Format(time.RFC3339))
+}
+
+func (e *AuthLockoutError) Unwrap() error {
+	if e.Cause != nil {
+		return e.Cause
+	}
+	return ErrDataLinkAuth
+}
+
+// BackoffUntil reports when the login's auth-failure cooldown opens.
+func (e *AuthLockoutError) BackoffUntil() time.Time { return e.Until }
+
 // probeRefusals are the subscription-management answers that refuse the
 // login (CCBill API Guide, "Success and Error Codes").
 var probeRefusals = map[string]string{
@@ -65,20 +97,10 @@ func (c *DataLinkClient) ProbeCredentials(ctx context.Context) error {
 	if err := c.ValidateConfig(); err != nil {
 		return err
 	}
+	if first, wait, locked := c.authLockout(ctx); locked {
+		return &ProbeLimitedError{Until: first, Wait: wait}
+	}
 	slots, now, login := c.slots(), c.now(), c.probeLogin()
-	refused := make([]string, ProbeFailures)
-	held, first := 0, time.Time{}
-	for i := range refused {
-		refused[i] = fmt.Sprintf("%s:refused:%d", login, i)
-		if until, ok := slots.Opens(ctx, refused[i], now); ok {
-			if held++; first.IsZero() || until.Before(first) {
-				first = until
-			}
-		}
-	}
-	if held == ProbeFailures {
-		return &ProbeLimitedError{Until: first, Wait: first.Sub(now)}
-	}
 	lease := login + ":lease"
 	if until, open := slots.Claim(ctx, lease, now, now.Add(ProbeTimeout)); !open {
 		return &ProbeLimitedError{Until: until, Wait: until.Sub(now)}
@@ -87,22 +109,91 @@ func (c *DataLinkClient) ProbeCredentials(ctx context.Context) error {
 	probeCtx, cancel := context.WithTimeout(ctx, ProbeTimeout)
 	defer cancel()
 	err := c.authenticate(probeCtx)
-	if errors.Is(err, ErrDataLinkAuth) {
-		at, record := c.now(), context.WithoutCancel(ctx)
-		for _, key := range refused {
-			if _, taken := slots.Claim(record, key, at, at.Add(ProbeInterval)); taken {
-				break
-			}
-		}
+	var lockout *AuthLockoutError
+	if errors.As(err, &lockout) && lockout.Cause == nil {
+		return &ProbeLimitedError{Until: lockout.Until, Wait: lockout.Wait}
 	}
 	return err
 }
 
 // probeLogin is the slot key of the client's login: its account and a digest
-// of its username, which is a credential.
+// of its username, which is a credential. Non-default endpoints (fixtures/tests)
+// include their normalized host so separate test servers remain isolated.
 func (c *DataLinkClient) probeLogin() string {
 	sum := sha256.Sum256([]byte(c.Username))
-	return "ccbill:probe:" + c.ClientAccNum + ":" + hex.EncodeToString(sum[:8])
+	key := "ccbill:probe:" + c.ClientAccNum + ":" + hex.EncodeToString(sum[:8])
+	if c.BaseURL != "" && c.BaseURL != defaultDataLinkBaseURL {
+		host := c.BaseURL
+		if u, err := url.Parse(host); err == nil && u.Host != "" {
+			host = u.Host
+		}
+		key += ":" + strings.ToLower(host)
+	}
+	return key
+}
+
+func (c *DataLinkClient) authRefusalKeys() []string {
+	login := c.probeLogin()
+	keys := make([]string, ProbeFailures)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("%s:refused:%d", login, i)
+	}
+	return keys
+}
+
+// authLockout reports whether this login has exhausted its ProbeFailures
+// auth-refusal budget within ProbeInterval.
+func (c *DataLinkClient) authLockout(ctx context.Context) (time.Time, time.Duration, bool) {
+	slots, now := c.slots(), c.now()
+	held, first := 0, time.Time{}
+	for _, key := range c.authRefusalKeys() {
+		if until, ok := slots.Opens(ctx, key, now); ok {
+			held++
+			if first.IsZero() || until.Before(first) {
+				first = until
+			}
+		}
+	}
+	if held == ProbeFailures {
+		return first, first.Sub(now), true
+	}
+	return time.Time{}, 0, false
+}
+
+// recordAuthFailure records an explicit CCBill auth refusal against this
+// login's shared ProbeFailures budget. When immediate is true (e.g. CCBill
+// already returned -12), all remaining refusal slots are claimed at once so
+// subsequent calls back off immediately.
+func (c *DataLinkClient) recordAuthFailure(ctx context.Context, immediate bool) (time.Time, time.Duration, bool) {
+	slots, at := c.slots(), c.now()
+	record := context.WithoutCancel(ctx)
+	until := at.Add(ProbeInterval)
+	keys := c.authRefusalKeys()
+	for _, key := range keys {
+		if _, taken := slots.Claim(record, key, at, until); taken && !immediate {
+			break
+		}
+	}
+	held, first := 0, time.Time{}
+	for _, key := range keys {
+		if opens, ok := slots.Opens(record, key, at); ok {
+			held++
+			if first.IsZero() || opens.Before(first) {
+				first = opens
+			}
+		}
+	}
+	if held == ProbeFailures {
+		return first, first.Sub(at), true
+	}
+	return time.Time{}, 0, false
+}
+
+func (c *DataLinkClient) recordAndWrapAuthFailure(ctx context.Context, err error, immediate bool) error {
+	if until, wait, tripped := c.recordAuthFailure(ctx, immediate); tripped {
+		return &AuthLockoutError{Until: until, Wait: wait, Cause: err}
+	}
+	return err
 }
 
 func (c *DataLinkClient) authenticate(ctx context.Context) error {
@@ -125,6 +216,7 @@ func (c *DataLinkClient) authenticate(ctx context.Context) error {
 	case code == "-3" || code == "-4":
 		return nil
 	case probeRefusals[code] != "":
+		c.recordAuthFailure(ctx, code == "-12")
 		return fmt.Errorf("ccbill credential probe: %w: results=%s: %s", ErrDataLinkAuth, code, probeRefusals[code])
 	case code == "-7":
 		return fmt.Errorf("ccbill credential probe: %w: results=-7: an internal error, or a refused login", ErrDataLinkIndeterminate)

@@ -11,18 +11,25 @@ import (
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/metering"
 )
 
 // Usage stream timing. None is a setting: the bound holds for any value, and only
 // speed depends on them.
 const (
 	// SyncInterval is how often an active gate syncs its stream.
-	SyncInterval = time.Second
+	SyncInterval = metering.SyncInterval
 	// StreamLifetime is how long a stream stays live without a sync, and
 	// its holds with it.
 	StreamLifetime = admissionstate.Lease
 	// SyncTimeout bounds one sync's transaction.
 	SyncTimeout = 5 * time.Second
+)
+
+// Compile-time check that metering.StreamLifetime stays equal to admissionstate.Lease.
+const (
+	_ uint = uint(metering.StreamLifetime - admissionstate.Lease)
+	_ uint = uint(admissionstate.Lease - metering.StreamLifetime)
 )
 
 // StreamLiveSince is the oldest last sync of a stream readers count live at
@@ -50,19 +57,23 @@ func (c Claim) Throttle() bool { return !c.Rated && IsThrottle(c.UsagePeriod) }
 
 // MaxCounterSeconds is the longest fixed window counted in the admission
 // store: a day.
-const MaxCounterSeconds = 24 * 60 * 60
+const MaxCounterSeconds = metering.MaxCounterSeconds
 
 // IsThrottle reports a usage period a named-meter allowance counts in the
-// admission store: rolling, rate, or a calendar window of a day or less.
+// admission store: rolling, rate, or a fixed window of a day or less.
 func IsThrottle(r catalog.UsagePeriod) bool {
-	return r.Rolling() || r.Rate() ||
-		r.Kind == catalog.PeriodFixed && r.Anchor == catalog.AnchorCalendar && r.Seconds() > 0 && r.Seconds() <= MaxCounterSeconds
+	return metering.IsThrottle(r)
 }
 
-// Counter is where a counter of meter with usage period r counts: the
-// allowances of one meter and usage period count alike.
-func Counter(meter string, r catalog.UsagePeriod) admissionstate.Throttle {
-	return admissionstate.Throttle{Meter: meter, Rate: r.Rate(), Fixed: r.Kind == catalog.PeriodFixed, WindowSeconds: r.Seconds()}
+// Counter is where customer's counter of meter with usage period r counts:
+// the allowances of one meter and usage period count alike, a fixed window
+// shifted by the customer's phase.
+func Counter(meter string, r catalog.UsagePeriod, customer uuid.UUID) admissionstate.Throttle {
+	t := admissionstate.Throttle{Meter: meter, Rate: r.Rate(), Fixed: r.Kind == catalog.PeriodFixed, WindowSeconds: r.Seconds()}
+	if t.Fixed {
+		t.PhaseSeconds = int64(PhaseOf(customer).Offset(int64(t.WindowSeconds)) / time.Second)
+	}
+	return t
 }
 
 // Standing holds the capacity, settled usage and live holds of an allowance window.
@@ -145,7 +156,7 @@ func (h Holder) level(ctx context.Context, c Claim) (admissionstate.Level, error
 		return admissionstate.Level{}, nil
 	}
 	read, err := h.Admission.Read(ctx, h.Now, []admissionstate.ReadRequest{{Merchant: h.MerchantID, Customer: h.CustomerID,
-		Throttles: []admissionstate.Throttle{Counter(c.Meter, c.UsagePeriod)}, Capacities: []int64{c.Capacity}}})
+		Throttles: []admissionstate.Throttle{Counter(c.Meter, c.UsagePeriod, h.CustomerID)}, Capacities: []int64{c.Capacity}}})
 	if err != nil {
 		return admissionstate.Level{}, err
 	}
@@ -163,7 +174,7 @@ func (h Holder) Standing(ctx context.Context, c Claim) (Standing, error) {
 func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 	s := Standing{Capacity: c.Capacity}
 	if c.Throttle() {
-		// Its counter counts usage as its sync commits: nothing is held.
+		// Its counter counts usage as the event store takes it: nothing is held.
 		l, err := h.level(ctx, c)
 		s.Settled = l.Used
 		return s, err

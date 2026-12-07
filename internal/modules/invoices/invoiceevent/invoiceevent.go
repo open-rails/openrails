@@ -15,20 +15,23 @@ import (
 
 // Enqueue records one invoice transition as a host event; invoice is the row as
 // the transition leaves it.
-func Enqueue(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, data billing.InvoiceHostEvent) error {
+func Enqueue(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoice, kind string, at time.Time, data hostevents.Invoice) error {
 	data.InvoiceID = billing.InvoiceID(invoice.ID)
 	data.CustomerID = billing.CustomerID(invoice.CustomerID)
 	data.Status = billing.InvoiceStatus(invoice.Status)
 	data.PaymentStatus = billing.PaymentIntentStatus(invoice.PaymentStatus)
 	data.Amount = invoice.Total
 	data.Currency = catalog.Currency(invoice.Currency)
+	if data.Number == nil && invoice.Number != nil {
+		data.Number = invoice.Number
+	}
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
 	dedupe := kind + ":" + invoice.ID.String()
-	if invoice.OperationID != nil && (kind == "invoice.requires_action" || kind == "invoice.payment_failed") {
-		dedupe += ":" + invoice.OperationID.String()
+	if invoice.CollectionID != nil && (kind == "invoice.requires_action" || kind == "invoice.payment_failed") {
+		dedupe += ":" + invoice.CollectionID.String()
 	}
 	err = hostevents.Record(ctx, q, hostevents.Fact{MerchantID: invoice.MerchantID, EventType: kind, SubjectType: "invoice", SubjectID: invoice.ID,
 		Amount: &invoice.Total, Currency: &invoice.Currency, OccurredAt: at, Data: raw, DedupeKey: dedupe})

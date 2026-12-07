@@ -79,7 +79,7 @@ FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid
   AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND (s.status IN ('unverified', 'past_due', 'awaiting_method')
-       OR (s.status = 'active'
+       OR (s.status = 'active' AND NOT s.cancel_at_period_end
            AND ((s.rail = 'nmi' AND s.current_period_ends_at < $3::timestamptz)
                 OR (s.rail <> 'nmi' AND s.current_period_ends_at < $4::timestamptz))))
   AND (COALESCE(s.current_period_ends_at, '0001-01-01 00:00:00+00'::timestamptz), s.id) > ($5::timestamptz, $6::uuid)
@@ -137,12 +137,16 @@ func (q *Queries) ListCatchUpSubscriptions(ctx context.Context, arg ListCatchUpS
 const listPSPAwaiting = `-- name: ListPSPAwaiting :many
 SELECT s.psp_id, m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS mrr
 FROM billing.subscriptions s
-JOIN (SELECT DISTINCT ON (l.subscription_id) l.subscription_id, l.currency, l.mrr
-      FROM billing.mrr_log l WHERE l.merchant_id = $1::uuid AND l.kind = 'level'
-      ORDER BY l.subscription_id, l.occurred_at DESC, l.id DESC) m ON m.subscription_id = s.id
+JOIN (SELECT x.subscription_id,
+             (array_agg(x.currency ORDER BY (x.mrr > 0) DESC, x.subscription_item_id))[1] AS currency,
+             sum(x.mrr)::bigint AS mrr
+      FROM (SELECT DISTINCT ON (l.subscription_id, l.subscription_item_id) l.subscription_id, l.subscription_item_id, l.currency, l.mrr
+            FROM billing.mrr_log l WHERE l.merchant_id = $1::uuid AND l.kind = 'level'
+            ORDER BY l.subscription_id, l.subscription_item_id, l.occurred_at DESC, l.id DESC) x
+      GROUP BY x.subscription_id) m ON m.subscription_id = s.id
 WHERE s.merchant_id = $1::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND m.mrr > 0
   AND ((s.status = 'unverified' AND s.unverified_reason = 'awaiting_provider')
-       OR (s.status = 'active' AND s.current_period_ends_at <= $2::timestamptz
+       OR (s.status = 'active' AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= $2::timestamptz
            AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)))
 GROUP BY s.psp_id, m.currency
 ORDER BY s.psp_id, m.currency
@@ -439,7 +443,7 @@ UPDATE billing.subscriptions
 SET unverified_reason = 'unconfirmed', row_version = row_version + 1, updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = ANY($3::uuid[])
   AND status = 'unverified' AND unverified_reason = 'awaiting_provider' AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type MarkSubscriptionsUnconfirmedParams struct {
@@ -508,6 +512,8 @@ func (q *Queries) MarkSubscriptionsUnconfirmed(ctx context.Context, arg MarkSubs
 			&i.PendingEffectiveAt,
 			&i.PendingAt,
 			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -571,7 +577,7 @@ SELECT
         AND a.attempted_at > $3::timestamptz AND a.attempted_at <= $4::timestamptz)::bigint AS failed,
     (SELECT count(*) FROM billing.subscriptions s
       WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.deleted_at IS NULL
-        AND s.status = 'canceled' AND s.canceled_at > $3::timestamptz AND s.canceled_at <= $4::timestamptz)::bigint AS canceled,
+        AND (s.status = 'canceled' OR s.cancel_at_period_end) AND s.canceled_at > $3::timestamptz AND s.canceled_at <= $4::timestamptz)::bigint AS canceled,
     (SELECT count(*) FROM billing.subscriptions s
       WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.deleted_at IS NULL
         AND s.status = 'unverified')::bigint AS unconfirmed

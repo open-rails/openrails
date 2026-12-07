@@ -30,7 +30,8 @@ type Plan struct {
 	Normal       []MerchantPlan `json:"normal"`
 	CustomerRate float64        `json:"customer_rate"`
 
-	// A request costs Units[0]..Units[1] units at UnitPrice micros a unit.
+	// A request costs Units[0]..Units[1] units at UnitPrice native units of
+	// loadCurrency a unit.
 	Units     [2]int64 `json:"units"`
 	UnitPrice int64    `json:"unit_price"`
 	// A ticket stays open WorkMeanMS on average (exponential), LongShare of

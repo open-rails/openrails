@@ -27,12 +27,16 @@ func InMerchantUnit(code string) bool { return currency.IsUnitCode(code) }
 // customer's balance in that unit, then settles it: each line draws the live
 // grants, soonest expiry first, one spend per grant at (order, order_line, line),
 // naming the invoice; the line's revenue is its grants' money at each grant's
-// rate. The customer's usage and running charges post first, lapsed grants
-// expiring in turn, so grants are spent in time order.
+// rate. The customer's credit allowances issue the window now falls in, and
+// its usage and running charges post first, lapsed grants expiring in turn,
+// so grants are spent in time order.
 func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice) (Outcome, error) {
 	q := d.Gen(ctx)
 	now := s.now()
 	grants := ledger.NewBook(q, invoice.MerchantID, s.now)
+	if err := grants.IssueCredit(ctx, invoice.CustomerID, invoice.Currency, true); err != nil {
+		return "", err
+	}
 	if _, err := grants.SettleRunningCharges(ctx, invoice.CustomerID, invoice.Currency, now); err != nil {
 		return "", err
 	}
@@ -40,16 +44,20 @@ func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice
 	if err != nil {
 		return "", err
 	}
-	if available < invoice.Total {
+	if invoice.CreditedAmount > 0 {
+		return "", fmt.Errorf("cannot pay credited invoice %s from the balance", invoice.ID)
+	}
+	if available < invoice.AmountDue() {
 		return "", ErrBalanceShort
 	}
 	for _, line := range invoice.Lines {
-		if line.Amount == 0 {
+		net := line.Amount - line.DiscountAmount
+		if net <= 0 {
 			continue
 		}
 		coord := ledger.Coord{Operation: ledger.OpInvoice, Source: "order_line", SourceID: line.ID.String()}
 		into := &ledger.SpendLine{Invoice: invoice.ID, InvoiceLine: line.ID, Product: line.ProductID}
-		if _, err := grants.SpendInto(ctx, invoice.CustomerID, invoice.Currency, line.Amount, invoice.CustomerID.String(), "order", coord, into); err != nil {
+		if _, err := grants.SpendInto(ctx, invoice.CustomerID, invoice.Currency, net, invoice.CustomerID.String(), "order", coord, into); err != nil {
 			if errors.Is(err, ledger.ErrInsufficientCredits) {
 				return "", ErrBalanceShort
 			}

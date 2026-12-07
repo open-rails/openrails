@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +17,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -84,31 +83,6 @@ func destinationRead(t *testing.T, w *world, client *openrails.Client) {
 		" SET read_at = $2, stale_since = NULL, notified_at = NULL, failing_since = NULL, failed_at = NULL, failure = NULL WHERE merchant_id = $1 AND custodian_id IS NULL",
 		client.MerchantID().UUID(), w.clock.Now().UTC())
 	require.NoError(t, err)
-}
-
-// recoveryRate is at_risk_recovery_rate over window per currency.
-func recoveryRate(t *testing.T, client *openrails.Client, window *billing.MetricsRange) map[string]float64 {
-	t.Helper()
-	out := map[string]float64{}
-	for _, row := range metricTable(t, client, billing.QueryMetricsParams{Measures: []string{"at_risk_recovery_rate"}, Range: window}) {
-		var rate float64
-		switch v := row["at_risk_recovery_rate"].(type) {
-		case nil:
-			continue
-		case float64:
-			rate = v
-		case json.Number:
-			f, err := v.Float64()
-			require.NoError(t, err)
-			rate = f
-		default:
-			f, err := strconv.ParseFloat(fmt.Sprint(v), 64)
-			require.NoError(t, err)
-			rate = f
-		}
-		out[fmt.Sprint(row["currency"])] = rate
-	}
-	return out
 }
 
 // saveExpiringCard is v.saveCard with the card's expiry.
@@ -270,7 +244,6 @@ func TestMRRRisk(t *testing.T) {
 		require.False(t, voluntary, "exhausted dunning is involuntary churn")
 		window := riskWindow(began, a.clock.Now().Add(time.Second))
 		require.Empty(t, atRiskMRR(t, a.alpha, window))
-		require.Equal(t, map[string]float64{"USD": 0.5}, recoveryRate(t, a.alpha, window), "one case recovered, one churned, of the same MRR")
 	})
 
 	t.Run("OR-J42-S12/a-non-retryable-decline-needs-a-payment-method-a-card-update-moves-it-to-past-due-then-paid", func(t *testing.T) {
@@ -397,7 +370,7 @@ func TestMRRRisk(t *testing.T) {
 		require.NotEmpty(t, atRiskMRR(t, a.alpha, at, "risk_reason"))
 		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID), "delinquent keeps no case")
 
-		_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-cleared"})
+		_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(30_000_000), TransactionID: "bank-cleared"})
 		require.NoError(t, err)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.False(t, usageInvoiceOf(t, a, customer).Usage.Delinquent)
@@ -435,8 +408,7 @@ func TestMRRRisk(t *testing.T) {
 			require.True(t, closed.Equal(end), "churned at the end, %s: %s", closed, why)
 			require.NotNil(t, voluntary, why)
 			require.True(t, *voluntary, "the customer's cancel is voluntary churn: %s", why)
-			require.Equal(t, map[string]int64{"USD": 9_000_000}, atRiskMRR(t, tw.alpha, riskWindow(began, tw.clock.Now().Add(time.Second))), why)
-			require.Empty(t, recoveryRate(t, tw.alpha, riskWindow(began, tw.clock.Now().Add(time.Second))), "no case has closed yet: %s", why)
+			require.Equal(t, map[string]int64{"USD": amount("9 USD")}, atRiskMRR(t, tw.alpha, riskWindow(began, tw.clock.Now().Add(time.Second))), why)
 		}
 		atRisk("as the cancel wrote it")
 
@@ -461,7 +433,6 @@ func TestMRRRisk(t *testing.T) {
 		require.Equal(t, []string{"past_due churned [past_due]"}, riskCases(t, tw.world, tw.alpha, sub))
 		window := riskWindow(began, tw.clock.Now())
 		require.Empty(t, atRiskMRR(t, tw.alpha, window))
-		require.Equal(t, map[string]float64{"USD": 0}, recoveryRate(t, tw.alpha, window), "one case, churned")
 	})
 
 	t.Run("OR-J42-S18/a-new-default-card-expiring-before-renewal-puts-a-subscription-following-it-at-risk-at-once-never-an-nmi-schedule", func(t *testing.T) {
@@ -519,17 +490,14 @@ func TestMRRRisk(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &changed))
 		require.Equal(t, "succeeded", changed.Status, string(raw))
 		require.NotNil(t, changed.SubscriptionID)
-		require.NotEqual(t, sub.ID, *changed.SubscriptionID)
+		require.Equal(t, sub.ID, *changed.SubscriptionID, "the engine mutates the subscription in place")
 
-		require.Nil(t, mrrRiskOf(t, a.alpha, sub.ID), "the replaced subscription adds no MRR")
-		moved := mrrRiskOf(t, a.alpha, *changed.SubscriptionID)
-		require.NotNil(t, moved, "the replacement charges the same card")
+		moved := mrrRiskOf(t, a.alpha, sub.ID)
+		require.NotNil(t, moved, "the upgraded subscription charges the same card")
 		require.Equal(t, []billing.MRRRiskReason{billing.MRRRiskCardExpiring}, moved.Reasons)
 		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID))
-		require.Empty(t, riskCases(t, a.world, a.alpha, *changed.SubscriptionID))
 		window := riskWindow(boundary.Add(-24*time.Hour), a.clock.Now().Add(time.Second))
 		require.Equal(t, map[string]int64{"USD": dailyTwentyMRR}, atRiskMRR(t, a.alpha, window))
-		require.Empty(t, recoveryRate(t, a.alpha, window))
 	})
 
 	t.Run("OR-J42-S21/a-restore-carries-the-open-case-and-its-episodes-and-reads-the-same-at-risk-mrr", func(t *testing.T) {
@@ -631,7 +599,7 @@ func TestMRRRisk(t *testing.T) {
 		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID), "read from state, it keeps no case")
 
 		// Only the renewal of its current period counts.
-		intentsTable := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		intentsTable := pgx.Identifier{a.schema, "actions"}.Sanitize()
 		var original []byte
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+intentsTable+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), row.ID).Scan(&original))
 		_, err = a.pool.Exec(t.Context(), "UPDATE "+intentsTable+" SET payload = jsonb_set(payload, '{previous_period_end}', to_jsonb($3::timestamptz)) WHERE merchant_id = $1 AND id = $2",
@@ -647,7 +615,7 @@ func TestMRRRisk(t *testing.T) {
 
 		// Verification settles it charged: healthy.
 		p.core.QueryUnavailable(false)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			var err error
 			row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)

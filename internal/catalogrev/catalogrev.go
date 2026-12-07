@@ -102,13 +102,17 @@ func TierGroupMoved(ctx context.Context, q *gen.Queries, merchantID, productID u
 		return ErrTierGroupInFlight
 	}
 	ids, err := q.ListProductSubscriptionIDs(ctx, gen.ListProductSubscriptionIDsParams{MerchantID: merchantID, ProductID: productID})
-	if err != nil || len(ids) == 0 {
+	if err != nil {
 		return err
 	}
-	_, err = subscriptionlog.Write(ctx, q, merchantID, ids, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.SetSubscriptionsTierGroup(ctx, gen.SetSubscriptionsTierGroupParams{MerchantID: merchantID, ProductID: productID, Ids: ids, TierGroup: group})
-	})
-	return err
+	if len(ids) > 0 {
+		if _, err = subscriptionlog.Write(ctx, q, merchantID, ids, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.SetSubscriptionsTierGroup(ctx, gen.SetSubscriptionsTierGroupParams{MerchantID: merchantID, ProductID: productID, Ids: ids, TierGroup: group})
+		}); err != nil {
+			return err
+		}
+	}
+	return q.SetSubscriptionItemsTierGroup(ctx, gen.SetSubscriptionItemsTierGroupParams{MerchantID: merchantID, ProductID: productID, TierGroup: group})
 }
 
 // ErrTierGroupInFlight refuses moving the tier group of a product a live

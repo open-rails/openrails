@@ -30,7 +30,7 @@ func eventsOf(t *testing.T, client *openrails.Client, kind string) []billing.Eve
 	t.Helper()
 	page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{kind}, Limit: 100})
 	require.NoError(t, err)
-	return page.Events
+	return page.Data
 }
 
 // usageInvoicesOf are the customer's issued usage invoices, by due date.
@@ -48,7 +48,7 @@ func usageInvoicesOf(t *testing.T, a *authorityWorld, customer billing.CustomerI
 // makes now, nil when admitted for it.
 func delinquencyRefusal(t *testing.T, a *authorityWorld, customer billing.CustomerID) *billing.Refusal {
 	t.Helper()
-	out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
+	out := syncUsage(t, a.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 	if r := out.AllowanceSets[0].Refusal; r != nil && r.DenyCode == billing.DenyDelinquentUnpaidInvoice {
 		return r
 	}
@@ -57,11 +57,7 @@ func delinquencyRefusal(t *testing.T, a *authorityWorld, customer billing.Custom
 
 func TestDelinquency(t *testing.T) {
 	t.Run("OR-J26-S67/grace-at-the-due-date-and-delinquent-at-the-grace-end-are-read-at-once-and-told-once-at-their-instants", func(t *testing.T) {
-		a, _, customer := usageBillingWorld(t, true, func(w *world) {
-			m := cfgMerchant(w.cfg, "alpha")
-			m.ArrearsGraceDays = ptr(2)
-			setCfgMerchant(&w.cfg, "alpha", m)
-		})
+		a, _, customer := usageBillingWorld(t, true, usdTerms(func(c *billing.UsageBillingCurrency) { c.DelinquencyGraceDays = ptr(2) }))
 		oneUsage(t, a.alpha, usageInput(customer, "owed-through-grace", 3))
 		a.clock.Advance(time.Second)
 		fleet := quietFleet(t, a.world)
@@ -91,23 +87,19 @@ func TestDelinquency(t *testing.T) {
 		require.True(t, entered[0].OccurredAt.Equal(graceEnds), "dated at the grace end: %s", entered[0].OccurredAt)
 		from, to = transitionOf(t, entered[0])
 		require.Equal(t, []string{"grace", "delinquent"}, []string{from, to})
-		require.Len(t, eventsOf(t, a.alpha, "account_delinquent"), 1, "the customer is told")
+		require.Len(t, loggedFacts(t, a.world, "account_delinquent"), 1, "the customer is told")
 
 		a.clock.Advance(time.Hour)
 		require.False(t, runPass(t, fleet))
 		require.Len(t, eventsOf(t, a.alpha, "delinquency.grace"), 1, "told once")
 		require.Len(t, eventsOf(t, a.alpha, "delinquency.entered"), 1, "told once")
-		require.Len(t, eventsOf(t, a.alpha, "account_delinquent"), 1, "told once")
+		require.Len(t, loggedFacts(t, a.world, "account_delinquent"), 1, "told once")
 	})
 
 	t.Run("OR-J26-S68", func(t *testing.T) {
 		for _, disposition := range []string{"paid", "waived", "uncollectible"} {
 			t.Run(disposition, func(t *testing.T) {
-				a, p, customer := usageBillingWorld(t, true, func(w *world) {
-					m := cfgMerchant(w.cfg, "alpha")
-					m.ArrearsGraceDays = ptr(2)
-					setCfgMerchant(&w.cfg, "alpha", m)
-				})
+				a, p, customer := usageBillingWorld(t, true, usdTerms(func(c *billing.UsageBillingCurrency) { c.DelinquencyGraceDays = ptr(2) }))
 				oneUsage(t, a.alpha, usageInput(customer, "settled-in-grace", 3))
 				a.clock.Advance(time.Second)
 				fleet := quietFleet(t, a.world)
@@ -118,7 +110,7 @@ func TestDelinquency(t *testing.T) {
 				var err error
 				switch disposition {
 				case "paid":
-					_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-in-grace"})
+					_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(30_000_000), TransactionID: "bank-in-grace"})
 				case "waived":
 					_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 				case "uncollectible":
@@ -134,7 +126,7 @@ func TestDelinquency(t *testing.T) {
 				require.Len(t, cleared, 1, "the change clears the customer")
 				from, to := transitionOf(t, cleared[0])
 				require.Equal(t, []string{"grace", "current"}, []string{from, to})
-				require.Empty(t, eventsOf(t, a.alpha, "account_delinquency_cleared"), "never delinquent, so not told of leaving it")
+				require.Empty(t, loggedFacts(t, a.world, "account_delinquency_cleared"), "never delinquent, so not told of leaving it")
 				require.Nil(t, delinquencyRefusal(t, a, customer))
 
 				require.False(t, runPass(t, fleet))
@@ -150,7 +142,7 @@ func TestDelinquency(t *testing.T) {
 		// No grace; the floor is $20, above the first invoice's $10.
 		a, _, customer := usageBillingWorld(t, true, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.UsageBilling.Currencies[0].DelinquencyFloor = ptr(int64(20_000_000))
+			m.UsageBilling.Currencies[0].DelinquencyFloor = ptr(decUSD(20_000_000))
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		start := a.clock.Now()
@@ -159,7 +151,7 @@ func TestDelinquency(t *testing.T) {
 		a.clock.Advance(13 * time.Hour)
 		runUsageDue(t, fleet)
 		first := oneUsageInvoice(t, a, customer)
-		require.EqualValues(t, 10_000_000, first.Total)
+		require.Equal(t, decUSD(10_000_000), first.Total)
 
 		a.clock.advanceTo(first.Usage.DueAt.Add(30 * time.Minute))
 		require.False(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "below the floor its grace end makes no one delinquent")
@@ -176,7 +168,7 @@ func TestDelinquency(t *testing.T) {
 		invoices := usageInvoicesOf(t, a, customer)
 		require.Len(t, invoices, 2)
 		second := invoices[1]
-		require.EqualValues(t, 30_000_000, second.Total)
+		require.Equal(t, decUSD(30_000_000), second.Total)
 		grace := eventsOf(t, a.alpha, "delinquency.grace")
 		require.Len(t, grace, 1)
 		require.True(t, grace[0].OccurredAt.Equal(first.Usage.DueAt), "dated at the first due date: %s", grace[0].OccurredAt)
@@ -194,7 +186,7 @@ func TestDelinquency(t *testing.T) {
 		require.Equal(t, []string{"grace", "delinquent"}, []string{from, to})
 
 		// Paying the second leaves the first below the floor: grace again.
-		_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: second.ID, Amount: 30_000_000, TransactionID: "second-paid"})
+		_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: second.ID, Amount: decUSD(30_000_000), TransactionID: "second-paid"})
 		require.NoError(t, err)
 		grace = eventsOf(t, a.alpha, "delinquency.grace")
 		require.Len(t, grace, 2)
@@ -203,7 +195,7 @@ func TestDelinquency(t *testing.T) {
 		require.False(t, usageInvoicesOf(t, a, customer)[0].Usage.Delinquent)
 		require.Nil(t, delinquencyRefusal(t, a, customer))
 
-		_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: first.ID, Amount: 10_000_000, TransactionID: "first-paid"})
+		_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: first.ID, Amount: decUSD(10_000_000), TransactionID: "first-paid"})
 		require.NoError(t, err)
 		cleared := eventsOf(t, a.alpha, "delinquency.cleared")
 		require.Len(t, cleared, 1)
@@ -215,7 +207,7 @@ func TestDelinquency(t *testing.T) {
 		require.Len(t, eventsOf(t, a.alpha, "delinquency.grace"), 2)
 		require.Len(t, eventsOf(t, a.alpha, "delinquency.entered"), 1)
 		require.Len(t, eventsOf(t, a.alpha, "delinquency.cleared"), 1)
-		require.Len(t, eventsOf(t, a.alpha, "account_delinquent"), 1)
+		require.Len(t, loggedFacts(t, a.world, "account_delinquent"), 1)
 		requireTypedHostFacts(t, eventLog(t, a.alpha))
 	})
 }

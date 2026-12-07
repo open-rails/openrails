@@ -35,6 +35,7 @@ type LocalSubscription struct {
 	CycleMonths                   int    // PriceID's calendar billing cycle in months, when set
 	ProductID                     uuid.UUID
 	Status                        string
+	CancelAtPeriodEnd             bool
 	Rail                          string
 	RailSubscriptionID            string
 	CustomerEmail                 string // the customer's, for identity matching
@@ -61,8 +62,12 @@ type LocalSubscription struct {
 }
 
 // IsLive reports whether the subscription occupies a "billing relationship
-// exists" state locally.
+// exists" state locally. A subscription with cancel_at_period_end set is no
+// longer renewing — its billing relationship is already scheduled to end.
 func (s *LocalSubscription) IsLive() bool {
+	if s.CancelAtPeriodEnd {
+		return false
+	}
 	switch s.Status {
 	case "active", "past_due", "pending":
 		return true
@@ -206,6 +211,7 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 			PriceCurrency:               models.DerefStr(row.PriceCurrency),
 			ProductID:                   row.ProductID,
 			Status:                      string(row.Status),
+			CancelAtPeriodEnd:           row.CancelAtPeriodEnd,
 			Rail:                        row.Rail,
 			CollectionPolicy:            models.CollectionPolicy(row.CollectionPolicy),
 			RailSubscriptionID:          models.DerefStr(row.RailSubscriptionID),

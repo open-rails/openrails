@@ -2,26 +2,18 @@ package models
 
 import (
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 )
 
 // MerchantConfiguration is a merchant's validated settings, as readers use
 // them (merchantconfig.Normalize).
 type MerchantConfiguration struct {
-	UsageBilling *billing.UsageBillingSettings `json:"usage_billing,omitempty"`
-	Profile      MerchantProfileConfiguration  `json:"profile,omitempty"`
+	UsageBilling *UsageBillingConfiguration   `json:"usage_billing,omitempty"`
+	Profile      MerchantProfileConfiguration `json:"profile,omitempty"`
 
 	// Usage billing settings: the billing period and collection knobs.
 	// Missing values use money service defaults.
 	BillingPeriodBoundary string `json:"billing_period_boundary,omitempty"`
-
-	// ArrearsGraceDays is how many days past a usage invoice's due_at a customer keeps
-	// before its debt is delinquent. Nil ⇒ delinquency.DefaultGraceDays; zero
-	// is a valid choice.
-	ArrearsGraceDays *int `json:"arrears_grace_days,omitempty"`
-
-	// DelegatedInvokerWastedSpendWindows are merchant-wide abuse cutoffs for
-	// delegated invokers. Missing or empty windows use the service default.
-	DelegatedInvokerWastedSpendWindows []BudgetWindowPolicy `json:"delegated_invoker_wasted_spend_windows,omitempty"`
 
 	// RepriceNoticeWindowDays is the minimum advance notice a price migration
 	// must give a subscriber whose cost per unit of time rises; equal or lower
@@ -65,6 +57,32 @@ type MerchantConfiguration struct {
 	// BillingFields are the billing details a new card needs, defaults
 	// filled in.
 	BillingFields billing.BillingFieldSettings `json:"billing_fields"`
+
+	// CheckoutFallbacks keeps backup PSPs out of payment_options until the
+	// primaries they stand in for are absent or hit their failure threshold.
+	CheckoutFallbacks map[string]billing.CheckoutFallback `json:"checkout_fallbacks,omitempty"`
+
+	// Tax configures tax calculation (none, manual tax_rates, or external
+	// TaxCalculator), defaults filled in.
+	Tax billing.TaxSettings `json:"tax"`
+}
+
+// UsageBillingConfiguration is a merchant's validated monthly/threshold usage
+// billing policy with all money amounts parsed into native currency units.
+type UsageBillingConfiguration struct {
+	BillingDay int                                 `json:"billing_day"`
+	Currencies []UsageBillingCurrencyConfiguration `json:"currencies"`
+}
+
+// UsageBillingCurrencyConfiguration is one registry currency's validated usage
+// billing policy in native units.
+type UsageBillingCurrencyConfiguration struct {
+	Currency             catalog.Currency `json:"currency"`
+	CreditLimit          int64            `json:"credit_limit"`
+	MinimumInvoiceAmount int64            `json:"minimum_invoice_amount"`
+	CollectionThreshold  *int64           `json:"collection_threshold,omitempty"`
+	DelinquencyGraceDays *int             `json:"delinquency_grace_days,omitempty"`
+	DelinquencyFloor     *int64           `json:"delinquency_floor,omitempty"`
 }
 
 // BalanceNoticeConfiguration is a merchant's validated default alert lines:

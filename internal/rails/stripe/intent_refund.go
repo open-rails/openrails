@@ -42,7 +42,7 @@ func NewRefundAdapter(d *db.DB, rails railresolve.Source, clock clockwork.Clock,
 func (*refundAdapter) Rail() string                { return string(models.RailStripe) }
 func (*refundAdapter) KeepRelevantAfterSend() bool { return false }
 
-func (a *refundAdapter) replaySafe(intent gen.BillingProviderIntent) bool {
+func (a *refundAdapter) replaySafe(intent gen.BillingAction) bool {
 	raw := intents.EvidenceString(intent, intents.RefundSentKey)
 	if raw == "" {
 		return true // never sent: Stripe holds no key to outlive
@@ -51,7 +51,7 @@ func (a *refundAdapter) replaySafe(intent gen.BillingProviderIntent) bool {
 	return err == nil && (intents.SubmissionHistory{First: first}).StripeReplaySafe(a.Clock.Now())
 }
 
-func (a *refundAdapter) BeforeFence(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload) (any, *intents.Outcome) {
+func (a *refundAdapter) BeforeFence(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload) (any, *intents.Outcome) {
 	if intent.Attempts > 1 && !a.replaySafe(intent) {
 		out := a.Verify(ctx, intent, p)
 		return nil, &out
@@ -74,7 +74,7 @@ func (a *refundAdapter) BeforeFence(ctx context.Context, intent gen.BillingProvi
 	return nil, nil
 }
 
-func (a *refundAdapter) Send(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, fence intents.SendFence, _ any) intents.Outcome {
+func (a *refundAdapter) Send(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, fence intents.SendFence, _ any) intents.Outcome {
 	// Another claim's fence: its key is sent again only while Stripe holds it,
 	// so the two are one refund; past that it is read back.
 	if !fence.First && !(intents.SubmissionHistory{First: fence.At}).StripeReplaySafe(a.Clock.Now()) {
@@ -135,7 +135,7 @@ func (a *refundAdapter) Send(ctx context.Context, intent gen.BillingProviderInte
 	return a.Settle(ctx, intent, p, result.ID, map[string]any{"refund_status": result.Status})
 }
 
-func (a *refundAdapter) Verify(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload) intents.Outcome {
+func (a *refundAdapter) Verify(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload) intents.Outcome {
 	// A captured successful receipt is exact: settle from it instead of
 	// depending on provider list visibility, whose miss would requeue the create
 	// after the provider's idempotency window may have lapsed. An unreadable
@@ -171,7 +171,7 @@ func (a *refundAdapter) Verify(ctx context.Context, intent gen.BillingProviderIn
 // a succeeded refund of the original charge for the reserved amount; a release
 // needs the replay window closed and Stripe listing no refund of the charge
 // that OpenRails has not recorded. It never sends the refund again.
-func (a *refundAdapter) Resolve(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, resolution intents.Resolution) (intents.Outcome, error) {
+func (a *refundAdapter) Resolve(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, resolution intents.Resolution) (intents.Outcome, error) {
 	ref, err := a.KnownReceipt(ctx, intent, p)
 	if err != nil {
 		return intents.Outcome{}, err
@@ -230,7 +230,7 @@ func (a *refundAdapter) Resolve(ctx context.Context, intent gen.BillingProviderI
 
 // unclaimedRefund refuses a receipt OpenRails already recorded, or one
 // another operation created (its idempotency key in the refund's metadata).
-func (a *refundAdapter) unclaimedRefund(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, re *RefundResult) error {
+func (a *refundAdapter) unclaimedRefund(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, re *RefundResult) error {
 	original, err := a.Payments().GetByID(ctx, p.OriginalPaymentID)
 	if err != nil {
 		return intents.RejectResolution("load original payment: %v", err)

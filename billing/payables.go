@@ -15,24 +15,32 @@ const MaxLines = 100
 // chose on a price whose customer picks it (a deposit, a top-up), within
 // its bounds; a fixed price takes none.
 type LineParams struct {
-	PriceID  PriceID `json:"price_id"`
-	Quantity *int    `json:"quantity,omitempty"`
-	Amount   *int64  `json:"amount,omitempty,string"`
+	PriceID  PriceID          `json:"price_id"`
+	Quantity *int             `json:"quantity,omitempty"`
+	Amount   *catalog.Decimal `json:"amount,omitempty"`
 }
 
 // PreviewParams prices lines for one customer, as a merchant's checkout
 // session or invoice would freeze them.
 type PreviewParams struct {
-	CustomerID CustomerID   `json:"customer_id"`
-	Lines      []LineParams `json:"lines"`
+	CustomerID   CustomerID   `json:"customer_id"`
+	Lines        []LineParams `json:"lines"`
+	DiscountCode string       `json:"discount_code,omitempty"`
+	TaxAddress   *TaxAddress  `json:"tax_address,omitempty"`
 }
 
 // Preview prices lines as a checkout session or invoice would freeze them.
 type Preview struct {
-	Currency       catalog.Currency `json:"currency"`
-	Total          int64            `json:"total,string"`
-	Lines          []PreviewLine    `json:"lines"`
-	PaymentOptions []PaymentOption  `json:"payment_options"`
+	Currency           catalog.Currency  `json:"currency"`
+	Subtotal           catalog.Decimal   `json:"subtotal"`
+	DiscountAmount     catalog.Decimal   `json:"discount_amount"`
+	TaxAmount          catalog.Decimal   `json:"tax_amount"`
+	TaxInclusiveAmount catalog.Decimal   `json:"tax_inclusive_amount"`
+	Total              catalog.Decimal   `json:"total"`
+	Discount           *DiscountSnapshot `json:"discount"`
+	TaxLines           []TaxLine         `json:"tax_lines"`
+	Lines              []PreviewLine     `json:"lines"`
+	PaymentOptions     []PaymentOption   `json:"payment_options"`
 }
 
 // PreviewLine is one priced line, or why it cannot be bought.
@@ -41,8 +49,11 @@ type PreviewLine struct {
 	ProductID             ProductID         `json:"product_id"`
 	Description           string            `json:"description"`
 	Quantity              *int              `json:"quantity"`
-	UnitAmount            int64             `json:"unit_amount,string"`
-	Amount                int64             `json:"amount,string"`
+	UnitAmount            catalog.Decimal   `json:"unit_amount"`
+	Amount                catalog.Decimal   `json:"amount"`
+	DiscountAmount        catalog.Decimal   `json:"discount_amount"`
+	TaxAmount             catalog.Decimal   `json:"tax_amount"`
+	TaxInclusiveAmount    catalog.Decimal   `json:"tax_inclusive_amount"`
 	Ownership             catalog.Ownership `json:"ownership"`
 	BillingIntervalHours  *int              `json:"billing_interval_hours"`
 	BillingIntervalMonths *int              `json:"billing_interval_months"`
@@ -67,7 +78,7 @@ type LineRefusal struct {
 }
 
 // PaymentParams names how to pay: exactly one of a saved card
-// (PaymentMethodID), a card just entered (Token), a Solana wallet
+// (PaymentMethodID), a card just entered (Token or Card), a Solana wallet
 // (TokenSymbol, the token it pays in) or the PSP's hosted page (ReturnURL).
 type PaymentParams struct {
 	PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
@@ -75,8 +86,12 @@ type PaymentParams struct {
 	// pm_ from Elements, an NMI Collect.js payment_token. The card is saved and
 	// charged in the same call; the charge is its storing transaction.
 	Token string `json:"token,omitempty"`
-	// PSPID is the PSP whose fields made Token; optional while one payment
-	// option takes new cards.
+	// Card is a payment card entered directly, accepted only when deployment
+	// pci_compliance is saq_d on a supported non-custodial card PSP (NMI).
+	// Mutually exclusive with PaymentMethodID, Token, TokenSymbol and ReturnURL.
+	Card *Card `json:"card,omitempty"`
+	// PSPID is the PSP whose fields made Token or that charges Card; optional
+	// while one payment option takes new cards.
 	PSPID          *PSPID          `json:"psp_id,omitempty"`
 	BillingDetails *BillingDetails `json:"billing_details,omitempty"`
 	// TokenSymbol pays from a Solana wallet in this token (one of GET
@@ -95,10 +110,10 @@ type PaymentParams struct {
 // customer's default card unless KeepDefault keeps the one they have; the
 // subscriptions it pays then keep it as their own card.
 type PayParams struct {
-	Payment       PaymentParams `json:"payment"`
-	ExpectedTotal int64         `json:"expected_total,string"`
-	Reusable      *bool         `json:"reusable,omitempty"`
-	KeepDefault   bool          `json:"keep_default,omitempty"`
+	Payment       PaymentParams   `json:"payment"`
+	ExpectedTotal catalog.Decimal `json:"expected_total"`
+	Reusable      *bool           `json:"reusable,omitempty"`
+	KeepDefault   bool            `json:"keep_default,omitempty"`
 }
 
 // ConfirmParams confirms a payment awaiting its customer. Signature is
@@ -118,6 +133,11 @@ const (
 	PaymentIntentRequiresAction PaymentIntentStatus = "requires_action"
 	PaymentIntentProcessing     PaymentIntentStatus = "processing"
 	PaymentIntentSucceeded      PaymentIntentStatus = "succeeded"
+	PaymentIntentFailed         PaymentIntentStatus = "failed"
+	// PaymentIntentExpired: its page or wallet closed before it was paid.
+	PaymentIntentExpired PaymentIntentStatus = "expired"
+	// PaymentIntentCanceled: it never ran.
+	PaymentIntentCanceled PaymentIntentStatus = "canceled"
 )
 
 // PaymentState is a checkout session's or invoice's payment, as a Stripe
@@ -152,4 +172,8 @@ type PaymentOption struct {
 	// payment: "verified_email" and "username" for a CCBill page. Omitted when
 	// nothing is missing, and on the merchant's reads.
 	Requires []string `json:"requires,omitempty"`
+	// Fallback marks an option governed by the merchant's checkout.fallbacks
+	// rules that has been revealed because its primary PSPs hit their failure
+	// threshold or are unavailable.
+	Fallback bool `json:"fallback,omitempty"`
 }

@@ -111,26 +111,42 @@ type CardSetupResult struct {
 	BillingRegion string
 }
 
-// CardVaultAdapter owns rail-side vaulted-card lifecycle operations: vault
-// creation, ephemeral cleanup, masked-card readback, stored-credential
-// verification, card edits, card setup confirmation, and remote customer
-// creation.
+// CardEditAdapter pushes cardholder expiry and billing-detail edits to the
+// rail that holds the card.
+type CardEditAdapter interface {
+	// EditVaultedCard updates expiry and/or billing details at the card holder.
+	EditVaultedCard(ctx context.Context, target PSPTarget, customerRef, methodRef string, expMonth, expYear int, details *billing.BillingDetails, idempotencyKey string) error
+}
+
+// CardVaultAdapter owns vault-per-card rail lifecycle operations (e.g. NMI):
+// vault creation, ephemeral cleanup, masked-card readback by vault customer
+// reference, and zero-dollar stored-credential verification.
 type CardVaultAdapter interface {
+	CardEditAdapter
 	// CreateVaultedCard creates a vaulted card from a browser payment token.
 	CreateVaultedCard(ctx context.Context, target PSPTarget, billing CardVaultBilling) (VaultedCardResult, error)
 	// DeleteEphemeralVault performs best-effort cleanup of a newly created
 	// vault entry before any local row references it.
 	DeleteEphemeralVault(ctx context.Context, target PSPTarget, customerRef string) error
 	// ReadVaultedCard reads the primary billing entry's masked card and
-	// billing ID from an existing vault.
+	// billing ID from an existing customer vault.
 	ReadVaultedCard(ctx context.Context, target PSPTarget, customerRef string) (VaultedCardResult, bool, error)
 	// VerifyStoredCredential runs a zero-dollar customer-present verification
 	// establishing a stored-credential agreement (recurring or card-on-file).
 	VerifyStoredCredential(ctx context.Context, target PSPTarget, customerRef, methodRef, orderRef string, recurring bool) (string, error)
-	// EditVaultedCard updates expiry and/or billing details at the card holder.
-	EditVaultedCard(ctx context.Context, target PSPTarget, customerRef, methodRef string, expMonth, expYear int, details *billing.BillingDetails, idempotencyKey string) error
-	// ConfirmCardSetup confirms an off-session card setup (e.g. Stripe SetupIntent).
-	ConfirmCardSetup(ctx context.Context, target PSPTarget, params CardSetupParams, idempotencyKey string) (CardSetupResult, error)
+}
+
+// CardSetupAdapter owns PaymentMethod/SetupIntent card-setup operations
+// (e.g. Stripe): masked payment-method readback by methodRef, off-session
+// setup confirmation/read/cancel, and person-level remote customer creation.
+type CardSetupAdapter interface {
+	CardEditAdapter
+	// ReadPaymentMethodCard reads the masked card details and attachment state
+	// of a provider payment method (e.g. Stripe pm_*).
+	ReadPaymentMethodCard(ctx context.Context, target PSPTarget, methodRef string) (VaultedCardResult, bool, error)
+	// ConfirmCardSetup confirms an off-session card setup (e.g. Stripe
+	// SetupIntent) for methodRef.
+	ConfirmCardSetup(ctx context.Context, target PSPTarget, params CardSetupParams, methodRef string) (CardSetupResult, error)
 	// ReadCardSetup reads the current state of an off-session card setup.
 	ReadCardSetup(ctx context.Context, target PSPTarget, params CardSetupParams, setupID string) (CardSetupResult, bool, error)
 	// CancelCardSetup cancels a pending card setup that requires authentication
@@ -160,7 +176,8 @@ type CollectionChargeRequest struct {
 	Description         string
 	IdempotencyKey      string
 	Mandate             *charge.Mandate
-	CustomerInitiated   bool
+	// Initiator is who initiates the collection, frozen by its admission.
+	Initiator charge.Initiator
 }
 
 // CollectionChargeResult is the outcome of one prepared invoice collection.
@@ -311,9 +328,11 @@ type EngineInstrument struct {
 // EngineRenewal carries the frozen renewal identity for an engine renewal
 // attempt.
 type EngineRenewal struct {
-	Obligation  string
-	Attempt     int
-	TermsSHA256 string
+	Obligation        string
+	Attempt           int
+	TermsSHA256       string
+	PreviousPeriodEnd time.Time
+	PeriodStart       time.Time
 }
 
 // EnginePaymentParams carries the immutable accepted operation for a card
@@ -734,19 +753,30 @@ type StripeSubscriptionSummary struct {
 	ScheduleID      string
 }
 
+// StripeSubscriptionItemState is one Stripe subscription item (si_…) read back
+// or returned by Stripe's Subscription Items API.
+type StripeSubscriptionItemState struct {
+	ID             string `json:"id"`
+	SubscriptionID string `json:"subscription_id,omitempty"`
+	PriceID        string `json:"price_id,omitempty"`
+	Quantity       *int   `json:"quantity,omitempty"`
+	Deleted        bool   `json:"deleted,omitempty"`
+}
+
 // StripeSubscriptionState is one Stripe subscription read back by its exact id.
 // Field JSON tags are persisted in tier-change operation evidence.
 type StripeSubscriptionState struct {
-	ID              string `json:"id"`
-	Status          string `json:"status"`
-	ItemID          string `json:"item_id"`
-	PriceID         string `json:"price_id"`
-	InternalPriceID string `json:"internal_price_id,omitempty"`
-	TierChangeKey   string `json:"tier_change_key,omitempty"`
-	ScheduleID      string `json:"schedule_id,omitempty"`
-	LatestInvoiceID string `json:"latest_invoice_id,omitempty"`
-	PeriodStart     int64  `json:"period_start,omitempty"`
-	PeriodEnd       int64  `json:"period_end,omitempty"`
+	ID              string                        `json:"id"`
+	Status          string                        `json:"status"`
+	ItemID          string                        `json:"item_id"`
+	PriceID         string                        `json:"price_id"`
+	Items           []StripeSubscriptionItemState `json:"items,omitempty"`
+	InternalPriceID string                        `json:"internal_price_id,omitempty"`
+	TierChangeKey   string                        `json:"tier_change_key,omitempty"`
+	ScheduleID      string                        `json:"schedule_id,omitempty"`
+	LatestInvoiceID string                        `json:"latest_invoice_id,omitempty"`
+	PeriodStart     int64                         `json:"period_start,omitempty"`
+	PeriodEnd       int64                         `json:"period_end,omitempty"`
 }
 
 // ErrTierChangeMismatch reports a provider object that exists but does not
@@ -788,12 +818,13 @@ type StripeSchedulePhase struct {
 // StripeScheduleState is one Stripe subscription schedule read back by its
 // exact id. Field JSON tags are persisted in tier-change operation evidence.
 type StripeScheduleState struct {
-	ID             string                `json:"id"`
-	SubscriptionID string                `json:"subscription_id"`
-	Status         string                `json:"status"`
-	EndBehavior    string                `json:"end_behavior,omitempty"`
-	TierChangeKey  string                `json:"tier_change_key,omitempty"`
-	Phases         []StripeSchedulePhase `json:"phases"`
+	ID                string                `json:"id"`
+	SubscriptionID    string                `json:"subscription_id"`
+	Status            string                `json:"status"`
+	EndBehavior       string                `json:"end_behavior,omitempty"`
+	TierChangeKey     string                `json:"tier_change_key,omitempty"`
+	PriceMigrationKey string                `json:"price_migration_key,omitempty"`
+	Phases            []StripeSchedulePhase `json:"phases"`
 }
 
 // MatchesCreation checks a schedule adopted from the frozen subscription.
@@ -885,6 +916,39 @@ type SubscriptionChangeAdapter interface {
 	VerifyNamedPlan(ctx context.Context, target PSPTarget, planID, currency string, amountMinor moneyutil.Cents, hours, months *int) (bool, error)
 }
 
+// StripeCreateSubscriptionItemParams carries frozen inputs for POST /v1/subscription_items.
+type StripeCreateSubscriptionItemParams struct {
+	SubscriptionID    string
+	StripePriceID     string
+	Quantity          *int
+	ProrationBehavior string
+	IdempotencyKey    string
+}
+
+// StripeUpdateSubscriptionItemParams carries frozen inputs for POST /v1/subscription_items/{si_id}.
+type StripeUpdateSubscriptionItemParams struct {
+	ItemID            string
+	StripePriceID     string
+	Quantity          *int
+	ProrationBehavior string
+	IdempotencyKey    string
+}
+
+// StripeDeleteSubscriptionItemParams carries frozen inputs for DELETE /v1/subscription_items/{si_id}.
+type StripeDeleteSubscriptionItemParams struct {
+	ItemID            string
+	ProrationBehavior string
+	IdempotencyKey    string
+}
+
+// StripeSubscriptionItemAdapter executes provider-billed Stripe subscription
+// item mutations (add, update, remove) through Stripe's Subscription Items API.
+type StripeSubscriptionItemAdapter interface {
+	CreateSubscriptionItem(ctx context.Context, target PSPTarget, params StripeCreateSubscriptionItemParams) (StripeSubscriptionItemState, error)
+	UpdateSubscriptionItem(ctx context.Context, target PSPTarget, params StripeUpdateSubscriptionItemParams) (StripeSubscriptionItemState, error)
+	DeleteSubscriptionItem(ctx context.Context, target PSPTarget, params StripeDeleteSubscriptionItemParams) (StripeSubscriptionItemState, error)
+}
+
 // PriceMigrationBlockedError reports a deterministic provider refusal when
 // pushing a price migration to a provider-billed schedule.
 type PriceMigrationBlockedError struct {
@@ -906,6 +970,15 @@ func (e *PriceMigrationBlockedError) Error() string {
 // subscription schedule (Stripe schedule-at-period-end, NMI plan_amount flip).
 type PriceMigrationPusher interface {
 	PushPriceMigration(ctx context.Context, target PSPTarget, req PriceMigrationPushRequest) error
+}
+
+// PriceMigrationReleaser releases a provider-billed subscription schedule
+// planted by a price migration when that migration is canceled, and reads
+// subscription and schedule state for verification.
+type PriceMigrationReleaser interface {
+	GetSubscriptionState(ctx context.Context, target PSPTarget, subscriptionID string) (StripeSubscriptionState, error)
+	GetScheduleState(ctx context.Context, target PSPTarget, scheduleID string) (StripeScheduleState, error)
+	ReleaseSubscriptionSchedule(ctx context.Context, target PSPTarget, scheduleID, idempotencyKey string) (StripeScheduleState, error)
 }
 
 // PriceMigrationPushRequest carries the frozen terms of one subscription price

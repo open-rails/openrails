@@ -4,11 +4,14 @@ package critical_test
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/open-rails/openrails/internal/jobargs"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
@@ -16,8 +19,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/failpoint"
 	gateholds "github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
@@ -170,6 +175,83 @@ func TestDuplicateCharges(t *testing.T) {
 		require.Equal(t, *item.ActedBy, *resolved[0].ResolvedBy)
 	})
 
+	t.Run("OR-J15-S309/an-approved-refund-records-its-approval-as-it-is-queued-so-a-converge-its-reservation-set-off-leaves-the-record-waiting", func(t *testing.T) {
+		w := newChargedTwice(t)
+		armDestructive(t, w.a, true)
+		found, record := w.record(t)
+		owner, mid := ownerRemote(t, w.a), w.a.alpha.MerchantID()
+		// The approval stops once its refund's reservation and operation
+		// committed: the refund has not run and the approval has not answered.
+		accepted, release := make(chan uuid.UUID, 1), make(chan struct{})
+		releaseOnce := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseOnce)
+		var stopped atomic.Bool
+		t.Cleanup(failpoint.Set(func(ctx context.Context, site failpoint.Site) error {
+			if site.Point != failpoint.Committed || site.Kind != intents.TypeRefund {
+				return nil
+			}
+			if id, err := merchant.Require(ctx); err != nil || id != mid || !stopped.CompareAndSwap(false, true) {
+				return nil
+			}
+			accepted <- site.Operation
+			select {
+			case <-release:
+			case <-time.After(time.Minute):
+			}
+			return nil
+		}))
+		type answer struct {
+			res *billing.IncidentActionResult
+			err error
+		}
+		answered := make(chan answer, 1)
+		go func() {
+			res, err := invoke[*billing.IncidentActionResult](t.Context(), owner, "ActOnIncident", found.ID, incidents.ActionRefundCharge, billing.IncidentActionParams{Items: []string{record.Key}, Reason: "charged twice"})
+			answered <- answer{res, err}
+		}()
+		var refund uuid.UUID
+		select {
+		case refund = <-accepted:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the approval's refund was never accepted")
+		}
+
+		// The converge its reservation queued runs now: it counts the waiting
+		// refund and no longer sees the extra charge, but the record already
+		// names its approver and waits on the refund.
+		w.converge(t)
+		waiting, item := w.record(t)
+		require.Equal(t, found.ID, waiting.ID)
+		require.Equal(t, found.Episode, waiting.Episode)
+		require.NotNil(t, item.ActedBy)
+		require.Equal(t, []billing.ProviderOperationID{billing.ProviderOperationID(refund)}, item.Operations)
+		require.Nil(t, item.ClearedAt, "it clears once its refund ran")
+
+		// The approval goes on: the refund runs, and the record clears as its
+		// approver's.
+		releaseOnce()
+		var got answer
+		select {
+		case got = <-answered:
+		case <-time.After(time.Minute):
+			t.Fatal("the approval never answered")
+		}
+		require.NoError(t, got.err)
+		require.Contains(t, []any{"completed", "queued"}, got.res.Done[0].Execution["refund"], "%v", got.res.Done[0].Execution)
+		eventually(t, func() bool {
+			wakeJobs(t, w.fleet, "openrails.provider_operation")
+			return slicesEqual(refundedCents(w.p.core, []nmimock.Sale{w.first, w.second, w.extra}), []int64{0, 0, 1000})
+		}, time.Minute, 200*time.Millisecond, "NMI refunds the extra charge alone")
+		eventually(t, func() bool {
+			return len(incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, "")) == 0
+		}, time.Minute, 200*time.Millisecond, "its refund ran: the record clears and its incident resolves")
+		resolved := incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, billing.IncidentResolved)
+		require.Len(t, resolved, 1)
+		require.Equal(t, found.Episode, resolved[0].Episode)
+		require.NotNil(t, resolved[0].ResolvedBy, "as its approver's")
+		require.Equal(t, *item.ActedBy, *resolved[0].ResolvedBy)
+	})
+
 	t.Run("OR-J15-S31/a-read-only-merchants-approval-holds-the-extra-charges-refund", func(t *testing.T) {
 		w := newChargedTwice(t)
 		armDestructive(t, w.a, true)
@@ -183,7 +265,7 @@ func TestDuplicateCharges(t *testing.T) {
 		wakeJobs(t, w.fleet, "openrails.provider_operation")
 		settleOperations(t, w.fleet)
 		require.Equal(t, []int64{0, 0, 0}, refundedCents(w.p.core, []nmimock.Sale{w.first, w.second, w.extra}), "no refund reaches NMI")
-		require.Equal(t, 1, w.count(t, "provider_intents", "intent_type = 'refund' AND status <> 'succeeded'"), "the refund waits on the ledger")
+		require.Equal(t, 1, w.count(t, "actions", "intent_type = 'refund' AND status <> 'succeeded'"), "the refund waits on the ledger")
 
 		// The item names who approved it and waits on its refund: the same
 		// item of the same episode, open until the refund runs.

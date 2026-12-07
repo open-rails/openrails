@@ -14,8 +14,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/controls"
@@ -85,7 +85,7 @@ func passOnEveryReplica(t *testing.T, s *replicaSet) {
 }
 
 // replicaProbe is the openrails_replicas probe of e.
-func replicaProbe(t *testing.T, e *openrails.Engine) func(context.Context) error {
+func replicaProbe(t *testing.T, e *embedded.Engine) func(context.Context) error {
 	t.Helper()
 	for _, p := range e.Probes() {
 		if p.Name == "openrails_replicas" {
@@ -218,7 +218,7 @@ func TestReplicaSet(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
 		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
 		set := newReplicaSet(t, tw.world, 3, nil)
-		set.mount(t, openrails.Routes{Auth: tw.auth.Authenticator()})
+		set.mount(t, embedded.Routes{Auth: tw.auth.Authenticator()})
 		set.start(t, true)
 		// A schedule NMI holds on a price no product maps: it lands as one
 		// orphan, however many replicas the notice reaches.
@@ -240,7 +240,7 @@ func TestReplicaSet(t *testing.T) {
 	t.Run("OR-J04-S107/a-replica-declaring-a-merchant-differently-raises-the-incident-and-sends-no-provider-write", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
+		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *embedded.Config, _ *embedded.Deps) {
 			alpha := cfgMerchant(*cfg, "alpha")
 			alpha.DisplayName = "Alpha, declared by another host"
 			setCfgMerchant(cfg, "alpha", alpha)
@@ -290,7 +290,7 @@ func TestReplicaSet(t *testing.T) {
 	t.Run("OR-J04-S108/a-replica-on-another-redis-raises-the-incident-and-sends-no-provider-write", func(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 24, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		due := *sub.CurrentPeriodEndsAt
-		set := newReplicaSet(t, a.world, 2, func(_ int, _ *openrails.Config, deps *openrails.Deps) { deps.Redis = otherRedis(t) })
+		set := newReplicaSet(t, a.world, 2, func(_ int, _ *embedded.Config, deps *embedded.Deps) { deps.Redis = otherRedis(t) })
 		set.start(t, true)
 		backdateReplicas(t, a.world, 10*time.Minute)
 		for _, m := range []billing.MerchantID{a.alpha.MerchantID(), a.beta.MerchantID()} {
@@ -316,12 +316,12 @@ func TestReplicaSet(t *testing.T) {
 	t.Run("OR-J04-S110/replicas-whose-clocks-differ-by-five-minutes-never-take-each-others-live-claim", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		ahead := newBusinessClock(t, a.clock.Now().Add(5*time.Minute))
-		set := newReplicaSet(t, a.world, 2, func(_ int, _ *openrails.Config, deps *openrails.Deps) { deps.Clock = ahead })
+		set := newReplicaSet(t, a.world, 2, func(_ int, _ *embedded.Config, deps *embedded.Deps) { deps.Clock = ahead })
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		var id uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id) VALUES ($1, 'stripe', 'critical_operation', $2, 'pending', $3, 'system', $4) RETURNING id",
 			a.alpha.MerchantID().UUID(), "skewed-"+uuid.NewString(), a.clock.Now(), psps.Items[0].ID.UUID()).Scan(&id))
 		behind := intents.NewStore(engine.Graph(set.replicas[0].engine).Runtime.DB)
@@ -335,7 +335,7 @@ func TestReplicaSet(t *testing.T) {
 		got, err := early.PrepareDispatch(ctx, id, ahead.Now())
 		require.NoError(t, err)
 		require.Equal(t, intents.StatusInFlight, got.Status, "the replica five minutes ahead finds the claim live")
-		for _, claim := range []func(context.Context, uuid.UUID, time.Time, time.Duration) (gen.BillingProviderIntent, bool, error){early.ClaimDueByID, early.ClaimNowByID} {
+		for _, claim := range []func(context.Context, uuid.UUID, time.Time, time.Duration) (gen.BillingAction, bool, error){early.ClaimDueByID, early.ClaimNowByID} {
 			_, ok, err := claim(ctx, id, ahead.Now(), intents.DefaultLease)
 			require.NoError(t, err)
 			require.False(t, ok, "and cannot take it")
@@ -346,7 +346,7 @@ func TestReplicaSet(t *testing.T) {
 
 		// Its holder stops renewing: once the lease lapses on the database's
 		// clock, the replica ahead recovers it to verify, never to resend.
-		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" SET lease_expires_at = now() - interval '1 second' WHERE id = $1", id)
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" SET lease_expires_at = now() - interval '1 second' WHERE id = $1", id)
 		require.NoError(t, err)
 		got, err = early.PrepareDispatch(ctx, id, ahead.Now())
 		require.NoError(t, err)
@@ -421,7 +421,7 @@ func TestReplicaSet(t *testing.T) {
 	t.Run("OR-J04-S113/replicas-with-different-public-urls-keep-one-stripe-endpoint", func(t *testing.T) {
 		a, p := newPSPWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
 		const otherBase = "https://billing-other-host.example.test"
-		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) { cfg.PublicURL = otherBase })
+		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *embedded.Config, _ *embedded.Deps) { cfg.PublicURL = otherBase })
 		first, other := set.replicas[0], set.replicas[1]
 		// The host at the other URL works the queue first and registers the
 		// endpoint at its own callback.
@@ -454,13 +454,13 @@ func TestReplicaSet(t *testing.T) {
 
 	t.Run("OR-J04-S114/replicas-of-different-builds-reading-one-declaration-agree-and-a-changed-value-holds", func(t *testing.T) {
 		declared := func(raw string) billing.MerchantDeclaration {
-			doc, _, err := openrails.ParseMerchantDocument([]byte(raw))
+			doc, _, err := embedded.ParseMerchantDocument([]byte(raw))
 			require.NoError(t, err)
 			return billing.MerchantDeclaration{MerchantDocument: doc}
 		}
 		const shared = "slug: alpha\ndisplay_name: Alpha\n"
 		w := newWorld(t, fullWrites, func(w *world) { setCfgMerchant(&w.cfg, "alpha", declared(shared)) })
-		set := newReplicaSet(t, w, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
+		set := newReplicaSet(t, w, 2, func(_ int, cfg *embedded.Config, _ *embedded.Deps) {
 			// Another build reads the same document into what it knows: here
 			// a setting its decoding fills.
 			alpha, days := declared(shared), 30
@@ -484,7 +484,7 @@ func TestReplicaSet(t *testing.T) {
 		cfg := w.cfg
 		cfg.Merchants = append(cfg.Merchants[:0:0], w.cfg.Merchants...)
 		setCfgMerchant(&cfg, "alpha", declared("slug: alpha\ndisplay_name: Alpha, renamed\n"))
-		changed, err := openrails.New(t.Context(), cfg, w.deps)
+		changed, err := embedded.New(t.Context(), cfg, w.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, changed.Close(context.Background())) })
 		backdateReplicas(t, w, 10*time.Minute)
@@ -495,13 +495,13 @@ func TestReplicaSet(t *testing.T) {
 	})
 
 	t.Run("OR-J04-S109/a-replica-running-openrails-alone-joins-the-set-and-agrees", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		set := newReplicaSet(t, w, 2, nil)
 		set.start(t, false)
 		eventually(t, func() bool { return len(set.jobs(t, "openrails.billing_pass")) == 1 }, time.Minute, 100*time.Millisecond)
 		// A process running only OpenRails, no host jobs of its own, joins
 		// the running set on the same database, Redis and configuration.
-		alone, err := openrails.New(t.Context(), w.cfg, w.deps)
+		alone, err := embedded.New(t.Context(), w.cfg, w.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, alone.Close(context.Background())) })
 		engineRiver(t, alone)
@@ -519,6 +519,56 @@ func TestReplicaSet(t *testing.T) {
 		var leaders int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema + "_river", "river_leader"}.Sanitize()).Scan(&leaders))
 		require.Equal(t, 1, leaders)
+	})
+
+	t.Run("OR-J04-S137/replicas-with-no-redis-raise-the-deployments-incident-and-hold-no-write-until-one-runs-or-all-share-redis", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t)
+		due := *sub.CurrentPeriodEndsAt
+		set := newReplicaSet(t, a.world, 2, nil)
+		set.start(t, true)
+		checkReplicaSet(t, set)
+		_, open := replicaIncident(t, a.world, billing.MerchantID{})
+		require.False(t, open, "replicas younger than a rolling deploy raise nothing")
+
+		// Each keeps its own abuse state, a worker's request pacing too.
+		backdateReplicas(t, a.world, 10*time.Minute)
+		checkReplicaSet(t, set)
+		severity, open := replicaIncident(t, a.world, billing.MerchantID{})
+		require.True(t, open, "each replica keeps its own abuse state")
+		require.Equal(t, "high", severity)
+		var action string
+		var waits bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT action, (evidence->>'writes_wait')::boolean FROM "+pgx.Identifier{a.schema, "incidents"}.Sanitize()+
+			" WHERE merchant_id IS NULL AND type = $1", incidents.ReplicasDisagree).Scan(&action, &waits))
+		require.Contains(t, action, "2 replicas run OpenRails on this billing database with no Redis")
+		require.Contains(t, action, "redis.url")
+		require.NotContains(t, action, "different builds")
+		require.False(t, waits)
+		for _, m := range []billing.MerchantID{a.alpha.MerchantID(), a.beta.MerchantID()} {
+			require.False(t, controls.View{DB: worldDB(t, a.world)}.Posture(t.Context(), m.UUID()).ReadOnly(), "no Redis holds no write")
+			_, open := replicaIncident(t, a.world, m)
+			require.False(t, open)
+		}
+		require.NoError(t, replicaProbe(t, set.replicas[0].engine)(t.Context()))
+		a.clock.advanceTo(nextHour(due))
+		passOnEveryReplica(t, set)
+		renewalSettled(t, a, p, sub, due)
+
+		// One replica left: its own memory is the only one.
+		require.NoError(t, set.replicas[1].engine.Close(t.Context()))
+		set.replicas = set.replicas[:1]
+		checkReplicaSet(t, set)
+		_, open = replicaIncident(t, a.world, billing.MerchantID{})
+		require.False(t, open, "one replica with no Redis raises nothing")
+
+		// Every replica on the same Redis shares it.
+		w := newWorld(t, func(w *world) { w.deps.Redis = criticalRedis(t) })
+		shared := newReplicaSet(t, w, 2, nil)
+		shared.start(t, true)
+		backdateReplicas(t, w, 10*time.Minute)
+		checkReplicaSet(t, shared)
+		_, open = replicaIncident(t, w, billing.MerchantID{})
+		require.False(t, open, "replicas sharing a Redis raise nothing")
 	})
 }
 

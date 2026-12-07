@@ -10,10 +10,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -22,9 +22,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// startFleet starts the engine and a fleet of two workers that also queues
+// OpenRails' periodic passes, on River's clock, which is the world's: a pass
+// a clock jump makes due runs when River gets to it.
 func startFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
 	t.Helper()
 	fleet := hostFleet(t, w, 2)
+	require.NoError(t, w.engine.Start(t.Context()))
+	require.NoError(t, fleet.Start(t.Context()))
+	return fleet
+}
+
+// quietFleet starts the engine and a fleet that queues no periodic pass, of
+// two workers or the number given: each pass is the scenario's, at the hour
+// it says (postDays, runPass, runRegistered). A scenario that moves the clock
+// and reads what posted drives its own folds and postings on one, so no
+// scheduled pass races its jumps.
+func quietFleet(t *testing.T, w *world, workers ...int) *river.Client[pgx.Tx] {
+	t.Helper()
+	fleet := hostFleet(t, w, workers...)
+	fleet.PeriodicJobs().Clear()
 	require.NoError(t, w.engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	return fleet
@@ -85,19 +102,19 @@ func renewalSettled(t *testing.T, a *authorityWorld, p *providerLedger, sub *bil
 	require.NoError(t, err)
 	require.Len(t, cycles.Items, 1)
 	sameInstant(t, due, cycles.Items[0].DueAt)
-	require.EqualValues(t, 10_000_000, cycles.Items[0].Amount)
+	require.Equal(t, decUSD(10_000_000), cycles.Items[0].Amount)
 	require.Equal(t, "collected", cycles.Items[0].Outcome)
 	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 	require.NoError(t, err)
 	require.Len(t, payments.Items, 2)
 	for _, payment := range payments.Items {
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
-		require.EqualValues(t, 10_000_000, payment.Amount)
+		require.Equal(t, decUSD(10_000_000), payment.Amount)
 	}
 	events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 	require.NoError(t, err)
-	require.Len(t, events.Events, 2)
-	require.NotEqual(t, events.Events[0].ID, events.Events[1].ID)
+	require.Len(t, events.Data, 2)
+	require.NotEqual(t, events.Data[0].ID, events.Data[1].ID)
 }
 
 func TestRenewal(t *testing.T) {
@@ -108,17 +125,17 @@ func TestRenewal(t *testing.T) {
 		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		operations := pgx.Identifier{a.schema, "actions"}.Sanitize()
 		var id uuid.UUID
 		eventually(t, func() bool {
 			return a.pool.QueryRow(t.Context(), "SELECT id FROM "+operations+" WHERE subscription_id=$1 AND intent_type='subscription_collection' AND status='unknown_needs_verify' AND lease_expires_at IS NULL", sub.ID.UUID()).Scan(&id) == nil
 		}, 20*time.Second, 20*time.Millisecond)
 		require.NoError(t, fleet.StopAndCancel(t.Context()))
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		var evidence []byte
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT result_evidence FROM "+operations+" WHERE id=$1", id).Scan(&evidence))
-		submitted, err := time.Parse(time.RFC3339Nano, intents.EvidenceString(gen.BillingProviderIntent{ResultEvidence: evidence}, "submitted_at"))
+		submitted, err := time.Parse(time.RFC3339Nano, intents.EvidenceString(gen.BillingAction{ResultEvidence: evidence}, "submitted_at"))
 		require.NoError(t, err)
 		for _, tc := range []struct{ age, delay time.Duration }{
 			{time.Minute, 2 * time.Minute},
@@ -128,7 +145,7 @@ func TestRenewal(t *testing.T) {
 			{24 * time.Hour, 2 * time.Hour},
 		} {
 			a.clock.advanceTo(submitted.Add(tc.age))
-			var row gen.BillingProviderIntent
+			var row gen.BillingAction
 			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				var err error
 				row, err = rt.IntentRunner().VerifyByID(ctx, id)
@@ -146,15 +163,15 @@ func TestRenewal(t *testing.T) {
 	t.Run("OR-J14-S15/late-renewal-submission-starts-with-handler-verification-backoff", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t, suspendHeld)
 		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
-		rt := embedded.Graph(a.engine).Runtime
-		var row gen.BillingProviderIntent
+		rt := internalengine.Graph(a.engine).Runtime
+		var row gen.BillingAction
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			var err error
-			row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+			row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
 			return err
 		}))
 		// Admission uses database time; align it before delaying the first send.
-		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" SET created_at=$1 WHERE id=$2", a.clock.Now(), row.ID)
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" SET created_at=$1 WHERE id=$2", a.clock.Now(), row.ID)
 		require.NoError(t, err)
 		a.clock.Advance(16*time.Hour + 40*time.Minute)
 		p.core.DropSaleResponses(1)
@@ -217,7 +234,7 @@ func TestRenewal(t *testing.T) {
 		require.NoError(t, a.engine.Close(context.Background()))
 		a.clock.advanceTo(due.Add(2 * time.Hour))
 		var err error
-		a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+		a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
 		require.NoError(t, err)
 		a.alpha, err = declaredMerchant(a.engine, "alpha")
 		require.NoError(t, err)
@@ -238,7 +255,7 @@ func TestRenewal(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("accepted renewal never reached the provider wire")
 		}
-		newPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		newPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(50_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		require.NotEqual(t, *sub.PriceID, newPrice.ID)
 		hold.Release()

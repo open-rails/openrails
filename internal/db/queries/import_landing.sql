@@ -1,27 +1,73 @@
 -- name: LandImportedSubscriptions :many
 -- A book's new subscriptions, in its order, recorded at now: unverified
--- awaiting their provider's read with no start or period, or canceled as
--- their source ended them. One a unique key refuses is left out, its id not
--- returned.
+-- awaiting their provider's read (optionally dated by started_at for pre-read
+-- history reconstruction), or canceled as their source ended them. One a unique
+-- key refuses is left out, its id not returned.
 INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
     access_duration_hours_snapshot, provider_access_default_snapshot, status,
-    ended_at, rail, rail_subscription_id, cancel_type, canceled_at,
+    started_at, ended_at, rail, rail_subscription_id, cancel_type, canceled_at,
     psp_id, collection_policy, card_subscription, unverified_reason, tier_group, created_at, updated_at
 ) SELECT
     r.id, sqlc.arg(merchant_id)::uuid, r.customer_id, r.product_id, r.price_id,
     r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status,
-    r.ended_at, r.rail, r.rail_subscription_id, r.cancel_type, r.canceled_at,
+    r.started_at, r.ended_at, r.rail, r.rail_subscription_id, r.cancel_type, r.canceled_at,
     r.psp_id, r.collection_policy, r.card_subscription, CASE WHEN r.status = 'unverified' THEN 'awaiting_provider' END,
     (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = r.product_id FOR SHARE),
     sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
-    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, ended_at timestamptz,
+    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, started_at timestamptz, ended_at timestamptz,
     rail text, rail_subscription_id text, cancel_type text, canceled_at timestamptz,
     psp_id uuid, collection_policy text, card_subscription boolean)
 ORDER BY r.ord
 ON CONFLICT DO NOTHING
 RETURNING *;
+
+-- name: FillImportedStarts :many
+-- A book's start date for unread subscriptions whose start was not yet recorded.
+UPDATE billing.subscriptions s
+SET started_at = r.started_at, row_version = s.row_version + 1, updated_at = sqlc.arg(now)::timestamptz
+FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(id uuid, started_at timestamptz)
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = r.id
+  AND s.provider_read_at IS NULL AND s.started_at IS NULL AND s.deleted_at IS NULL
+  AND r.started_at <= sqlc.arg(now)::timestamptz
+  AND (s.ended_at IS NULL OR r.started_at <= s.ended_at)
+RETURNING s.*;
+
+-- name: LandImportedAccessHistory :many
+-- Closed historical access windows declared by a book for its subscriptions.
+-- Stored as non-provisional grace rows so they never collide with live
+-- subscription periods on product_access_once_key and never enter provisional
+-- book-access settlement. Idempotent on re-import; never reinstates a revoked
+-- or removed window and never grants live or future access.
+INSERT INTO billing.product_access (
+    merchant_id, customer_id, product_id, source_type, source_id, payment_id,
+    starts_at, ends_at, granted_ends_at, provisional, created_at, updated_at
+) SELECT
+    sqlc.arg(merchant_id)::uuid, r.customer_id, r.product_id, 'grace', r.subscription_id::text, NULL,
+    r.starts_at, r.ends_at, r.ends_at, false,
+    GREATEST(sqlc.arg(now)::timestamptz, r.ends_at), GREATEST(sqlc.arg(now)::timestamptz, r.ends_at)
+FROM (
+    SELECT DISTINCT ON (raw.subscription_id, raw.starts_at)
+        raw.subscription_id, raw.customer_id, raw.product_id, raw.starts_at, raw.ends_at
+    FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS raw(
+        subscription_id uuid, customer_id uuid, product_id uuid, starts_at timestamptz, ends_at timestamptz
+    )
+    WHERE raw.starts_at < raw.ends_at
+      AND raw.ends_at <= sqlc.arg(now)::timestamptz
+    ORDER BY raw.subscription_id, raw.starts_at, raw.ends_at DESC
+) AS r
+WHERE NOT EXISTS (
+    SELECT 1 FROM billing.product_access existing
+    WHERE existing.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND existing.customer_id = r.customer_id
+      AND existing.product_id = r.product_id
+      AND existing.source_type = 'grace'
+      AND existing.source_id = r.subscription_id::text
+      AND existing.starts_at = r.starts_at
+      AND NOT existing.provisional
+)
+RETURNING source_id::uuid AS subscription_id;
 
 -- name: EndUnreadSubscriptions :many
 -- An end a book records on subscriptions no read of their provider has
@@ -116,7 +162,7 @@ RETURNING s.*;
 -- name: LockImportSubscriptions :many
 -- The subscriptions a book changes, locked in id order: a read of their
 -- provider lands before or after the book, never between.
-SELECT id, status, provider_read_at, ended_at FROM billing.subscriptions
+SELECT id, status, provider_read_at, started_at, ended_at FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 ORDER BY id
 FOR NO KEY UPDATE;
@@ -156,26 +202,10 @@ UPDATE billing.customers c SET created_at = e.at
 FROM e
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = e.id AND e.at < c.created_at;
 
--- name: CountImportReads :many
--- How many of each named import's subscriptions still wait for a read of
--- their provider, or for the schedule a charge names.
-SELECT i.id AS import_id,
-    (SELECT count(*) FROM billing.import_records r WHERE r.merchant_id = i.merchant_id AND r.import_id = i.id
-        AND r.state = 'awaiting_read' AND r.kind = 'subscription')::bigint AS awaiting_read,
-    (SELECT count(*) FROM billing.import_records r WHERE r.merchant_id = i.merchant_id AND r.import_id = i.id
-        AND r.state = 'awaiting_schedule' AND r.kind = 'subscription')::bigint AS awaiting_schedule
-FROM billing.imports i
-WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.id = ANY(sqlc.arg(ids)::uuid[]);
-
 -- name: ListImportsOfSubscriptions :many
 -- The imports the named subscriptions landed from.
 SELECT DISTINCT r.import_id FROM billing.import_records r
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.kind = 'subscription' AND r.object_id = ANY(sqlc.arg(ids)::uuid[]);
-
--- name: ImportAwaitsReads :one
--- Whether any of the import's subscriptions still waits for a read.
-SELECT EXISTS (SELECT 1 FROM billing.import_records r WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
-    AND r.import_id = sqlc.arg(import_id)::uuid AND r.state IN ('awaiting_read', 'awaiting_schedule') AND r.kind = 'subscription')::boolean AS awaits;
 
 -- name: LandBookContacts :many
 -- What a host's book says of its customers' contacts, dated its as_of: a new

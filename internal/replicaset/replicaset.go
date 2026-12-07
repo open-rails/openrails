@@ -377,6 +377,50 @@ func Action(what string, held bool) string {
 		"(or stop the one that differs); writes resume once they agree."
 }
 
+// UnconfiguredRedisReplicas returns how many live replicas run with no Redis
+// configured (redis == "none" or empty) when more than one live replica shares
+// this billing database and no live replica reports a configured or unread
+// Redis. Single-replica setups and deployments using Redis return 0 (mixed
+// Redis vs no-Redis is handled as a Redis disagreement).
+func UnconfiguredRedisReplicas(live []gen.BillingReplica) int {
+	if len(live) <= 1 {
+		return 0
+	}
+	unconfigured := 0
+	for _, r := range live {
+		if r.Redis == nil {
+			return 0
+		}
+		v := strings.TrimSpace(*r.Redis)
+		if v == "" || v == none {
+			unconfigured++
+			continue
+		}
+		return 0
+	}
+	if unconfigured <= 1 {
+		return 0
+	}
+	return unconfigured
+}
+
+// NoRedisWarning formats the non-holding multi-replica unconfigured-Redis
+// warning label, or "" when n <= 1.
+func NoRedisWarning(n int) string {
+	if n <= 1 {
+		return ""
+	}
+	return fmt.Sprintf("no Redis (%d replicas)", n)
+}
+
+// noRedisAction is the deployment incident's action while n replicas run
+// with no Redis: each keeps its abuse state and gateway backoffs in its own
+// memory.
+func noRedisAction(n int) string {
+	return fmt.Sprintf("%d replicas run OpenRails on this billing database with no Redis: each keeps its own rate limits, card-testing counts, "+
+		"captcha challenges, lockouts, provider request pacing, and gateway 429 backoffs, so each limit is %d times looser. Give every replica the same Redis (redis.url, or Deps.Redis embedded), or run one replica.", n, n)
+}
+
 // Joined names what disagrees, in one phrase.
 func Joined(parts ...string) string {
 	var out []string

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"slices"
 	"strconv"
@@ -11,11 +12,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -62,9 +66,99 @@ type Page struct {
 // customers per product is split by product_group, never summed. Its
 // settlement is answered first. allow refuses a plan the deployment cannot
 // read.
+type batchJob struct {
+	ids       []string
+	plan      *Plan
+	applied   string
+	products  []string
+	cachedRes *Result
+}
+
+type mrrBatchGroup struct {
+	asOf time.Time
+	jobs []*batchJob
+}
+
+var errMRRBatchAbort = errors.New("metrics: abort shared mrr batch transaction")
+
+// batchMemo deduplicates identical per-batch freshness (knownAt) and
+// delinquency reads within a single Batch call without caching across HTTP
+// requests.
+type batchMemo struct {
+	s *Service
+
+	knownMu sync.Mutex
+	knowns  map[knownKey]*knownFlight
+
+	delMu sync.Mutex
+	dels  map[time.Time]*delFlight
+}
+
+type knownKey struct {
+	from, to, asOf time.Time
+}
+
+type knownFlight struct {
+	done chan struct{}
+	k    *known
+	err  error
+}
+
+type delFlight struct {
+	done chan struct{}
+	del  delinquentSet
+	err  error
+}
+
+func (m *batchMemo) knownOf(ctx context.Context, plan *Plan) (*known, error) {
+	key := knownKey{from: plan.From.UTC(), to: plan.To.UTC(), asOf: plan.AsOf.UTC()}
+	m.knownMu.Lock()
+	if f, ok := m.knowns[key]; ok {
+		m.knownMu.Unlock()
+		select {
+		case <-f.done:
+			if f.err != nil && ctx.Err() == nil && (errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded)) {
+				return m.s.knownAt(ctx, plan)
+			}
+			return f.k, f.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	f := &knownFlight{done: make(chan struct{})}
+	m.knowns[key] = f
+	m.knownMu.Unlock()
+	defer close(f.done)
+	f.k, f.err = m.s.knownAt(ctx, plan)
+	return f.k, f.err
+}
+
+func (m *batchMemo) delOf(ctx context.Context, asOf time.Time) (delinquentSet, error) {
+	key := asOf.UTC()
+	m.delMu.Lock()
+	if f, ok := m.dels[key]; ok {
+		m.delMu.Unlock()
+		select {
+		case <-f.done:
+			if f.err != nil && ctx.Err() == nil && (errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded)) {
+				return m.s.delinquentAt(ctx, asOf)
+			}
+			return f.del, f.err
+		case <-ctx.Done():
+			return delinquentSet{}, ctx.Err()
+		}
+	}
+	f := &delFlight{done: make(chan struct{})}
+	m.dels[key] = f
+	m.delMu.Unlock()
+	defer close(f.done)
+	f.del, f.err = m.s.delinquentAt(ctx, asOf)
+	return f.del, f.err
+}
+
 func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.MetricsPage, queries []billing.MetricsBatchQuery,
 	allow func(*Plan) error, settled func(Page), answer func(BatchAnswer)) error {
-	zone, err := s.Zone(ctx)
+	zone, reg, err := s.zoneAndRegistry(ctx)
 	if err != nil {
 		return err
 	}
@@ -89,14 +183,8 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 		}
 		settled(p)
 	}
-	type job struct {
-		ids      []string
-		plan     *Plan
-		applied  string
-		products []string
-	}
-	var jobs []*job
-	byKey := map[string]*job{}
+	var jobs []*batchJob
+	byKey := map[string]*batchJob{}
 	for _, q := range queries {
 		query := q.Query
 		applied, products, split := "", []string(nil), false
@@ -130,43 +218,424 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 			j.ids = append(j.ids, q.ID)
 			continue
 		}
-		j := &job{ids: []string{q.ID}, plan: plan, applied: applied, products: products}
+		j := &batchJob{ids: []string{q.ID}, plan: plan, applied: applied, products: products}
 		byKey[string(key)] = j
 		jobs = append(jobs, j)
 	}
-	// A few workers take the jobs in order, each answering its own as soon
-	// as it is computed: a slow query holds one worker, never the others'
-	// answers.
-	queue := make(chan *job)
+	if len(jobs) == 0 {
+		return nil
+	}
+
+	memo := &batchMemo{s: s, knowns: map[knownKey]*knownFlight{}, dels: map[time.Time]*delFlight{}}
 	var mu sync.Mutex
+	emit := func(j *batchJob, res *Result, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		for i, id := range j.ids {
+			a := BatchAnswer{ID: id, Currency: j.applied, Products: j.products, Err: err}
+			if err == nil {
+				a.Result = res
+				if i > 0 {
+					a.Result = clone(res)
+				}
+			}
+			answer(a)
+		}
+	}
+	executeJob := func(ctx context.Context, plan *Plan, cachedRes *Result) (*Result, error) {
+		k, err := memo.knownOf(ctx, plan)
+		if err != nil {
+			return nil, err
+		}
+		res := clone(cachedRes)
+		if res == nil {
+			res, err = s.figures(ctx, plan)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return s.finalizeFreshness(ctx, plan, k, res, s.figures)
+	}
+	executeJobCTE := func(ctx context.Context, plan *Plan) (*Result, error) {
+		k, err := memo.knownOf(ctx, plan)
+		if err != nil {
+			return nil, err
+		}
+		res, err := s.figuresCTE(ctx, plan)
+		if err != nil {
+			return nil, err
+		}
+		return s.finalizeFreshness(ctx, plan, k, res, s.figuresCTE)
+	}
+
+	var mid uuid.UUID
+	if id, err := merchant.Require(ctx); err == nil {
+		mid = id.UUID()
+	}
+	schema := ""
+	if s.db != nil && s.db.DataPool() != nil {
+		schema = s.db.DataPool().Schema()
+	}
+
+	// Partition jobs: cache-missed pure-Postgres MRR-log jobs share one
+	// transaction-local ON COMMIT DROP temp-table snapshot per as-of instant,
+	// while cache hits, in-flight keys, event-store, and non-MRR jobs run on
+	// the parallel worker pool. Cold-cache batch jobs intentionally do not
+	// acquire per-key s.cache.pending or Redis compute locks while holding
+	// readTx open, avoiding multi-key lock-ordering and pool-exhaustion
+	// deadlocks across concurrent batches; each result is written via
+	// s.cache.put as soon as it finishes.
+	var poolJobs []*batchJob
+	var mrrGroupOrder []*mrrBatchGroup
+	mrrByAsOf := map[time.Time]*mrrBatchGroup{}
+	for _, j := range jobs {
+		if mid == uuid.Nil || !needsMRRLog(j.plan) || usesEventStore(j.plan) {
+			poolJobs = append(poolJobs, j)
+			continue
+		}
+		if s.cacheable(j.plan, mid) {
+			ck := cacheKey(schema, mid, j.plan)
+			if hitRes, hit := s.cache.get(ctx, ck); hit {
+				j.cachedRes = hitRes
+				poolJobs = append(poolJobs, j)
+				continue
+			}
+			if s.cache.inFlight(ck) {
+				poolJobs = append(poolJobs, j)
+				continue
+			}
+		}
+		key := j.plan.AsOf.UTC()
+		g, ok := mrrByAsOf[key]
+		if !ok {
+			g = &mrrBatchGroup{asOf: j.plan.AsOf}
+			mrrByAsOf[key] = g
+			mrrGroupOrder = append(mrrGroupOrder, g)
+		}
+		g.jobs = append(g.jobs, j)
+	}
+	var mrrGroups []*mrrBatchGroup
+	for _, g := range mrrGroupOrder {
+		totalExecs := 0
+		for _, j := range g.jobs {
+			totalExecs += mrrLogExecutions(j.plan)
+		}
+		if len(g.jobs) == 1 && totalExecs < 2 {
+			poolJobs = append(poolJobs, g.jobs[0])
+			continue
+		}
+		mrrGroups = append(mrrGroups, g)
+	}
+
 	var wg sync.WaitGroup
-	for range min(batchParallel, len(jobs)) {
+	if len(mrrGroups) > 0 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for j := range queue {
-				res, err := s.Execute(ctx, j.plan)
-				mu.Lock()
-				for i, id := range j.ids {
-					a := BatchAnswer{ID: id, Currency: j.applied, Products: j.products, Err: err}
-					if err == nil {
-						a.Result = res
-						if i > 0 {
-							a.Result = clone(res)
-						}
-					}
-					answer(a)
-				}
-				mu.Unlock()
+			for _, g := range mrrGroups {
+				s.runMRRGroup(ctx, mid, schema, reg, g, memo, executeJob, executeJobCTE, emit)
 			}
 		}()
 	}
-	for _, j := range jobs {
-		queue <- j
+
+	if len(poolJobs) > 0 {
+		workers := batchParallel
+		if len(mrrGroups) > 0 && workers > 1 {
+			workers--
+		}
+		queue := make(chan *batchJob)
+		for range min(workers, len(poolJobs)) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := range queue {
+					res, err := executeJob(ctx, j.plan, j.cachedRes)
+					emit(j, res, err)
+				}
+			}()
+		}
+		for _, j := range poolJobs {
+			queue <- j
+		}
+		close(queue)
 	}
-	close(queue)
 	wg.Wait()
 	return nil
+}
+
+// runMRRGroup executes a group of cache-missed MRR-log jobs sharing one as-of
+// instant inside a single readTx with ON COMMIT DROP temp tables, streaming
+// finished answers on a separate goroutine so the transaction never stalls on
+// Redis or HTTP I/O. Any jobs held back by stale PSPs finalize their cutAt
+// reads after the primary transaction commits, also batching cut reads per
+// distinct cut timestamp. If PostgreSQL refuses temp tables (read-only tx,
+// missing TEMP privilege, or disk full), remaining jobs fall back cleanly to
+// direct CTE execution.
+func (s *Service) runMRRGroup(ctx context.Context, mid uuid.UUID, schema string, reg currency.Registry, g *mrrBatchGroup,
+	memo *batchMemo,
+	executeJob func(context.Context, *Plan, *Result) (*Result, error),
+	executeJobCTE func(context.Context, *Plan) (*Result, error),
+	emit func(*batchJob, *Result, error)) {
+
+	// Pre-fetch per-job freshness and delinquency outside readTx so the shared
+	// transaction never opens nested transactions.
+	ks := make([]*known, len(g.jobs))
+	kErrs := make([]error, len(g.jobs))
+	wantDel := false
+	for i, j := range g.jobs {
+		ks[i], kErrs[i] = memo.knownOf(ctx, j.plan)
+		if kErrs[i] == nil && needsDelinquent(j.plan) {
+			wantDel = true
+		}
+	}
+	var del delinquentSet
+	hasDel := false
+	var delErr error
+	if wantDel {
+		del, delErr = memo.delOf(ctx, g.asOf)
+		if delErr == nil {
+			hasDel = true
+		}
+	}
+
+	// Emit pre-tx freshness or delinquency errors immediately so failed jobs
+	// never run inside readTx, write to the cache, or abort healthy peers.
+	runJobs := make([]*batchJob, 0, len(g.jobs))
+	runKs := make([]*known, 0, len(g.jobs))
+	for i, j := range g.jobs {
+		if kErrs[i] != nil {
+			emit(j, nil, kErrs[i])
+			continue
+		}
+		if delErr != nil && needsDelinquent(j.plan) {
+			emit(j, nil, delErr)
+			continue
+		}
+		runJobs = append(runJobs, j)
+		runKs = append(runKs, ks[i])
+	}
+	if len(runJobs) == 0 {
+		return
+	}
+
+	type readyJob struct {
+		job *batchJob
+		res *Result
+		k   *known
+	}
+	ready := make(chan readyJob, len(runJobs))
+	var held []readyJob
+	var deliverWG sync.WaitGroup
+	deliverWG.Add(1)
+	go func() {
+		defer deliverWG.Done()
+		for rj := range ready {
+			if s.cacheable(rj.job.plan, mid) {
+				s.cache.put(ctx, cacheKey(schema, mid, rj.job.plan), rj.res)
+			}
+			if !needsFreshnessCut(rj.job.plan, rj.k) {
+				res, err := s.finalizeFreshness(ctx, rj.job.plan, rj.k, rj.res, s.figures)
+				emit(rj.job, res, err)
+				continue
+			}
+			held = append(held, rj)
+		}
+	}()
+	var finishDeliverOnce sync.Once
+	finishDeliver := func() {
+		finishDeliverOnce.Do(func() {
+			close(ready)
+			deliverWG.Wait()
+		})
+	}
+	defer finishDeliver()
+
+	stopIdx := -1
+	var stopErr error
+	sent := 0
+	txErr := s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		sess := newMRRSession(tx, mid, g.asOf, del, hasDel, reg, true)
+		for i, j := range runJobs {
+			if err := ctx.Err(); err != nil {
+				stopIdx, stopErr = i, err
+				return err
+			}
+			res, err := s.executeInSession(ctx, sess, j.plan)
+			if err != nil {
+				stopIdx, stopErr = i, err
+				return errMRRBatchAbort
+			}
+			ready <- readyJob{job: j, res: res, k: runKs[i]}
+			sent = i + 1
+		}
+		return sess.drop(ctx)
+	})
+	finishDeliver()
+
+	tempUnavailable := errors.Is(stopErr, mrrhistory.ErrTempTableUnavailable) || errors.Is(txErr, mrrhistory.ErrTempTableUnavailable)
+	if txErr != nil {
+		switch {
+		case stopIdx >= 0 && tempUnavailable:
+			for _, j := range runJobs[stopIdx:] {
+				if err := ctx.Err(); err != nil {
+					emit(j, nil, err)
+					continue
+				}
+				res, err := executeJobCTE(ctx, j.plan)
+				emit(j, res, err)
+			}
+		case stopIdx >= 0:
+			emit(runJobs[stopIdx], nil, stopErr)
+			for _, j := range runJobs[stopIdx+1:] {
+				if err := ctx.Err(); err != nil {
+					emit(j, nil, err)
+					continue
+				}
+				res, err := executeJob(ctx, j.plan, nil)
+				emit(j, res, err)
+			}
+		case tempUnavailable:
+			for _, j := range runJobs[sent:] {
+				if err := ctx.Err(); err != nil {
+					emit(j, nil, err)
+					continue
+				}
+				res, err := executeJobCTE(ctx, j.plan)
+				emit(j, res, err)
+			}
+		default:
+			for _, j := range runJobs[sent:] {
+				emit(j, nil, txErr)
+			}
+		}
+	}
+
+	if len(held) == 0 {
+		return
+	}
+
+	// Stage 2: precompute unambiguous cache-missed MRR cutAt plans grouped by
+	// cut timestamp so heldBuckets / lastKnown also share one temp-table scan
+	// per cut instant.
+	cutKeyOf := func(p *Plan) string {
+		return cacheKey(schema, mid, p) + "@" + p.AsOf.UTC().Format(time.RFC3339Nano)
+	}
+	precomputed := map[string]*Result{}
+	if !tempUnavailable {
+		type cutEntry struct {
+			plan     *Plan
+			cutKey   string
+			cacheKey string
+		}
+		type cutGroup struct {
+			asOf    time.Time
+			entries []cutEntry
+		}
+		var cutOrder []*cutGroup
+		cutByAsOf := map[time.Time]*cutGroup{}
+		seenCut := map[string]bool{}
+		for _, rj := range held {
+			for _, cp := range plannedCutPlans(rj.job.plan, rj.k) {
+				ck := cutKeyOf(cp)
+				if seenCut[ck] {
+					continue
+				}
+				seenCut[ck] = true
+				if !needsMRRLog(cp) || usesEventStore(cp) {
+					continue
+				}
+				cacheK := cacheKey(schema, mid, cp)
+				if s.cacheable(cp, mid) {
+					if cachedRes, hit := s.cache.get(ctx, cacheK); hit {
+						precomputed[ck] = cachedRes
+						continue
+					}
+					if s.cache.inFlight(cacheK) {
+						continue
+					}
+				}
+				ak := cp.AsOf.UTC()
+				cg, ok := cutByAsOf[ak]
+				if !ok {
+					cg = &cutGroup{asOf: cp.AsOf}
+					cutByAsOf[ak] = cg
+					cutOrder = append(cutOrder, cg)
+				}
+				cg.entries = append(cg.entries, cutEntry{plan: cp, cutKey: ck, cacheKey: cacheK})
+			}
+		}
+		for _, cg := range cutOrder {
+			if tempUnavailable {
+				break
+			}
+			totalExecs := 0
+			wantCutDel := false
+			for _, e := range cg.entries {
+				totalExecs += mrrLogExecutions(e.plan)
+				if needsDelinquent(e.plan) {
+					wantCutDel = true
+				}
+			}
+			if len(cg.entries) == 1 && totalExecs < 2 {
+				continue
+			}
+			var delCut delinquentSet
+			hasDelCut := false
+			if wantCutDel {
+				var err error
+				delCut, err = memo.delOf(ctx, cg.asOf)
+				if err != nil {
+					continue
+				}
+				hasDelCut = true
+			}
+			type computedCut struct {
+				entry cutEntry
+				res   *Result
+			}
+			var computed []computedCut
+			var cutErr error
+			_ = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				sess := newMRRSession(tx, mid, cg.asOf, delCut, hasDelCut, reg, true)
+				for _, e := range cg.entries {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					res, err := s.executeInSession(ctx, sess, e.plan)
+					if err != nil {
+						cutErr = err
+						return errMRRBatchAbort
+					}
+					computed = append(computed, computedCut{entry: e, res: res})
+				}
+				return sess.drop(ctx)
+			})
+			if errors.Is(cutErr, mrrhistory.ErrTempTableUnavailable) {
+				tempUnavailable = true
+			}
+			for _, c := range computed {
+				precomputed[c.entry.cutKey] = c.res
+				if s.cacheable(c.entry.plan, mid) {
+					s.cache.put(ctx, c.entry.cacheKey, c.res)
+				}
+			}
+		}
+	}
+
+	fallbackFigures := s.figures
+	if tempUnavailable {
+		fallbackFigures = s.figuresCTE
+	}
+	figuresFn := func(ctx context.Context, p *Plan) (*Result, error) {
+		if res, ok := precomputed[cutKeyOf(p)]; ok {
+			return clone(res), nil
+		}
+		return fallbackFigures(ctx, p)
+	}
+	for _, rj := range held {
+		res, err := s.finalizeFreshness(ctx, rj.job.plan, rj.k, rj.res, figuresFn)
+		emit(rj.job, res, err)
+	}
 }
 
 // page settles a page: its range as resolved, and its currency, the one
@@ -212,7 +681,11 @@ func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, 
 		code, _ := r[0].(string)
 		amount := new(big.Rat)
 		if cash >= 0 {
-			amount.SetInt64(cellInt(r[cash]))
+			n, err := cellInt(r[cash])
+			if err != nil {
+				return Page{}, err
+			}
+			amount.SetInt64(n)
 		}
 		if scale, ok := moneyutil.CurrencyScale(code); ok {
 			amount.Quo(amount, new(big.Rat).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)))
@@ -269,6 +742,12 @@ func (s *Service) products(ctx context.Context) ([]billing.MetricsPageProduct, e
 	if err != nil {
 		return nil, err
 	}
+	return GroupDashboardProducts(rows), nil
+}
+
+// GroupDashboardProducts groups priced products as customers hold them: a
+// tier group once, else each product; those on sale first, by name.
+func GroupDashboardProducts(rows []gen.ListDashboardProductsRow) []billing.MetricsPageProduct {
 	out := []billing.MetricsPageProduct{}
 	at := map[string]int{}
 	for _, r := range rows {
@@ -293,7 +772,7 @@ func (s *Service) products(ctx context.Context) ([]billing.MetricsPageProduct, e
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
-	return out, nil
+	return out
 }
 
 // takesCurrency reports a query whose measures all take a currency filter
@@ -356,16 +835,22 @@ func withFilter(filters map[string][]string, dim string, values ...string) map[s
 	return out
 }
 
-// cellInt is a money or count cell's integer.
-func cellInt(v any) int64 {
+// cellInt is a money or count cell's integer: 0 for an empty cell, an error
+// for one that is not an integer.
+func cellInt(v any) (int64, error) {
 	switch c := v.(type) {
+	case nil:
+		return 0, nil
 	case MoneyCell:
-		return int64(c)
+		return c.Amount, nil
 	case int64:
-		return c
+		return c, nil
 	case string:
-		n, _ := strconv.ParseInt(c, 10, 64)
-		return n
+		n, err := strconv.ParseInt(c, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("metrics: cell %q is not an integer: %w", c, err)
+		}
+		return n, nil
 	}
-	return 0
+	return 0, fmt.Errorf("metrics: cell of type %T is not an integer", v)
 }

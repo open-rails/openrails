@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -21,8 +22,8 @@ import (
 
 // Usage is billed on an invoice (origin usage) per customer, currency and
 // period: a draft while its period runs, its lines growing as postings take
-// usage and running charges, then issued: open with what its postings left
-// owed, due after the customer's net terms, or paid and numbered when the
+// usage and running charges, then issued and numbered: open with what its
+// postings left owed, due after the customer's net terms, or paid when the
 // wallet paid it all. Payments, remittances and funding pay what it has
 // due; it is complete once paid. What a customer owes in a currency, its
 // receivable's amount_due, is what its draft, open and uncollectible usage
@@ -71,7 +72,14 @@ func createDraft(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID
 		PeriodStartsAt: start.UTC(), PeriodEndsAt: end.UTC(), CollectionMethod: method, ReopensPaymentID: reopens, Now: now}); err != nil {
 		return gen.BillingInvoice{}, err
 	}
-	return q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: merchantID, ID: id})
+	draft, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: merchantID, ID: id})
+	if err != nil {
+		return draft, err
+	}
+	if err := invoiceevent.Enqueue(ctx, q, &draft, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{}); err != nil {
+		return draft, err
+	}
+	return draft, nil
 }
 
 // AddDraftAmounts adds a posting's or a reopened debt's lines' total to the
@@ -123,8 +131,8 @@ type Terms struct {
 	BillingContacts  any
 }
 
-// Issue issues a draft on terms: open with what it has due, or paid and
-// numbered when nothing is.
+// Issue issues a draft on terms, assigning its invoice number: open with what
+// it has due, or paid when nothing is.
 func Issue(ctx context.Context, d *db.DB, draft gen.BillingInvoice, t Terms, now time.Time) (gen.BillingInvoice, error) {
 	q := d.Gen(ctx)
 	tax, err := json.Marshal(nonNilMap(t.Tax))
@@ -140,24 +148,24 @@ func Issue(ctx context.Context, d *db.DB, draft gen.BillingInvoice, t Terms, now
 			contacts = []byte("[]")
 		}
 	}
-	var number *int64
-	if Due(draft) == 0 {
-		n, err := q.NextInvoiceNumber(ctx)
-		if err != nil {
-			return draft, err
-		}
-		number = &n
+	number, err := q.NextInvoiceNumber(ctx, draft.MerchantID)
+	if err != nil {
+		return draft, err
 	}
-	invoice, err := q.IssueUsageInvoice(ctx, gen.IssueUsageInvoiceParams{MerchantID: draft.MerchantID, ID: draft.ID, Number: number,
+	paid := Due(draft) == 0
+	invoice, err := q.IssueUsageInvoice(ctx, gen.IssueUsageInvoiceParams{MerchantID: draft.MerchantID, ID: draft.ID, Number: number, Paid: paid,
 		PeriodEndsAt: t.PeriodEnd.UTC(), DueAt: t.DueAt.UTC(), CollectionMethod: t.CollectionMethod, PoNumber: t.PONumber, Memo: t.Memo,
 		Tax: tax, BillingContacts: contacts, Now: now})
 	if err != nil {
 		return invoice, err
 	}
-	if number == nil {
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, string(billing.HostEventInvoiceFinalized), now, hostevents.Invoice{Number: invoice.Number}); err != nil {
+		return invoice, err
+	}
+	if !paid {
 		return invoice, changed(ctx, d, gen.BillingInvoice{}, invoice, now)
 	}
-	return invoice, invoiceevent.Enqueue(ctx, q, &invoice, "invoice.paid", now, billing.InvoiceHostEvent{Number: number})
+	return invoice, invoiceevent.Enqueue(ctx, q, &invoice, "invoice.paid", now, hostevents.Invoice{Number: invoice.Number})
 }
 
 func nonNilMap(m map[string]any) map[string]any {
@@ -168,9 +176,9 @@ func nonNilMap(m map[string]any) map[string]any {
 }
 
 // Pay applies amount to a usage invoice, completing it when that pays it
-// in full: numbered, with payment (nil for a balance repayment) and
-// invoice.paid. attempt is the live collection that paid it, nil for any
-// other payment, which a live collection's claim refuses.
+// in full: preserving the number assigned at issue, with payment (nil for a
+// balance repayment) and invoice.paid. attempt is the live collection that
+// paid it, nil for any other payment, which a live collection's claim refuses.
 func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount int64, payment, attempt *uuid.UUID, now time.Time) (gen.BillingInvoice, error) {
 	q := d.Gen(ctx)
 	invoice, err := q.PayUsageInvoice(ctx, gen.PayUsageInvoiceParams{MerchantID: merchantID, ID: invoiceID, Amount: amount, OperationID: attempt, Now: now})
@@ -188,24 +196,44 @@ func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount 
 	return complete(ctx, d, before, invoice, payment, now)
 }
 
-// complete completes an issued usage invoice its payment or write-down left
-// nothing due: numbered, with payment (nil for none) and invoice.paid. Any
-// other it leaves, reporting the change. A draft completes when it is issued.
+// ApplyCreditNote applies a credit note's applied_to_invoice_amount to an open
+// usage invoice via credited_amount (not amount_paid), reduces the receivable,
+// and completes the invoice with notification and delinquency cleanup when
+// nothing remains due.
+func ApplyCreditNote(ctx context.Context, d *db.DB, before gen.BillingInvoice, amount int64, now time.Time) (gen.BillingInvoice, error) {
+	q := d.Gen(ctx)
+	after, err := q.ApplyCreditNoteToInvoice(ctx, gen.ApplyCreditNoteToInvoiceParams{
+		MerchantID: before.MerchantID,
+		ID:         before.ID,
+		Amount:     amount,
+		Now:        now,
+	})
+	if err != nil {
+		return before, err
+	}
+	if err := moveDue(ctx, q, after, -amount, now); err != nil {
+		return after, err
+	}
+	return complete(ctx, d, before, after, nil, now)
+}
+
+// complete completes an issued usage invoice its payment, credit note, or
+// write-down left nothing due: preserving the number assigned at issue, with
+// payment (nil for none) and invoice.paid. Any other it leaves, reporting the
+// change. A draft completes when it is issued.
 func complete(ctx context.Context, d *db.DB, before, invoice gen.BillingInvoice, payment *uuid.UUID, now time.Time) (gen.BillingInvoice, error) {
-	if invoice.Status == string(billing.InvoiceDraft) || invoice.AmountPaid == nil || *invoice.AmountPaid != invoice.Total {
+	if invoice.Status == string(billing.InvoiceDraft) || invoice.AmountPaid == nil || *invoice.AmountPaid+invoice.CreditedAmount != invoice.Total {
 		return invoice, changed(ctx, d, before, invoice, now)
 	}
-	q := d.Gen(ctx)
-	n, err := q.NextInvoiceNumber(ctx)
-	if err != nil {
-		return invoice, err
+	if invoice.Number == nil {
+		return invoice, fmt.Errorf("usage invoice %s has no number", invoice.ID)
 	}
-	number := n
-	if c, err := q.CompleteUsageInvoice(ctx, gen.CompleteUsageInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Number: number, PaymentID: payment, Now: now}); err != nil || c != 1 {
+	q := d.Gen(ctx)
+	if c, err := q.CompleteUsageInvoice(ctx, gen.CompleteUsageInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, PaymentID: payment, Now: now}); err != nil || c != 1 {
 		return invoice, errors.Join(err, fmt.Errorf("usage invoice %s did not complete", invoice.ID))
 	}
-	invoice.Status, invoice.PaymentStatus, invoice.Number = string(billing.InvoicePaid), string(billing.PaymentIntentSucceeded), &number
-	data := billing.InvoiceHostEvent{Number: &number}
+	invoice.Status, invoice.PaymentStatus = string(billing.InvoicePaid), string(billing.PaymentIntentSucceeded)
+	data := hostevents.Invoice{Number: invoice.Number}
 	if payment != nil {
 		data.PaymentID = (*billing.PaymentID)(payment)
 	}
@@ -236,7 +264,7 @@ func StartCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, 
 	}
 	// Collecting an uncollectible invoice reopens it.
 	after := invoice
-	after.Status, after.OperationID = string(billing.InvoiceOpen), &operation
+	after.Status, after.CollectionID = string(billing.InvoiceOpen), &operation
 	return changed(ctx, d, invoice, after, now)
 }
 
@@ -277,8 +305,13 @@ func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, ope
 	if err != nil {
 		return err
 	}
-	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.payment_failed", now, billing.InvoiceHostEvent{Reason: failure.Reason}); err != nil {
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.payment_failed", now, hostevents.Invoice{Reason: failure.Reason}); err != nil {
 		return err
+	}
+	if invoice.Status == string(billing.InvoiceUncollectible) {
+		if err := invoiceevent.Enqueue(ctx, q, &invoice, string(billing.HostEventInvoiceMarkedUncollectible), now, hostevents.Invoice{}); err != nil {
+			return err
+		}
 	}
 	return changed(ctx, d, inCollection(invoice), invoice, now)
 }
@@ -316,7 +349,7 @@ func WriteDownIssued(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, 
 	if err != nil {
 		return invoice, err
 	}
-	if err := q.AddUsageUnitsLine(ctx, gen.AddUsageUnitsLineParams{MerchantID: invoice.MerchantID, ID: uuidutil.NewV7(), InvoiceID: invoice.ID,
+	if err := q.AddUsagePriceDropLine(ctx, gen.AddUsagePriceDropLineParams{MerchantID: invoice.MerchantID, ID: uuidutil.NewV7(), InvoiceID: invoice.ID,
 		CustomerID: invoice.CustomerID, Description: description, Source: source, Amount: -amount, Now: now}); err != nil {
 		return after, err
 	}
@@ -335,7 +368,7 @@ func WriteDownReopened(ctx context.Context, d *db.DB, invoice gen.BillingInvoice
 	if invoice.ReopensPaymentID == nil || amount <= 0 || amount > due {
 		return invoice, fmt.Errorf("usage invoice %s: no write-down of %d of %d due", invoice.ID, amount, due)
 	}
-	if amount == due && Paid(invoice) == 0 {
+	if amount == due && Paid(invoice) == 0 && invoice.CreditedAmount == 0 {
 		_, err := VoidInvoice(ctx, d, invoice, now)
 		return invoice, err
 	}
@@ -344,9 +377,9 @@ func WriteDownReopened(ctx context.Context, d *db.DB, invoice gen.BillingInvoice
 	if err != nil {
 		return invoice, err
 	}
-	if err := q.AddUsageChargebackLine(ctx, gen.AddUsageChargebackLineParams{MerchantID: invoice.MerchantID, ID: uuidutil.NewV7(), InvoiceID: invoice.ID,
-		CustomerID: invoice.CustomerID, Amount: -amount, Now: now}); err != nil {
-		return after, err
+	n, err := q.WriteDownChargebackLine(ctx, gen.WriteDownChargebackLineParams{MerchantID: invoice.MerchantID, Amount: amount, Now: now, InvoiceID: invoice.ID})
+	if err != nil || n != 1 {
+		return after, errors.Join(err, fmt.Errorf("usage invoice %s: its chargeback line did not take the write-down", invoice.ID))
 	}
 	if err := moveDue(ctx, q, after, -amount, now); err != nil {
 		return after, err
@@ -368,7 +401,7 @@ func VoidInvoice(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now 
 	}
 	before := invoice
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)
-	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.voided", now, billing.InvoiceHostEvent{}); err != nil {
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.voided", now, hostevents.Invoice{}); err != nil {
 		return false, err
 	}
 	if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {
@@ -386,6 +419,9 @@ func MarkUncollectible(ctx context.Context, d *db.DB, invoice gen.BillingInvoice
 	}
 	before := invoice
 	invoice.Status = string(billing.InvoiceUncollectible)
+	if err := invoiceevent.Enqueue(ctx, d.Gen(ctx), &invoice, string(billing.HostEventInvoiceMarkedUncollectible), now, hostevents.Invoice{}); err != nil {
+		return false, err
+	}
 	return true, changed(ctx, d, before, invoice, now)
 }
 
@@ -394,7 +430,7 @@ func Due(o gen.BillingInvoice) int64 {
 	if o.AmountPaid == nil {
 		return 0
 	}
-	return o.Total - *o.AmountPaid
+	return max(o.Total-*o.AmountPaid-o.CreditedAmount, 0)
 }
 
 // Paid is what of a usage invoice's total is paid.

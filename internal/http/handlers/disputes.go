@@ -13,6 +13,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -31,7 +33,7 @@ func ListDisputes(r *httprequest.Request) {
 	params := gen.ListDisputesParams{
 		MerchantID: mid, Kinds: texts(query.Kind), Statuses: texts(query.Status), Reasons: texts(query.Reason), Networks: texts(query.Network),
 		PspID: idOf(query.PSPID), CustomerID: idOf(query.CustomerID), PaymentID: idOf(query.PaymentID),
-		Since: timeutil.Instant(query.Since), Until: timeutil.Instant(query.Until),
+		Since: timeutil.Instant(query.From), Until: timeutil.Instant(query.To),
 	}
 	limit, ok := keyset(r, query.PageRequest, &params.AfterAt, &params.AfterID)
 	if !ok {
@@ -44,7 +46,12 @@ func ListDisputes(r *httprequest.Request) {
 		return
 	}
 	page := pagination.Cut(rows, limit, func(d gen.BillingDispute) any { return pagination.TimeID{At: d.DisputedAt, ID: d.ID} })
-	r.SuccessJSON(pagination.Map(page, disputeToAPI))
+	out, err := pagination.MapErr(page, disputeToAPI)
+	if err != nil {
+		r.InternalError("failed to show disputes", err)
+		return
+	}
+	r.SuccessJSON(out)
 }
 
 // GetDispute reads one dispute.
@@ -69,7 +76,12 @@ func GetDispute(r *httprequest.Request) {
 		r.InternalError("dispute could not be read", err)
 		return
 	}
-	r.JSON(http.StatusOK, disputeToAPI(row))
+	out, err := disputeToAPI(row)
+	if err != nil {
+		r.InternalError("failed to show the dispute", err)
+		return
+	}
+	r.JSON(http.StatusOK, out)
 }
 
 // ListDisputePrograms is each card PSP's standing in the dispute monitoring
@@ -115,11 +127,12 @@ func texts[T ~string](values []T) []string {
 	return out
 }
 
-func disputeToAPI(d gen.BillingDispute) billing.Dispute {
+func disputeToAPI(d gen.BillingDispute) (billing.Dispute, error) {
+	var money moneyutil.Wire
 	out := billing.Dispute{
 		ID: billing.DisputeID(d.ID), ProviderRef: d.ProviderRef, Rail: billing.Rail(d.Rail), PSPID: billing.PSPID(d.PspID),
 		Kind: billing.DisputeKind(d.Kind), Status: billing.DisputeStatus(d.Status), Network: billing.CardNetwork(d.Network),
-		Reason: billing.DisputeReason(d.Reason), Amount: d.Amount, DisputedAt: d.DisputedAt.UTC(),
+		Reason: billing.DisputeReason(d.Reason), Amount: money.Ptr(d.Amount, normalize.FromPtr(d.Currency)), DisputedAt: d.DisputedAt.UTC(),
 		ChargebackAt: utcPtr(d.ChargebackAt), ClosedAt: utcPtr(d.ClosedAt), Actionable: d.Actionable,
 	}
 	if d.ReasonCode != nil {
@@ -152,5 +165,5 @@ func disputeToAPI(d gen.BillingDispute) billing.Dispute {
 		response := billing.DisputeResponse(*d.Response)
 		out.Response = &response
 	}
-	return out
+	return out, money.Err
 }

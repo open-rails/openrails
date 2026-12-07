@@ -12,6 +12,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // sharedCardPosition is a shared-card page's keyset: its last group's newest
@@ -76,7 +77,12 @@ func ListSharedCards(r *httprequest.Request) {
 	}
 	live := map[uuid.UUID][]billing.SharedCardSubscription{}
 	for _, s := range subs {
-		live[s.CustomerID] = append(live[s.CustomerID], sharedCardSubscription(s))
+		sub, err := sharedCardSubscription(s)
+		if err != nil {
+			r.InternalError("list shared card subscriptions", err)
+			return
+		}
+		live[s.CustomerID] = append(live[s.CustomerID], sub)
 	}
 	named := make([]billing.CustomerID, len(ids))
 	for i, id := range ids {
@@ -102,18 +108,20 @@ func ListSharedCards(r *httprequest.Request) {
 // sharedCardSubscription is s as a shared card's customer lists it: what it
 // bills a cycle as its terms read it, its provider's amount, else its
 // price's for its seats.
-func sharedCardSubscription(s gen.ListSharedCardSubscriptionsRow) billing.SharedCardSubscription {
+func sharedCardSubscription(s gen.ListSharedCardSubscriptionsRow) (billing.SharedCardSubscription, error) {
+	var money moneyutil.Wire
 	out := billing.SharedCardSubscription{ID: billing.SubscriptionID(s.ID), Status: billing.SubscriptionStatus(s.Status), ProductID: billing.ProductID(s.ProductID),
 		ProductName: s.ProductName, StartedAt: s.StartedAt}
 	switch {
 	case s.ProviderAmount != nil && s.ProviderCurrency != nil:
-		out.Amount, out.Currency = s.ProviderAmount, new(catalog.Currency(*s.ProviderCurrency))
+		out.Amount, out.Currency = money.Ptr(s.ProviderAmount, *s.ProviderCurrency), new(catalog.Currency(*s.ProviderCurrency))
 	case s.PriceAmount != nil && s.PriceCurrency != nil:
 		seats := int64(1)
 		if s.Quantity != nil && *s.Quantity > 1 {
 			seats = int64(*s.Quantity)
 		}
-		out.Amount, out.Currency = new(*s.PriceAmount*seats), new(catalog.Currency(*s.PriceCurrency))
+		amt := money.Amount(*s.PriceAmount*seats, *s.PriceCurrency)
+		out.Amount, out.Currency = &amt, new(catalog.Currency(*s.PriceCurrency))
 	}
-	return out
+	return out, money.Err
 }

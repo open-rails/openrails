@@ -28,7 +28,7 @@ func (m *model) tsType(t reflect.Type) string {
 			return strings.Join(quoted, " | ")
 		}
 		return "string"
-	case kindTime:
+	case kindDecimal, kindTime:
 		return "string"
 	case kindInteger, kindNumber:
 		return "number"
@@ -78,6 +78,7 @@ func (m *model) wireTS() []byte {
 // One page of a cursor list: next_cursor is null on the last page.
 export type ListPage<T> = {
   data: T[]
+  has_more: boolean
   next_cursor: string | null
 }
 `)

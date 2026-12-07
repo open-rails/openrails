@@ -24,7 +24,6 @@ window.showURL = (url) =>
   root.render(
     <EmbeddedPayment
       url={url}
-      fallbacks={{ ccbill: { for: ["stripe"], afterFailures: 2 } }}
       onComplete={(result) => {
         window.completions.push(result)
       }}

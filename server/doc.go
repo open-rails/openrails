@@ -1,8 +1,8 @@
-// Package server is standalone OpenRails: the engine (openrails.New)
+// Package server is standalone OpenRails: the engine (embedded.New)
 // composed, like any host of the library, with its own AuthKit and the
 // multi-merchant control plane, serving the standalone HTTP surface. The
 // openrails binary (cmd/openrails) and hosted products build on it; a host
-// embedding OpenRails for one merchant uses package openrails alone. It is
+// embedding OpenRails for one merchant uses package openrails/embedded alone. It is
 // its own module, released in lockstep with the root; install the binary from
 // a release or the image, since its go.mod builds against the root's source.
 //

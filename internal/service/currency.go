@@ -69,7 +69,7 @@ func (s *Service) balanceCurrency(ctx context.Context, param, code string) (stri
 
 // withUnits gives each wallet in one of the merchant's own units that unit,
 // to show its amounts at.
-func (s *Service) withUnits(ctx context.Context, balances []billing.Wallet) error {
+func (s *Service) withUnits(ctx context.Context, balances []billing.CreditBalance) error {
 	var registry *currency.Registry
 	for i := range balances {
 		code := string(balances[i].Currency)
@@ -84,7 +84,7 @@ func (s *Service) withUnits(ctx context.Context, balances []billing.Wallet) erro
 			registry = &r
 		}
 		if u, ok := registry.Unit(code); ok {
-			balances[i].Unit = &billing.MerchantCurrency{Code: catalogwire.Currency(u.Code), Name: u.Name, Symbol: u.Symbol, Scale: u.Decimals}
+			balances[i].Unit = &billing.PricingUnit{Code: catalogwire.Currency(u.Code), Name: u.Name, Symbol: u.Symbol, Scale: u.Decimals}
 		}
 	}
 	return nil

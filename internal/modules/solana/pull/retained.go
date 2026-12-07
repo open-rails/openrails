@@ -14,7 +14,7 @@ import (
 // episode, a frozen agreement still owns that episode, and a recorded
 // execution is this operation's signed transaction. A settled pull holds all
 // three and the chain receipt of the signature it settled.
-func ValidateRetained(op gen.BillingProviderIntent) error {
+func ValidateRetained(op gen.BillingAction) error {
 	p, err := decodePayload(op)
 	if err != nil {
 		return err

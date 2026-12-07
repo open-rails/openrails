@@ -16,7 +16,7 @@ type UpdateMerchantConfigurationParams struct {
 	*MerchantSettings
 }
 
-// MarshalJSON preserves explicit empty lists across both Client
+// MarshalJSON preserves explicit empty lists and maps across both Client
 // transports. MerchantSettings omitempty tags otherwise turn a clear into
 // omission, which means keep.
 func (p UpdateMerchantConfigurationParams) MarshalJSON() ([]byte, error) {
@@ -29,13 +29,10 @@ func (p UpdateMerchantConfigurationParams) MarshalJSON() ([]byte, error) {
 	if err := json.Unmarshal(body, &document); err != nil {
 		return nil, err
 	}
-	for name, present := range map[string]bool{
-		"trust_tiers":                           p.TrustTiers != nil,
-		"delegated_invoker_wasted_spend_limits": p.DelegatedInvokerWastedSpendLimits != nil,
-		"currencies":                            p.Currencies != nil,
-	} {
+	for name, empty := range map[string]string{"pricing_units": "[]", "limits": "{}"} {
+		present := name == "pricing_units" && p.PricingUnits != nil || name == "limits" && p.Limits != nil
 		if _, exists := document[name]; present && !exists {
-			document[name] = json.RawMessage("[]")
+			document[name] = json.RawMessage(empty)
 		}
 	}
 	return json.Marshal(document)

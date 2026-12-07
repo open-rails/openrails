@@ -216,6 +216,9 @@ func (c *RPCClient) ReferenceHistory(ctx context.Context, reference string, term
 			t := sig.BlockTime.Time().UTC()
 			info.BlockTime = &t
 		}
+		if sig.Memo != nil {
+			info.Memo = *sig.Memo
+		}
 		out = append(out, info)
 	}
 	closed := terminal.LastValidBlockHeight != 0 && finalized.BlockHeight > terminal.LastValidBlockHeight && len(page) < referenceHistoryPage

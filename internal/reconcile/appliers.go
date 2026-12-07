@@ -55,7 +55,7 @@ func (w *PGLocalWriter) BackfillPayment(ctx context.Context, a BackfillPaymentAc
 			return observed.ErrConflict
 		}
 		txn := RemoteTransaction{TransactionID: a.TransactionID, SubscriptionID: sub.RailSubscriptionID, Type: TransactionTypeSale, Success: true,
-			AmountCents: a.AmountCents, Currency: a.Currency, OccurredAt: a.PurchasedAt, StripeBill: a.StripeBill, NextBillingAt: a.NextBillingAt, PaymentMetadata: a.Metadata}
+			AmountCents: a.AmountCents, Currency: a.Currency, OccurredAt: a.PurchasedAt, ProviderBill: a.ProviderBill, NextBillingAt: a.NextBillingAt, PaymentMetadata: a.Metadata}
 		if a.AmountMicros != nil {
 			return errors.New("historical amount-only import requires explicit accepted bill evidence")
 		}
@@ -68,7 +68,7 @@ func (w *PGLocalWriter) BackfillPayment(ctx context.Context, a BackfillPaymentAc
 		if sub.CancelType != nil {
 			cancelType = string(*sub.CancelType)
 		}
-		if chargedAfterCancel(string(sub.Status), cancelType, sub.CanceledAt, a.PurchasedAt) {
+		if chargedAfterCancel(string(sub.Status), sub.CancelAtPeriodEnd, cancelType, sub.CanceledAt, a.PurchasedAt) {
 			if err := RaiseRefundAfterCancel(ctx, d, sub, a.TransactionID); err != nil {
 				return err
 			}

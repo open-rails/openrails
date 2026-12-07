@@ -29,7 +29,7 @@ import (
 // holding the subscription lock, for its operation's own job to run. The same
 // operation owns preparation, submission, recovery and lifecycle effects;
 // there is no second dunning lease to infer ownership.
-func EnqueueScheduledManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID uuid.UUID) (gen.BillingProviderIntent, error) {
+func EnqueueScheduledManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID uuid.UUID) (gen.BillingAction, error) {
 	row, _, err := enqueueManualRebill(ctx, database, clock, subscriptionID, uuid.Nil, "", nil)
 	return row, err
 }
@@ -51,18 +51,18 @@ var (
 // EnqueueCustomerManualRebill shares the scheduled admission lock and
 // ownership. The HTTP command supplies customerID only after verifying the
 // customer's own action.
-func EnqueueCustomerManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID, customerID uuid.UUID, clientKey string, method *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
+func EnqueueCustomerManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID, customerID uuid.UUID, clientKey string, method *uuid.UUID) (gen.BillingAction, bool, error) {
 	if customerID == uuid.Nil || strings.TrimSpace(clientKey) == "" || len(clientKey) > 255 {
-		return gen.BillingProviderIntent{}, false, errors.New("customer and a 1-255 byte idempotency key required")
+		return gen.BillingAction{}, false, errors.New("customer and a 1-255 byte idempotency key required")
 	}
 	if method != nil && *method == uuid.Nil {
-		return gen.BillingProviderIntent{}, false, errors.New("payment method is invalid")
+		return gen.BillingAction{}, false, errors.New("payment method is invalid")
 	}
 	return enqueueManualRebill(ctx, database, clock, subscriptionID, customerID, payments.CustomerPaymentKey(subscriptions.TypeManualRebill, customerID, strings.TrimSpace(clientKey)), method)
 }
 
-func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID, customerID uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
-	var accepted gen.BillingProviderIntent
+func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID, customerID uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingAction, bool, error) {
+	var accepted gen.BillingAction
 	replayed := false
 	customer := customerKey != ""
 	now := timeutil.FirstClock(clock).Now()
@@ -104,12 +104,22 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 		active, err := d.Gen(ctx).GetUnresolvedManualRebill(ctx, gen.GetUnresolvedManualRebillParams{MerchantID: mid.UUID(), SubscriptionID: subscriptionID})
 		if err == nil {
 			if customer {
-				return ErrRebillInProgress
+				n, serr := d.Gen(ctx).SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
+					MerchantID: mid.UUID(),
+					ID:         active.ID,
+					Reason:     "superseded by customer self-service retry",
+				})
+				if serr != nil {
+					return serr
+				}
+				if n == 0 {
+					return ErrRebillInProgress
+				}
+			} else {
+				accepted = active
+				return nil
 			}
-			accepted = active
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		c, _, err := subscriptions.LockCase(ctx, d, sub)
@@ -117,11 +127,14 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 			return err
 		}
 		if !customer && c.ResumedAt != nil && !c.Attempted() {
-			// A resumed case's window runs from its first own attempt.
-			at := now
-			c.ResumedAt = &at
-			if err := subscriptions.SaveCase(ctx, d, sub.MerchantID, c, now); err != nil {
-				return err
+			// A resumed case's window runs from its first own attempt; do not
+			// advance it while readonly holds execution.
+			if !(controls.View{DB: d}).Posture(ctx, mid.UUID()).ReadOnly() {
+				at := now
+				c.ResumedAt = &at
+				if err := subscriptions.SaveCase(ctx, d, sub.MerchantID, c, now); err != nil {
+					return err
+				}
 			}
 		}
 		quote, err := quoteRebill(ctx, d, sub, now, customer, requestedMethod)
@@ -149,7 +162,22 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 		p.InvoiceCaptchaSubjects = subjects
 		store := NewStore(d)
 		terms, windowEnd, initiator, ordinal := p.Renewal, quote.windowEnd, p.Initiator, p.Attempt
-		accepted, err = store.Enqueue(ctx, EnqueueParams{MerchantID: mid.UUID(), Provider: p.Rail, IntentType: subscriptions.TypeManualRebill, SubscriptionID: &sub.ID, PriceID: &terms.PriceID, PspID: sub.PspID, Payload: p, IdempotencyKey: key, NextAttemptAt: now, Origin: origin, OriginReason: reason, Actor: actor, ExpiresAt: &windowEnd, Inline: customer})
+		amount := terms.Amount
+		methodID := quote.method.ID
+		custID := sub.CustomerID
+		var invID *uuid.UUID
+		if inv, ok, invErr := subscriptions.CaseInvoiceFor(ctx, d, sub); invErr == nil && ok {
+			id := inv.ID
+			invID = &id
+		}
+		accepted, err = store.Enqueue(ctx, EnqueueParams{
+			MerchantID: mid.UUID(), Provider: p.Rail, IntentType: subscriptions.TypeManualRebill,
+			SubscriptionID: &sub.ID, PriceID: &terms.PriceID,
+			PaymentMethodID: &methodID, CustomerID: &custID, InvoiceID: invID,
+			Amount: &amount, Currency: terms.Currency,
+			PspID: sub.PspID, Payload: p, IdempotencyKey: key, NextAttemptAt: now,
+			Origin: origin, OriginReason: reason, Actor: actor, ExpiresAt: &windowEnd, Inline: customer,
+		})
 		if err != nil {
 			return err
 		}
@@ -177,26 +205,14 @@ type rebillQuote struct {
 }
 
 // quoteRebill freezes one recovery charge of sub, locked in d's transaction,
-// at now, and writes nothing: the merchant's held rebills (the customer's own
-// retry never waits), whether it is retryable, its attempt ordinal, the terms,
-// the card and the case's window. A due pass's admission, a customer's retry
-// and a forecast all quote through it.
+// at now, and writes nothing: whether it is retryable, its attempt ordinal,
+// the terms, the card and the case's window. Stage-first: limited or readonly
+// writes do not block staging here — the action parks on hold.controls in billing.actions.
 func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time, customer bool, requestedMethod *uuid.UUID) (rebillQuote, error) {
 	var quote rebillQuote
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return quote, err
-	}
-	// A scheduled recovery waits while the merchant's rebills are held;
-	// the customer's own retry never does.
-	if !customer {
-		c, err := controls.Load(ctx, d.Gen(ctx), mid.UUID())
-		if err != nil {
-			return quote, err
-		}
-		if c.RebillsHeld {
-			return quote, fmt.Errorf("%w: %w", ErrRebillNotRetryable, controls.ErrRebillsHeld)
-		}
 	}
 	// Only an NMI schedule whose recovery OpenRails qualified to own is
 	// rebilled here; engine and provider-owned periods are never charged.
@@ -214,6 +230,10 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	ordinal := 0
 	previous, err := d.Gen(ctx).GetLatestManualRebillForPeriod(ctx, gen.GetLatestManualRebillForPeriodParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID, PeriodStart: sub.CurrentPeriodEndsAt.UTC()})
 	if err == nil {
+		// Operator-discarded scheduled recovery suppresses re-staging for this period.
+		if previous.Status == StatusDiscarded && !customer && Origin(previous.Origin) == OriginSystem {
+			return quote, ErrRebillNotRetryable
+		}
 		prior, err := subscriptions.DecodeManualRebillPayload(previous)
 		if err != nil {
 			return quote, err
@@ -293,16 +313,6 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 		return quote, ErrRebillNotRetryable
 	}
 	return rebillQuote{payload: p, method: method, windowEnd: windowEnd}, nil
-}
-
-// QuoteScheduledRebill is the recovery charge the due pass would accept for
-// sub, locked in d's transaction, at now. It writes nothing.
-func QuoteScheduledRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (subscriptions.RenewalQuote, error) {
-	quote, err := quoteRebill(ctx, d, sub, now, false, nil)
-	if err != nil {
-		return subscriptions.RenewalQuote{}, err
-	}
-	return subscriptions.RenewalQuote{Terms: quote.payload.Renewal, PaymentMethodID: quote.method.ID, PSPID: sub.PspID, Rail: quote.payload.Rail, Attempt: quote.payload.Attempt}, nil
 }
 
 func sameOptionalID(a, b *uuid.UUID) bool {

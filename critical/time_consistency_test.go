@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
 )
@@ -34,13 +34,13 @@ func TestTimeConsistency(t *testing.T) {
 			w.clock = newBusinessClock(t, at)
 			w.deps.Clock = w.clock
 		})
-		now := embedded.Graph(w.engine).Runtime.Clock.Now()
+		now := internalengine.Graph(w.engine).Runtime.Clock.Now()
 		require.Equal(t, at.UTC().Truncate(time.Microsecond), now, "the engine reads its clock in UTC at the microsecond") //openrails:testequal the zone is what it reads
 		customer := billing.CustomerID(uuid.New())
-		granted, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000,
+		granted, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000),
 			Source: "critical", SourceID: "precise", ExpiresAt: ptr(at.Add(time.Hour))}})
 		require.NoError(t, err)
-		read, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", granted[0].ID)
+		read, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", granted[0].ID)
 		require.NoError(t, err)
 		require.Equal(t, now, read.EffectiveAt, "a grant starts at the clock's instant and reads back as it")                        //openrails:testequal the zone is what it reads
 		require.Equal(t, now.Add(time.Hour), *read.ExpiresAt, "an instant it was given reads back in UTC at the microsecond stored") //openrails:testequal the zone is what it reads
@@ -57,7 +57,7 @@ func TestTimeConsistency(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, canceled.CanceledAt)
 		var key string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT idempotency_key FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT idempotency_key FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel' AND rail = 'stripe'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&key))
 		// A destructive action names itself after the key.
 		key, _, _ = strings.Cut(key, ":action:")

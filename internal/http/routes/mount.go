@@ -19,7 +19,9 @@ import (
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/http/handlers"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/http/router"
@@ -89,6 +91,13 @@ type Env struct {
 	admit func(ctx context.Context, mid billing.MerchantID, id billing.CustomerID, issuer string, signedIn bool) error
 	// live reports an active merchant of the directory.
 	live func(context.Context, billing.MerchantID) (bool, error)
+	// lookupCustomerSession reads a customer session row by SHA-256 hash
+	// (test seam; defaults to Runtime.DB.GenDirectory()).
+	lookupCustomerSession func(context.Context, []byte) (gen.GetCustomerSessionBySecretHashRow, error)
+	// clock overrides current time reading (test seam; defaults to Runtime.Clock).
+	clock func() time.Time
+	// opsPaymentHealth overrides the cross-merchant payment health query (test seam).
+	opsPaymentHealth handlers.OpsPaymentHealthReader
 	// payURL scopes customer routes to the invoice a pay URL's secret
 	// opened (the checkout origin).
 	payURL bool
@@ -195,7 +204,7 @@ func (e *Env) gates(route Route) []router.Middleware {
 			mw = append(mw, payURLScope(route))
 		}
 		mw = append(mw, e.checkoutSubmission(route)...)
-		if e.payURL {
+		if e.payURL && route.Path != "/v1/me/portal-failures" {
 			mw = append(mw, e.payURLLimit(route))
 		}
 		mw = append(append(mw, e.cardAttack(route)...), conn...)
@@ -205,6 +214,12 @@ func (e *Env) gates(route Route) []router.Middleware {
 		mw = append(mw, e.staffGates(route)...)
 		// The staff gate stays outermost; the actor-keyed operation limiter
 		// runs before any merchant DB connection is pinned.
+		if e.AdminLimiter != nil && route.Limit != "" {
+			mw = append(mw, e.AdminLimiter.AdminRateLimitMW(route.Limit))
+		}
+		mw = append(mw, conn...)
+	case AuthRoot:
+		mw = append(mw, e.rootGates(route)...)
 		if e.AdminLimiter != nil && route.Limit != "" {
 			mw = append(mw, e.AdminLimiter.AdminRateLimitMW(route.Limit))
 		}

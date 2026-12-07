@@ -22,8 +22,8 @@ type stripeAuthentication struct {
 	ClientSecret    string
 }
 
-func (s *PurchaseService) ownedStripeEngineOperation(ctx context.Context, id uuid.UUID, principal billingauth.Payer) (gen.BillingProviderIntent, error) {
-	var empty gen.BillingProviderIntent
+func (s *Collector) ownedStripeEngineOperation(ctx context.Context, id uuid.UUID, principal billingauth.Payer) (gen.BillingAction, error) {
+	var empty gen.BillingAction
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return empty, err
@@ -31,16 +31,16 @@ func (s *PurchaseService) ownedStripeEngineOperation(ctx context.Context, id uui
 	if billingauth.ValidatePayer(&principal) != nil || principal.CredentialClass != billingauth.CredentialClassUserSession || principal.Invoker != "" || principal.MerchantID != mid {
 		return empty, apperr.New(403, billing.CodeCustomerSessionRequired, "payment authentication requires an interactive customer session")
 	}
-	if s == nil || s.SubscriptionRepo == nil {
+	if s == nil || s.deps == nil || s.deps.db == nil {
 		return empty, errors.New("payment authentication unavailable")
 	}
-	in, err := intents.NewStore(s.SubscriptionRepo.Database()).Get(ctx, id)
+	in, err := intents.NewStore(s.deps.db).Get(ctx, id)
 	if err != nil {
-		return empty, apperr.New(404, billing.CodePaymentNotFound, "payment not found")
+		return empty, apperr.New(404, billing.CodeResourceNotFound, "payment not found").WithParam("payment")
 	}
 	params, err := intents.StripeEngineParams(in)
 	if err != nil || in.MerchantID != mid.UUID() || params.CustomerID.String() != principal.SubjectID {
-		return empty, apperr.New(404, billing.CodePaymentNotFound, "payment not found")
+		return empty, apperr.New(404, billing.CodeResourceNotFound, "payment not found").WithParam("payment")
 	}
 	return in, nil
 }
@@ -49,7 +49,7 @@ func (s *PurchaseService) ownedStripeEngineOperation(ctx context.Context, id uui
 // interactive customer only; zero when it waits on nothing. Credential scopes and
 // the immutable operation, not request fields, select the account and card.
 // The secret is read from Stripe on every answer and never stored.
-func (s *PurchaseService) stripeAuthentication(ctx context.Context, id uuid.UUID, principal billingauth.Payer, railReg *rails.Registry) (stripeAuthentication, error) {
+func (s *Collector) stripeAuthentication(ctx context.Context, id uuid.UUID, principal billingauth.Payer, railReg *rails.Registry) (stripeAuthentication, error) {
 	in, err := s.ownedStripeEngineOperation(ctx, id, principal)
 	if err != nil {
 		return stripeAuthentication{}, err
@@ -57,8 +57,8 @@ func (s *PurchaseService) stripeAuthentication(ctx context.Context, id uuid.UUID
 	if in.Status == intents.StatusSucceeded || in.Status == intents.StatusFailedTerminal {
 		return stripeAuthentication{}, nil
 	}
-	if railReg == nil && s != nil {
-		railReg = s.RailsRegistry
+	if railReg == nil && s != nil && s.deps != nil {
+		railReg = s.deps.railsRegistry
 	}
 	engine, ok := rails.As[rails.CardEngineAdapter](railReg, models.RailStripe)
 	if !ok {
@@ -96,7 +96,7 @@ func (s *PurchaseService) stripeAuthentication(ctx context.Context, id uuid.UUID
 
 // authenticateAction is the next action of a Stripe engine payment awaiting
 // its customer's authentication; nil when none is outstanding.
-func (s *PurchaseService) authenticateAction(ctx context.Context, in gen.BillingProviderIntent, principal billingauth.Payer, railReg *rails.Registry) (*billing.NextAction, error) {
+func (s *Collector) authenticateAction(ctx context.Context, in gen.BillingAction, principal billingauth.Payer, railReg *rails.Registry) (*billing.NextAction, error) {
 	auth, err := s.stripeAuthentication(ctx, in.ID, principal, railReg)
 	if err != nil || auth.ClientSecret == "" {
 		return nil, err
@@ -108,13 +108,13 @@ func (s *PurchaseService) authenticateAction(ctx context.Context, in gen.Billing
 
 // confirmStripeAuthentication ignores browser outcome assertions and drives
 // the verifier against the original provider payment identity.
-func (s *PurchaseService) confirmStripeAuthentication(ctx context.Context, id uuid.UUID, principal billingauth.Payer) (gen.BillingProviderIntent, error) {
+func (s *Collector) confirmStripeAuthentication(ctx context.Context, id uuid.UUID, principal billingauth.Payer) (gen.BillingAction, error) {
 	in, err := s.ownedStripeEngineOperation(ctx, id, principal)
 	if err != nil {
-		return gen.BillingProviderIntent{}, err
+		return gen.BillingAction{}, err
 	}
-	if s.Intents == nil {
-		return gen.BillingProviderIntent{}, errors.New("payment verifier unavailable")
+	if s.deps.intents == nil {
+		return gen.BillingAction{}, errors.New("payment verifier unavailable")
 	}
-	return s.Intents.VerifyByID(ctx, in.ID)
+	return s.deps.intents.VerifyByID(ctx, in.ID)
 }

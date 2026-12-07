@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -74,17 +75,14 @@ func NormalizeAccountingTimezone(zone string) (string, error) {
 }
 
 // Settings is a merchant's settings, validated: the configuration readers
-// use and its billing policy.
+// use and its currency registry.
 type Settings struct {
 	Config models.MerchantConfiguration
-	Policy Policy
-	// TrustRules are each currency's trust tier rules, highest tier first.
-	TrustRules map[string][]TrustRule
-	// TierOrder is the declared trust tiers, lowest first.
-	TierOrder []string
 	// Currencies is the merchant's currency registry: OpenRails' and the
 	// merchant's own units.
 	Currencies currency.Registry
+	// Limits are the merchant's abuse limits, by key.
+	Limits []Limit
 }
 
 // Normalize validates a merchant's settings document as every writer and
@@ -92,7 +90,7 @@ type Settings struct {
 func Normalize(displayName string, in billing.MerchantSettings) (Settings, error) {
 	out := Settings{}
 	cfg := &out.Config
-	units, err := NormalizeCurrencies(in.Currencies)
+	units, err := NormalizeCurrencies(in.PricingUnits)
 	if err != nil {
 		return Settings{}, err
 	}
@@ -100,6 +98,9 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		return Settings{}, err
 	}
 	out.Currencies = units
+	if out.Limits, err = NormalizeLimits(in.Limits); err != nil {
+		return Settings{}, err
+	}
 	if in.UsageBilling != nil {
 		usage, err := NormalizeUsageBilling(*in.UsageBilling)
 		if err != nil {
@@ -130,10 +131,8 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 			return Settings{}, fmt.Errorf("profile.statement_descriptor must be at most 64 characters")
 		}
 	}
-	for name, v := range map[string]*int{"reprice_notice_window_days": in.RepriceNoticeWindowDays, "arrears_grace_days": in.ArrearsGraceDays} {
-		if v != nil && (*v < 0 || *v > maxSettingDays) {
-			return Settings{}, fmt.Errorf("%s must be 0 to %d days", name, maxSettingDays)
-		}
+	if v := in.RepriceNoticeWindowDays; v != nil && (*v < 0 || *v > maxSettingDays) {
+		return Settings{}, fmt.Errorf("reprice_notice_window_days must be 0 to %d days", maxSettingDays)
 	}
 	cfg.AccountingTimezone, cfg.AccountingBasis = DefaultAccountingTimezone, billing.AccountingAccrual
 	if in.Accounting != nil {
@@ -150,7 +149,7 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 			return Settings{}, fmt.Errorf("accounting.basis must be %q or %q", billing.AccountingAccrual, billing.AccountingCash)
 		}
 	}
-	cfg.RepriceNoticeWindowDays, cfg.ArrearsGraceDays = in.RepriceNoticeWindowDays, in.ArrearsGraceDays
+	cfg.RepriceNoticeWindowDays = in.RepriceNoticeWindowDays
 	if in.BillingPeriodBoundary != "" {
 		if NormalizeBillingBoundary(in.BillingPeriodBoundary) == "" {
 			return Settings{}, fmt.Errorf("invalid billing_period_boundary %q", in.BillingPeriodBoundary)
@@ -190,9 +189,12 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		if cfg.BillingFields, err = NormalizeBillingFields(in.Checkout.BillingFields); err != nil {
 			return Settings{}, err
 		}
+		if cfg.CheckoutFallbacks, err = NormalizeCheckoutFallbacks(in.Checkout.Fallbacks); err != nil {
+			return Settings{}, err
+		}
 	}
 	if in.BalanceNotices != nil {
-		notices, err := NormalizeBalanceNotices(*in.BalanceNotices)
+		notices, err := NormalizeBalanceNotices(*in.BalanceNotices, units)
 		if err != nil {
 			return Settings{}, err
 		}
@@ -205,30 +207,45 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		}
 		cfg.PSPRouting = routing
 	}
-	windows, err := NormalizeBudgetWindows("merchant settings", "delegated_invoker_wasted_spend_limits", budgetWindows(in.DelegatedInvokerWastedSpendLimits))
-	if err != nil {
-		return Settings{}, err
+	cfg.Tax = billing.TaxSettings{
+		Mode:            billing.TaxModeNone,
+		DefaultBehavior: billing.TaxBehaviorExclusive,
+		FallbackOnError: billing.TaxFallbackFailClosed,
 	}
-	for _, w := range windows {
-		if w.WindowSeconds > 0 {
-			cfg.DelegatedInvokerWastedSpendWindows = append(cfg.DelegatedInvokerWastedSpendWindows, w)
+	if in.Tax != nil {
+		mode := billing.TaxMode(strings.ToLower(strings.TrimSpace(string(in.Tax.Mode))))
+		if mode != "" {
+			if !mode.Valid() {
+				return Settings{}, fmt.Errorf("tax.mode must be %q, %q, or %q", billing.TaxModeNone, billing.TaxModeManual, billing.TaxModeExternal)
+			}
+			cfg.Tax.Mode = mode
+		}
+		behavior := billing.TaxBehavior(strings.ToLower(strings.TrimSpace(string(in.Tax.DefaultBehavior))))
+		if behavior != "" {
+			if !behavior.Valid() {
+				return Settings{}, fmt.Errorf("tax.default_behavior must be %q or %q", billing.TaxBehaviorExclusive, billing.TaxBehaviorInclusive)
+			}
+			cfg.Tax.DefaultBehavior = behavior
+		}
+		fallback := billing.TaxFallback(strings.ToLower(strings.TrimSpace(string(in.Tax.FallbackOnError))))
+		if fallback != "" {
+			if !fallback.Valid() {
+				return Settings{}, fmt.Errorf("tax.fallback_on_error must be %q or %q", billing.TaxFallbackFailClosed, billing.TaxFallbackZero)
+			}
+			cfg.Tax.FallbackOnError = fallback
+		}
+		cfg.Tax.RequireAddress = in.Tax.RequireAddress
+		if in.Tax.DefaultTaxCode != "" {
+			code, err := tax.NormalizeTaxCode(&in.Tax.DefaultTaxCode, "tax.default_tax_code")
+			if err != nil {
+				return Settings{}, err
+			}
+			if code != nil {
+				cfg.Tax.DefaultTaxCode = *code
+			}
 		}
 	}
-	if out.TrustRules, out.TierOrder, err = NormalizeTrustTiers(in.TrustTiers); err != nil {
-		return Settings{}, err
-	}
-	if out.Policy, err = NormalizeBillingPolicy(in.BillingPolicy); err != nil {
-		return Settings{}, err
-	}
 	return out, nil
-}
-
-func budgetWindows(ws []billing.BudgetWindow) []models.BudgetWindowPolicy {
-	out := make([]models.BudgetWindowPolicy, 0, len(ws))
-	for _, w := range ws {
-		out = append(out, models.BudgetWindowPolicy{Key: w.Key, WindowSeconds: w.WindowSeconds, Limit: w.Limit, Currency: string(w.Currency)})
-	}
-	return out
 }
 
 func httpURL(raw string) bool {
@@ -236,45 +253,53 @@ func httpURL(raw string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-// NormalizeBalanceNotices validates a merchant's default low-balance lines,
-// each in a merchant's unit (only units are held), and its amount-due lines,
-// each in a registry currency (only those are owed).
-func NormalizeBalanceNotices(in billing.BalanceNoticeSettings) (models.BalanceNoticeConfiguration, error) {
+// NormalizeBalanceNotices validates a merchant's default low-balance lines
+// (each in a registry currency or a merchant's unit) and its amount-due lines
+// (each in a registry currency, since only registry currencies are owed).
+func NormalizeBalanceNotices(in billing.BalanceNoticeSettings, reg currency.Registry) (models.BalanceNoticeConfiguration, error) {
 	var out models.BalanceNoticeConfiguration
 	var err error
-	if out.LowAmounts, err = noticeAmounts("low_amounts", in.LowAmounts, validateUnitCode); err != nil {
+	if out.LowAmounts, err = noticeAmounts("low_amounts", in.LowAmounts, reg, validateBalanceCurrencyCode); err != nil {
 		return out, err
 	}
-	out.DueAmounts, err = noticeAmounts("due_amounts", in.DueAmounts, moneyutil.ValidateCurrency)
+	out.DueAmounts, err = noticeAmounts("due_amounts", in.DueAmounts, currency.Registry{}, moneyutil.ValidateCurrency)
 	return out, err
 }
 
-// validateUnitCode errors on a code no merchant's unit can be.
-func validateUnitCode(code string) error {
-	if !currency.IsUnitCode(code) {
-		return fmt.Errorf("money: %q is no merchant unit: a low-balance line is in a unit a wallet holds", code)
+// validateBalanceCurrencyCode accepts any registry currency or merchant unit code.
+func validateBalanceCurrencyCode(code string) error {
+	if _, ok := currency.Lookup(code); ok || currency.IsUnitCode(code) {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("money: %q is neither a registered currency nor a merchant unit", code)
 }
 
 // noticeAmounts validates one list of alert lines, at most one a currency.
-func noticeAmounts(field string, lines []billing.BalanceNoticeAmount, validate func(string) error) (map[string]int64, error) {
+func noticeAmounts(field string, lines []billing.BalanceNoticeAmount, reg currency.Registry, validate func(string) error) (map[string]int64, error) {
 	var out map[string]int64
 	for i, line := range lines {
-		currency := moneyutil.NormalizeCurrency(string(line.Currency))
-		if err := validate(currency); err != nil {
+		code := moneyutil.NormalizeCurrency(string(line.Currency))
+		if err := validate(code); err != nil {
 			return nil, fmt.Errorf("balance_notices.%s[%d].currency: %w", field, i, err)
 		}
-		if _, dup := out[currency]; dup {
-			return nil, fmt.Errorf("balance_notices.%s names %s twice", field, currency)
+		if _, dup := out[code]; dup {
+			return nil, fmt.Errorf("balance_notices.%s names %s twice", field, code)
 		}
-		if line.Amount < 0 {
+		var amount int64
+		if line.Amount != "" {
+			parsed, err := moneyutil.ParseWire(reg, code, line.Amount)
+			if err != nil {
+				return nil, fmt.Errorf("balance_notices.%s[%d].amount: %w", field, i, err)
+			}
+			amount = parsed
+		}
+		if amount < 0 {
 			return nil, fmt.Errorf("balance_notices.%s[%d].amount must be >= 0", field, i)
 		}
 		if out == nil {
 			out = map[string]int64{}
 		}
-		out[currency] = line.Amount
+		out[code] = amount
 	}
 	return out, nil
 }

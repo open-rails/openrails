@@ -40,6 +40,10 @@ type PostureResult struct {
 	// Settled reports whether the check reached a settled outcome (no
 	// background retry needed) when Tracked is false.
 	Settled bool
+	// Armed reports whether an untracked settled PSP may write (e.g., a
+	// non-live loopback fixture or nil-RPC Solana). When false (e.g., CCBill
+	// sandbox), mutations remain refused.
+	Armed bool
 	// CredentialsUnavailable marks a credential read error (distinct from a
 	// transient provider/RPC unavailability).
 	CredentialsUnavailable bool
@@ -449,11 +453,12 @@ type ManagedWebhookParams struct {
 }
 
 // ForeignWebhookEndpoint identifies a managed endpoint belonging to another
-// OpenRails database on the same provider account.
+// OpenRails database on the same provider account. Incident evidence stores
+// it: its spellings never change.
 type ForeignWebhookEndpoint struct {
 	ID       string `json:"id"`
 	URL      string `json:"url"`
-	Database string `json:"database"`
+	Database string `json:"openrails_database"`
 }
 
 // SupersededWebhookEndpoint is a managed endpoint that a newer one replaced.

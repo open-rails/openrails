@@ -35,7 +35,8 @@ const (
 	Spend Type = "spend"
 	// Expire lapses a grant's rest.
 	Expire Type = "expire"
-	// Refund withdraws live amounts when a refund or chargeback settles.
+	// Refund withdraws from a grant when a refund or chargeback of the
+	// purchase that bought it settles.
 	Refund Type = "refund"
 )
 
@@ -56,15 +57,10 @@ const (
 	OpCreditAdjustment Operation = "credit_adjustment"
 	// OpUsagePosting is one posting of a customer's usage in a period.
 	OpUsagePosting Operation = "usage_posting"
-
-	usageOpPrefix = "usage:"
+	// OpOverdraftSettle is a new grant in a unit paying the wallet's
+	// overdraft.
+	OpOverdraftSettle Operation = "overdraft_settle"
 )
-
-// UsageOperation is the operation of a charged failed usage item's
-// movements, at its stream and number.
-func UsageOperation(eventType string) Operation {
-	return Operation(usageOpPrefix + strings.TrimSpace(eventType))
-}
 
 // Coord is the key a money write posts at, within (merchant, customer,
 // currency). All three parts are required.
@@ -102,9 +98,6 @@ var (
 	// ErrUndeclaredUnit refuses a grant in a unit the merchant does not
 	// declare.
 	ErrUndeclaredUnit = errors.New("balance: the merchant does not declare the unit")
-	// ErrRealCurrencyWallet refuses a grant in a real currency: wallets hold
-	// only the merchant's units, and real currency lives in receivables.
-	ErrRealCurrencyWallet = errors.New("balance: a wallet holds only the merchant's units, never a real currency")
 )
 
 // UnitsLock is the transaction lock key a unit's first grant takes, and a

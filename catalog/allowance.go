@@ -26,22 +26,6 @@ const RatedSpendMeter string = "rated-spend"
 // customer's pricing period.
 const BillingPeriodInterval string = "billing_period"
 
-// UsagePeriodAnchor is what an allowance's windows start from.
-type UsagePeriodAnchor string
-
-const (
-	// AnchorCalendar starts windows on the UTC calendar: weeks from Monday,
-	// months from the 1st, and other intervals tiled from the Unix epoch
-	// (one that divides a day starts at midnight).
-	AnchorCalendar UsagePeriodAnchor = "calendar"
-	// AnchorSubscription tiles windows from the customer's subscription
-	// start.
-	AnchorSubscription UsagePeriodAnchor = "subscription"
-	// AnchorFirstUse opens a window at the first use after the previous one
-	// closed.
-	AnchorFirstUse UsagePeriodAnchor = "first_use"
-)
-
 // UsagePeriodKind is a window's shape.
 type UsagePeriodKind string
 
@@ -60,20 +44,17 @@ type Overage string
 const (
 	// OverageRefuse refuses usage once the allowance is used up.
 	OverageRefuse Overage = "refuse"
-	// OverageCharge continues usage past the allowance, priced. Not yet
-	// available.
+	// OverageCharge includes the usage that fits the allowance: usage beyond
+	// it continues, priced by the meter's metered price.
 	OverageCharge Overage = "charge"
 )
 
-// Validate refuses any overage but refuse.
+// Validate refuses an unknown overage.
 func (o Overage) Validate() error {
-	switch o {
-	case OverageRefuse:
-		return nil
-	case OverageCharge:
-		return fmt.Errorf("overage charge (an included allowance whose excess is priced) is not available yet; use refuse")
+	if o != OverageRefuse && o != OverageCharge {
+		return fmt.Errorf("overage must be refuse or charge")
 	}
-	return fmt.Errorf("overage must be refuse")
+	return nil
 }
 
 // Overrun is how a request that would cross an allowance is admitted.
@@ -102,13 +83,14 @@ const MaxUsagePeriodSeconds = 366 * 24 * 60 * 60
 const MaxUsagePeriodMonths = 12
 
 // UsagePeriod is when an allowance starts over: every Interval ("1 minute",
-// "5 hours", "1 week", "1 month", "30 days", or billing_period), its windows
-// from Anchor (calendar when omitted), in the shape Kind (fixed when
-// omitted). An allowance without one never resets.
+// "5 hours", "1 week", "1 month", "30 days", or billing_period), in the
+// shape Kind (fixed when omitted). An allowance without one never resets.
+// A fixed window resets on the customer's own schedule, derived from its id.
 type UsagePeriod struct {
-	Interval string            `json:"interval"`
-	Anchor   UsagePeriodAnchor `json:"anchor,omitempty"`
-	Kind     UsagePeriodKind   `json:"kind,omitempty"`
+	// Interval is how long a window lasts, in words ("1 minute", "1 month"), or billing_period.
+	Interval string `json:"interval"`
+	// Kind is the window's shape: fixed (the default), rolling or rate.
+	Kind UsagePeriodKind `json:"kind,omitempty"`
 }
 
 // UnmarshalJSON refuses unknown fields, naming what replaced a retired one.
@@ -124,30 +106,25 @@ func (p *UsagePeriod) UnmarshalJSON(raw []byte) error {
 
 var retiredUsagePeriodFields = map[string]string{
 	"window_seconds": `usage_period.window_seconds is gone: write interval in words, as in "1 hour"`,
+	"anchor":         `usage_period.anchor is gone: every window resets on the customer's own schedule, derived from its id`,
 }
 
 // retiredKinds name what replaced a kind the usage period no longer takes.
 var retiredKinds = map[UsagePeriodKind]string{
 	"week":           `usage_period kind week is gone: write interval "1 week"`,
 	"month":          `usage_period kind month is gone: write interval "1 month"`,
-	"session":        `usage_period kind session is gone: write anchor first_use`,
+	"session":        `usage_period kind session is gone: write a fixed interval, as in "5 hours"`,
 	"lifetime":       `usage_period kind lifetime is gone: leave out usage_period for an allowance that never resets`,
 	"billing_period": `usage_period kind billing_period is gone: write interval billing_period`,
 }
 
 // Normalized is the period validated, its interval written as a document
-// writes it and its anchor and kind at their defaults when omitted.
+// writes it and its kind at its default when omitted.
 func (p UsagePeriod) Normalized() (UsagePeriod, error) {
 	if hint, ok := retiredKinds[p.Kind]; ok {
 		return p, fmt.Errorf("%s", hint)
 	}
-	p.Anchor = cmp.Or(p.Anchor, AnchorCalendar)
 	p.Kind = cmp.Or(p.Kind, PeriodFixed)
-	switch p.Anchor {
-	case AnchorCalendar, AnchorSubscription, AnchorFirstUse:
-	default:
-		return p, fmt.Errorf("usage_period.anchor must be calendar, subscription or first_use")
-	}
 	switch p.Kind {
 	case PeriodFixed, PeriodRolling, PeriodRate:
 	default:
@@ -155,8 +132,8 @@ func (p UsagePeriod) Normalized() (UsagePeriod, error) {
 	}
 	if strings.TrimSpace(p.Interval) == BillingPeriodInterval {
 		p.Interval = BillingPeriodInterval
-		if p.Anchor != AnchorCalendar || p.Kind != PeriodFixed {
-			return p, fmt.Errorf("usage_period billing_period follows the pricing period: it takes no anchor and no kind")
+		if p.Kind != PeriodFixed {
+			return p, fmt.Errorf("usage_period billing_period follows the pricing period: it takes no kind")
 		}
 		return p, nil
 	}
@@ -173,10 +150,6 @@ func (p UsagePeriod) Normalized() (UsagePeriod, error) {
 		return p, fmt.Errorf("usage_period.interval must be at most 366 days or 12 months")
 	case p.Kind != PeriodFixed && i.Months != 0:
 		return p, fmt.Errorf("usage_period %s takes an interval in minutes, hours, days or weeks", p.Kind)
-	case p.Kind != PeriodFixed && p.Anchor != AnchorCalendar:
-		return p, fmt.Errorf("usage_period %s takes no anchor", p.Kind)
-	case p.Anchor == AnchorFirstUse && i.Months != 0:
-		return p, fmt.Errorf("usage_period anchor first_use takes an interval in minutes, hours, days or weeks")
 	}
 	return p, nil
 }
@@ -196,9 +169,6 @@ func (p UsagePeriod) Seconds() int { return int(p.interval().Seconds) }
 
 // Months is a calendar interval's months; 0 otherwise.
 func (p UsagePeriod) Months() int { return p.interval().Months }
-
-// FirstUse reports windows opened by a use.
-func (p UsagePeriod) FirstUse() bool { return p.Anchor == AnchorFirstUse }
 
 // Rolling reports a window over the last interval.
 func (p UsagePeriod) Rolling() bool { return p.Kind == PeriodRolling }
@@ -300,35 +270,21 @@ func allDigits(s string) bool {
 // MaxAllowanceLevels bounds an allowance's levels.
 const MaxAllowanceLevels = 32
 
-// AllowanceLevel raises an allowance's amount for a customer at or above a
-// trust tier (Tier) or holding a boolean entitlement (Entitlement); exactly
-// one is set. Its amount takes the base's form and currency, and it may
-// override the rollover amounts.
+// AllowanceLevel raises an allowance's amount for a customer holding a
+// boolean entitlement. Its amount takes the base's form and currency, and it
+// may override the rollover amounts.
 type AllowanceLevel struct {
-	Tier              *string          `json:"tier"`
-	Entitlement       *string          `json:"entitlement"`
+	Entitlement       string           `json:"entitlement"`
 	Amount            AllowanceAmount  `json:"amount"`
 	MaxRolloverAmount *AllowanceAmount `json:"max_rollover_amount"`
 	MinRolloverAmount *AllowanceAmount `json:"min_rollover_amount"`
 }
 
-// Qualifier is the level's tier or entitlement, and which: "tier" or
-// "entitlement".
-func (l AllowanceLevel) Qualifier() (kind, name string) {
-	if l.Tier != nil {
-		return "tier", *l.Tier
-	}
-	if l.Entitlement != nil {
-		return "entitlement", *l.Entitlement
-	}
-	return "", ""
-}
-
-// UnmarshalJSON refuses unknown fields.
+// UnmarshalJSON refuses unknown fields, naming what replaced a retired one.
 func (l *AllowanceLevel) UnmarshalJSON(raw []byte) error {
 	type plain AllowanceLevel
 	var v plain
-	if err := strictDecode(raw, &v, nil); err != nil {
+	if err := strictDecode(raw, &v, retiredLevelFields); err != nil {
 		return err
 	}
 	*l = AllowanceLevel(v)
@@ -367,6 +323,13 @@ func (l *ApplyAllowance) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+var retiredLevelFields = map[string]string{
+	"tier": trustTiersRemoved,
+}
+
+// trustTiersRemoved is why a declaration naming a trust tier is refused.
+const trustTiersRemoved = "trust tiers are gone: a level names an entitlement, and a trust system outside OpenRails sets a customer's own limits"
+
 var retiredAllowanceFields = map[string]string{
 	"unit":              `unit is gone: an allowance on a meter counts its meter's units, and a credit allowance names its unit in amount ("10 CREDITS")`,
 	"issue_after_reset": `issue_after_reset is gone: write amount`,
@@ -402,14 +365,15 @@ const (
 	SpendsMeter Spends = "meter"
 	// SpendsRatedSpend caps what usage cost, in a real currency.
 	SpendsRatedSpend Spends = "rated_spend"
-	// SpendsCredit is credit in a declared unit's wallet.
+	// SpendsCredit is credit in a wallet: a real currency's or a declared
+	// unit's.
 	SpendsCredit Spends = "credit"
 )
 
 // AllowanceSpends checks an allowance's meter against its amount's form and
 // says what it spends: a plain number with a meter, a real currency with
-// rated-spend, a declared unit without a meter. code is the amount's
-// currency ("" for a plain count).
+// rated-spend, a real currency or a declared unit without a meter (credit).
+// code is the amount's currency ("" for a plain count).
 func AllowanceSpends(meter, code string) (Spends, error) {
 	_, registered := currency.Lookup(code)
 	switch {
@@ -422,17 +386,15 @@ func AllowanceSpends(meter, code string) (Spends, error) {
 	case meter != "":
 		return SpendsMeter, nil
 	case code == "":
-		return "", fmt.Errorf("an allowance names a meter, or an amount in a declared unit (\"10 CREDITS\") for credit")
-	case registered:
-		return "", fmt.Errorf("a credit allowance's amount names a declared unit, never a real currency (%s): declare a unit in merchant configuration currencies, as CREDITS, and write \"10 CREDITS\"", code)
-	case !currency.IsUnitCode(code):
+		return "", fmt.Errorf("an allowance names a meter, or an amount in a currency or a declared unit (\"10 USD\", \"10 CREDITS\") for credit")
+	case !registered && !currency.IsUnitCode(code):
 		return "", fmt.Errorf("%q is neither a declared unit's code (4 to 12 upper-case letters or digits) nor a real currency", code)
 	}
 	return SpendsCredit, nil
 }
 
 // Validate checks the declaration's syntax, as every path that declares an
-// allowance does; meters, units and trust tiers are checked against the
+// allowance does; meters and units are checked against the
 // merchant when it applies.
 func (l ApplyAllowance) Validate() error { return l.validate() }
 
@@ -499,31 +461,25 @@ func (l ApplyAllowance) validate() error {
 	return nil
 }
 
-// validateLevels checks each level names one qualifier, once, and amounts
+// validateLevels checks each level names one entitlement, once, and amounts
 // of the base's form.
 func validateLevels(levels []AllowanceLevel, same func(string, AllowanceAmount) error) error {
 	if len(levels) > MaxAllowanceLevels {
 		return fmt.Errorf("an allowance has at most %d levels", MaxAllowanceLevels)
 	}
-	seen := map[[2]string]bool{}
+	seen := map[string]bool{}
 	for i, lv := range levels {
 		at := fmt.Sprintf("levels[%d]", i)
-		kind, name := lv.Qualifier()
-		switch {
-		case (lv.Tier == nil) == (lv.Entitlement == nil):
-			return fmt.Errorf("%s names exactly one of tier and entitlement", at)
-		case kind == "tier" && (name == "" || len(name) > 64 || strings.TrimSpace(name) != name):
-			return fmt.Errorf("%s.tier %q must be 1 to 64 bytes, unpadded", at, name)
-		case kind == "entitlement":
-			if _, err := syntax.NormalizeEntitlements([]string{name}); err != nil {
-				return fmt.Errorf("%s.entitlement: %w", at, err)
-			}
+		if lv.Entitlement == "" {
+			return fmt.Errorf("%s.entitlement is required", at)
 		}
-		qualifier := [2]string{kind, name}
-		if seen[qualifier] {
-			return fmt.Errorf("%s repeats an earlier level's %s %q", at, kind, name)
+		if _, err := syntax.NormalizeEntitlements([]string{lv.Entitlement}); err != nil {
+			return fmt.Errorf("%s.entitlement: %w", at, err)
 		}
-		seen[qualifier] = true
+		if seen[lv.Entitlement] {
+			return fmt.Errorf("%s repeats an earlier level's entitlement %q", at, lv.Entitlement)
+		}
+		seen[lv.Entitlement] = true
 		if lv.Amount == "" {
 			return fmt.Errorf("%s.amount is required", at)
 		}

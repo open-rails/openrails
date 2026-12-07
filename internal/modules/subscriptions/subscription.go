@@ -2,7 +2,6 @@ package subscriptions
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 
@@ -16,15 +15,16 @@ import (
 )
 
 type GetSubscriptionsFilters struct {
-	CustomerID     billing.CustomerID
-	Status         string
-	PriceID        billing.PriceID
-	Rail           string
-	CreatedAfter   *time.Time
-	CreatedBefore  *time.Time
-	CanceledAfter  *time.Time
-	CanceledBefore *time.Time
-	ExpiresBefore  *time.Time
+	CustomerID        billing.CustomerID
+	Status            string
+	CancelAtPeriodEnd *bool
+	PriceID           billing.PriceID
+	Rail              string
+	CreatedAfter      *time.Time
+	CreatedBefore     *time.Time
+	CanceledAfter     *time.Time
+	CanceledBefore    *time.Time
+	ExpiresBefore     *time.Time
 	// ScheduledChangeBefore keeps the subscriptions whose MRR is scheduled to
 	// change by then.
 	ScheduledChangeBefore *time.Time
@@ -33,9 +33,7 @@ type GetSubscriptionsFilters struct {
 	AtRisk     bool
 	RiskReason billing.MRRRiskReason
 	// Dunning keeps the subscriptions past_due or awaiting_method.
-	Dunning bool
-	// State keeps the subscriptions in that state as of the read.
-	State     billing.SubscriptionState
+	Dunning   bool
 	ProductID billing.ProductID
 	// StartedAfter and StartedBefore bound a recorded start.
 	StartedAfter, StartedBefore *time.Time
@@ -80,7 +78,7 @@ func (r *SubscriptionRepo) filters(ctx context.Context, f GetSubscriptionsFilter
 	}
 	now := r.now()
 	out := SubscriptionFilters{
-		UserID: customer, Status: f.Status, PriceID: priceID, Rail: f.Rail,
+		UserID: customer, Status: f.Status, CancelAtPeriodEnd: f.CancelAtPeriodEnd, PriceID: priceID, Rail: f.Rail,
 		CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore,
 		CanceledAfter: f.CanceledAfter, CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore,
 		ScheduledChangeBefore: f.ScheduledChangeBefore, AtRisk: f.AtRisk || f.RiskReason != "", RiskReason: string(f.RiskReason),
@@ -90,59 +88,8 @@ func (r *SubscriptionRepo) filters(ctx context.Context, f GetSubscriptionsFilter
 		id := f.ProductID.UUID()
 		out.ProductID = &id
 	}
-	if f.State != "" {
-		status, ok := stateStatus[f.State]
-		if !ok {
-			return SubscriptionFilters{}, ErrInvalidSubscriptionState
-		}
-		if out.Status != "" && out.Status != string(status) {
-			return SubscriptionFilters{}, errKeepsNothing
-		}
-		out.Status = string(status)
-		switch f.State {
-		case billing.SubscriptionStateEnding:
-			out.EndsAfter = &now
-		case billing.SubscriptionStateEnded:
-			out.EndedBy = &now
-		}
-	}
 	return out, nil
 }
-
-// stateStatus is the stored status each state reads; ending and ended split
-// canceled by whether its period runs (CancelScheduled).
-var stateStatus = map[billing.SubscriptionState]models.SubscriptionStatus{
-	billing.SubscriptionStateActive:             models.StatusActive,
-	billing.SubscriptionStateOverdue:            models.StatusPastDue,
-	billing.SubscriptionStateNeedsPaymentMethod: models.StatusAwaitingMethod,
-	billing.SubscriptionStateEnding:             models.StatusCanceled,
-	billing.SubscriptionStateEnded:              models.StatusCanceled,
-	billing.SubscriptionStateUnconfirmed:        models.StatusUnverified,
-	billing.SubscriptionStatePending:            models.StatusPending,
-}
-
-// StateOf is sub's state at now, as stateStatus reads it.
-func StateOf(sub *models.Subscription, now time.Time) billing.SubscriptionState {
-	if sub.Status == models.StatusCanceled {
-		if CancelScheduled(sub, now) {
-			return billing.SubscriptionStateEnding
-		}
-		return billing.SubscriptionStateEnded
-	}
-	for state, status := range stateStatus {
-		if status == sub.Status {
-			return state
-		}
-	}
-	return billing.SubscriptionState(sub.Status)
-}
-
-// errKeepsNothing is filters no subscription can match: a status and a state
-// that disagree.
-var errKeepsNothing = errors.New("subscriptions: the filters keep nothing")
-
-// ErrInvalidSubscriptionState is a state the subscription list does not know.
-var ErrInvalidSubscriptionState = apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, "state is invalid").WithParam("state")
 
 // ListSubscribers is one page of the merchant's subscriptions matching f, in
 // f.Sort's order. A cursor of another invoice is refused.
@@ -175,7 +122,7 @@ func (r *SubscriptionRepo) ListSubscribers(ctx context.Context, f GetSubscriptio
 		return billing.ListPage[*models.Subscription]{}, err
 	}
 	filter, err := r.filters(ctx, f)
-	if db.IsNotFound(err) || errors.Is(err, errKeepsNothing) {
+	if db.IsNotFound(err) {
 		return billing.ListPage[*models.Subscription]{Items: []*models.Subscription{}}, nil
 	}
 	if err != nil {

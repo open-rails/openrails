@@ -107,9 +107,19 @@ func (e Eraser) Customer(ctx context.Context, mid billing.MerchantID, customer u
 func (e Eraser) run(ctx context.Context, action destructive.Action, customer uuid.UUID, emails []string) error {
 	d, a := e.DB, e.Admissions
 	ctx = merchant.WithID(ctx, billing.MerchantID(action.MerchantID))
-	var eraseNow bool
+	var (
+		eraseNow    bool
+		customerKey string
+	)
 	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
+		// Capture the customer's key before EraseCustomerContact clears it so
+		// raw usage telemetry and rating failures attributed by key are scrubbed too.
+		if custRow, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: action.MerchantID, ID: customer}); err == nil && custRow.Key != nil {
+			customerKey = *custRow.Key
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		// Its imported records are found by its email too, before that goes.
 		if err := q.EraseCustomerImportRecordContacts(ctx, gen.EraseCustomerImportRecordContactsParams{MerchantID: action.MerchantID, CustomerID: customer,
 			Emails: emails, RecordIds: action.ImportRecords}); err != nil {
@@ -128,7 +138,16 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 		if err := q.EraseCustomerInvoiceBillingContacts(ctx, gen.EraseCustomerInvoiceBillingContactsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
 			return err
 		}
-		inline, err := eraseUsage(ctx, q, action.MerchantID, customer)
+		if err := q.EraseCustomerUsageCorrections(ctx, gen.EraseCustomerUsageCorrectionsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
+			return err
+		}
+		if err := q.EraseCustomerUsageRatingFailures(ctx, gen.EraseCustomerUsageRatingFailuresParams{MerchantID: action.MerchantID, CustomerID: customer, CustomerKey: customerKey}); err != nil {
+			return err
+		}
+		if err := q.DeleteCustomerSessionsForCustomer(ctx, gen.DeleteCustomerSessionsForCustomerParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
+			return err
+		}
+		inline, err := eraseUsage(ctx, q, action.MerchantID, customer, customerKey)
 		if err != nil {
 			return err
 		}
@@ -153,7 +172,7 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 	if err != nil || !eraseNow {
 		return err
 	}
-	return usageerasure.Erase(ctx, d.EventStore(), customer)
+	return usageerasure.EraseWithKey(ctx, d.EventStore(), customer, customerKey)
 }
 
 // emails are the addresses the notifier's lookup holds for customer, read
@@ -224,11 +243,11 @@ func (e Eraser) drained(ctx context.Context, action destructive.Action) (held bo
 // store with the rest: its events keep their quantities and money, and lose
 // who invoked them and what they carried. Without a River producer it runs
 // once the erasure committed (inline).
-func eraseUsage(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID) (inline bool, err error) {
+func eraseUsage(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID, customerKey string) (inline bool, err error) {
 	if db.EventStoreOf(q) == nil {
 		return false, nil
 	}
-	_, err = db.InsertRiverJobWith(ctx, q, usageerasure.Args{MerchantID: mid, CustomerID: customer}, nil)
+	_, err = db.InsertRiverJobWith(ctx, q, usageerasure.Args{MerchantID: mid, CustomerID: customer, CustomerKey: customerKey}, nil)
 	if errors.Is(err, db.ErrNoRiverProducer) {
 		return true, nil
 	}

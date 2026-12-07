@@ -73,8 +73,8 @@ type ccbillNotice struct {
 	// providerStopped: CCBill itself ended the schedule.
 	providerStopped bool
 	revoke          models.AccessRevokeReason
-	ended           subscriptions.PremiumEndReason
-	data            billing.NotificationData
+	ended           subscriptions.SubscriptionEndReason
+	data            models.NotificationData
 }
 
 func (n ccbillNotice) build(sub *models.Subscription, kind lifecycle.NoticeKind) *models.NotificationEvent {
@@ -84,7 +84,7 @@ func (n ccbillNotice) build(sub *models.Subscription, kind lifecycle.NoticeKind)
 	data.ProductID = billing.ProductID(sub.ProductID)
 	switch kind {
 	case lifecycle.NoticeEnded:
-		event, data.Reason = models.NotificationPremiumEnded, string(n.ended)
+		event, data.Reason = models.NotificationSubscriptionEnded, string(n.ended)
 	case lifecycle.NoticePaymentFailed:
 		event = models.NotificationPaymentMethodFailed
 		data.RetryStatus, data.RecoveryAction = billing.NotificationRetryUnknown, billing.NotificationRecoveryContactSupport

@@ -6,20 +6,6 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// UsageOutcome is whether the work a usage report records delivered.
-type UsageOutcome string
-
-const (
-	UsageSucceeded UsageOutcome = "succeeded"
-	// UsageFailed is work that cost the platform and did not deliver. The
-	// customer's own failures are forgiven up to the grace windows of its
-	// billing policy (bad_spend_windows) and charged past them; with no window
-	// nothing is charged. A delegated invoker's failures are never charged and
-	// count toward its cutoff (delegated_invoker_wasted_spend_limits), past
-	// which admission refuses it failure_rate_limited.
-	UsageFailed UsageOutcome = "failed"
-)
-
 // UsageCharge is what one meter charged one usage item. Dynamic charges
 // take the stated amount; other models price the group of items settled
 // together, R(Q+Σq) - R(Q), and share it out by quantity: q is Quantity in
@@ -27,11 +13,11 @@ const (
 // earlier in the billing period, and R the metered Price's charge for a period.
 // Cell is the matrix cell it was priced in, null without a matrix.
 type UsageCharge struct {
-	MeterKey string        `json:"meter_key"`
-	Model    catalog.Model `json:"model"`
-	Cell     *string       `json:"cell"`
-	Quantity int64         `json:"quantity,string"`
-	Amount   int64         `json:"amount,string"`
+	MeterKey string          `json:"meter_key"`
+	Model    catalog.Model   `json:"model"`
+	Cell     *string         `json:"cell"`
+	Quantity catalog.Decimal `json:"quantity"`
+	Amount   catalog.Decimal `json:"amount"`
 }
 
 // ErrUsageNotPriced is usage a priced meter cannot price: its matrix
@@ -75,25 +61,25 @@ type GetUsageParams struct {
 }
 
 // UsageRow is one group of a usage report: EventCount usage items and Amount
-// what they cost at their accepted prices when taken, failed usage's charges
-// included; in a merchant's own unit that includes any part a posting
-// forgave. Grouped by meter, Key is the meter key, Cell its
+// what they cost at their accepted prices when taken; in a
+// merchant's own unit that includes any part a posting forgave. Grouped by meter, Key is the meter key, Cell its
 // matrix cell (null without a matrix), EventCount the items it priced,
 // Quantity the summed quantity in micro-units of the meter's unit (0.25 is
 // 250000) and Amount what it cost; Quantity is null in other groupings.
 type UsageRow struct {
-	Key        string  `json:"key"`
-	Cell       *string `json:"cell"`
-	EventCount int64   `json:"event_count"`
-	Amount     int64   `json:"amount,string"`
-	Quantity   *int64  `json:"quantity,string"`
+	Key        string           `json:"key"`
+	Cell       *string          `json:"cell"`
+	EventCount int64            `json:"event_count"`
+	Amount     catalog.Decimal  `json:"amount"`
+	Quantity   *catalog.Decimal `json:"quantity"`
 }
 
 // Usage is one page of a customer's usage over a window, on Timezone's days:
 // its groups by total amount, largest first, then by key. Amounts are the
 // prices usage was taken at; Discount is what volume tiers took off the
 // window's usage as its quantity grew, so every group's amount less it is
-// what posts. NextCursor reads the next page; nil on the last.
+// what posts. HasMore reports whether another page follows; NextCursor reads
+// the next page (nil on the last).
 type Usage struct {
 	CustomerID CustomerID       `json:"customer_id"`
 	Currency   catalog.Currency `json:"currency"`
@@ -101,8 +87,9 @@ type Usage struct {
 	From       time.Time        `json:"from"`
 	To         time.Time        `json:"to"`
 	GroupBy    UsageGroupBy     `json:"group_by"`
-	Rows       []UsageRow       `json:"rows"`
-	Discount   int64            `json:"discount,string"`
+	Data       []UsageRow       `json:"data"`
+	Discount   catalog.Decimal  `json:"discount"`
+	HasMore    bool             `json:"has_more"`
 	NextCursor *string          `json:"next_cursor"`
 }
 
@@ -157,7 +144,7 @@ type UsageSeries struct {
 // as a UTC instant; it ends where the next starts, the last at the series'
 // To. Discount is what volume tiers took off its usage, as on Usage.
 type UsageBucket struct {
-	StartsAt time.Time  `json:"starts_at"`
-	Rows     []UsageRow `json:"rows"`
-	Discount int64      `json:"discount,string"`
+	StartsAt time.Time       `json:"starts_at"`
+	Rows     []UsageRow      `json:"rows"`
+	Discount catalog.Decimal `json:"discount"`
 }

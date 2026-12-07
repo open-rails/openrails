@@ -30,12 +30,17 @@ func parseMerchantConfigurationJSON(raw []byte) (*UpdateMerchantConfigurationPar
 		return nil, err
 	}
 	// An operator's document naming a field it does not take is refused,
-	// naming the field and the one it nearly spells.
-	if _, unknown, err := (configdocument.Walker{Tag: "json"}).StripJSON(raw, reflect.TypeFor[UpdateMerchantConfigurationParams]()); err != nil {
+	// naming the field and the one it nearly spells or what replaced it.
+	w := configdocument.Walker{Tag: "json", Removed: map[string]string{"currencies": "renamed pricing_units"}}
+	if _, unknown, err := w.StripJSON(raw, reflect.TypeFor[UpdateMerchantConfigurationParams]()); err != nil {
 		return nil, err
 	} else if len(unknown) > 0 {
 		parts := make([]string, 0, len(unknown))
 		for _, field := range unknown {
+			if field.Replaced != "" {
+				parts = append(parts, fmt.Sprintf("%s: %s", field.Path, field.Reason()))
+				continue
+			}
 			part := fmt.Sprintf("unknown field %q", field.Path)
 			if field.Meant != "" {
 				part += fmt.Sprintf("; did you mean %q?", field.Meant)

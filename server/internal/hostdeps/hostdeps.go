@@ -22,7 +22,7 @@ import (
 	"github.com/open-rails/helpers/vault"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/logx"
@@ -54,7 +54,7 @@ const (
 type Opened struct {
 	// Deps is the engine's: Postgres, and Redis, Vault and Email when
 	// declared and well formed.
-	Deps openrails.Deps
+	Deps embedded.Deps
 	// Degraded are the optional sections that are not served, with why.
 	Degraded []config.Degradation
 	// Keys is AuthKit's key source: auth.keys.path's directory; nil without
@@ -77,7 +77,7 @@ func Open(ctx context.Context, logger *slog.Logger, cfg *hostconfig.Config) (*Op
 	if err != nil {
 		return nil, err
 	}
-	o := &Opened{Deps: openrails.Deps{Postgres: pool, PostgresSession: session}}
+	o := &Opened{Deps: embedded.Deps{Postgres: pool, PostgresSession: session}}
 	o.closes = append(o.closes, pool.Close)
 	if cfg.Redis != nil {
 		if opts, err := RedisOptions(cfg.Redis); err != nil {

@@ -18,6 +18,7 @@ import {
   initialCountry,
 } from "./lib/billing"
 import { useCardEntry } from "./lib/card-entry"
+import { usePortalFailureReporter } from "./lib/portal-failures"
 import { cardSetupDriver, type PspConfig } from "./psp"
 import { useBillingFields } from "./react/config"
 import { useBillingContext } from "./react/context"
@@ -32,6 +33,12 @@ export interface SavePaymentMethodProps {
   /** The PSP to save the card with, from OpenRails's payment config. */
   psp: PspConfig
   onSaved: (paymentMethodId: string) => void
+  /**
+   * Opt in to rendering raw-PAN card fields for a PSP whose `card_entry` is
+   * `server` (PCI SAQ D / SAQ A-EP). Default `false` (SAQ A safe: tokenized
+   * and hosted flows only).
+   */
+  serverCardEntry?: boolean
   /** Billing country to preselect; default: the browser locale's region. */
   defaultCountry?: string
   submitLabel?: string
@@ -42,8 +49,9 @@ export interface SavePaymentMethodProps {
 /**
  * Saves a card to the customer's account with any PSP OpenRails serves, in
  * the page. The PSP's configuration picks the flow: card data enters the
- * provider's own frames, or, for a PSP whose card_entry is server, is posted
- * to OpenRails. Requires `BillingProvider`.
+ * provider's own frames by default (SAQ A safe). A PSP whose `card_entry` is
+ * `server` (raw PAN posted to OpenRails) is refused unless the host explicitly
+ * opts in with `serverCardEntry={true}`. Requires `BillingProvider`.
  */
 export function SavePaymentMethod(props: SavePaymentMethodProps) {
   const { t } = useMessages()
@@ -51,7 +59,7 @@ export function SavePaymentMethod(props: SavePaymentMethodProps) {
   // panel around it.
   const scope = useScopeProps(props.appearance)
   const driver = cardSetupDriver(props.psp)
-  if (!driver)
+  if (!driver || (driver === "card" && props.serverCardEntry !== true))
     return (
       <p role="alert" className="text-sm text-destructive">
         {t("paymentMethods.unavailable")}
@@ -94,6 +102,10 @@ function TokenizedSetup({
 }: SavePaymentMethodProps) {
   const m = useMessages()
   const { client, notify } = useBillingContext()
+  const reportFailure = usePortalFailureReporter(client, {
+    surface: "direct",
+    pspId: psp.psp_id,
+  })
   const [formKey, setFormKey] = React.useState(0)
   const [error, setError] = React.useState<string>()
   const save = async (card: TokenizedCardData) => {
@@ -127,6 +139,7 @@ function TokenizedSetup({
         onTokenized={save}
         defaultCountry={defaultCountry}
         submitLabel={submitLabel ?? m.t("paymentMethods.save")}
+        onFailure={(reason) => reportFailure("collect_js", reason)}
         appearance={appearance}
       />
     </>
@@ -152,7 +165,7 @@ function NativeCardSetup({
   )
   const card = useCardEntry()
   const fields = useBillingFields()
-  const schema = React.useMemo(() => billingSchema(fields), [fields])
+  const schema = React.useMemo(() => billingSchema(fields, m), [fields, m])
   const [billing, setBilling] = React.useState(() => ({
     ...emptyNMIBilling,
     country: initialCountry(defaultCountry),
@@ -165,7 +178,9 @@ function NativeCardSetup({
     if (busy) return
     const parsed = schema.safeParse(billing)
     if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? "Check the billing details")
+      setError(
+        parsed.error.issues[0]?.message ?? m.t("cardForm.checkBillingDetails")
+      )
       return
     }
     const entered = card.take()
@@ -189,7 +204,7 @@ function NativeCardSetup({
 
   return (
     <form
-      aria-label="Secure card setup"
+      aria-label={m.t("cardForm.setupAriaLabel")}
       autoComplete="on"
       className="grid gap-4"
       noValidate
@@ -228,6 +243,10 @@ function ElementsSetup({
   const m = useMessages()
   const { t } = m
   const { client, notify } = useBillingContext()
+  const reportFailure = usePortalFailureReporter(client, {
+    surface: "direct",
+    pspId: psp.psp_id,
+  })
   const card = React.useRef<StripeCardHandle>(null)
   const [complete, setComplete] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
@@ -261,6 +280,7 @@ function ElementsSetup({
         client={client}
         defaultCountry={country || undefined}
         onCompleteChange={setComplete}
+        onFailure={(reason) => reportFailure("stripe_elements", reason)}
         unavailableMessage={t("paymentMethods.unavailable")}
         verificationPendingMessage={t("paymentMethods.verificationPending")}
       />
@@ -287,6 +307,10 @@ function PlatformSetup({
 }: SavePaymentMethodProps) {
   const m = useMessages()
   const { client, notify } = useBillingContext()
+  const reportFailure = usePortalFailureReporter(client, {
+    surface: "direct",
+    pspId: psp.psp_id,
+  })
   const [error, setError] = React.useState<string>()
   const save = async (card: TokenizedCardData) => {
     setError(undefined)
@@ -325,6 +349,7 @@ function PlatformSetup({
         defaultCountry={defaultCountry}
         submitLabel={submitLabel ?? m.t("paymentMethods.save")}
         disabled={false}
+        onFailure={(reason) => reportFailure("platform", reason)}
         onTokenized={save}
       />
     </>

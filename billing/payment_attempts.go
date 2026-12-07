@@ -53,7 +53,7 @@ type PaymentAttempt struct {
 	// CustomerContact is the customer's directory contact on a staff list;
 	// absent when the directory holds none or could not answer.
 	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
-	Amount          int64            `json:"amount,string"`
+	Amount          catalog.Decimal  `json:"amount"`
 	Currency        catalog.Currency `json:"currency"`
 	AttemptedAt     time.Time        `json:"attempted_at"`
 	// InvoiceID is the invoice the attempt tried to pay.
@@ -72,8 +72,8 @@ type PaymentAttempt struct {
 }
 
 // PaymentAttemptListParams selects attempts, newest first; every field is
-// optional, and a list matches any of its values. Since and Until bound
-// attempted_at to [Since, Until).
+// optional, and a list matches any of its values. From and To bound
+// attempted_at to [From, To).
 //
 // IDs instead reads 1 to MaxBatchItems named attempts in one page; unknown
 // ones are absent.
@@ -98,8 +98,8 @@ type PaymentAttemptListParams struct {
 	SubscriptionID SubscriptionID     `form:"subscription_id"`
 	RenewalDueAt   time.Time          `form:"renewal_due_at"`
 	TransactionID  []string           `form:"transaction_id,comma"`
-	Since          time.Time          `form:"since"`
-	Until          time.Time          `form:"until"`
+	From           time.Time          `form:"from"`
+	To             time.Time          `form:"to"`
 }
 
 // Renewal is one paid period that came due and what its attempts decided: a
@@ -118,7 +118,7 @@ type Renewal struct {
 	Rail           Rail             `json:"rail"`
 	Owner          string           `json:"owner"`
 	DueAt          time.Time        `json:"due_at"`
-	Amount         int64            `json:"amount,string"`
+	Amount         catalog.Decimal  `json:"amount"`
 	Currency       catalog.Currency `json:"currency"`
 	// FirstOutcome is the first attempt's outcome (approved, declined,
 	// refused or error), else missed or pending.
@@ -137,8 +137,8 @@ type Renewal struct {
 }
 
 // RenewalListParams selects renewals, latest due first; every field is
-// optional, and a list matches any of its values. DueSince and DueUntil bound
-// due_at to [DueSince, DueUntil).
+// optional, and a list matches any of its values. DueFrom and DueTo bound
+// due_at to [DueFrom, DueTo).
 //
 // IDs instead reads 1 to MaxBatchItems named renewals in one page; unknown
 // ones are absent.
@@ -151,6 +151,6 @@ type RenewalListParams struct {
 	Outcome        []string       `form:"outcome,comma"`
 	PSPID          PSPID          `form:"psp_id"`
 	SubscriptionID SubscriptionID `form:"subscription_id"`
-	DueSince       time.Time      `form:"due_since"`
-	DueUntil       time.Time      `form:"due_until"`
+	DueFrom        time.Time      `form:"due_from"`
+	DueTo          time.Time      `form:"due_to"`
 }

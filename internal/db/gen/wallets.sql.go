@@ -44,6 +44,39 @@ func (q *Queries) AddWallet(ctx context.Context, arg AddWalletParams) (int64, er
 	return balance, err
 }
 
+const addWalletOverdraft = `-- name: AddWalletOverdraft :one
+INSERT INTO billing.wallets AS w (merchant_id, customer_id, currency, balance, overdraft, opened_at)
+VALUES ($1::uuid, $2::uuid, $3::text, 0, $4::bigint, $5::timestamptz)
+ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE
+SET overdraft = w.overdraft + EXCLUDED.overdraft,
+    opened_at = COALESCE(w.opened_at, EXCLUDED.opened_at), updated_at = now()
+RETURNING overdraft
+`
+
+type AddWalletOverdraftParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	Amount     int64
+	Now        time.Time
+}
+
+// Adds to a unit's overdraft what its usage took beyond its grants, opening
+// the wallet at now when it had none. A real currency's never moves
+// (spendBalanceThenOwedTx overdraws a unit only): its excess is owed.
+func (q *Queries) AddWalletOverdraft(ctx context.Context, arg AddWalletOverdraftParams) (int64, error) {
+	row := q.db.QueryRow(ctx, addWalletOverdraft,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.Amount,
+		arg.Now,
+	)
+	var overdraft int64
+	err := row.Scan(&overdraft)
+	return overdraft, err
+}
+
 const drawWalletGrant = `-- name: DrawWalletGrant :execrows
 UPDATE billing.wallet_grants
 SET remaining = remaining - $1::bigint,
@@ -95,7 +128,7 @@ func (q *Queries) GetGrantUnitScale(ctx context.Context, arg GetGrantUnitScalePa
 }
 
 const getWallet = `-- name: GetWallet :one
-SELECT merchant_id, customer_id, currency, balance, opened_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.wallets
+SELECT merchant_id, customer_id, currency, balance, opened_at, low_alerted_at, depleted_alerted_at, created_at, updated_at, overdraft FROM billing.wallets
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
 `
 
@@ -118,6 +151,7 @@ func (q *Queries) GetWallet(ctx context.Context, arg GetWalletParams) (BillingWa
 		&i.DepletedAlertedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Overdraft,
 	)
 	return i, err
 }
@@ -283,7 +317,7 @@ func (q *Queries) InsertWalletTransaction(ctx context.Context, arg InsertWalletT
 }
 
 const listCustomersWallets = `-- name: ListCustomersWallets :many
-SELECT w.customer_id::uuid AS customer_id, w.currency, w.balance
+SELECT w.customer_id::uuid AS customer_id, w.currency, w.balance, w.overdraft
 FROM billing.wallets w
 WHERE w.merchant_id = $1::uuid AND w.customer_id = ANY($2::uuid[])
   AND w.opened_at IS NOT NULL
@@ -301,6 +335,7 @@ type ListCustomersWalletsRow struct {
 	CustomerID uuid.UUID
 	Currency   string
 	Balance    int64
+	Overdraft  int64
 }
 
 // The named customers' opened wallets, one row per customer and currency.
@@ -313,7 +348,12 @@ func (q *Queries) ListCustomersWallets(ctx context.Context, arg ListCustomersWal
 	var items []ListCustomersWalletsRow
 	for rows.Next() {
 		var i ListCustomersWalletsRow
-		if err := rows.Scan(&i.CustomerID, &i.Currency, &i.Balance); err != nil {
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.Balance,
+			&i.Overdraft,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -410,7 +450,7 @@ const listWalletDrifts = `-- name: ListWalletDrifts :many
 SELECT COALESCE(w.customer_id, x.customer_id)::uuid AS customer_id, COALESCE(w.currency, x.currency)::text AS currency,
        COALESCE(w.balance, 0)::bigint AS stored, COALESCE(x.amount, 0)::bigint AS logged,
        COALESCE(x.ending, 0)::bigint AS ending, (w.customer_id IS NOT NULL)::boolean AS kept
-FROM (SELECT merchant_id, customer_id, currency, balance, opened_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.wallets WHERE merchant_id = $1::uuid) w
+FROM (SELECT merchant_id, customer_id, currency, balance, opened_at, low_alerted_at, depleted_alerted_at, created_at, updated_at, overdraft FROM billing.wallets WHERE merchant_id = $1::uuid) w
 FULL JOIN (SELECT customer_id, currency, sum(amount) AS amount, (array_agg(ending_balance ORDER BY created_at DESC, id DESC))[1] AS ending
     FROM billing.wallet_transactions WHERE merchant_id = $1::uuid GROUP BY customer_id, currency) x
   ON x.customer_id = w.customer_id AND x.currency = w.currency
@@ -687,4 +727,33 @@ type OpenUsageAccountsParams struct {
 func (q *Queries) OpenUsageAccounts(ctx context.Context, arg OpenUsageAccountsParams) error {
 	_, err := q.db.Exec(ctx, openUsageAccounts, arg.MerchantID, arg.CustomerIds, arg.Currencies)
 	return err
+}
+
+const reduceWalletOverdraft = `-- name: ReduceWalletOverdraft :one
+UPDATE billing.wallets
+SET overdraft = overdraft - LEAST(overdraft, $1::bigint), updated_at = now()
+WHERE merchant_id = $2::uuid AND customer_id = $3::uuid AND currency = $4::text
+  AND overdraft > 0
+RETURNING overdraft
+`
+
+type ReduceWalletOverdraftParams struct {
+	Amount     int64
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+}
+
+// Takes up to amount off a unit's overdraft, as a grant settles it or a
+// price fall gives it back; answers the overdraft left.
+func (q *Queries) ReduceWalletOverdraft(ctx context.Context, arg ReduceWalletOverdraftParams) (int64, error) {
+	row := q.db.QueryRow(ctx, reduceWalletOverdraft,
+		arg.Amount,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+	)
+	var overdraft int64
+	err := row.Scan(&overdraft)
+	return overdraft, err
 }

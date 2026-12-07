@@ -24,27 +24,21 @@ import (
 
 func storeFamily(f Family) bool { return f == FamUsage || f == FamUsageCharged }
 
-// usageCharges are the charges a priced history row counts in.
-var usageCharges = []string{"charged", "forgiven"}
-
 // usageReadTimeout bounds metrics reads of the event store.
 const usageReadTimeout = 10 * time.Second
 
-// usagePart is one outcome's share of a usage row: its events (event rows
-// only), what it charged and what grace forgave.
+// usagePart is a usage row's units (event rows only) and what it charged.
 type usagePart struct {
-	outcome                  string
-	units, charged, forgiven int64
+	outcome        string
+	units, charged int64
 }
 
-// usageParts splits a row by outcome: failed usage is counted beside the
-// rest, never a row of its own.
-func usageParts(r eventstore.UsageBucket) [2]usagePart {
+func usageParts(r eventstore.UsageBucket) [1]usagePart {
 	ok := usagePart{outcome: "succeeded", charged: r.Amount - r.Discount}
 	if r.Meter == "" {
-		ok.units = r.Requests - r.FailedRequests
+		ok.units = r.Requests
 	}
-	return [2]usagePart{ok, {outcome: "failed", units: r.FailedRequests, charged: r.FailedAmount, forgiven: r.Forgiven}}
+	return [1]usagePart{ok}
 }
 
 // byInvoker reports a plan that groups or filters usage by invoker.
@@ -98,37 +92,6 @@ func (s *Service) runUsage(ctx context.Context, plan *Plan, groups map[string]*g
 	if err != nil {
 		return err
 	}
-	// Usage a merchant's unit forgave at posting moves from charged to
-	// forgiven, by rate card with no invoker: a posting knows none.
-	if seen["usage_charged"] {
-		forgiven, err := svc.UsageForgiveness(ctx, plan.From, plan.To)
-		if err != nil {
-			return err
-		}
-		for _, r := range forgiven {
-			var bucket time.Time
-			if plan.HasTime {
-				bucket = calendarutil.BucketStart(r.BucketAt, plan.Grain, plan.zone())
-			}
-			values := map[string]string{"currency": r.Currency, "customer": r.CustomerID.String(), "invoker": r.Invoker,
-				"outcome": "succeeded", "rate_card": r.EventType}
-			for _, charge := range usageCharges {
-				values["charge"] = charge
-				dims, ok := usageDimsOf(plan, values)
-				if !ok {
-					continue
-				}
-				g := ensureGroup(groups, bucket, dims)
-				v := g.vals["usage_charged"]
-				if charge == "forgiven" {
-					v.n += r.Forgiven
-				} else {
-					v.n += r.Amount
-				}
-				g.vals["usage_charged"] = v
-			}
-		}
-	}
 	distinct := map[string]map[uuid.UUID]bool{}
 	for _, r := range rows {
 		var bucket time.Time
@@ -137,40 +100,30 @@ func (s *Service) runUsage(ctx context.Context, plan *Plan, groups map[string]*g
 		}
 		for _, part := range usageParts(r) {
 			values := map[string]string{"currency": r.Currency, "customer": r.CustomerID.String(), "invoker": r.Invoker,
-				"outcome": part.outcome, "rate_card": r.EventType}
-			for _, charge := range usageCharges {
-				values["charge"] = charge
-				amount := part.charged
-				if charge == "forgiven" {
-					amount = part.forgiven
+				"outcome": part.outcome, "event_type": r.EventType}
+			for _, m := range leaves {
+				dims, ok := usageDimsOf(plan, values)
+				if !ok {
+					continue
 				}
-				for _, m := range leaves {
-					if m.Family == FamUsage && charge != usageCharges[0] {
-						continue
+				g := ensureGroup(groups, bucket, dims)
+				v := g.vals[m.Name]
+				switch m.Name {
+				case "usage_charged":
+					v.n += part.charged
+				case "usage_units":
+					v.n += part.units
+				case "active_customers":
+					k := groupKey(bucket, dims)
+					if distinct[k] == nil {
+						distinct[k] = map[uuid.UUID]bool{}
 					}
-					dims, ok := usageDimsOf(plan, values)
-					if !ok {
-						continue
+					if !distinct[k][r.CustomerID.UUID()] {
+						distinct[k][r.CustomerID.UUID()] = true
+						v.n++
 					}
-					g := ensureGroup(groups, bucket, dims)
-					v := g.vals[m.Name]
-					switch m.Name {
-					case "usage_charged":
-						v.n += amount
-					case "usage_units":
-						v.n += part.units
-					case "active_customers":
-						k := groupKey(bucket, dims)
-						if distinct[k] == nil {
-							distinct[k] = map[uuid.UUID]bool{}
-						}
-						if !distinct[k][r.CustomerID.UUID()] {
-							distinct[k][r.CustomerID.UUID()] = true
-							v.n++
-						}
-					}
-					g.vals[m.Name] = v
 				}
+				g.vals[m.Name] = v
 			}
 		}
 	}

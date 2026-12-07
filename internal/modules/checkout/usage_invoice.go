@@ -52,22 +52,22 @@ func lockUsageInvoice(ctx context.Context, q *gen.Queries, merchantID, id uuid.U
 
 // VoidUsageInvoice voids an unpaid usage invoice and writes off what it still
 // had due, so the customer no longer owes it.
-func (s *MoneyService) VoidUsageInvoice(ctx context.Context, id uuid.UUID) error {
+func (s *Collector) VoidUsageInvoice(ctx context.Context, id uuid.UUID) error {
 	return s.destructiveUsageInvoice(ctx, id, destructive.WaiveInvoice)
 }
 
 // MarkUsageInvoiceUncollectible stops collection while retaining the debt. A
 // later reopened invoice has a new admitted revision, not the old allowance.
-func (s *MoneyService) MarkUsageInvoiceUncollectible(ctx context.Context, id uuid.UUID) error {
+func (s *Collector) MarkUsageInvoiceUncollectible(ctx context.Context, id uuid.UUID) error {
 	return s.destructiveUsageInvoice(ctx, id, destructive.MarkUncollectible)
 }
 
-func (s *MoneyService) destructiveUsageInvoice(ctx context.Context, id uuid.UUID, kind destructive.Kind) error {
+func (s *Collector) destructiveUsageInvoice(ctx context.Context, id uuid.UUID, kind destructive.Kind) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	observed, err := s.db.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: id})
+	observed, err := s.deps.db.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: id})
 	if err != nil {
 		return err
 	}
@@ -88,11 +88,23 @@ func (s *MoneyService) destructiveUsageInvoice(ctx context.Context, id uuid.UUID
 	if kind == destructive.MarkUncollectible && usage.Due(observed) <= 0 {
 		return ErrUsageActionNotAllowed
 	}
+	if kind == destructive.WaiveInvoice {
+		if observed.CreditedAmount > 0 {
+			return ErrUsageActionNotAllowed
+		}
+		hasCN, err := s.deps.db.Gen(ctx).HasInvoiceCreditNotes(ctx, gen.HasInvoiceCreditNotesParams{MerchantID: mid.UUID(), InvoiceID: id})
+		if err != nil {
+			return err
+		}
+		if hasCN {
+			return ErrUsageActionNotAllowed
+		}
+	}
 	command, err := usageInvoiceDestructiveCommand(ctx, kind, observed)
 	if err != nil {
 		return err
 	}
-	return destructive.RunLocal(ctx, s.db, s.destructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txDB *db.DB) (bool, error) {
+	return destructive.RunLocal(ctx, s.deps.db, s.deps.destructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txDB *db.DB) (bool, error) {
 		q := txDB.Gen(ctx)
 		invoice, err := lockUsageInvoice(ctx, q, mid.UUID(), id)
 		if err != nil {
@@ -104,7 +116,7 @@ func (s *MoneyService) destructiveUsageInvoice(ctx context.Context, id uuid.UUID
 		if invoice.Total != observed.Total || usage.Due(invoice) != usage.Due(observed) || invoice.Status != observed.Status || invoice.PaymentStatus != observed.PaymentStatus {
 			return false, ErrUsageActionNotAllowed
 		}
-		if (invoice.OperationID == nil) != (observed.OperationID == nil) || invoice.OperationID != nil && *invoice.OperationID != *observed.OperationID {
+		if (invoice.CollectionID == nil) != (observed.CollectionID == nil) || invoice.CollectionID != nil && *invoice.CollectionID != *observed.CollectionID {
 			return false, ErrUsageActionNotAllowed
 		}
 		if kind == destructive.MarkUncollectible {
@@ -138,8 +150,8 @@ type UsageRemittance struct {
 // brings beyond is the payer's, which no rail can refund: a charge.unexpected
 // item for staff to refund it, never credit.
 // created is false when the same remittance was already recorded.
-func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemittance) (payment *models.Payment, created bool, err error) {
-	if s == nil || s.db == nil {
+func (s *Collector) RecordUsageRemittance(ctx context.Context, in UsageRemittance) (payment *models.Payment, created bool, err error) {
+	if s == nil || s.deps == nil || s.deps.db == nil {
 		return nil, false, fmt.Errorf("money service not initialized")
 	}
 	in.TransactionID = strings.TrimSpace(in.TransactionID)
@@ -150,7 +162,7 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 	if err != nil {
 		return nil, false, err
 	}
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		invoice, e := lockUsageInvoice(ctx, q, mid.UUID(), in.InvoiceID)
 		if e != nil {
@@ -196,16 +208,16 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 			return e
 		}
 		if settled > 0 {
-			if _, e := usage.Pay(ctx, s.db.NewWithPgxTx(tx), mid.UUID(), in.InvoiceID, settled, &id, nil, now); e != nil {
+			if _, e := usage.Pay(ctx, s.deps.db.NewWithPgxTx(tx), mid.UUID(), in.InvoiceID, settled, &id, nil, now); e != nil {
 				return e
 			}
 		}
-		if e := refundOverpaid(ctx, s.db.NewWithPgxTx(tx), id, in.Amount-settled, s.clock); e != nil {
+		if e := refundOverpaid(ctx, s.deps.db.NewWithPgxTx(tx), id, in.Amount-settled, s.deps.clock); e != nil {
 			return e
 		}
 		// A chargeback's reopened debt whose dispute was won meanwhile: the
 		// customer paid it twice.
-		if e := ledger.ResolveWonReopened(ctx, s.db.NewWithPgxTx(tx), mid.UUID(), in.InvoiceID, s.clock); e != nil {
+		if e := ledger.ResolveWonReopened(ctx, s.deps.db.NewWithPgxTx(tx), mid.UUID(), in.InvoiceID, s.deps.clock); e != nil {
 			return e
 		}
 		row, e := q.GetInvoicePayment(ctx, gen.GetInvoicePaymentParams{MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: in.InvoiceID, ID: id})
@@ -227,8 +239,8 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 // clock; incidental updates must never stand in for operation identity.
 func usageInvoiceDestructiveCommand(ctx context.Context, kind destructive.Kind, invoice gen.BillingInvoice) (destructive.Command, error) {
 	revision := "initial"
-	if invoice.OperationID != nil {
-		revision = invoice.OperationID.String()
+	if invoice.CollectionID != nil {
+		revision = invoice.CollectionID.String()
 	}
 	return destructive.CommandFromContext(ctx, kind, invoice.ID.String(), string(kind)+":"+invoice.ID.String()+":"+revision, struct {
 		Revision, Status string

@@ -12,7 +12,6 @@ import {
 import type { BillingClient } from "./client/client"
 import type { CheckoutSession, Attribution } from "./client/types"
 import { PayButton } from "./components/pay-button"
-import type { PaymentFallbacks } from "./fallbacks"
 import { LoadingSkeleton } from "./components/states"
 import { useMessages } from "./i18n/context"
 import { formatAmount } from "./lib/money"
@@ -31,8 +30,6 @@ export interface CartProps {
   onCheckout?: (session: CheckoutSession) => void
   /** The checkout completed or its payment is processing. */
   onSettled?: (session: CheckoutSession) => void
-  /** Payment providers kept back until others fail on the checkout. */
-  fallbacks?: PaymentFallbacks
   /** Where the host's page says the customer came from (utm_*, referrer). */
   attribution?: Attribution
   appearance?: BillingAppearance
@@ -44,7 +41,6 @@ export function Cart({
   client: given,
   onCheckout,
   onSettled,
-  fallbacks,
   attribution,
   appearance,
   className,
@@ -96,7 +92,6 @@ export function Cart({
         session={session}
         client={client}
         onSettled={onSettled}
-        fallbacks={fallbacks}
         appearance={appearance}
         className={className}
       />
@@ -113,7 +108,8 @@ export function Cart({
   const lines = draft?.lines ?? []
   const currency = draft?.currency ?? ""
   const decimals = scales[currency.toUpperCase()] ?? 2
-  const money = (amount: string) => formatAmount(amount, currency, decimals)
+  const money = (amount: string) =>
+    formatAmount(amount, currency, decimals, m.locale)
   const buyable = lines.length > 0 && lines.every((line) => !line.refusal)
 
   const remove = (priceId: string) =>
@@ -144,7 +140,7 @@ export function Cart({
     >
       {lines.length === 0 ? (
         <p role="status" className="text-sm text-muted-foreground">
-          Your cart is empty.
+          {m.t("cart.empty")}
         </p>
       ) : (
         <div className="grid">
@@ -162,7 +158,7 @@ export function Cart({
               <div className="flex items-center gap-2">
                 {line.quantity != null && line.quantity > 1 ? (
                   <span className="text-[13px] text-muted-foreground">
-                    Quantity {line.quantity}
+                    {m.t("cart.quantity", { quantity: line.quantity })}
                   </span>
                 ) : null}
                 <button
@@ -171,7 +167,7 @@ export function Cart({
                   disabled={busy}
                   onClick={() => void remove(line.price_id)}
                 >
-                  Remove
+                  {m.t("cart.remove")}
                 </button>
               </div>
               {line.refusal ? (
@@ -182,7 +178,7 @@ export function Cart({
             </div>
           ))}
           <div className="flex items-start justify-between gap-4 pt-3 text-[13.5px] font-semibold">
-            <span>Total</span>
+            <span>{m.t("cart.total")}</span>
             <span className="whitespace-nowrap tabular-nums">
               {money(draft?.total ?? "0")}
             </span>
@@ -197,7 +193,11 @@ export function Cart({
             void purchase()
           }}
         >
-          <PayButton label="Check out" processing={busy} disabled={!buyable} />
+          <PayButton
+            label={m.t("cart.checkout")}
+            processing={busy}
+            disabled={!buyable}
+          />
           <button
             type="button"
             className="text-[13px] text-muted-foreground underline"
@@ -209,7 +209,7 @@ export function Cart({
               })
             }
           >
-            Empty cart
+            {m.t("cart.emptyCart")}
           </button>
         </form>
       ) : null}

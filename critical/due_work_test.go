@@ -44,7 +44,7 @@ func accessEndedNotices(t *testing.T, w *world, customer billing.CustomerID) int
 	t.Helper()
 	var n int
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
-		" WHERE source = 'notification' AND subject_id = $1 AND event_type = 'premium_ended'", customer.UUID().String()).Scan(&n))
+		" WHERE source = 'notification' AND subject_id = $1 AND event_type = 'subscription_ended'", customer.UUID().String()).Scan(&n))
 	return n
 }
 
@@ -118,7 +118,7 @@ func TestDueWork(t *testing.T) {
 		require.Equal(t, "not_attempted", list[0].MissReason)
 		sameInstant(t, due.Add(time.Hour), *list[0].MissedAt)
 		require.Equal(t, "open", list[0].Outcome)
-		require.EqualValues(t, 10_000_000, list[0].Amount)
+		require.Equal(t, decUSD(10_000_000), list[0].Amount)
 		read, err := invoke[*billing.Renewal](t.Context(), a.alpha, "GetRenewal", list[0].ID)
 		require.NoError(t, err)
 		same(t, list[0].ID, read.ID)
@@ -139,10 +139,7 @@ func TestDueWork(t *testing.T) {
 		require.Zero(t, scheduled, "the provider runs its own retries")
 		a.clock.advanceTo(grace.Add(time.Minute))
 		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+*sub.RailSubscriptionID)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		remote := *sub.RailSubscriptionID
 		eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
@@ -151,7 +148,7 @@ func TestDueWork(t *testing.T) {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status != billing.SubscriptionStatus("past_due")
 		}, 20*time.Second, 20*time.Millisecond, "the due pass moved it out of dunning")
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["stripe:member"], "an unanswered grace keeps access")
 	})
@@ -320,12 +317,12 @@ func TestDueWork(t *testing.T) {
 		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
 		require.NoError(t, err)
 		grant := func(key string) error {
-			_, err := w.alpha.Access().Grant(t.Context(), key, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp}})
+			_, err := w.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey(key))
 			return err
 		}
 		restore := storageFault(t, w, w.schema+"_river", "river_job", "NEW.kind = 'openrails.customer_converge'")
 		require.Error(t, grant("refused"), "a grant whose convergence cannot be queued is not made")
-		access, err := w.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"comp:reader"}})
+		access, err := w.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"comp:reader"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["comp:reader"])
 		restore()
@@ -337,13 +334,13 @@ func TestDueWork(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
 		require.NoError(t, err)
-		granted, err := w.alpha.Access().Grant(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}})
+		granted, err := w.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("comp"))
 		require.NoError(t, err)
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
-		require.NoError(t, w.alpha.Access().Revoke(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "comp withdrawn"}))
+		quietFleet(t, w)
+		{
+			_, err := w.alpha.Entitlements().Revoke(t.Context(), granted[0].ID, billing.RevokeEntitlementGrantParams{Reason: "comp withdrawn"})
+			require.NoError(t, err)
+		}
 		eventually(t, func() bool { return accessEndedNotices(t, w, customer) == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the revoke's own convergence tells the customer their access ended")
 	})
@@ -352,12 +349,9 @@ func TestDueWork(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "pass", DisplayName: "Day pass", Entitlements: []string{"pass:day"}})
 		require.NoError(t, err)
-		_, err = w.alpha.Access().Grant(t.Context(), "pass", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
+		_, err = w.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("pass"))
 		require.NoError(t, err)
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Zero(t, accessEndedNotices(t, w, customer), "a live window has not lapsed")
 		w.clock.Advance(2 * time.Hour)
@@ -374,10 +368,13 @@ func TestDueWork(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
 		require.NoError(t, err)
-		granted, err := w.alpha.Access().Grant(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp}})
+		granted, err := w.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("comp"))
 		require.NoError(t, err)
 		require.Len(t, granted, 1)
-		require.NoError(t, w.alpha.Access().Revoke(t.Context(), granted[0].ID, billing.RevokeProductAccessParams{Reason: "Comp withdrawn"}))
+		{
+			_, err := w.alpha.Entitlements().Revoke(t.Context(), granted[0].ID, billing.RevokeEntitlementGrantParams{Reason: "Comp withdrawn"})
+			require.NoError(t, err)
+		}
 		require.Equal(t, 1, accessEndedNotices(t, w, customer), "the revoke records its notice before any job runs")
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
@@ -385,10 +382,7 @@ func TestDueWork(t *testing.T) {
 		id := customer.UUID()
 		_, err = converge.NewConvergeEngine(database, w.clock).Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
 		require.NoError(t, err)
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Equal(t, 1, accessEndedNotices(t, w, customer), "the revoke told the customer itself")
 	})
@@ -400,12 +394,9 @@ func TestDueWork(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
 		require.NoError(t, err)
-		_, err = w.alpha.Access().Grant(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
+		_, err = w.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("comp"))
 		require.NoError(t, err)
-		fleet := hostFleet(t, w, 1)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w, 1)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.Zero(t, accessEndedNotices(t, w, customer), "a live grant has not lapsed")
 		w.clock.Advance(2 * time.Hour)
@@ -431,6 +422,31 @@ func TestDueWork(t *testing.T) {
 			require.Equal(t, 1, accessEndedNotices(t, w, customer), "the missed notice is found once and repaired")
 		}
 	})
+	t.Run("OR-J29-S303/an-erased-customers-ended-access-is-not-recorded-again", func(t *testing.T) {
+		a, _, sub := purchasedMembership(t)
+		w := a.world
+		customer := sub.CustomerID
+		// The account deletion ends the membership's access and records its
+		// end, then erases the customer's facts, that one included.
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), customer)
+			require.NoError(t, err)
+		}
+		var erased int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+			" WHERE merchant_id = $1 AND source = 'notification' AND event_type = 'subscription_ended' AND erased_at IS NOT NULL", w.alpha.MerchantID().UUID()).Scan(&erased))
+		require.NotZero(t, erased, "the deletion told the end, and the erasure erased it")
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+		id := customer.UUID()
+		repair := converge.NewConvergeEngine(database, w.clock)
+		for range 2 {
+			_, err = repair.Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
+			require.NoError(t, err)
+			require.Zero(t, accessEndedNotices(t, w, customer), "the access-ended pass records no end of an erased customer's")
+		}
+	})
 	t.Run("OR-J29-S78/dated-staff-revokes-tell-on-time-and-never-stale", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) {
 			w.posture = "full"
@@ -440,7 +456,7 @@ func TestDueWork(t *testing.T) {
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
-		approve := func(accessID billing.ProductAccessID, asOf time.Time) {
+		approve := func(accessID billing.EntitlementGrantID, asOf time.Time) {
 			t.Helper()
 			rec := recommend.RevokeAccessRec(accessID.UUID().String(), asOf.UTC().Format(time.RFC3339))
 			evidence, err := json.Marshal(map[string]any{recommend.EvidenceKey: rec.Map()})
@@ -457,16 +473,13 @@ func TestDueWork(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
 		require.NoError(t, err)
-		granted, err := w.alpha.Access().Grant(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
+		granted, err := w.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("comp"))
 		require.NoError(t, err)
 		require.Len(t, granted, 1)
 		approve(granted[0].ID, w.clock.Now().Add(2*time.Hour))
 		require.Zero(t, accessEndedNotices(t, w, customer))
 		w.clock.Advance(3 * time.Hour)
-		fleet := hostFleet(t, w, 1)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w, 1)
 		for range 2 {
 			runRegistered(t, fleet, "openrails.merchant_health", 1)
 			require.Equal(t, 1, accessEndedNotices(t, w, customer), "a deferred staff revoke is the pass's normal send")
@@ -475,7 +488,7 @@ func TestDueWork(t *testing.T) {
 		oldCustomer := billing.CustomerID(uuid.New())
 		oldProduct, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "old-comp", DisplayName: "Old comp", Entitlements: []string{"old-comp:reader"}})
 		require.NoError(t, err)
-		oldGrant, err := w.alpha.Access().Grant(t.Context(), "old-comp", []billing.CreateProductAccessParams{{CustomerID: oldCustomer, ProductID: oldProduct.ID, Hours: ptr(60 * 24), Reason: billing.GrantReasonComp}})
+		oldGrant, err := w.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: oldCustomer, ProductID: oldProduct.ID, Hours: ptr(60 * 24), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("old-comp"))
 		require.NoError(t, err)
 		require.Len(t, oldGrant, 1)
 		w.clock.Advance(40 * 24 * time.Hour)
@@ -489,14 +502,11 @@ func TestDueWork(t *testing.T) {
 	})
 	t.Run("OR-J29-S73/only-an-explicit-decline-excuses-an-abandoned-operation", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		psp := psps.Items[0].ID.UUID()
-		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
 		// What a terminal outcome leaves: Terminal(...) records no decline.
 		terminal := map[string]*string{"no-evidence": nil, "other-evidence": ptr(`{"reason":"gone"}`), "not-declined": ptr(`{"declined":false}`), "declined": ptr(`{"declined":true}`)}
 		seed := func(key, status string, expires *time.Time, evidence *string) string {
@@ -564,14 +574,11 @@ func TestDueWork(t *testing.T) {
 	})
 	t.Run("OR-J29-S37/an-operation-scheduled-ahead-is-not-stuck", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		psp := psps.Items[0].ID.UUID()
-		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
 		now := a.clock.Now()
 		// Each was queued two days ago, and nothing runs it.
 		seed := func(key, status string, attempts int, next time.Time, failure *string) string {
@@ -606,10 +613,7 @@ func TestDueWork(t *testing.T) {
 	t.Run("OR-J04-S70/the-hourly-health-pass-raises-held-renewals", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t)
 		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(3 * time.Hour))
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		held := func() []billing.Incident {
 			return incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalHeld, "")
 		}
@@ -631,7 +635,7 @@ func TestDueWork(t *testing.T) {
 func typeItems(t *testing.T, client *openrails.Client, typ, subject string) map[string]bool {
 	t.Helper()
 	out := map[string]bool{}
-	for _, state := range []billing.IncidentState{billing.IncidentResolved, billing.IncidentOpen} {
+	for _, state := range []billing.IncidentStatus{billing.IncidentResolved, billing.IncidentOpen} {
 		for _, f := range incidentsOf(t, client, typ, subject, state) {
 			if f.Subject != subject {
 				continue

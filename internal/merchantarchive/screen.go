@@ -35,8 +35,7 @@ import (
 // string, key and number of a JSON value; a new table or column is screened
 // as it is archived. What an engine writes that may look card-like is exempt
 // only at its own column and path, and only in its own form: identifiers
-// below, columnShapes and operationShapes (shapes.go). payments.metadata is
-// application metadata, copied verbatim.
+// below, columnShapes and operationShapes (shapes.go).
 
 // row is one archived row: its table's archived columns' values, NULL as nil,
 // and each JSON column's parsed value.
@@ -206,14 +205,11 @@ func pgNumbers(v any) bool {
 	return true
 }
 
-// opaque are JSON values an application writes and reads back unchanged.
-var opaque = map[string]bool{"payments.metadata": true}
-
 // identifiers are text columns that may hold an identifier the card scan
 // would misread; what is left of a value without it is screened.
 var identifiers = map[string]func(r row, v string) string{
 	"price_psp_bindings.plan_id":        func(r row, v string) string { return withoutSolanaPlan(r.text("rail"), v) },
-	"provider_intents.idempotency_key":  operationKey,
+	"actions.idempotency_key":           operationKey,
 	"payment_methods.rail_customer_ref": withoutVaultID,
 	"payment_methods.rail_method_ref":   withoutVaultID,
 }
@@ -279,16 +275,15 @@ func operationKey(r row, v string) string {
 // column it or a row check reads. CheckSchemaSnapshot holds both to the schema.
 func screenedColumns() []string {
 	names := slices.Collect(maps.Keys(identifiers))
-	names = append(names, slices.Collect(maps.Keys(opaque))...)
 	names = append(names, slices.Collect(maps.Keys(columnShapes))...)
-	names = append(names, "provider_intents.payload", "provider_intents.result_evidence")
+	names = append(names, "actions.payload", "actions.result_evidence")
 	slices.Sort(names)
 	return names
 }
 
 var readColumns = []string{
-	"price_psp_bindings.rail", "provider_intents.intent_type", "provider_intents.rail", "provider_intents.customer_id", "provider_intents.invoice_id",
-	"provider_intents.subscription_id", "provider_intents.psp_id", "payment_methods.rail",
+	"price_psp_bindings.rail", "actions.intent_type", "actions.rail", "actions.customer_id", "actions.invoice_id",
+	"actions.subscription_id", "actions.psp_id", "payment_collections.rail", "payment_methods.rail",
 	"payment_methods.customer_id", "subscriptions.status", "subscriptions.rail", "subscriptions.collection_policy", "subscriptions.rail_subscription_id",
 	"prices.public_id", "prices.key", "prices.revision",
 	"subscriptions.terms_due_at", "subscriptions.terms_anchor_at", "subscriptions.terms_cadence_hours", "subscriptions.terms_cadence_months",
@@ -296,7 +291,8 @@ var readColumns = []string{
 }
 
 // secretPrefixes are credentials' own prefixes, refused anywhere in text;
-// logx.ContainsSecretKey reads the same shapes on a word boundary.
+// logx.ContainsSecretKey reads them and the shapes too short to refuse inside
+// a word (pus_, key_prod_, hvb.) on a word boundary.
 var secretPrefixes = []string{"sk_live_", "sk_test_", "rk_live_", "rk_test_", "whsec_"}
 
 // safeText reports whether s holds neither a card number nor a secret.
@@ -356,9 +352,6 @@ func (t *tablePlan) inspect(values []*string) error {
 				return fmt.Errorf("%s: %w", name, errText)
 			}
 		case jsonText:
-			if opaque[name] {
-				continue
-			}
 			if err := r.screenJSON(r.json[i], r.shapeOf(c.Name), nil); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
@@ -374,7 +367,7 @@ func (t *tablePlan) inspect(values []*string) error {
 // type and rail (when a unified type's rails carry distinct shapes) or type,
 // else its column's, else all text.
 func (r row) shapeOf(column string) shape {
-	if r.table.Name == "provider_intents" && (column == "payload" || column == "result_evidence") {
+	if r.table.Name == "actions" && (column == "payload" || column == "result_evidence") {
 		typ := r.text("intent_type")
 		rail := r.text("rail")
 		if rail != "" {

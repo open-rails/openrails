@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -118,10 +119,7 @@ func TestDeclineCauses(t *testing.T) {
 					}
 					attempt("error", "processing", "processing_error", "retry", tc.code, tc.issuer)
 				}
-				fleet := hostFleet(t, a.world)
-				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context()))
-				require.NoError(t, fleet.Start(t.Context()))
+				fleet := quietFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.signal_rules", 1)
 				found := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "", "")
 				if tc.raised {
@@ -201,10 +199,7 @@ func TestDeclineCauses(t *testing.T) {
 			sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 			p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined = "461" })
 			a.clock.advanceTo(due.Add(time.Hour))
-			fleet := hostFleet(t, a.world)
-			fleet.PeriodicJobs().Clear()
-			require.NoError(t, a.engine.Start(t.Context()))
-			require.NoError(t, fleet.Start(t.Context()))
+			fleet := quietFleet(t, a.world)
 			convergeNMISubscription(t, a, fleet, sub)
 			rebill := awaitAttempt(t, a, sub.ID, "rebill")
 			require.Equal(t, billing.DeclineBrandNotAccepted, rebill.Reason)
@@ -391,216 +386,6 @@ func TestDeclineCauses(t *testing.T) {
 			})
 		}
 	})
-	t.Run("OR-J45-S11/an-engine-nmi-renewal-reads-the-issuers-code", func(t *testing.T) {
-		renew := func(t *testing.T, issuer string, fault func(*nmiJournal)) (*authorityWorld, *billing.Subscription, billing.PaymentAttempt) {
-			t.Helper()
-			return declinedNMIEngineRenewal(t, func(p *nmiJournal) {
-				p.core.SetDecline("4242", "200")
-				p.core.SetIssuerCode("4242", issuer)
-				fault(p)
-			})
-		}
-		t.Run("a-never-retry-code-behind-200-waits-for-a-new-card", func(t *testing.T) {
-			a, sub, rebill := renew(t, "04", func(*nmiJournal) {})
-			require.Equal(t, billing.DeclinePickupCard, rebill.Reason)
-			require.Equal(t, "fix_payment_method", rebill.Action)
-			require.Equal(t, "04", rebill.IssuerCode)
-			waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
-			require.NotNil(t, waiting.Dunning)
-			require.True(t, waiting.Dunning.WaitingForNewCard)
-		})
-		t.Run("a-lost-answer-takes-the-issuers-code-from-the-invoice-read", func(t *testing.T) {
-			_, _, rebill := renew(t, "51", func(p *nmiJournal) { p.core.DropSaleResponses(1) })
-			require.Equal(t, billing.DeclineInsufficientFunds, rebill.Reason, "the invoice read carries the issuer's code")
-			require.Equal(t, "51", rebill.IssuerCode)
-			require.Equal(t, "retry", rebill.Action)
-		})
-		t.Run("a-failed-issuer-read-keeps-nmis-own-code", func(t *testing.T) {
-			_, _, rebill := renew(t, "04", func(p *nmiJournal) { p.core.FailRequests(transactionLookup, http.StatusServiceUnavailable, 1_000_000) })
-			require.Equal(t, billing.DeclineGeneric, rebill.Reason)
-			require.Equal(t, "retry", rebill.Action)
-			require.Empty(t, rebill.IssuerCode)
-		})
-	})
-	t.Run("OR-J45-S02/an-nmi-catch-all-decline-is-classified-by-the-issuers-code", func(t *testing.T) {
-		for _, tc := range []struct {
-			name, issuer string
-			reason       billing.DeclineReason
-			action       string
-			waits        bool
-		}{
-			// Visa category 1: the card is never charged again.
-			{"pick-up-card-waits-for-a-new-card", "04", billing.DeclinePickupCard, "fix_payment_method", true},
-			// A stop order behind NMI's catch-all waits; it never cancels.
-			{"stop-invoice-waits-and-never-cancels", "R1", billing.DeclineStopRecurring, "fix_payment_method", true},
-			{"insufficient-funds-is-retried", "51", billing.DeclineInsufficientFunds, "retry", false},
-			{"suspected-fraud-is-retried", "59", billing.DeclineSuspectedFraud, "retry", false},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				a, p, sub := nmiMembership(t)
-				due := *sub.CurrentPeriodEndsAt
-				sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
-				p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
-				// NMI's schedule moves to its next date whatever its charge's answer.
-				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-				a.clock.advanceTo(due.Add(time.Hour))
-				fleet := hostFleet(t, a.world)
-				fleet.PeriodicJobs().Clear()
-				require.NoError(t, a.engine.Start(t.Context()))
-				require.NoError(t, fleet.Start(t.Context()))
-				convergeNMISubscription(t, a, fleet, sub)
-				dunned := subscriptionState(t, a, sub.ID, "past_due")
-				require.NotNil(t, dunned.Dunning)
-				require.NotNil(t, dunned.Dunning.NextRetryAt)
-
-				// OpenRails' retry: Direct Post answers NMI's catch-all 200, and
-				// only the Query API names the issuer's code.
-				p.core.SetDecline("4242", "200")
-				p.core.SetIssuerCode("4242", tc.issuer)
-				a.clock.advanceTo(dunned.Dunning.NextRetryAt.Add(time.Minute))
-				runRegistered(t, fleet, "openrails.billing_pass", 1)
-				retry := awaitAttempt(t, a, sub.ID, "dunning_retry")
-				require.Equal(t, tc.reason, retry.Reason)
-				require.Equal(t, tc.action, retry.Action)
-				require.Equal(t, tc.issuer, retry.IssuerCode)
-				require.Equal(t, "200", retry.ResponseCode, "NMI's own code is kept")
-				if !tc.waits {
-					retried := subscriptionState(t, a, sub.ID, "past_due")
-					require.NotNil(t, retried.Dunning)
-					require.NotNil(t, retried.Dunning.NextRetryAt, "the schedule goes on")
-					return
-				}
-				waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
-				require.NotNil(t, waiting.Dunning)
-				require.True(t, waiting.Dunning.WaitingForNewCard)
-				require.Nil(t, waiting.Dunning.NextRetryAt, "no retry is scheduled on the card")
-			})
-		}
-	})
-	t.Run("OR-J45-S16/an-nmi-renewal-declined-200-issuer-declined-mcc-is-not-retried-on-the-card", func(t *testing.T) {
-		a, p, sub := nmiMembership(t)
-		due := *sub.CurrentPeriodEndsAt
-		sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
-		// NMI's catch-all; only the text says the issuer blocks this merchant's
-		// category, and the Query API's issuer code is a plain do-not-honor.
-		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined, s.DeclineText = "200", "Issuer Declined MCC" })
-		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-		a.clock.advanceTo(due.Add(time.Hour))
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
-		convergeNMISubscription(t, a, fleet, sub)
-		rebill := awaitAttempt(t, a, sub.ID, "rebill")
-		require.Equal(t, billing.DeclineTransactionNotAllowed, rebill.Reason)
-		require.Equal(t, "fix_payment_method", rebill.Action)
-		require.Equal(t, "200", rebill.ResponseCode, "NMI's own code is kept")
-		require.Equal(t, "05", rebill.IssuerCode)
-		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
-		require.NotNil(t, waiting.Dunning)
-		require.True(t, waiting.Dunning.WaitingForNewCard)
-		require.Nil(t, waiting.Dunning.NextRetryAt, "no retry is scheduled on the card")
-		sales := len(p.charges())
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/retry-now", a.aliceToken, map[string]any{}, map[string]string{"Idempotency-Key": "same-card"})
-		require.Equal(t, http.StatusConflict, status, string(raw))
-		require.Contains(t, string(raw), `"code":"payment_not_retryable"`)
-		a.clock.Advance(2 * 24 * time.Hour)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "awaiting_method")
-		require.Len(t, p.charges(), sales, "neither dunning nor the customer charges the card")
-	})
-	t.Run("OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text", func(t *testing.T) {
-		scheduleDecline := func(t *testing.T, text string) (*authorityWorld, *nmiJournal, *billing.Subscription, *river.Client[pgx.Tx], billing.PaymentAttempt) {
-			t.Helper()
-			a, p, sub := nmiMembership(t)
-			due := *sub.CurrentPeriodEndsAt
-			sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
-			p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined, s.DeclineText = "200", text })
-			p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-			a.clock.advanceTo(due.Add(time.Hour))
-			fleet := hostFleet(t, a.world)
-			fleet.PeriodicJobs().Clear()
-			require.NoError(t, a.engine.Start(t.Context()))
-			require.NoError(t, fleet.Start(t.Context()))
-			convergeNMISubscription(t, a, fleet, sub)
-			return a, p, sub, fleet, awaitAttempt(t, a, sub.ID, "rebill")
-		}
-		t.Run("a-lost-card-waits-for-its-reissue", func(t *testing.T) {
-			a, _, sub, _, rebill := scheduleDecline(t, "Pick up card - L")
-			require.Equal(t, billing.DeclineLostCard, rebill.Reason)
-			require.Equal(t, "fix_payment_method", rebill.Action)
-			waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
-			require.NotNil(t, waiting.Dunning)
-			require.Nil(t, waiting.Dunning.NextRetryAt)
-		})
-		t.Run("a-stolen-card-is-never-charged-again", func(t *testing.T) {
-			a, p, sub, fleet, rebill := scheduleDecline(t, "Pick up card - S")
-			require.Equal(t, billing.DeclineStolenCard, rebill.Reason)
-			require.Equal(t, "non_recoverable", rebill.Action)
-			require.Equal(t, billing.DeclineCauseFraud, rebill.DeclineCause)
-			eventually(t, func() bool {
-				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-				return err == nil && (current.Status == billing.SubscriptionCanceled || current.Status == billing.SubscriptionUnverified)
-			}, 20*time.Second, 20*time.Millisecond, "a stolen card ends dunning, or holds it for the merchant's arming")
-			sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
-			a.clock.Advance(2 * 24 * time.Hour)
-			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", nil), sales, "the card is never charged again")
-		})
-		t.Run("a-bracketed-code-in-the-text-is-the-code", func(t *testing.T) {
-			a, p, sub, fleet, rebill := scheduleDecline(t, "[253] Pick up card - SF")
-			require.Equal(t, billing.DeclineFraudulent, rebill.Reason)
-			require.Equal(t, "non_recoverable", rebill.Action)
-			require.Equal(t, "200", rebill.ResponseCode, "NMI's own code is kept")
-			eventually(t, func() bool {
-				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-				return err == nil && (current.Status == billing.SubscriptionCanceled || current.Status == billing.SubscriptionUnverified)
-			}, 20*time.Second, 20*time.Millisecond)
-			sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
-			a.clock.Advance(2 * 24 * time.Hour)
-			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", nil), sales, "the card is never charged again")
-		})
-		t.Run("a-daily-limit-is-retried", func(t *testing.T) {
-			a, _, sub, _, rebill := scheduleDecline(t, "Daily threshold exceeded")
-			require.Equal(t, billing.DeclineOverLimit, rebill.Reason)
-			require.Equal(t, "retry", rebill.Action)
-			dunned := subscriptionState(t, a, sub.ID, "past_due")
-			require.NotNil(t, dunned.Dunning)
-			require.NotNil(t, dunned.Dunning.NextRetryAt, "the schedule goes on")
-		})
-		t.Run("openrails-retry-reads-its-own-decline-text", func(t *testing.T) {
-			a, p, sub, fleet, rebill := scheduleDecline(t, "Insufficient funds")
-			require.Equal(t, billing.DeclineInsufficientFunds, rebill.Reason)
-			dunned := subscriptionState(t, a, sub.ID, "past_due")
-			require.NotNil(t, dunned.Dunning)
-			require.NotNil(t, dunned.Dunning.NextRetryAt)
-			// OpenRails' retry: Direct Post answers the catch-all and the text.
-			p.core.SetDecline("4242", "200")
-			p.core.SetDeclineText("4242", "Transaction not permitted by issuer")
-			a.clock.advanceTo(dunned.Dunning.NextRetryAt.Add(time.Minute))
-			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			retry := awaitAttempt(t, a, sub.ID, "dunning_retry")
-			require.Equal(t, billing.DeclineTransactionNotAllowed, retry.Reason)
-			require.Equal(t, "fix_payment_method", retry.Action)
-			require.Equal(t, "200", retry.ResponseCode)
-			waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
-			require.NotNil(t, waiting.Dunning)
-			require.Nil(t, waiting.Dunning.NextRetryAt, "no retry is scheduled on the card")
-		})
-		t.Run("an-engine-renewal-reads-the-direct-post-text", func(t *testing.T) {
-			a, sub, rebill := declinedNMIEngineRenewal(t, func(p *nmiJournal) {
-				p.core.SetDecline("4242", "200")
-				p.core.SetDeclineText("4242", "Issuer Declined MCC")
-			})
-			require.Equal(t, billing.DeclineTransactionNotAllowed, rebill.Reason)
-			require.Equal(t, "fix_payment_method", rebill.Action)
-			require.Equal(t, "200", rebill.ResponseCode)
-			waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
-			require.NotNil(t, waiting.Dunning)
-			require.True(t, waiting.Dunning.WaitingForNewCard)
-		})
-	})
 	t.Run("OR-J45-S07/authorization-rates-the-decline-mix-and-their-cuts-read-the-stored-answers", func(t *testing.T) {
 		ctx := t.Context()
 		a, _, sub := nmiMembership(t)
@@ -751,36 +536,254 @@ func TestDeclineCauses(t *testing.T) {
 		near(map[string]float64{"sent": 2.0 / 3, "missing": 0.5},
 			rates(query([]string{"first_try_rebill_approval_rate"}, nil, "network_transaction_id"), "network_transaction_id", "first_try_rebill_approval_rate"))
 
-		// The overview shows them: the rates as tiles and the cuts in Payment
-		// health, every one answering; the decline mix by reason is Payments >
-		// Health's, which the tiles open.
-		widgets := dashboard.DefaultWidgets(billing.DashboardProfile{Subscriptions: true, CardPayments: true}, billing.AccountingAccrual)
-		shown := map[string]billing.DashboardWidget{}
+		// The overview keeps only the headline payment health tiles; the
+		// forensic cuts and monthly renewal series live on /payments/health and
+		// remain queryable directly.
+		widgets := dashboard.DefaultWidgets(ops.DashboardProfile{Subscriptions: true, CardPayments: true}, billing.AccountingAccrual)
+		shown := map[string]ops.DashboardWidget{}
 		for _, w := range widgets {
 			shown[w.ID] = w
 		}
-		for id, measure := range map[string]string{"kpi-authorization-rate": "authorization_rate", "kpi-issuer-discretion": "issuer_discretion_decline_rate", "kpi-first-try-rebill": "first_try_rebill_approval_rate"} {
+		for id, measure := range map[string]string{"kpi-authorization-rate": "authorization_rate", "kpi-chargeback-ratio": "vamp_ratio"} {
 			require.Equal(t, "kpi", shown[id].Viz, id)
 			require.Equal(t, []string{measure}, shown[id].Query.Measures, id)
 		}
-		// The first-try tile opens on the renewals paid at the first try and
-		// after retries, which Payment health charts by month; Retention has
-		// no rebill rate of its own.
-		require.NotNil(t, shown["kpi-first-try-rebill"].Chart)
-		require.Equal(t, []string{"first_try_rebill_approval_rate", "rebill_rate"}, shown["kpi-first-try-rebill"].Chart.Measures)
-		require.Equal(t, []string{"first_try_rebill_approval_rate", "rebill_rate"}, shown["renewals-paid"].Query.Measures)
+		for _, moved := range []string{"kpi-first-try-rebill", "kpi-refund-rate", "rebills-by-outcome", "dunning-recovery", "failed-first-payments", "authorization-by-psp", "dispute-programs"} {
+			require.NotContains(t, shown, moved, "moved off default overview to /payments/health")
+		}
+		// Non-card subscription merchants keep the charted first-try rebill tile.
+		subOnly := map[string]ops.DashboardWidget{}
+		for _, w := range dashboard.DefaultWidgets(ops.DashboardProfile{Subscriptions: true}, billing.AccountingAccrual) {
+			subOnly[w.ID] = w
+		}
+		require.Equal(t, "kpi", subOnly["kpi-first-try-rebill"].Viz)
+		require.Equal(t, []string{"first_try_rebill_approval_rate"}, subOnly["kpi-first-try-rebill"].Query.Measures)
+		require.NotNil(t, subOnly["kpi-first-try-rebill"].Chart)
+		require.Equal(t, []string{"first_try_rebill_approval_rate", "rebill_rate"}, subOnly["kpi-first-try-rebill"].Chart.Measures)
 		require.NotContains(t, shown, "rebill-rate")
 		require.NotContains(t, shown, "first-try-rebill")
-		answers := overviewAnswers(t, a.alpha, widgets, "")
+		overviewAnswers(t, a.alpha, widgets, "")
 		paid := false
-		for _, row := range answers["renewals-paid"] {
+		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{
+			Measures: []string{"first_try_rebill_approval_rate", "rebill_rate"}, By: []string{"time"}, Grain: "month", Range: &billing.MetricsRange{Last: "12m"},
+		}) {
 			paid = paid || row["first_try_rebill_approval_rate"] != nil && row["rebill_rate"] != nil
 		}
 		require.True(t, paid, "both rates answer by month")
 		require.NotContains(t, shown, "declines-by-cause", "the decline mix is Payments > Health's alone")
-		for _, id := range []string{"authorization-by-psp", "authorization-by-brand", "authorization-by-bin", "authorization-by-token"} {
-			require.NotEmpty(t, answers[id], id)
+		for _, dim := range []string{"psp", "card_brand", "card_bin", "token_type"} {
+			rows := metricTable(t, a.alpha, billing.QueryMetricsParams{
+				Measures: []string{"attempts", "authorization_rate", "issuer_discretion_decline_rate"},
+				By:       []string{dim}, Range: &billing.MetricsRange{Last: "30d"},
+				Order: []billing.MetricsOrder{{Measure: "attempts", Dir: "desc"}}, Limit: ptr(10),
+			})
+			require.NotEmpty(t, rows, dim)
 		}
+	})
+}
+
+// An NMI refusal's cause, from the issuer's code or the response text.
+func TestNMIDeclineCauses(t *testing.T) {
+	t.Run("OR-J45-S11/an-engine-nmi-renewal-reads-the-issuers-code", func(t *testing.T) {
+		renew := func(t *testing.T, issuer string, fault func(*nmiJournal)) (*authorityWorld, *billing.Subscription, billing.PaymentAttempt) {
+			t.Helper()
+			return declinedNMIEngineRenewal(t, func(p *nmiJournal) {
+				p.core.SetDecline("4242", "200")
+				p.core.SetIssuerCode("4242", issuer)
+				fault(p)
+			})
+		}
+		t.Run("a-never-retry-code-behind-200-waits-for-a-new-card", func(t *testing.T) {
+			a, sub, rebill := renew(t, "04", func(*nmiJournal) {})
+			require.Equal(t, billing.DeclinePickupCard, rebill.Reason)
+			require.Equal(t, "fix_payment_method", rebill.Action)
+			require.Equal(t, "04", rebill.IssuerCode)
+			waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+			require.NotNil(t, waiting.Dunning)
+			require.True(t, waiting.Dunning.WaitingForNewCard)
+		})
+		t.Run("a-lost-answer-takes-the-issuers-code-from-the-invoice-read", func(t *testing.T) {
+			_, _, rebill := renew(t, "51", func(p *nmiJournal) { p.core.DropSaleResponses(1) })
+			require.Equal(t, billing.DeclineInsufficientFunds, rebill.Reason, "the invoice read carries the issuer's code")
+			require.Equal(t, "51", rebill.IssuerCode)
+			require.Equal(t, "retry", rebill.Action)
+		})
+		t.Run("a-failed-issuer-read-keeps-nmis-own-code", func(t *testing.T) {
+			_, _, rebill := renew(t, "04", func(p *nmiJournal) { p.core.FailRequests(transactionLookup, http.StatusServiceUnavailable, 1_000_000) })
+			require.Equal(t, billing.DeclineGeneric, rebill.Reason)
+			require.Equal(t, "retry", rebill.Action)
+			require.Empty(t, rebill.IssuerCode)
+		})
+	})
+	t.Run("OR-J45-S02/an-nmi-catch-all-decline-is-classified-by-the-issuers-code", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, issuer string
+			reason       billing.DeclineReason
+			action       string
+			waits        bool
+		}{
+			// Visa category 1: the card is never charged again.
+			{"pick-up-card-waits-for-a-new-card", "04", billing.DeclinePickupCard, "fix_payment_method", true},
+			// A stop order behind NMI's catch-all waits; it never cancels.
+			{"stop-invoice-waits-and-never-cancels", "R1", billing.DeclineStopRecurring, "fix_payment_method", true},
+			{"insufficient-funds-is-retried", "51", billing.DeclineInsufficientFunds, "retry", false},
+			{"suspected-fraud-is-retried", "59", billing.DeclineSuspectedFraud, "retry", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				a, p, sub := nmiMembership(t)
+				due := *sub.CurrentPeriodEndsAt
+				sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
+				p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
+				// NMI's schedule moves to its next date whatever its charge's answer.
+				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+				a.clock.advanceTo(due.Add(time.Hour))
+				fleet := quietFleet(t, a.world)
+				convergeNMISubscription(t, a, fleet, sub)
+				dunned := subscriptionState(t, a, sub.ID, "past_due")
+				require.NotNil(t, dunned.Dunning)
+				require.NotNil(t, dunned.Dunning.NextRetryAt)
+
+				// OpenRails' retry: Direct Post answers NMI's catch-all 200, and
+				// only the Query API names the issuer's code.
+				p.core.SetDecline("4242", "200")
+				p.core.SetIssuerCode("4242", tc.issuer)
+				a.clock.advanceTo(dunned.Dunning.NextRetryAt.Add(time.Minute))
+				runRegistered(t, fleet, "openrails.billing_pass", 1)
+				retry := awaitAttempt(t, a, sub.ID, "dunning_retry")
+				require.Equal(t, tc.reason, retry.Reason)
+				require.Equal(t, tc.action, retry.Action)
+				require.Equal(t, tc.issuer, retry.IssuerCode)
+				require.Equal(t, "200", retry.ResponseCode, "NMI's own code is kept")
+				if !tc.waits {
+					retried := subscriptionState(t, a, sub.ID, "past_due")
+					require.NotNil(t, retried.Dunning)
+					require.NotNil(t, retried.Dunning.NextRetryAt, "the schedule goes on")
+					return
+				}
+				waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+				require.NotNil(t, waiting.Dunning)
+				require.True(t, waiting.Dunning.WaitingForNewCard)
+				require.Nil(t, waiting.Dunning.NextRetryAt, "no retry is scheduled on the card")
+			})
+		}
+	})
+	t.Run("OR-J45-S16/an-nmi-renewal-declined-200-issuer-declined-mcc-is-not-retried-on-the-card", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		due := *sub.CurrentPeriodEndsAt
+		sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
+		// NMI's catch-all; only the text says the issuer blocks this merchant's
+		// category, and the Query API's issuer code is a plain do-not-honor.
+		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined, s.DeclineText = "200", "Issuer Declined MCC" })
+		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+		a.clock.advanceTo(due.Add(time.Hour))
+		fleet := quietFleet(t, a.world)
+		convergeNMISubscription(t, a, fleet, sub)
+		rebill := awaitAttempt(t, a, sub.ID, "rebill")
+		require.Equal(t, billing.DeclineTransactionNotAllowed, rebill.Reason)
+		require.Equal(t, "fix_payment_method", rebill.Action)
+		require.Equal(t, "200", rebill.ResponseCode, "NMI's own code is kept")
+		require.Equal(t, "05", rebill.IssuerCode)
+		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+		require.NotNil(t, waiting.Dunning)
+		require.True(t, waiting.Dunning.WaitingForNewCard)
+		require.Nil(t, waiting.Dunning.NextRetryAt, "no retry is scheduled on the card")
+		sales := len(p.charges())
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/retry-now", a.aliceToken, map[string]any{}, map[string]string{"Idempotency-Key": "same-card"})
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"payment_not_retryable"`)
+		a.clock.Advance(2 * 24 * time.Hour)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, a, sub.ID, "awaiting_method")
+		require.Len(t, p.charges(), sales, "neither dunning nor the customer charges the card")
+	})
+	t.Run("OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text", func(t *testing.T) {
+		scheduleDecline := func(t *testing.T, text string) (*authorityWorld, *nmiJournal, *billing.Subscription, *river.Client[pgx.Tx], billing.PaymentAttempt) {
+			t.Helper()
+			a, p, sub := nmiMembership(t)
+			due := *sub.CurrentPeriodEndsAt
+			sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
+			p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined, s.DeclineText = "200", text })
+			p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+			a.clock.advanceTo(due.Add(time.Hour))
+			fleet := quietFleet(t, a.world)
+			convergeNMISubscription(t, a, fleet, sub)
+			return a, p, sub, fleet, awaitAttempt(t, a, sub.ID, "rebill")
+		}
+		t.Run("a-lost-card-waits-for-its-reissue", func(t *testing.T) {
+			a, _, sub, _, rebill := scheduleDecline(t, "Pick up card - L")
+			require.Equal(t, billing.DeclineLostCard, rebill.Reason)
+			require.Equal(t, "fix_payment_method", rebill.Action)
+			waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+			require.NotNil(t, waiting.Dunning)
+			require.Nil(t, waiting.Dunning.NextRetryAt)
+		})
+		t.Run("a-stolen-card-is-never-charged-again", func(t *testing.T) {
+			a, p, sub, fleet, rebill := scheduleDecline(t, "Pick up card - S")
+			require.Equal(t, billing.DeclineStolenCard, rebill.Reason)
+			require.Equal(t, "non_recoverable", rebill.Action)
+			require.Equal(t, billing.DeclineCauseFraud, rebill.DeclineCause)
+			eventually(t, func() bool {
+				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+				return err == nil && (current.Status == billing.SubscriptionCanceled || current.Status == billing.SubscriptionUnverified)
+			}, 20*time.Second, 20*time.Millisecond, "a stolen card ends dunning, or holds it for the merchant's arming")
+			sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
+			a.clock.Advance(2 * 24 * time.Hour)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", nil), sales, "the card is never charged again")
+		})
+		t.Run("a-bracketed-code-in-the-text-is-the-code", func(t *testing.T) {
+			a, p, sub, fleet, rebill := scheduleDecline(t, "[253] Pick up card - SF")
+			require.Equal(t, billing.DeclineFraudulent, rebill.Reason)
+			require.Equal(t, "non_recoverable", rebill.Action)
+			require.Equal(t, "200", rebill.ResponseCode, "NMI's own code is kept")
+			eventually(t, func() bool {
+				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+				return err == nil && (current.Status == billing.SubscriptionCanceled || current.Status == billing.SubscriptionUnverified)
+			}, 20*time.Second, 20*time.Millisecond)
+			sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
+			a.clock.Advance(2 * 24 * time.Hour)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", nil), sales, "the card is never charged again")
+		})
+		t.Run("a-daily-limit-is-retried", func(t *testing.T) {
+			a, _, sub, _, rebill := scheduleDecline(t, "Daily threshold exceeded")
+			require.Equal(t, billing.DeclineOverLimit, rebill.Reason)
+			require.Equal(t, "retry", rebill.Action)
+			dunned := subscriptionState(t, a, sub.ID, "past_due")
+			require.NotNil(t, dunned.Dunning)
+			require.NotNil(t, dunned.Dunning.NextRetryAt, "the schedule goes on")
+		})
+		t.Run("openrails-retry-reads-its-own-decline-text", func(t *testing.T) {
+			a, p, sub, fleet, rebill := scheduleDecline(t, "Insufficient funds")
+			require.Equal(t, billing.DeclineInsufficientFunds, rebill.Reason)
+			dunned := subscriptionState(t, a, sub.ID, "past_due")
+			require.NotNil(t, dunned.Dunning)
+			require.NotNil(t, dunned.Dunning.NextRetryAt)
+			// OpenRails' retry: Direct Post answers the catch-all and the text.
+			p.core.SetDecline("4242", "200")
+			p.core.SetDeclineText("4242", "Transaction not permitted by issuer")
+			a.clock.advanceTo(dunned.Dunning.NextRetryAt.Add(time.Minute))
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			retry := awaitAttempt(t, a, sub.ID, "dunning_retry")
+			require.Equal(t, billing.DeclineTransactionNotAllowed, retry.Reason)
+			require.Equal(t, "fix_payment_method", retry.Action)
+			require.Equal(t, "200", retry.ResponseCode)
+			waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+			require.NotNil(t, waiting.Dunning)
+			require.Nil(t, waiting.Dunning.NextRetryAt, "no retry is scheduled on the card")
+		})
+		t.Run("an-engine-renewal-reads-the-direct-post-text", func(t *testing.T) {
+			a, sub, rebill := declinedNMIEngineRenewal(t, func(p *nmiJournal) {
+				p.core.SetDecline("4242", "200")
+				p.core.SetDeclineText("4242", "Issuer Declined MCC")
+			})
+			require.Equal(t, billing.DeclineTransactionNotAllowed, rebill.Reason)
+			require.Equal(t, "fix_payment_method", rebill.Action)
+			require.Equal(t, "200", rebill.ResponseCode)
+			waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+			require.NotNil(t, waiting.Dunning)
+			require.True(t, waiting.Dunning.WaitingForNewCard)
+		})
 	})
 }
 
@@ -829,10 +832,10 @@ func nmiEngineMembershipOn(t *testing.T, a *authorityWorld, p *nmiJournal, acces
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-engine-membership", DisplayName: "NMI engine membership", Entitlements: []string{"nmi:engine"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-engine-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(accessHours)}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-engine-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(accessHours)}})
 	require.NoError(t, err)
 	token := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"})
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token, BillingDetails: billedTo("US", "10001")}}
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token, BillingDetails: billedTo("US", "10001")}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "nmi-engine-membership"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
@@ -896,10 +899,7 @@ func declinedNMIEngineRenewal(t *testing.T, refuse func(*nmiJournal)) (*authorit
 	a, p, sub := nmiEngineMembership(t)
 	refuse(p)
 	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
-	fleet := hostFleet(t, a.world)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, a.engine.Start(t.Context()))
-	require.NoError(t, fleet.Start(t.Context()))
+	fleet := quietFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	var rebill []billing.PaymentAttempt
 	recorded := func() bool {
@@ -916,7 +916,7 @@ func declinedNMIEngineRenewal(t *testing.T, refuse func(*nmiJournal)) (*authorit
 		if recorded() {
 			return true
 		}
-		err := a.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		err := a.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE subscription_id = $1 AND intent_type = 'subscription_collection'", sub.ID.UUID()).Scan(&status)
 		return err == nil && status != "pending" && status != "in_flight"
 	}, 30*time.Second, 50*time.Millisecond)

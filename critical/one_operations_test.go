@@ -16,8 +16,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/checkout"
@@ -28,9 +29,9 @@ import (
 // invoice or checkout session, written before it is tried; each PSP answer is
 // its payment attempt, and money that moved its payment.
 
-const liveCollection = "status IN ('pending', 'in_flight', 'requires_action', 'unknown_needs_verify', 'failed_retryable')"
+const liveCollection = "status IN ('requires_action', 'processing')"
 
-// collectionRow is a payable's collection as provider_intents holds it.
+// collectionRow is a payable's collection as payment_collections holds it.
 type collectionRow struct {
 	ID         uuid.UUID
 	Type       string
@@ -44,7 +45,7 @@ type collectionRow struct {
 // checkout_session_id), oldest first.
 func collectionsOf(t *testing.T, w *world, column string, payable uuid.UUID) []collectionRow {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT id, intent_type, status, customer_id, amount, payment_id FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+	rows, err := w.pool.Query(t.Context(), "SELECT id, collection_type, status, customer_id, amount, payment_id FROM "+pgx.Identifier{w.schema, "payment_collections"}.Sanitize()+
 		" WHERE merchant_id = $1 AND "+pgx.Identifier{column}.Sanitize()+" = $2 ORDER BY created_at, id", w.alpha.MerchantID().UUID(), payable)
 	require.NoError(t, err)
 	defer rows.Close()
@@ -63,12 +64,12 @@ func collectionsOf(t *testing.T, w *world, column string, payable uuid.UUID) []c
 // its outcome, an execution while it waits to retry.
 func runToEnd(t *testing.T, w *world, id uuid.UUID, want string) {
 	t.Helper()
-	runner := embedded.Graph(w.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(w.engine).Runtime.IntentRunner()
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		var status string
 		var reason *string
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status, last_failure_reason FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status, last_failure_reason FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 			w.alpha.MerchantID().UUID(), id).Scan(&status, &reason))
 		if status == want {
 			return
@@ -102,7 +103,7 @@ func TestOneOperationsTable(t *testing.T) {
 	t.Run("OR-J10-S08/two-tabs-paying-one-invoice-hold-one-live-collection", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		input := saleInput(t, a, p)
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "two-tabs", billing.CreateInvoiceParams{CustomerID: customerOf(a.alice), Lines: input.Lines})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customerOf(a.alice), Lines: input.Lines}, openrails.WithIdempotencyKey("two-tabs"))
 		require.NoError(t, err)
 		path := "/v1/me/invoices/" + invoice.ID.String() + "/pay"
 		tabs := map[string]billing.PayParams{}
@@ -153,24 +154,24 @@ func TestOneOperationsTable(t *testing.T) {
 		// written before its provider call; the refused tab wrote none.
 		live := collectionsOf(t, a.world, "invoice_id", invoice.ID.UUID())
 		require.Len(t, live, 1)
-		require.Equal(t, "nmi_sale", live[0].Type)
-		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, live[0].Status)
+		require.Equal(t, "card_charge", live[0].Type)
+		require.Equal(t, "processing", live[0].Status)
 		require.Equal(t, customerOf(a.alice).UUID(), *live[0].CustomerID)
-		require.EqualValues(t, invoice.Total, *live[0].Amount)
+		require.EqualValues(t, parseUSD(t, invoice.Total), *live[0].Amount)
 
 		// The lock is the schema's: a second live collection of the invoice
 		// is refused however it is written.
 		var psp uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT psp_id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT psp_id FROM "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 			a.alpha.MerchantID().UUID(), live[0].ID).Scan(&psp))
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-			" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, customer_id, invoice_id, amount, currency, bound_at)"+
-			" VALUES ($1, 'stripe', 'nmi_sale', 'critical-second-tab', 'pending', now(), 'user', $2, $3, $4, $5, 'USD', now())",
-			a.alpha.MerchantID().UUID(), psp, customerOf(a.alice).UUID(), invoice.ID.UUID(), invoice.Total)
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+
+			" (merchant_id, rail, collection_type, status, psp_id, customer_id, invoice_id, amount, currency, bound_at)"+
+			" VALUES ($1, 'stripe', 'card_charge', 'processing', $2, $3, $4, $5, 'USD', now())",
+			a.alpha.MerchantID().UUID(), psp, customerOf(a.alice).UUID(), invoice.ID.UUID(), parseUSD(t, invoice.Total))
 		var pgErr *pgconn.PgError
 		require.True(t, errors.As(err, &pgErr), "a second live collection is refused: %v", err)
 		require.Equal(t, "23505", pgErr.Code)
-		require.Equal(t, "provider_intents_invoice_live_key", pgErr.ConstraintName)
+		require.Equal(t, "payment_collections_invoice_live_key", pgErr.ConstraintName)
 
 		gate.unblock()
 		var paid answer
@@ -194,20 +195,20 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Len(t, done, 1)
 		require.Equal(t, "succeeded", done[0].Status)
 		require.Equal(t, completed.Payment.PaymentID.UUID(), *done[0].PaymentID, "the collection names the payment it became")
-		require.Zero(t, recoveryCount(t, a.world, "provider_intents", "invoice_id = $2 AND "+liveCollection, invoice.ID.UUID()))
+		require.Zero(t, recoveryCount(t, a.world, "payment_collections", "invoice_id = $2 AND "+liveCollection, invoice.ID.UUID()))
 	})
 
 	t.Run("OR-J08-S99/a-conflicting-checkout-waits-for-a-live-collection-and-goes-ahead-once-it-ends", func(t *testing.T) {
 		a, p := ownershipWorld(t)
-		_, price := soleProduct(t, a, "one-at-a-time", 5_000_000, nil, nil)
+		_, price := soleProduct(t, a, "one-at-a-time", amount("5 USD"), nil, nil)
 		phone := newCheckout(t, a, "phone", price)
 		startHosted(t, a, phone, "phone-pay")
-		require.Equal(t, 1, recoveryCount(t, a.world, "provider_intents", "checkout_session_id = $2 AND intent_type = 'stripe_checkout' AND status = 'requires_action' AND expires_at IS NOT NULL", phone.ID.UUID()),
+		require.Equal(t, 1, recoveryCount(t, a.world, "payment_collections", "checkout_session_id = $2 AND collection_type = 'stripe_checkout' AND status = 'requires_action' AND expires_at IS NOT NULL", phone.ID.UUID()),
 			"the phone's hosted page is its collection, waiting on the customer")
 
 		// While the phone's collection is live the laptop waits.
 		laptop := newCheckout(t, a, "laptop", price)
-		owner, hint := heldBy(t)(a.request(t, http.MethodPost, checkoutPath(laptop)+"/pay", a.aliceToken, cardPayment(p, laptop.Total), map[string]string{"Idempotency-Key": "laptop-early"}))
+		owner, hint := heldBy(t)(a.request(t, http.MethodPost, checkoutPath(laptop)+"/pay", a.aliceToken, cardPayment(p, parseUSD(t, laptop.Total)), map[string]string{"Idempotency-Key": "laptop-early"}))
 		require.Equal(t, phone.ID.String(), owner)
 		require.Equal(t, "resume", hint)
 		require.Empty(t, collectionsOf(t, a.world, "checkout_session_id", laptop.ID.UUID()), "a refused payment writes no collection")
@@ -218,23 +219,23 @@ func TestOneOperationsTable(t *testing.T) {
 		closed := collectionsOf(t, a.world, "checkout_session_id", phone.ID.UUID())
 		require.Len(t, closed, 1)
 		require.Equal(t, "expired", closed[0].Status)
-		status, raw = a.request(t, http.MethodPost, checkoutPath(laptop)+"/pay", a.aliceToken, cardPayment(p, laptop.Total), map[string]string{"Idempotency-Key": "laptop-after"})
+		status, raw = a.request(t, http.MethodPost, checkoutPath(laptop)+"/pay", a.aliceToken, cardPayment(p, parseUSD(t, laptop.Total)), map[string]string{"Idempotency-Key": "laptop-after"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
 
 		// A collection that stalls holds another device back for the
 		// in-progress window only.
-		_, other := soleProduct(t, a, "stalled-first", 3_000_000, nil, nil)
+		_, other := soleProduct(t, a, "stalled-first", amount("3 USD"), nil, nil)
 		stalled := newCheckout(t, a, "stalled", other)
 		startHosted(t, a, stalled, "stalled-pay")
 		waiting := newCheckout(t, a, "waiting", other)
-		owner, _ = heldBy(t)(a.request(t, http.MethodPost, checkoutPath(waiting)+"/pay", a.aliceToken, cardPayment(p, waiting.Total), map[string]string{"Idempotency-Key": "waiting-early"}))
+		owner, _ = heldBy(t)(a.request(t, http.MethodPost, checkoutPath(waiting)+"/pay", a.aliceToken, cardPayment(p, parseUSD(t, waiting.Total)), map[string]string{"Idempotency-Key": "waiting-early"}))
 		require.Equal(t, stalled.ID.String(), owner)
 		a.clock.Advance(16 * time.Minute)
-		status, raw = a.request(t, http.MethodPost, checkoutPath(waiting)+"/pay", a.aliceToken, cardPayment(p, waiting.Total), map[string]string{"Idempotency-Key": "waiting-later"})
+		status, raw = a.request(t, http.MethodPost, checkoutPath(waiting)+"/pay", a.aliceToken, cardPayment(p, parseUSD(t, waiting.Total)), map[string]string{"Idempotency-Key": "waiting-later"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
-		require.Equal(t, 1, recoveryCount(t, a.world, "provider_intents", "checkout_session_id = $2 AND "+liveCollection, stalled.ID.UUID()),
+		require.Equal(t, 1, recoveryCount(t, a.world, "payment_collections", "checkout_session_id = $2 AND "+liveCollection, stalled.ID.UUID()),
 			"the stalled page is still live; it only stopped holding the customer back")
 	})
 
@@ -247,25 +248,32 @@ func TestOneOperationsTable(t *testing.T) {
 		waiting := readCheckout(t, raw)
 		require.Equal(t, billing.PaymentIntentRequiresAction, waiting.Payment.Status)
 
-		// One operation: the sale, run and verified by the runner while the
-		// customer authenticates; its customer and terms are the session's.
+		// One collection backed by one sale action, run and verified by the
+		// runner while the customer authenticates; its customer and terms are
+		// the session's.
 		ops := collectionsOf(t, a.world, "checkout_session_id", waiting.ID.UUID())
 		require.Len(t, ops, 1)
-		require.Equal(t, "nmi_sale", ops[0].Type)
-		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, ops[0].Status)
-		require.EqualValues(t, waiting.Total, *ops[0].Amount)
+		require.Equal(t, "card_charge", ops[0].Type)
+		require.Equal(t, "processing", ops[0].Status)
+		var actionType, actionStatus string
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT intent_type, status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+				" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), ops[0].ID).Scan(&actionType, &actionStatus))
+		require.Equal(t, "nmi_sale", actionType)
+		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, actionStatus)
+		require.EqualValues(t, parseUSD(t, waiting.Total), *ops[0].Amount)
 		require.Nil(t, ops[0].PaymentID)
-		read := func() billing.Collection {
+		read := func() billing.PaymentIntent {
 			t.Helper()
-			status, raw := a.request(t, http.MethodGet, "/v1/me/checkout-sessions/"+waiting.ID.String()+"/collection", a.aliceToken, nil, map[string]string{"Idempotency-Key": "challenged-collection"})
+			status, raw := a.request(t, http.MethodGet, "/v1/me/checkout-sessions/"+waiting.ID.String()+"/payment-intent?idempotency_key=challenged-collection", a.aliceToken, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
-			var c billing.Collection
+			var c billing.PaymentIntent
 			require.NoError(t, json.Unmarshal(raw, &c))
 			return c
 		}
 		pending := read()
 		require.Equal(t, ops[0].ID, pending.ID.UUID(), "the receipt is the operation")
-		require.Equal(t, billing.CollectionRequiresAction, pending.Status)
+		require.Equal(t, billing.PaymentIntentRequiresAction, pending.Status)
 		require.Nil(t, pending.PaymentID)
 
 		require.NotNil(t, waiting.Payment.NextAction)
@@ -284,9 +292,9 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Equal(t, "succeeded", done[0].Status)
 		require.Equal(t, completed.Payment.PaymentID.UUID(), *done[0].PaymentID)
 		paid := read()
-		require.Equal(t, billing.CollectionSucceeded, paid.Status)
+		require.Equal(t, billing.PaymentIntentSucceeded, paid.Status)
 		require.Equal(t, completed.Payment.PaymentID, paid.PaymentID)
-		require.Equal(t, 1, recoveryCount(t, a.world, "payment_attempts", "provider_intent_id = $2 AND outcome = 'approved' AND payment_id = $3", done[0].ID, completed.Payment.PaymentID.UUID()),
+		require.Equal(t, 1, recoveryCount(t, a.world, "payment_attempts", "action_id = $2 AND outcome = 'approved' AND payment_id = $3", done[0].ID, completed.Payment.PaymentID.UUID()),
 			"the approval is the operation's attempt")
 		require.Len(t, p.effects(t), 1)
 	})
@@ -304,10 +312,10 @@ func TestOneOperationsTable(t *testing.T) {
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND origin = 'subscription' AND period_starts_at = $3", a.alpha.MerchantID().UUID(), sub.ID.UUID(), due).Scan(&renewal))
 		declined := collectionsOf(t, a.world, "invoice_id", renewal)
 		require.Len(t, declined, 1)
-		require.Equal(t, "subscription_collection", declined[0].Type)
+		require.Equal(t, "card_charge", declined[0].Type)
 		require.Equal(t, "failed_terminal", declined[0].Status)
 		require.Nil(t, declined[0].PaymentID)
-		require.Equal(t, 1, recoveryCount(t, a.world, "payment_attempts", "provider_intent_id = $2 AND outcome = 'declined' AND payment_id IS NULL", declined[0].ID),
+		require.Equal(t, 1, recoveryCount(t, a.world, "payment_attempts", "action_id = $2 AND outcome = 'declined' AND payment_id IS NULL", declined[0].ID),
 			"the decline is the operation's attempt")
 		require.Zero(t, recoveryCount(t, a.world, "payments", "invoice_id = $2", renewal), "a decline writes no payment")
 
@@ -320,22 +328,22 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Equal(t, declined[0].ID, tries[0].ID)
 		require.Equal(t, "failed_terminal", tries[0].Status)
 		require.Nil(t, tries[0].PaymentID)
-		require.Equal(t, "subscription_collection", tries[1].Type)
+		require.Equal(t, "card_charge", tries[1].Type)
 		require.Equal(t, "succeeded", tries[1].Status)
 		require.NotNil(t, tries[1].PaymentID)
 		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "invoice_id = $2", renewal), "one payment, the retry's")
 		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "id = $2 AND invoice_id = $3", *tries[1].PaymentID, renewal))
-		require.Equal(t, 1, recoveryCount(t, a.world, "payment_attempts", "provider_intent_id = $2 AND outcome = 'approved' AND transaction_id = (SELECT transaction_id FROM "+
+		require.Equal(t, 1, recoveryCount(t, a.world, "payment_attempts", "action_id = $2 AND outcome = 'approved' AND transaction_id = (SELECT transaction_id FROM "+
 			pgx.Identifier{a.schema, "payments"}.Sanitize()+" WHERE id = $3)", tries[1].ID, *tries[1].PaymentID), "the approval is the retry's attempt, of its payment")
-		require.Equal(t, 1, recoveryCount(t, a.world, "invoices", "id = $2 AND status = 'paid' AND payment_id = $3 AND operation_id = $4", renewal, *tries[1].PaymentID, tries[1].ID))
+		require.Equal(t, 1, recoveryCount(t, a.world, "invoices", "id = $2 AND status = 'paid' AND payment_id = $3 AND collection_id = $4", renewal, *tries[1].PaymentID, tries[1].ID))
 	})
 
 	t.Run("OR-J29-S79/an-expired-stripe-page-is-deleted-after-90-days-and-a-settled-one-is-kept", func(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
-		fleet := passlessFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
-		_, abandonedPrice := soleProduct(t, a, "abandoned-page", 5_000_000, nil, nil)
-		_, paidPrice := soleProduct(t, a, "paid-page", 3_000_000, nil, nil)
+		_, abandonedPrice := soleProduct(t, a, "abandoned-page", amount("5 USD"), nil, nil)
+		_, paidPrice := soleProduct(t, a, "paid-page", amount("3 USD"), nil, nil)
 		abandoned := newCheckout(t, a, "abandoned", abandonedPrice)
 		startHosted(t, a, abandoned, "abandoned-pay")
 		status, raw := a.request(t, http.MethodPost, checkoutPath(abandoned)+"/expire", a.aliceToken, nil)
@@ -362,7 +370,7 @@ func TestOneOperationsTable(t *testing.T) {
 		a.clock.Advance(2 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		require.Empty(t, collectionsOf(t, a.world, "checkout_session_id", abandoned.ID.UUID()), "a Stripe page that expired with nothing paid is deleted")
-		require.Equal(t, 1, recoveryCount(t, a.world, "checkout_sessions", "id = $2 AND status = 'expired' AND operation_id IS NULL", abandoned.ID.UUID()),
+		require.Equal(t, 1, recoveryCount(t, a.world, "checkout_sessions", "id = $2 AND status = 'expired' AND collection_id IS NULL", abandoned.ID.UUID()),
 			"its session stays, forgetting it")
 		settled := collectionsOf(t, a.world, "checkout_session_id", paid.ID.UUID())
 		require.Len(t, settled, 1, "a settled collection is permanent")
@@ -372,7 +380,7 @@ func TestOneOperationsTable(t *testing.T) {
 
 	t.Run("OR-J29-S80/a-ccbill-page-is-kept-past-90-days-and-a-late-sale-on-it-settles", func(t *testing.T) {
 		a, _, lines, page := ccbillMembership(t)
-		fleet := passlessFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		session := readCheckout(t, raw)
@@ -412,12 +420,12 @@ func TestOneOperationsTable(t *testing.T) {
 
 	t.Run("OR-J28-S25/a-paid-stripe-page-that-names-no-collection-raises-a-refund-repair-once", func(t *testing.T) {
 		a, p := ownershipWorld(t)
-		_, price := soleProduct(t, a, "orphan-page", 5_000_000, nil, nil)
+		_, price := soleProduct(t, a, "orphan-page", amount("5 USD"), nil, nil)
 		session := newCheckout(t, a, "orphan", price)
 		page := startHosted(t, a, session, "orphan-pay")
 		// The page's collection is gone (a book restored without it): the
 		// paid page names an operation OpenRails does not hold.
-		_, err := a.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND checkout_session_id = $2",
+		_, err := a.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+" WHERE merchant_id = $1 AND checkout_session_id = $2",
 			a.alpha.MerchantID().UUID(), session.ID.UUID())
 		require.NoError(t, err)
 		event, err := p.core.CompleteCheckoutSession(t.Context(), page)
@@ -434,10 +442,10 @@ func TestOneOperationsTable(t *testing.T) {
 	})
 	t.Run("OR-J28-S29/a-stripe-delivery-refused-for-good-is-answered-refused-with-its-code", func(t *testing.T) {
 		a, p := ownershipWorld(t)
-		_, price := soleProduct(t, a, "refused-page", 5_000_000, nil, nil)
+		_, price := soleProduct(t, a, "refused-page", amount("5 USD"), nil, nil)
 		session := newCheckout(t, a, "refused", price)
 		page := startHosted(t, a, session, "refused-pay")
-		_, err := a.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND checkout_session_id = $2",
+		_, err := a.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+" WHERE merchant_id = $1 AND checkout_session_id = $2",
 			a.alpha.MerchantID().UUID(), session.ID.UUID())
 		require.NoError(t, err)
 		_, err = p.core.CompleteCheckoutSession(t.Context(), page)

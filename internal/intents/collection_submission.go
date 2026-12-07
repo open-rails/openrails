@@ -24,13 +24,13 @@ type CollectionNonexecutionProof struct {
 	claim int32
 }
 
-func (p CollectionNonexecutionProof) permits(in gen.BillingProviderIntent) bool {
+func (p CollectionNonexecutionProof) permits(in gen.BillingAction) bool {
 	binding, err := collectionBinding(in)
 	return err == nil && p.binding == binding && p.submittedAt == EvidenceString(in, "submitted_at")
 }
 
 // BeginCollectedPayment mints authority only for the writer of a fresh fence.
-func (s *Store) BeginCollectedPayment(ctx context.Context, in gen.BillingProviderIntent, now time.Time) (CollectionNonexecutionProof, bool, error) {
+func (s *Store) BeginCollectedPayment(ctx context.Context, in gen.BillingAction, now time.Time) (CollectionNonexecutionProof, bool, error) {
 	if in.IntentType != TypeInvoiceCollection && in.IntentType != subscriptions.TypeSubscriptionCollection {
 		return CollectionNonexecutionProof{}, false, errors.New("submission received an unsupported collected-payment kind")
 	}
@@ -38,18 +38,22 @@ func (s *Store) BeginCollectedPayment(ctx context.Context, in gen.BillingProvide
 	if err != nil {
 		return CollectionNonexecutionProof{}, false, err
 	}
+	status, token, err := claimForRow(ctx, in)
+	if err != nil {
+		return CollectionNonexecutionProof{}, false, err
+	}
 	marker := now.UTC().Format(time.RFC3339Nano)
-	first, err := s.RecordProgressIfAbsent(ctx, in.ID, "submitted_at", marker)
+	first, err := s.recordProgressIfAbsentWithClaim(ctx, in.ID, status, token, "submitted_at", marker)
 	if err != nil || !first {
 		return CollectionNonexecutionProof{}, false, err
 	}
-	return CollectionNonexecutionProof{binding: binding, submittedAt: marker, claim: in.ClaimToken}, true, nil
+	return CollectionNonexecutionProof{binding: binding, submittedAt: marker, claim: token}, true, nil
 }
 
 // ConfirmCollectedPaymentNotExecuted preserves the existing positive provider-read
 // authority. A missing search result is not a confirmation under this contract.
-func (s *Store) ConfirmCollectedPaymentNotExecuted(ctx context.Context, in gen.BillingProviderIntent, verifier interface {
-	ConfirmCollectionNotExecuted(context.Context, gen.BillingProviderIntent) error
+func (s *Store) ConfirmCollectedPaymentNotExecuted(ctx context.Context, in gen.BillingAction, verifier interface {
+	ConfirmCollectionNotExecuted(context.Context, gen.BillingAction) error
 }) (CollectionNonexecutionProof, error) {
 	if verifier == nil || (in.IntentType != TypeInvoiceCollection && in.IntentType != subscriptions.TypeSubscriptionCollection) {
 		return CollectionNonexecutionProof{}, errors.New("collection nonexecution verifier is unavailable")
@@ -89,7 +93,7 @@ type collectionNonexecution struct {
 }
 
 // LoadCollectionNonexecution validates sealed custody against this operation and fence.
-func LoadCollectionNonexecution(in gen.BillingProviderIntent) (CollectionNonexecutionProof, bool, error) {
+func LoadCollectionNonexecution(in gen.BillingAction) (CollectionNonexecutionProof, bool, error) {
 	var evidence map[string]json.RawMessage
 	if len(in.ResultEvidence) == 0 {
 		return CollectionNonexecutionProof{}, false, nil
@@ -122,7 +126,7 @@ func validCollectionNonexecutionCode(code string) bool {
 
 // RetainCollectionNonexecution uses the existing sealed-evidence writer, before
 // local effects. Generic progress/outcome maps cannot manufacture this custody.
-func (s *Store) RetainCollectionNonexecution(ctx context.Context, in gen.BillingProviderIntent, proof CollectionNonexecutionProof, code, reason string) error {
+func (s *Store) RetainCollectionNonexecution(ctx context.Context, in gen.BillingAction, proof CollectionNonexecutionProof, code, reason string) error {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return err

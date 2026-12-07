@@ -18,20 +18,21 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 )
 
-var update = flag.Bool("update", false, "rewrite .env.example and merchant.example.yaml")
+var update = flag.Bool("update", false, "rewrite .env.example and config/merchant.example.yaml")
 
 const regenerate = "`go -C server test ./internal/hostconfig -run TestExamples -update`"
 
 // TestExamples keeps the repository's two configuration references equal to
 // what the configuration types generate: .env.example, every environment
 // variable the openrails binary reads (hostconfig.Settings), and
-// merchant.example.yaml, every key of a merchant's document
+// config/merchant.example.yaml, every key of a merchant's document
 // (billing.MerchantDocument, with a PSP of each rail and a custodian of each
 // kind). Descriptions are the fields' doc comments. -update rewrites them.
 func TestExamples(t *testing.T) {
@@ -51,7 +52,7 @@ func TestExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string][]byte{".env.example": env, "merchant.example.yaml": merchant} {
+	for name, body := range map[string][]byte{".env.example": env, "config/merchant.example.yaml": merchant} {
 		path := filepath.Join("..", "..", "..", name)
 		if *update {
 			if err := os.WriteFile(path, body, 0o644); err != nil {
@@ -185,7 +186,7 @@ func envExample(settings []hostconfig.Setting, d docs) ([]byte, error) {
 # upper-cased and joined by "_"; a list is comma-separated, a section or a
 # list of sections JSON. A variable inside a known section that names no key
 # is ignored with a warning. Policy is set in config.yaml only: ` + strings.Join(hostconfig.FileOnlySections, ", ") + `.
-# A merchant's settings are no variables: its document is merchant.example.yaml.
+# A merchant's settings are no variables: its document is config/merchant.example.yaml.
 `)
 	var order []string
 	sections := map[string][]string{}
@@ -225,9 +226,9 @@ func envExample(settings []hostconfig.Setting, d docs) ([]byte, error) {
 
 // pspTypes are the typed PSP declarations, one per rail, whose psp tags are
 // exactly a PSP's fields.
-var pspTypes = []reflect.Type{reflect.TypeFor[openrails.NMIPSP](), reflect.TypeFor[openrails.StripePSP](), reflect.TypeFor[openrails.CCBillPSP](), reflect.TypeFor[openrails.SolanaPSP]()}
+var pspTypes = []reflect.Type{reflect.TypeFor[embedded.NMIPSP](), reflect.TypeFor[embedded.StripePSP](), reflect.TypeFor[embedded.CCBillPSP](), reflect.TypeFor[embedded.SolanaPSP]()}
 
-// merchantExample renders merchant.example.yaml.
+// merchantExample renders config/merchant.example.yaml.
 func merchantExample(d docs) ([]byte, error) {
 	w := &yamlWriter{d: d}
 	w.b.WriteString(`# One merchant's document, with every key: a reference, read by nothing.
@@ -255,20 +256,24 @@ type yamlWriter struct {
 
 var (
 	pspsType       = reflect.TypeFor[billing.PSPs]()
-	custodiansType = reflect.TypeFor[billing.Custodians]()
+	custodiansType = reflect.TypeFor[billing.CardVaults]()
+	decimalType    = reflect.TypeFor[catalog.Decimal]()
 	textUnmarshal  = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
 
-// key is a field's document key: its yaml tag, else its json tag; quoted
-// reports a number written as a string (json ",string").
-func key(f reflect.StructField) (name string, inline, quoted bool) {
+// key is a field's document key: its yaml tag, else its json tag.
+func key(f reflect.StructField) (name string, inline bool) {
 	tag, ok := f.Tag.Lookup("yaml")
 	if !ok {
 		tag = f.Tag.Get("json")
 	}
 	name, opts, _ := strings.Cut(tag, ",")
 	options := strings.Split(opts, ",")
-	return name, slices.Contains(options, "inline") || f.Anonymous && name == "", slices.Contains(options, "string")
+	return name, slices.Contains(options, "inline") || f.Anonymous && name == ""
+}
+
+func isAmount(f reflect.StructField) bool {
+	return deref(f.Type) == decimalType
 }
 
 func (w *yamlWriter) line(depth int, text, doc string) {
@@ -286,7 +291,7 @@ func (w *yamlWriter) fields(t reflect.Type, depth int, seen map[reflect.Type]boo
 		if !f.IsExported() {
 			continue
 		}
-		name, inline, quoted := key(f)
+		name, inline := key(f)
 		if inline {
 			w.fields(deref(f.Type), depth, seen)
 			continue
@@ -298,8 +303,8 @@ func (w *yamlWriter) fields(t reflect.Type, depth int, seen map[reflect.Type]boo
 		if doc == "" {
 			w.missing = append(w.missing, t.Name()+"."+f.Name)
 		}
-		if quoted {
-			// An int64 written as a string is an amount: written with its currency.
+		if isAmount(f) {
+			// A catalog.Decimal amount in a document is written with its currency.
 			w.line(depth, name+`: 0 USD`, doc)
 			continue
 		}
@@ -307,12 +312,13 @@ func (w *yamlWriter) fields(t reflect.Type, depth int, seen map[reflect.Type]boo
 	}
 }
 
-// hasAmounts reports a struct with an amount (an int64 written as a string),
+// hasAmounts reports a struct with an amount (a catalog.Decimal),
 // its inline structs' included.
 func hasAmounts(t reflect.Type) bool {
 	for i := 0; i < t.NumField(); i++ {
-		_, inline, quoted := key(t.Field(i))
-		if quoted || inline && deref(t.Field(i).Type).Kind() == reflect.Struct && hasAmounts(deref(t.Field(i).Type)) {
+		f := t.Field(i)
+		_, inline := key(f)
+		if isAmount(f) || inline && deref(f.Type).Kind() == reflect.Struct && hasAmounts(deref(f.Type)) {
 			return true
 		}
 	}
@@ -462,13 +468,13 @@ func (w *yamlWriter) psps(depth int) {
 
 // custodians writes one custodian of each kind, keyed by the kind.
 func (w *yamlWriter) custodians(depth int) {
-	t := reflect.TypeFor[billing.CustodianConfig]()
+	t := reflect.TypeFor[billing.CardVaultDeclaration]()
 	for _, kind := range custodians.Kinds() {
 		desc, _ := custodians.Require(kind)
 		w.line(depth, kind+":", "")
 		for i := 0; i < t.NumField(); i++ {
 			f := t.Field(i)
-			name, _, _ := key(f)
+			name, _ := key(f)
 			doc := w.d.of(t, f.Name)
 			switch name {
 			case "kind":

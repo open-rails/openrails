@@ -8,31 +8,32 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/ratecard"
 )
 
 // The tests count whole units: u micro-units each.
 const u = catalog.Unit
 
-func graduated(first, rest int64, upTo int64) catalog.RatePrice {
+func graduated(first, rest int64, upTo int64) ratecard.RatePrice {
 	upTo *= u
-	return catalog.RatePrice{Model: catalog.ModelTiered, Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated,
-		Tiers: []catalog.RateTier{{UpTo: &upTo, UnitAmount: first}, {UnitAmount: rest}}}}
+	return ratecard.RatePrice{Model: catalog.ModelTiered, Tiered: &ratecard.TieredPrice{Mode: catalog.TierModeGraduated,
+		Tiers: []ratecard.RateTier{{UpTo: &upTo, UnitAmount: first}, {UnitAmount: rest}}}}
 }
 
-func volume(first, rest int64, upTo int64) catalog.RatePrice {
+func volume(first, rest int64, upTo int64) ratecard.RatePrice {
 	upTo *= u
-	return catalog.RatePrice{Model: catalog.ModelTiered, Tiered: &catalog.TieredPrice{Mode: catalog.TierModeVolume,
-		Tiers: []catalog.RateTier{{UpTo: &upTo, UnitAmount: first}, {UnitAmount: rest}}}}
+	return ratecard.RatePrice{Model: catalog.ModelTiered, Tiered: &ratecard.TieredPrice{Mode: catalog.TierModeVolume,
+		Tiers: []ratecard.RateTier{{UpTo: &upTo, UnitAmount: first}, {UnitAmount: rest}}}}
 }
 
-func perUnit(amount int64) catalog.RatePrice {
-	return catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}
+func perUnit(amount int64) ratecard.RatePrice {
+	return ratecard.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &ratecard.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}
 }
 
 // version is the i-th price version of the tests: a, b, ... in order.
 func version(i int) uuid.UUID { return uuid.NewSHA1(uuid.Nil, []byte{byte('a' + i)}) }
 
-func versions(cards ...catalog.RatePrice) priceVersions {
+func versions(cards ...ratecard.RatePrice) priceVersions {
 	out := priceVersions{}
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	for i, price := range cards {
@@ -69,7 +70,7 @@ func TestCellPriceIsThePriceOfTheTotal(t *testing.T) {
 	require.EqualValues(t, 550, after[0])
 
 	// A dynamic price charges what was stated.
-	d := versions(catalog.RatePrice{Model: catalog.ModelDynamic})
+	d := versions(ratecard.RatePrice{Model: catalog.ModelDynamic})
 	stated, err := d.cellPrice("", []versionQuantity{{version: version(0), quantity: 7 * u, stated: 450}})
 	require.NoError(t, err)
 	require.Equal(t, []int64{450}, stated)
@@ -87,9 +88,9 @@ func TestCellPriceRatesEachPriceOnItsOwn(t *testing.T) {
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	p := priceVersions{
 		// Pro's row is the older one.
-		version(0): {card: ratingCard{Version: version(0), MeterKey: "work", Included: 1000 * u, Price: perUnit(60)}, price: priceChain{pro, "work"}, order: base},
-		version(1): {card: ratingCard{Version: version(1), MeterKey: "work", Included: 100 * u, Price: perUnit(100)}, price: priceChain{basic, "work"}, order: base.Add(time.Hour)},
-		version(2): {card: ratingCard{Version: version(2), MeterKey: "work", Included: 100 * u, Price: perUnit(150)}, price: priceChain{basic, "work"}, order: base.Add(2 * time.Hour)},
+		version(0): {card: ratingCard{Version: version(0), MeterKey: "work", Price: volume(60, 40, 1000)}, price: priceChain{pro, "work"}, order: base},
+		version(1): {card: ratingCard{Version: version(1), MeterKey: "work", Price: perUnit(100)}, price: priceChain{basic, "work"}, order: base.Add(time.Hour)},
+		version(2): {card: ratingCard{Version: version(2), MeterKey: "work", Price: perUnit(150)}, price: priceChain{basic, "work"}, order: base.Add(2 * time.Hour)},
 	}
 	amounts := func(qs ...versionQuantity) map[uuid.UUID]int64 {
 		got, err := p.cellPrice("", qs)
@@ -100,12 +101,12 @@ func TestCellPriceRatesEachPriceOnItsOwn(t *testing.T) {
 		}
 		return out
 	}
-	require.Equal(t, map[uuid.UUID]int64{version(1): 0, version(0): 0},
-		amounts(versionQuantity{version: version(1), quantity: 100 * u}, versionQuantity{version: version(0), quantity: 1000 * u}),
-		"100 on Basic and 1000 on Pro are each within its own included units")
-	require.Equal(t, map[uuid.UUID]int64{version(1): 50 * 100, version(2): 30 * 150, version(0): 200 * 60},
+	require.Equal(t, map[uuid.UUID]int64{version(1): 100 * 100, version(0): 900 * 60},
+		amounts(versionQuantity{version: version(1), quantity: 100 * u}, versionQuantity{version: version(0), quantity: 900 * u}),
+		"Basic's 100 and Pro's 900 each from zero: Pro's 900 is below its volume band")
+	require.Equal(t, map[uuid.UUID]int64{version(1): 150 * 100, version(2): 30 * 150, version(0): 1200 * 40},
 		amounts(versionQuantity{version: version(0), quantity: 1200 * u}, versionQuantity{version: version(2), quantity: 30 * u}, versionQuantity{version: version(1), quantity: 150 * u}),
-		"Basic's second version stacks on its first, past Basic's 100 included; Pro's 200 past its own 1000")
+		"Basic's second version stacks on its first; Pro's 1200 reach its band, not Basic's usage")
 }
 
 // A posting takes the price less the price of what posted before, line by

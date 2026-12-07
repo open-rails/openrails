@@ -12,25 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const activeCustomerSubscriptionExists = `-- name: ActiveCustomerSubscriptionExists :one
-SELECT EXISTS (SELECT 1 FROM billing.subscriptions
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND id = $3::uuid AND status = 'active')::boolean AS active
-`
-
-type ActiveCustomerSubscriptionExistsParams struct {
-	MerchantID     uuid.UUID
-	CustomerID     uuid.UUID
-	SubscriptionID uuid.UUID
-}
-
-func (q *Queries) ActiveCustomerSubscriptionExists(ctx context.Context, arg ActiveCustomerSubscriptionExistsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, activeCustomerSubscriptionExists, arg.MerchantID, arg.CustomerID, arg.SubscriptionID)
-	var active bool
-	err := row.Scan(&active)
-	return active, err
-}
-
 const getErasureFact = `-- name: GetErasureFact :one
 SELECT recorded_at, clock_timestamp()::timestamptz AS read_at, subject_id::text AS customer_id FROM billing.eventlog_events
 WHERE merchant_id = $1::uuid AND id = $2::text
@@ -241,22 +222,22 @@ func (q *Queries) NotificationFactExists(ctx context.Context, arg NotificationFa
 	return found, err
 }
 
-const premiumEndedNotificationExistsSince = `-- name: PremiumEndedNotificationExistsSince :one
+const subscriptionEndedNotificationExistsSince = `-- name: SubscriptionEndedNotificationExistsSince :one
 SELECT EXISTS(SELECT 1 FROM billing.eventlog_events WHERE merchant_id=$1::uuid
-AND subject_id=$2::uuid::text AND event_type='premium_ended' AND source='notification'
+AND subject_id=$2::uuid::text AND event_type='subscription_ended' AND source='notification'
 AND data->>'product_id'=$3::text
 AND occurred_at>=$4::timestamptz)::boolean AS found
 `
 
-type PremiumEndedNotificationExistsSinceParams struct {
+type SubscriptionEndedNotificationExistsSinceParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	ProductID  string
 	Since      time.Time
 }
 
-func (q *Queries) PremiumEndedNotificationExistsSince(ctx context.Context, arg PremiumEndedNotificationExistsSinceParams) (bool, error) {
-	row := q.db.QueryRow(ctx, premiumEndedNotificationExistsSince,
+func (q *Queries) SubscriptionEndedNotificationExistsSince(ctx context.Context, arg SubscriptionEndedNotificationExistsSinceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, subscriptionEndedNotificationExistsSince,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.ProductID,

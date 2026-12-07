@@ -4,6 +4,7 @@ package eventlog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	shared "github.com/open-rails/helpers/eventlog"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -24,25 +26,26 @@ import (
 const eventRetention = retention.EventLog
 
 func invalid(message string) error {
-	return apperr.New(http.StatusBadRequest, billing.CodeInvalidCursor, message).WithParam("after")
+	return apperr.New(http.StatusBadRequest, billing.CodeInvalidCursor, message).WithParam("cursor")
 }
 func expired() error {
-	return apperr.New(http.StatusGone, billing.CodeEventCursorExpired, "event cursor is no longer retained; resynchronize current state").WithParam("after")
+	return apperr.New(http.StatusGone, billing.CodeEventCursorExpired, "event cursor is no longer retained; resynchronize current state").WithParam("cursor")
 }
 
 // List uses shared cursor, retention and paging mechanics over the existing
-// committed SQL journal. Domain capture/deferred flush remain unchanged.
-func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, query billing.EventListParams, now time.Time) (billing.EventPage, error) {
+// committed SQL journal. Domain capture/deferred flush remain unchanged. reg
+// is the merchant's currency registry, which its events' money is read at.
+func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, reg currency.Registry, query billing.EventListParams, now time.Time) (billing.EventPage, error) {
 	if merchantID.IsZero() {
 		return billing.EventPage{}, apperr.Invalidf("merchant is required")
 	}
 	if scoped, ok := merchant.FromContext(ctx); ok && scoped != merchantID {
 		return billing.EventPage{}, apperr.Invalidf("event merchant differs from the authorized scope")
 	}
-	log := shared.Log{Source: "openrails", Scope: merchantID.String(), Retention: eventRetention, Now: func() time.Time { return now }, ReadSnapshot: func(ctx context.Context, fn func(shared.Snapshot) error) error {
+	log := shared.Log{Source: "openrails", Scope: merchantID.String(), Retention: eventRetention, Now: func() time.Time { return now }, NormalizeQuery: normalizeQuery, ReadSnapshot: func(ctx context.Context, fn func(shared.Snapshot) error) error {
 		return database.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error { return fn(snapshot{q: gen.New(tx), mid: merchantID}) })
 	}}
-	p, err := log.ListEvents(ctx, shared.Query{After: query.After, Types: query.Types, Limit: query.Limit})
+	p, err := log.ListEvents(ctx, shared.Query{After: query.Cursor, Types: query.Types, Limit: query.Limit})
 	if errors.Is(err, shared.ErrInvalidCursor) {
 		err = invalid("invalid event cursor")
 	}
@@ -57,11 +60,18 @@ func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, q
 		msg := strings.TrimPrefix(err.Error(), shared.ErrInvalidQuery.Error()+": ")
 		err = apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, msg).WithParam(param)
 	}
-	out := billing.EventPage{Events: []billing.Event{}, NextCursor: p.NextCursor, HasMore: p.HasMore, RetentionSeconds: p.RetentionSeconds}
-	for _, e := range p.Events {
-		out.Events = append(out.Events, billing.Event{ID: e.ID, MerchantID: merchantID, Source: e.Source, Type: e.Type, Version: e.Version, OccurredAt: e.OccurredAt, RecordedAt: e.RecordedAt, Subject: billing.EventSubject{Type: e.Subject.Type, ID: e.Subject.ID}, Data: e.Data})
+	out := billing.EventPage{Data: []billing.Event{}, NextCursor: p.NextCursor, HasMore: p.HasMore, RetentionSeconds: p.RetentionSeconds}
+	if err != nil {
+		return out, err
 	}
-	return out, err
+	for _, e := range p.Events {
+		data, err := WireData(reg, e.Data)
+		if err != nil {
+			return billing.EventPage{}, fmt.Errorf("event %s: %w", e.ID, err)
+		}
+		out.Data = append(out.Data, billing.Event{ID: e.ID, MerchantID: merchantID, Source: e.Source, Type: e.Type, Version: e.Version, OccurredAt: e.OccurredAt, RecordedAt: e.RecordedAt, Subject: billing.EventSubject{Type: e.Subject.Type, ID: e.Subject.ID}, Data: data})
+	}
+	return out, nil
 }
 
 type snapshot struct {

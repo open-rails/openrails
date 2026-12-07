@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/stretchr/testify/require"
 )
@@ -13,7 +14,7 @@ import (
 func unpaidSale(t *testing.T, a *authorityWorld, p *providerLedger, customer billing.CustomerID, key string) *billing.Invoice {
 	t.Helper()
 	input := saleInput(t, a, p)
-	invoice, err := a.alpha.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines})
+	invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines}, openrails.WithIdempotencyKey(key))
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoiceOpen, invoice.Status)
 	require.Empty(t, p.effects(t))
@@ -25,21 +26,21 @@ func TestExternalPayments(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		invoice := unpaidSale(t, a, p, customer, "external-invoice")
-		payment, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-receipt-0001"})
+		payment, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(30_000_000), TransactionID: "bank-receipt-0001"})
 		require.NoError(t, err)
 		require.Equal(t, billing.ChannelManual, payment.Channel)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
 		require.Nil(t, payment.Rail)
-		require.EqualValues(t, 30_000_000, payment.Amount)
+		require.Equal(t, decUSD(30_000_000), payment.Amount)
 		require.Equal(t, customer, payment.CustomerID)
 		after, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, after.Status)
 		require.Equal(t, payment.ID, *after.Payment.PaymentID)
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["sale:owned"])
-		_, err = a.alpha.Payments().Refund(t.Context(), "manual-refund", payment.ID, billing.RefundPaymentParams{Full: true, Reason: "Must refund outside the rail"})
+		_, err = a.alpha.Payments().Refund(t.Context(), payment.ID, billing.RefundPaymentParams{Full: true, Reason: "Must refund outside the rail"}, openrails.WithIdempotencyKey("manual-refund"))
 		require.ErrorIs(t, err, billing.ErrRefundUnsupported)
 		require.Empty(t, p.effects(t), "recording an external receipt never calls a provider to move money")
 	})
@@ -47,7 +48,7 @@ func TestExternalPayments(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		invoice := unpaidSale(t, a, p, customer, "external-replay-invoice")
-		request := billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "stable-bank-receipt"}
+		request := billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(30_000_000), TransactionID: "stable-bank-receipt"}
 		first, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", request)
 		require.NoError(t, err)
 		replay, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", request)
@@ -64,13 +65,13 @@ func TestExternalPayments(t *testing.T) {
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		bob := billing.CustomerID(uuid.MustParse(a.bob.ID))
 		firstInvoice := unpaidSale(t, a, p, alice, "external-alice")
-		first, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: firstInvoice.ID, Amount: 30_000_000, TransactionID: "owned-bank-receipt"})
+		first, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: firstInvoice.ID, Amount: decUSD(30_000_000), TransactionID: "owned-bank-receipt"})
 		require.NoError(t, err)
-		second, err := a.alpha.Invoices().Create(t.Context(), "external-bob", billing.CreateInvoiceParams{CustomerID: bob, Lines: []billing.LineParams{{PriceID: *firstInvoice.Lines[0].PriceID}}})
+		second, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: bob, Lines: []billing.LineParams{{PriceID: *firstInvoice.Lines[0].PriceID}}}, openrails.WithIdempotencyKey("external-bob"))
 		require.NoError(t, err)
-		_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: second.ID, Amount: 30_000_000, TransactionID: "owned-bank-receipt"})
+		_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: second.ID, Amount: decUSD(30_000_000), TransactionID: "owned-bank-receipt"})
 		require.ErrorIs(t, err, billing.ErrIdempotencyKeyReused)
-		_, err = invoke[*billing.Payment](t.Context(), a.beta, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: firstInvoice.ID, Amount: 30_000_000, TransactionID: "owned-bank-receipt"})
+		_, err = invoke[*billing.Payment](t.Context(), a.beta, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: firstInvoice.ID, Amount: decUSD(30_000_000), TransactionID: "owned-bank-receipt"})
 		require.ErrorIs(t, err, billing.ErrNotFound)
 		retained, err := a.alpha.Payments().Get(t.Context(), first.ID)
 		require.NoError(t, err)

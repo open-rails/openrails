@@ -113,15 +113,43 @@ var rules = []Rule{
 		Action: func(s string, r Reading) string {
 			return fmt.Sprintf("NMI refused %d engine renewals on %s in the last %d hours for our request or a processor feature (%s): they are held and retried without dunning until it is fixed. Check the account's processor setup with the PSP.", r.Recent.N, s, int(renewalRefusalWindow.Hours()), codes(r.Recent))
 		}},
+	{Name: "portal_client_failures", Signal: SignalPortalClientFailure, Type: incidents.PortalDegraded, Window: time.Hour, Condition: Threshold, Raise: 5, Clear: 2,
+		Action: func(s string, r Reading) string {
+			return fmt.Sprintf("%d client-side payment portal failures for %s in the last hour: check the checkout page, CSP headers, and payment provider scripts. It resolves once fewer than 2 occur in an hour.", r.Recent.N, s)
+		}},
 }
 
 // Rules lists every rule.
 func Rules() []Rule { return slices.Clone(rules) }
 
-// Types are the incident types rules raise.
-func Types() []string {
-	var out []string
+// fastRuleNames are the short-window per-merchant rules evaluated on the fast
+// cadence alongside deployment-level outage rules.
+var fastRuleNames = map[string]bool{
+	"system_errors":          true,
+	"portal_client_failures": true,
+}
+
+// FastRules lists the short-window per-merchant rules evaluated on the fast
+// cadence.
+func FastRules() []Rule {
+	out := make([]Rule, 0, len(fastRuleNames))
 	for _, r := range rules {
+		if fastRuleNames[r.Name] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Types are the incident types rules raise.
+func Types() []string { return ruleTypes(rules) }
+
+// FastTypes are the incident types fast rules raise.
+func FastTypes() []string { return ruleTypes(FastRules()) }
+
+func ruleTypes(list []Rule) []string {
+	var out []string
+	for _, r := range list {
 		if !slices.Contains(out, r.Type) {
 			out = append(out, r.Type)
 		}
@@ -183,8 +211,18 @@ func (r Rule) Holds(v Reading, raised bool) bool {
 // clear level, and resolves the rest. An archived PSP's signals are not
 // evaluated: its incidents resolve.
 func Evaluate(ctx context.Context, d *db.DB, merchant uuid.UUID, now time.Time, archived map[uuid.UUID]bool) error {
+	return evaluateRules(ctx, d, merchant, now, archived, rules)
+}
+
+// EvaluateFast evaluates only the short-window per-merchant rules
+// (system_errors and portal_client_failures) for fast outage detection.
+func EvaluateFast(ctx context.Context, d *db.DB, merchant uuid.UUID, now time.Time, archived map[uuid.UUID]bool) error {
+	return evaluateRules(ctx, d, merchant, now, archived, FastRules())
+}
+
+func evaluateRules(ctx context.Context, d *db.DB, merchant uuid.UUID, now time.Time, archived map[uuid.UUID]bool, list []Rule) error {
 	q := d.Gen(ctx)
-	for _, r := range rules {
+	for _, r := range list {
 		readings, err := r.read(ctx, d, merchant, now)
 		if err != nil {
 			return fmt.Errorf("rule %s: %w", r.Name, err)

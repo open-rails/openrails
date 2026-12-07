@@ -16,8 +16,10 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -101,12 +103,13 @@ const (
 )
 
 // Paid settles an invoice a charge paid, in d's transaction (the caller's
-// provider-intent completion), under its customer's lock: the payment, the
-// number, fulfilment and the invoice.paid event. A sale's lines the customer
-// already owns are not delivered and their amounts are refunded; when it owns
-// them all the bill closes void instead. A charge on a void invoice, or on
-// one another payment holds, is recorded and refunded with a finding; a void
-// invoice is never revived.
+// provider-intent completion), under its customer's lock: the payment,
+// fulfilment and the invoice.paid event, preserving the number assigned when
+// the invoice opened. A sale's lines the customer already owns are not
+// delivered and their amounts are refunded; when it owns them all the bill
+// closes void instead. A charge on a void invoice, or on one another payment
+// holds, is recorded and refunded with a finding; a void invoice is never
+// revived.
 func (s *Service) Paid(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charge Charge) (Outcome, error) {
 	if d == nil || d.Pool() != nil {
 		return "", errors.New("an invoice is settled in its charge's transaction")
@@ -129,8 +132,13 @@ func (s *Service) Paid(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charg
 	if err != nil {
 		return "", err
 	}
-	if charge.Amount != invoice.Total || !strings.EqualFold(charge.Currency, invoice.Currency) || charge.PaymentID == uuid.Nil {
-		return "", fmt.Errorf("invoice %s charge contradicts its total", invoiceID)
+	alreadySettled := invoice.Status == string(billing.InvoicePaid) || invoice.Status == string(billing.InvoiceVoid)
+	validAmount := charge.Amount == invoice.AmountDue()
+	if alreadySettled {
+		validAmount = charge.Amount == invoice.Total || charge.Amount == max(invoice.Total-invoice.CreditedAmount, 0)
+	}
+	if !validAmount || !strings.EqualFold(charge.Currency, invoice.Currency) || charge.PaymentID == uuid.Nil {
+		return "", fmt.Errorf("invoice %s charge contradicts its amount due", invoiceID)
 	}
 	return s.settle(ctx, d, invoice, &charge)
 }
@@ -156,7 +164,7 @@ func (s *Service) PaidAgain(ctx context.Context, d *db.DB, invoiceID uuid.UUID, 
 	if !held || invoice.PaymentID == nil || *invoice.PaymentID == charge.PaymentID {
 		return false, fmt.Errorf("invoice %s is not paid by another payment", invoiceID)
 	}
-	if charge.Amount != invoice.Total || !strings.EqualFold(charge.Currency, invoice.Currency) || charge.PaymentID == uuid.Nil {
+	if charge.Amount != invoice.Total && charge.Amount != max(invoice.Total-invoice.CreditedAmount, 0) || !strings.EqualFold(charge.Currency, invoice.Currency) || charge.PaymentID == uuid.Nil {
 		return false, fmt.Errorf("invoice %s charge contradicts its total", invoiceID)
 	}
 	return s.holdBeside(ctx, d, invoice, &charge)
@@ -237,18 +245,18 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 		}
 		for _, i := range taken {
 			line := invoice.Lines[i]
-			owned = append(owned, intents.OwnedLine{Position: line.Position, ProductID: models.DerefUUID(line.ProductID), Description: line.Description, Amount: line.Amount})
+			owned = append(owned, intents.OwnedLine{Position: line.Position, ProductID: models.DerefUUID(line.ProductID), Description: line.Description, Amount: line.Amount - line.DiscountAmount})
 		}
 	}
-	number, err := q.NextInvoiceNumber(ctx)
-	if err != nil {
-		return "", err
+	if invoice.Number == nil {
+		return "", fmt.Errorf("invoice %s has no number", invoice.ID)
 	}
+	number := *invoice.Number
 	var paymentID *uuid.UUID
 	if payment != nil {
 		paymentID = &payment.ID
 	}
-	if n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Number: number, PaymentID: paymentID, Now: now}); err != nil || n != 1 {
+	if n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: invoice.MerchantID, ID: invoice.ID, PaymentID: paymentID, Now: now}); err != nil || n != 1 {
 		if err == nil {
 			err = fmt.Errorf("invoice %s did not complete", invoice.ID)
 		}
@@ -290,7 +298,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 			return "", err
 		}
 	}
-	data := billing.InvoiceHostEvent{Number: &number}
+	data := hostevents.Invoice{Number: &number}
 	if paymentID != nil {
 		data.PaymentID = (*billing.PaymentID)(paymentID)
 	}
@@ -319,7 +327,7 @@ func (s *Service) closeOwned(ctx context.Context, d *db.DB, invoice *Invoice, pa
 	}
 	before := invoice.BillingInvoice
 	invoice.Status, invoice.PaymentStatus, invoice.PaymentID = string(billing.InvoiceVoid), string(billing.PaymentIntentSucceeded), &payment.ID
-	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, billing.InvoiceHostEvent{PaymentID: (*billing.PaymentID)(&payment.ID)}); err != nil {
+	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, hostevents.Invoice{PaymentID: (*billing.PaymentID)(&payment.ID)}); err != nil {
 		return "", err
 	}
 	if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {
@@ -396,7 +404,7 @@ func linePaid(invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge) *su
 	if len(invoice.Lines) == 1 && charge.Amount > 0 && charge.Currency != "" {
 		return &subscriptions.Paid{Amount: charge.Amount, Currency: charge.Currency}
 	}
-	return &subscriptions.Paid{Amount: line.Amount, Currency: invoice.Currency}
+	return &subscriptions.Paid{Amount: line.Amount - line.DiscountAmount, Currency: invoice.Currency}
 }
 
 // adoptCard settles the card a customer paid a purchase with
@@ -491,6 +499,11 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 		}
 		if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: invoice.MerchantID, ID: line.ID, SubscriptionID: &sub.ID}); err != nil {
 			return err
+		}
+		if charge.Enrolled == nil && invoice.DiscountID != nil && line.DiscountAmount > 0 && terms.CollectionPolicy == models.CollectionPolicyEngine {
+			if err := discounts.AttachSubscriptionDiscount(ctx, q, invoice.MerchantID, sub.ID, invoice.BillingInvoice, now); err != nil {
+				return err
+			}
 		}
 		if charge.Enrolled != nil {
 			owner := string(terms.CollectionPolicy)
@@ -592,7 +605,7 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, invoiceID, operationID
 	if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{MerchantID: invoice.MerchantID, ID: operationID, Status: models.OperationFailed, Reason: textOrNil(string(failure.Reason)), Now: now}); err != nil {
 		return err
 	}
-	if invoice.OperationID == nil || *invoice.OperationID != operationID || !invoice.Live() {
+	if invoice.CollectionID == nil || *invoice.CollectionID != operationID || !invoice.Live() {
 		return nil
 	}
 	raw, err := json.Marshal(failure)
@@ -603,7 +616,7 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, invoiceID, operationID
 		return err
 	}
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceOpen), string(billing.PaymentIntentRequiresPaymentMethod)
-	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.payment_failed", now, billing.InvoiceHostEvent{Reason: failure.Reason})
+	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.payment_failed", now, hostevents.Invoice{Reason: failure.Reason})
 }
 
 // Pending records that the invoice's live collection waits for the customer
@@ -627,7 +640,7 @@ func (s *Service) Pending(ctx context.Context, invoiceID, operationID uuid.UUID,
 	if err != nil {
 		return err
 	}
-	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.requires_action", now, billing.InvoiceHostEvent{})
+	return s.event(ctx, q, &invoice.BillingInvoice, "invoice.requires_action", now, hostevents.Invoice{})
 }
 
 // Remittance is money the merchant received for an invoice outside OpenRails.
@@ -693,7 +706,7 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 			return ErrInProgress
 		case !Payable(invoice.BillingInvoice):
 			return ErrNotPayable
-		case in.Amount != invoice.Total:
+		case in.Amount != invoice.AmountDue():
 			return ErrAmountNotTotal
 		}
 		paidAt := now
@@ -744,4 +757,19 @@ func (s *Service) SettleCheckoutInvoice(ctx context.Context, d *db.DB, id uuid.U
 		return s.payFromBalance(ctx, d, invoice)
 	}
 	return s.settle(ctx, d, invoice, nil)
+}
+
+// SettleCreditedInTx transitions an open non-usage invoice whose credited_amount
+// reached total to paid and runs fulfilment inside the caller's transaction.
+func (s *Service) SettleCreditedInTx(ctx context.Context, d *db.DB, id uuid.UUID) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	invoice, err := s.load(ctx, d.Gen(ctx), mid.UUID(), id, true)
+	if err != nil {
+		return err
+	}
+	_, err = s.settle(ctx, d, invoice, nil)
+	return err
 }

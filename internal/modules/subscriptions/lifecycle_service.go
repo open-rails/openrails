@@ -37,6 +37,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -167,29 +168,6 @@ func (s *SubscriptionLifecycleService) ProviderCancelScheduler() ProviderCancelS
 // now returns the current time from the service's clock
 func (s *SubscriptionLifecycleService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
-// CreateMembership creates a new subscription and grants associated roles
-func (s *SubscriptionLifecycleService) CreateMembership(ctx context.Context, params *CreateMembershipParams) (*models.Subscription, error) {
-	var (
-		subscription *models.Subscription
-	)
-
-	procSubID := normalize.FromPtr(params.RailSubscriptionID)
-
-	s.Log.DebugContext(ctx, "Starting membership creation flow", "user_id", params.UserID, "price_id", params.PriceID, "rail", params.Rail, "rail_subscription_id", procSubID, "transaction_id", params.TransactionID, "amount", suppliedAmount(params.Amount, params.Currency))
-
-	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		dbb := db.NewWithPgxTx(s.Log, tx)
-		var err error
-		subscription, _, err = s.CreateMembershipTx(ctx, dbb, params)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return subscription, nil
-}
-
 // CreateMembershipTx executes the membership creation logic using the provided transactional DB.
 // The caller owns the transaction; notification facts commit with it.
 func (s *SubscriptionLifecycleService) CreateMembershipTx(ctx context.Context, txDB *db.DB, params *CreateMembershipParams) (*models.Subscription, []*models.NotificationEvent, error) {
@@ -209,6 +187,9 @@ func (s *SubscriptionLifecycleService) CreateMembershipTx(ctx context.Context, t
 		}
 		if err := terms.Validate(); err != nil {
 			return nil, nil, err
+		}
+		if terms.Replaces != nil || terms.Adds != nil || terms.ItemChange != nil {
+			return nil, nil, errors.New("in-place engine changes cannot create a new membership")
 		}
 		if terms.Rail != "" && terms.Rail != params.Rail {
 			return nil, nil, errors.New("membership rail contradicts accepted terms")
@@ -439,6 +420,12 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 	switch {
 	case params.CurrentPeriodEndsAt != nil && !params.CurrentPeriodEndsAt.IsZero() && params.CurrentPeriodEndsAt.After(periodStartsAt):
 		periodEndsAt = params.CurrentPeriodEndsAt.UTC()
+	case price.BillingIntervalMonths != nil && *price.BillingIntervalMonths > 0:
+		var err error
+		periodEndsAt, err = calendarutil.NextBoundary(periodStartsAt, periodStartsAt, *price.BillingIntervalMonths)
+		if err != nil {
+			return nil, nil, fmt.Errorf("create membership on price %s: %w", price.ID, err)
+		}
 	case price.RecurringCycleHours() != nil:
 		periodEndsAt = periodStartsAt.Add(time.Duration(*price.BillingIntervalHours) * time.Hour)
 	default:
@@ -461,6 +448,9 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		existingPendingSub.ProviderAccessDefaultSnapshot = price.ProviderAccessDefault
 		existingPendingSub.CurrentPeriodStartsAt = &periodStartsAt
 		existingPendingSub.CurrentPeriodEndsAt = &periodEndsAt
+		if params.Prepared != nil {
+			existingPendingSub.CalendarAnchorAt = params.Prepared.CalendarAnchor
+		}
 		// The pending membership already accepted its benefits. An empty
 		// snapshot is not permission to adopt today's product declaration.
 		existingPendingSub.StartedAt = &periodStartsAt
@@ -508,7 +498,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 
 		if terms := params.Prepared; terms != nil {
 			subscription.ID, subscription.PspID, subscription.Quantity = terms.SubscriptionID, terms.PSPID, CloneQuantity(terms.Quantity)
-			subscription.CollectionPolicy = terms.CollectionPolicy
+			subscription.CollectionPolicy, subscription.CalendarAnchorAt = terms.CollectionPolicy, terms.CalendarAnchor
 			if subscription.PaymentMethodID, err = ownCardAtPurchase(ctx, dbb, subscription, terms); err != nil {
 				return nil, nil, err
 			}
@@ -531,6 +521,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 				kind = models.CancelTypeChargeback
 			}
 			subscription.Status = models.StatusCanceled
+			subscription.CancelAtPeriodEnd = false
 			subscription.CancelType = &kind
 			subscription.CanceledAt = &at
 			subscription.EndedAt = &at
@@ -611,7 +602,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		// customer's receipt. A subscription that began before OpenRails
 		// recorded it starts nothing here.
 		start, end := periodStartsAt.UTC(), periodEndsAt.UTC()
-		data := billing.NotificationData{SubscriptionID: billing.SubscriptionID(subscription.ID), PeriodStartsAt: &start, PeriodEndsAt: &end}
+		data := models.NotificationData{SubscriptionID: billing.SubscriptionID(subscription.ID), PeriodStartsAt: &start, PeriodEndsAt: &end}
 		amount, currency := membershipCharge(params, price)
 		if params.Paid != nil {
 			amount, currency = params.Paid.Amount, params.Paid.Currency
@@ -622,9 +613,9 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			data.Amount, data.Currency = &amount, catalogwire.Currency(currency)
 		}
 		notification := &models.NotificationEvent{
-			ID:         uuidutil.ChildV7(subscription.ID, "premium_started"),
+			ID:         uuidutil.ChildV7(subscription.ID, "premium_started"), // a derived-id namespace keeps its word
 			CustomerID: subscription.CustomerID,
-			EventType:  models.NotificationPremiumStarted,
+			EventType:  models.NotificationSubscriptionStarted,
 			Data:       data,
 		}
 		if err := CreateNotificationIfAbsent(ctx, dbb, notification); err != nil {
@@ -749,7 +740,7 @@ func (s *SubscriptionLifecycleService) RecordConfirmedChargeWithoutRenewal(ctx c
 			}
 		}
 		_, terminal := TerminalCancelReason(subscription)
-		terminal = terminal || (subscription.CollectionPolicy == models.CollectionPolicyEngine && subscription.Status == models.StatusCanceled)
+		terminal = terminal || (subscription.CollectionPolicy == models.CollectionPolicyEngine && (subscription.Status == models.StatusCanceled || subscription.CancelAtPeriodEnd))
 		if terminal {
 			if metadata == nil {
 				metadata = map[string]any{}
@@ -836,7 +827,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			terminal = terminal && !params.AllowTerminalReactivation
 			recordParams := params
 			advances := bill.Settled && bill.Kind == "renewal" && (subscription.CurrentPeriodEndsAt == nil || bill.PeriodEnd.After(*subscription.CurrentPeriodEndsAt))
-			if advances && !terminal && !params.KeepCanceled && subscription.Status == models.StatusCanceled {
+			if advances && !terminal && !params.KeepCanceled && (subscription.Status == models.StatusCanceled || subscription.CancelAtPeriodEnd) {
 				// The renewal restores the canceled row: its charge is no
 				// charge after cancellation.
 				restoring := *bill
@@ -903,32 +894,34 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			if subscription.ID != terms.SubscriptionID || subscription.CustomerID != terms.CustomerID || subscription.PspID != terms.PSPID {
 				return errors.New("renewal scope does not match the accepted subscription")
 			}
-			if !params.AmountProvided || params.Amount != terms.Amount || params.Currency != terms.Currency || params.TransactionID == "" {
+			if !params.AmountProvided || params.Amount != terms.Amount || params.Currency != terms.Currency || (params.TransactionID == "" && terms.Amount > 0) {
 				return errors.New("confirmed charge does not match the accepted renewal terms")
 			}
 			// A webhook or an earlier completion may already have materialized this
 			// exact payment. Check before applying a change or advancing the period.
-			existing, err := paymentService.GetByPSPTransactionID(ctx, params.Rail, params.TransactionID)
-			if err == nil {
-				if existing.SubscriptionID == nil || *existing.SubscriptionID != terms.SubscriptionID || existing.CustomerID != terms.CustomerID || existing.InvoiceID == nil {
-					return errors.New("renewal transaction already belongs to different accepted terms")
+			if params.TransactionID != "" {
+				existing, err := paymentService.GetByPSPTransactionID(ctx, params.Rail, params.TransactionID)
+				if err == nil {
+					if existing.SubscriptionID == nil || *existing.SubscriptionID != terms.SubscriptionID || existing.CustomerID != terms.CustomerID || existing.InvoiceID == nil {
+						return errors.New("renewal transaction already belongs to different accepted terms")
+					}
+					if err := validateCompletedPayment(existing, terms.Amount, terms.Currency); err != nil {
+						return err
+					}
+					if err := paymentHasPrice(ctx, db, existing, terms.PriceID); err != nil {
+						return err
+					}
+					acceptedPayment = existing
 				}
-				if err := validateCompletedPayment(existing, terms.Amount, terms.Currency); err != nil {
-					return err
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return fmt.Errorf("load accepted renewal payment: %w", err)
 				}
-				if err := paymentHasPrice(ctx, db, existing, terms.PriceID); err != nil {
-					return err
-				}
-				acceptedPayment = existing
-			}
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("load accepted renewal payment: %w", err)
 			}
 			preserveLifecycle, err = applyRenewalTerms(ctx, db, subscription, *terms, params.PreviousPeriodEnd)
 			if err != nil {
 				return err
 			}
-			price = &models.Price{ID: terms.PriceID, ProductID: terms.ProductID, Amount: terms.Amount, Currency: terms.Currency}
+			price = &models.Price{ID: terms.PriceID, ProductID: terms.ProductID, Amount: terms.Amount, Currency: terms.Currency, BillingIntervalMonths: terms.RecurringIntervalMonths}
 			newProduct = &models.Product{ID: terms.ProductID, DisplayName: terms.ProductName}
 			applyingDowngrade = terms.ScheduledChangeAt != nil && terms.PriceID != terms.FromPriceID
 		} else if bill := params.ProviderBill; bill != nil {
@@ -1095,13 +1088,28 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			}
 			fromProductName = previous.DisplayName
 		}
+		var resizedProductIDs []uuid.UUID
+		if params.Prepared != nil {
+			for _, item := range params.Prepared.Items {
+				if item.IsPrimary {
+					continue
+				}
+				if !SameQuantity(item.Quantity, item.FromQuantity) || item.ProductID != item.FromProductID {
+					resizedProductIDs = append(resizedProductIDs, item.FromProductID)
+					if item.ProductID != item.FromProductID {
+						resizedProductIDs = append(resizedProductIDs, item.ProductID)
+					}
+				}
+			}
+		}
 		notification, err := s.applyRenewalEffects(ctx, db, subscription, renewalEffects{
 			PeriodStart: periodStartsAt, PeriodEnd: periodEndsAt,
 			Amount: amount, Currency: catalogwire.Currency(currency),
 			Downgrade: applyingDowngrade, ProductName: productName,
 			FromProductID: fromProductID, FromProductName: fromProductName,
 			PreserveLifecycle: preserveLifecycle, Reinstate: params.AllowTerminalReactivation, KeepCanceled: params.KeepCanceled,
-			SeatsChanged: !SameQuantity(subscription.Quantity, fromQuantity),
+			SeatsChanged:      !SameQuantity(subscription.Quantity, fromQuantity),
+			ResizedProductIDs: resizedProductIDs,
 		})
 		if err != nil {
 			return err
@@ -1425,17 +1433,17 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	// Merchant cancellation admits a live engine obligation, unverified
 	// included, under the same row lock as the mutation (CheckCancel's rule).
 	// A later terminal state stays terminal.
-	if subscription.CollectionPolicy == models.CollectionPolicyEngine && params.CancelType == models.CancelTypeMerchant && !subscription.Status.Live() && !(params.RevokeAccess && subscription.Status == models.StatusCanceled) {
+	if subscription.CollectionPolicy == models.CollectionPolicyEngine && params.CancelType == models.CancelTypeMerchant && (!subscription.Status.Live() || subscription.CancelAtPeriodEnd) && !(params.RevokeAccess && (subscription.Status == models.StatusCanceled || subscription.CancelAtPeriodEnd)) {
 		return nil, ErrSubscriptionNotActive
 	}
 
 	// A replayed engine user cancel cannot soften a later merchant or system
 	// cancellation. The locked current row is the lifecycle authority.
-	if subscription.CollectionPolicy == models.CollectionPolicyEngine && subscription.Status == models.StatusCanceled && params.CancelType == models.CancelTypeUser {
+	if subscription.CollectionPolicy == models.CollectionPolicyEngine && (subscription.Status == models.StatusCanceled || subscription.CancelAtPeriodEnd) && params.CancelType == models.CancelTypeUser {
 		return result, nil
 	}
 
-	if params.RefuseOwnedRenewal && subscription.Rail == models.RailSolana && subscription.Status != models.StatusCanceled {
+	if params.RefuseOwnedRenewal && subscription.Rail == models.RailSolana && subscription.Status != models.StatusCanceled && !subscription.CancelAtPeriodEnd {
 		submitted, err := txDB.Gen(ctx).HasSubmittedSolanaPull(ctx, gen.HasSubmittedSolanaPullParams{MerchantID: subscription.MerchantID, SubscriptionID: subscription.ID})
 		if err != nil {
 			return nil, err
@@ -1496,7 +1504,7 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 			if err != nil {
 				return nil, err
 			}
-			if _, err := txDB.Gen(ctx).RecordProviderIntentProgressIfAbsent(ctx, gen.RecordProviderIntentProgressIfAbsentParams{MerchantID: subscription.MerchantID, ID: collection.ID, Key: "cancel_revoked_access_at", Value: at}); err != nil {
+			if _, err := txDB.Gen(ctx).MarkSubscriptionCollectionCancelRevoked(ctx, gen.MarkSubscriptionCollectionCancelRevokedParams{MerchantID: subscription.MerchantID, ID: collection.ID, RevokedAt: at}); err != nil {
 				return nil, err
 			}
 		}
@@ -1510,25 +1518,35 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	if reason == "" {
 		switch params.CancelType {
 		case models.CancelTypeUser:
-			reason = PremiumEndReasonUserCancel
+			reason = SubscriptionEndReasonUserCancel
 		case models.CancelTypeExpired:
-			reason = PremiumEndReasonExpired
+			reason = SubscriptionEndReasonExpired
 		case models.CancelTypeChargeback:
-			reason = PremiumEndReasonChargeback
+			reason = SubscriptionEndReasonChargeback
 		case models.CancelTypeMerchant:
-			reason = PremiumEndReasonRail
+			reason = SubscriptionEndReasonRail
 		default:
-			reason = PremiumEndReasonUnknown
+			reason = SubscriptionEndReasonUnknown
 		}
 	}
 	// The row version the decision wrote identifies this cancellation,
 	// including retries after rollback and a later revoke of a period-end
 	// cancellation.
+	eventType := models.NotificationSubscriptionEnded
+	data := models.NotificationData{Reason: string(reason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)}
+	if subscription.CancelAtPeriodEnd {
+		eventType = models.NotificationSubscriptionCanceled
+		data.AccessEnded = false
+		if subscription.CurrentPeriodEndsAt != nil {
+			at := subscription.CurrentPeriodEndsAt.UTC()
+			data.EndedAt = &at
+		}
+	}
 	notification := &models.NotificationEvent{
 		ID:         uuidutil.ChildV7(subscription.ID, fmt.Sprintf("canceled:%d", subscription.RowVersion)),
 		CustomerID: subscription.CustomerID,
-		EventType:  models.NotificationPremiumEnded,
-		Data:       billing.NotificationData{Reason: string(reason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
+		EventType:  eventType,
+		Data:       data,
 		CreatedAt:  now,
 	}
 	if err := CreateNotificationIfAbsent(ctx, txDB, notification); err != nil {
@@ -1584,7 +1602,7 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 	if endedAt.Before(canceledAt) {
 		canceledAt = endedAt
 	}
-	wasCanceled := sub.Status == models.StatusCanceled
+	wasCanceled := sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd
 	if wasCanceled && sub.EndedAt != nil && sub.EndedAt.Before(endedAt) {
 		endedAt = *sub.EndedAt
 	}
@@ -1596,13 +1614,27 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 		return nil // the first decided cancellation stands
 	}
 	cancelType := c.CancelType
-	sub.EndedAt = &endedAt
+	if sub.CancelAtPeriodEnd {
+		sub.EndedAt = nil
+	} else {
+		sub.EndedAt = &endedAt
+	}
 	sub.CancelType = &cancelType
 	sub.SetCancelReason(normalize.FromPtr(c.Reason))
 	if !wasCanceled {
 		sub.CanceledAt = &canceledAt
 	}
 
+	if err := dropPendingChange(ctx, dbb, sub, now); err != nil {
+		return fmt.Errorf("apply local cancellation: clear pending change %s: %w", sub.ID, err)
+	}
+	if err := dbb.Gen(ctx).ClearPendingSubscriptionItems(ctx, gen.ClearPendingSubscriptionItemsParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+		UpdatedAt:      now,
+	}); err != nil {
+		return fmt.Errorf("apply local cancellation: clear pending items %s: %w", sub.ID, err)
+	}
 	if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
 		return fmt.Errorf("apply local cancellation: update subscription %s: %w", sub.ID, err)
 	}
@@ -1615,6 +1647,96 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 	}
 
 	return nil
+}
+
+// FinalizePeriodEndCancel transitions a subscription whose scheduled
+// period-end cancellation has reached current_period_ends_at into status
+// canceled with ended_at = current_period_ends_at and emits its deferred
+// NoticeEnded notification and subscription.ended host event. Idempotent: a
+// row already finalized, resumed, or still inside its paid period is a no-op.
+func (s *SubscriptionLifecycleService) FinalizePeriodEndCancel(ctx context.Context, subscriptionID uuid.UUID) error {
+	observed, err := NewSubscriptionRepo(s.DB, s.Clock()).GetByID(ctx, subscriptionID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("finalize period-end cancel: load subscription %s: %w", subscriptionID, err)
+	}
+	now := s.now()
+	if !observed.CancelAtPeriodEnd || observed.Status != models.StatusActive ||
+		observed.CurrentPeriodEndsAt == nil || observed.CurrentPeriodEndsAt.After(now) {
+		return nil
+	}
+	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := s.DB.NewWithPgxTx(tx)
+		if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: observed.MerchantID, ID: observed.CustomerID}); err != nil {
+			return err
+		}
+		sub, err := NewSubscriptionRepo(txdb, s.Clock()).GetByIDForUpdate(ctx, subscriptionID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return nil
+			}
+			return fmt.Errorf("finalize period-end cancel: lock subscription %s: %w", subscriptionID, err)
+		}
+		effects, err := Transition(sub, lifecycle.PeriodEnded{At: now}, now)
+		if err != nil {
+			return fmt.Errorf("finalize period-end cancel %s: %w", sub.ID, err)
+		}
+		if len(effects) == 0 {
+			return nil
+		}
+		if err := NewSubscriptionRepo(txdb, s.Clock()).UpdateAt(ctx, sub, now); err != nil {
+			return fmt.Errorf("finalize period-end cancel: update subscription %s: %w", sub.ID, err)
+		}
+		entSvc := s.newLifecycleEntitlementService(txdb)
+		if err := entSvc.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, now, models.AccessRevokeSuperseded, models.AccessSourceGrace); err != nil {
+			return fmt.Errorf("finalize period-end cancel: revoke grace %s: %w", sub.ID, err)
+		}
+		reason := SubscriptionEndReasonUnknown
+		if sub.CancelType != nil {
+			switch *sub.CancelType {
+			case models.CancelTypeUser:
+				reason = SubscriptionEndReasonUserCancel
+			case models.CancelTypeMerchant:
+				reason = SubscriptionEndReasonAdmin
+			case models.CancelTypeExpired:
+				reason = SubscriptionEndReasonExpired
+			case models.CancelTypeChargeback:
+				reason = SubscriptionEndReasonChargeback
+			}
+		}
+		// Skip queueing NoticeEnded if another grant for the same product still
+		// retains customer access (otherwise qualifyMembershipAccessNotification
+		// would downgrade it into a duplicate subscription_canceled email), or
+		// if a subscription_ended notice was already emitted at/after ended_at.
+		access, err := txdb.Gen(ctx).SubscriptionNotificationAccess(ctx, gen.SubscriptionNotificationAccessParams{
+			MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, SubscriptionID: sub.ID.String(), AtTime: now,
+		})
+		if err != nil {
+			return fmt.Errorf("finalize period-end cancel: check access %s: %w", sub.ID, err)
+		}
+		if !access.Retained && !access.ClosedAt.IsZero() {
+			var already bool
+			if sub.EndedAt != nil {
+				already, err = txdb.Gen(ctx).SubscriptionEndedNotificationExistsSince(ctx, gen.SubscriptionEndedNotificationExistsSinceParams{
+					MerchantID: sub.MerchantID,
+					CustomerID: sub.CustomerID,
+					ProductID:  billing.ProductID(sub.ProductID).String(),
+					Since:      sub.EndedAt.UTC(),
+				})
+				if err != nil {
+					return fmt.Errorf("finalize period-end cancel: check notice dedupe %s: %w", sub.ID, err)
+				}
+			}
+			if !already {
+				if _, err := s.queueNotice(ctx, txdb, sub, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: reason}, now); err != nil {
+					return fmt.Errorf("finalize period-end cancel: queue notice %s: %w", sub.ID, err)
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // withLockedSubscription refreshes a caller snapshot under the same row lock
@@ -1791,88 +1913,6 @@ func samePeriodEnd(belief, current *time.Time) bool {
 	return current != nil && current.Equal(*belief)
 }
 
-// ExpireMembership expires a subscription and revokes associated roles
-func (s *SubscriptionLifecycleService) ExpireMembership(ctx context.Context, subscriptionID uuid.UUID) error {
-	notifications := make([]*models.NotificationEvent, 0, 1)
-
-	s.Log.DebugContext(ctx, "Starting membership expiration flow", "subscription_id", subscriptionID)
-
-	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		db := db.NewWithPgxTx(s.Log, tx)
-		subRepo := NewSubscriptionRepo(db, s.Clock())
-		entSvc := s.newLifecycleEntitlementService(db)
-
-		subscription, err := subRepo.GetByIDForUpdate(ctx, subscriptionID)
-		if err != nil {
-			s.Log.WarnContext(ctx, "Failed to locate subscription for expiration", logx.Err(err))
-			return fmt.Errorf("subscription not found: %w", err)
-		}
-
-		// A late event must preserve the existing cancellation and its terminal reason.
-		if subscription.Status == models.StatusCanceled {
-			return nil
-		}
-
-		// The provider ended it (expired = canceled, never rebilled again).
-		now := s.now()
-		if _, err := Transition(subscription, lifecycle.ProviderCanceled{At: now}, now); err != nil {
-			return fmt.Errorf("expire membership %s: %w", subscription.ID, err)
-		}
-		// Access is revoked now below, so the row ends now too.
-		subscription.EndedAt = &now
-		subscription.CanceledAt = &now
-
-		if err := subRepo.Update(ctx, subscription); err != nil {
-			s.Log.ErrorContext(ctx, "Failed to update subscription during expiration", logx.Err(err), "subscription_id", subscription.ID)
-			return fmt.Errorf("failed to update subscription: %w", err)
-		}
-		s.Log.DebugContext(ctx, "Marked subscription as expired", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String())
-
-		// Provider expiration stops billing and renewal grace, preserving paid access.
-		if entSvc != nil {
-			graceProducts, err := entSvc.ListLiveProductsBySource(ctx, models.AccessSourceGrace, subscription.ID.String())
-			if err != nil {
-				return fmt.Errorf("list grace access for expired subscription %s: %w", subscription.ID, err)
-			}
-			st := models.AccessSourceGrace
-			sid := subscription.ID.String()
-			for _, product := range graceProducts {
-				if err := entSvc.RevokeAccess(ctx, entitlements.RevokeAccessParams{
-					UserID:     subscription.CustomerID.String(),
-					ProductID:  product,
-					SourceType: &st,
-					SourceID:   &sid,
-					Reason:     models.AccessRevokeDunning,
-				}); err != nil {
-					return fmt.Errorf("revoke grace access to %s for expired subscription %s: %w", product, subscription.ID, err)
-				}
-			}
-		}
-
-		notification := &models.NotificationEvent{
-			ID:         uuidutil.ChildV7(subscription.ID, fmt.Sprintf("expired:%d", subscription.RowVersion)),
-			CustomerID: subscription.CustomerID,
-			EventType:  models.NotificationPremiumEnded,
-			Data:       billing.NotificationData{Reason: string(PremiumEndReasonExpired), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
-			CreatedAt:  now,
-		}
-		if err := CreateNotificationIfAbsent(ctx, db, notification); err != nil {
-			return fmt.Errorf("record membership expired notification: %w", err)
-		}
-		notifications = append(notifications, notification)
-
-		return nil
-	})
-
-	if err != nil {
-		return err
-	}
-
-	s.Log.DebugContext(ctx, "Membership expiration flow completed", "subscription_id", subscriptionID)
-
-	return nil
-}
-
 // TerminalHeld is the renewal.stalled subject of terminal declines whose
 // cancellation was refused, an item each.
 const TerminalHeld = incidents.RenewalEndingsHeld
@@ -1914,7 +1954,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		}
 
 		// A late event must preserve the existing cancellation and its terminal reason.
-		if subscription.Status == models.StatusCanceled {
+		if subscription.Status == models.StatusCanceled || subscription.CancelAtPeriodEnd {
 			return nil
 		}
 		if params.Expect != nil {
@@ -2169,11 +2209,11 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		// the payment that failed. It is the customer's confirmation.
 		amountDue, currency := renewalAmountDue(ctx, priceService, subscription, params)
 		if subscription.Status == models.StatusCanceled {
-			reason := PremiumEndReasonExpired
+			reason := SubscriptionEndReasonExpired
 			if params.Decline == decline.NonRecoverable {
-				reason = PremiumEndReasonNonRecoverable
+				reason = SubscriptionEndReasonNonRecoverable
 			}
-			notice := billing.NotificationData{AmountDue: amountDue, Currency: currency, FailureCode: normalize.FromPtr(params.FailureCode), FailureReason: normalize.FromPtr(params.FailureReason)}
+			notice := models.NotificationData{AmountDue: amountDue, Currency: currency, FailureCode: normalize.FromPtr(params.FailureCode), FailureReason: normalize.FromPtr(params.FailureReason)}
 			ended, err := s.queueNotice(ctx, db, subscription, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: reason, Notice: notice}, s.now())
 			if err != nil {
 				return err
@@ -2285,17 +2325,51 @@ func pspIDOf(subscription *models.Subscription) *uuid.UUID {
 // dunningAccess applies the merchant's policy through an explicit grace grant.
 // It never changes the expiry of purchased access.
 func dunningAccess(ctx context.Context, d *db.DB, ent *entitlements.EntitlementService, sub *models.Subscription, now time.Time) error {
-	if sub.CurrentPeriodEndsAt == nil || !accessMatchesBillingPeriod(sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
+	if sub.CurrentPeriodEndsAt == nil {
 		return nil
 	}
 	policy, err := DunningPolicy(ctx, d)
 	if err != nil {
 		return err
 	}
-	if policy.SuspendAccess || sub.CurrentPeriodEndsAt == nil {
+	if policy.SuspendAccess {
 		if err := ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, now, models.AccessRevokeDunning, models.AccessSourceGrace); err != nil {
 			return fmt.Errorf("end renewal grace for %s: %w", sub.ID, err)
 		}
+		return nil
+	}
+	liveItems, err := d.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+	})
+	if err != nil {
+		return fmt.Errorf("load live items for dunning access %s: %w", sub.ID, err)
+	}
+	if len(liveItems) > 0 {
+		for _, item := range liveItems {
+			if !itemAccessMatchesBillingPeriod(sub, item, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
+				continue
+			}
+			end := itemAccessEnd(sub, item, sub.CurrentPeriodStartsAt)
+			if end == nil {
+				continue
+			}
+			start := *end
+			if _, err := ent.PushAccess(ctx, entitlements.PushAccessParams{
+				UserID:     sub.CustomerID.String(),
+				ProductID:  item.ProductID,
+				NotBefore:  &start,
+				Indefinite: true,
+				SourceType: models.AccessSourceGrace,
+				SourceID:   sub.ID.String(),
+				Quantity:   models.DerefIntPtr(item.Quantity),
+			}); err != nil {
+				return fmt.Errorf("keep item %s access through dunning for %s: %w", item.ID, sub.ID, err)
+			}
+		}
+		return nil
+	}
+	if !accessMatchesBillingPeriod(sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
 		return nil
 	}
 	start := *subscriptionAccessEnd(sub, sub.CurrentPeriodStartsAt)

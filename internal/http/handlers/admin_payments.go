@@ -125,9 +125,14 @@ func writePaymentPage(r *httprequest.Request, params billing.PaymentListParams, 
 		r.InternalError("failed to read payment refunds", err)
 		return
 	}
-	out := billing.ListPage[billing.Payment]{Items: make([]billing.Payment, 0, len(page.Items)), Next: page.Next}
+	out := billing.ListPage[billing.Payment]{Items: make([]billing.Payment, 0, len(page.Items)), HasMore: page.HasMore, Next: page.Next}
 	for _, p := range page.Items {
-		out.Items = append(out.Items, billingservice.PaymentRefunded(p, refunded[p.ID]))
+		payment, err := billingservice.PaymentRefunded(p, refunded[p.ID])
+		if err != nil {
+			r.InternalError("failed to show a payment", err)
+			return
+		}
+		out.Items = append(out.Items, payment)
 	}
 	if staff {
 		customers := make([]billing.CustomerID, len(out.Items))
@@ -176,7 +181,7 @@ func RecordExternalPayment(r *httprequest.Request) {
 	case req.InvoiceID.IsZero():
 		r.APIError(api.Coded(billing.CodeInvalidParam, "invoice_id required").WithParam("invoice_id"))
 		return
-	case req.Amount <= 0:
+	case !req.Amount.Valid() || req.Amount.Sign() <= 0:
 		r.APIError(api.Coded(billing.CodeInvalidParam, "amount must be positive").WithParam("amount"))
 		return
 	case req.TransactionID == "" || len(req.TransactionID) > 255 || cardguard.ContainsPAN(req.TransactionID):
@@ -194,7 +199,7 @@ func RecordExternalPayment(r *httprequest.Request) {
 	switch {
 	case err == nil:
 	case db.IsNotFound(err):
-		r.ErrorCode(billing.CodeResourceNotFound, "invoice not found")
+		r.APIError(api.Coded(billing.CodeResourceNotFound, "invoice not found").WithParam("invoice_id"))
 		return
 	case errors.Is(err, billing.ErrIdempotencyKeyReused):
 		r.ErrorCode(billing.CodeIdempotencyKeyReused, "transaction_id was already recorded with other terms")
@@ -219,5 +224,10 @@ func writeRecordedPayment(r *httprequest.Request, status int, id uuid.UUID) {
 	if refunds == nil {
 		refunds = []*models.Payment{}
 	}
-	r.JSON(status, billingservice.PaymentView(payment, refunds))
+	view, err := billingservice.PaymentView(payment, refunds)
+	if err != nil {
+		r.InternalError("failed to show the recorded payment", err)
+		return
+	}
+	r.JSON(status, view)
 }

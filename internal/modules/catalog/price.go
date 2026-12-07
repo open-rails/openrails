@@ -569,42 +569,43 @@ func (s *PriceService) ListKeyMovements(ctx context.Context, merchantID, product
 	return pagination.Cut(moves, limit, func(m *models.PriceKeyMovement) any { return pagination.TimeID{At: m.EffectiveAt, ID: m.ID} }), nil
 }
 
-// FindByTerms retains existing immutable price IDs, including imported history.
-func (s *PriceService) FindByTerms(ctx context.Context, req billing.CreatePriceParams, key string) (*models.Price, error) {
+// FindByTerms is the stored price holding p's terms under p.Key, which keeps
+// an existing price's id, imported history included.
+func (s *PriceService) FindByTerms(ctx context.Context, p *models.Price) (*models.Price, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if req.Metered != nil {
-		terms, err := json.Marshal(req.Metered.MeteredTerms)
+	if p.Metered != nil {
+		terms, err := json.Marshal(p.Metered.MeteredTerms)
 		if err != nil {
 			return nil, err
 		}
 		var currency *string
-		if req.Currency != "" {
-			currency = new(string(req.Currency))
+		if p.Currency != "" {
+			currency = &p.Currency
 		}
 		row, err := s.db.Gen(ctx).GetMeteredPriceByTerms(ctx, gen.GetMeteredPriceByTermsParams{
-			MerchantID: mid.UUID(), ProductID: req.ProductID.UUID(), Key: key,
-			MeterKey: req.Metered.Meter, Currency: currency, MeteredTerms: terms,
+			MerchantID: mid.UUID(), ProductID: p.ProductID, Key: p.Key,
+			MeterKey: p.Metered.Meter, Currency: currency, MeteredTerms: terms,
 		})
 		if err != nil {
 			return nil, err
 		}
 		return s.db.PriceFromGen(ctx, row)
 	}
-	customAmount, err := models.PointerToJSONB(req.CustomerAmount)
+	customAmount, err := models.PointerToJSONB(p.CustomerAmount)
 	if err != nil {
 		return nil, err
 	}
-	quantity, err := models.PointerToJSONB(req.Quantity)
+	quantity, err := models.PointerToJSONB(p.Quantity)
 	if err != nil {
 		return nil, err
 	}
 	row, err := s.db.Gen(ctx).GetPriceByTerms(ctx, gen.GetPriceByTermsParams{
 		Quantity:   quantity,
-		MerchantID: mid.UUID(), ProductID: req.ProductID.UUID(), Key: key,
-		Amount: req.UnitAmount, Currency: string(req.Currency), AccessDurationHours: models.IntPtrTo32(req.AccessDurationHours), BillingIntervalHours: models.IntPtrTo32(req.BillingIntervalHours), BillingIntervalMonths: models.IntPtrTo32(req.BillingIntervalMonths),
+		MerchantID: mid.UUID(), ProductID: p.ProductID, Key: p.Key,
+		Amount: p.Amount, Currency: p.Currency, AccessDurationHours: models.IntPtrTo32(p.AccessDurationHours), BillingIntervalHours: models.IntPtrTo32(p.BillingIntervalHours), BillingIntervalMonths: models.IntPtrTo32(p.BillingIntervalMonths),
 		CustomerAmount: customAmount,
 	})
 	if err != nil {

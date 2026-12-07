@@ -140,7 +140,7 @@ func duplicatePair(a, b billing.SubscriptionID) string {
 
 // duplicates are the duplicate-subscription incidents in state ("" open)
 // and the items of the one there may be.
-func (w *dupWorld) duplicates(t *testing.T, state billing.IncidentState) ([]billing.Incident, []billing.IncidentItem) {
+func (w *dupWorld) duplicates(t *testing.T, state billing.IncidentStatus) ([]billing.Incident, []billing.IncidentItem) {
 	t.Helper()
 	found := incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateSubscriptions, state)
 	if len(found) != 1 {
@@ -161,7 +161,7 @@ func (w *dupWorld) converge(t *testing.T) {
 
 func (w *dupWorld) entitled(t *testing.T) bool {
 	t.Helper()
-	check, err := w.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: w.kept.customer, Entitlements: []string{"nmi:member"}})
+	check, err := w.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: w.kept.customer, Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)
 	return check.Entitlements["nmi:member"]
 }
@@ -279,7 +279,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.True(t, w.p.core.ScheduleLive(w.second), "no delete reaches NMI")
 		require.Zero(t, w.p.core.ScheduleDeletes(w.second))
 		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "no refund reaches NMI")
-		require.Equal(t, len(w.secondSales)+1, w.count(t, "provider_intents", "intent_type IN ('refund', 'provider_cancel') AND status <> 'succeeded'"),
+		require.Equal(t, len(w.secondSales)+1, w.count(t, "actions", "intent_type IN ('refund', 'provider_cancel') AND status <> 'succeeded'"),
 			"each refund and the delete wait on the ledger")
 	})
 
@@ -304,7 +304,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 			require.Len(t, items, 1)
 			return items[0]
 		}
-		operations := func() int { return w.count(t, "provider_intents", "intent_type IN ('refund', 'provider_cancel')") }
+		operations := func() int { return w.count(t, "actions", "intent_type IN ('refund', 'provider_cancel')") }
 
 		// Approved while writes are read-only: canceled here, its delete and
 		// refunds wait.
@@ -315,8 +315,8 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.Empty(t, record().Actions, "its work may still run")
 		// A person cancels the waiting work: the approval failed, and it is
 		// offered again. A converge meanwhile leaves the record to a person.
-		status, raw := w.a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", w.a.aliceToken,
-			billing.CancelProviderIntentsParams{IDs: first.Operations, Reason: "not now"})
+		status, raw := w.a.request(t, http.MethodPost, "/v1/provider-operations/cancel", w.a.aliceToken,
+			billing.CancelProviderOperationsParams{IDs: first.Operations, Reason: "not now"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		w.converge(t)
 		failed := record()
@@ -375,7 +375,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		requireCode(t, err, billing.CodeInvalidParam) // a dismissal says why
 		res, err := invoke[*billing.Incident](t.Context(), w.a.alphaRemote, "DismissIncident", found[0].ID, billing.DismissIncidentParams{Item: records[0].Key, Reason: "both wanted"})
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, res.State, "its last item dismissed, it resolved")
+		require.Equal(t, billing.IncidentResolved, res.Status, "its last item dismissed, it resolved")
 		require.NotNil(t, res.ResolvedBy, "as the person's")
 
 		w.converge(t)

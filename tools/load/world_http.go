@@ -248,16 +248,16 @@ func (e *env) gateSpec(proc int, mode, prefix, schema string, seeds map[string]*
 }
 
 // grantExpiring gives the first Expiring customers of the first normal
-// merchant a $5 grant that lapses after lead.
-func (e *env) grantExpiring(ctx context.Context, w *WorldResult, admin map[string]*openrails.Client, seeds map[string]*seeded, lead time.Duration) []billing.WalletGrant {
+// merchant a grant of 5 credits that lapses after lead.
+func (e *env) grantExpiring(ctx context.Context, w *WorldResult, admin map[string]*openrails.Client, seeds map[string]*seeded, lead time.Duration) []billing.CreditGrant {
 	if e.plan.Expiring == 0 || len(e.plan.Normal) == 0 {
 		return nil
 	}
 	s := seeds[e.plan.Normal[0].Slug]
 	at := time.Now().Add(lead).UTC().Truncate(time.Second)
-	var grants []billing.CreateWalletGrantParams
+	var grants []billing.CreateCreditGrantParams
 	for _, c := range s.customers[:min(e.plan.Expiring, len(s.customers))] {
-		grants = append(grants, billing.CreateWalletGrantParams{CustomerID: c, Currency: "USD", Amount: 5_000_000, Source: "load", SourceID: "expiring-" + c.String(), ExpiresAt: &at})
+		grants = append(grants, grant(c, 5_000_000, "expiring-"+c.String(), &at))
 	}
 	out, err := admin[s.slug].Customers().Credit(ctx, grants)
 	if err != nil {
@@ -267,8 +267,8 @@ func (e *env) grantExpiring(ctx context.Context, w *WorldResult, admin map[strin
 	return out
 }
 
-// topUps grants $1 to TopUps customers of the second normal merchant, one at
-// a time from at: each posts the customer's usage first.
+// topUps grants a credit to TopUps customers of the second normal merchant,
+// one at a time from at: each posts the customer's usage first.
 func (e *env) topUps(ctx context.Context, w *WorldResult, admin map[string]*openrails.Client, seeds map[string]*seeded, at time.Time) *Hist {
 	h := newHist()
 	if e.plan.TopUps == 0 || len(e.plan.Normal) < 2 {
@@ -278,7 +278,7 @@ func (e *env) topUps(ctx context.Context, w *WorldResult, admin map[string]*open
 	s := seeds[e.plan.Normal[1].Slug]
 	for i, c := range s.customers[:min(e.plan.TopUps, len(s.customers))] {
 		start := time.Now()
-		_, err := admin[s.slug].Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: c, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: fmt.Sprintf("top-up-%d", i)}})
+		_, err := admin[s.slug].Customers().Credit(ctx, []billing.CreateCreditGrantParams{grant(c, 1_000_000, fmt.Sprintf("top-up-%d", i), nil)})
 		if err != nil {
 			w.fail("top-up %s: %v", c, err)
 			continue
@@ -291,7 +291,7 @@ func (e *env) topUps(ctx context.Context, w *WorldResult, admin map[string]*open
 // lapseGrants runs billing passes until the expiring grants have lapsed: a pass
 // that finds the previous one (the server's own, hourly) still running exits
 // at once. It gives up after four passes.
-func (e *env) lapseGrants(ctx context.Context, w *WorldResult, schema string, admin map[string]*openrails.Client, seeds map[string]*seeded, grants []billing.WalletGrant) *PassResult {
+func (e *env) lapseGrants(ctx context.Context, w *WorldResult, schema string, admin map[string]*openrails.Client, seeds map[string]*seeded, grants []billing.CreditGrant) *PassResult {
 	var out *PassResult
 	for try := range 4 {
 		out = e.billingPass(ctx, schema)
@@ -300,7 +300,7 @@ func (e *env) lapseGrants(ctx context.Context, w *WorldResult, schema string, ad
 			return out
 		}
 		got, err := walletGrant(ctx, admin[e.plan.Normal[0].Slug], grants[0].ID)
-		if err == nil && (got.ExpiredAmount > 0 || got.RemainingAmount == 0) {
+		if err == nil && (got.ExpiredAmount.Sign() > 0 || got.RemainingAmount.IsZero()) {
 			return out
 		}
 		sleepCtx(ctx, 10*time.Second)

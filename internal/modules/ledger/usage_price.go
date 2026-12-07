@@ -14,19 +14,21 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/ratecard"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // A period's usage is priced from its total: in each meter cell, each price
 // (a product's price key) rates its own usage from zero, so a plan change
 // mid-period bills the old plan's usage on its terms and the new plan's from
-// the change, each with its own included units and tiers. A price's versions
+// the change, each with its own tiers. A price's versions
 // price version by version, in version order, each version its own quantity
 // on top of the earlier versions' (R_v(Q_<v + q_v) - R_v(Q_<v)), so a new
-// version mid-period bills each side at its own price and never grants an
-// allowance or tier twice; a dynamic price charges what was stated. Within one
+// version mid-period bills each side at its own price and never grants a tier
+// twice; a dynamic price charges what was stated. Within one
 // version the order usage arrived in changes nothing, so late usage and
 // concurrent gates price exactly and per-unit rounding happens once per
 // total. A posting bills the price less what the period's earlier postings
@@ -52,9 +54,15 @@ type priceVersions map[uuid.UUID]versionCard
 // PricesInForce are the metered prices in force now for customers' usage of
 // eventTypes, as a gate's views price with them.
 type PricesInForce struct {
-	pricing *usagePricing
-	metered map[string]bool
-	at      time.Time
+	pricing   *usagePricing
+	metered   map[string]bool
+	at        time.Time
+	viewCache map[string]cachedViewCards
+}
+
+type cachedViewCards struct {
+	cards  []billing.ViewMeteredPrice
+	bounds []billing.PriceBound
 }
 
 // PricesInForce reads what prices customers' usage of eventTypes now: the
@@ -108,6 +116,45 @@ func (p *PricesInForce) Cards(customer uuid.UUID, eventType, currency string) (c
 	return cards, false, err
 }
 
+// ViewCards returns the wire rate cards and price bounds in force for the
+// customer's usage of eventType in currency, caching formatted wire cards per
+// price-version ID set to avoid repeated JSON marshaling/unmarshaling and
+// decimal formatting across views sharing the same plan prices.
+func (p *PricesInForce) ViewCards(reg currency.Registry, customer uuid.UUID, eventType, cur string) (cards []billing.ViewMeteredPrice, bounds []billing.PriceBound, unpriced bool, err error) {
+	eventType = strings.TrimSpace(eventType)
+	normCur := normalizeCurrency(cur)
+	priced, err := p.pricing.cardsFor(customer, eventType, normCur, p.at)
+	var coded *apperr.Error
+	switch {
+	case errors.As(err, &coded):
+		return []billing.ViewMeteredPrice{}, []billing.PriceBound{}, false, nil
+	case err != nil:
+		return nil, nil, false, err
+	case len(priced) == 0:
+		return []billing.ViewMeteredPrice{}, []billing.PriceBound{}, p.metered[eventType], nil
+	}
+	var keyBuf strings.Builder
+	keyBuf.Grow(len(normCur) + 1 + len(priced)*16)
+	keyBuf.WriteString(normCur)
+	keyBuf.WriteByte(0)
+	for _, c := range priced {
+		keyBuf.Write(c.Version[:])
+	}
+	key := keyBuf.String()
+	if cached, ok := p.viewCache[key]; ok {
+		return cached.cards, cached.bounds, false, nil
+	}
+	cards, bounds, err = viewCardsFromRating(reg, priced)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if p.viewCache == nil {
+		p.viewCache = map[string]cachedViewCards{}
+	}
+	p.viewCache[key] = cachedViewCards{cards: cards, bounds: bounds}
+	return cards, bounds, false, nil
+}
+
 // loadVersions reads the terms of price versions.
 func loadVersions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID) (priceVersions, error) {
 	out := priceVersions{}
@@ -121,11 +168,11 @@ func loadVersions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids
 		return nil, err
 	}
 	for _, r := range rows {
-		var terms catalog.MeteredTerms
+		var terms ratecard.MeteredTerms
 		if err := json.Unmarshal(r.MeteredTerms, &terms); err != nil {
 			return nil, fmt.Errorf("price %s terms: %w", r.PublicID, err)
 		}
-		card := ratingCard{Version: r.ID, PriceID: billing.PriceID(r.PublicID), MeterKey: r.MeterKey, Included: terms.Included, Price: terms.Pricing}
+		card := ratingCard{Version: r.ID, PriceID: billing.PriceID(r.PublicID), MeterKey: r.MeterKey, Price: terms.Pricing}
 		if r.Currency != nil {
 			card.Currency = catalog.Currency(*r.Currency)
 		}

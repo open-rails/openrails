@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/open-rails/openrails/internal/jobargs"
@@ -20,12 +22,65 @@ import (
 // releaseBatch bounds one release statement and the wakes it inserts.
 const releaseBatch = 500
 
+// DefaultDrainRatePerMin is the default per-merchant bulk wave drain rate
+// when a holding incident closes: 30 actions/minute = 1 every 2 seconds.
+const DefaultDrainRatePerMin = 30
+
+// DefaultDrainInterval is the base slot spacing between released actions for
+// one merchant during a bulk wave drain.
+const DefaultDrainInterval = time.Minute / DefaultDrainRatePerMin
+
+var drainIntervalNs atomic.Int64
+
+func init() {
+	drainIntervalNs.Store(int64(DefaultDrainInterval))
+}
+
+// DrainInterval returns the configured base spacing between bulk-released
+// actions for one merchant.
+func DrainInterval() time.Duration {
+	return time.Duration(drainIntervalNs.Load())
+}
+
+// SetDrainInterval overrides the bulk wave drain spacing (0 disables wave
+// pacing) and returns a restore callback.
+func SetDrainInterval(d time.Duration) func() {
+	if d < 0 {
+		d = 0
+	}
+	prev := drainIntervalNs.Swap(int64(d))
+	return func() { drainIntervalNs.Store(prev) }
+}
+
+// WaveDelay returns the paced release delay for the index-th action of one
+// merchant in a bulk hold release: index 0 runs immediately, and subsequent
+// slots are spaced by interval with deterministic ±20% FNV-1a jitter keyed on
+// actionID to prevent thundering herds across replicas and merchants.
+func WaveDelay(index int, actionID uuid.UUID, interval time.Duration) time.Duration {
+	if index <= 0 || interval <= 0 {
+		return 0
+	}
+	h := fnv.New64a()
+	_, _ = h.Write(actionID[:])
+	// Map uniformly into [-2000, +2000] basis points = [-20%, +20%] of interval.
+	bps := int64(h.Sum64()%4001) - 2000
+	jitter := (interval * time.Duration(bps)) / 10000
+	delay := time.Duration(index)*interval + jitter
+	if delay < 0 {
+		return 0
+	}
+	return delay
+}
+
 // release wakes the work a holding incident held, in the transaction that
-// closed it: its operations are due now, each with its wake, in the order
-// they were created, and its PSP reads due now with their PSPs' jobs woken.
-// A process with no River producer leaves their wakes to the overdue scan.
+// closed it: its actions are unblocked in creation order and paced per
+// merchant at DrainInterval() with ±20% jitter so releasing a held book drains
+// smoothly without a thundering herd; its PSP reads are due now with their
+// PSPs' jobs woken. A process with no River producer leaves their wakes to the
+// overdue scan.
 func release(ctx context.Context, q *gen.Queries, id uuid.UUID) error {
-	opts := jobargs.ProviderOperationOpts(time.Time{})
+	interval := DrainInterval()
+	merchantIdx := map[uuid.UUID]int{}
 	for {
 		rows, err := q.ReleaseHeldOperations(ctx, gen.ReleaseHeldOperationsParams{IncidentID: id, RowLimit: releaseBatch})
 		if err != nil {
@@ -40,7 +95,21 @@ func release(ctx context.Context, q *gen.Queries, id uuid.UUID) error {
 		})
 		jobs := make([]river.InsertManyParams, 0, len(rows))
 		for _, r := range rows {
-			jobs = append(jobs, river.InsertManyParams{Args: jobargs.ProviderOperationArgs{MerchantID: r.MerchantID, IntentID: r.ID, Released: true}, InsertOpts: opts})
+			idx := merchantIdx[r.MerchantID]
+			merchantIdx[r.MerchantID] = idx + 1
+			// Pace drain via River ScheduledAt on wall clock (released_at + offset)
+			// while keeping actions.next_attempt_at on business clock (LEAST with
+			// now() in ReleaseHeldOperations) so frozen-clock tests never stall.
+			// Pin idx=0 to r.ReleasedAt too (not zero) so idx=0 stays <= idx>=1
+			// even when River's clock is ahead of Postgres now().
+			var scheduledAt time.Time
+			if !r.ReleasedAt.IsZero() {
+				scheduledAt = r.ReleasedAt.UTC().Add(WaveDelay(idx, r.ID, interval))
+			}
+			jobs = append(jobs, river.InsertManyParams{
+				Args:       jobargs.ProviderOperationArgs{MerchantID: r.MerchantID, IntentID: r.ID, Released: true},
+				InsertOpts: jobargs.ProviderOperationOpts(scheduledAt),
+			})
 		}
 		if _, err := db.InsertManyRiverJobsWith(ctx, q, jobs); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
 			return fmt.Errorf("release incident %s: wake its operations: %w", id, err)

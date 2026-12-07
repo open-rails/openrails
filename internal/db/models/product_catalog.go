@@ -1,6 +1,7 @@
 package models
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -9,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // Product represents a product (e.g., Premium Membership)
@@ -24,8 +27,8 @@ type Product struct {
 	// Entitlements are opaque feature names granted for the purchased access window.
 	Entitlements []string `json:"entitlements"`
 	// RequiredEntitlements are the keys a customer must hold to buy it.
-	RequiredEntitlements []string                 `json:"required_entitlements"`
-	CreditGrant          *catalog.CreditGrantSpec `json:"credit_grant,omitempty"`
+	RequiredEntitlements []string     `json:"required_entitlements"`
+	CreditGrant          *CreditGrant `json:"credit_grant,omitempty"`
 
 	// Tier configuration for upgrade/downgrade relationships
 	// Products in the same TierGroup are mutually exclusive - user must upgrade/downgrade between them
@@ -34,6 +37,8 @@ type Product struct {
 	TierRank  int     `json:"tier_rank"`
 	// Ownership is the declared rule, "" when derived.
 	Ownership catalog.Ownership `json:"ownership,omitempty"`
+	// TaxCode is an optional vendor-neutral tax category code.
+	TaxCode *string `json:"tax_code,omitempty"`
 
 	// Archived: retired. Not purchasable, hidden from the public catalog, but
 	// existing subscriptions are grandfathered and bill indefinitely.
@@ -52,8 +57,8 @@ func (p *Product) IsPurchasable() bool { return !p.Archived }
 // Price represents a specific pricing option for a product
 // This represents pricing options similar to Stripe's pricing model
 type Price struct {
-	Metered        *catalog.MeteredPrice   `json:"metered,omitempty"`
-	CustomerAmount *catalog.CustomerAmount `json:"customer_amount,omitempty"`
+	Metered        *MeteredPrice   `json:"metered,omitempty"`
+	CustomerAmount *CustomerAmount `json:"customer_amount,omitempty"`
 	// Quantity makes a recurring price per seat; nil: no quantity.
 	Quantity *catalog.Quantity `json:"quantity,omitempty"`
 	// Revision numbers the terms within the key, from zero (the price's version).
@@ -383,7 +388,9 @@ func (p *Product) Summary() *billing.ProductSummary {
 }
 
 // View is the product as the API shows it, without its prices.
-func (p *Product) View() billing.Product {
+// View is the product as the API shows it, its credit grant at its
+// currency's scale in reg.
+func (p *Product) View(reg currency.Registry) (billing.Product, error) {
 	names := p.Entitlements
 	if names == nil {
 		names = []string{}
@@ -394,29 +401,48 @@ func (p *Product) View() billing.Product {
 	}
 	v := billing.Product{Revision: p.Revision,
 		ID: billing.ProductID(p.ID), Key: p.Key,
-		DisplayName: p.DisplayName, Description: p.Description, Entitlements: names, RequiredEntitlements: required, CreditGrant: p.CreditGrant,
-		TierGroup: p.TierGroup, TierRank: p.TierRank, Archived: p.Archived,
+		DisplayName: p.DisplayName, Description: p.Description, Entitlements: names, RequiredEntitlements: required,
+		TierGroup: p.TierGroup, TierRank: p.TierRank, TaxCode: p.TaxCode, Archived: p.Archived,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 	if p.Ownership != "" {
 		v.Ownership = &p.Ownership
 	}
-	return v
+	grant, err := p.CreditGrant.Wire(reg)
+	if err != nil {
+		return v, fmt.Errorf("product %s credit_grant: %w", p.Key, err)
+	}
+	v.CreditGrant = grant
+	return v, nil
 }
 
-// View is the price as the API shows it. A provider price's sync status is
-// unknown until a verifying read fills it.
-func (p *Price) View() billing.Price {
+// View is the price as the API shows it, its amounts at its currency's
+// scale in reg. A provider price's sync status is unknown until a verifying
+// read fills it.
+func (p *Price) View(reg currency.Registry) (billing.Price, error) {
+	code := catalog.Currency(p.Currency)
 	out := billing.Price{Revision: p.KeyRevision, Version: p.Revision + 1,
 		ID: p.PublicID, Key: p.Key, ProductID: billing.ProductID(p.ProductID), Archived: p.Archived,
-		Currency: catalog.Currency(p.Currency), Kind: p.Kind(), Metered: p.Metered,
-		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+		Currency: code, Kind: p.Kind(), CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 	if p.Metered != nil {
-		return out
+		metered, err := p.Metered.Wire(reg, code)
+		if err != nil {
+			return out, fmt.Errorf("price %s: %w", p.PublicID, err)
+		}
+		out.Metered = metered
+		return out, nil
 	}
-	out.FixedPriceTerms = &billing.FixedPriceTerms{UnitAmount: p.Amount, AccessDurationHours: p.AccessDurationHours, BillingIntervalHours: p.BillingIntervalHours,
-		BillingIntervalMonths: p.BillingIntervalMonths, CustomerAmount: p.CustomerAmount, Quantity: p.Quantity, SellVia: slices.Clone(p.SellVia)}
+	unitAmount, err := moneyutil.FormatWire(reg, p.Amount, p.Currency)
+	if err != nil {
+		return out, fmt.Errorf("price %s: %w", p.PublicID, err)
+	}
+	customer, err := p.CustomerAmount.Wire(reg, code)
+	if err != nil {
+		return out, fmt.Errorf("price %s: %w", p.PublicID, err)
+	}
+	out.FixedPriceTerms = &billing.FixedPriceTerms{UnitAmount: unitAmount, AccessDurationHours: p.AccessDurationHours, BillingIntervalHours: p.BillingIntervalHours,
+		BillingIntervalMonths: p.BillingIntervalMonths, CustomerAmount: customer, Quantity: p.Quantity, SellVia: slices.Clone(p.SellVia)}
 	// Earlier versions keep their original provider object when the binding moves.
 	if p.ProviderOwned {
 		provider := &billing.PriceProvider{AccessDurationDefault: p.ProviderAccessDefault, IDs: map[string]string{}, Retired: p.ProviderRetired, SyncStatus: billing.SyncStatusUnknown, Drift: []billing.DriftField{}}
@@ -447,5 +473,5 @@ func (p *Price) View() billing.Price {
 			out.SolanaPlan = &plans[0]
 		}
 	}
-	return out
+	return out, nil
 }

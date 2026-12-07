@@ -151,7 +151,7 @@ FROM billing.custodians c
 WHERE c.merchant_id = $19::uuid
   AND (c.id = $20::uuid
        OR ($20::uuid IS NULL AND c.psp_id = $21::uuid))
-RETURNING custodian, custodian_id
+RETURNING custodian, custodian_id, created_at
 `
 
 type CreatePaymentMethodParams struct {
@@ -181,6 +181,7 @@ type CreatePaymentMethodParams struct {
 type CreatePaymentMethodRow struct {
 	Custodian   string
 	CustodianID uuid.UUID
+	CreatedAt   time.Time
 }
 
 // billing.payment_methods.
@@ -214,7 +215,7 @@ func (q *Queries) CreatePaymentMethod(ctx context.Context, arg CreatePaymentMeth
 		arg.PspID,
 	)
 	var i CreatePaymentMethodRow
-	err := row.Scan(&i.Custodian, &i.CustodianID)
+	err := row.Scan(&i.Custodian, &i.CustodianID, &i.CreatedAt)
 	return i, err
 }
 
@@ -777,7 +778,7 @@ SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail
 WHERE pm.merchant_id = $1::uuid
   AND pm.customer_id = $2::uuid
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
   )
@@ -848,7 +849,7 @@ WHERE pm.merchant_id = $1::uuid
   AND ($3::timestamptz IS NULL
        OR (pm.created_at, pm.id) < ($3::timestamptz, $4::uuid))
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
   )
@@ -928,7 +929,7 @@ SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail
 WHERE pm.merchant_id = $2::uuid AND pm.customer_id = $1
   AND pm.rail = ANY($3::text[])
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
   )
@@ -1169,7 +1170,7 @@ SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail
 WHERE pm.merchant_id = $1::uuid AND pm.psp_id = $2::uuid AND pm.rail = 'nmi'
   AND pm.rail_customer_ref = $3::text
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status <> 'succeeded'
   )

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	auth "github.com/open-rails/authkit/auth"
@@ -17,7 +18,9 @@ import (
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/customerscope"
+	"github.com/open-rails/openrails/internal/customersession"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/http/router"
@@ -215,10 +218,48 @@ func bindVerified(r *httprequest.Request, v billingauth.Verified) {
 	r.Request = r.Request.WithContext(billingauth.BindVerified(r.Request.Context(), v))
 }
 
-// verify asks a, once, who the request is, and binds the Verified.
+// bearerToken extracts the single Bearer credential from the Authorization
+// header. Multiple headers or extra whitespace tokens return empty so callers
+// fail closed.
+func bearerToken(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	vals := r.Header.Values("Authorization")
+	if len(vals) != 1 {
+		return ""
+	}
+	fields := strings.Fields(vals[0])
+	if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
+		return ""
+	}
+	return fields[1]
+}
+
+// hasCustomerSessionToken reports whether any Authorization header carries a
+// csess_ bearer credential, even alongside another Authorization header.
+func hasCustomerSessionToken(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	for _, val := range r.Header.Values("Authorization") {
+		fields := strings.Fields(val)
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "Bearer") && customersession.IsToken(fields[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// verify asks a, once, who the request is, and binds the Verified. A csess_
+// browser session token is never accepted on a non-customer tier.
 func verify(route Route, a billingauth.Authenticator) router.Middleware {
 	return func(next router.Handler) router.Handler {
 		return func(r *httprequest.Request) {
+			if route.Auth != AuthCustomer && hasCustomerSessionToken(r.Request) {
+				refuseCode(r, route, a, billing.CodeAuthenticationRequired, "")
+				return
+			}
 			v, err := authenticate(a, r.Request)
 			if err != nil {
 				refuse(r, route, a, stepAuthenticate, err)
@@ -469,16 +510,154 @@ func authorize(ctx context.Context, route Route, a any, v billingauth.Verified, 
 }
 
 // customerGates gates a customer route: a person acting for itself as the
-// customer, at the merchant its credential is bound to.
+// customer, at the merchant its credential is bound to. On CustomerMount,
+// short-lived opaque customer session tokens (csess_) are authenticated
+// directly against billing.customer_sessions and scoped strictly to /v1/me/*.
 func (e *Env) customerGates(route Route) []router.Middleware {
 	a := e.Customers
 	if IsNilAuth(a) {
 		panic(MountError{Route: route.Key(), Reason: "a customer route needs Routes.Auth"})
 	}
 	if e.resolveCustomer != nil {
-		return []router.Middleware{verify(route, a), e.mappedCustomerCheck(route, a)}
+		return []router.Middleware{refuseCustomerSessionToken(route, a), verify(route, a), e.mappedCustomerCheck(route, a)}
 	}
-	return []router.Middleware{verify(route, a), e.customerCheck(route, a)}
+	if e.payURL {
+		return []router.Middleware{verify(route, a), e.customerCheck(route, a)}
+	}
+	return []router.Middleware{e.customerOrSessionGate(route, a)}
+}
+
+func refuseCustomerSessionToken(route Route, a billingauth.Authenticator) router.Middleware {
+	return func(next router.Handler) router.Handler {
+		return func(r *httprequest.Request) {
+			if hasCustomerSessionToken(r.Request) {
+				refuseCode(r, route, a, billing.CodeAuthenticationRequired, "")
+				return
+			}
+			next(r)
+		}
+	}
+}
+
+func (e *Env) customerOrSessionGate(route Route, a billingauth.Authenticator) router.Middleware {
+	std := verify(route, a)
+	check := e.customerCheck(route, a)
+	return func(next router.Handler) router.Handler {
+		standard := std(check(next))
+		return func(r *httprequest.Request) {
+			if hasCustomerSessionToken(r.Request) {
+				tok := bearerToken(r.Request)
+				if !e.authenticateCustomerSession(r, route, a, tok) {
+					return
+				}
+				next(r)
+				return
+			}
+			standard(r)
+		}
+	}
+}
+
+type customerSessionVerified struct {
+	billingauth.MerchantBinding
+	id billingauth.Identity
+}
+
+func (v customerSessionVerified) Identity() billingauth.Identity { return v.id }
+
+func (e *Env) now() time.Time {
+	if e.clock != nil {
+		return e.clock().UTC()
+	}
+	if e.Runtime != nil && e.Runtime.Clock != nil {
+		return e.Runtime.Clock.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (e *Env) lookupSession(ctx context.Context, hash []byte) (gen.GetCustomerSessionBySecretHashRow, error) {
+	if e.lookupCustomerSession != nil {
+		return e.lookupCustomerSession(ctx, hash)
+	}
+	if e.Runtime == nil || e.Runtime.DB == nil {
+		return gen.GetCustomerSessionBySecretHashRow{}, errors.Join(auth.ErrUnavailable, errors.New("no database authenticates customer sessions"))
+	}
+	return e.Runtime.DB.GenDirectory().GetCustomerSessionBySecretHash(ctx, hash)
+}
+
+func (e *Env) authenticateCustomerSession(r *httprequest.Request, route Route, a billingauth.Authenticator, tok string) bool {
+	hash, ok := customersession.Hash(tok)
+	if !ok {
+		refuseCode(r, route, a, billing.CodeAuthenticationRequired, "")
+		return false
+	}
+	ctx := r.Request.Context()
+	row, err := e.lookupSession(ctx, hash[:])
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		refuseCode(r, route, a, billing.CodeAuthenticationRequired, "")
+		return false
+	case err != nil:
+		refuse(r, route, a, stepAuthenticate, errors.Join(auth.ErrUnavailable, err))
+		return false
+	}
+
+	// Check credential revocation and expiry before merchant liveness or
+	// expected-merchant preconditions so revoked/expired tokens cannot probe
+	// merchant state.
+	if row.RevokedAt != nil {
+		refuse(r, route, a, stepAuthenticate, billingauth.Refusal(billing.CodeCredentialRevoked))
+		return false
+	}
+	if !e.now().Before(row.ExpiresAt) {
+		refuse(r, route, a, stepAuthenticate, billingauth.Refusal(billing.CodeCredentialExpired))
+		return false
+	}
+
+	mid := billing.MerchantID(row.MerchantID)
+	if boundMid, hasBound := merchant.FromContext(ctx); hasBound && boundMid != mid {
+		r.AbortCode(billing.CodeMerchantMismatch, "The credential is bound to a different merchant; the operation was not executed.")
+		return false
+	}
+	switch live, err := e.live(ctx, mid); {
+	case err != nil:
+		refuse(r, route, a, stepCan, errors.Join(auth.ErrUnavailable, err))
+		return false
+	case !live:
+		refuseCode(r, route, a, billing.CodeMerchantUnresolved, "")
+		return false
+	}
+	target := billingauth.Target{MerchantID: mid}
+	if !expectedMerchant(r, mid) {
+		return false
+	}
+
+	if !customersession.AllowsRoute(row.Scopes, route.Method, route.Path) {
+		refuseCode(r, route, a, billing.CodePermissionRequired, "")
+		return false
+	}
+	// A customer session cannot prove a recent interactive sign-in for
+	// sensitive routes.
+	if route.Sensitive {
+		refuse(r, route, a, stepRecentSignIn, auth.ErrForbidden)
+		return false
+	}
+
+	cid := billing.CustomerID(row.CustomerID)
+	sid := billing.CustomerSessionID(row.ID)
+	ident := billingauth.Identity{
+		Issuer:      customersession.Issuer,
+		Subject:     cid.String(),
+		SubjectKind: billingauth.SubjectUser,
+		Invoker:     billingauth.Invoker{Issuer: customersession.Issuer, ID: cid.String()},
+		Credential:  billingauth.Credential{Kind: billingauth.CredentialCustomerSession, ID: sid.String()},
+	}
+	bindVerified(r, customerSessionVerified{
+		MerchantBinding: billingauth.BindsMerchant(target),
+		id:              ident,
+	})
+	bindCustomer(r, ident, cid, target)
+	return true
 }
 
 func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Middleware {
@@ -584,13 +763,17 @@ type customerOf struct {
 // user of the issuer the merchant declares), an account of the
 // Authenticator's own authority bound to the merchant, and the customer the
 // merchant's own backend names in an assertion (auth.Asserted). Any other
-// bound credential's user is its issuer's, pinned to it. A token of the
-// Authenticator's own authority that carries scopes but not ScopeSelf, such
-// as a console's, was not issued to act as a customer; one that says nothing
-// of its scopes is the host's own mint. A trusted issuer's token acts as the
-// customer only with ScopeSelf: one granted openrails:merchant is a staff
-// member's.
+// bound credential's user is its issuer's, pinned to it. Any non-asserted
+// token that carries OAuth scopes (e.g. a console or staff token) acts as the
+// customer only with ScopeSelf, whether bound to a scope or unbound; a
+// credential that says nothing of its scopes is a native session or the host's
+// own mint.
 func customerIssuer(ctx context.Context, a any, v billingauth.Verified, c billingauth.Identity) (customerOf, error) {
+	scoped, has := v.(interface{ Scopes() []string })
+	self := has && slices.Contains(scoped.Scopes(), billing.ScopeSelf)
+	if has && !asserted(v) && !self {
+		return customerOf{}, nil
+	}
 	_, isRoot := a.(auth.Root)
 	bound := boundScope(v) != (billingauth.Scope{})
 	if !bound && !isRoot {
@@ -600,12 +783,7 @@ func customerIssuer(ctx context.Context, a any, v billingauth.Verified, c billin
 	if err != nil {
 		return customerOf{}, err
 	}
-	scoped, has := v.(interface{ Scopes() []string })
-	self := has && slices.Contains(scoped.Scopes(), billing.ScopeSelf)
-	switch {
-	case c.Issuer == root.Authority:
-		return customerOf{self: !bound || !has || self}, nil
-	case !bound:
+	if c.Issuer == root.Authority || !bound {
 		return customerOf{self: true}, nil
 	}
 	if asserted(v) {
@@ -642,6 +820,62 @@ func (e *Env) staffGates(route Route) []router.Middleware {
 		panic(MountError{Route: route.Key(), Reason: "an admin route declares no permission"})
 	}
 	return []router.Middleware{verify(route, a), e.callerCheck(route, a, pair)}
+}
+
+// rootGates gates a root-tier route: a person or an application holding the
+// route's root: permission in the Authenticator's root scope. No merchant
+// binding is required or pinned.
+func (e *Env) rootGates(route Route) []router.Middleware {
+	a := e.Auth
+	if IsNilAuth(a) {
+		panic(MountError{Route: route.Key(), Reason: "a root route needs Routes.Auth"})
+	}
+	pair := needs(route, a)
+	if pair.Root == "" || pair.Merchant != "" {
+		panic(MountError{Route: route.Key(), Reason: "a root route declares a root: permission alone"})
+	}
+	return []router.Middleware{verify(route, a), e.rootCheck(route, a, pair.Root)}
+}
+
+// rootCheck admits a verified caller holding perm in the Authenticator's root
+// scope. Merchant credentials without root authority are refused 403.
+func (e *Env) rootCheck(route Route, a billingauth.Authenticator, perm billing.Permission) router.Middleware {
+	return func(next router.Handler) router.Handler {
+		return func(r *httprequest.Request) {
+			v, c, ok := subject(r, route, a)
+			if !ok {
+				return
+			}
+			if !(c.Issuer == billingauth.HostIssuer && c.Subject == hostSubject) {
+				root, err := rootScope(r.Request.Context(), a)
+				if err != nil {
+					refuse(r, route, a, stepCan, err)
+					return
+				}
+				switch allowed, err := can(r.Request.Context(), v, root, string(perm)); {
+				case err != nil:
+					refuse(r, route, a, stepCan, err)
+					return
+				case !allowed:
+					refuse(r, route, a, stepAuthenticate, billingauth.Refusal(billing.CodePermissionRequired))
+					return
+				}
+			}
+			if route.Person && !inPerson(c) {
+				refuse(r, route, a, stepAuthenticate, billingauth.Refusal(billing.CodePersonRequired))
+				return
+			}
+			bindRoot(r, c, route)
+			next(r)
+		}
+	}
+}
+
+// bindRoot binds the admitted root operator or application: the only place a
+// root identity is bound.
+func bindRoot(r *httprequest.Request, c billingauth.Identity, route Route) {
+	ctx := billingauth.BindRoot(r.Request.Context(), billingauth.Root{Identity: c, Route: route.Key()})
+	r.Request = r.Request.WithContext(history.WithRequestID(ctx, httprequest.EnsureRequestID(r.Request)))
 }
 
 // bindStaff binds the admitted staff member or application at target: the
@@ -739,6 +973,36 @@ func (e *Env) permCan(r *httprequest.Request, merchantName, rootName billing.Per
 	return nil
 }
 
+// rootPermCan answers whether the request's admitted caller holds perm in the
+// Authenticator's root scope. The in-process host always does. subject names
+// what requires perm in the refusal message.
+func (e *Env) rootPermCan(r *httprequest.Request, perm billing.Permission, subject string) error {
+	ctx := r.Request.Context()
+	staff, admitted := billingauth.StaffFromContext(ctx)
+	if !admitted {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	if staff.Identity.Issuer == billingauth.HostIssuer && staff.Identity.Subject == hostSubject {
+		return nil
+	}
+	v, verified := billingauth.VerifiedFrom(ctx)
+	if !verified {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	root, err := rootScope(ctx, e.Auth)
+	if err != nil {
+		return err
+	}
+	name := asked(e.Auth, Pair{Root: perm}).Root
+	switch allowed, err := can(ctx, v, root, string(name)); {
+	case err != nil:
+		return err
+	case !allowed:
+		return billingauth.Refusal(billing.CodePermissionRequired, subject+" need "+string(perm))
+	}
+	return nil
+}
+
 // rootCan answers whether the request's admitted caller holds its route's
 // root: permission in the Authenticator's root scope (handlers.RootCan): the
 // deployment's incidents are a root's alone. The in-process host does.
@@ -752,22 +1016,17 @@ func (e *Env) rootCan(r *httprequest.Request) error {
 		return nil
 	}
 	route, ok := routeByKey(staff.Route)
-	v, verified := billingauth.VerifiedFrom(ctx)
-	if !ok || !verified {
+	if !ok {
 		return billingauth.Refusal(billing.CodeAuthenticationRequired)
 	}
-	root, err := rootScope(ctx, e.Auth)
-	if err != nil {
-		return err
-	}
-	name := asked(e.Auth, route.Needs()).Root
-	switch allowed, err := can(ctx, v, root, string(name)); {
-	case err != nil:
-		return err
-	case !allowed:
-		return billingauth.Refusal(billing.CodePermissionRequired, "the deployment's incidents need "+string(route.Needs().Root))
-	}
-	return nil
+	return e.rootPermCan(r, route.Needs().Root, "the deployment's incidents")
+}
+
+// rootMetricsCan answers whether the request's admitted caller holds
+// root:metrics:read in the Authenticator's root scope (handlers.RootCan):
+// operator metrics are a root's alone. The in-process host does.
+func (e *Env) rootMetricsCan(r *httprequest.Request) error {
+	return e.rootPermCan(r, billing.RootMetricsRead, "operator metrics")
 }
 
 // routeByKey reads the catalog at request time: the catalog's declarations
@@ -805,6 +1064,15 @@ func recheck(route Route, h router.Handler) router.Handler {
 			mid, pinned := merchant.FromContext(r.Request.Context())
 			if !ok || staff.Route != route.Key() || !pinned || mid != staff.Merchant {
 				refuseCode(r, route, nil, billing.CodeAuthenticationRequired, "a staff or programmatic handler ran without the route gate's caller")
+				return
+			}
+			h(r)
+		}
+	case AuthRoot:
+		return func(r *httprequest.Request) {
+			root, ok := billingauth.RootFromContext(r.Request.Context())
+			if !ok || root.Route != route.Key() {
+				refuseCode(r, route, nil, billing.CodeAuthenticationRequired, "a root handler ran without the route gate's caller")
 				return
 			}
 			h(r)
@@ -858,7 +1126,7 @@ func (e *Env) signedInGates(route Route) []router.Middleware {
 func adminAccess(e *Env) router.Handler {
 	return func(r *httprequest.Request) {
 		ctx := r.Request.Context()
-		route, _ := routeByKey("GET /v1/admin/access")
+		route, _ := routeByKey("GET /v1/access")
 		staff, _ := billingauth.StaffFromContext(ctx)
 		v, ok := billingauth.VerifiedFrom(ctx)
 		if !ok {

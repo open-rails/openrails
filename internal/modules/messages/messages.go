@@ -44,7 +44,7 @@ const (
 var defaults = map[models.NotificationEventType]bool{
 	models.NotificationOneOffPurchaseCompleted:       true,
 	models.NotificationRefundCompleted:               true,
-	models.NotificationPremiumStarted:                true,
+	models.NotificationSubscriptionStarted:           true,
 	models.NotificationPaymentMethodFailed:           true,
 	models.NotificationPaymentAuthenticationRequired: true,
 	models.NotificationPaymentMethodUpdateRequired:   true,
@@ -52,8 +52,8 @@ var defaults = map[models.NotificationEventType]bool{
 	models.NotificationInvoiceCollectionStopped:      true,
 	models.NotificationSubscriptionRepriceScheduled:  true,
 
-	models.NotificationPremiumRenewed:                  false,
-	models.NotificationPremiumEnded:                    false,
+	models.NotificationSubscriptionRenewed:             false,
+	models.NotificationSubscriptionEnded:               false,
 	models.NotificationPaymentMethodAutoUpdated:        false,
 	models.NotificationAccountDelinquent:               false,
 	models.NotificationAccountDelinquencyClosed:        false,
@@ -85,13 +85,13 @@ func EventTypes() []string {
 	return out
 }
 
-// confirmedEndings are the reasons whose premium_ended confirms a
+// confirmedEndings are the reasons whose subscription_ended confirms a
 // cancellation: the customer's, failed payments' or staff's. An ending
 // caused by a chargeback, the provider or the end of the paid term sends
 // none by default.
-var confirmedEndings = []subscriptions.PremiumEndReason{
-	subscriptions.PremiumEndReasonUserCancel, subscriptions.PremiumEndReasonAdmin,
-	subscriptions.PremiumEndReasonExpired, subscriptions.PremiumEndReasonNonRecoverable,
+var confirmedEndings = []subscriptions.SubscriptionEndReason{
+	subscriptions.SubscriptionEndReasonUserCancel, subscriptions.SubscriptionEndReasonAdmin,
+	subscriptions.SubscriptionEndReasonExpired, subscriptions.SubscriptionEndReasonNonRecoverable,
 }
 
 // checkoutSources are the payment issues a customer meets in checkout,
@@ -100,11 +100,11 @@ var checkoutSources = []string{"customer_checkout", "customer_subscription_chang
 
 // byDefault is whether a fact of eventType with data sends its message when
 // the merchant does not say.
-func byDefault(eventType string, data billing.NotificationData) bool {
+func byDefault(eventType string, data models.NotificationData) bool {
 	kind := models.NotificationEventType(eventType)
 	switch {
-	case kind == models.NotificationPremiumEnded:
-		return slices.Contains(confirmedEndings, subscriptions.PremiumEndReason(data.Reason))
+	case kind == models.NotificationSubscriptionEnded:
+		return slices.Contains(confirmedEndings, subscriptions.SubscriptionEndReason(data.Reason))
 	case notice.IsPaymentIssue(eventType) && slices.Contains(checkoutSources, data.Source):
 		return false
 	case kind == models.NotificationPaymentMethodFailed && data.RecoveryAction == billing.NotificationRecoveryResubscribe:
@@ -116,14 +116,14 @@ func byDefault(eventType string, data billing.NotificationData) bool {
 
 // Enabled reports whether s sends the message of a fact of eventType with
 // data direct: the merchant's enabled, else the default.
-func Enabled(s billing.MessageSettings, eventType string, data billing.NotificationData) bool {
+func Enabled(s billing.MessageSettings, eventType string, data models.NotificationData) bool {
 	return Published(s, eventType, data, false)
 }
 
 // Published reports whether s publishes the notice of a fact of eventType
 // with data: the merchant's enabled, else the default, which publishes every
 // fact that changes an ongoing notice (notice.Of: changesNotice) as well.
-func Published(s billing.MessageSettings, eventType string, data billing.NotificationData, changesNotice bool) bool {
+func Published(s billing.MessageSettings, eventType string, data models.NotificationData, changesNotice bool) bool {
 	if e, ok := s.Events[eventType]; ok && e.Enabled != nil {
 		return *e.Enabled
 	}

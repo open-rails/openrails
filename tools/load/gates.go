@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 )
 
 // gateSpec is one gate process: a gate per merchant over the remote client
@@ -106,18 +108,23 @@ type admission struct {
 	Path     string `json:"path"`
 }
 
-// procResult is a gate process's final report.
+// procResult is a gate process's final report. ReplyBytes, ViewsAsked and
+// ViewsAnswered count each remote sync's reply length and its views, by
+// phase and class.
 type procResult struct {
-	Proc        int                         `json:"proc"`
-	Mode        string                      `json:"mode"`
-	Decisions   map[string]*Hist            `json:"decisions"`
-	Syncs       map[string]*Hist            `json:"syncs"`
-	Counters    map[string]int64            `json:"counters"`
-	Captured    map[string]map[string]int64 `json:"captured"`
-	Amounts     map[string]map[string]int64 `json:"amounts"`
-	Admissions  []admission                 `json:"admissions"`
-	Errors      []string                    `json:"errors"`
-	FlushErrors []string                    `json:"flush_errors"`
+	Proc          int                         `json:"proc"`
+	Mode          string                      `json:"mode"`
+	Decisions     map[string]*Hist            `json:"decisions"`
+	Syncs         map[string]*Hist            `json:"syncs"`
+	ReplyBytes    map[string]*Hist            `json:"reply_bytes"`
+	ViewsAsked    map[string]*Hist            `json:"views_asked"`
+	ViewsAnswered map[string]*Hist            `json:"views_answered"`
+	Counters      map[string]int64            `json:"counters"`
+	Captured      map[string]map[string]int64 `json:"captured"`
+	Amounts       map[string]map[string]int64 `json:"amounts"`
+	Admissions    []admission                 `json:"admissions"`
+	Errors        []string                    `json:"errors"`
+	FlushErrors   []string                    `json:"flush_errors"`
 }
 
 const maxInflight = 50_000
@@ -148,6 +155,8 @@ type worker struct {
 
 	decisions *hists
 	syncs     *hists
+	// replies are each sync's reply length, asked and answered its views.
+	replyBytes, viewsAsked, viewsAnswered *hists
 
 	cmu      sync.Mutex
 	counters map[string]int64
@@ -207,8 +216,8 @@ func (w *worker) noteErr(err error) {
 }
 
 // wire is a remote gate's transport: it marks a decision's probe when the
-// gate admits on the server, times syncs and can lose a sync's reply after
-// the server answered it.
+// gate admits on the server, times syncs, measures their replies and can
+// lose a sync's reply after the server answered it.
 type wire struct {
 	base http.RoundTripper
 	w    *worker
@@ -216,11 +225,15 @@ type wire struct {
 }
 
 func (t *wire) RoundTrip(r *http.Request) (*http.Response, error) {
-	if p, ok := r.Context().Value(probeKey{}).(*probe); ok && r.URL.Path == "/v1/app/admissions" {
+	if p, ok := r.Context().Value(probeKey{}).(*probe); ok && r.URL.Path == "/v1/reservations" {
 		p.server.Store(true)
 	}
-	if r.URL.Path != "/v1/app/usage/sync" {
+	if r.URL.Path != "/v1/usage/sync" {
 		return t.base.RoundTrip(r)
+	}
+	asked, err := countViews(r)
+	if err != nil {
+		return nil, err
 	}
 	start := time.Now()
 	resp, err := t.base.RoundTrip(r)
@@ -234,6 +247,10 @@ func (t *wire) RoundTrip(r *http.Request) (*http.Response, error) {
 		return resp, err
 	}
 	t.w.syncs.add(key, lat)
+	if err := t.w.measureReply(key, asked, resp); err != nil {
+		t.w.count("sync_failures|"+key, 1)
+		return nil, err
+	}
 	if t.m.Class == "hot" {
 		t.w.wmu.Lock()
 		t.w.syncWindow.Add(lat)
@@ -248,6 +265,53 @@ func (t *wire) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// countViews is how many views a sync's request asks for; the request keeps
+// its body.
+func countViews(r *http.Request) (int, error) {
+	if r.Body == nil {
+		return 0, nil
+	}
+	body, err := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if err != nil {
+		return 0, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var p struct {
+		Views []json.RawMessage `json:"views"`
+	}
+	if err := json.Unmarshal(body, &p); err != nil {
+		return 0, err
+	}
+	return len(p.Views), nil
+}
+
+// measureReply records a sync's reply length and its views, asked and
+// answered; the response keeps its body.
+func (w *worker) measureReply(key string, asked int, resp *http.Response) error {
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	var out struct {
+		AllowanceSets []json.RawMessage `json:"allowance_sets"`
+	}
+	answered := 0
+	if json.Unmarshal(body, &out) == nil {
+		for _, set := range out.AllowanceSets {
+			if string(set) != "null" {
+				answered++
+			}
+		}
+	}
+	w.replyBytes.count(key, int64(len(body)))
+	w.viewsAsked.count(key, int64(asked))
+	w.viewsAnswered.count(key, int64(answered))
+	return nil
+}
+
 func gatesCmd(ctx context.Context, args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: load gates SPEC.json")
@@ -257,6 +321,7 @@ func gatesCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	w := &worker{spec: spec, ctx: context.WithoutCancel(ctx), decisions: newHists(), syncs: newHists(), counters: map[string]int64{},
+		replyBytes: newHists(), viewsAsked: newHists(), viewsAnswered: newHists(),
 		window: newHist(), missWindow: newHist(), syncWindow: newHist(), captured: map[string]map[string]int64{}, amounts: map[string]map[string]int64{}}
 	phase := "start"
 	w.phase.Store(&phase)
@@ -338,6 +403,7 @@ func gatesCmd(ctx context.Context, args []string) error {
 	w.amu.Lock()
 	defer w.amu.Unlock()
 	res := procResult{Proc: spec.Proc, Mode: spec.Mode, Decisions: w.decisions.snapshot(), Syncs: w.syncs.snapshot(), Counters: w.counters,
+		ReplyBytes: w.replyBytes.snapshot(), ViewsAsked: w.viewsAsked.snapshot(), ViewsAnswered: w.viewsAnswered.snapshot(),
 		Captured: w.captured, Amounts: w.amounts, Admissions: w.admissions, Errors: w.errs, FlushErrors: flushErrs}
 	w.cmu.Unlock()
 	w.pmu.Unlock()
@@ -415,7 +481,7 @@ func gateClients(ctx context.Context, w *worker) ([]*openrails.Client, func(), e
 		for _, gm := range spec.Merchants {
 			slugs = append(slugs, gm.Slug)
 		}
-		eng, err := openrails.New(ctx, embeddedConfig(spec.Schema, spec.CHDatabase, slugs), openrails.Deps{Postgres: pool, Redis: rdb, ClickHouse: ch, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
+		eng, err := embedded.New(ctx, embeddedConfig(spec.Schema, spec.CHDatabase, slugs), embedded.Deps{Postgres: pool, Redis: rdb, ClickHouse: ch, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
 		if err != nil {
 			pool.Close()
 			return nil, nil, err
@@ -441,11 +507,11 @@ func gateClients(ctx context.Context, w *worker) ([]*openrails.Client, func(), e
 
 // embeddedConfig is the engine every embedded process and the coordinator
 // open on a world's schema, declaring the same merchants.
-func embeddedConfig(schema, chdb string, slugs []string) openrails.Config {
-	cfg := openrails.Config{Database: billing.DatabaseConfig{Schema: schema}, ClickHouse: billing.ClickHouseConfig{Database: chdb},
+func embeddedConfig(schema, chdb string, slugs []string) embedded.Config {
+	cfg := embedded.Config{Database: billing.DatabaseConfig{Schema: schema}, ClickHouse: billing.ClickHouseConfig{Database: chdb},
 		RateLimits: billing.RateLimitsConfig{}}
 	for _, s := range slugs {
-		cfg.Merchants = append(cfg.Merchants, billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{Slug: s, DisplayName: strings.ToUpper(s)}})
+		cfg.Merchants = append(cfg.Merchants, billing.MerchantDeclaration{MerchantDocument: merchantDocument(s)})
 	}
 	return cfg
 }
@@ -539,7 +605,7 @@ func (w *worker) request(m *mrun, customer billing.CustomerID, drain bool) {
 	defer w.inflight.Add(-1)
 	units := w.spec.Units[0] + rand.Int64N(w.spec.Units[1]-w.spec.Units[0]+1)
 	id := fmt.Sprintf("%s-%d", w.spec.Prefix, w.seq.Add(1))
-	p := billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+	p := billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: loadCurrency,
 		Usage: &billing.UsageEstimate{EventType: "compute", Properties: billing.UsageProperties{"units": units}}}
 	pr := &probe{}
 	ctx := context.WithValue(w.ctx, probeKey{}, pr)
@@ -563,6 +629,7 @@ func (w *worker) request(m *mrun, customer billing.CustomerID, drain bool) {
 	case errors.Is(err, openrails.ErrUnavailable):
 		outcome = "unavailable"
 		w.unavailable.Add(1)
+		w.count("unavailable_cause|"+phase+"|"+m.Class+"|"+unavailableCause(err), 1)
 	case err != nil:
 		outcome = "error"
 		w.failed.Add(1)
@@ -624,6 +691,23 @@ func (w *worker) request(m *mrun, customer billing.CustomerID, drain bool) {
 		_, _ = fmt.Fprintf(w.capLog, "%s %s %d\n", id, customer, cost)
 		w.logMu.Unlock()
 	}
+}
+
+var digits = regexp.MustCompile(`[0-9]+`)
+
+// unavailableCause is why a decision answered unavailable: its error less
+// ErrUnavailable's own words, numbers and ids folded so causes group.
+func unavailableCause(err error) string {
+	cause := strings.TrimPrefix(err.Error(), openrails.ErrUnavailable.Error())
+	cause = strings.TrimSpace(strings.TrimPrefix(cause, ":"))
+	if cause == "" {
+		return "no cause given"
+	}
+	cause = strings.ReplaceAll(digits.ReplaceAllString(cause, "N"), "|", "/")
+	if len(cause) > 160 {
+		cause = cause[:160]
+	}
+	return cause
 }
 
 // report writes one live line a second until done.

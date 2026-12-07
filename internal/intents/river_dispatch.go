@@ -14,7 +14,7 @@ import (
 
 func OperationTerminal(status string) bool {
 	switch status {
-	case StatusSucceeded, StatusFailedTerminal, StatusSuperseded, StatusExpired:
+	case StatusSucceeded, StatusFailedTerminal, StatusSuperseded, StatusDiscarded, StatusExpired:
 		return true
 	default:
 		return false
@@ -24,16 +24,27 @@ func OperationTerminal(status string) bool {
 // PrepareDispatch touches only this operation. Expiration retains every existing
 // submission/hold guard. A lost executor lease becomes an unknown result, never
 // an execute retry: the provider may already have accepted the mutation.
-func (s *Store) PrepareDispatch(ctx context.Context, id uuid.UUID, now time.Time) (gen.BillingProviderIntent, error) {
+func (s *Store) PrepareDispatch(ctx context.Context, id uuid.UUID, now time.Time) (gen.BillingAction, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingProviderIntent{}, err
+		return gen.BillingAction{}, err
 	}
 	if _, err := s.db.Gen(ctx).RecoverAbandonedProviderIntentByID(ctx, gen.RecoverAbandonedProviderIntentByIDParams{MerchantID: mid.UUID(), ID: id, Now: now}); err != nil {
-		return gen.BillingProviderIntent{}, err
+		return gen.BillingAction{}, err
 	}
-	if _, err := s.db.Gen(ctx).ExpireProviderIntentByID(ctx, gen.ExpireProviderIntentByIDParams{MerchantID: mid.UUID(), ID: id, Now: now}); err != nil {
-		return gen.BillingProviderIntent{}, err
+	if err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.db.NewWithPgxTx(tx).Gen(ctx)
+		expired, err := q.ExpireProviderIntentByID(ctx, gen.ExpireProviderIntentByIDParams{MerchantID: mid.UUID(), ID: id, Now: now})
+		if err != nil || expired == 0 {
+			return err
+		}
+		reason := "relevance window elapsed before execution"
+		_, err = q.CloseActionCollection(ctx, gen.CloseActionCollectionParams{
+			MerchantID: mid.UUID(), ActionID: id, Status: StatusExpired, Reason: &reason, Now: &now,
+		})
+		return err
+	}); err != nil {
+		return gen.BillingAction{}, err
 	}
 	return s.Get(ctx, id)
 }

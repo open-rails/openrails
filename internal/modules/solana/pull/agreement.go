@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -44,7 +45,7 @@ type Agreement struct {
 	PreviousPeriodEnd     *time.Time                `json:"previous_period_end"`
 }
 
-func (a *Agreement) validate(in gen.BillingProviderIntent, p Payload) error {
+func (a *Agreement) validate(in gen.BillingAction, p Payload) error {
 	if a == nil || in.SubscriptionID == nil || a.Row.SubscriptionID != *in.SubscriptionID || a.Row.MerchantID != in.MerchantID || in.PspID == nil || a.Row.PspID != *in.PspID || a.Row.SubscriptionPDA != p.SubscriptionPDA || !a.EpisodeAt.Equal(p.NextPullAt) || !a.Row.NextPullAt.Equal(p.NextPullAt) || a.PriceID == uuid.Nil || a.ProductID == uuid.Nil || a.CustomerID == uuid.Nil || a.PreviousPeriodEnd == nil || a.Amount <= 0 || a.TokenAmount == 0 || a.PeriodHours == 0 || a.PeriodHours > 24*366 {
 		return errors.New("accepted Solana pull agreement does not own this episode")
 	}
@@ -111,7 +112,7 @@ var errPullChangePending = errors.New("Solana pull waits for the subscription's 
 // pending. A plan change is prepared under the same lock and refused while
 // a pull is due or signed, so only one of them takes money for a period.
 func pullEpisodeState(ctx context.Context, d *db.DB, sub *models.Subscription, nextPullAt time.Time, agreement *Agreement) error {
-	if sub.Status == models.StatusCanceled || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.RailSubscriptionID != agreement.Row.SubscriptionPDA {
+	if sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.RailSubscriptionID != agreement.Row.SubscriptionPDA {
 		return errPullEpisodeOver
 	}
 	// The episode's due: its renewal invoice's next retry, else the period end.
@@ -141,7 +142,7 @@ func pullEpisodeState(ctx context.Context, d *db.DB, sub *models.Subscription, n
 // stands now, a due scheduled change applied, and records it on the claimed
 // operation before anything is signed. Only an attempt with nothing signed, or
 // whose signed transaction reverted or expired unseen, freezes.
-func (h *Handler) freezeAgreement(ctx context.Context, in gen.BillingProviderIntent, p Payload, row *models.SolanaSubscription) (*Agreement, error) {
+func (h *Handler) freezeAgreement(ctx context.Context, in gen.BillingAction, p Payload, row *models.SolanaSubscription) (*Agreement, error) {
 	plan, err := h.resolvePlan(ctx, row)
 	if err != nil {
 		return nil, err
@@ -166,12 +167,16 @@ func (h *Handler) freezeAgreement(ctx context.Context, in gen.BillingProviderInt
 		if err := pullEpisodeState(ctx, d, sub, p.NextPullAt, agreement); err != nil {
 			return err
 		}
-		changed, err := d.Gen(ctx).FreezeSolanaPullAgreement(ctx, gen.FreezeSolanaPullAgreementParams{MerchantID: in.MerchantID, ID: in.ID, Attempts: in.Attempts, Agreement: encoded, Now: h.now()})
+		claimToken, err := intents.ClaimTokenForRow(ctx, in)
+		if err != nil {
+			return err
+		}
+		changed, err := d.Gen(ctx).FreezeSolanaPullAgreement(ctx, gen.FreezeSolanaPullAgreementParams{MerchantID: in.MerchantID, ID: in.ID, Attempts: in.Attempts, ClaimToken: claimToken, Agreement: encoded, Now: h.now()})
 		if err != nil {
 			return err
 		}
 		if changed != 1 {
-			return errors.New("pull claim changed before its agreement froze")
+			return intents.ErrClaimLost
 		}
 		return nil
 	})

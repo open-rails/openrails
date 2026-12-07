@@ -8,6 +8,7 @@
 //	go -C tools run ./contracts proof -ref REV      the migrations build what REV's build
 //	go -C tools run ./contracts sqlc-db             the database sqlc vet prepares against
 //	go -C tools run ./contracts released            the latest release's migrations are unchanged
+//	go -C tools run ./contracts upgrade [-from REV]  the migrations upgrade REV's databases (default: the latest release) to a fresh build's
 //
 // A schema list is read from a disposable server: -dsn (or OPENRAILS_E2E_DSN)
 // names a PostgreSQL 18, -clickhouse a ClickHouse. Without one it is only
@@ -76,8 +77,18 @@ func main() {
 	case "released":
 		flags.Parse(os.Args[1:])
 		err = released(ctx)
+	case "upgrade":
+		from := flags.String("from", "", "revision whose migrations build the databases upgraded (default: the latest release)")
+		dsn := flags.String("dsn", os.Getenv(schemasnapshot.DSNEnv), "disposable PostgreSQL 18 server whose role may create databases")
+		clickHouse := flags.String("clickhouse", "", "disposable ClickHouse server (host:port or clickhouse:// DSN)")
+		dumpCommand := flags.String("pg-dump", "pg_dump", "the pg_dump 18 command, split on spaces; CI runs the server container's")
+		flags.Parse(os.Args[1:])
+		if pgDump = strings.Fields(*dumpCommand); len(pgDump) == 0 {
+			pgDump = []string{"pg_dump"}
+		}
+		err = upgrade(ctx, *from, strings.TrimSpace(*dsn), strings.TrimSpace(*clickHouse))
 	default:
-		err = fmt.Errorf("unknown command %q: contracts, lint, docs, proof, sqlc-db or released", command)
+		err = fmt.Errorf("unknown command %q: contracts, lint, docs, proof, sqlc-db, released or upgrade", command)
 	}
 	if err != nil {
 		fail(err)

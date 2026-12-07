@@ -60,30 +60,32 @@ func SetAllowance(r *httprequest.Request) {
 	r.JSON(http.StatusOK, out)
 }
 
-// ListCustomerAllowances is where ?customer_id= stands on every allowance.
+// ListCustomerAllowances is where {customer_id} stands on every allowance.
 func ListCustomerAllowances(r *httprequest.Request) {
-	var query billing.CustomerAllowanceListParams
-	if !r.BindQuery(&query) {
+	id, ok := customerParam(r)
+	if !ok {
 		return
 	}
-	id := query.CustomerID
-	if id.IsZero() {
-		r.APIError(api.Coded(billing.CodeInvalidCustomerID, "").WithParam("customer_id"))
-		return
-	}
-	if !requireServiceCustomerScope(r, id) {
-		return
-	}
-	listCustomerAllowances(r, billing.CustomerID(id))
+	listCustomerAllowances(r, id)
 }
 
-// ListMyAllowances is where the signed-in customer stands on every allowance.
+// ListMyAllowances is where the signed-in customer stands on every allowance:
+// its own read issues what its credit allowances owe first.
 func ListMyAllowances(r *httprequest.Request) {
 	customer, ok := selfAccountCustomer(r)
 	if !ok {
 		return
 	}
-	listCustomerAllowances(r, customer)
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	out, err := svc.ListMyAllowances(r.Request.Context(), customer)
+	if err != nil {
+		writeRefusal(r, err, "allowance read failed")
+		return
+	}
+	r.SuccessJSON(out)
 }
 
 func listCustomerAllowances(r *httprequest.Request, customer billing.CustomerID) {
@@ -210,9 +212,9 @@ func Consume(r *httprequest.Request) {
 
 // ReverseConsumption reverses a consumption: its units count no more.
 func ReverseConsumption(r *httprequest.Request) {
-	id, err := billing.ParseConsumptionID(r.Param("id"))
+	id, err := billing.ParseReservationID(r.Param("id"))
 	if err != nil || id.IsZero() {
-		r.APIError(api.Coded(billing.CodeInvalidParam, "id must be a consumption id (csm_…)").WithParam("id"))
+		r.APIError(api.Coded(billing.CodeInvalidParam, "id must be a reservation id (rsv_…)").WithParam("id"))
 		return
 	}
 	svc, ok := billingService(r)

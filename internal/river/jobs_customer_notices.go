@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/notice"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 )
 
 // CustomerNoticeWorker tells one fact through its merchant's notice
@@ -49,13 +50,18 @@ func (w *CustomerNoticeWorker) Work(ctx context.Context, job *river.Job[notice.A
 	var cancel *rivertype.JobCancelError
 	var waiting *messages.Waiting
 	switch {
-	case err == nil, errors.As(err, &snooze), errors.As(err, &cancel), errors.Is(err, messages.ErrSendFailed):
+	case err == nil, errors.As(err, &cancel), errors.Is(err, messages.ErrSendFailed):
+		return err
+	case errors.As(err, &snooze):
+		_ = river.RecordOutput(ctx, notificationinbox.WaitState{})
 		return err
 	case errors.As(err, &waiting):
+		_ = river.RecordOutput(ctx, notificationinbox.WaitState{Endpoint: waiting.Endpoint})
 		return river.JobSnooze(min(max(waiting.For, noticeWaitFloor), noticeHoldCap))
 	case !errors.Is(err, messages.ErrHeld) && w.Log != nil:
 		w.Log.WarnContext(ctx, "customer notices: held; tried again", "merchant_id", job.Args.MerchantID, "event_id", job.Args.EventID, "error", err)
 	}
+	_ = river.RecordOutput(ctx, notificationinbox.WaitState{})
 	var held struct {
 		Snoozes int `json:"snoozes"`
 	}

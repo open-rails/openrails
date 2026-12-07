@@ -30,7 +30,9 @@ export function useRemote<T>(
   useEffect(() => {
     const ctl = new AbortController()
     loadRef.current(ctl.signal).then(
-      (data) => setState({ request, data, error: null }),
+      (data) => {
+        if (!ctl.signal.aborted) setState({ request, data, error: null })
+      },
       (err: unknown) => {
         if (!ctl.signal.aborted)
           setState((s) => ({

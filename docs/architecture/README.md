@@ -17,7 +17,7 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 | Payment health | Decline causes and network advice, authorization rates; dispute monitoring and prevention | in [dunning.md](dunning.md), [reporting.md](reporting.md#health-overview) and [refunds.md](refunds.md#dispute-monitoring) |
 | Usage billing | Meters, metered prices, the usage event store, settlement priced on totals, usage invoices in arrears, running charges | [usage-billing.md](usage-billing.md) |
 | Entitlements and allowances | Product keys and access; allowances per window, the balance allowance, spend allowances; views and usage syncs; the Go SDK's entitlement cache and gate | [entitlements.md](entitlements.md) |
-| Wallets, receivables and merchant currencies | Wallet grants: staff grants, packs and top-ups in a merchant's unit, priority and expiry, spending from a wallet; what is owed on usage invoices and its alert; units a merchant defines, bought, given and spent | [credits.md](credits.md) |
+| Wallets, receivables and merchant currencies | Wallet grants: staff grants, packs, top-ups and recurring credit lots, priority and expiry, spending from a wallet; what is owed on usage invoices and its alert; units a merchant defines, bought, given and spent | [credits.md](credits.md) |
 | Payment providers | NMI, Stripe, CCBill, Solana: charges, refunds, provider-run subscriptions, webhook signatures, staying in sync | [payment-providers.md](payment-providers.md) |
 | Cards and payment methods | Card vaults, saved cards, charge agreements, the card-number firewall | [payment-methods.md](payment-methods.md) |
 | Imports | Subscribers from a PSP, legacy billing books | [imports.md](imports.md) |
@@ -28,7 +28,7 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 | Customer notices | Notices to customers through the merchant's destination (an endpoint, the host's publisher or direct email), their keyed fields, per-event settings, ongoing notices | [customer-messages.md](customer-messages.md) |
 | Incidents | Every problem OpenRails sees (orphans, holds, actions) and the notices that tell operators | [incidents.md](incidents.md) |
 | Reporting | The metrics engine and its measures, the dashboard and its health overview | [reporting.md](reporting.md) |
-| UI library | `@openrails/billing-ui`: admin pages and customer self-service | [billing-ui.md](billing-ui.md) |
+| UI libraries | `@openrails/billing-ui` (customer self-service) and `@openrails/billing-admin` (admin pages) | [billing-ui.md](billing-ui.md) |
 | Standalone server | The `openrails` binary, CLI, configuration, the AuthKit control plane, the console | [standalone-server.md](standalone-server.md) |
 
 AuthKit is a library OpenRails uses, not one of its systems: OpenRails does no authentication of its own. Route permissions are OpenRails' own, under guarantee 4.
@@ -39,7 +39,7 @@ Every system keeps these. A page says how, or why one does not apply.
 
 1. **Exactly-once provider calls.** A charge, refund or other change at a payment provider is recorded before it is sent, so a crash or a lost response never repeats it or loses track of it.
 2. **Agreement with providers.** OpenRails' records match the provider's, even when callbacks arrive late, twice or never.
-3. **Exact money.** Amounts are integer micros in the currency's registered scale; each provider receives exactly the value it expects; money never mixes currencies.
+3. **Exact money.** Amounts are integer micros in the currency's registered scale inside PostgreSQL, ClickHouse and Go arithmetic, and exact major-unit base-10 decimal strings (`catalog.Decimal`) on the HTTP wire, webhooks and Go SDK; each provider receives exactly the value it expects; money never mixes currencies.
 4. **Access control and tenant isolation.** Every route declares its tier and permission, and the gate fails closed: the route catalog refuses a merchant or application route without its permission pair, `Mount` fails a route whose permissions the Authenticator does not know, and a scenario generated from the catalog refuses every route to a credential lacking its permission. A merchant route acts on the one merchant its credential is bound to, a customer route only as the signed-in customer, and every tenant query names its merchant.
 5. **Contracts match the code.** The Go API, HTTP routes and schema snapshots in `api/` are regenerated with every change, and the in-process and remote clients answer alike. Before v1.0.0 any of them may change; from v1.0.0 they change only by adding to them ([compatibility](../../compatibility/README.md)).
 6. **Data lifecycle.** Every table has a retention class saying how its rows leave it: permanent (never), rows (deleted past an age) or state (gone when the thing is). The class is stated in the table's comment and `internal/retention`. Schema migrations themselves are migratekit's (`internal/migrate`).

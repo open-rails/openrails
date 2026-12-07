@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
@@ -91,7 +92,7 @@ func TestPSPReconcile(t *testing.T) {
 		require.False(t, gold.Provider.Retired, "an implausible roster flags no bound plan")
 		recs := iw.records(t, first.ID)
 		for _, s := range schedules {
-			require.Equal(t, billing.PSPImportRead, recs[s].State, "an implausible roster takes no record into its import")
+			require.Equal(t, billing.PSPImportRead, recs[s].Status, "an implausible roster takes no record into its import")
 		}
 	})
 
@@ -103,7 +104,7 @@ func TestPSPReconcile(t *testing.T) {
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: member.Customer})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "the pull recorded the provider's charge")
-		for _, state := range []billing.IncidentState{billing.IncidentOpen, billing.IncidentResolved, billing.IncidentDismissed} {
+		for _, state := range []billing.IncidentStatus{billing.IncidentOpen, billing.IncidentResolved, billing.IncidentDismissed} {
 			require.Empty(t, incidentsOf(t, a.alpha, incidents.PullChargeMissing, "", state), "no %s incident records the charge it applied", state)
 		}
 		// Read again, it stays applied and raises nothing.
@@ -134,7 +135,7 @@ func TestPSPReconcile(t *testing.T) {
 
 		// An API key acts on no incident and applies nothing: a person does.
 		key := iw.alphaKey.Secret
-		for _, path := range []string{"/v1/merchant/incidents/" + billing.IncidentID(uuid.New()).String() + "/actions/refund_charge", "/v1/merchant/psp-imports/" + imp.ID.String() + "/apply"} {
+		for _, path := range []string{"/v1/incidents/" + billing.IncidentID(uuid.New()).String() + "/actions/refund_charge", "/v1/psp-imports/" + imp.ID.String() + "/apply"} {
 			status, raw := iw.request(t, http.MethodPost, path, key, map[string]any{"reason": "automation"}, map[string]string{"Idempotency-Key": "key-" + path})
 			require.Equal(t, http.StatusForbidden, status, "%s: %s", path, raw)
 			require.Contains(t, string(raw), billing.CodePersonRequired)
@@ -153,13 +154,13 @@ func TestPSPReconcile(t *testing.T) {
 		require.Equal(t, billing.PSPImportPulling, busy.Status)
 		iw.nmi.QueryUnavailable(false)
 		iw.await(t, busy.ID, billing.PSPImportPulled)
-		status, raw := iw.request(t, http.MethodPost, "/v1/merchant/psp-imports/"+busy.ID.String()+"/apply", iw.aliceToken, nil)
+		status, raw := iw.request(t, http.MethodPost, "/v1/psp-imports/"+busy.ID.String()+"/apply", iw.aliceToken, nil)
 		require.Equal(t, http.StatusAccepted, status, "a person applies: %s", raw)
 		iw.await(t, busy.ID, billing.PSPImportApplied)
 
-		status, _ = iw.request(t, http.MethodPost, "/v1/merchant/psps/refresh", iw.aliceToken, nil)
+		status, _ = iw.request(t, http.MethodPost, "/v1/psps/refresh", iw.aliceToken, nil)
 		require.Equal(t, http.StatusMethodNotAllowed, status, "no refresh route: the pull is a PSP import (/psps/{id} takes no POST)")
-		require.Equal(t, billing.PSPImportRead, iw.records(t, busy.ID)[alice].State, "what a read settled stays settled")
+		require.Equal(t, billing.PSPImportRead, iw.records(t, busy.ID)[alice].Status, "what a read settled stays settled")
 		require.Len(t, iw.subscriptions(t, customerOf(iw.alice)), 1, "nothing lands twice")
 	})
 
@@ -275,7 +276,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:read"}})
 		require.NoError(t, err)
 		start := a.clock.Now().UTC().Truncate(time.Microsecond)
-		native, err := a.alpha.Access().Grant(t.Context(), "native-staff", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonStaff}})
+		native, err := a.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonStaff}}, openrails.WithIdempotencyKey("native-staff"))
 		require.NoError(t, err)
 		require.Len(t, native, 1)
 		database, err := producerDB(a.pool, a.schema)
@@ -354,7 +355,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		require.Equal(t, []string{other.SourceID}, res.Imported)
 		require.Equal(t, before, state(false))
 		// One refused source must not roll back a subscription or another comp.
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "recurring-comp", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(int64(1_000_000)), Currency: "USD", BillingIntervalHours: ptr(24 * 30)})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "recurring-comp", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(decUSD(1_000_000)), Currency: "USD", BillingIntervalHours: ptr(24 * 30)})
 		require.NoError(t, err)
 		valid = decl
 		valid.SourceID = "a-valid-comp"

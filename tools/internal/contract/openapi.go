@@ -90,6 +90,8 @@ func (m *model) schema(t reflect.Type) *obj {
 			return newObj("type", "string", "enum", values)
 		}
 		return newObj("type", "string")
+	case kindDecimal:
+		return newObj("type", "string", "pattern", `^-?(0|[1-9]\d*)(\.\d+)?$`)
 	case kindInteger:
 		return newObj("type", "integer")
 	case kindNumber:
@@ -112,9 +114,10 @@ func (m *model) schema(t reflect.Type) *obj {
 		return newObj("type", "object",
 			"properties", newObj(
 				"data", newObj("type", "array", "items", m.schema(pageItem(t))),
+				"has_more", newObj("type", "boolean"),
 				"next_cursor", newObj("type", []string{"string", "null"}),
 			),
-			"required", []string{"data", "next_cursor"})
+			"required", []string{"data", "has_more", "next_cursor"})
 	}
 	return newObj("$ref", "#/components/schemas/"+m.names[t])
 }
@@ -216,7 +219,7 @@ func (m *model) operation(r routes.Route) *obj {
 		param.set("schema", schema)
 		params = append(params, param)
 	}
-	if r.Staff() || r.Auth == routes.AuthApplication || r.Auth == routes.AuthSignedIn {
+	if (r.Staff() && r.Auth != routes.AuthRoot) || r.Auth == routes.AuthApplication || r.Auth == routes.AuthSignedIn {
 		params = append(params, newObj("name", merchant.ExpectedHeader, "in", "header",
 			"description", "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
 			"schema", newObj("type", "string", "format", "uuid")))
@@ -301,6 +304,25 @@ func (m *model) operation(r routes.Route) *obj {
 	return op
 }
 
+func (m *model) errorSchema() *obj {
+	o := m.objects[m.names[reflect.TypeFor[billing.ErrorDetails]()]]
+	s := m.objectSchema(o)
+	s.set("description", "code is stable and listed in x-openrails-error-codes; type and status follow from it; message is diagnostic and not contract.")
+	props, _ := s.vals["properties"].(*obj)
+	descriptions := map[string]string{
+		"metadata":         "An operation's typed members are its x-openrails-error-metadata.",
+		"invoice":          "The invoice a failed payment left open (402 card_error).",
+		"checkout_session": "The checkout session a failed payment left open (402 card_error).",
+		"catalog_receipt":  "A catalog application some of whose objects did not apply (catalog_apply_failed): failed names them beside what did.",
+	}
+	for name, desc := range descriptions {
+		if prop, ok := props.vals[name].(*obj); ok {
+			prop.set("description", desc)
+		}
+	}
+	return s
+}
+
 func (m *model) openAPI() ([]byte, error) {
 	schemas := newObj()
 	for _, o := range m.sortedObjects() {
@@ -309,18 +331,7 @@ func (m *model) openAPI() ([]byte, error) {
 	schemas.set("ErrorEnvelope", newObj("type", "object",
 		"properties", newObj("error", newObj("$ref", "#/components/schemas/Error")),
 		"required", []string{"error"}))
-	schemas.set("Error", newObj("type", "object",
-		"description", "code is stable and listed in x-openrails-error-codes; type and status follow from it; message is diagnostic and not contract.",
-		"properties", newObj(
-			"type", newObj("type", "string"),
-			"code", newObj("type", "string"),
-			"message", newObj("type", "string"),
-			"request_id", newObj("type", "string"),
-			"param", newObj("type", "string"),
-			"metadata", newObj("type", "object", "description", "An operation's typed members are its x-openrails-error-metadata."),
-			"invoice", newObj("$ref", "#/components/schemas/Invoice", "description", "The invoice a failed payment left open (402 card_error)."),
-		),
-		"required", []string{"type", "code", "message"}))
+	schemas.set("Error", m.errorSchema())
 
 	paths := newObj()
 	for _, r := range m.routes {

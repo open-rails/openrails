@@ -20,5 +20,11 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["vite.config.ts", "playwright.config.ts", "critical"]
+  "include": [
+    "vite.config.ts",
+    "dev-proxy.ts",
+    "dev-proxy.test.ts",
+    "playwright.config.ts",
+    "critical"
+  ]
 }

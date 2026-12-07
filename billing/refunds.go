@@ -1,5 +1,7 @@
 package billing
 
+import "github.com/open-rails/openrails/catalog"
+
 var (
 	// ErrRefundRailUnavailable: the payment's rail cannot currently accept a
 	// refund (account not armed or not configured). Nothing was reserved.
@@ -26,8 +28,10 @@ const (
 )
 
 // RefundPaymentParams refunds one charge. Exactly one of Amount (native units
-// at the payment currency's scale) or Full is required. RevokeAccess removes only access funded by this payment, in the refund's
-// transaction; newer paid periods are preserved. A refund never cancels a
+// at the payment currency's scale) or Full is required. A refund that brings
+// the payment's refunds to all it took revokes the access this payment
+// funded, in the refund's transaction, unless KeepAccess; newer paid periods
+// are preserved, and a partial refund keeps access. A refund never cancels a
 // subscription: renewal stays scheduled, and cancelling is its own action.
 // If seat or plan changes make the funding ambiguous, the refund completes
 // and a merchant finding requests review while access stays intact.
@@ -36,9 +40,9 @@ const (
 // Reason is the merchant's own words; RefundReason the kind of refund, for
 // reporting refunds by reason (default requested_by_customer).
 type RefundPaymentParams struct {
-	Amount       int64        `json:"amount,omitempty,string"`
-	Full         bool         `json:"full,omitempty"`
-	Reason       string       `json:"reason,omitempty"`
-	RefundReason RefundReason `json:"refund_reason,omitempty"`
-	RevokeAccess bool         `json:"revoke_access,omitempty"`
+	Amount       catalog.Decimal `json:"amount,omitempty"`
+	Full         bool            `json:"full,omitempty"`
+	Reason       string          `json:"reason,omitempty"`
+	RefundReason RefundReason    `json:"refund_reason,omitempty"`
+	KeepAccess   bool            `json:"keep_access,omitempty"`
 }

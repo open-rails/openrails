@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -43,7 +42,7 @@ func NewStripeResumeHandler(d *db.DB, rails railresolve.Source, clients *stripea
 func (h *StripeResumeHandler) Type() string                         { return intents.TypeStripeResumeSubscription }
 func (h *StripeResumeHandler) Backoff(attempts int32) time.Duration { return h.Policy.Delay(attempts) }
 
-func (h *StripeResumeHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *StripeResumeHandler) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -51,14 +50,14 @@ func (h *StripeResumeHandler) CheckRelevance(ctx context.Context, intent gen.Bil
 		}
 		return intents.Relevance{}, err
 	}
-	if sub.Status == models.StatusCanceled {
+	if sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd {
 		return intents.SupersededBy("subscription canceled again"), nil
 	}
 	return awaitEarlierStripeWrite(ctx, h.DB, intent, h.Clock)
 }
 
-func (h *StripeResumeHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
-	_, key, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails)
+func (h *StripeResumeHandler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
+	_, key, err := RequireStripeSecretKey(ctx, h.Rails)
 	if err != nil {
 		return intents.ParkedBeforeEffect("stripe not configured: " + err.Error())
 	}
@@ -101,8 +100,8 @@ func (h *StripeResumeHandler) Execute(ctx context.Context, intent gen.BillingPro
 
 // Verify reads: billing on is success; still set to cancel means the resume
 // did not apply and may be retried.
-func (h *StripeResumeHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
-	_, key, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails)
+func (h *StripeResumeHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
+	_, key, err := RequireStripeSecretKey(ctx, h.Rails)
 	if err != nil {
 		return intents.Ambiguous("stripe not configured; cannot verify: " + err.Error())
 	}
@@ -131,7 +130,7 @@ const stripeInvoiceWait = time.Minute
 // awaitEarlierStripeWrite keeps a Stripe cancel or resume unattempted while
 // one of the same subscription committed before it is in flight or
 // unresolved, so they reach Stripe in the order they were committed.
-func awaitEarlierStripeWrite(ctx context.Context, d *db.DB, intent gen.BillingProviderIntent, clock clockwork.Clock) (intents.Relevance, error) {
+func awaitEarlierStripeWrite(ctx context.Context, d *db.DB, intent gen.BillingAction, clock clockwork.Clock) (intents.Relevance, error) {
 	if intent.SubscriptionID == nil {
 		return intents.StillRelevant(), nil
 	}
@@ -149,7 +148,7 @@ func awaitEarlierStripeWrite(ctx context.Context, d *db.DB, intent gen.BillingPr
 
 // stripeResumeSettled is what a read alone answers: Stripe bills the
 // subscription on (resumed), or ended it (nothing to resume).
-func stripeResumeSettled(psid string, rec subscriptions.StripeLivenessRecord) (intents.Outcome, bool) {
+func stripeResumeSettled(psid string, rec StripeLivenessRecord) (intents.Outcome, bool) {
 	switch {
 	case !rec.Found, rec.Status == "canceled", rec.Status == "incomplete_expired":
 		return intents.TerminalWithEvidence("stripe ended the subscription; nothing to resume", map[string]any{"rail_subscription_id": psid, "stripe_status": rec.Status, "found": rec.Found}), true

@@ -15,6 +15,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -32,7 +33,7 @@ func pagedNMIAccount(t *testing.T) (*authorityWorld, *nmiJournal, *providerLedge
 		t.Cleanup(transport.CloseIdleConnections)
 		w.deps.StripeTransport = loopbackWire{target: target, wire: transport}
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs["stripe"] = openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()
+		m.PSPs["stripe"] = embedded.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
@@ -55,9 +56,9 @@ func pagedNMIAccount(t *testing.T) (*authorityWorld, *nmiJournal, *providerLedge
 func TestPageCollectors(t *testing.T) {
 	t.Run("OR-J16-S217/a-bank-debit-on-an-invoices-stripe-page-holds-it-past-its-deadline-and-its-scheduled-charge-sends-nothing", func(t *testing.T) {
 		a, gateway, pages, customer := pagedNMIAccount(t)
-		report := oneOffPrice(t, a, "debit-report", 25_000_000, nil)
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "debit-report", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: report}},
-			CollectionMethod: billing.CollectChargeAutomatically})
+		report := oneOffPrice(t, a, "debit-report", amount("25 USD"), nil)
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: report}},
+			CollectionMethod: billing.CollectChargeAutomatically}, openrails.WithIdempotencyKey("debit-report"))
 		require.NoError(t, err)
 		// The customer pays on the invoice's Stripe page with a bank debit:
 		// Stripe completes the page and processes the payment for days.
@@ -84,7 +85,7 @@ func TestPageCollectors(t *testing.T) {
 		_, err = pages.core.CompleteCheckoutSessionPending(t.Context(), page)
 		require.ErrorIs(t, err, stripemock.ErrNoWebhook)
 		deliver("checkout.session.completed")
-		fleet := passlessFleet(t, a.world)
+		fleet := quietFleet(t, a.world)
 		sent := len(gateway.core.Attempts())
 		// While the page may still be paid, the invoice's scheduled charge
 		// sends nothing.
@@ -113,7 +114,7 @@ func TestPageCollectors(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, payment.Rail)
 		require.Equal(t, billing.RailStripe, *payment.Rail)
-		require.EqualValues(t, 25_000_000, payment.Amount)
+		require.Equal(t, decUSD(25_000_000), payment.Amount)
 		require.True(t, entitled(t, a.alpha, customer, "debit-report:owned"))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Len(t, gateway.core.Attempts(), sent, "the card is never charged")

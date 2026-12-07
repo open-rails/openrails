@@ -11,8 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	striperail "github.com/open-rails/openrails/internal/rails/stripe"
@@ -65,7 +65,7 @@ func TestStripeWebhookDatabase(t *testing.T) {
 			w.cfg.PublicURL = "https://billing-other-deployment.example.test"
 			w.deps.StripeTransport = a.deps.StripeTransport
 			alpha := cfgMerchant(w.cfg, "alpha")
-			alpha.PSPs = billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical",
+			alpha.PSPs = billing.PSPs{"stripe": embedded.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical",
 				WebhookSigningSecret: "whsec_other_deployment", PublishableKey: "pk_test_critical"}.PSPConfig()}
 			setCfgMerchant(&w.cfg, "alpha", alpha)
 		})
@@ -99,10 +99,7 @@ func TestStripeWebhookDatabase(t *testing.T) {
 		source, p := newPaymentWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
 		url := stripeWebhookBase + "/v1/webhooks/stripe/acct_e2e"
 		id := p.core.SeedWebhookEndpoint("acct_e2e", url, stripeapi.APIVersion, striperail.HandledStripeEventTypes)
-		fleet := hostFleet(t, source.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, source.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, source.world)
 		runRegistered(t, fleet, "openrails.stripe_webhook_reconcile", 1)
 		eventually(t, func() bool {
 			endpoints := p.core.WebhookEndpoints("acct_e2e")
@@ -123,10 +120,12 @@ func TestStripeWebhookDatabase(t *testing.T) {
 		require.NoError(t, target.engine.Close(t.Context()))
 		cfg := target.cfg
 		cfg.Merchants = slices.Clone(target.cfg.Merchants)
-		setCfgMerchant(&cfg, "restored-source", billing.MerchantDeclaration{Issuer: alphaSite, MerchantDocument: billing.MerchantDocument{DisplayName: "Restored",
-			PSPs: billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical",
-				WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}}})
-		target.engine, err = openrails.New(t.Context(), cfg, target.deps)
+		declaration := restoredDeclaration(source.world)
+		declaration.Issuer = alphaSite
+		declaration.PSPs = billing.PSPs{"stripe": embedded.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical",
+			WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
+		setCfgMerchant(&cfg, "restored-source", declaration)
+		target.engine, err = embedded.New(t.Context(), cfg, target.deps)
 		require.NoError(t, err)
 		client, err = target.engine.Merchant(source.alpha.MerchantID())
 		require.NoError(t, err)

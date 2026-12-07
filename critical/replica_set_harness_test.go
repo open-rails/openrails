@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	riverhelpers "github.com/open-rails/helpers/river"
-	"github.com/open-rails/openrails"
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -28,7 +28,7 @@ const queueBilling = "billing"
 // engineRiver binds e's own River client, unstarted, with adjust applied to
 // its config first: the client every replica on the database works the one
 // queue with. Start starts it; cleanup stops it within 10 seconds.
-func engineRiver(t *testing.T, e *openrails.Engine, adjust ...func(*river.Config)) *river.Client[pgx.Tx] {
+func engineRiver(t *testing.T, e *embedded.Engine, adjust ...func(*river.Config)) *river.Client[pgx.Tx] {
 	t.Helper()
 	rt := engine.Graph(e).Runtime
 	var clock rivertype.TimeGenerator
@@ -74,7 +74,7 @@ type replicaSet struct {
 // replica is one host app's engine, its OpenRails River client and its own
 // host River.
 type replica struct {
-	engine     *openrails.Engine
+	engine     *embedded.Engine
 	river      *river.Client[pgx.Tx]
 	host       *river.Client[pgx.Tx]
 	hostSchema string
@@ -84,7 +84,7 @@ type replica struct {
 
 // newReplicaSet builds n replicas on w's database. configure adjusts each
 // further replica's Config and Deps (i from 1); nil runs them as the world's.
-func newReplicaSet(t *testing.T, w *world, n int, configure func(i int, cfg *openrails.Config, deps *openrails.Deps)) *replicaSet {
+func newReplicaSet(t *testing.T, w *world, n int, configure func(i int, cfg *embedded.Config, deps *embedded.Deps)) *replicaSet {
 	t.Helper()
 	s := &replicaSet{w: w}
 	for i := range n {
@@ -96,7 +96,7 @@ func newReplicaSet(t *testing.T, w *world, n int, configure func(i int, cfg *ope
 				configure(i, &cfg, &deps)
 			}
 			var err error
-			e, err = openrails.New(t.Context(), cfg, deps)
+			e, err = embedded.New(t.Context(), cfg, deps)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, e.Close(context.Background())) })
 		}
@@ -127,7 +127,7 @@ func (s *replicaSet) start(t *testing.T, quiet bool, adjust ...func(*river.Confi
 }
 
 // mount serves each replica's routes on its own server.
-func (s *replicaSet) mount(t *testing.T, routes openrails.Routes) {
+func (s *replicaSet) mount(t *testing.T, routes embedded.Routes) {
 	t.Helper()
 	for _, r := range s.replicas {
 		mux := http.NewServeMux()
@@ -206,7 +206,7 @@ func (s *replicaSet) awaitFinal(t *testing.T, id int64) *rivertype.JobRow {
 // advancing a scenario's business clock does not.
 func lapseClaims(t *testing.T, w *world) {
 	t.Helper()
-	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
 		" SET lease_expires_at = now() - interval '1 second' WHERE status = 'in_flight' AND lease_expires_at > now()")
 	require.NoError(t, err)
 }

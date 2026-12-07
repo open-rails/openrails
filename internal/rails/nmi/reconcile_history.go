@@ -30,8 +30,8 @@ import (
 
 const (
 	// nmiHistoryWindow is one history read: NMI's transaction search over a
-	// month of last changes, paged a thousand at a time.
-	nmiHistoryWindow = 30 * 24 * time.Hour
+	// week of last changes, paged a thousand at a time.
+	nmiHistoryWindow = 7 * 24 * time.Hour
 	// nmiHistoryRunWindows bounds the windows one run reads.
 	nmiHistoryRunWindows = 12
 )

@@ -45,7 +45,7 @@ func UpdatePaymentMethod(r *httprequest.Request) {
 			return
 		}
 	}
-	if refuseCardNumber(r, body) || !cardFieldAdmitted(r, false) {
+	if refuseCardNumber(r, body) || !cardTransportAdmitted(r) {
 		return
 	}
 	customer, _ := billing.ParseCustomerID(user.ID)

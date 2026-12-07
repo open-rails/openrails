@@ -131,6 +131,11 @@ func WriteIDs(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []u
 // Changed records what one write changed: old is the row before it, nil for
 // an insert; s is the row it wrote.
 func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
+	if old == nil || primaryItemFieldsDiffer(old, s) {
+		if err := syncPrimaryItem(ctx, q, s); err != nil {
+			return err
+		}
+	}
 	if err := statusTransition(ctx, q, old, s, by); err != nil {
 		return err
 	}
@@ -156,6 +161,9 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	if err := mrrhistory.Record(ctx, q, old, s, mrrhistory.Who{Origin: by.Origin, Actor: by.Actor, Reason: by.CancelReason}); err != nil {
 		return err
 	}
+	if err := recordHostEvents(ctx, q, old, s); err != nil {
+		return err
+	}
 	if old == nil {
 		return nil
 	}
@@ -164,7 +172,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 			return err
 		}
 	}
-	if old.Status != s.Status || !sameTime(old.DeletedAt, s.DeletedAt) {
+	if old.Status != s.Status || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.DeletedAt, s.DeletedAt) {
 		if err := voidEndedRenewals(ctx, q, *s); err != nil {
 			return err
 		}
@@ -172,14 +180,15 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	return repointRenewals(ctx, q, *old, *s)
 }
 
-// statusTransition records a status or paid-period change, and an insert.
+// statusTransition records a status, period-end cancel, or paid-period change,
+// and an insert.
 func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
 	p := change(s, "status", by)
 	p.ToStatus, p.CancelType, p.ToCurrentPeriodEndsAt = &s.Status, s.CancelType, s.CurrentPeriodEndsAt
 	switch {
 	case old == nil:
 		p.Decision = text("created")
-	case old.Status != s.Status || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt):
+	case old.Status != s.Status || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt):
 		p.FromStatus, p.FromCurrentPeriodEndsAt = &old.Status, old.CurrentPeriodEndsAt
 	default:
 		return nil
@@ -228,10 +237,10 @@ func change(s *gen.BillingSubscription, kind string, by Attribution) gen.InsertS
 // is the weakest evidence. Its provider's own end takes it in the same write
 // (subscriptions.SubscriptionRepo.UpdateAt).
 func dropPendingImportEnd(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
-	if old == nil || by.ProviderEnd || s.Status != "canceled" || s.CancelType == nil || !models.CancelType(*s.CancelType).Reasoned() {
+	if old == nil || by.ProviderEnd || (s.Status != "canceled" && !s.CancelAtPeriodEnd) || s.CancelType == nil || !models.CancelType(*s.CancelType).Reasoned() {
 		return nil
 	}
-	if old.Status == s.Status && sameText(old.CancelType, s.CancelType) {
+	if old.Status == s.Status && old.CancelAtPeriodEnd == s.CancelAtPeriodEnd && sameText(old.CancelType, s.CancelType) {
 		return nil
 	}
 	if err := q.DropPendingImportEnd(ctx, gen.DropPendingImportEndParams{MerchantID: s.MerchantID, SubscriptionID: s.ID}); err != nil {
@@ -256,10 +265,11 @@ func verification(ctx context.Context, q *gen.Queries, s *gen.BillingSubscriptio
 // storedCardCheck makes the card a live subscription renews on due for a
 // check when its renewal, status, card or deletion changed.
 func storedCardCheck(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription) error {
-	if s.DeletedAt != nil || s.CurrentPeriodEndsAt == nil || (s.Status != "active" && s.Status != "past_due" && s.Status != "awaiting_method") {
+	if s.DeletedAt != nil || s.CurrentPeriodEndsAt == nil || s.CancelAtPeriodEnd || (s.Status != "active" && s.Status != "past_due" && s.Status != "awaiting_method") {
 		return nil
 	}
 	if old != nil && sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt) && old.Status == s.Status &&
+		old.CancelAtPeriodEnd == s.CancelAtPeriodEnd &&
 		sameID(old.PaymentMethodID, s.PaymentMethodID) && sameTime(old.DeletedAt, s.DeletedAt) {
 		return nil
 	}
@@ -328,6 +338,42 @@ func sameInt(a, b *int32) bool {
 		return a == nil && b == nil
 	}
 	return *a == *b
+}
+
+func primaryItemFieldsDiffer(o, n *gen.BillingSubscription) bool {
+	return o.ProductID != n.ProductID ||
+		!sameID(o.PriceID, n.PriceID) ||
+		!sameText(o.TierGroup, n.TierGroup) ||
+		!sameInt(o.Quantity, n.Quantity) ||
+		!sameInt(o.AccessDurationHoursSnapshot, n.AccessDurationHoursSnapshot) ||
+		o.ProviderAccessDefaultSnapshot != n.ProviderAccessDefaultSnapshot ||
+		!sameID(o.PendingPriceID, n.PendingPriceID) ||
+		!sameInt(o.PendingQuantity, n.PendingQuantity) ||
+		!sameTime(o.PendingEffectiveAt, n.PendingEffectiveAt) ||
+		!sameTime(o.PendingAt, n.PendingAt)
+}
+
+func syncPrimaryItem(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription) error {
+	if _, err := q.UpsertPrimarySubscriptionItem(ctx, gen.UpsertPrimarySubscriptionItemParams{
+		MerchantID:                    s.MerchantID,
+		SubscriptionID:                s.ID,
+		CustomerID:                    s.CustomerID,
+		ProductID:                     s.ProductID,
+		PriceID:                       s.PriceID,
+		TierGroup:                     s.TierGroup,
+		Quantity:                      s.Quantity,
+		AccessDurationHoursSnapshot:   s.AccessDurationHoursSnapshot,
+		ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
+		PendingPriceID:                s.PendingPriceID,
+		PendingQuantity:               s.PendingQuantity,
+		PendingEffectiveAt:            s.PendingEffectiveAt,
+		PendingAt:                     s.PendingAt,
+		CreatedAt:                     s.CreatedAt,
+		UpdatedAt:                     s.UpdatedAt,
+	}); err != nil {
+		return fmt.Errorf("sync primary subscription item for %s: %w", s.ID, err)
+	}
+	return nil
 }
 
 func sortedUnique(ids []uuid.UUID) []uuid.UUID {

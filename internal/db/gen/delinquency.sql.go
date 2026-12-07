@@ -12,6 +12,52 @@ import (
 	"github.com/google/uuid"
 )
 
+const listCustomerDelinquencyTerms = `-- name: ListCustomerDelinquencyTerms :many
+SELECT customer_id, currency, delinquency_grace_days, delinquency_floor
+FROM billing.receivables
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+  AND (delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL)
+ORDER BY customer_id, currency
+`
+
+type ListCustomerDelinquencyTermsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomerDelinquencyTermsRow struct {
+	CustomerID           uuid.UUID
+	Currency             string
+	DelinquencyGraceDays *int32
+	DelinquencyFloor     *int64
+}
+
+// The named customers' own delinquency grace and floor, by currency.
+func (q *Queries) ListCustomerDelinquencyTerms(ctx context.Context, arg ListCustomerDelinquencyTermsParams) ([]ListCustomerDelinquencyTermsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerDelinquencyTerms, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerDelinquencyTermsRow
+	for rows.Next() {
+		var i ListCustomerDelinquencyTermsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.DelinquencyGraceDays,
+			&i.DelinquencyFloor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustomerOverdueUsageInvoices = `-- name: ListCustomerOverdueUsageInvoices :many
 
 SELECT o.id, o.due_at::timestamptz AS due_at, (o.total - o.amount_paid)::bigint AS due, o.status, o.created_at
@@ -74,56 +120,6 @@ func (q *Queries) ListCustomerOverdueUsageInvoices(ctx context.Context, arg List
 	return items, nil
 }
 
-const listCustomerPolicyInputs = `-- name: ListCustomerPolicyInputs :many
-SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, a.assigned_tier, a.earned_tier,
-    (a.earned_tier IS NULL AND a.tier_next_at IS NOT NULL)::boolean AS tier_waiting
-FROM unnest($1::uuid[], $2::text[]) AS k (customer_id, currency)
-JOIN billing.customers c ON c.merchant_id = $3::uuid AND c.id = k.customer_id
-LEFT JOIN billing.receivables a ON a.merchant_id = c.merchant_id AND a.customer_id = c.id AND a.currency = k.currency
-`
-
-type ListCustomerPolicyInputsParams struct {
-	CustomerIds []uuid.UUID
-	Currencies  []string
-	MerchantID  uuid.UUID
-}
-
-type ListCustomerPolicyInputsRow struct {
-	CustomerID   uuid.UUID
-	Currency     string
-	AssignedTier *string
-	EarnedTier   *string
-	TierWaiting  bool
-}
-
-// What sets each named customer's billing policy in its currency, settings
-// or not: its tiers.
-func (q *Queries) ListCustomerPolicyInputs(ctx context.Context, arg ListCustomerPolicyInputsParams) ([]ListCustomerPolicyInputsRow, error) {
-	rows, err := q.db.Query(ctx, listCustomerPolicyInputs, arg.CustomerIds, arg.Currencies, arg.MerchantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListCustomerPolicyInputsRow
-	for rows.Next() {
-		var i ListCustomerPolicyInputsRow
-		if err := rows.Scan(
-			&i.CustomerID,
-			&i.Currency,
-			&i.AssignedTier,
-			&i.EarnedTier,
-			&i.TierWaiting,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listDelinquencyCandidates = `-- name: ListDelinquencyCandidates :many
 SELECT DISTINCT o.customer_id, o.currency
 FROM unnest($1::timestamptz[], $2::timestamptz[]) AS w (lo, hi)
@@ -161,6 +157,34 @@ func (q *Queries) ListDelinquencyCandidates(ctx context.Context, arg ListDelinqu
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDelinquencyGraceDays = `-- name: ListDelinquencyGraceDays :many
+SELECT DISTINCT delinquency_grace_days::int AS grace_days
+FROM billing.receivables
+WHERE merchant_id = $1::uuid AND delinquency_grace_days IS NOT NULL
+ORDER BY 1
+`
+
+// Every grace a customer of the merchant has of its own.
+func (q *Queries) ListDelinquencyGraceDays(ctx context.Context, merchantID uuid.UUID) ([]int32, error) {
+	rows, err := q.db.Query(ctx, listDelinquencyGraceDays, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int32
+	for rows.Next() {
+		var grace_days int32
+		if err := rows.Scan(&grace_days); err != nil {
+			return nil, err
+		}
+		items = append(items, grace_days)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

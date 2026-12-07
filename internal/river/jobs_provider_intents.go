@@ -2,6 +2,8 @@ package riverjobs
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -36,12 +38,39 @@ type ProviderOperationWorker struct {
 	// card-abuse accounting every executor uses. Each job runs a copy that
 	// carries its own successor hook.
 	Runner *intents.Runner
-	Log    *slog.Logger
+	// MaxInFlightPerPSP is a soft multi-replica concurrency cap on in_flight
+	// actions per (merchant, psp), checked via CountInFlightActionsByPSP before
+	// ClaimDueByID. Because the count and claim are separate transactions,
+	// concurrent workers waking simultaneously may briefly overshoot the cap by
+	// a small delta without correctness impact. Zero defaults to
+	// DefaultMaxInFlightPerPSP; negative disables the cap.
+	MaxInFlightPerPSP int
+	Log               *slog.Logger
 }
 
 func (ProviderOperationWorker) Kind() string { return jobargs.KindProviderOperation }
 
-const operationInfrastructureRetry = time.Minute
+const (
+	operationInfrastructureRetry = time.Minute
+	// DefaultMaxInFlightPerPSP is the default multi-replica per-PSP in_flight
+	// cap enforced before ClaimDueByID.
+	DefaultMaxInFlightPerPSP = 3
+	pspCapBaseSnooze         = 2 * time.Second
+	pspCapJitterMax          = time.Second
+)
+
+func (w ProviderOperationWorker) maxInFlightPerPSP() int {
+	if w.MaxInFlightPerPSP == 0 {
+		return DefaultMaxInFlightPerPSP
+	}
+	return w.MaxInFlightPerPSP
+}
+
+func pspCapSnooze() time.Duration {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return pspCapBaseSnooze + time.Duration(binary.LittleEndian.Uint32(b[:]))%pspCapJitterMax
+}
 
 // unresolvedNoted is each operation's unresolved cause last logged.
 var unresolvedNoted logx.States
@@ -113,6 +142,18 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[jobarg
 		}
 		switch row.Status {
 		case intents.StatusPending, intents.StatusFailedRetryable:
+			if row.PspID != nil {
+				if cap := w.maxInFlightPerPSP(); cap > 0 {
+					inFlight, cerr := store.CountInFlightByPSP(ctx, *row.PspID)
+					if cerr != nil {
+						return cerr
+					}
+					if inFlight >= int64(cap) {
+						delay = pspCapSnooze()
+						return nil
+					}
+				}
+			}
 			row, err = runner.ExecuteDueByID(ctx, row.ID)
 		case intents.StatusUnknownNeedsVerify:
 			row, err = runner.VerifyByID(ctx, row.ID)
@@ -175,7 +216,7 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[jobarg
 // window ends, on business time. Without a window, or request-only, it has
 // no wake of its own (intents.Store.Block): the hold's release wakes it, and
 // this wake is done.
-func heldWake(row gen.BillingProviderIntent, now time.Time) (time.Duration, bool) {
+func heldWake(row gen.BillingAction, now time.Time) (time.Duration, bool) {
 	if row.ExpiresAt == nil || !row.ExpiresAt.After(now) || intents.ManualPaymentMethodDelete(row) {
 		return 0, true
 	}
@@ -185,7 +226,7 @@ func heldWake(row gen.BillingProviderIntent, now time.Time) (time.Duration, bool
 // operationWait is how long row's operation waits: until its next attempt,
 // on business time, and while a lease holds it (an executor's, or on a
 // pending one a producer's), on the database's clock.
-func operationWait(ctx context.Context, store *intents.Store, row gen.BillingProviderIntent, now time.Time) (time.Duration, error) {
+func operationWait(ctx context.Context, store *intents.Store, row gen.BillingAction, now time.Time) (time.Duration, error) {
 	wait := row.NextAttemptAt.Sub(now)
 	if row.Status == intents.StatusInFlight {
 		wait = 0

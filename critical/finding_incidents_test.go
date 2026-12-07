@@ -103,7 +103,7 @@ func TestFindingIncidents(t *testing.T) {
 		// Raised with two items, it is open and needs a person.
 		raise(t, a.world, database, stuck, incidents.Item{Key: "operation-1"}, incidents.Item{Key: "operation-2"})
 		f := onlyIncident(t, a.world, stuck.Type)
-		require.Equal(t, billing.IncidentOpen, f.State)
+		require.Equal(t, billing.IncidentOpen, f.Status)
 		require.True(t, f.NeedsPerson)
 		require.EqualValues(t, 1, f.Episode)
 		require.EqualValues(t, 2, f.OpenItems)
@@ -112,14 +112,14 @@ func TestFindingIncidents(t *testing.T) {
 		// One item clears: it stays open on the other.
 		clearItem(t, a.world, database, stuck.Type, "operation-1")
 		f = get(f.ID)
-		require.Equal(t, billing.IncidentOpen, f.State)
+		require.Equal(t, billing.IncidentOpen, f.Status)
 		require.EqualValues(t, 1, f.OpenItems)
 		require.Equal(t, []string{"operation-2"}, incidentItems(t, a.alpha, f.ID))
 
 		// The last clears: it resolves, as OpenRails'.
 		clearItem(t, a.world, database, stuck.Type, "operation-2")
 		f = get(f.ID)
-		require.Equal(t, billing.IncidentResolved, f.State)
+		require.Equal(t, billing.IncidentResolved, f.Status)
 		require.NotNil(t, f.ResolvedAt)
 		require.Nil(t, f.ResolvedBy)
 		require.Zero(t, f.OpenItems)
@@ -127,17 +127,17 @@ func TestFindingIncidents(t *testing.T) {
 		// Raised again, it opens episode 2.
 		raise(t, a.world, database, stuck, incidents.Item{Key: "operation-1"})
 		f = get(f.ID)
-		require.Equal(t, billing.IncidentOpen, f.State)
+		require.Equal(t, billing.IncidentOpen, f.Status)
 		require.EqualValues(t, 2, f.Episode)
 		require.Nil(t, f.ResolvedAt)
 
 		// A dismissal says why, and records who dismissed it; its item stays.
 		_, err := invoke[*billing.Incident](t.Context(), a.alpha, "DismissIncident", f.ID, billing.DismissIncidentParams{})
 		requireCode(t, err, billing.CodeInvalidParam)
-		require.Equal(t, billing.IncidentOpen, get(f.ID).State, "a dismissal without a reason changes nothing")
+		require.Equal(t, billing.IncidentOpen, get(f.ID).Status, "a dismissal without a reason changes nothing")
 		dismissed, err := invoke[*billing.Incident](t.Context(), a.alpha, "DismissIncident", f.ID, billing.DismissIncidentParams{Reason: "the provider settles it tonight"})
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentDismissed, dismissed.State)
+		require.Equal(t, billing.IncidentDismissed, dismissed.Status)
 		require.False(t, dismissed.NeedsPerson)
 		require.Equal(t, "the provider settles it tonight", *dismissed.Reason)
 		require.NotNil(t, dismissed.ResolvedBy)
@@ -147,7 +147,7 @@ func TestFindingIncidents(t *testing.T) {
 		// A person resolves it: it records who and why, and its items clear.
 		resolved, err := invoke[*billing.Incident](t.Context(), a.alpha, "ResolveIncident", f.ID, billing.ResolveIncidentParams{Reason: "settled at the provider"})
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, resolved.State)
+		require.Equal(t, billing.IncidentResolved, resolved.Status)
 		require.NotNil(t, resolved.ResolvedBy, "a person's resolve records resolved_by")
 		require.Equal(t, *dismissed.ResolvedBy, *resolved.ResolvedBy)
 		require.Equal(t, "settled at the provider", *resolved.Reason)
@@ -168,13 +168,13 @@ func TestFindingIncidents(t *testing.T) {
 		clearItem(t, a.world, database, incidents.RenewalStalled, subscription)
 		closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", id)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, closed.State, "its last item cleared: the incident resolved")
+		require.Equal(t, billing.IncidentResolved, closed.Status, "its last item cleared: the incident resolved")
 		require.Nil(t, closed.ResolvedBy, "OpenRails resolved it")
 
 		raise(t, a.world, database, refused, incidents.Item{Key: subscription})
 		reopened, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", id)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentOpen, reopened.State)
+		require.Equal(t, billing.IncidentOpen, reopened.Status)
 		require.EqualValues(t, 2, reopened.Episode, "seen again, it opens a new episode")
 		require.Equal(t, 2, incidentNoticeJobs(t, fleet, id), "a reopened incident is told again")
 	})
@@ -191,7 +191,7 @@ func TestFindingIncidents(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, acknowledged.AcknowledgedAt)
 		require.NotNil(t, acknowledged.AcknowledgedBy)
-		require.Equal(t, billing.IncidentOpen, acknowledged.State, "acknowledging resolves nothing")
+		require.Equal(t, billing.IncidentOpen, acknowledged.Status, "acknowledging resolves nothing")
 
 		clearItem(t, a.world, database, incidents.RenewalStalled, subscription)
 		raise(t, a.world, database, refused, incidents.Item{Key: subscription})
@@ -232,7 +232,7 @@ func TestFindingIncidents(t *testing.T) {
 			require.NoError(t, err)
 			return *f
 		}
-		listed := func(state billing.IncidentState) int {
+		listed := func(state billing.IncidentStatus) int {
 			t.Helper()
 			return len(incidentsOf(t, a.alpha, kind, "", state))
 		}
@@ -241,7 +241,7 @@ func TestFindingIncidents(t *testing.T) {
 		repairing.Repairing = true
 		raise(t, a.world, database, repairing, incidents.Item{Key: "sub-A"})
 		f := get()
-		require.Equal(t, billing.IncidentOpen, f.State)
+		require.Equal(t, billing.IncidentOpen, f.Status)
 		require.False(t, f.NeedsPerson, "OpenRails is repairing it")
 		require.EqualValues(t, 1, f.OpenItems)
 		require.Equal(t, "sub-A", f.ItemKey)
@@ -269,11 +269,11 @@ func TestFindingIncidents(t *testing.T) {
 		f = get()
 		require.EqualValues(t, 1, f.OpenItems)
 		require.Equal(t, "sub-A", f.ItemKey)
-		require.Equal(t, billing.IncidentOpen, f.State)
+		require.Equal(t, billing.IncidentOpen, f.Status)
 
 		clearItem(t, a.world, database, kind, "sub-A")
 		f = get()
-		require.Equal(t, billing.IncidentResolved, f.State, "its last item cleared: it resolved")
+		require.Equal(t, billing.IncidentResolved, f.Status, "its last item cleared: it resolved")
 		require.NotNil(t, f.ResolvedAt)
 		require.Nil(t, f.ResolvedBy)
 		require.False(t, f.NeedsPerson)
@@ -284,7 +284,7 @@ func TestFindingIncidents(t *testing.T) {
 
 		raise(t, a.world, database, refused, incidents.Item{Key: "sub-A"})
 		f = get()
-		require.Equal(t, billing.IncidentOpen, f.State)
+		require.Equal(t, billing.IncidentOpen, f.Status)
 		require.Nil(t, f.ResolvedAt)
 		require.EqualValues(t, 2, f.Episode, "seen again, a new episode")
 		require.True(t, f.NeedsPerson)
@@ -304,14 +304,14 @@ func TestFindingIncidents(t *testing.T) {
 
 		dismissed, err := invoke[*billing.Incident](t.Context(), a.alpha, "DismissIncident", id, billing.DismissIncidentParams{Reason: "needs no addressing", Item: "sub-A"})
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, dismissed.State, "its last item dismissed: it resolved")
+		require.Equal(t, billing.IncidentResolved, dismissed.Status, "its last item dismissed: it resolved")
 		require.NotNil(t, dismissed.ResolvedBy, "as the person's")
 		require.Equal(t, "needs no addressing", *dismissed.Reason)
 
 		raise(t, a.world, database, issue, incidents.Item{Key: "sub-A"})
 		closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", id)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, closed.State, "a dismissed item seen again raises nothing")
+		require.Equal(t, billing.IncidentResolved, closed.Status, "a dismissed item seen again raises nothing")
 		require.EqualValues(t, 1, closed.Episode)
 		require.NotNil(t, closed.ResolvedBy, "it stays the person's")
 		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", id, billing.IncidentItemListParams{IncludeCleared: true})
@@ -326,7 +326,7 @@ func TestFindingIncidents(t *testing.T) {
 		raise(t, a.world, database, issue, incidents.Item{Key: "sub-B"})
 		reopened, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", id)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentOpen, reopened.State)
+		require.Equal(t, billing.IncidentOpen, reopened.Status)
 		require.True(t, reopened.NeedsPerson)
 		require.EqualValues(t, 2, reopened.Episode)
 		require.Equal(t, []string{"sub-B"}, incidentItems(t, a.alpha, id), "the dismissed item stays closed beside it")
@@ -341,7 +341,7 @@ func TestFindingIncidents(t *testing.T) {
 		raise(t, a.world, database, pull)
 		ignored, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", pullID)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentDismissed, ignored.State, "seen again it stays dismissed")
+		require.Equal(t, billing.IncidentDismissed, ignored.Status, "seen again it stays dismissed")
 		require.EqualValues(t, 1, ignored.Episode)
 	})
 
@@ -480,10 +480,10 @@ func clearItem(t *testing.T, w *world, database *db.DB, typ, key string) {
 
 // incidentsOf pages client's incidents of typ in state ("" open), snoozed
 // ones too, keeping those whose subject begins with prefix.
-func incidentsOf(t *testing.T, client *openrails.Client, typ, prefix string, state billing.IncidentState) []billing.Incident {
+func incidentsOf(t *testing.T, client *openrails.Client, typ, prefix string, state billing.IncidentStatus) []billing.Incident {
 	t.Helper()
 	var out []billing.Incident
-	params := billing.IncidentListParams{Type: typ, State: state, IncludeSnoozed: true, PageRequest: billing.PageRequest{Limit: 100}}
+	params := billing.IncidentListParams{Type: typ, Status: state, IncludeSnoozed: true, PageRequest: billing.PageRequest{Limit: 100}}
 	for {
 		page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), client, "ListIncidents", params)
 		require.NoError(t, err)
@@ -503,7 +503,7 @@ func incidentsOf(t *testing.T, client *openrails.Client, typ, prefix string, sta
 func onlyIncidentOf(t *testing.T, w *world, typ string) billing.Incident {
 	t.Helper()
 	var out []billing.Incident
-	for _, state := range []billing.IncidentState{billing.IncidentOpen, billing.IncidentResolved, billing.IncidentDismissed} {
+	for _, state := range []billing.IncidentStatus{billing.IncidentOpen, billing.IncidentResolved, billing.IncidentDismissed} {
 		out = append(out, incidentsOf(t, w.alpha, typ, "", state)...)
 	}
 	require.Len(t, out, 1)

@@ -3,38 +3,29 @@ package entitlements
 import (
 	"bytes"
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/entitlementrules"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 func validKey(key string) bool {
-	return key != "" && len(key) <= syntax.MaxEntitlementKeyBytes && utf8.ValidString(key) && !strings.ContainsRune(key, 0)
+	return entitlementrules.ValidKey(key)
 }
 
 // validatePrefix requires a byte prefix whose last byte is printable ASCII,
 // so the byte after it bounds the prefix's range.
 func validatePrefix(prefix string) error {
-	if !validKey(prefix) {
-		return apperr.Invalidf("a prefix is 1 to %d bytes of UTF-8 without NUL", syntax.MaxEntitlementKeyBytes).WithParam("prefix")
-	}
-	if last := prefix[len(prefix)-1]; last < 0x21 || last > 0x7E {
-		return apperr.Invalidf("a prefix must end in a printable ASCII byte").WithParam("prefix")
-	}
-	return nil
+	return entitlementrules.ValidatePrefix(prefix)
 }
 
 // prefixUpper is the byte after a prefix's range: its last byte plus one.
@@ -151,12 +142,12 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 		if err := customPlans(ctx, gq); err != nil {
 			return err
 		}
-		granted, err := s.grantedKeys(ctx, gq, mid.UUID(), customers, keys, q.Prefix, before)
+		granted, err := gq.ListGrantKeys(ctx, gen.ListGrantKeysParams{MerchantID: mid.UUID(), Keys: append([]string{}, keys...), LowKey: q.Prefix, BeforeKey: before})
 		if err != nil {
 			return err
 		}
-		for customer, held := range granted {
-			for _, key := range held {
+		for _, customer := range customers {
+			for _, key := range granted {
 				rows = append(rows, Held{Customer: customer, Key: key})
 			}
 		}
@@ -198,19 +189,6 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 	return rows, false, nil
 }
 
-// grantedKeys are the keys catalog_grants give each customer
-// (merchantconfig.Settings.GrantedKeys).
-func (s *EntitlementService) grantedKeys(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, keys []string, low, before string) (map[uuid.UUID][]string, error) {
-	settings := func() (merchantconfig.Settings, error) {
-		settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
-		if errors.Is(err, merchantconfig.ErrNoSettings) {
-			return merchantconfig.Settings{}, nil
-		}
-		return settings, err
-	}
-	return merchantconfig.GrantedKeys(ctx, q, settings, merchantID, customers, keys, low, before)
-}
-
 // foldHeld makes sorted rows of one customer and key one row with the most
 // seats: a key both granted and a product's.
 func foldHeld(rows []Held) []Held {
@@ -230,35 +208,7 @@ func foldHeld(rows []Held) []Held {
 
 // ValidateCheck refuses an entitlement check before it reads anything.
 func ValidateCheck(params billing.CheckEntitlementsParams) error {
-	if params.CustomerID.IsZero() {
-		return apperr.Invalidf("valid customer_id required").WithParam("customer_id")
-	}
-	if len(params.Entitlements) == 0 && len(params.Prefixes) == 0 {
-		return apperr.Invalidf("entitlements or prefixes is required").WithParam("entitlements")
-	}
-	if len(params.Entitlements) > billing.MaxEntitlementChecks {
-		return apperr.Invalidf("at most %d entitlements per check", billing.MaxEntitlementChecks).WithParam("entitlements")
-	}
-	for _, key := range params.Entitlements {
-		if strings.TrimSpace(key) == "" || !validKey(key) {
-			return apperr.Invalidf("invalid entitlement key").WithParam("entitlements")
-		}
-	}
-	if len(params.Prefixes) > billing.MaxEntitlementPrefixes {
-		return apperr.Invalidf("at most %d prefixes per check", billing.MaxEntitlementPrefixes).WithParam("prefixes")
-	}
-	for i, prefix := range params.Prefixes {
-		if err := validatePrefix(prefix); err != nil {
-			return apperr.Invalidf("%s", err.Error()).WithParam("prefixes")
-		}
-		if slices.Contains(params.Prefixes[:i], prefix) {
-			return apperr.Invalidf("duplicate prefix").WithParam("prefixes")
-		}
-	}
-	if params.PrefixLimit < 0 || params.PrefixLimit > billing.MaxHeldEntitlements {
-		return apperr.Invalidf("prefix_limit must be between 0 and %d", billing.MaxHeldEntitlements).WithParam("prefix_limit")
-	}
-	return nil
+	return entitlementrules.ValidateCheck(params)
 }
 
 // Check answers whether the customer holds each key at params.At, with its
@@ -343,8 +293,8 @@ func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, custome
 			}
 		}
 		// A granted key has no scheduled end.
-		granted, err := s.grantedKeys(ctx, q, mid.UUID(), []uuid.UUID{customer}, keys, "", "")
-		for _, key := range granted[customer] {
+		granted, err := q.ListGrantKeys(ctx, gen.ListGrantKeysParams{MerchantID: mid.UUID(), Keys: append([]string{}, keys...)})
+		for _, key := range granted {
 			out.Entitlements[key] = true
 		}
 		return err

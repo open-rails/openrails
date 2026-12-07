@@ -22,7 +22,7 @@ import (
 // the reservation a crash between admission and start leaves behind.
 type reservationWorld struct {
 	*authorityWorld
-	grants             []billing.ProductAccessGrant
+	grants             []billing.EntitlementGrant
 	key                string
 	actorIssuer, actor string
 	actorKey           string
@@ -38,11 +38,11 @@ func newReservationWorld(t *testing.T, configure ...func(*world)) *reservationWo
 }
 
 // revoke revokes grant over HTTP, answering the status, Retry-After and body.
-func (w *reservationWorld) revoke(t *testing.T, grant billing.ProductAccessGrant) (int, string, []byte) {
+func (w *reservationWorld) revoke(t *testing.T, grant billing.EntitlementGrant) (int, string, []byte) {
 	t.Helper()
-	body, err := json.Marshal(billing.RevokeProductAccessParams{Reason: reservationReason})
+	body, err := json.Marshal(billing.RevokeEntitlementGrantParams{Reason: reservationReason})
 	require.NoError(t, err)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, w.server.URL+"/v1/admin/product-access/"+grant.ID.String()+"/revoke", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, w.server.URL+"/v1/entitlement-grants/"+grant.ID.String()+"/revoke", bytes.NewReader(body))
 	require.NoError(t, err)
 	request.Header.Set("Authorization", "Bearer "+w.key)
 	request.Header.Set("Content-Type", "application/json")
@@ -60,7 +60,7 @@ func (w *reservationWorld) actions() string {
 }
 
 // learnActor reads the actor of the revocation of grant.
-func (w *reservationWorld) learnActor(t *testing.T, grant billing.ProductAccessGrant) {
+func (w *reservationWorld) learnActor(t *testing.T, grant billing.EntitlementGrant) {
 	t.Helper()
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT actor_issuer, actor_id, actor_key FROM "+w.actions()+" WHERE merchant_id = $1 AND target = $2",
 		w.alpha.MerchantID().UUID(), grant.ID.UUID().String()).Scan(&w.actorIssuer, &w.actor, &w.actorKey))
@@ -68,7 +68,7 @@ func (w *reservationWorld) learnActor(t *testing.T, grant billing.ProductAccessG
 
 // reserve stages the reservation a crash leaves, admitted now; for a grant,
 // under the key its revocation by the world's actor uses.
-func (w *reservationWorld) reserve(t *testing.T, grant *billing.ProductAccessGrant) uuid.UUID {
+func (w *reservationWorld) reserve(t *testing.T, grant *billing.EntitlementGrant) uuid.UUID {
 	t.Helper()
 	target, actionKey := uuid.NewString(), "crashed-"+uuid.NewString()
 	if grant != nil {
@@ -99,7 +99,7 @@ func TestDestructiveReservations(t *testing.T) {
 	t.Run("OR-J34-S32/a-reservation-that-never-starts-stops-holding-budget", func(t *testing.T) {
 		w := newReservationWorld(t)
 		status, _, raw := w.revoke(t, w.grants[0])
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		w.learnActor(t, w.grants[0])
 
 		// Past ReservationLife a reservation that never started holds no
@@ -107,7 +107,7 @@ func TestDestructiveReservations(t *testing.T) {
 		w.reserve(t, nil)
 		w.clock.Advance(destructive.ReservationLife + time.Minute)
 		status, _, raw = w.revoke(t, w.grants[1])
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 
 		// A reservation refused at its start by a trip ends without effect:
 		// the third revocation trips the merchant's breaker, and the retry of
@@ -125,13 +125,13 @@ func TestDestructiveReservations(t *testing.T) {
 	t.Run("OR-J34-S33/a-reservation-started-past-its-life-is-admitted-again", func(t *testing.T) {
 		w := newReservationWorld(t)
 		status, _, raw := w.revoke(t, w.grants[0])
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		w.learnActor(t, w.grants[0])
 		// The revocation of grant 1 was admitted, then never started.
 		stale := w.reserve(t, &w.grants[1])
 		w.clock.Advance(destructive.ReservationLife + time.Minute)
 		status, _, raw = w.revoke(t, w.grants[2])
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		// Its retry finds the reservation, which no longer holds budget, so
 		// it is admitted again: the merchant's two of the hour are spent, and
 		// it is refused rather than overspending.

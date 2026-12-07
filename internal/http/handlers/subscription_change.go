@@ -52,7 +52,7 @@ func changeRequest(r *httprequest.Request, priceID *billing.PriceID, quantity *i
 		r.ErrorCode(billing.CodeInvalidParam, "invalid subscription ID")
 		return nil, false
 	}
-	if r.State.PurchaseService == nil {
+	if r.State.Collector == nil {
 		r.ErrorCode(billing.CodeInternalError, "purchase service unavailable")
 		return nil, false
 	}
@@ -103,7 +103,7 @@ func ChangeSubscription(r *httprequest.Request) {
 	payer := verifiedPrincipal(r)
 	req.Payer = &payer
 	r.SetHeader("Cache-Control", "no-store") // next_action may carry a client secret
-	resp, err := r.State.PurchaseService.ChangeSubscription(r.Request.Context(), req, user)
+	resp, err := r.State.Collector.ChangeSubscription(r.Request.Context(), req, user)
 	if err != nil {
 		writeChangeTierError(r, err)
 		return
@@ -124,12 +124,12 @@ func ConfirmSubscriptionChange(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeInvalidParam, "invalid subscription ID")
 		return
 	}
-	if r.State.PurchaseService == nil {
+	if r.State.Collector == nil {
 		r.ErrorCode(billing.CodeInternalError, "purchase service unavailable")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
-	resp, err := r.State.PurchaseService.ConfirmSubscriptionChange(r.Request.Context(), id.UUID(), user, verifiedPrincipal(r))
+	resp, err := r.State.Collector.ConfirmSubscriptionChange(r.Request.Context(), id.UUID(), user, verifiedPrincipal(r))
 	if err != nil {
 		writeChangeTierError(r, err)
 		return
@@ -164,7 +164,7 @@ func PreviewSubscriptionChange(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	resp, err := r.State.PurchaseService.PreviewSubscriptionChange(r.Request.Context(), req, user)
+	resp, err := r.State.Collector.PreviewSubscriptionChange(r.Request.Context(), req, user)
 	if err != nil {
 		writeChangeTierError(r, err)
 		return
@@ -185,11 +185,11 @@ func SubscriptionChangeOptions(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeInvalidParam, "invalid subscription ID")
 		return
 	}
-	if r.State.PurchaseService == nil {
+	if r.State.Collector == nil {
 		r.ErrorCode(billing.CodeInternalError, "purchase service unavailable")
 		return
 	}
-	options, err := r.State.PurchaseService.SubscriptionChangeOptions(r.Request.Context(), id.UUID(), user, false)
+	options, err := r.State.Collector.SubscriptionChangeOptions(r.Request.Context(), id.UUID(), user, false)
 	if err != nil {
 		writeChangeTierError(r, err)
 		return
@@ -210,7 +210,11 @@ func writeChangeTierError(r *httprequest.Request, err error) {
 	}
 	var tierErr *checkout.TierChangeError
 	if errors.As(err, &tierErr) {
-		r.ErrorCode(tierErr.Code, tierErr.Message)
+		apiErr := api.Coded(tierErr.Code, tierErr.Message)
+		if tierErr.Param != "" {
+			apiErr = apiErr.WithParam(tierErr.Param)
+		}
+		r.APIError(apiErr)
 		return
 	}
 	var declined *checkout.TierChangeDeclinedError

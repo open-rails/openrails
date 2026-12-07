@@ -22,10 +22,10 @@ func TestEnrollmentContracts(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "concurrent-member", DisplayName: "Concurrent member", Entitlements: []string{"concurrent:member"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token}}
 		type response struct {
 			status int
 			raw    []byte
@@ -90,7 +90,7 @@ func TestEnrollmentContracts(t *testing.T) {
 		require.EqualValues(t, 1000, p.effects(t)[0].Amount)
 		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
-		require.Len(t, events.Events, 2)
+		require.Len(t, events.Data, 2)
 	})
 	t.Run("OR-J13-S03/imported-paid-introduction-retains-first-and-recurring-terms", func(t *testing.T) {
 		for _, introDays := range []int{2, 14} {
@@ -128,7 +128,7 @@ func TestEnrollmentContracts(t *testing.T) {
 				payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 				require.NoError(t, err)
 				require.Len(t, payments.Items, 1)
-				require.EqualValues(t, 2_000_000, payments.Items[0].Amount)
+				require.EqualValues(t, 2_000_000, parseUSD(t, payments.Items[0].Amount))
 				p.money(t, 1, 200)
 				p.core.AddScheduleSale(schedule, due)
 				p.core.EditSchedule(schedule, func(s *nmimock.Schedule) {
@@ -152,7 +152,7 @@ func TestEnrollmentContracts(t *testing.T) {
 				history, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 				require.NoError(t, err)
 				require.Len(t, history.Items, 1)
-				require.EqualValues(t, 10_000_000, history.Items[0].Amount)
+				require.EqualValues(t, 10_000_000, parseUSD(t, history.Items[0].Amount))
 				require.Equal(t, "collected", history.Items[0].Outcome)
 				eventually(t, func() bool {
 					read, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
@@ -161,7 +161,7 @@ func TestEnrollmentContracts(t *testing.T) {
 				payments, err = invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 				require.NoError(t, err)
 				require.Len(t, payments.Items, 2)
-				require.ElementsMatch(t, []int64{2_000_000, 10_000_000}, []int64{payments.Items[0].Amount, payments.Items[1].Amount})
+				require.ElementsMatch(t, []int64{2_000_000, 10_000_000}, []int64{parseUSD(t, payments.Items[0].Amount), parseUSD(t, payments.Items[1].Amount)})
 				p.money(t, 2, 1200)
 			})
 		}
@@ -175,14 +175,14 @@ func TestEnrollmentContracts(t *testing.T) {
 			field string
 			value any
 		}{{"trial_unit_amount", "0"}, {"trial_duration_hours", 48}} {
-			fixed := map[string]any{"unit_amount": "10000000", "billing_interval_hours": 168, trial.field: trial.value}
-			status, raw := a.request(t, http.MethodPost, "/v1/catalog/prices", a.alphaKey.Secret, map[string]any{"product_id": product.ID, "key": "weekly", "kind": "fixed", "currency": "USD", "fixed": fixed})
+			fixed := map[string]any{"unit_amount": "10", "billing_interval_hours": 168, trial.field: trial.value}
+			status, raw := a.request(t, http.MethodPost, "/v1/prices", a.alphaKey.Secret, map[string]any{"product_id": product.ID, "key": "weekly", "kind": "fixed", "currency": "USD", "fixed": fixed})
 			require.Equal(t, http.StatusBadRequest, status, string(raw))
 			require.Contains(t, string(raw), `"code":"unknown_field"`)
 			require.Contains(t, string(raw), `"param":"`+trial.field+`"`)
 		}
-		status, raw := a.request(t, http.MethodPost, "/v1/catalog/provider-prices", a.alphaKey.Secret, map[string]any{"product_id": product.ID, "key": "ccbill-intro", "psp": "ccbill",
-			"recurring_billing_option_id": "0000000104", "currency": "USD", "unit_amount": "14950000", "billing_interval_hours": 720, "trial_unit_amount": "19950000", "trial_duration_hours": 720})
+		status, raw := a.request(t, http.MethodPost, "/v1/provider-prices", a.alphaKey.Secret, map[string]any{"product_id": product.ID, "key": "ccbill-intro", "psp": "ccbill",
+			"recurring_billing_option_id": "0000000104", "currency": "USD", "unit_amount": "14.95", "billing_interval_hours": 720, "trial_unit_amount": "19.95", "trial_duration_hours": 720})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"code":"unknown_field"`)
 		// A catalog document naming one, on a price or a provider price, is

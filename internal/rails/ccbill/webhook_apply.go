@@ -46,7 +46,7 @@ import (
 )
 
 type CCBillWebhookService struct {
-	Data                         webhooks.CCBillWebhookEvent
+	Data                         CCBillWebhookEvent
 	DB                           *db.DB
 	Clock                        clockwork.Clock
 	CCBillClient                 *ccbillint.RESTClient
@@ -57,8 +57,7 @@ type CCBillWebhookService struct {
 	ProfileRepo                  *identitydir.Customers
 	PaymentService               *payments.PaymentService
 	DeduplicationService         *webhooks.DeduplicationService
-	CollectionService            *checkout.CollectionService
-	MoneyService                 *checkout.MoneyService
+	Collector                    *checkout.Collector
 	// Disputes records each chargeback; nil records with no alerts.
 	Disputes *disputes.Service
 	Log      *slog.Logger
@@ -121,7 +120,7 @@ func parseCCBillAmountCents(currency, rawAmount, parseFieldName, invalidFieldNam
 // requireCCBillCurrency is the CCBill currency ingestion boundary: its result
 // is written to a payments row, so it returns the canonical upper-case code.
 // CCBill sends the ISO-4217 numeric code; an alpha code is upper-cased.
-func requireCCBillCurrency(currencyCode webhooks.Stringish, fieldName string) (string, error) {
+func requireCCBillCurrency(currencyCode rails.Stringish, fieldName string) (string, error) {
 	normalized := strings.ToUpper(currencyCode.Trimmed())
 	if normalized == "" {
 		return "", webhooks.NewBillingError(
@@ -214,7 +213,7 @@ func (s *CCBillWebhookService) stableDedupeEventKey() string {
 	}
 
 	if s.Data.EventType == EventTypeRefund {
-		var refund webhooks.CCBillRefundEvent
+		var refund CCBillRefundEvent
 		if json.Unmarshal(body, &refund) == nil {
 			if id, ok := ccbillRefundID(&refund); ok {
 				return id
@@ -239,7 +238,7 @@ func (s *CCBillWebhookService) stableDedupeEventKey() string {
 // the refund's or the refunded charge's: if the charge's, every partial
 // refund of it shares one, so the event time and amount tell them apart, and
 // a redelivery repeats all three. false when the notice has no time.
-func ccbillRefundID(data *webhooks.CCBillRefundEvent) (string, bool) {
+func ccbillRefundID(data *CCBillRefundEvent) (string, bool) {
 	at := strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' {
 			return r
@@ -256,8 +255,6 @@ func ccbillRefundID(data *webhooks.CCBillRefundEvent) (string, bool) {
 	}
 	return "refund:" + strings.TrimSpace(data.TransactionID) + ":" + at + ":" + strconv.FormatInt(int64(cents), 10), true
 }
-
-type CCBillWebhookEventType = string
 
 const (
 	EventTypeNewSaleSuccess     CCBillWebhookEventType = "NewSaleSuccess"
@@ -388,7 +385,7 @@ func (s *CCBillWebhookService) validateWebhookAuth(ctx context.Context) error {
 		return fmt.Errorf("ccbill webhook auth failed: no armed ccbill account to authenticate against")
 	}
 
-	var common webhooks.CCBillCommonFields
+	var common CCBillCommonFields
 	if err := json.Unmarshal(s.Data.EventBody, &common); err != nil {
 		return fmt.Errorf("parse ccbill webhook auth fields: %w", err)
 	}
@@ -417,7 +414,7 @@ const CCBillSaleUnhonored = "ccbill_sale_unhonored"
 // refused with an operator repair alert: CCBill has taken money OpenRails
 // will not honour.
 func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
-	var data webhooks.CCBillNewSaleSuccessEvent
+	var data CCBillNewSaleSuccessEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -433,7 +430,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 			return fmt.Errorf("look up CCBill subscription for NewSaleSuccess: %w", err)
 		}
 	}
-	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.CollectionService != nil && railSubID != "" && transactionID != "" {
+	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.Collector != nil && railSubID != "" && transactionID != "" {
 		err := s.settleInvoiceSale(ctx, attemptID, &data)
 		var refused *payments.CCBillSaleUnhonored
 		switch {
@@ -443,7 +440,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 			if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 				Provider: string(models.RailCCBill), Operation: CCBillSaleUnhonored, TransactionID: transactionID,
 				IdempotencyKey: CCBillSaleUnhonored + ":" + transactionID, Err: refused,
-				Metadata: map[string]any{"rail_subscription_id": railSubID, "operation_id": billing.ProviderIntentID(attemptID).String(), "reason": refused.Reason},
+				Metadata: map[string]any{"rail_subscription_id": railSubID, "operation_id": billing.ProviderOperationID(attemptID).String(), "reason": refused.Reason},
 			}); alertErr != nil {
 				return fmt.Errorf("record unhonored CCBill sale repair alert: %w", alertErr)
 			}
@@ -485,7 +482,7 @@ func ccbillReservation(raw string) (uuid.UUID, bool) {
 }
 
 // settleInvoiceSale hands the sale, as CCBill billed it, to its collection.
-func (s *CCBillWebhookService) settleInvoiceSale(ctx context.Context, attemptID uuid.UUID, data *webhooks.CCBillNewSaleSuccessEvent) error {
+func (s *CCBillWebhookService) settleInvoiceSale(ctx context.Context, attemptID uuid.UUID, data *CCBillNewSaleSuccessEvent) error {
 	currency, err := requireCCBillCurrency(data.BilledCurrencyCode, "billedCurrencyCode")
 	if err != nil {
 		return &payments.CCBillSaleUnhonored{Reason: "terms_mismatch", Detail: err.Error()}
@@ -511,7 +508,7 @@ func (s *CCBillWebhookService) settleInvoiceSale(ctx context.Context, attemptID 
 	if sale.NextRenewalAt, err = parseCCBillDateUsingTimestamp(data.NextRenewalDate); err != nil {
 		return &payments.CCBillSaleUnhonored{Reason: "terms_mismatch", Detail: err.Error()}
 	}
-	return s.CollectionService.SettleInvoiceCCBill(ctx, attemptID, sale)
+	return s.Collector.SettleInvoiceCCBill(ctx, attemptID, sale)
 }
 
 // ccbillEventPurchasedAt parses a CCBill event `timestamp` ("YYYY-MM-DD
@@ -528,7 +525,7 @@ func ccbillEventPurchasedAt(ts string) *time.Time {
 func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 	s.Log.InfoContext(ctx, "Processing CCBill new sale failure notification", "eventType", s.Data.EventType)
 
-	var data webhooks.CCBillNewSaleFailureEvent
+	var data CCBillNewSaleFailureEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -544,8 +541,8 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 	// The decline of a collection's sale: the invoice takes another
 	// payment, and the attempt names its customer.
 	ordered := ""
-	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.CollectionService != nil {
-		customer, err := s.CollectionService.DeclineInvoiceCCBill(ctx, attemptID, failureCode, failureReason)
+	if attemptID, ok := ccbillReservation(data.ReservationID); ok && s.Collector != nil {
+		customer, err := s.Collector.DeclineInvoiceCCBill(ctx, attemptID, failureCode, failureReason)
 		switch {
 		case err == nil:
 			ordered = customer.String()
@@ -575,7 +572,7 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 				ID:         uuidutil.NewV7(),
 				CustomerID: customer.UUID(),
 				EventType:  models.NotificationPaymentMethodFailed,
-				Data: billing.NotificationData{Source: "customer_checkout", FailureCode: failureCode, FailureReason: failureReason,
+				Data: models.NotificationData{Source: "customer_checkout", FailureCode: failureCode, FailureReason: failureReason,
 					PSPID: billing.PSPID(db.PSPIDFromContext(ctx)), Rail: billing.RailCCBill,
 					RetryStatus: billing.NotificationRetryStopped, RecoveryAction: billing.NotificationRecoveryUpdatePaymentMethod},
 			}
@@ -612,7 +609,7 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 	s.Log.InfoContext(ctx, "Processing CCBill upgrade success notification", "eventType", s.Data.EventType)
 
-	var data webhooks.CCBillUpgradeSuccessEvent
+	var data CCBillUpgradeSuccessEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -803,7 +800,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 				ID:         uuidutil.NewV7(),
 				CustomerID: subscription.CustomerID,
 				EventType:  models.NotificationSubscriptionChanged,
-				Data:       billing.NotificationData{SubscriptionID: billing.SubscriptionID(subscription.ID), ToPriceID: newPrice.PublicID},
+				Data:       models.NotificationData{SubscriptionID: billing.SubscriptionID(subscription.ID), ToPriceID: newPrice.PublicID},
 			}
 			if err := s.recordNotices(ctx, db.NewWithPgxTx(s.Log, tx), notification); err != nil {
 				return err
@@ -827,7 +824,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 // ccbillUpgradeBill freezes the authenticated replacement enrollment's actual
 // amount and service period. Its identity is the replacement agreement, not a
 // delivery or payment ID; replaying its receipt cannot create a second invoice.
-func ccbillUpgradeBill(sub *models.Subscription, price *models.Price, event *webhooks.CCBillUpgradeSuccessEvent, amount int64, currency string, start, end time.Time) observed.Bill {
+func ccbillUpgradeBill(sub *models.Subscription, price *models.Price, event *CCBillUpgradeSuccessEvent, amount int64, currency string, start, end time.Time) observed.Bill {
 	description := strings.TrimSpace(event.ProductDesc)
 	if description == "" {
 		description = "CCBill subscription upgrade"
@@ -860,7 +857,7 @@ func (s *CCBillWebhookService) updateAccessForUpgrade(ctx context.Context, d *db
 func (s *CCBillWebhookService) handleUpgradeFailure(ctx context.Context) error {
 	s.Log.InfoContext(ctx, "Processing CCBill upgrade failure notification", "eventType", s.Data.EventType)
 
-	var data webhooks.CCBillUpgradeFailureEvent
+	var data CCBillUpgradeFailureEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -885,7 +882,7 @@ func (s *CCBillWebhookService) handleUpgradeFailure(ctx context.Context) error {
 				ID:         uuidutil.NewV7(),
 				CustomerID: customer.UUID(),
 				EventType:  models.NotificationPaymentMethodFailed,
-				Data: billing.NotificationData{Source: "customer_subscription_change", FailureCode: failureCode, FailureReason: failureReason,
+				Data: models.NotificationData{Source: "customer_subscription_change", FailureCode: failureCode, FailureReason: failureReason,
 					PSPID: billing.PSPID(db.PSPIDFromContext(ctx)), Rail: billing.RailCCBill,
 					RetryStatus: billing.NotificationRetryStopped, RecoveryAction: billing.NotificationRecoveryUpdatePaymentMethod},
 			}
@@ -907,7 +904,7 @@ func (s *CCBillWebhookService) handleUpgradeFailure(ctx context.Context) error {
 // not a payment, so the paid period never moves here; the next RenewalSuccess
 // pays for the next period.
 func (s *CCBillWebhookService) handleBillingDateChange(ctx context.Context) error {
-	var data webhooks.CCBillBillingDateChangeEvent
+	var data CCBillBillingDateChangeEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -935,7 +932,7 @@ func (s *CCBillWebhookService) handleBillingDateChange(ctx context.Context) erro
 func (s *CCBillWebhookService) handleCustomerDataUpdate(ctx context.Context) error {
 	s.Log.InfoContext(ctx, "Processing CCBill customer data update notification", "eventType", s.Data.EventType)
 
-	var data webhooks.CCBillCustomerDataUpdateEvent
+	var data CCBillCustomerDataUpdateEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -970,7 +967,7 @@ func (s *CCBillWebhookService) handleCustomerDataUpdate(ctx context.Context) err
 // only inside a period already paid for; anything else is a finding, never
 // access.
 func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error {
-	var data webhooks.CCBillUserReactivationEvent
+	var data CCBillUserReactivationEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -991,7 +988,7 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 			}
 			return fmt.Errorf("load subscription for reactivation: %w", err)
 		}
-		if sub.Status != models.StatusCanceled {
+		if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd {
 			// Its cancel may still be on its way (CCBill retries a failed
 			// post): the reactivation is kept so that cancel is held.
 			s.Log.InfoContext(ctx, "CCBill UserReactivation on a live subscription; access follows payments", "subscription_id", sub.ID, "status", sub.Status)
@@ -1007,7 +1004,7 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 			return err
 		}
 		if changed {
-			return s.recordNotices(ctx, d, &models.NotificationEvent{CustomerID: sub.CustomerID, EventType: models.NotificationPremiumStarted, Data: billing.NotificationData{SubscriptionID: billing.SubscriptionID(sub.ID)}})
+			return s.recordNotices(ctx, d, &models.NotificationEvent{CustomerID: sub.CustomerID, EventType: models.NotificationSubscriptionStarted, Data: models.NotificationData{SubscriptionID: billing.SubscriptionID(sub.ID)}})
 		}
 		return nil
 	})
@@ -1020,7 +1017,7 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 	s.Log.InfoContext(ctx, "Processing CCBill refund notification", "eventType", s.Data.EventType)
 
-	var data webhooks.CCBillRefundEvent
+	var data CCBillRefundEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -1134,7 +1131,7 @@ func saleSubscription(p *models.Payment) string {
 func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 	s.Log.InfoContext(ctx, "Processing CCBill void notification", "eventType", s.Data.EventType)
 
-	var data webhooks.CCBillVoidEvent
+	var data CCBillVoidEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -1198,7 +1195,7 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 					voided.SetCancelReason("CCBill void processed")
 				}
 				_, err := s.ccbillMirrorTransition(ctx, txdb, voided, lifecycle.Cancel{Kind: lifecycle.CancelMerchant, Immediate: true, At: s.now()},
-					ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.PremiumEndReasonRail})
+					ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.SubscriptionEndReasonRail})
 				if err != nil {
 					return fmt.Errorf("cancel voided subscription %s: %w", voided.ID, err)
 				}
@@ -1237,7 +1234,7 @@ func (s *CCBillWebhookService) keepForSubscription(ctx context.Context, subscrip
 func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 	s.Log.WarnContext(ctx, "Processing CCBill chargeback notification - immediate termination required", "eventType", s.Data.EventType)
 
-	var data webhooks.CCBillChargebackEvent
+	var data CCBillChargebackEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -1321,7 +1318,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 			sub.SetCancelReason(fmt.Sprintf("CHARGEBACK: %s", chargebackReason))
 		}
 		_, err = s.ccbillMirrorTransition(ctx, txdb, sub, lifecycle.Cancel{Kind: lifecycle.CancelChargeback, Immediate: true, At: s.now()},
-			ccbillNotice{revoke: models.AccessRevokeChargeback, ended: subscriptions.PremiumEndReasonChargeback})
+			ccbillNotice{revoke: models.AccessRevokeChargeback, ended: subscriptions.SubscriptionEndReasonChargeback})
 		if err != nil {
 			return fmt.Errorf("cancel charged-back subscription %s: %w", sub.ID, err)
 		}
@@ -1387,7 +1384,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 // recordCCBillChargeback records the chargeback with its reason and card
 // network. CCBill reports no outcome.
 // customer is the subscription's, recorded on a case no charge holds.
-func (s *CCBillWebhookService) recordCCBillChargeback(ctx context.Context, d *db.DB, data webhooks.CCBillChargebackEvent, customer uuid.UUID, original, reversal *models.Payment, amount int64, currency string) error {
+func (s *CCBillWebhookService) recordCCBillChargeback(ctx context.Context, d *db.DB, data CCBillChargebackEvent, customer uuid.UUID, original, reversal *models.Payment, amount int64, currency string) error {
 	psp, err := db.RequirePSPID(ctx)
 	if err != nil {
 		return fmt.Errorf("record CCBill chargeback: %w", err)
@@ -1419,7 +1416,7 @@ func (s *CCBillWebhookService) recordCCBillChargeback(ctx context.Context, d *db
 func (s *CCBillWebhookService) handleRenewalSuccess(ctx context.Context) error {
 	s.Log.InfoContext(ctx, "Processing CCBill renewal success notification", "eventType", s.Data.EventType)
 
-	var data webhooks.CCBillRenewalSuccessEvent
+	var data CCBillRenewalSuccessEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -1445,7 +1442,7 @@ func (s *CCBillWebhookService) handleRenewalSuccess(ctx context.Context) error {
 // charge is never dropped: one that cannot renew (a terminal row, or a period
 // already paid) is recorded without renewal, and on a terminal row it goes to
 // refund review.
-func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context, data *webhooks.CCBillRenewalSuccessEvent) error {
+func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context, data *CCBillRenewalSuccessEvent) error {
 	railSubID := data.SubscriptionID
 	transactionID := strings.TrimSpace(data.TransactionID)
 	if transactionID == "" {
@@ -1590,7 +1587,7 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 // renewal date may fall a day either side of the charge's UTC day; without
 // one, the charge's UTC day stands in for it and the cycle may be a day off.
 // False when its dates name no whole cycle.
-func ccbillRenewalTerms(data *webhooks.CCBillRenewalSuccessEvent, transactionID, currency string, at time.Time) (reconcile.CCBillTerms, bool) {
+func ccbillRenewalTerms(data *CCBillRenewalSuccessEvent, transactionID, currency string, at time.Time) (reconcile.CCBillTerms, bool) {
 	renewed, inferred := at.UTC().Truncate(24*time.Hour), true
 	if strings.TrimSpace(data.RenewalDate) != "" {
 		day, err := ccbillint.ParseDate(data.RenewalDate)
@@ -1612,7 +1609,7 @@ func ccbillRenewalTerms(data *webhooks.CCBillRenewalSuccessEvent, transactionID,
 // reactivation incident): CCBill's next rebill restores it, as the member
 // asked. The incident resolves with that rebill.
 func memberReactivated(ctx context.Context, d *db.DB, sub *models.Subscription) (bool, error) {
-	if sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || sub.ProviderEndedAt != nil {
+	if (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || sub.ProviderEndedAt != nil {
 		return false, nil
 	}
 	// An open item of it is the open incident; clearing it resolves that.
@@ -1625,7 +1622,7 @@ func memberReactivated(ctx context.Context, d *db.DB, sub *models.Subscription) 
 // period still unpaid; a decline of a paid period or on a canceled row changes
 // nothing.
 func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
-	var data webhooks.CCBillRenewalFailureEvent
+	var data CCBillRenewalFailureEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -1692,7 +1689,7 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 		// OpenRails stores no schedule it does not run, and tells the
 		// customer the date in the notice.
 		retry := capCCBillRetryAt(nextRetryAt, sub.CurrentPeriodEndsAt)
-		if err := s.recordNotices(ctx, d, ccbillNotice{data: billing.NotificationData{Rail: billing.RailCCBill, RailSubscriptionID: railSubID, TransactionID: transactionID, FailureCode: data.FailureCode, FailureReason: data.FailureReason, NextAttemptAt: retry}}.build(sub, lifecycle.NoticePaymentFailed)); err != nil {
+		if err := s.recordNotices(ctx, d, ccbillNotice{data: models.NotificationData{Rail: billing.RailCCBill, RailSubscriptionID: railSubID, TransactionID: transactionID, FailureCode: data.FailureCode, FailureReason: data.FailureReason, NextAttemptAt: retry}}.build(sub, lifecycle.NoticePaymentFailed)); err != nil {
 			return err
 		}
 		return s.recordCCBillDecline(ctx, d, sub, bill.PeriodStart, &placed.Invoice.ID, transactionID, *at, answer)
@@ -1746,7 +1743,7 @@ func (s *CCBillWebhookService) recordCCBillDecline(ctx context.Context, d *db.DB
 // OpenRails recorded is held: the row is unverified, keeping access, until
 // CCBill's status read decides.
 func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
-	var data webhooks.CCBillCancellationEvent
+	var data CCBillCancellationEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -1761,10 +1758,10 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 	}
 	// Not a confirmed death: CCBill can reactivate it (UserReactivation) or
 	// bill it again (RenewalSuccess).
-	notice := ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.PremiumEndReasonRail, providerStopped: true}
+	notice := ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.SubscriptionEndReasonRail, providerStopped: true}
 	failed := ccbillFailedRebill(data.Source, data.Reason)
 	if failed {
-		notice.ended = subscriptions.PremiumEndReasonExpired
+		notice.ended = subscriptions.SubscriptionEndReasonExpired
 	}
 	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := db.NewWithPgxTx(s.Log, tx)
@@ -1792,7 +1789,7 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 				s.Log.WarnContext(ctx, "Ignoring a CCBill cancellation dated before a charge CCBill dates after it", "subscription_id", sub.ID, "canceled_at", canceled, "status", sub.Status)
 				return nil
 			}
-			if disputed {
+			if disputed && !sub.CancelAtPeriodEnd {
 				// Our record and CCBill's date are on different clocks: CCBill's
 				// own status read decides, the row unverified until then. What
 				// the notice said is kept for the end that read confirms.
@@ -1802,7 +1799,7 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 				return err
 			}
 		}
-		if sub.Status != models.StatusCanceled {
+		if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd {
 			sub.SetCancelReason(data.Reason)
 		}
 		ev := lifecycle.Event(cancel)
@@ -1851,7 +1848,7 @@ func ccbillDay(t time.Time) time.Time { return t.UTC().Truncate(24 * time.Hour) 
 // reason is unknown unless an earlier cancel decided it, and its notice is
 // access_ended.
 func (s *CCBillWebhookService) handleExpiration(ctx context.Context) error {
-	var data webhooks.CCBillExpirationEvent
+	var data CCBillExpirationEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
@@ -1862,5 +1859,5 @@ func (s *CCBillWebhookService) handleExpiration(ctx context.Context) error {
 			return nil
 		}
 		return lifecycle.Cancel{Kind: lifecycle.CancelUnknown, At: now}
-	}, ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.PremiumEndReasonAccessEnded, providerStopped: true})
+	}, ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.SubscriptionEndReasonAccessEnded, providerStopped: true})
 }

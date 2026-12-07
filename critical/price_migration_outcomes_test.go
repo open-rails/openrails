@@ -40,7 +40,7 @@ func TestPriceMigrationOutcomes(t *testing.T) {
 	t.Run("OR-J19-S26", func(t *testing.T) {
 		t.Run("an-engine-renewal-past-an-archived-target-records-its-blocked-move-once", func(t *testing.T) {
 			a, _, alice := purchasedMembership(t)
-			target := migrationPrice(t, a, alice, "outcome-withdrawn", 30_000_000)
+			target := migrationPrice(t, a, alice, "outcome-withdrawn", amount("30 USD"))
 			migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 			require.NoError(t, err)
 			require.Equal(t, 1, migration.Scheduled)
@@ -86,7 +86,7 @@ func TestPriceMigrationOutcomes(t *testing.T) {
 			moved := onlySubscription(t, a.alpha, movable.customer)
 			changes, pushes := migrationHistory(t, a.alpha, moved.ID)
 			require.Len(t, pushes, 1)
-			require.Equal(t, billing.ProviderIntentSucceeded, pushes[0].Status)
+			require.Equal(t, billing.ProviderOperationSucceeded, pushes[0].Status)
 			require.Len(t, changes, 1)
 			require.Equal(t, "price", changes[0].Kind, "the push applied the move")
 			require.Equal(t, migration.ID, *changes[0].PriceMigrationID)
@@ -95,7 +95,7 @@ func TestPriceMigrationOutcomes(t *testing.T) {
 			kept := onlySubscription(t, a.alpha, named.customer)
 			changes, pushes = migrationHistory(t, a.alpha, kept.ID)
 			require.Len(t, pushes, 1)
-			require.Equal(t, billing.ProviderIntentFailed, pushes[0].Status, "NMI moves a named plan only by a plan swap")
+			require.Equal(t, billing.ProviderOperationFailed, pushes[0].Status, "NMI moves a named plan only by a plan swap")
 			require.Len(t, changes, 1)
 			require.Equal(t, "price_migration_blocked", changes[0].Kind)
 			require.Equal(t, "nmi_named_plan", changes[0].Decision)
@@ -113,7 +113,7 @@ func TestPriceMigrationOutcomes(t *testing.T) {
 			source, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", price)
 			require.NoError(t, err)
 			target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: source.ProductID, Key: "ccbill-monthly-outcomes", Currency: "USD", Kind: "fixed",
-				FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+				FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(12_000_000), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 			require.NoError(t, err)
 			params := billing.CreatePriceMigrationParams{FromPriceID: price, ToPriceID: target.ID, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)}
 			migration, err := a.alpha.Catalog().Migrate(t.Context(), params)

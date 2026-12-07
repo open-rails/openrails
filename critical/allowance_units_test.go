@@ -34,27 +34,27 @@ allowances:
 		require.NotNil(t, refused, "the eleventh call")
 		require.Equal(t, billing.DenyAllowanceExhausted, refused.DenyCode)
 		calls := customerAllowance(t, w.alpha, customer, "calls-per-minute")
-		require.EqualValues(t, 10*catalog.Unit, calls.Capacity)
-		require.EqualValues(t, 10*catalog.Unit, calls.Used)
+		require.Equal(t, decQty(10*catalog.Unit), calls.Capacity)
+		require.Equal(t, decQty(10*catalog.Unit), calls.Used)
 
 		// Half a GB a week admits half a unit: a balance.
-		store := func(id, gb string) *billing.Consumption {
+		store := func(id, gb string) *billing.Reservation {
 			t.Helper()
 			p := strict(customer, id, "store")
 			p.Usage.Properties = billing.UsageProperties{"gb": gb}
-			out, err := invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", id, p)
+			out, err := invoke[*billing.Reservation](t.Context(), w.alpha, "CreateReservation", id, p)
 			require.NoError(t, err)
 			return out
 		}
 		first := store("store-0.3", "0.3")
 		require.Nil(t, first.Refusal)
-		require.Equal(t, map[string]int64{"storage": 300_000}, first.Units)
+		require.Equal(t, map[string]catalog.Decimal{"storage": "0.3"}, first.Units)
 		require.NotNil(t, store("store-0.25", "0.25").Refusal, "0.55 is past half a unit")
 		require.Nil(t, store("store-0.2", "0.2").Refusal, "0.5 exactly")
 		storage := customerAllowance(t, w.alpha, customer, "storage-weekly")
-		require.EqualValues(t, 500_000, storage.Capacity)
-		require.EqualValues(t, 500_000, storage.Used)
-		require.Zero(t, storage.Remaining)
+		require.Equal(t, catalog.Decimal("0.5"), storage.Capacity)
+		require.Equal(t, catalog.Decimal("0.5"), storage.Used)
+		require.Equal(t, catalog.Decimal("0"), storage.Remaining)
 
 		// The catalog writes the amounts back as declared.
 		for key, want := range map[string]catalog.AllowanceAmount{"calls-per-minute": "10", "storage-weekly": "0.5"} {

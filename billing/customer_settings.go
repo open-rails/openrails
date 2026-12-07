@@ -9,28 +9,58 @@ import (
 // CustomerSettingsResult confirms a customer's saved key and billing
 // settings.
 type CustomerSettingsResult struct {
-	ID       CustomerID       `json:"id"`
-	Key      *string          `json:"key"`
-	Settings CustomerSettings `json:"settings"`
+	ID         CustomerID       `json:"id"`
+	Key        *string          `json:"key"`
+	Settings   CustomerSettings `json:"settings"`
+	TaxAddress *TaxAddress      `json:"tax_address"`
+	TaxID      *TaxID           `json:"tax_id"`
+	TaxExempt  TaxExempt        `json:"tax_exempt"`
 }
 
 // MaxCustomerKeyBytes bounds a customer's key.
 const MaxCustomerKeyBytes = 255
 
 // CustomerSettings is the configuration a merchant keeps for one customer:
-// its credit lines, trust levels, low-balance lines and invoice terms. A
-// currency with no credit limit, trust level or own low-balance line is
-// omitted. A null InvoiceProfile invoices at net 0, charged automatically.
-// Its billing policy is the merchant's, by its trust tier and entitlements
-// (MerchantSettings.BillingPolicy); its own credit limit wins over the
-// policy's cap.
+// its own credit and collection terms, limits and usage suspension, which a
+// trust system outside OpenRails sets, its low-balance lines and invoice
+// terms. A currency with no credit limit or own low-balance line is
+// omitted; a term or limit it has none of is the merchant's. A null
+// InvoiceProfile invoices at net 0, charged automatically. Who changed a
+// term, limit or suspension and why is the customer's changes
+// (GET /v1/customers/{customer_id}/changes).
 type CustomerSettings struct {
 	UsageBilling    []UsageBillingAccount `json:"usage_billing,omitempty"`
 	CreditLimits    []CreditLimit         `json:"credit_limits"`
-	TrustLevels     []TrustLevel          `json:"trust_levels"`
+	Limits          []CustomerLimit       `json:"limits"`
+	UsageSuspension *UsageSuspension      `json:"usage_suspension"`
 	LowBalanceLines []LowBalanceLine      `json:"low_balance_lines"`
 	AmountDueLines  []AmountDueLine       `json:"amount_due_lines"`
 	InvoiceProfile  *InvoiceProfile       `json:"invoice_profile"`
+}
+
+// CustomerLimit is a customer's own amount on one of the merchant's limits
+// (MerchantSettings.Limits), in the limit's form.
+type CustomerLimit struct {
+	Key    string                  `json:"key"`
+	Amount catalog.AllowanceAmount `json:"amount"`
+}
+
+// CustomerLimitUpdate sets a customer's own amount on the merchant's limit
+// Key, or with Inherit drops it, the merchant's applying again. A limit the
+// merchant does not declare is refused: catalog allowances take no
+// customer's own amount.
+type CustomerLimitUpdate struct {
+	Key     string                  `json:"key"`
+	Amount  catalog.AllowanceAmount `json:"amount,omitempty"`
+	Inherit bool                    `json:"inherit,omitempty"`
+}
+
+// UsageSuspension is a customer's usage refused (DenyUsageSuspended) from
+// SuspendedAt, for Reason. It refuses usage only: no subscription, access
+// or card changes.
+type UsageSuspension struct {
+	SuspendedAt time.Time `json:"suspended_at"`
+	Reason      string    `json:"reason"`
 }
 
 // AmountDueLine is a customer's own amount-due line in one registry
@@ -39,7 +69,7 @@ type CustomerSettings struct {
 // settings.balance_notices.due_amounts.
 type AmountDueLine struct {
 	Currency catalog.Currency `json:"currency"`
-	Amount   *int64           `json:"amount,string"`
+	Amount   *catalog.Decimal `json:"amount"`
 }
 
 // LowBalanceLine is a customer's own low-balance line in one currency: its
@@ -47,13 +77,13 @@ type AmountDueLine struct {
 // null inherits the merchant's settings.balance_notices.
 type LowBalanceLine struct {
 	Currency catalog.Currency `json:"currency"`
-	Amount   *int64           `json:"amount,string"`
+	Amount   *catalog.Decimal `json:"amount"`
 }
 
 // SetLowBalanceLineParams sets the signed-in customer's low-balance line in
 // one currency; null inherits the merchant's.
 type SetLowBalanceLineParams struct {
-	Amount *int64 `json:"amount,string"`
+	Amount *catalog.Decimal `json:"amount"`
 }
 
 // LowBalanceLineSource is where an effective low-balance line comes from.
@@ -73,7 +103,7 @@ const (
 // none. Amount 0 is no line.
 type EffectiveLowBalanceLine struct {
 	Currency catalog.Currency     `json:"currency"`
-	Amount   int64                `json:"amount,string"`
+	Amount   catalog.Decimal      `json:"amount"`
 	Source   LowBalanceLineSource `json:"source"`
 }
 
@@ -83,65 +113,51 @@ type CreditLimit struct {
 	// Inherit clears an override. Amount zero without Inherit explicitly disables credit.
 	Inherit  bool             `json:"inherit,omitempty"`
 	Currency catalog.Currency `json:"currency"`
-	Amount   int64            `json:"amount,string"`
-}
-
-// TrustLevel is the trust tier staff assign a customer in one currency: a
-// floor under the tier the merchant's trust_tiers rules earn it, which applies
-// when higher. A request's own trust level picks only that request's spend
-// windows.
-type TrustLevel struct {
-	Currency   catalog.Currency `json:"currency"`
-	TrustLevel string           `json:"trust_level"`
-}
-
-// TrustLevelSource is where an effective trust level comes from.
-type TrustLevelSource string
-
-const (
-	// TrustLevelExplicit: the customer's assigned trust level, above what it
-	// earned, or the request's.
-	TrustLevelExplicit TrustLevelSource = "explicit"
-	// TrustLevelRule: the highest of the merchant's trust_tiers it meets.
-	TrustLevelRule TrustLevelSource = "rule"
-	// TrustLevelDefault: neither; the default tier, free.
-	TrustLevelDefault TrustLevelSource = "default"
-)
-
-// EffectiveTrustLevel is the trust tier a customer's requests in one
-// currency are judged at, with what the rules read: what it paid net of
-// refunds and chargebacks, and when it first paid.
-type EffectiveTrustLevel struct {
-	Currency      catalog.Currency `json:"currency"`
-	TrustLevel    string           `json:"trust_level"`
-	Source        TrustLevelSource `json:"source"`
-	NetPaidAmount int64            `json:"net_paid_amount,string"`
-	FirstPaidAt   *time.Time       `json:"first_paid_at"`
+	Amount   catalog.Decimal  `json:"amount"`
 }
 
 // UpdateCustomerParams changes the settings it names for one customer; an
-// omitted field is unchanged. CreditLimits, TrustLevels and LowBalanceLines
-// merge by currency: a credit limit's inherit clears that currency's and
-// amount 0 allows no arrears, an empty level clears that currency's, and a
-// low-balance line replaces that currency's (nulls inherit the merchant's).
-// A null InvoiceProfile clears it. Key is the merchant's own
-// identifier for the customer, which usage events (UsageEvent.CustomerKey)
-// and the customer's usage reads may name it by in place of its id: 1 to
-// MaxCustomerKeyBytes bytes of printable text without surrounding spaces,
-// never a UUID, "." or ".." (invalid_param); a key another customer of the
-// merchant holds is customer_key_taken, and null clears it. A write needs the
-// admin route's permission; no recent sign-in is asked for.
+// omitted field is unchanged. CreditLimits and LowBalanceLines merge by
+// currency: a credit limit's inherit clears that currency's and amount 0
+// allows no arrears, and a low-balance line replaces that currency's (nulls
+// inherit the merchant's). Limits merge by key. UsageSuspended true refuses
+// the customer's usage, false admits it again. A change of a credit limit,
+// collection term, limit or the suspension needs Reason, which the
+// customer's changes record with who made it. A null InvoiceProfile clears
+// it. Key is the
+// merchant's own identifier for the customer, which usage events
+// (UsageEvent.CustomerKey) and the customer's usage reads may name it by in
+// place of its id: 1 to MaxCustomerKeyBytes bytes of printable text without
+// surrounding spaces, never a UUID, "." or ".." (invalid_param); a key
+// another customer of the merchant holds is customer_key_taken, and null
+// clears it. A write needs the admin route's permission; no recent sign-in
+// is asked for.
 type UpdateCustomerParams struct {
 	Key             catalog.Field[string]         `json:"key,omitzero"`
 	UsageBilling    []UsageBillingAccountUpdate   `json:"usage_billing,omitempty"`
 	CreditLimits    []CreditLimit                 `json:"credit_limits,omitempty"`
-	TrustLevels     []TrustLevel                  `json:"trust_levels,omitempty"`
+	Limits          []CustomerLimitUpdate         `json:"limits,omitempty"`
+	UsageSuspended  *bool                         `json:"usage_suspended,omitempty"`
+	Reason          string                        `json:"reason,omitempty"`
 	LowBalanceLines []LowBalanceLine              `json:"low_balance_lines,omitempty"`
 	AmountDueLines  []AmountDueLine               `json:"amount_due_lines,omitempty"`
 	InvoiceProfile  catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`
+	TaxAddress      catalog.Field[TaxAddress]     `json:"tax_address,omitzero"`
+	TaxID           catalog.Field[TaxID]          `json:"tax_id,omitzero"`
+	TaxExempt       *TaxExempt                    `json:"tax_exempt,omitempty"`
+}
+
+// CreateCustomerParams creates one customer OpenRails has not billed yet.
+type CreateCustomerParams struct {
+	CustomerID CustomerID `json:"customer_id"`
 }
 
 // EnsureCustomersParams names 1 to MaxBatchItems customers to make.
 type EnsureCustomersParams struct {
+	CustomerIDs []CustomerID `json:"customer_ids"`
+}
+
+// EnsureCustomersResult lists the customer IDs ensured by a batch call.
+type EnsureCustomersResult struct {
 	CustomerIDs []CustomerID `json:"customer_ids"`
 }

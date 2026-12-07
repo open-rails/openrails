@@ -60,23 +60,16 @@ type CreateMembershipParams struct {
 	// ProviderOrderRef is the NMI order an enrollment sale carried.
 	ProviderOrderRef string
 	// Paid is what an invoice's charge took for this membership, for its
-	// premium_started receipt only: the invoice records the payment.
+	// subscription_started receipt only: the invoice records the payment.
 	Paid *Paid
 	// Succeeds is the membership this one replaces (a Solana tier change),
-	// whose checkout it keeps; an engine upgrade names it in
-	// Prepared.Replaces.
+	// whose checkout it keeps.
 	Succeeds *uuid.UUID
 }
 
 // succeeds is the membership the new one replaces, nil when none.
 func (p *CreateMembershipParams) succeeds() *uuid.UUID {
-	if p.Succeeds != nil {
-		return p.Succeeds
-	}
-	if p.Prepared != nil && p.Prepared.Replaces != nil {
-		return &p.Prepared.Replaces.SubscriptionID
-	}
-	return nil
+	return p.Succeeds
 }
 
 // Paid is an amount a charge took, in micros of Currency.
@@ -180,8 +173,8 @@ type CancelMembershipParams struct {
 	// Reason is a staff member's or the system's, kept on the cancel decision.
 	Reason       *string
 	RevokeAccess bool
-	// EndedReason is the premium_ended fact's reason; empty is CancelType's.
-	EndedReason PremiumEndReason
+	// EndedReason is the subscription_ended fact's reason; empty is CancelType's.
+	EndedReason SubscriptionEndReason
 	// RefuseOwnedRenewal refuses a customer or merchant cancel while a Solana
 	// renewal pull is submitted.
 	RefuseOwnedRenewal bool
@@ -305,7 +298,7 @@ func TerminalCancelReason(subscription *models.Subscription) (string, bool) {
 	if subscription == nil {
 		return "", false
 	}
-	if subscription.Status != models.StatusCanceled {
+	if subscription.Status != models.StatusCanceled && !subscription.CancelAtPeriodEnd {
 		return "", false
 	}
 	if subscription.ProviderEndedAt != nil {

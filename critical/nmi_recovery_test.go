@@ -20,10 +20,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/embedded"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -99,7 +99,7 @@ func newNMIWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config), conf
 		w.deps.NMITransport = loopbackWire{target: target, wire: wire}
 		w.posture = "full"
 		merchant := cfgMerchant(w.cfg, "alpha")
-		merchant.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
+		merchant.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
 		setCfgMerchant(&w.cfg, "alpha", merchant)
 		for _, change := range configure {
 			change(w)
@@ -174,7 +174,7 @@ func nmiMembershipDeclared(t *testing.T, a *authorityWorld, p *nmiJournal, acces
 	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 	require.NoError(t, err)
 	require.Len(t, payments.Items, 1)
-	require.EqualValues(t, 10_000_000, payments.Items[0].Amount)
+	require.Equal(t, decUSD(10_000_000), payments.Items[0].Amount)
 	require.Equal(t, initial, payments.Items[0].TransactionID)
 	p.money(t, 1, 1000)
 	return sub
@@ -259,7 +259,7 @@ func nmiMember(t *testing.T, p *nmiJournal, book *billing.DeclaredBilling, price
 // due are read as their PSP's job reads them.
 func settleImport(t *testing.T, w *world) {
 	t.Helper()
-	rt := embedded.Graph(w.engine).Runtime
+	rt := internalengine.Graph(w.engine).Runtime
 	verifier := worldVerifier(w)
 	mid := w.alpha.MerchantID()
 	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
@@ -318,7 +318,7 @@ func drainReads(t *testing.T, v *reconcile.Verifier, mid billing.MerchantID, psp
 
 // worldVerifier is the Verifier as the runtime's workers build it.
 func worldVerifier(w *world) *reconcile.Verifier {
-	rt := embedded.Graph(w.engine).Runtime
+	rt := internalengine.Graph(w.engine).Runtime
 	return &reconcile.Verifier{DB: rt.DB, Clock: w.clock, DeferDelete: rt.DeferredDeletes, Log: slog.Default(),
 		Builder: reconcile.MerchantFetcherBuilder{Rails: rt.Rails, Config: rt.Config, Merchants: rt.Merchants, DB: rt.DB, Log: slog.Default()}}
 }
@@ -330,7 +330,7 @@ func worldVerifier(w *world) *reconcile.Verifier {
 func verifyLanded(t *testing.T, w *world) {
 	t.Helper()
 	mid := w.alpha.MerchantID()
-	require.NoError(t, embedded.Graph(w.engine).Runtime.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+	require.NoError(t, internalengine.Graph(w.engine).Runtime.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
 		return worldVerifier(w).Pass(ctx, mid)
 	}))
 }
@@ -345,15 +345,15 @@ func nmiRenewalReadback(t *testing.T, a *authorityWorld, p *nmiJournal, sub *bil
 	require.NoError(t, err)
 	require.Len(t, payments.Items, 2)
 	for _, payment := range payments.Items {
-		require.EqualValues(t, 10_000_000, payment.Amount)
+		require.Equal(t, decUSD(10_000_000), payment.Amount)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
 	}
-	access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}})
+	access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)
 	require.True(t, access.Entitlements["nmi:member"])
 	events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 	require.NoError(t, err)
-	require.Len(t, events.Events, 2, "imported initial receipt and exactly one renewed receipt")
+	require.Len(t, events.Data, 2, "imported initial receipt and exactly one renewed receipt")
 	p.money(t, 2, 2000)
 }
 
@@ -446,7 +446,7 @@ func TestNMIRecovery(t *testing.T) {
 
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+cardB.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusConflict, status, string(raw))
-		status, raw = a.request(t, http.MethodDelete, "/v1/admin/customers/"+sub.CustomerID.String()+"/payment-methods/"+cardB.ID.String(), a.alphaKey.Secret, nil)
+		status, raw = a.request(t, http.MethodDelete, "/v1/customers/"+sub.CustomerID.String()+"/payment-methods/"+cardB.ID.String(), a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.NotNil(t, p.core.Vault(vaultB))
 		updates := func() int {
@@ -497,7 +497,7 @@ func TestNMIRecovery(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, current.PaymentMethodID)
 		var intentStatus, reason string
-		err = a.pool.QueryRow(t.Context(), "SELECT status, last_failure_reason FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id = $1 AND intent_type = 'nmi_payment_source_update' AND payload->>'new_payment_method_id' = $2", sub.ID.UUID(), cardC.ID.UUID().String()).Scan(&intentStatus, &reason)
+		err = a.pool.QueryRow(t.Context(), "SELECT status, last_failure_reason FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE subscription_id = $1 AND intent_type = 'nmi_payment_source_update' AND payload->>'new_payment_method_id' = $2", sub.ID.UUID(), cardC.ID.UUID().String()).Scan(&intentStatus, &reason)
 		require.NoError(t, err)
 		require.Equal(t, "failed_retryable", intentStatus)
 		require.Contains(t, reason, "payment-source update not dispatched:")
@@ -542,7 +542,7 @@ func TestNMIRecovery(t *testing.T) {
 		require.Nil(t, current.PaymentMethodID)
 		var intentStatus, reason string
 		var evidence map[string]any
-		err = a.pool.QueryRow(t.Context(), "SELECT status, last_failure_reason, result_evidence FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id = $1 AND intent_type = 'nmi_payment_source_update' AND payload->>'new_payment_method_id' = $2", sub.ID.UUID(), cardC.ID.UUID().String()).Scan(&intentStatus, &reason, &evidence)
+		err = a.pool.QueryRow(t.Context(), "SELECT status, last_failure_reason, result_evidence FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE subscription_id = $1 AND intent_type = 'nmi_payment_source_update' AND payload->>'new_payment_method_id' = $2", sub.ID.UUID(), cardC.ID.UUID().String()).Scan(&intentStatus, &reason, &evidence)
 		require.NoError(t, err)
 		require.Equal(t, "failed_terminal", intentStatus)
 		require.Contains(t, reason, "gone at provider")
@@ -769,14 +769,14 @@ func TestRecordedRenewals(t *testing.T) {
 		require.NoError(t, err)
 		i := slices.IndexFunc(payments.Items, func(p billing.Payment) bool { return p.TransactionID == renewal.TransactionID })
 		require.GreaterOrEqual(t, i, 0, "the read records NMI's renewal")
-		require.EqualValues(t, 10_000_000, payments.Items[i].Amount)
+		require.Equal(t, decUSD(10_000_000), payments.Items[i].Amount)
 		require.Equal(t, billing.PaymentSucceeded, payments.Items[i].Status)
 		var windows int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "product_access")+
 			" WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'subscription' AND source_id = $3 AND starts_at <= $4 AND ends_at >= $5 AND revoked_at IS NULL AND deleted_at IS NULL",
 			mid.UUID(), sub.CustomerID.UUID(), sub.ID.UUID().String(), due, next).Scan(&windows))
 		require.Positive(t, windows, "its access covers the renewed period")
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}, At: next.Add(-time.Hour)})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}, At: next.Add(-time.Hour)})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["nmi:member"])
 		ahead := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"renewals_due"}, Range: &billing.MetricsRange{Next: "168h"},
@@ -811,7 +811,7 @@ func TestRecordedRenewals(t *testing.T) {
 
 		// A pull's backfill records NMI's renewal as a payment and leaves the
 		// period to the renewal path, which has not run.
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		id, psp := sub.ID.UUID(), sub.PSPID.UUID()
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			_, err := (&reconcile.PGLocalWriter{DB: rt.DB, Now: a.clock.Now}).BackfillPayment(ctx, reconcile.BackfillPaymentAction{PspID: &psp, Rail: "nmi",

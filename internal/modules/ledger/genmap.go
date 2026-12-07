@@ -6,9 +6,10 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // Mapping helpers between sqlc-generated row types (internal/db/gen) and the
@@ -33,17 +34,18 @@ func toJSONBC[M ~map[string]V, V any](m M) ([]byte, error) {
 
 // walletTransactionFrom is a customer's view of one wallet movement: its
 // type, its amount signed as the change to the wallet, and the balance after.
-func walletTransactionFrom(r gen.BillingWalletTransaction) billing.WalletTransaction {
-	out := billing.WalletTransaction{
-		ID: billing.WalletTransactionID(r.ID), CustomerID: billing.CustomerID(r.CustomerID), Currency: catalog.Currency(r.Currency),
-		Type: billing.WalletTransactionType(r.Type), Amount: r.Amount, EndingBalance: r.EndingBalance, WalletGrantID: billing.WalletGrantID(r.GrantID),
+func walletTransactionFrom(reg currency.Registry, r gen.BillingWalletTransaction) (billing.CreditTransaction, error) {
+	w := moneyutil.Wire{Reg: reg}
+	out := billing.CreditTransaction{
+		ID: billing.CreditTransactionID(r.ID), CustomerID: billing.CustomerID(r.CustomerID), Currency: catalog.Currency(r.Currency),
+		Type: billing.CreditTransactionType(r.Type), Amount: w.Amount(r.Amount, r.Currency), EndingBalance: w.Amount(r.EndingBalance, r.Currency), CreditGrantID: billing.CreditGrantID(r.GrantID),
 		Invoker: r.Invoker, Resource: r.Resource, Source: r.Source, SourceID: r.SourceID, CreatedAt: r.CreatedAt,
 	}
 	if r.InvoiceID != nil {
 		invoice := billing.InvoiceID(*r.InvoiceID)
 		out.InvoiceID = &invoice
 	}
-	return out
+	return out, w.Err
 }
 
 func settingsFromGen(r gen.BillingReceivable) *models.ReceivableTerms {
@@ -53,7 +55,6 @@ func settingsFromGen(r gen.BillingReceivable) *models.ReceivableTerms {
 		Currency:    r.Currency,
 		BillingMode: billingMode(r),
 		CreditLimit: ownCreditLimit(r),
-		TrustLevel:  r.AssignedTier,
 		CreatedAt:   r.CreatedAt,
 		UpdatedAt:   r.UpdatedAt,
 	}

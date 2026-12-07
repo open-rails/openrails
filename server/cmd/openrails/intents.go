@@ -51,7 +51,7 @@ writes nothing; "openrails intents cancel" cancels queued ones that never ran.
 EXECUTES UNDER is the lowest merchant writes control that runs a row: limited
 for user- and admin-origin rows, full for system-origin ones; nothing runs
 under readonly. Under limited or readonly the pending rows, and the drain
-forecast printed after them, are exactly what "openrails merchant writes full"
+summary printed after them, are what "openrails merchant writes full"
 will send. Read it before restoring the merchant's writes, and resolve
 anything you did not expect first.
 
@@ -144,7 +144,7 @@ again.
 	return cmd
 }
 
-func printIntentsCancel(out io.Writer, res billing.ProviderIntentCancelResult, format string) error {
+func printIntentsCancel(out io.Writer, res billing.ProviderOperationCancelResult, format string) error {
 	if format == "json" {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
@@ -157,7 +157,7 @@ func printIntentsCancel(out io.Writer, res billing.ProviderIntentCancelResult, f
 	fmt.Fprintf(out, "%s %d provider intents; %d skipped (in flight, unknown or past submission)\n\n", verb, len(res.Canceled), len(res.Skipped))
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "INTENT\tTYPE\tWAS\tNOW\tSUBSCRIPTION\tORIGIN REASON")
-	row := func(in billing.ProviderIntent, was billing.ProviderIntentStatus) {
+	row := func(in billing.ProviderOperation, was billing.ProviderOperationStatus) {
 		sub, origin := "", ""
 		if in.SubscriptionID != nil {
 			sub = in.SubscriptionID.String()
@@ -168,7 +168,7 @@ func printIntentsCancel(out io.Writer, res billing.ProviderIntentCancelResult, f
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", in.ID, in.Type, was, in.Status, sub, origin)
 	}
 	for _, c := range res.Canceled {
-		row(c.ProviderIntent, c.WasStatus)
+		row(c.ProviderOperation, c.WasStatus)
 	}
 	for _, s := range res.Skipped {
 		row(s, s.Status)
@@ -321,7 +321,7 @@ var intentsStatusFilters = map[string]string{
 // executesUnder reports the weakest write posture that lets an intent attempt
 // its provider write (the GateExecution matrix, for its acting origin: a
 // person's approval makes a system intent theirs).
-func executesUnder(row gen.BillingProviderIntent) string {
+func executesUnder(row gen.BillingAction) string {
 	if intents.ActingOrigin(row) == intents.OriginSystem {
 		return "full"
 	}
@@ -372,7 +372,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 		// created_at DESC and cap at limit. For a single concrete status (or
 		// --status=all) this is exactly one round trip.
 		var total int64
-		var rows []gen.BillingProviderIntent
+		var rows []gen.BillingAction
 		for _, statusFilter := range statusFilters {
 			n, err := q.CountProviderIntents(ctx, gen.CountProviderIntentsParams{
 				MerchantID: merchantID.UUID(),
@@ -469,7 +469,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 			return err
 		}
 		if byMode["limited"] > 0 || byMode["full"] > 0 {
-			fmt.Printf("\nPending drain forecast: %d execute under a limited (or full) write posture, %d require full; nothing executes under readonly.\n",
+			fmt.Printf("\nPending drain summary: %d execute under a limited (or full) write posture, %d require full; nothing executes under readonly.\n",
 				byMode["limited"], byMode["full"])
 		}
 		return nil

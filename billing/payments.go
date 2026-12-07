@@ -47,8 +47,8 @@ type Payment struct {
 	ID             PaymentID        `json:"id"`
 	Kind           PaymentKind      `json:"kind"`
 	Status         PaymentStatus    `json:"status"`
-	Amount         int64            `json:"amount,string"`
-	AmountRefunded int64            `json:"amount_refunded,string"`
+	Amount         catalog.Decimal  `json:"amount"`
+	AmountRefunded catalog.Decimal  `json:"amount_refunded"`
 	Currency       catalog.Currency `json:"currency"`
 	CustomerID     CustomerID       `json:"customer_id"`
 	// CustomerContact is the customer's directory contact on a staff list;
@@ -69,6 +69,9 @@ type Payment struct {
 	Reason *string `json:"reason"`
 	// RefundReason is why a refund was made; null on every other payment.
 	RefundReason *RefundReason `json:"refund_reason"`
+	// TaxReversedAmount is the pro-rata tax reversed on a refund payment; null
+	// on non-refund rows or refunds without tax reversal tracking.
+	TaxReversedAmount *catalog.Decimal `json:"tax_reversed_amount"`
 	// Refunds are a charge's reversals, filled when it is read alone; a list
 	// leaves them empty (AmountRefunded totals them), and a reversal has none.
 	Refunds []Payment `json:"refunds"`
@@ -99,8 +102,8 @@ type PaymentListParams struct {
 // same terms answers the first payment, with other terms is
 // idempotency_key_reused. PaidAt defaults to now.
 type RecordExternalPaymentParams struct {
-	InvoiceID     InvoiceID  `json:"invoice_id"`
-	Amount        int64      `json:"amount,string"`
-	TransactionID string     `json:"transaction_id"`
-	PaidAt        *time.Time `json:"paid_at,omitempty"`
+	InvoiceID     InvoiceID       `json:"invoice_id"`
+	Amount        catalog.Decimal `json:"amount"`
+	TransactionID string          `json:"transaction_id"`
+	PaidAt        *time.Time      `json:"paid_at,omitempty"`
 }

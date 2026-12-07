@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/catalog"
@@ -12,7 +13,7 @@ import (
 // Resets are computed from the stored grant, the instant read and the event
 // store's usage of each window since.
 func TestSettleResets(t *testing.T) {
-	week := catalog.UsagePeriod{Interval: "1 week", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}
+	week := catalog.UsagePeriod{Interval: "1 week", Kind: catalog.PeriodFixed}
 	votes := Definition{Key: "votes", Meter: "votes", Amount: 1, UsagePeriod: week}
 	credits := Definition{Key: "credits", Meter: "ai", Amount: 10, UsagePeriod: week, MaxRolloverAmount: 20}
 	monday := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
@@ -20,7 +21,7 @@ func TestSettleResets(t *testing.T) {
 	weekOf := func(start time.Time) Window { return span(start, 7*24*time.Hour) }
 	settle := func(d Definition, prior *Stored, now time.Time, uses ...Use) Settled {
 		t.Helper()
-		s, err := Settle(d, prior, Anchors{}, now, uses)
+		s, err := Settle(d, prior, Anchors{Customer: calendar}, now, uses)
 		require.NoError(t, err)
 		return s
 	}
@@ -87,35 +88,42 @@ func TestSettleResets(t *testing.T) {
 	require.EqualValues(t, 0, behind.Balance)
 
 	// A month counts the months between.
-	month := Definition{Key: "month", Amount: 10, UsagePeriod: catalog.UsagePeriod{Interval: "1 month", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}, MaxRolloverAmount: 90}
+	month := Definition{Key: "month", Amount: 10, UsagePeriod: catalog.UsagePeriod{Interval: "1 month", Kind: catalog.PeriodFixed}, MaxRolloverAmount: 90}
 	jan := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	require.EqualValues(t, 40, settle(month, &Stored{Key: "month", Terms: month.Terms(), Balance: 10, Window: Window{StartsAt: jan, EndsAt: ptr(jan.AddDate(0, 1, 0)), Open: true}}, time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)).Balance)
+	require.EqualValues(t, 40, settle(month, &Stored{Key: "month", Terms: month.Terms(), Balance: 10, Window: Window{StartsAt: jan, EndsAt: ptr(jan.AddDate(0, 1, 0))}}, time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)).Balance)
 
-	// A first-use window opens at its first use's bucket and closes after
-	// its length; the next use opens another, full.
-	daily := Definition{Key: "daily", Amount: 2, UsagePeriod: catalog.UsagePeriod{Interval: "1 day", Anchor: catalog.AnchorFirstUse, Kind: catalog.PeriodFixed}}
-	fresh := settle(daily, nil, wednesday)
-	require.False(t, fresh.Window.Open)
-	opened := fresh.Spent(daily, 1, wednesday.Add(90*time.Minute+500*time.Millisecond))
-	require.True(t, opened.Window.StartsAt.Equal(wednesday.Add(72*time.Minute)), "24-minute buckets: %s", opened.Window.StartsAt)
-	ended := settle(daily, &Stored{Key: "daily", Terms: daily.Terms(), Balance: 1, Window: opened.Window}, wednesday.Add(50*time.Hour))
-	require.EqualValues(t, 2, ended.Balance)
-	require.False(t, ended.Window.Open)
-	require.True(t, ended.Moved, "the closed window folds")
-	_, next, ok := settle(daily, &Stored{Key: "daily", Terms: daily.Terms(), Balance: 0, Window: opened.Window}, wednesday.Add(2*time.Hour)).Next(daily)
-	require.True(t, ok)
-	require.EqualValues(t, 2, next)
+	// Another customer's weeks are its own, from Sunday 04:00: a vote spent
+	// in one stays spent to its end, whenever the calendar's week ends.
+	other := Anchors{Customer: uuid.MustParse("0193a5b2-7c4e-7d1a-9f3b-2c5d6e7f8a90")}
+	sunday := time.Date(2026, 11, 29, 4, 0, 0, 0, time.UTC)
+	theirs := func(prior *Stored, now time.Time) Settled {
+		t.Helper()
+		s, err := Settle(votes, prior, other, now, nil)
+		require.NoError(t, err)
+		return s
+	}
+	require.True(t, theirs(nil, wednesday).Window.StartsAt.Equal(sunday))
+	spentSunday := &Stored{Key: "votes", Terms: Terms{Amount: 1}, Balance: 0, Window: weekOf(sunday)}
+	require.EqualValues(t, 0, theirs(spentSunday, sunday.AddDate(0, 0, 7).Add(-time.Second)).Balance)
+	require.EqualValues(t, 1, theirs(spentSunday, sunday.AddDate(0, 0, 7)).Balance)
+
+	// A grant stored in a week of another grid reads on to that week's end;
+	// the rest of the customer's week is a window of its own.
+	carried := theirs(spent, monday.AddDate(0, 0, 7).Add(time.Hour))
+	require.EqualValues(t, 1, carried.Balance)
+	require.True(t, carried.Window.StartsAt.Equal(monday.AddDate(0, 0, 7)))
+	require.True(t, carried.Window.EndsAt.Equal(sunday.AddDate(0, 0, 14)))
 
 	// An allowance that never resets never refreshes.
 	ever := Definition{Key: "ever", Amount: 5}
-	require.EqualValues(t, 2, settle(ever, &Stored{Key: "ever", Terms: ever.Terms(), Balance: 2, Window: Window{StartsAt: Epoch, Open: true}}, monday.AddDate(1, 0, 0)).Balance)
+	require.EqualValues(t, 2, settle(ever, &Stored{Key: "ever", Terms: ever.Terms(), Balance: 2, Window: Window{StartsAt: Epoch}}, monday.AddDate(1, 0, 0)).Balance)
 }
 
 // Synced usage is read from the store's windows: the current window's is
 // spent, a closed window's burnt before its reset, once, and a window the
 // grant has folded counts no more.
 func TestSettleUsage(t *testing.T) {
-	week := catalog.UsagePeriod{Interval: "1 week", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}
+	week := catalog.UsagePeriod{Interval: "1 week", Kind: catalog.PeriodFixed}
 	monday := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
 	next := monday.AddDate(0, 0, 7)
 	weekOf := func(start time.Time) Window { return span(start, 7*24*time.Hour) }
@@ -129,7 +137,7 @@ func TestSettleUsage(t *testing.T) {
 	}
 	settle := func(d Definition, prior *Stored, now time.Time, uses ...Use) Settled {
 		t.Helper()
-		return settleWith(d, prior, Anchors{}, now, uses...)
+		return settleWith(d, prior, Anchors{Customer: calendar}, now, uses...)
 	}
 
 	// A view sees usage the grant has not folded.
@@ -157,46 +165,28 @@ func TestSettleUsage(t *testing.T) {
 	over := settle(votes, &Stored{Key: "votes", Terms: Terms{Amount: 10}, Balance: 10, Window: weekOf(monday)}, next.Add(time.Hour), Use{Start: monday, Units: 12})
 	require.EqualValues(t, 10, over.Balance)
 
-	// A first-use window is opened by its first use's bucket and closed
-	// after its length; the next use opens another.
-	hours := Definition{Key: "five", Meter: "tokens", Amount: 3, UsagePeriod: catalog.UsagePeriod{Interval: "1 hour", Anchor: catalog.AnchorFirstUse, Kind: catalog.PeriodFixed}}
-	first := monday.Add(10 * time.Minute)
-	open := settle(hours, nil, first.Add(10*time.Minute), Use{Start: first, Units: 2})
-	require.True(t, open.Window.Open)
-	require.True(t, open.Window.StartsAt.Equal(first))
-	require.EqualValues(t, 1, open.Balance)
-	later := settle(hours, nil, first.Add(150*time.Minute), Use{Start: first, Units: 2}, Use{Start: first.Add(2 * time.Hour), Units: 1})
-	require.True(t, later.Window.StartsAt.Equal(first.Add(2*time.Hour)))
-	require.EqualValues(t, 2, later.Balance)
-
-	// A window never reaches back over the one that closed: a subscription
-	// taken ten days into a 30-day epoch tile moves the next tile's start,
-	// and the use stamped under it counts once, in the window it fell in.
-	month := Definition{Key: "month", Meter: "ai", Amount: 100, UsagePeriod: catalog.UsagePeriod{Interval: "30 days", Anchor: catalog.AnchorSubscription, Kind: catalog.PeriodFixed}}
-	tileStart := Epoch.Add(time.Duration(monday.Sub(Epoch)/(30*24*time.Hour)) * 30 * 24 * time.Hour)
-	subscribed := tileStart.AddDate(0, 0, 10)
-	moved := Anchors{Subscription: &subscribed}
+	// A window never reaches back over the one that closed: a grant stored
+	// in a 30-day tile of another grid is followed from its end by the
+	// customer's own window, and a use stamped in that window before the end
+	// counts once, in the closed one.
+	month := Definition{Key: "month", Meter: "ai", Amount: 100, UsagePeriod: catalog.UsagePeriod{Interval: "30 days", Kind: catalog.PeriodFixed}}
+	theirs := Anchors{Customer: uuid.MustParse("0193a5b2-7c4e-7d1a-9f3b-2c5d6e7f8a90")}
+	tileStart := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
+	own, err := Locate(month.UsagePeriod, theirs, tileStart.AddDate(0, 0, 29))
+	require.NoError(t, err)
+	require.True(t, own.StartsAt.Equal(time.Date(2026, 11, 23, 4, 0, 0, 0, time.UTC)))
 	closed := tileStart.AddDate(0, 0, 30).Add(time.Minute)
-	closing := settleWith(month, &Stored{Key: "month", Terms: month.Terms(), Balance: 100, Window: span(tileStart, 30*24*time.Hour)}, moved, closed, Use{Start: subscribed, Units: 50})
+	closing := settleWith(month, &Stored{Key: "month", Terms: month.Terms(), Balance: 100, Window: span(tileStart, 30*24*time.Hour)}, theirs, closed, Use{Start: own.StartsAt, Units: 50})
 	require.EqualValues(t, 100, closing.Balance)
 	require.True(t, closing.Window.StartsAt.Equal(tileStart.AddDate(0, 0, 30)), "the next window starts where the closed one ended")
-	folded := settleWith(month, &Stored{Key: "month", Terms: month.Terms(), Balance: closing.Start, Window: closing.Window}, moved, closed, Use{Start: subscribed, Units: 50})
+	require.True(t, closing.Window.EndsAt.Equal(*own.EndsAt), "and ends where the customer's does")
+	folded := settleWith(month, &Stored{Key: "month", Terms: month.Terms(), Balance: closing.Start, Window: closing.Window}, theirs, closed, Use{Start: own.StartsAt, Units: 50})
 	require.EqualValues(t, 100, folded.Balance, "folded, the use is not counted again")
-
-	// A window that is not a whole number of minutes opens on buckets that
-	// divide it, so none straddles its end.
-	odd := Definition{Key: "odd", Meter: "odd", Amount: 3, UsagePeriod: catalog.UsagePeriod{Interval: "3601 seconds", Anchor: catalog.AnchorFirstUse, Kind: catalog.PeriodFixed}}
-	if odd.UsagePeriod.Seconds() == 3601 {
-		opening := useBucket(odd, monday.Add(1234*time.Second))
-		end := opening.Add(3601 * time.Second)
-		require.True(t, useBucket(odd, end).Equal(end), "a window opened on a bucket ends on one")
-		require.True(t, useBucket(odd, end.Add(-time.Second)).Before(end))
-	}
 
 	// An allowance that never resets counts every use, whatever its stored
 	// window.
 	ever := Definition{Key: "ever", Meter: "compute", Amount: 100}
-	require.EqualValues(t, 60, settle(ever, &Stored{Key: "ever", Terms: ever.Terms(), Balance: 90, Window: Window{StartsAt: Epoch, Open: true}}, next, Use{Start: Epoch, Units: 30}).Balance)
+	require.EqualValues(t, 60, settle(ever, &Stored{Key: "ever", Terms: ever.Terms(), Balance: 90, Window: Window{StartsAt: Epoch}}, next, Use{Start: Epoch, Units: 30}).Balance)
 }
 
 // OpenMeter's reset: min(max rollover, max(min rollover, ending)) plus the
@@ -221,17 +211,17 @@ func TestTermsRefresh(t *testing.T) {
 // amount: min(max, max(min, ending)) + amount.
 func TestRefilledRollover(t *testing.T) {
 	d := Definition{Amount: 10, MaxRolloverAmount: 15, MinRolloverAmount: 2}
-	require.EqualValues(t, 12, d.refilled(0, 1), "the minimum carries")
-	require.EqualValues(t, 17, d.refilled(7, 1))
-	require.EqualValues(t, 25, d.refilled(40, 1), "at most the maximum carries")
-	require.EqualValues(t, 25, d.refilled(7, 5), "refills stop at the most")
-	require.EqualValues(t, 12, d.refilled(-8, 1), "a reset clears an overspend")
+	require.EqualValues(t, 12, d.Refilled(0, 1), "the minimum carries")
+	require.EqualValues(t, 17, d.Refilled(7, 1))
+	require.EqualValues(t, 25, d.Refilled(40, 1), "at most the maximum carries")
+	require.EqualValues(t, 25, d.Refilled(7, 5), "refills stop at the most")
+	require.EqualValues(t, 12, d.Refilled(-8, 1), "a reset clears an overspend")
 	d.PreserveOverageAtReset = true
-	require.EqualValues(t, 2, d.refilled(-8, 1), "an overspend is kept")
-	require.EqualValues(t, 12, d.refilled(-8, 2))
-	require.EqualValues(t, 25, d.refilled(-8, 9))
+	require.EqualValues(t, 2, d.Refilled(-8, 1), "an overspend is kept")
+	require.EqualValues(t, 12, d.Refilled(-8, 2))
+	require.EqualValues(t, 25, d.Refilled(-8, 9))
 	none := Definition{Amount: 10}
-	require.EqualValues(t, 10, none.refilled(4, 1), "no rollover resets to the amount")
+	require.EqualValues(t, 10, none.Refilled(4, 1), "no rollover resets to the amount")
 	require.EqualValues(t, 10, none.Most())
 }
 
@@ -240,65 +230,49 @@ func TestRefilledRollover(t *testing.T) {
 func TestResolveLevels(t *testing.T) {
 	max5 := int64(5)
 	def := Definition{Key: "calls", Meter: "api-calls", Amount: 10, MaxRolloverAmount: 1, Levels: []Level{
-		{Tier: "trusted", Amount: 100, MaxRolloverAmount: &max5},
+		{Entitlement: "pro", Amount: 100, MaxRolloverAmount: &max5},
 		{Entitlement: "premium", Amount: 50},
 	}}
-	order := []string{"trusted", "partner"}
-	at := func(tiers []string, entitlements ...string) Definition {
+	at := func(entitlements ...string) Definition {
 		e := Entitled{Entitlements: map[string]bool{}}
 		for _, k := range entitlements {
 			e.Entitlements[k] = true
 		}
-		return Customer{Tiers: tiers, TierOrder: order}.resolve(def, e)
+		return Customer{}.resolve(def, e)
 	}
-	require.EqualValues(t, 10, at([]string{"free"}).Amount)
-	trusted := at([]string{"free", "trusted"})
-	require.EqualValues(t, 100, trusted.Amount)
-	require.EqualValues(t, 5, trusted.MaxRolloverAmount)
-	require.EqualValues(t, 100, at([]string{"free", "partner"}).Amount, "a higher tier qualifies")
-	both := at([]string{"free", "trusted"}, "premium")
+	require.EqualValues(t, 10, at().Amount)
+	pro := at("pro")
+	require.EqualValues(t, 100, pro.Amount)
+	require.EqualValues(t, 5, pro.MaxRolloverAmount)
+	both := at("pro", "premium")
 	require.EqualValues(t, 50, both.Amount, "the later level wins")
 	require.EqualValues(t, 1, both.MaxRolloverAmount, "the winning level keeps the base's rollover")
-	require.EqualValues(t, 50, at([]string{"free"}, "premium").Amount)
-	require.EqualValues(t, 10, at([]string{"free", "vip"}).Amount, "an undeclared tier outranks no declared level")
-
-	// Rated spend reads the tier in its own currency.
-	spend := Definition{Key: "cap", Meter: catalog.RatedSpendMeter, Currency: "USD", Amount: 5, Levels: []Level{{Tier: "trusted", Amount: 50}}}
-	c := Customer{Tiers: []string{"free", "trusted"}, CurrencyTiers: map[string][]string{"EUR": {"trusted"}}, TierOrder: order}
-	require.EqualValues(t, 5, c.resolve(spend, Entitled{}).Amount, "a tier earned in EUR lifts no USD cap")
-	c.CurrencyTiers["USD"] = []string{"vip", "partner"}
-	require.EqualValues(t, 50, c.resolve(spend, Entitled{}).Amount, "an undeclared assigned tier leaves the earned one qualifying")
+	require.EqualValues(t, 50, at("premium").Amount)
 }
 
-// Calendar windows tile from the epoch, a Monday or January; subscription
-// windows from its start, a day the month lacks its last.
+// A customer whose phase is zero has the calendar's windows: lengths from
+// the epoch, weeks from a Monday, months from the 1st. A fixed window of a
+// day or less is a counter.
 func TestLocate(t *testing.T) {
 	now := time.Date(2026, 12, 3, 14, 37, 20, 0, time.UTC)
-	at := func(interval string, anchor catalog.UsagePeriodAnchor, sub *time.Time) Window {
+	at := func(interval string) Window {
 		t.Helper()
-		w, err := Locate(catalog.UsagePeriod{Interval: interval, Anchor: anchor, Kind: catalog.PeriodFixed}, Anchors{Subscription: sub}, now)
+		w, err := Locate(catalog.UsagePeriod{Interval: interval, Kind: catalog.PeriodFixed}, Anchors{Customer: calendar}, now)
 		require.NoError(t, err)
 		return w
 	}
-	require.True(t, at("1 minute", catalog.AnchorCalendar, nil).StartsAt.Equal(time.Date(2026, 12, 3, 14, 37, 0, 0, time.UTC)))
-	require.True(t, at("1 hour", catalog.AnchorCalendar, nil).StartsAt.Equal(time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)))
-	require.True(t, at("1 day", catalog.AnchorCalendar, nil).StartsAt.Equal(time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)))
-	require.True(t, at("1 week", catalog.AnchorCalendar, nil).StartsAt.Equal(time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)))
-	month := at("1 month", catalog.AnchorCalendar, nil)
+	require.True(t, at("1 minute").StartsAt.Equal(time.Date(2026, 12, 3, 14, 37, 0, 0, time.UTC)))
+	require.True(t, at("1 hour").StartsAt.Equal(time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)))
+	require.True(t, at("1 day").StartsAt.Equal(time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)))
+	require.True(t, at("1 week").StartsAt.Equal(time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)))
+	month := at("1 month")
 	require.True(t, month.StartsAt.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)))
 	require.True(t, month.EndsAt.Equal(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)))
-	require.True(t, at("3 months", catalog.AnchorCalendar, nil).StartsAt.Equal(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)))
-	jan31 := time.Date(2026, 1, 31, 9, 0, 0, 0, time.UTC)
-	sub := at("1 month", catalog.AnchorSubscription, &jan31)
-	require.True(t, sub.StartsAt.Equal(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)), sub.StartsAt)
-	require.True(t, sub.EndsAt.Equal(time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)), sub.EndsAt)
-	started := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	require.True(t, at("1 day", catalog.AnchorSubscription, &started).StartsAt.Equal(time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)))
-	require.False(t, at("5 hours", catalog.AnchorFirstUse, nil).Open)
-	require.True(t, IsThrottle(catalog.UsagePeriod{Interval: "1 day", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}))
-	require.False(t, IsThrottle(catalog.UsagePeriod{Interval: "2 days", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}))
-	require.False(t, IsThrottle(catalog.UsagePeriod{Interval: "1 hour", Anchor: catalog.AnchorFirstUse, Kind: catalog.PeriodFixed}))
-	require.True(t, IsThrottle(catalog.UsagePeriod{Interval: "1 week", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodRolling}))
+	require.True(t, at("3 months").StartsAt.Equal(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)))
+	require.True(t, IsThrottle(catalog.UsagePeriod{Interval: "1 day", Kind: catalog.PeriodFixed}))
+	require.True(t, IsThrottle(catalog.UsagePeriod{Interval: "5 hours", Kind: catalog.PeriodFixed}))
+	require.False(t, IsThrottle(catalog.UsagePeriod{Interval: "2 days", Kind: catalog.PeriodFixed}))
+	require.True(t, IsThrottle(catalog.UsagePeriod{Interval: "1 week", Kind: catalog.PeriodRolling}))
 }
 
 // A meter allowance's unit is a hold's unit for any meter key.
@@ -308,55 +282,17 @@ func TestMeterUnit(t *testing.T) {
 	require.Equal(t, "m9lives", MeterUnit("9lives"))
 }
 
-// A use counts in the window its instant falls in under the anchors in
-// force when it is read: a subscription starting or ending after the grant
-// was stored moves the windows, never the uses.
-func TestSettleMovingAnchors(t *testing.T) {
-	monthly := Definition{Key: "votes", Meter: "votes", Amount: 100, UsagePeriod: catalog.UsagePeriod{Interval: "1 month", Anchor: catalog.AnchorSubscription, Kind: catalog.PeriodFixed}}
-	require.Equal(t, 8*time.Hour, grid(monthly.UsagePeriod))
-	jan, feb, mar := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC), time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
-	subscribed := jan.AddDate(0, 0, 19).Add(13*time.Hour + 47*time.Minute)
+// A billing_period window is the pricing period floored to its grid, so a
+// use stamped by bucket counts in the period its instant falls in under the
+// periods in force when it is read.
+func TestLocatePricingPeriod(t *testing.T) {
+	period := Definition{Key: "period", Meter: "votes", Amount: 100, UsagePeriod: catalog.UsagePeriod{Interval: catalog.BillingPeriodInterval, Kind: catalog.PeriodFixed}}
+	require.Equal(t, 8*time.Hour, grid(period.UsagePeriod))
+	jan := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	renewed := jan.AddDate(0, 0, 19).Add(13*time.Hour + 47*time.Minute)
 	floored := jan.AddDate(0, 0, 19).Add(8 * time.Hour)
-	stamp := func(anchors Anchors, at time.Time, units int64) Use {
-		t.Helper()
-		w, err := Stamp(monthly, anchors, at)
-		require.NoError(t, err)
-		require.True(t, !w.StartsAt.After(at) && w.EndsAt.After(at))
-		return Use{Start: w.StartsAt, Units: units}
-	}
-	settle := func(prior Stored, anchors Anchors, now time.Time, uses ...Use) Settled {
-		t.Helper()
-		s, err := Settle(monthly, &prior, anchors, now, uses)
-		require.NoError(t, err)
-		return s
-	}
-	sub := Anchors{Subscription: &subscribed}
-
-	// Stored in January's calendar month; subscribed on the 20th; fifty
-	// votes in February count in the window from February 1st, January's
-	// end, to the subscription's renewal on its grid.
-	january := Stored{Key: "votes", Terms: monthly.Terms(), Balance: 99, Window: Window{StartsAt: jan, EndsAt: &feb, Open: true}}
-	s := settle(january, sub, feb.AddDate(0, 0, 4), stamp(sub, feb.AddDate(0, 0, 2).Add(5*time.Hour), 50))
-	require.EqualValues(t, 50, s.Balance)
-	require.True(t, s.Window.StartsAt.Equal(feb))
-	require.True(t, s.Window.EndsAt.Equal(floored.AddDate(0, 1, 0)))
-
-	// Stored under the subscription, which ends on February 10th: thirty
-	// votes on the 15th count in the stored window, forty on the 25th in
-	// the calendar month's rest.
-	subscribedWindow := Stored{Key: "votes", Terms: monthly.Terms(), Balance: 99, Window: Window{StartsAt: floored, EndsAt: ptr(floored.AddDate(0, 1, 0)), Open: true}}
-	thirty := stamp(Anchors{}, feb.AddDate(0, 0, 14), 30)
-	require.EqualValues(t, 69, settle(subscribedWindow, Anchors{}, feb.AddDate(0, 0, 15), thirty).Balance)
-	s = settle(subscribedWindow, Anchors{}, feb.AddDate(0, 0, 25), thirty, stamp(Anchors{}, feb.AddDate(0, 0, 24), 40))
-	require.EqualValues(t, 60, s.Balance)
-	require.True(t, s.Window.StartsAt.Equal(floored.AddDate(0, 1, 0)), "the calendar month from the stored window's end")
-	require.True(t, s.Window.EndsAt.Equal(mar))
-
-	// Pricing periods move the same way: a period floored to the grid holds
-	// the instants of its buckets.
-	period := Definition{Key: "period", Meter: "votes", Amount: 100, UsagePeriod: catalog.UsagePeriod{Interval: catalog.BillingPeriodInterval, Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}}
-	billing := Anchors{Period: func(at time.Time) (time.Time, time.Time, error) {
-		start := subscribed
+	billing := Anchors{Customer: calendar, Period: func(at time.Time) (time.Time, time.Time, error) {
+		start := renewed
 		for !at.Before(start.AddDate(0, 1, 0)) {
 			start = start.AddDate(0, 1, 0)
 		}
@@ -369,4 +305,24 @@ func TestSettleMovingAnchors(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, w.StartsAt.Equal(floored.AddDate(0, 1, 0)), "the bucket from 08:00 holds the renewal at 13:47")
 	require.True(t, w.EndsAt.Equal(floored.AddDate(0, 2, 0)))
+	stamped, err := Stamp(period, billing, renewed.AddDate(0, 1, 0))
+	require.NoError(t, err)
+	require.True(t, stamped.StartsAt.Equal(floored.AddDate(0, 1, 0)), "%s", stamped.StartsAt)
+}
+
+// A use at the instant read counts, as one dated past it does at it: a
+// first use at noon read at noon starts the grant in the window holding it.
+func TestSettleCountsUsageAtNow(t *testing.T) {
+	noon := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	fiveHours := Definition{Key: "five-hour", Meter: "work", Amount: 100,
+		UsagePeriod: catalog.UsagePeriod{Interval: "5 hours", Kind: catalog.PeriodFixed}}
+	weekly := Definition{Key: "weekly", Meter: "work", Amount: 300,
+		UsagePeriod: catalog.UsagePeriod{Interval: "1 week", Kind: catalog.PeriodFixed}}
+	for _, d := range []Definition{fiveHours, weekly} {
+		for _, at := range []time.Time{noon, noon.Add(time.Minute)} {
+			s, err := Settle(d, nil, Anchors{Customer: calendar}, noon, []Use{{Start: at, Units: 80}})
+			require.NoError(t, err)
+			require.EqualValues(t, [2]int64{80, d.Amount - 80}, [2]int64{s.Used, s.Balance}, "%s, a use at %s", d.Key, at)
+		}
+	}
 }

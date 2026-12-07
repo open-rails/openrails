@@ -3,7 +3,7 @@
 An API whose requests count toward allowances, admitted in process by
 `openrails.Gate` (`main.go`) against a hosted or standalone OpenRails
 ([client: the Gate](../../docs/client.md#allowances-and-the-gate)).
-`catalog.yaml` declares the allowances, a product priced in the merchant's own unit `CREDITS` and a $10 pack of 1,000 of them; the merchant declares the unit (`currencies: [{code: CREDITS, name: Credits, scale: 2}]`).
+`catalog.yaml` declares the allowances, a product priced in the merchant's own unit `CREDITS` and a $10 pack of 1,000 of them; the merchant declares the unit (`pricing_units: [{code: CREDITS, name: Credits, scale: 2}]`).
 
 - `OPENRAILS_URL`, the merchant's API URL; `OPENRAILS_MERCHANT_ID`, its id;
   `OPENRAILS_API_KEY`, a key holding `merchant:usage:manage` and `merchant:usage:read`.

@@ -4,15 +4,20 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
-	currencyunit "github.com/open-rails/openrails/internal/currency"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 var ErrWalletGrantNotFound = ledger.ErrWalletGrantNotFound
@@ -24,12 +29,22 @@ const (
 	maxInvokerBytes  = 512
 )
 
+// CreateWalletGrant grants prepaid credit to one customer, reporting any
+// validation param without a batch prefix.
+func (s *Service) CreateWalletGrant(ctx context.Context, item billing.CreateCreditGrantParams) (*billing.CreditGrant, error) {
+	grants, err := s.CreateWalletGrants(ctx, []billing.CreateCreditGrantParams{item})
+	if err != nil {
+		return nil, apperr.StripSingleItemParam(err)
+	}
+	return &grants[0], nil
+}
+
 // CreateWalletGrants grants 1 to billing.MaxBatchItems customers prepaid
 // credit, all or none, in one transaction; the answer is in request order.
 // Each grant is idempotent on its customer and SourceID: an identical retry
 // answers it Replayed, a changed one refuses the batch. Credit repays
 // outstanding owed first.
-func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.CreateWalletGrantParams) ([]billing.WalletGrant, error) {
+func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.CreateCreditGrantParams) ([]billing.CreditGrant, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -45,7 +60,7 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		if item.CustomerID.IsZero() {
 			return nil, apperr.Invalidf("customer_id is required").WithParam(param("customer_id"))
 		}
-		if item.Amount <= 0 {
+		if !item.Amount.Valid() || item.Amount.Sign() <= 0 {
 			return nil, apperr.Invalidf("amount must be positive").WithParam(param("amount"))
 		}
 		if strings.TrimSpace(item.Source) == "" {
@@ -54,21 +69,35 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		if strings.TrimSpace(item.SourceID) == "" || len(item.SourceID) > maxSourceIDBytes {
 			return nil, apperr.Invalidf("source_id must contain 1 to %d bytes", maxSourceIDBytes).WithParam(param("source_id"))
 		}
+		// A credit allowance's grants and usage given back are the system's:
+		// a caller's never takes their source or an allowance's key.
+		if strings.EqualFold(strings.TrimSpace(item.Source), allowances.CreditSource) {
+			return nil, apperr.Invalidf("source %q is reserved for the grants credit allowances issue", allowances.CreditSource).WithParam(param("source"))
+		}
+		if strings.EqualFold(strings.TrimSpace(item.Source), ledger.UsageReversal) {
+			return nil, apperr.Invalidf("source %q is reserved for the usage given back to a customer", ledger.UsageReversal).WithParam(param("source"))
+		}
+		if strings.EqualFold(strings.TrimSpace(item.Source), "credit_note") {
+			return nil, apperr.Invalidf("source %q is reserved for credit notes", "credit_note").WithParam(param("source"))
+		}
+		if strings.HasPrefix(strings.TrimSpace(item.SourceID), allowances.CreditSource+":") {
+			return nil, apperr.Invalidf("source_id prefix %q is reserved for the grants credit allowances issue", allowances.CreditSource+":").WithParam(param("source_id"))
+		}
+		if strings.HasPrefix(strings.TrimSpace(item.SourceID), "cn:") {
+			return nil, apperr.Invalidf("source_id prefix %q is reserved for credit notes", "cn:").WithParam(param("source_id"))
+		}
 		// Left out, a new grant is a grant and a replay matches what the grant
 		// recorded (a deposit migrated as a purchase among them).
 		var funding ledger.FundingSource
 		switch item.FundingSource {
 		case "":
-		case billing.WalletGrantFundingGrant, billing.WalletGrantFundingPromotion, billing.WalletGrantFundingImport:
+		case billing.CreditGrantFundingGrant, billing.CreditGrantFundingPromotion, billing.CreditGrantFundingImport:
 			funding = ledger.FundingSource(item.FundingSource)
 		default:
 			return nil, apperr.Invalidf("funding_source must be grant, promotion or import").WithParam(param("funding_source"))
 		}
 		if item.Priority != nil && (*item.Priority < 0 || *item.Priority > ledger.MaxPriority) {
 			return nil, apperr.Invalidf("priority must be 0 to %d", ledger.MaxPriority).WithParam(param("priority"))
-		}
-		if code := strings.ToUpper(strings.TrimSpace(string(item.Currency))); !currencyunit.IsUnitCode(code) {
-			return nil, apperr.Invalidf("currency %s is a real currency, which no wallet holds: declare a unit in settings.currencies (for example CREDITS) and grant that", code).WithParam(param("currency"))
 		}
 		currency, err := s.balanceCurrency(ctx, param("currency"), string(item.Currency))
 		if err != nil {
@@ -96,8 +125,19 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 			v := item.ExpiresAt.UTC()
 			expiresAt = &v
 		}
+		reg, err := s.registryFor(ctx, currency)
+		if err != nil {
+			return nil, err
+		}
+		amount, err := moneyutil.ParseWire(reg, currency, item.Amount)
+		if err != nil {
+			return nil, apperr.Invalidf("amount: %v", err).WithParam(param("amount"))
+		}
+		if amount <= 0 {
+			return nil, apperr.Invalidf("amount must be positive").WithParam(param("amount"))
+		}
 		deposits[i] = ledger.DepositParams{
-			CustomerID: &customer, Invoker: invoker, Currency: currency, Amount: item.Amount,
+			CustomerID: &customer, Invoker: invoker, Currency: currency, Amount: amount,
 			Source: key.Source(), SourceID: &sourceID, ExpiresAt: expiresAt, Description: item.Description,
 			Funding: funding, Priority: item.Priority,
 		}
@@ -114,7 +154,7 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 	if err != nil {
 		return nil, err
 	}
-	out := make([]billing.WalletGrant, len(trxs))
+	out := make([]billing.CreditGrant, len(trxs))
 	for i, trx := range trxs {
 		grant, err := s.ledgerService().GetWalletGrant(ctx, trx.ID)
 		if err != nil {
@@ -126,18 +166,79 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 	return out, nil
 }
 
-// ListWalletGrants lists wallet grants, newest first.
-func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGrantListParams) (billing.ListPage[billing.WalletGrant], error) {
+// ListWalletGrants lists wallet grants, newest first: those written. A staff
+// or host read issues nothing a credit allowance owes.
+func (s *Service) ListWalletGrants(ctx context.Context, params billing.CreditGrantListParams) (billing.ListPage[billing.CreditGrant], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return billing.ListPage[billing.WalletGrant]{}, err
+		return billing.ListPage[billing.CreditGrant]{}, err
 	}
 	defer release()
 	return s.ledgerService().ListWalletGrants(ctx, params)
 }
 
+// issueWalletCredit issues, in a transaction of its own, what the customer's
+// credit allowances in unit ("": every unit one names) owe it now: the
+// customer's own read of its wallet uses the window now falls in
+// (ledger.Book.IssueCredit). An ended window's credit past its lapse lapses
+// first, as the expiry pass would, so the read never counts it beside the
+// next window's. What is due is read first without writing or locking, so a
+// read that owes and lapses nothing, as most do, takes no spend lock and
+// queues behind no posting. The units lock comes before the customer's.
+func (s *Service) issueWalletCredit(ctx context.Context, customer billing.CustomerID, unit string) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	defs, err := allowances.Definitions(ctx, s.rt.DB.Gen(ctx), mid.UUID())
+	if err != nil {
+		return err
+	}
+	var units []string
+	for _, d := range defs {
+		if d.Credit() && (unit == "" || d.Currency == unit) && !slices.Contains(units, d.Currency) {
+			units = append(units, d.Currency)
+		}
+	}
+	slices.Sort(units)
+	now := s.now()
+	var due []string
+	lapse := map[string]bool{}
+	for _, u := range units {
+		owed, lapsed, err := s.ledgerService().CreditDue(ctx, customer, u, now)
+		if err != nil {
+			return err
+		}
+		if owed > 0 || lapsed {
+			due, lapse[u] = append(due, u), lapsed
+		}
+	}
+	if len(due) == 0 {
+		return nil
+	}
+	return s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		book := ledger.NewBook(gen.New(tx), mid.UUID(), s.now)
+		for _, u := range due {
+			if _, err := book.UnitScale(ctx, u); err != nil {
+				return err
+			}
+		}
+		for _, u := range due {
+			if lapse[u] {
+				if _, err := book.ExpireLapsed(ctx, customer.UUID(), u); err != nil {
+					return err
+				}
+			}
+			if err := book.IssueCredit(ctx, customer.UUID(), u, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // GetWalletGrant reads one wallet grant.
-func (s *Service) GetWalletGrant(ctx context.Context, id billing.WalletGrantID) (*billing.WalletGrant, error) {
+func (s *Service) GetWalletGrant(ctx context.Context, id billing.CreditGrantID) (*billing.CreditGrant, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -148,16 +249,16 @@ func (s *Service) GetWalletGrant(ctx context.Context, id billing.WalletGrantID) 
 
 // ListWalletTransactions lists a customer's ledger in one currency, newest
 // first.
-func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.CustomerID, params billing.WalletTransactionListParams) (billing.ListPage[billing.WalletTransaction], error) {
+func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.CustomerID, params billing.CreditTransactionListParams) (billing.ListPage[billing.CreditTransaction], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return billing.ListPage[billing.WalletTransaction]{}, err
+		return billing.ListPage[billing.CreditTransaction]{}, err
 	}
 	defer release()
 	if params.IDs == nil {
 		currency, err := s.balanceCurrency(ctx, "currency", string(params.Currency))
 		if err != nil {
-			return billing.ListPage[billing.WalletTransaction]{}, err
+			return billing.ListPage[billing.CreditTransaction]{}, err
 		}
 		params.Currency = catalog.Currency(currency)
 	}

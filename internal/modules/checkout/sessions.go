@@ -8,22 +8,28 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -37,14 +43,8 @@ var (
 
 // Service edits, freezes and reads purchases before they have an invoice.
 type Service struct {
-	database *db.DB
-	invoices *invoices.Service
-	clock    clockwork.Clock
-	abandon  func(context.Context, uuid.UUID) error
-}
-
-func New(database *db.DB, invoices *invoices.Service, clock clockwork.Clock, abandon func(context.Context, uuid.UUID) error) *Service {
-	return &Service{database: database, invoices: invoices, clock: timeutil.FirstClock(clock), abandon: abandon}
+	deps    *checkoutDeps
+	abandon func(context.Context, uuid.UUID) error
 }
 
 // CreateInput is a prepared purchase: Lines, or the customer's Draft to
@@ -55,7 +55,9 @@ type CreateInput struct {
 	Lines         []billing.LineParams
 	Draft         uuid.UUID
 	DraftRevision int64
-	ExpectedTotal *int64
+	DiscountCode  string
+	TaxAddress    *billing.TaxAddress
+	ExpectedTotal *catalog.Decimal
 	CheckPayment  func(context.Context, *invoices.Quote) error
 	Key           string
 	Digest        []byte
@@ -68,21 +70,70 @@ type CreateInput struct {
 // lines (DraftLines), which are priced on every read.
 type Session struct {
 	gen.BillingCheckoutSession
-	Lines           []gen.BillingCheckoutSessionLine
-	DraftLines      []billing.LineParams
-	priceReferences map[uuid.UUID]billing.PriceID
+	Lines            []gen.BillingCheckoutSessionLine
+	TaxLines         []gen.BillingCheckoutSessionTaxLine
+	DraftLines       []billing.LineParams
+	DiscountSnapshot *models.DiscountSnapshot
+	priceReferences  map[uuid.UUID]billing.PriceID
+	Reg              currency.Registry
 }
 
 // IsDraft is a session its customer still edits.
 func (s *Session) IsDraft() bool { return s.Status == string(billing.CheckoutSessionDraft) }
 
-// Preview prices the same lines as Create.
-func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.LineParams) (*invoices.Quote, error) {
+// Preview prices the same lines as Create, applying an optional promo code
+// (without reserving a redemption) and tax calculation (discount before tax).
+func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string, taxAddress *billing.TaxAddress) (*invoices.Quote, error) {
+	return s.previewWithOptions(ctx, customer, lines, discountCode, taxAddress, invoices.QuoteTaxOptions{})
+}
+
+// PreviewDraft prices a customer's draft cart while tolerating a missing tax
+// address even when the merchant sets tax.require_address=true, so cart CRUD
+// succeeds before the address is entered.
+func (s *Service) PreviewDraft(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string, taxAddress *billing.TaxAddress) (*invoices.Quote, error) {
+	return s.previewWithOptions(ctx, customer, lines, discountCode, taxAddress, invoices.QuoteTaxOptions{AllowMissingAddress: true})
+}
+
+func (s *Service) previewWithOptions(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string, taxAddress *billing.TaxAddress, taxOpts invoices.QuoteTaxOptions) (*invoices.Quote, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.invoices.Quote(ctx, s.database.Gen(ctx), mid.UUID(), customer, lines, s.now())
+	now := s.now()
+	q := s.deps.db.Gen(ctx)
+	quote, err := s.deps.invoices.Quote(ctx, q, mid.UUID(), customer, lines, now)
+	if err != nil {
+		return nil, err
+	}
+	if discountCode != "" && quote.Refused() < 0 && quote.Currency != "" {
+		applied, err := discounts.ValidateAndPrice(ctx, q, mid.UUID(), customer, discountCode, quote.Currency, discountCandidates(quote), now, false)
+		if err != nil {
+			return nil, err
+		}
+		quote.ApplyDiscount(applied)
+	}
+	if err := invoices.CalculateQuoteTaxWithOptions(ctx, s.deps.db, q, mid.UUID(), customer, quote, taxAddress, taxOpts); err != nil {
+		return nil, err
+	}
+	return quote, nil
+}
+
+func discountCandidates(quote *invoices.Quote) []discounts.PriceCandidate {
+	out := make([]discounts.PriceCandidate, len(quote.Lines))
+	for i, l := range quote.Lines {
+		if l.Price == nil || l.Product == nil {
+			continue
+		}
+		out[i] = discounts.PriceCandidate{
+			ProductID:     l.Product.ID,
+			PriceID:       l.Price.ID,
+			Amount:        l.Amount,
+			Recurring:     l.Price.IsRecurring(),
+			ProviderOwned: l.Price.ProviderOwned,
+			Credit:        l.Credit != nil,
+		}
+	}
+	return out
 }
 
 // errRaced is a concurrent create of the same key or open lines: the create
@@ -105,11 +156,23 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 	var id uuid.UUID
 	var found bool
 	var expiredAttempt *uuid.UUID
-	for range 2 {
-		id, found, expiredAttempt, err = s.create(ctx, mid.UUID(), in)
-		if !errors.Is(err, errRaced) {
-			break
+	for attempt := range 2 {
+		attemptCtx := ctx
+		pre, perr := s.precomputeExternalTax(ctx, mid.UUID(), in)
+		if perr != nil {
+			return nil, false, perr
 		}
+		if pre != nil {
+			attemptCtx = tax.WithPrecomputed(ctx, pre)
+		}
+		id, found, expiredAttempt, err = s.create(attemptCtx, mid.UUID(), in)
+		if errors.Is(err, errRaced) || errors.Is(err, tax.ErrExternalRecalcNeeded) {
+			if attempt == 1 && errors.Is(err, tax.ErrExternalRecalcNeeded) {
+				return nil, false, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "Checkout tax inputs changed concurrently; retry the request.")
+			}
+			continue
+		}
+		break
 	}
 	if err != nil {
 		return nil, false, err
@@ -119,9 +182,69 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 	return session, found, err
 }
 
+// precomputeExternalTax evaluates external TaxCalculator.Calculate outside any
+// Postgres transaction so write transactions never hold row locks or DB
+// connections across network I/O. Returns (nil, nil) when tax mode is not
+// external or when the request will replay an existing session.
+func (s *Service) precomputeExternalTax(ctx context.Context, merchantID uuid.UUID, in CreateInput) (*tax.Precomputed, error) {
+	q := s.deps.db.Gen(ctx)
+	if in.Key != "" {
+		if _, err := q.GetCheckoutSessionByKey(ctx, gen.GetCheckoutSessionByKeyParams{MerchantID: merchantID, IdempotencyKey: in.Key}); err == nil {
+			return nil, nil
+		} else if !db.IsNotFound(err) {
+			return nil, err
+		}
+	}
+	now := s.now()
+	if len(in.LinesDigest) > 0 {
+		if prior, err := q.GetOpenCheckoutSessionByLines(ctx, gen.GetOpenCheckoutSessionByLinesParams{
+			MerchantID: merchantID, CustomerID: in.CustomerID, LinesDigest: in.LinesDigest,
+		}); err == nil && (prior.ExpiresAt.After(now) || prior.PaymentStatus == string(billing.PaymentIntentProcessing)) {
+			return nil, nil
+		} else if err != nil && !db.IsNotFound(err) {
+			return nil, err
+		}
+	}
+	lines := in.Lines
+	discountCode := in.DiscountCode
+	taxAddr := in.TaxAddress
+	if in.Draft != uuid.Nil {
+		draft, err := s.Get(ctx, billing.CheckoutSessionID(in.Draft), in.CustomerID)
+		if err != nil {
+			return nil, nil
+		}
+		if !draft.IsDraft() {
+			return nil, nil
+		}
+		lines = draft.DraftLines
+		if discountCode == "" {
+			discountCode = models.DerefStr(draft.DraftDiscountCode)
+		}
+		if taxAddr == nil {
+			taxAddr = tax.ParseStoredAddress(draft.TaxAddress)
+		}
+	}
+	if len(lines) == 0 {
+		return nil, nil
+	}
+	quote, err := s.deps.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, now)
+	if err != nil || quote.Refused() >= 0 || quote.Currency == "" {
+		return nil, nil
+	}
+	if discountCode != "" {
+		applied, err := discounts.ValidateAndPrice(ctx, q, merchantID, in.CustomerID, discountCode, quote.Currency, discountCandidates(quote), now, false)
+		if err != nil {
+			return nil, nil
+		}
+		quote.ApplyDiscount(applied)
+	}
+	return invoices.PrecomputeQuoteExternalTax(ctx, s.deps.db, merchantID, in.CustomerID, quote, taxAddr)
+}
+
 func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInput) (id uuid.UUID, found bool, expiredAttempt *uuid.UUID, err error) {
-	err = s.database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.database.NewWithPgxTx(tx).Gen(ctx)
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txDB := s.deps.db.NewWithPgxTx(tx)
+		q := txDB.Gen(ctx)
 		if err := db.EnsureCustomerRowQ(ctx, q, merchantID, in.CustomerID); err != nil {
 			return err
 		}
@@ -151,8 +274,21 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			})
 			switch {
 			case err == nil && (prior.ExpiresAt.After(now) || prior.PaymentStatus == string(billing.PaymentIntentProcessing)):
-				if in.ExpectedTotal != nil && *in.ExpectedTotal != models.DerefInt64(prior.Total) {
-					return invoices.ErrTotalChanged
+				if in.ExpectedTotal != nil {
+					cur := models.DerefStr(prior.Currency)
+					var reg currency.Registry
+					if currency.IsUnitCode(cur) {
+						if reg, err = merchantconfig.StoredRegistry(ctx, q, merchantID); err != nil {
+							return err
+						}
+					}
+					want, perr := moneyutil.ParseWire(reg, cur, *in.ExpectedTotal)
+					if perr != nil {
+						return apperr.Invalidf("expected_total: %v", perr).WithParam("expected_total")
+					}
+					if want != models.DerefInt64(prior.Total) {
+						return invoices.ErrTotalChanged
+					}
 				}
 				id, found = prior.ID, true
 				return attach(prior, true)
@@ -163,24 +299,70 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			}
 		}
 		lines := in.Lines
+		discountCode := in.DiscountCode
+		taxAddr := in.TaxAddress
 		if in.Draft != uuid.Nil {
 			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: FreezeFailpointKind, Operation: in.Draft}); err != nil {
 				return err
 			}
+			var draftCode string
+			var draftAddr *billing.TaxAddress
 			var err error
-			if lines, err = lockDraft(ctx, q, merchantID, in, now); err != nil {
+			if lines, draftCode, draftAddr, err = lockDraft(ctx, q, merchantID, in, now); err != nil {
 				return err
 			}
+			if discountCode == "" {
+				discountCode = draftCode
+			}
+			if taxAddr == nil {
+				taxAddr = draftAddr
+			}
 		}
-		quote, err := s.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, now)
+		quote, err := s.deps.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, now)
 		if err != nil {
 			return err
 		}
 		if i := quote.Refused(); i >= 0 {
 			return &invoices.LineError{Index: i, Refusal: *quote.Lines[i].Refusal}
 		}
-		if in.ExpectedTotal != nil && *in.ExpectedTotal != quote.Total {
-			return invoices.ErrTotalChanged
+		customerLocked := false
+		if lapsed != nil || discountCode != "" {
+			// Strict lock hierarchy: customer -> lapsed session -> discount -> discount_code.
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: in.CustomerID}); err != nil {
+				return err
+			}
+			customerLocked = true
+		}
+		if lapsed != nil {
+			current, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: lapsed.ID})
+			if err != nil {
+				return err
+			}
+			if current.Status == string(billing.CheckoutSessionOpen) {
+				if expiredAttempt, err = expire(ctx, q, current, now); err != nil && !errors.Is(err, ErrNotExpirable) {
+					return err
+				}
+			}
+		}
+		var applied *discounts.Applied
+		if discountCode != "" {
+			applied, err = discounts.ValidateAndPrice(ctx, q, merchantID, in.CustomerID, discountCode, quote.Currency, discountCandidates(quote), now, true)
+			if err != nil {
+				return err
+			}
+			quote.ApplyDiscount(applied)
+		}
+		if err := invoices.CalculateQuoteTax(ctx, txDB, q, merchantID, in.CustomerID, quote, taxAddr); err != nil {
+			return err
+		}
+		if in.ExpectedTotal != nil {
+			want, perr := moneyutil.ParseWire(quote.Reg, quote.Currency, *in.ExpectedTotal)
+			if perr != nil {
+				return apperr.Invalidf("expected_total: %v", perr).WithParam("expected_total")
+			}
+			if want != quote.Total {
+				return invoices.ErrTotalChanged
+			}
 		}
 		unit := invoices.InMerchantUnit(quote.Currency)
 		paidNow := quote.Total == 0 || unit
@@ -197,27 +379,43 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 				return apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "A checkout in a merchant's unit requires the Idempotency-Key header.")
 			}
 			// Paid as it is created: the payment's start, under the customer lock.
-			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: in.CustomerID}); err != nil {
-				return err
-			}
-			if err := s.invoices.QuoteStillBuyable(ctx, q, merchantID, in.CustomerID, quote, now); err != nil {
-				return err
-			}
-		}
-		if lapsed != nil {
-			current, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: lapsed.ID})
-			if err != nil {
-				return err
-			}
-			if current.Status == string(billing.CheckoutSessionOpen) {
-				if expiredAttempt, err = expire(ctx, q, current, now); err != nil && !errors.Is(err, ErrNotExpirable) {
+			if !customerLocked {
+				if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: in.CustomerID}); err != nil {
 					return err
 				}
 			}
+			if err := s.deps.invoices.QuoteStillBuyable(ctx, q, merchantID, in.CustomerID, quote, now); err != nil {
+				return err
+			}
+		}
+		taxProvider := string(quote.TaxProvider)
+		if taxProvider == "" {
+			taxProvider = string(billing.TaxProviderNone)
+		}
+		taxExempt := string(quote.TaxExempt)
+		if taxExempt == "" {
+			taxExempt = string(billing.TaxExemptNone)
+		}
+		taxAddrRaw, err := tax.MarshalOptionalJSON(quote.TaxAddress)
+		if err != nil {
+			return err
+		}
+		custTaxIDRaw, err := tax.MarshalOptionalJSON(quote.CustomerTaxID)
+		if err != nil {
+			return err
 		}
 		params := gen.CreateCheckoutSessionParams{
 			MerchantID: merchantID, CustomerID: in.CustomerID, Origin: string(in.Origin), Currency: quote.Currency,
-			Total: quote.Total, RequestDigest: in.Digest, LinesDigest: in.LinesDigest, Now: now, ExpiresAt: now.Add(lifetime),
+			Subtotal: quote.Subtotal, DiscountAmount: quote.DiscountAmount,
+			TaxAmount: quote.TaxAmount, TaxInclusiveAmount: quote.TaxInclusiveAmount,
+			TaxProvider: taxProvider, TaxCalculationID: quote.TaxCalculationID,
+			TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
+			Total:         quote.Total,
+			RequestDigest: in.Digest, LinesDigest: in.LinesDigest, Now: now, ExpiresAt: now.Add(lifetime),
+		}
+		if applied != nil {
+			dID, cID := applied.Discount.ID, applied.Code.ID
+			params.DiscountID, params.DiscountCodeID = &dID, &cID
 		}
 		if !unit {
 			kind, number, err := invoices.CheckoutCustomerHistory(ctx, q, merchantID, in.CustomerID, now)
@@ -249,13 +447,21 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		if err := storeLines(ctx, q, row, quote); err != nil {
 			return err
 		}
+		if applied != nil {
+			if err := discounts.Reserve(ctx, q, merchantID, row.ID, in.CustomerID, quote.Currency, applied, now); err != nil {
+				return err
+			}
+		}
 		if in.Draft != uuid.Nil {
 			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeComplete, Kind: FreezeFailpointKind, Operation: in.Draft}); err != nil {
 				return err
 			}
 		}
+		if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionCreated, nil, nil, now); err != nil {
+			return err
+		}
 		if paidNow {
-			_, err := s.complete(ctx, s.database.NewWithPgxTx(tx), row, nil, now)
+			_, err := s.complete(ctx, s.deps.db.NewWithPgxTx(tx), row, nil, now)
 			return err
 		}
 		return attach(row, false)
@@ -268,7 +474,8 @@ func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSess
 		p := gen.CreateCheckoutSessionLineParams{
 			MerchantID: row.MerchantID, CheckoutSessionID: row.ID, Position: int32(i),
 			PriceID: line.Price.ID, ProductID: line.Product.ID, Description: line.Product.DisplayName,
-			UnitAmount: line.UnitAmount, Amount: line.Amount, Ownership: string(line.Ownership),
+			UnitAmount: line.UnitAmount, Amount: line.Amount, DiscountAmount: line.DiscountAmount,
+			TaxAmount: line.TaxAmount, TaxInclusiveAmount: line.TaxInclusiveAmount, Ownership: string(line.Ownership),
 			ProviderAccessDefault: line.Price.ProviderAccessDefault,
 		}
 		if line.ClaimKey != "" {
@@ -300,6 +507,38 @@ func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSess
 			return err
 		}
 	}
+	for _, tl := range quote.TaxLines {
+		lp, err := invoices.LineInt32(tl.LinePosition)
+		if err != nil {
+			return err
+		}
+		position, err := safecast.Convert[int32](tl.Position)
+		if err != nil {
+			return err
+		}
+		ratePPM, err := safecast.Convert[int32](tl.RatePPM)
+		if err != nil {
+			return err
+		}
+		if err := q.CreateCheckoutSessionTaxLine(ctx, gen.CreateCheckoutSessionTaxLineParams{
+			MerchantID:        row.MerchantID,
+			CheckoutSessionID: row.ID,
+			Position:          position,
+			LinePosition:      lp,
+			TaxRateID:         tl.TaxRateID,
+			DisplayName:       tl.DisplayName,
+			Jurisdiction:      tl.Jurisdiction,
+			TaxType:           string(tl.TaxType),
+			RatePpm:           ratePPM,
+			Inclusive:         tl.Inclusive,
+			TaxableAmount:     tl.TaxableAmount,
+			TaxAmount:         tl.TaxAmount,
+			TaxabilityReason:  string(tl.TaxabilityReason),
+			ProviderRef:       tl.ProviderRef,
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -309,7 +548,7 @@ func (s *Service) Get(ctx context.Context, id billing.CheckoutSessionID, custome
 	if err != nil {
 		return nil, err
 	}
-	q := s.database.Gen(ctx)
+	q := s.deps.db.Gen(ctx)
 	row, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: mid.UUID(), ID: id.UUID()})
 	if db.IsNotFound(err) || err == nil && (customer != uuid.Nil && row.CustomerID != customer || draftLapsed(row, s.now())) {
 		return nil, ErrNotFound
@@ -324,7 +563,7 @@ func (s *Service) Get(ctx context.Context, id billing.CheckoutSessionID, custome
 // session's as stored.
 func (s *Service) session(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession) (*Session, error) {
 	if row.Status == string(billing.CheckoutSessionDraft) {
-		lines, err := draftParams(ctx, q, row.DraftLines)
+		lines, err := draftParams(ctx, q, row.MerchantID, row.DraftLines)
 		if err != nil {
 			return nil, err
 		}
@@ -342,7 +581,25 @@ func (s *Service) session(ctx context.Context, q *gen.Queries, row gen.BillingCh
 	if err != nil {
 		return nil, err
 	}
-	return &Session{BillingCheckoutSession: asOf(row, s.now()), Lines: lines, priceReferences: refs}, nil
+	var reg currency.Registry
+	if row.Currency != nil && currency.IsUnitCode(*row.Currency) {
+		reg, err = merchantconfig.StoredRegistry(ctx, q, row.MerchantID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	snap, err := discounts.SnapshotForIDs(ctx, q, row.MerchantID, row.DiscountID, row.DiscountCodeID)
+	if err != nil {
+		return nil, err
+	}
+	var taxLines []gen.BillingCheckoutSessionTaxLine
+	if row.TaxProvider != nil && *row.TaxProvider != string(billing.TaxProviderNone) {
+		taxLines, err = q.ListCheckoutSessionTaxLines(ctx, gen.ListCheckoutSessionTaxLinesParams{MerchantID: row.MerchantID, Ids: []uuid.UUID{row.ID}})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &Session{BillingCheckoutSession: asOf(row, s.now()), Lines: lines, TaxLines: taxLines, DiscountSnapshot: snap, priceReferences: refs, Reg: reg}, nil
 }
 
 func asOf(row gen.BillingCheckoutSession, now time.Time) gen.BillingCheckoutSession {
@@ -368,7 +625,7 @@ func (s *Service) List(ctx context.Context, filter billing.CheckoutSessionListPa
 	if err != nil {
 		return page, err
 	}
-	now, q := s.now(), s.database.Gen(ctx)
+	now, q := s.now(), s.deps.db.Gen(ctx)
 	params := gen.ListCheckoutSessionsParams{
 		MerchantID: mid.UUID(), AfterCreatedAt: at, AfterID: after, Now: now, RowLimit: pagination.Fetch(limit),
 	}
@@ -412,10 +669,40 @@ func (s *Service) List(ctx context.Context, filter billing.CheckoutSessionListPa
 	if err != nil {
 		return page, err
 	}
+	var reg currency.Registry
+	for _, row := range cut.Items {
+		if row.Currency != nil && currency.IsUnitCode(*row.Currency) {
+			reg, err = merchantconfig.StoredRegistry(ctx, q, mid.UUID())
+			if err != nil {
+				return page, err
+			}
+			break
+		}
+	}
+	snapshots, err := discounts.SnapshotsForCheckouts(ctx, q, mid.UUID(), cut.Items)
+	if err != nil {
+		return page, err
+	}
+	taxBySession := make(map[uuid.UUID][]gen.BillingCheckoutSessionTaxLine, len(ids))
+	if slices.ContainsFunc(cut.Items, func(r gen.BillingCheckoutSession) bool {
+		return r.TaxProvider != nil && *r.TaxProvider != string(billing.TaxProviderNone)
+	}) {
+		taxRows, err := q.ListCheckoutSessionTaxLines(ctx, gen.ListCheckoutSessionTaxLinesParams{MerchantID: mid.UUID(), Ids: ids})
+		if err != nil {
+			return page, err
+		}
+		for _, tl := range taxRows {
+			taxBySession[tl.CheckoutSessionID] = append(taxBySession[tl.CheckoutSessionID], tl)
+		}
+	}
+	page.HasMore = cut.HasMore
 	page.Next = cut.Next
 	for _, row := range cut.Items {
-		s := Session{BillingCheckoutSession: asOf(row, now), Lines: bySession[row.ID], priceReferences: refs}
-		view := s.View()
+		s := Session{BillingCheckoutSession: asOf(row, now), Lines: bySession[row.ID], TaxLines: taxBySession[row.ID], DiscountSnapshot: snapshots[row.ID], priceReferences: refs, Reg: reg}
+		view, err := s.View()
+		if err != nil {
+			return page, err
+		}
 		if staff {
 			view.Facts = s.Facts()
 		}
@@ -424,14 +711,19 @@ func (s *Service) List(ctx context.Context, filter billing.CheckoutSessionListPa
 	return page, nil
 }
 
-func (s *Service) now() time.Time { return s.clock.Now() }
+func (s *Service) now() time.Time {
+	if s == nil || s.deps == nil {
+		return timeutil.FirstClock(nil).Now()
+	}
+	return s.deps.clock.Now()
+}
 
 func (s *Service) abandonAttempt(ctx context.Context, id *uuid.UUID) {
 	if id == nil || s.abandon == nil {
 		return
 	}
 	if err := s.abandon(ctx, *id); err != nil {
-		s.database.Log.WarnContext(ctx, "collection verifier will close the expired checkout attempt", "attempt", *id, "error", err)
+		s.deps.db.Log.WarnContext(ctx, "collection verifier will close the expired checkout attempt", "attempt", *id, "error", err)
 	}
 }
 
@@ -464,7 +756,7 @@ func (s *Service) ExpireDue(ctx context.Context, now time.Time, batch int32) err
 		return err
 	}
 	for {
-		ids, err := s.database.Gen(ctx).ListDueCheckoutSessions(ctx, gen.ListDueCheckoutSessionsParams{MerchantID: mid.UUID(), Now: now, RowLimit: batch})
+		ids, err := s.deps.db.Gen(ctx).ListDueCheckoutSessions(ctx, gen.ListDueCheckoutSessionsParams{MerchantID: mid.UUID(), Now: now, RowLimit: batch})
 		if err != nil {
 			return err
 		}
@@ -485,8 +777,8 @@ func (s *Service) close(ctx context.Context, id, customer uuid.UUID, due *time.T
 		return err
 	}
 	var abandoning *uuid.UUID
-	err = s.database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.database.NewWithPgxTx(tx).Gen(ctx)
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
 		row, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: mid.UUID(), ID: id})
 		if db.IsNotFound(err) || err == nil && customer != uuid.Nil && row.CustomerID != customer {
 			if due != nil {
@@ -539,32 +831,51 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 	if n != 1 {
 		return nil, ErrNotExpirable
 	}
-	if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, now); err != nil {
+	if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, discounts.ReleaseSessionExpired, now); err != nil {
 		return nil, err
 	}
-	if row.OperationID != nil {
+	if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, nil, now); err != nil {
+		return nil, err
+	}
+	if row.CollectionID != nil {
 		// A page or wallet closes with the session; a challenged card
 		// payment is closed by its verifier (abandonAttempt).
 		reason := "the checkout session expired"
 		if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{
-			MerchantID: row.MerchantID, ID: *row.OperationID, Status: models.OperationExpired, Reason: &reason, Now: now,
+			MerchantID: row.MerchantID, ID: *row.CollectionID, Status: models.OperationExpired, Reason: &reason, Now: now,
 		}); err != nil {
 			return nil, err
 		}
 		if row.PaymentStatus == string(billing.PaymentIntentRequiresAction) {
-			return row.OperationID, nil
+			return row.CollectionID, nil
 		}
 	}
 	return nil, nil
 }
 
 // View builds the customer-facing checkout. A completion names its paid bill.
-func (s *Session) View() billing.CheckoutSession {
+func (s *Session) View() (billing.CheckoutSession, error) {
+	cur := models.DerefStr(s.Currency)
+	money := moneyutil.Wire{Reg: s.Reg}
+	// A draft names no currency until it is frozen: its amounts are zero.
+	subtotal, discountAmt, taxAmt, taxInclAmt, total := catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0")
+	if cur != "" {
+		subtotal = money.Amount(models.DerefInt64(s.Subtotal), cur)
+		discountAmt = money.Amount(models.DerefInt64(s.DiscountAmount), cur)
+		taxAmt = money.Amount(models.DerefInt64(s.TaxAmount), cur)
+		taxInclAmt = money.Amount(models.DerefInt64(s.TaxInclusiveAmount), cur)
+		total = money.Amount(models.DerefInt64(s.Total), cur)
+	}
+	taxLines := tax.WireCheckoutTaxLines(&money, cur, s.TaxLines)
 	out := billing.CheckoutSession{
 		ID: billing.CheckoutSessionID(s.ID), CustomerID: billing.CustomerID(s.CustomerID),
 		Origin: billing.CheckoutSessionOrigin(s.Origin), Status: billing.CheckoutSessionStatus(s.Status), Revision: s.Revision,
-		Currency: catalog.Currency(models.DerefStr(s.Currency)), Total: models.DerefInt64(s.Total),
-		CreatedAt: s.CreatedAt, ExpiresAt: s.ExpiresAt, CompletedAt: s.CompletedAt, ExpiredAt: s.ExpiredAt,
+		Currency: catalog.Currency(cur), Subtotal: subtotal, DiscountAmount: discountAmt,
+		TaxAmount: taxAmt, TaxInclusiveAmount: taxInclAmt, Total: total,
+		TaxAddress: tax.ParseStoredAddress(s.TaxAddress),
+		TaxLines:   taxLines,
+		Discount:   s.DiscountSnapshot.Wire(&money),
+		CreatedAt:  s.CreatedAt, ExpiresAt: s.ExpiresAt, CompletedAt: s.CompletedAt, ExpiredAt: s.ExpiredAt,
 		Payment:        billing.PaymentState{Status: billing.PaymentIntentStatus(s.PaymentStatus)},
 		PaymentOptions: []billing.PaymentOption{}, Lines: make([]billing.CheckoutSessionLine, 0, len(s.Lines)),
 	}
@@ -594,12 +905,15 @@ func (s *Session) View() billing.CheckoutSession {
 	for _, line := range s.Lines {
 		out.Lines = append(out.Lines, billing.CheckoutSessionLine{
 			PriceID: s.priceReferences[line.PriceID], ProductID: billing.ProductID(line.ProductID),
-			Description: line.Description, Quantity: asInt(line.Quantity), UnitAmount: line.UnitAmount, Amount: line.Amount,
+			Description: line.Description, Quantity: asInt(line.Quantity), UnitAmount: money.Amount(line.UnitAmount, cur), Amount: money.Amount(line.Amount, cur),
+			DiscountAmount:       money.Amount(line.DiscountAmount, cur),
+			TaxAmount:            money.Amount(line.TaxAmount, cur),
+			TaxInclusiveAmount:   money.Amount(line.TaxInclusiveAmount, cur),
 			BillingIntervalHours: asInt(line.BillingIntervalHours), BillingIntervalMonths: asInt(line.BillingIntervalMonths),
 			AccessDurationHours: asInt(line.AccessDurationHours),
 		})
 	}
-	return out
+	return out, money.Err
 }
 
 func asInt(n *int32) *int {
@@ -613,7 +927,7 @@ func asInt(n *int32) *int {
 // StillBuyable refuses starting a payment of the session, under the customer
 // lock, by the same rules as an invoice's.
 func (s *Service) StillBuyable(ctx context.Context, q *gen.Queries, session *Session, at time.Time) error {
-	return s.invoices.CheckoutStillBuyable(ctx, q, session.BillingCheckoutSession, session.Lines, at)
+	return s.deps.invoices.CheckoutStillBuyable(ctx, q, session.BillingCheckoutSession, session.Lines, at)
 }
 
 // Declined closes the attempt and returns an open checkout to its pay form.
@@ -676,13 +990,13 @@ func (s *Service) MarkSubmitted(ctx context.Context, customer billing.CustomerID
 	if method != uuid.Nil {
 		params.PaymentMethodID = &method
 	}
-	return s.database.Gen(ctx).MarkCheckoutSessionSubmitted(ctx, params)
+	return s.deps.db.Gen(ctx).MarkCheckoutSessionSubmitted(ctx, params)
 }
 
 // MarkOpened records the buyer's first authenticated view of an open checkout.
 func (s *Service) MarkOpened(ctx context.Context, session *Session, facts invoices.RequestFacts) error {
 	country, language := invoices.CheckoutRequestLocation(facts)
-	return s.database.Gen(ctx).MarkCheckoutSessionOpened(ctx, gen.MarkCheckoutSessionOpenedParams{
+	return s.deps.db.Gen(ctx).MarkCheckoutSessionOpened(ctx, gen.MarkCheckoutSessionOpenedParams{
 		MerchantID: session.MerchantID, ID: session.ID, CustomerID: session.CustomerID,
 		Now: s.now(), IpCountry: country, Language: language,
 	})

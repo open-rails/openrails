@@ -17,6 +17,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -77,7 +78,7 @@ type heldDelete struct {
 // nmiDeletes is the world's NMI deletes, oldest first.
 func nmiDeletes(t *testing.T, w *world) []heldDelete {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT status, attempts, next_attempt_at, last_failure_reason, blocked_by, updated_at FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+	rows, err := w.pool.Query(t.Context(), "SELECT status, attempts, next_attempt_at, last_failure_reason, blocked_by, updated_at FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
 		" WHERE intent_type = 'provider_cancel' ORDER BY id")
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[heldDelete])
@@ -157,9 +158,9 @@ func schedulesDeleted(p *nmiJournal, schedules []string) bool {
 }
 
 func TestMerchantControls(t *testing.T) {
-	t.Run("OR-J06-S74/a-signup-under-a-rebill-hold-charges-and-its-first-renewal-waits-for-the-release", func(t *testing.T) {
+	t.Run("OR-J06-S74/a-signup-under-limited-writes-charges-and-its-first-renewal-waits-for-full", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		operator(t, a.world, "rebills", "hold", "alpha", "incident: duplicate charges suspected")
+		operator(t, a.world, "writes", "limited", "alpha", "incident: duplicate charges suspected")
 		sub := buyMembership(t, a, a.alpha, p, 24)
 		require.Equal(t, billing.SubscriptionStatus("active"), sub.Status, "the signup creates its subscription")
 		require.Len(t, p.effects(t), 1, "the signup's first charge is the customer's own: it never waits")
@@ -171,15 +172,15 @@ func TestMerchantControls(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionStatus("active"), held.Status)
 		sameInstant(t, due, *held.CurrentPeriodEndsAt, "the held renewal waits")
-		require.Len(t, p.effects(t), 1, "nothing reaches the provider while rebills are held")
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		require.Len(t, p.effects(t), 1, "nothing reaches the provider while writes are limited")
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["membership:paid"], "access is kept while the renewal waits")
-		operator(t, a.world, "rebills", "release", "alpha", "incident resolved")
+		operator(t, a.world, "writes", "full", "alpha", "incident resolved")
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
 	})
-	t.Run("OR-J06-S75/a-dunning-retry-waits-under-a-rebill-hold-and-retries-after-the-release", func(t *testing.T) {
+	t.Run("OR-J06-S75/a-dunning-retry-waits-under-limited-writes-and-retries-after-full", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
@@ -190,22 +191,22 @@ func TestMerchantControls(t *testing.T) {
 		sameInstant(t, due.Add(24*time.Hour), *declined.Dunning.NextRetryAt)
 		attempts, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
-		operator(t, a.world, "rebills", "hold", "alpha", "incident")
+		operator(t, a.world, "writes", "limited", "alpha", "incident")
 		p.core.SetDecline("4242", "")
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		waiting, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
-		require.Len(t, waiting.Items, len(attempts.Items), "the due retry waits while rebills are held")
+		require.Len(t, waiting.Items, len(attempts.Items), "the due retry waits while writes are limited")
 		subscriptionState(t, a, sub.ID, "past_due")
 		require.Len(t, p.effects(t), 1)
-		operator(t, a.world, "rebills", "release", "alpha", "incident resolved")
+		operator(t, a.world, "writes", "full", "alpha", "incident resolved")
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
 	})
-	t.Run("OR-J06-S76/scheduled-usage-collection-waits-under-a-rebill-hold-and-collects-after-the-release", func(t *testing.T) {
+	t.Run("OR-J06-S76/scheduled-usage-collection-waits-under-limited-writes-and-collects-after-full", func(t *testing.T) {
 		a, p, customer := usageBillingWorld(t, false)
-		operator(t, a.world, "rebills", "hold", "alpha", "incident")
+		operator(t, a.world, "writes", "limited", "alpha", "incident")
 		oneUsage(t, a.alpha, usageInput(customer, "held-usage", 3))
 		a.clock.Advance(time.Second)
 		fleet := startFleet(t, a.world)
@@ -215,7 +216,7 @@ func TestMerchantControls(t *testing.T) {
 		require.Len(t, invoices.Items, 1, "the usage is billed")
 		require.NotEqual(t, billing.InvoicePaid, invoices.Items[0].Status, "and its collection waits")
 		p.money(t, 0, 0)
-		operator(t, a.world, "rebills", "release", "alpha", "incident resolved")
+		operator(t, a.world, "writes", "full", "alpha", "incident resolved")
 		runUsageDue(t, fleet)
 		eventually(t, func() bool {
 			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
@@ -223,9 +224,9 @@ func TestMerchantControls(t *testing.T) {
 		}, 15*time.Second, 20*time.Millisecond)
 		p.money(t, 1, 3000)
 	})
-	t.Run("OR-J06-S77/a-rebill-hold-never-holds-what-a-person-asks-for", func(t *testing.T) {
+	t.Run("OR-J06-S77/limited-writes-never-hold-what-a-person-asks-for", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
-		operator(t, a.world, "rebills", "hold", "alpha", "incident")
+		operator(t, a.world, "writes", "limited", "alpha", "incident")
 		price := upgradePrice(t, a, sub)
 		a.clock.Advance(12 * time.Hour)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": price.ID},
@@ -238,9 +239,9 @@ func TestMerchantControls(t *testing.T) {
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.NotEmpty(t, payments.Items)
-		refund, err := a.alpha.Payments().Refund(t.Context(), "held-staff-refund", payments.Items[len(payments.Items)-1].ID, billing.RefundPaymentParams{Full: true, Reason: "Refund under a rebill hold"})
-		require.NoError(t, err, "a staff refund runs under a rebill hold")
-		require.Negative(t, refund.Amount)
+		refund, err := a.alpha.Payments().Refund(t.Context(), payments.Items[len(payments.Items)-1].ID, billing.RefundPaymentParams{Full: true, Reason: "Refund under limited writes"}, openrails.WithIdempotencyKey("held-staff-refund"))
+		require.NoError(t, err, "a staff refund runs under limited writes")
+		require.Negative(t, parseUSD(t, refund.Amount))
 		eventually(t, func() bool {
 			for _, effect := range p.effects(t) {
 				if effect.Kind == "refund" {
@@ -252,17 +253,17 @@ func TestMerchantControls(t *testing.T) {
 	})
 	t.Run("OR-J06-S78/all-merchants-sets-every-merchant-and-each-change-is-history", func(t *testing.T) {
 		w := newWorld(t, fullWrites)
-		out := operator(t, w, "rebills", "hold", "", "platform incident")
+		out := operator(t, w, "writes", "limited", "", "platform incident")
 		for _, slug := range []string{"alpha", "beta"} {
-			require.Contains(t, out, "merchant "+slug+": writes full, rebills held, destructive disarmed, catalog from dashboard (changed by critical operator)")
+			require.Contains(t, out, "merchant "+slug+": writes limited, destructive disarmed, catalog from dashboard (changed by critical operator)")
 		}
-		require.Contains(t, operator(t, w, "rebills", "hold", "", "platform incident"), "merchant alpha: writes full, rebills held, destructive disarmed, catalog from dashboard (unchanged)",
+		require.Contains(t, operator(t, w, "writes", "limited", "", "platform incident"), "merchant alpha: writes limited, destructive disarmed, catalog from dashboard (unchanged)",
 			"a control already set is not changed again")
-		operator(t, w, "writes", "limited", "beta", "beta review")
-		operator(t, w, "rebills", "release", "", "incident resolved")
+		operator(t, w, "writes", "readonly", "beta", "beta review")
+		operator(t, w, "writes", "full", "", "incident resolved")
 		listing := hostCLI(t, w, "merchant", "controls")
-		require.Regexp(t, `alpha\s+full\s+released\s+disarmed`, listing)
-		require.Regexp(t, `beta\s+limited\s+released\s+disarmed`, listing)
+		require.Regexp(t, `alpha\s+full\s+disarmed`, listing)
+		require.Regexp(t, `beta\s+full\s+disarmed`, listing)
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
 			entries := controlsHistory(t, client)
 			want := 2
@@ -270,23 +271,30 @@ func TestMerchantControls(t *testing.T) {
 				want = 3
 			}
 			require.Len(t, entries, want, "one entry per change, none for an unchanged control")
-			before, after := changedField(t, entries[0], "rebills_held")
-			require.Equal(t, false, before)
-			require.Equal(t, true, after)
+			before, after := changedField(t, entries[0], "writes")
+			require.Equal(t, "full", before)
+			require.Equal(t, "limited", after)
 			require.Equal(t, billing.LogSourceCLI, entries[0].Source)
 			require.Equal(t, client.MerchantID().String(), entries[0].ObjectID)
 			require.Equal(t, "platform incident", *entries[0].Reason)
 			_, by := changedField(t, entries[0], "changed_by")
 			require.Equal(t, "critical operator", by)
-			before, after = changedField(t, entries[len(entries)-1], "rebills_held")
-			require.Equal(t, true, before)
-			require.Equal(t, false, after)
+			before, after = changedField(t, entries[len(entries)-1], "writes")
+			wantBefore := "limited"
+			if client == w.beta {
+				wantBefore = "readonly"
+			}
+			require.Equal(t, wantBefore, before)
+			require.Equal(t, "full", after)
 		}
 		before, after := changedField(t, controlsHistory(t, w.beta)[1], "writes")
-		require.Equal(t, "full", before)
-		require.Equal(t, "limited", after)
-		_, err := hostCLIResult(t, w, "merchant", "rebills", "hold", "--all-merchants", "--by", "critical operator")
+		require.Equal(t, "limited", before)
+		require.Equal(t, "readonly", after)
+		_, err := hostCLIResult(t, w, "merchant", "writes", "limited", "--all-merchants", "--by", "critical operator")
 		require.Error(t, err, "a change needs its reason")
+		retiredOut, err := hostCLIResult(t, w, "merchant", "rebills", "hold", "--all-merchants", "--by", "critical operator", "--reason", "retired")
+		require.Error(t, err, "retired `merchant rebills` must fail loudly")
+		require.Contains(t, retiredOut+err.Error(), "openrails merchant writes limited")
 	})
 	t.Run("OR-J06-S79/destructive-arming-is-each-merchants-own", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
@@ -303,10 +311,7 @@ func TestMerchantControls(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "lost_card")
 		a.clock.advanceTo(due)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
 		a.clock.advanceTo(*waiting.Dunning.FinalRetryAt)
@@ -326,43 +331,41 @@ func TestMerchantControls(t *testing.T) {
 	t.Run("OR-J06-S80/export-and-restore-set-writes-readonly-and-an-armed-destination-is-refused", func(t *testing.T) {
 		source := newWorld(t, fullWrites)
 		customer := billing.CustomerID(uuid.New())
-		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "controls-archive"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "controls-archive"}})
 		require.NoError(t, err)
 		archive := archiveBytes(t, source.alpha)
-		require.Regexp(t, `alpha\s+readonly\s+released\s+disarmed`, hostCLI(t, source, "merchant", "controls", "--merchant", "alpha"), "export leaves its source readonly")
+		require.Regexp(t, `alpha\s+readonly\s+disarmed`, hostCLI(t, source, "merchant", "controls", "--merchant", "alpha"), "export leaves its source readonly")
 		target, client := archiveTarget(t, source)
 		ref := merchantRef(client.MerchantID())
 		operator(t, target, "destructive", "arm", ref, "armed too early")
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.Error(t, err, "an armed destination is refused")
-		grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), client, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
+		grants, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, grants.Items)
 		operator(t, target, "destructive", "disarm", ref, "disarmed for the restore")
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
-		require.Regexp(t, `restored-source\s+readonly\s+held\s+disarmed`, hostCLI(t, target, "merchant", "controls", "--merchant", ref), "a restore lands readonly, rebills held and disarmed")
+		require.Regexp(t, `restored-source\s+readonly\s+disarmed`, hostCLI(t, target, "merchant", "controls", "--merchant", ref), "a restore lands readonly and disarmed")
 		operator(t, target, "writes", "full", ref, "the source is stopped")
-		require.Regexp(t, `restored-source\s+full\s+held\s+disarmed`, hostCLI(t, target, "merchant", "controls", "--merchant", ref), "its rebills wait for their own release")
+		require.Regexp(t, `restored-source\s+full\s+disarmed`, hostCLI(t, target, "merchant", "controls", "--merchant", ref), "writes full enables billing while destructive stays disarmed")
 		entries := controlsHistory(t, client)
 		require.NotEmpty(t, entries)
 		_, after := changedField(t, entries[len(entries)-1], "writes")
 		require.Equal(t, "full", after)
 	})
-	t.Run("OR-J06-S81/unreadable-controls-deny-writes-rebills-and-destructive-actions", func(t *testing.T) {
+	t.Run("OR-J06-S81/unreadable-controls-deny-writes-and-destructive-actions", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		setControl(t, a.world, "destructive_armed", true, a.alpha.MerchantID())
 		database := worldDB(t, a.world)
 		view := controls.View{DB: database}
 		mid := a.alpha.MerchantID().UUID()
 		require.False(t, view.Posture(t.Context(), mid).Limited())
-		require.Empty(t, view.RebillHold(t.Context(), mid))
 		require.True(t, destructive.New(database).CheckMerchant(t.Context(), mid).Allowed)
 		input := saleInput(t, a, p)
 		_, err := a.pool.Exec(t.Context(), "ALTER TABLE "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" RENAME COLUMN writes TO writes_away")
 		require.NoError(t, err)
 		require.True(t, view.Posture(t.Context(), mid).ReadOnly(), "unreadable writes are readonly")
-		require.NotEmpty(t, view.RebillHold(t.Context(), mid), "unreadable rebills are held")
 		require.False(t, destructive.New(database).CheckMerchant(t.Context(), mid).Allowed, "unreadable arming is disarmed")
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "unreadable-controls"})
 		require.NotEqual(t, http.StatusCreated, status, string(raw))
@@ -382,9 +385,9 @@ func TestMerchantControls(t *testing.T) {
 				a, p := newNMIWorld(t, func(w *world) { w.deps.Logger = slog.New(slog.NewJSONHandler(logs, nil)) })
 				deleteAt, schedules := canceledNMIMemberships(t, a, p)
 				if c.name == "as-created" {
-					_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" SET writes = DEFAULT, rebills_held = DEFAULT, destructive_armed = DEFAULT WHERE id = $1", a.alpha.MerchantID().UUID())
+					_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" SET writes = DEFAULT, destructive_armed = DEFAULT WHERE id = $1", a.alpha.MerchantID().UUID())
 					require.NoError(t, err)
-					require.Regexp(t, `alpha\s+readonly\s+held\s+disarmed`, hostCLI(t, a.world, "merchant", "controls", "--merchant", "alpha"))
+					require.Regexp(t, `alpha\s+readonly\s+disarmed`, hostCLI(t, a.world, "merchant", "controls", "--merchant", "alpha"))
 				} else {
 					operator(t, a.world, "writes", "readonly", "alpha", "processor review")
 				}
@@ -435,25 +438,23 @@ func TestMerchantControls(t *testing.T) {
 			})
 		}
 	})
-	t.Run("OR-J06-S148/a-new-merchant-is-readonly-rebills-held-and-disarmed-on-its-row", func(t *testing.T) {
+	t.Run("OR-J06-S148/a-new-merchant-is-readonly-and-disarmed-on-its-row", func(t *testing.T) {
 		w := newWorld(t, asCreated)
 		database := worldDB(t, w)
 		view := controls.View{DB: database}
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
 			mid := client.MerchantID()
 			var writes string
-			var held, armed bool
+			var armed bool
 			var firstPull *time.Time
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT writes, rebills_held, destructive_armed, first_pull_completed_at FROM "+
-				pgx.Identifier{w.schema, "merchants"}.Sanitize()+" WHERE id = $1", mid.UUID()).Scan(&writes, &held, &armed, &firstPull))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT writes, destructive_armed, first_pull_completed_at FROM "+
+				pgx.Identifier{w.schema, "merchants"}.Sanitize()+" WHERE id = $1", mid.UUID()).Scan(&writes, &armed, &firstPull))
 			require.Equal(t, "readonly", writes, "a new merchant writes nothing")
-			require.True(t, held, "its renewals wait")
 			require.False(t, armed, "its destructive actions are disarmed")
 			require.Nil(t, firstPull)
 			requireNewMerchantControls(t, client)
 			require.Empty(t, controlsHistory(t, client), "no change is recorded")
 			require.True(t, view.Posture(t.Context(), mid.UUID()).ReadOnly())
-			require.True(t, strings.HasPrefix(view.RebillHold(t.Context(), mid.UUID()), controls.RebillsHeldPrefix))
 			require.False(t, destructive.New(database).CheckMerchant(t.Context(), mid.UUID()).Allowed)
 		}
 	})
@@ -475,15 +476,15 @@ func TestMerchantControls(t *testing.T) {
 			reason        string
 			inEffect      func() bool
 		}{
-			{"writes", "readonly", "full", "the PSP is reviewed", func() bool { return !view.Posture(t.Context(), mid).Limited() }},
-			{"rebills_held", true, false, "renewals are reviewed", func() bool { return view.RebillHold(t.Context(), mid) == "" }},
+			{"writes", "readonly", "limited", "checkouts reviewed", func() bool { p := view.Posture(t.Context(), mid); return !p.ReadOnly() && p.Limited() }},
+			{"writes", "limited", "full", "the PSP is reviewed", func() bool { return !view.Posture(t.Context(), mid).Limited() }},
 			{"destructive_armed", false, true, "the first pull's findings are reviewed", func() bool { return gate.CheckMerchant(t.Context(), mid).Allowed }},
 		} {
 			require.Equal(t, step.before, stored(step.column))
 			require.False(t, step.inEffect(), "%s is not in effect before its change", step.column)
-			status, raw := a.request(t, http.MethodPatch, "/v1/merchant/controls", a.aliceToken, map[string]any{step.column: step.after, "reason": step.reason})
+			status, raw := a.request(t, http.MethodPatch, "/v1/controls", a.aliceToken, map[string]any{step.column: step.after, "reason": step.reason})
 			require.Equal(t, http.StatusOK, status, string(raw))
-			var c billing.MerchantControls
+			var c ops.MerchantControls
 			require.NoError(t, json.Unmarshal(raw, &c))
 			require.Equal(t, a.alice.ID, *c.ChangedBy)
 			require.Equal(t, step.reason, *c.Reason)
@@ -521,6 +522,46 @@ func TestMerchantControls(t *testing.T) {
 		settleOperations(t, fleet)
 		require.True(t, p.core.ScheduleLive(schedule))
 		hostCLI(t, a.world, "book", "arm", "--by", "critical verified operator")
+		eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 100*time.Millisecond, "arming the book runs the delete the copy held")
+		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
+	})
+	t.Run("OR-J06-S185/an-embedded-host-arms-a-copy-of-the-book-and-it-runs-what-the-copy-held", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		bookArmed := func() bool {
+			t.Helper()
+			book, err := a.engine.BookStatus(t.Context())
+			require.NoError(t, err)
+			return book.Armed
+		}
+		require.True(t, bookArmed(), "the database the book was created in is its live copy")
+		sub := nmiMembershipOn(t, a, p, catalog.Value(168))
+		schedule := *sub.RailSubscriptionID
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		// The book was armed in another schema: this one is a copy.
+		identity := pgx.Identifier{a.schema, "book_identity"}.Sanitize()
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+identity+" SET schema_oid = 0")
+		require.NoError(t, err)
+		require.False(t, bookArmed(), "a copy is not armed")
+		fleet := quietFleet(t, a.world)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin + time.Minute))
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			return heldByWrites(t, a.world, 1, "copy of the billing book")
+		}, 20*time.Second, 100*time.Millisecond, "the copy holds the delete on its writes")
+		settleOperations(t, fleet)
+		require.True(t, p.core.ScheduleLive(schedule), "the copy sends nothing")
+
+		var refusal *billing.StatusError
+		require.ErrorAs(t, a.engine.ArmBook(t.Context(), billing.ArmBookParams{By: "  "}), &refusal, "arming names who attests it")
+		require.Equal(t, billing.CodeInvalidParam, refusal.Code)
+		require.False(t, bookArmed(), "a refused arming arms nothing")
+
+		require.NoError(t, a.engine.ArmBook(t.Context(), billing.ArmBookParams{By: " embedded operator "}))
+		require.True(t, bookArmed(), "the armed copy is the live one")
+		var by string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT armed_by FROM "+identity+" WHERE singleton").Scan(&by))
+		require.Equal(t, "embedded operator", by)
 		eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 100*time.Millisecond, "arming the book runs the delete the copy held")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
 	})

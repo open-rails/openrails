@@ -22,9 +22,9 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/nmimock"
-	"github.com/open-rails/openrails/internal/service"
+	"github.com/open-rails/openrails/internal/signals"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -39,27 +39,27 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 	app := filepath.Join(directory, "test-results/critical-app/app.js")
 	_, err = os.Stat(app)
 	require.NoError(t, err, "build the SDK and its critical browser bundle before the default critical suite")
-	_, price := publicSale(t, a, "sdk-purchase", 9_990_000, nil)
+	_, price := publicSale(t, a, "sdk-purchase", amount("9.99 USD"), nil)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical-sdk", SourceID: "opening-balance"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1_000_000), Source: "critical-sdk", SourceID: "opening-balance"}})
 	require.NoError(t, err)
 	compute, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "sdk-compute", DisplayName: "SDK compute"})
 	require.NoError(t, err)
-	_, err = setMeterAndPrice(t.Context(), a.alpha, "sdk-units", billing.SetMeterParams{EventType: "sdk-compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 10, DivideBy: 1}}}}, Currency: "USD"})
+	_, err = setMeterAndPrice(t.Context(), a.alpha, "sdk-units", billing.SetMeterParams{EventType: "sdk-compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: compute.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decUSD(10), DivideBy: 1}}}}, Currency: "USD"})
 	require.NoError(t, err)
-	oneUsage(t, a.alpha, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "sdk-compute",
+	oneUsage(t, a.alpha, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: "sdk-compute",
 		Properties: billing.UsageProperties{"units": 2}, Source: "critical-sdk", ID: "worked-usage"})
 	for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
 		known, err := invoke[*billing.Price](t.Context(), client, "GetPrice", price.ID)
 		require.NoError(t, err)
-		require.EqualValues(t, 9_990_000, known.UnitAmount)
+		require.Equal(t, decUSD(9_990_000), known.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), known.Currency)
 	}
 	var recurring []billing.PriceID
 	for i, key := range []string{"sdk-basic", "sdk-premium"} {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("sdk-plans"), TierRank: i + 1, Entitlements: []string{"subscription:read"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: []int64{10_000_000, 20_000_000}[i], BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD([]int64{10_000_000, 20_000_000}[i]), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		recurring = append(recurring, price.ID)
 	}
@@ -78,9 +78,9 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 			vault = nmimock.New(nmimock.Options{Clock: w.clock.Now})
 			t.Cleanup(vault.Close)
 			w.posture = "full"
-			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{NMIGatewayURL: vault.URL()}
+			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{NMIGatewayURL: vault.URL()}
 			merchant := cfgMerchant(w.cfg, "alpha")
-			merchant.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{Environment: billing.EnvironmentSandbox, GatewayID: "sdk-vault", SecurityKey: "critical-sdk-vault", TokenizationKey: "critical-sdk-tokenization"}.PSPConfig()}
+			merchant.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{Environment: billing.EnvironmentSandbox, GatewayID: "sdk-vault", SecurityKey: "critical-sdk-vault", TokenizationKey: "critical-sdk-tokenization"}.PSPConfig()}
 			setCfgMerchant(&w.cfg, "alpha", merchant)
 		})
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), cards.alpha, "ListPSPs", billing.PSPListParams{})
@@ -237,7 +237,10 @@ func TestPublicSDK(t *testing.T) {
 			amounts = append(amounts, effect.Amount)
 		}
 		require.ElementsMatch(t, []int64{2997, 1000, 1000}, amounts, "exact provider cents for purchase, enrollment, and the unused-period upgrade credit")
-		require.Len(t, incidentsOf(t, a.alpha, incidents.ConfigInvalid, service.PayPageUnreachable, ""), 1, "the SDK's report raised its real observable merchant incident")
+		// reportCheckoutPayURLFailure records portal.client_failure into signals.Counter
+		// (raising portal.degraded only after the hourly threshold of 5) instead of
+		// raising a permanent config.invalid incident on a single-user timeout.
+		awaitSignal(t, a.world, signals.SignalPortalClientFailure, 1)
 
 	})
 	t.Run("OR-J04-S102/the-account-cancel-dialog-asks-no-reason-and-still-cancels", func(t *testing.T) {
@@ -245,7 +248,8 @@ func TestPublicSDK(t *testing.T) {
 		publicBrowser(t, a, p, "OR-UI-08")
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, current.Status, "the dialog's cancel is the customer's own")
+		require.Equal(t, billing.SubscriptionActive, current.Status, "the dialog's cancel is the customer's own")
+		require.True(t, current.CancelAtPeriodEnd, "the dialog's cancel schedules period-end cancellation")
 		decisions := cancelDecisions(t, a.world, a.alpha.MerchantID().UUID(), sub.ID.UUID())
 		require.Len(t, decisions, 1)
 		require.Equal(t, "user", decisions[0].CancelType)
@@ -255,7 +259,7 @@ func TestPublicSDK(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		// A malformed query value is refused before any handler, the same way
 		// on every route.
-		for _, path := range []string{"/v1/admin/invoices?overdue=maybe", "/v1/admin/payment-attempts?since=yesterday", "/v1/admin/invoices?ids=in_nonsense"} {
+		for _, path := range []string{"/v1/invoices?overdue=maybe", "/v1/payment-attempts?from=yesterday", "/v1/invoices?ids=in_nonsense"} {
 			status, raw := a.request(t, http.MethodGet, path, a.alphaKey.Secret, nil)
 			require.Equal(t, http.StatusBadRequest, status, path+": "+string(raw))
 			require.Contains(t, string(raw), `"code":"invalid_query"`, path)
@@ -264,7 +268,7 @@ func TestPublicSDK(t *testing.T) {
 		// process and over HTTP alike.
 		for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
 			var refused *billing.StatusError
-			_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{Amount: 1, Currency: walletUnit, Source: "probe", SourceID: "probe"}})
+			_, err := client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{Amount: decCredits(1), Currency: walletUnit, Source: "probe", SourceID: "probe"}})
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, billing.CodeInvalidParam, refused.Code)
 			// No URL carries an empty path segment: refused before any I/O.
@@ -272,7 +276,7 @@ func TestPublicSDK(t *testing.T) {
 			require.ErrorIs(t, err, billing.ErrInvalid)
 			_, err = client.Customers().Get(t.Context(), billing.CustomerID{})
 			require.ErrorIs(t, err, billing.ErrInvalid, "nor a zero customer id")
-			_, err = client.Charges().Get(t.Context(), "..")
+			_, err = client.UsageSessions().Get(t.Context(), "..")
 			require.ErrorIs(t, err, billing.ErrInvalid, "nor a dot segment")
 		}
 		require.Empty(t, p.effects(t))
@@ -307,7 +311,7 @@ func TestPublicSDK(t *testing.T) {
 		checkouts, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{})
 		require.NoError(t, err)
 		require.Len(t, checkouts.Items, 1)
-		require.EqualValues(t, 19_980_000, checkouts.Items[0].Total)
+		require.Equal(t, decUSD(19_980_000), checkouts.Items[0].Total)
 		require.Equal(t, billing.CheckoutSessionOpen, checkouts.Items[0].Status)
 		require.Nil(t, checkouts.Items[0].InvoiceID)
 		invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{})

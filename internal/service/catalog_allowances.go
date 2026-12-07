@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -32,14 +32,13 @@ import (
 // currency at its registry scale, a declared unit at the scale the merchant
 // declares (units).
 // Overage defaults to refuse, overrun to require_estimate.
-func declaredAllowance(key string, decl catalogwire.ApplyAllowance, scope allowanceScope) (allowances.Definition, error) {
+func declaredAllowance(key string, decl catalogwire.ApplyAllowance, units currency.Registry) (allowances.Definition, error) {
 	if !decl.Amount.Set || decl.Amount.Null {
 		return allowances.Definition{}, apperr.Invalidf("allowance %q requires amount", key).WithParam("amount")
 	}
 	if err := decl.Validate(); err != nil {
 		return allowances.Definition{}, apperr.Invalidf("allowance %q: %s", key, err)
 	}
-	units := scope.units
 	_, code, err := decl.Amount.Value.Split()
 	if err != nil {
 		return allowances.Definition{}, apperr.Invalidf("allowance %q: %s", key, err).WithParam("amount")
@@ -54,7 +53,7 @@ func declaredAllowance(key string, decl catalogwire.ApplyAllowance, scope allowa
 		u, _ := currency.Lookup(code)
 		code, scale = u.Code, u.Decimals
 	case catalogwire.SpendsCredit:
-		u, ok := units.Unit(code)
+		u, ok := units.Lookup(code)
 		if !ok {
 			return allowances.Definition{}, fmt.Errorf("%w: allowance %q names unit %s, which the merchant does not declare", ErrCurrencyUnsupported.WithParam("amount"), key, code)
 		}
@@ -93,13 +92,7 @@ func declaredAllowance(key string, decl catalogwire.ApplyAllowance, scope allowa
 	next.Levels = []allowances.Level{}
 	for i, lv := range decl.Levels.Value {
 		at := fmt.Sprintf("levels[%d]", i)
-		level := allowances.Level{}
-		if lv.Tier != nil {
-			level.Tier = *lv.Tier
-		}
-		if lv.Entitlement != nil {
-			level.Entitlement = *lv.Entitlement
-		}
+		level := allowances.Level{Entitlement: lv.Entitlement}
 		if level.Amount, err = native(at+".amount", lv.Amount); err != nil {
 			return next, err
 		}
@@ -116,9 +109,6 @@ func declaredAllowance(key string, decl catalogwire.ApplyAllowance, scope allowa
 			} else {
 				level.MinRolloverAmount = &v
 			}
-		}
-		if level.Tier != "" && !slices.Contains(scope.tiers, level.Tier) {
-			return next, apperr.Invalidf("allowance %q %s.tier %q is not one of the merchant's trust_tiers (%s)", key, at, level.Tier, strings.Join(scope.tiers, ", ")).WithParam(at + ".tier")
 		}
 		next.Levels = append(next.Levels, level)
 	}
@@ -152,14 +142,26 @@ func validateAllowance(d allowances.Definition) error {
 	})
 	period := d.UsagePeriod
 	switch {
-	case d.Restriction() && period.FirstUse():
-		return apperr.Invalidf("allowance %q: rated spend resets by the clock or subscription, not at first use", d.Key).WithParam("usage_period")
-	case d.Credit() && (period.Rolling() || period.Rate()):
-		return apperr.Invalidf("allowance %q: credit resets in fixed windows, never rolling or rate", d.Key).WithParam("usage_period")
-	case rollover && !d.Balanced() && !d.Credit():
-		return apperr.Invalidf("allowance %q: only a balance rolls over or keeps an overspend: a named meter whose usage period is longer than a day, or anchored to a subscription or first use, or credit", d.Key).WithParam("max_rollover_amount")
+	case d.Credit() && (period.Rolling() || period.Rate() || period.BillingPeriod()):
+		return apperr.Invalidf("allowance %q: credit issues once per fixed window (a day, a week, a month): a rolling or rate window, or one that follows the customer's pricing period, is refused", d.Key).WithParam("usage_period")
+	case d.Credit() && (rollover || d.MinRolloverAmount > 0 || slices.ContainsFunc(d.Levels, func(l allowances.Level) bool { return l.MinRolloverAmount != nil && *l.MinRolloverAmount > 0 })):
+		return apperr.Invalidf("allowance %q: credit lapses at its window's end and carries nothing over: declare no rollover amounts and no preserve_overage_at_reset", d.Key).WithParam("max_rollover_amount")
+	case rollover && !d.Balanced():
+		return apperr.Invalidf("allowance %q: only a balance rolls over or keeps an overspend: a named meter whose usage period is longer than a day", d.Key).WithParam("max_rollover_amount")
 	case d.MinRolloverAmount > d.MaxRolloverAmount:
 		return apperr.Invalidf("allowance %q: min_rollover_amount cannot exceed max_rollover_amount", d.Key).WithParam("min_rollover_amount")
+	case d.Charge() && (d.Credit() || d.Restriction()):
+		return apperr.Invalidf("allowance %q: overage charge includes a meter's usage, which its metered price rates past it: name a meter", d.Key).WithParam("overage")
+	case d.Charge() && (period.Rolling() || period.Rate()):
+		return apperr.Invalidf("allowance %q: an allowance with overage charge resets in fixed windows, never rolling or rate", d.Key).WithParam("usage_period")
+	case d.Charge() && d.Overrun == catalogwire.OverrunAdmitWhilePositive:
+		return apperr.Invalidf("allowance %q: overrun is how a refuse allowance admits; one with overage charge refuses nothing", d.Key).WithParam("overrun")
+	case d.Charge() && d.PreserveOverageAtReset:
+		return apperr.Invalidf("allowance %q: the usage past an allowance with overage charge is paid, never carried into the next period", d.Key).WithParam("preserve_overage_at_reset")
+	case d.Charge() && allowances.Never(period):
+		return apperr.Invalidf("allowance %q: an allowance with overage charge includes usage per usage period: declare one", d.Key).WithParam("usage_period")
+	case d.Charge() && (rollover || d.MinRolloverAmount > 0 || slices.ContainsFunc(d.Levels, func(l allowances.Level) bool { return l.MinRolloverAmount != nil && *l.MinRolloverAmount > 0 })):
+		return apperr.Invalidf("allowance %q: what an allowance with overage charge includes lapses with its window: it rolls nothing over", d.Key).WithParam("max_rollover_amount")
 	}
 	for i, l := range d.Levels {
 		low, high := cmp.Or(l.MinRolloverAmount, &d.MinRolloverAmount), cmp.Or(l.MaxRolloverAmount, &d.MaxRolloverAmount)
@@ -172,21 +174,30 @@ func validateAllowance(d allowances.Definition) error {
 
 // writeAllowance stores next over current; declared are the other allowances a
 // document declares with it, which count as they will be.
-func writeAllowance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, current *allowances.Definition, next allowances.Definition, declared map[string]allowances.Definition, units currency.Registry) error {
+func (s *Service) writeAllowance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, current *allowances.Definition, next allowances.Definition, declared map[string]allowances.Definition, units currency.Registry) error {
 	if current != nil && bytes.Equal(catalogJSON(catalogAllowanceValues(*current, units)), catalogJSON(catalogAllowanceValues(next, units))) {
 		return nil
 	}
-	// A balance that counted usage keeps its measurement and window; a
-	// first-use window may change its length.
-	resized := current != nil && current.UsagePeriod.FirstUse() && next.UsagePeriod.FirstUse()
-	if current != nil && current.Balanced() && (current.Meter != next.Meter || current.Currency != next.Currency || current.UsagePeriod != next.UsagePeriod && !resized) {
-		used, err := q.AllowanceHasBalances(ctx, gen.AllowanceHasBalancesParams{MerchantID: merchantID, AllowanceKey: current.Key})
+	// A balance that counted usage keeps its measurement, window and
+	// overage: billing would judge that usage again under them.
+	if current != nil && current.Balanced() && (current.Meter != next.Meter || current.Currency != next.Currency || current.Overage != next.Overage ||
+		current.UsagePeriod != next.UsagePeriod) {
+		used, err := s.allowanceUsed(ctx, q, merchantID, current.Key)
 		if err != nil {
 			return err
 		}
 		if used {
-			return apperr.Conflictf("allowance %q already counts usage and keeps its measurement and window", next.Key).WithParam("key")
+			return apperr.Conflictf("allowance %q already counts usage and keeps its measurement, window and overage: declare a new allowance", next.Key).WithParam("key")
 		}
+	}
+	// A credit allowance keeps the unit and usage period it was declared
+	// with: its revisions' amounts are in that unit, and a window's grant
+	// holds the most any of them gave (one before a change would count in
+	// the new unit), and its grants are keyed by the allowance and the
+	// window's start alone (a window in another unit or of another length
+	// would find them and issue nothing).
+	if current != nil && next.Credit() && (!current.Credit() || current.Currency != next.Currency || current.UsagePeriod != next.UsagePeriod) {
+		return apperr.Conflictf("allowance %q: a credit allowance keeps the unit and usage period it was declared with, and an allowance on a meter never becomes one: declare a new allowance", next.Key).WithParam("key")
 	}
 	granted, err := q.EntitlementKeyGranted(ctx, gen.EntitlementKeyGrantedParams{MerchantID: merchantID, Key: next.Key})
 	if err != nil {
@@ -214,18 +225,36 @@ func writeAllowance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, c
 	if err != nil {
 		return err
 	}
-	params := gen.UpsertCatalogAllowanceParams{MerchantID: merchantID, AllowanceKey: next.Key, MeterKey: meterKey, RatedSpend: next.Restriction(),
+	params := gen.UpsertCatalogAllowanceParams{MerchantID: merchantID, AllowanceKey: next.Key, MeterKey: meterKey, RatedSpend: next.Restriction(), EffectiveFrom: s.now(),
 		Amount: next.Amount, Levels: levels, Overage: string(next.Overage), Overrun: string(next.Overrun),
 		MaxRolloverAmount: next.MaxRolloverAmount, MinRolloverAmount: next.MinRolloverAmount, PreserveOverageAtReset: next.PreserveOverageAtReset}
 	if next.Currency != "" {
 		params.Currency = &next.Currency
 	}
 	if p := next.UsagePeriod; !allowances.Never(p) {
-		anchor, kind := string(p.Anchor), string(p.Kind)
-		params.UsagePeriodInterval, params.UsagePeriodAnchor, params.UsagePeriodKind = &p.Interval, &anchor, &kind
+		kind := string(p.Kind)
+		params.UsagePeriodInterval, params.UsagePeriodKind = &p.Interval, &kind
 	}
 	_, err = catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) { return q.UpsertCatalogAllowance(ctx, params) })
 	return err
+}
+
+// allowanceUsed reports an allowance that counted usage: a customer's grant
+// or log row, or synced usage in the event store no fold may have burnt yet.
+func (s *Service) allowanceUsed(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, key string) (bool, error) {
+	use, err := q.AllowanceUse(ctx, gen.AllowanceUseParams{MerchantID: merchantID, AllowanceKey: key})
+	if err != nil || use.Used {
+		return use.Used, err
+	}
+	store := s.catalogDatabase().EventStore()
+	if store == nil {
+		return false, nil
+	}
+	after := use.FoldedThrough.UTC()
+	if !after.After(allowances.Epoch) {
+		after = time.Time{}
+	}
+	return store.AllowanceUnfolded(ctx, key, after)
 }
 
 // merchantUnits is the merchant's currency registry: its own units' scales.
@@ -233,34 +262,18 @@ func (s *Service) merchantUnits(ctx context.Context) (currency.Registry, error) 
 	return merchantconfig.NewStore(s.rt.DB).Registry(ctx)
 }
 
-// allowanceScope is what a declaration's amounts and levels are read
-// against: the merchant's own units and its declared trust tiers.
-type allowanceScope struct {
-	units currency.Registry
-	tiers []string
-}
-
-func (s *Service) allowanceScope(ctx context.Context) (allowanceScope, error) {
-	settings, err := merchantconfig.NewStore(s.rt.DB).Settings(ctx)
-	if errors.Is(err, merchantconfig.ErrNoSettings) {
-		return allowanceScope{}, nil
-	}
-	return allowanceScope{units: settings.Currencies, tiers: settings.TierOrder}, err
-}
-
 func (s *Service) applyCatalogAllowances(ctx context.Context, doc catalogwire.Application, receipt *billing.CatalogApplicationReceipt) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	scope, err := s.allowanceScope(ctx)
+	units, err := s.merchantUnits(ctx)
 	if err != nil {
 		return err
 	}
-	units := scope.units
 	declared := map[string]allowances.Definition{}
 	for key, decl := range doc.Allowances {
-		if d, err := declaredAllowance(key, decl, scope); err == nil {
+		if d, err := declaredAllowance(key, decl, units); err == nil {
 			declared[key] = d
 		}
 	}
@@ -275,11 +288,11 @@ func (s *Service) applyCatalogAllowances(ctx context.Context, doc catalogwire.Ap
 			case !errors.Is(err, allowances.ErrNotFound):
 				return err
 			}
-			next, err := declaredAllowance(key, doc.Allowances[key], scope)
+			next, err := declaredAllowance(key, doc.Allowances[key], units)
 			if err != nil {
 				return err
 			}
-			return writeAllowance(ctx, q, mid.UUID(), prior, next, declared, units)
+			return s.writeAllowance(ctx, q, mid.UUID(), prior, next, declared, units)
 		}); err != nil {
 			return err
 		}
@@ -287,36 +300,30 @@ func (s *Service) applyCatalogAllowances(ctx context.Context, doc catalogwire.Ap
 	return nil
 }
 
-// applyCatalogGrants stores the document's granted keys: every customer's
-// and each trust tier's.
+// applyCatalogGrants stores the document's granted keys for every customer.
 func (s *Service) applyCatalogGrants(ctx context.Context, doc catalogwire.Application, receipt *billing.CatalogApplicationReceipt) error {
-	grants := maps.Clone(doc.TierEntitlements)
-	if doc.DefaultEntitlements.Set {
-		grants = putDeclaration(grants, "", doc.DefaultEntitlements.Value)
+	if !doc.DefaultEntitlements.Set {
+		return nil
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	for _, tier := range slices.Sorted(maps.Keys(grants)) {
-		if _, err := s.applyCatalogObject(ctx, receipt, grantObject(tier), func(ctx context.Context, s *Service) error {
-			keys, err := syntax.NormalizeProductEntitlements(grants[tier])
-			if err != nil {
-				return apperr.Invalidf("%s", err)
-			}
-			q := s.catalogDatabase().Gen(ctx)
-			if err := refuseAllowanceKeys(ctx, q, mid.UUID(), keys); err != nil {
-				return err
-			}
-			_, err = catalogrev.Write(ctx, q, mid.UUID(), func(q *gen.Queries) (int64, error) {
-				return q.UpsertCatalogGrant(ctx, gen.UpsertCatalogGrantParams{MerchantID: mid.UUID(), Tier: tier, Entitlements: append([]string{}, keys...)})
-			})
-			return err
-		}); err != nil {
+	_, err = s.applyCatalogObject(ctx, receipt, grantObject(), func(ctx context.Context, s *Service) error {
+		keys, err := syntax.NormalizeProductEntitlements(doc.DefaultEntitlements.Value)
+		if err != nil {
+			return apperr.Invalidf("%s", err)
+		}
+		q := s.catalogDatabase().Gen(ctx)
+		if err := refuseAllowanceKeys(ctx, q, mid.UUID(), keys); err != nil {
 			return err
 		}
-	}
-	return nil
+		_, err = catalogrev.Write(ctx, q, mid.UUID(), func(q *gen.Queries) (int64, error) {
+			return q.UpsertCatalogGrant(ctx, gen.UpsertCatalogGrantParams{MerchantID: mid.UUID(), Entitlements: append([]string{}, keys...), EffectiveFrom: s.now()})
+		})
+		return err
+	})
+	return err
 }
 
 // refuseAllowanceKeys refuses an entitlement list or product granting an
@@ -329,7 +336,7 @@ func refuseAllowanceKeys(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 	if err != nil || len(named) == 0 {
 		return err
 	}
-	return apperr.Invalidf("%q is an allowance, which no list or product grants: every customer gets its amount, and a level (tier: or entitlement:) raises it", named[0]).WithParam("entitlements")
+	return apperr.Invalidf("%q is an allowance, which no list or product grants: every customer gets its amount, and a level (entitlement:) raises it", named[0]).WithParam("entitlements")
 }
 
 // refuseGrantingAllowances refuses a product granting an allowance's key.
@@ -341,7 +348,7 @@ func (s *Service) refuseGrantingAllowances(ctx context.Context, keys []string) e
 	return refuseAllowanceKeys(ctx, s.catalogDatabase().Gen(ctx), mid.UUID(), keys)
 }
 
-func allowanceDeclaration(key string, params billing.SetAllowanceParams, scope allowanceScope) (allowances.Definition, error) {
+func allowanceDeclaration(key string, params billing.SetAllowanceParams, units currency.Registry) (allowances.Definition, error) {
 	decl := catalogwire.ApplyAllowance{Amount: catalogwire.Value(params.Amount), Levels: catalogwire.Value(params.Levels),
 		PreserveOverageAtReset: catalogwire.Value(params.PreserveOverageAtReset)}
 	if params.Meter != "" {
@@ -362,17 +369,16 @@ func allowanceDeclaration(key string, params billing.SetAllowanceParams, scope a
 	if params.MinRolloverAmount != "" {
 		decl.MinRolloverAmount = catalogwire.Value(params.MinRolloverAmount)
 	}
-	return declaredAllowance(key, decl, scope)
+	return declaredAllowance(key, decl, units)
 }
 
 // SetAllowance declares the allowance under key whole, as a dashboard edit.
 func (s *Service) SetAllowance(ctx context.Context, key string, params billing.SetAllowanceParams) (*billing.Allowance, error) {
-	scope, err := s.allowanceScope(ctx)
+	units, err := s.merchantUnits(ctx)
 	if err != nil {
 		return nil, err
 	}
-	units := scope.units
-	next, err := allowanceDeclaration(key, params, scope)
+	next, err := allowanceDeclaration(key, params, units)
 	if err != nil {
 		return nil, err
 	}
@@ -389,11 +395,11 @@ func (s *Service) SetAllowance(ctx context.Context, key string, params billing.S
 			current, err := allowances.Get(ctx, q, mid.UUID(), key)
 			switch {
 			case errors.Is(err, allowances.ErrNotFound):
-				return struct{}{}, writeAllowance(ctx, q, mid.UUID(), nil, next, nil, units)
+				return struct{}{}, scoped.writeAllowance(ctx, q, mid.UUID(), nil, next, nil, units)
 			case err != nil:
 				return struct{}{}, err
 			}
-			return struct{}{}, writeAllowance(ctx, q, mid.UUID(), &current, next, nil, units)
+			return struct{}{}, scoped.writeAllowance(ctx, q, mid.UUID(), &current, next, nil, units)
 		})
 	})
 	if err != nil {
@@ -531,13 +537,7 @@ func allowanceView(d allowances.Definition, units currency.Registry) billing.All
 		out.UsagePeriod = &period
 	}
 	for _, l := range d.Levels {
-		level := catalogwire.AllowanceLevel{Amount: written(l.Amount)}
-		if l.Tier != "" {
-			level.Tier = &l.Tier
-		}
-		if l.Entitlement != "" {
-			level.Entitlement = &l.Entitlement
-		}
+		level := catalogwire.AllowanceLevel{Entitlement: l.Entitlement, Amount: written(l.Amount)}
 		if l.MaxRolloverAmount != nil {
 			v := written(*l.MaxRolloverAmount)
 			level.MaxRolloverAmount = &v

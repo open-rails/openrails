@@ -55,11 +55,9 @@ const (
 )
 
 // RatePrice is a charge model: Model names the one block that is set, except
-// dynamic, which takes the amount from the event and has no block. Amounts
-// are native units of the price's currency: a currency's registry scale, or a
-// merchant's unit's declared scale (as a Price the API reads holds them). In
-// a document's declaration (ApplyPrice) a merchant's unit's amounts count its
-// millionths (UnitScale) instead, until units count millionths everywhere.
+// dynamic, which takes the amount from the event and has no block. Money
+// fields are major-unit decimals of the price's currency; quantity fields are
+// major-unit decimals of the meter's unit.
 type RatePrice struct {
 	Model Model `json:"model"`
 
@@ -72,10 +70,10 @@ type RatePrice struct {
 // maximum_amount per period. A matrix varies unit_amount by one meter
 // dimension.
 type PerUnitPrice struct {
-	UnitAmount    int64   `json:"unit_amount,omitempty,string"`
+	UnitAmount    Decimal `json:"unit_amount,omitempty"`
 	DivideBy      int64   `json:"divide_by,omitempty"`
 	Round         Round   `json:"round,omitempty"`
-	MaximumAmount int64   `json:"maximum_amount,omitempty,string"`
+	MaximumAmount Decimal `json:"maximum_amount,omitempty"`
 	Matrix        *Matrix `json:"matrix,omitempty"`
 }
 
@@ -87,19 +85,19 @@ type TieredPrice struct {
 }
 
 // PackagePrice charges Amount per started PackageSize after FreeUnits, both
-// in micro-units (Unit).
+// in the meter's unit.
 type PackagePrice struct {
-	Amount      int64 `json:"amount,omitempty,string"`
-	PackageSize int64 `json:"package_size,omitempty,string"`
-	FreeUnits   int64 `json:"free_units,omitempty,string"`
+	Amount      Decimal `json:"amount,omitempty"`
+	PackageSize Decimal `json:"package_size,omitempty"`
+	FreeUnits   Decimal `json:"free_units,omitempty"`
 }
 
-// RateTier is one band. UpTo is its inclusive ceiling in micro-units (Unit);
+// RateTier is one band. UpTo is its inclusive ceiling in the meter's unit;
 // nil marks the last. UnitAmount is money per unit.
 type RateTier struct {
-	UpTo       *int64 `json:"up_to,string"`
-	UnitAmount int64  `json:"unit_amount,omitempty,string"`
-	FlatAmount int64  `json:"flat_amount,omitempty,string"`
+	UpTo       *Decimal `json:"up_to"`
+	UnitAmount Decimal  `json:"unit_amount,omitempty"`
+	FlatAmount Decimal  `json:"flat_amount,omitempty"`
 }
 
 // Matrix prices one meter dimension's values separately.
@@ -110,14 +108,14 @@ type Matrix struct {
 
 // MatrixCell is one dimension value's per-unit amount and its cap.
 type MatrixCell struct {
-	UnitAmount    int64 `json:"unit_amount,string"`
-	MaximumAmount int64 `json:"maximum_amount,omitempty,string"`
+	UnitAmount    Decimal `json:"unit_amount"`
+	MaximumAmount Decimal `json:"maximum_amount,omitempty"`
 }
 
-// EachAmount calls f with each of the rate card's money fields, in native
-// units, which f may change in place.
-func (r *RatePrice) EachAmount(f func(*int64) error) error {
-	var fields []*int64
+// EachAmount calls f with each of the rate card's money fields, which f may
+// inspect or change in place.
+func (r *RatePrice) EachAmount(f func(*Decimal) error) error {
+	var fields []*Decimal
 	if p := r.PerUnit; p != nil {
 		fields = append(fields, &p.UnitAmount, &p.MaximumAmount)
 	}

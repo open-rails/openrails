@@ -1,7 +1,7 @@
 // Package holds is the one gate held work goes through: the merchant's
 // controls, and the open holding incidents of the merchant and of the
 // deployment, each holding a class of work (incidents.Hold). Work a hold
-// stops is parked on its incident (provider_intents.blocked_by,
+// stops is parked on its incident (actions.blocked_by,
 // psp_reads.blocked_by) and polls nothing; closing the incident, however it
 // closes, releases it (internal/incidents).
 //
@@ -48,8 +48,6 @@ type Work struct {
 	PSP *uuid.UUID
 	// System: OpenRails' own write, which no person asked for.
 	System bool
-	// Rebill: a charge OpenRails initiates.
-	Rebill bool
 	// Armed: a write the merchant's destructive arming holds.
 	Armed bool
 	// Breaker is the breaker class it spends from (Breaker*); empty for
@@ -138,9 +136,8 @@ func Of(f gen.BillingIncident) Hold {
 
 // Controls are the merchant's controls c that hold provider write w, each
 // its hold: its writes (readonly, or a copy of the book, holds every one;
-// below full the system's; disagreeing replicas every one), its held rebills
-// a charge OpenRails initiates, and its disarmed destructive actions a write
-// arming holds.
+// below full the system's; disagreeing replicas every one), and its disarmed
+// destructive actions a write arming holds.
 func Controls(c controls.Controls, w Work) []Hold {
 	if !w.Write {
 		return nil
@@ -154,14 +151,27 @@ func Controls(c controls.Controls, w Work) []Hold {
 	case p.Limited() && w.System:
 		out = append(out, Control(w.Merchant, incidents.ControlLimited, PostureHoldPrefix+p.Mode.String()+": "+p.Reason))
 	}
-	if c.RebillsHeld && w.System && w.Rebill {
-		out = append(out, Control(w.Merchant, incidents.ControlRebills, controls.RebillsHeldReason(c)))
-	}
 	if !c.DestructiveArmed && w.Armed {
 		out = append(out, Control(w.Merchant, incidents.ControlDisarmed, DisarmedPrefix+w.Merchant.String()+
 			": what it would remove or stop waits. Review it, then `openrails merchant destructive arm --merchant <name> --by <you> --reason <why>`"))
 	}
 	return out
+}
+
+// MatchControlHold reports whether an open hold.controls incident holds w.
+func MatchControlHold(f gen.BillingIncident, w Work) bool {
+	if f.Type != incidents.HoldControls || !w.Write {
+		return false
+	}
+	switch f.Subject {
+	case incidents.ControlReadonly:
+		return true
+	case incidents.ControlLimited:
+		return w.System
+	case incidents.ControlDisarmed:
+		return w.Armed
+	}
+	return false
 }
 
 // PostureHoldPrefix begins every reason the write posture holds work for.
@@ -311,8 +321,6 @@ func controlAction(control string) string {
 		return "Provider operations wait for the merchant's readonly writes: raise them (`openrails merchant writes limited` for what a person asked for, `full` for all) once it is safe; they then run at once."
 	case incidents.ControlLimited:
 		return "Operations OpenRails initiates wait for the merchant's limited writes: set them full (`openrails merchant writes full`), or release them (release_held), once it is safe; they then run at once."
-	case incidents.ControlRebills:
-		return "Charges OpenRails initiates wait while the merchant's rebills are held: release them (`openrails merchant rebills release`) once it is safe; they then run at once."
 	}
 	return "Destructive provider operations and endings wait while the merchant's destructive actions are disarmed: review them, then arm (`openrails merchant destructive arm`); they then run at once."
 }

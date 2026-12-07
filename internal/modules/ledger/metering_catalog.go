@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/ratecard"
 )
 
 var (
@@ -90,8 +91,9 @@ func (s *Service) ListUsageMeters(ctx context.Context, page billing.PageRequest)
 	return out, nil
 }
 
-// GetUsageMeter returns one meter with its default and plan prices.
-func (s *Service) GetUsageMeter(ctx context.Context, meterKey string) (*billing.Meter, error) {
+// GetUsageMeterDefinition returns one meter's catalog definition without
+// querying the event store for usage activity.
+func (s *Service) GetUsageMeterDefinition(ctx context.Context, meterKey string) (*billing.Meter, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -121,12 +123,21 @@ func (s *Service) GetUsageMeter(ctx context.Context, meterKey string) (*billing.
 	if err != nil {
 		return nil, err
 	}
-	one := []billing.Meter{meter}
+	return &meter, nil
+}
+
+// GetUsageMeter returns one meter with its default and plan prices.
+func (s *Service) GetUsageMeter(ctx context.Context, meterKey string) (*billing.Meter, error) {
+	meter, err := s.GetUsageMeterDefinition(ctx, meterKey)
+	if err != nil {
+		return nil, err
+	}
+	one := []billing.Meter{*meter}
 	if err := s.meterActivity(ctx, one); err != nil {
 		return nil, err
 	}
-	meter = one[0]
-	return &meter, nil
+	out := one[0]
+	return &out, nil
 }
 
 type usageMeterRecord struct {
@@ -272,7 +283,7 @@ func ValidateMeteredPriceForMeter(ctx context.Context, q *gen.Queries, mid uuid.
 		return err
 	}
 	for _, price := range prices {
-		var terms catalog.MeteredTerms
+		var terms ratecard.MeteredTerms
 		if err := json.Unmarshal(price.MeteredTerms, &terms); err != nil {
 			return fmt.Errorf("decode metered price: %w", err)
 		}

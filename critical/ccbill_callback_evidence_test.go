@@ -90,10 +90,7 @@ type callbackEvidence struct {
 func startCallbackEvidence(t *testing.T, account string, active bool, paidThrough func(now time.Time) time.Time) *callbackEvidence {
 	t.Helper()
 	c := prepareCallbackEvidence(t, account, active, paidThrough)
-	fleet := hostFleet(t, c.world)
-	fleet.PeriodicJobs().Clear()
-	require.NoError(t, c.engine.Start(t.Context()))
-	require.NoError(t, fleet.Start(t.Context()))
+	fleet := quietFleet(t, c.world)
 	c.refresh = func() { refreshMerchant(t, fleet, c.alpha.MerchantID().UUID()) }
 	return c
 }
@@ -281,7 +278,8 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		status, body := ccbillNoticeTo(t, c.a(), c.account, "0001", "Cancellation", map[string]any{"subscriptionId": ccbillProvider, "reason": "user", "source": "webAdmin"})
 		require.Equal(t, http.StatusOK, status, body)
 		ended := onlySubscription(t, c.alpha, c.alice)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status)
+		require.Equal(t, billing.SubscriptionActive, ended.Status)
+		require.True(t, ended.CancelAtPeriodEnd)
 		require.True(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"), "the paid day is kept")
 
 		// CCBill keeps it on the roster for hours after its own expiry.

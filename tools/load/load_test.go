@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/merchantbootstrap"
 )
 
 func TestHistQuantilesWithinABucket(t *testing.T) {
@@ -76,8 +78,8 @@ func TestFileOutboxReplaysWhatWasNotAcked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream := billing.UsageStreamID(uuid.Must(uuid.NewV7()))
-	items := []billing.OutboxItem{{StreamID: stream, Event: billing.UsageEvent{ID: "a"}}, {StreamID: stream, Event: billing.UsageEvent{ID: "b"}}}
+	stream := billing.GateSessionID(uuid.Must(uuid.NewV7()))
+	items := []billing.OutboxItem{{SessionID: stream, Event: billing.UsageEvent{ID: "a"}}, {SessionID: stream, Event: billing.UsageEvent{ID: "b"}}}
 	if err := o.Put(ctx, items); err != nil {
 		t.Fatal(err)
 	}
@@ -176,6 +178,31 @@ func TestScaleGateHoldsWritesToTheReferenceStep(t *testing.T) {
 	}
 }
 
+// WAL is held per stored event: a step that stores four times the events
+// may write twice the WAL, never more per event.
+func TestScaleGateHoldsWALPerStoredEvent(t *testing.T) {
+	sp := defaultPlan().Scale
+	load := func(stored, wal float64) *StepLoad {
+		return &StepLoad{Stored: stored, PGWriteXacts: 40, PGInserted: 400, PGWALBytes: wal, CHMaxParts: 12, CHFlushes: 5, CHFlushP99MS: 300}
+	}
+	w := &WorldResult{Name: "scale", Steps: []Step{
+		{Rate: 10_000, Warm: 10, WarmP99US: 40, Load: load(1000, 400_000)},
+		{Rate: 40_000, Warm: 10, WarmP99US: 40, Load: load(4000, 800_000)},
+		{Rate: 80_000, Warm: 10, WarmP99US: 40, Load: load(4000, 2_000_000)},
+		{Rate: 150_000, Warm: 10, WarmP99US: 40, Load: load(0, 400_000)},
+	}}
+	checkScale(w, sp, "")
+	got := map[string]Check{}
+	for _, c := range w.Checks {
+		got[c.Name] = c
+	}
+	for name, want := range map[string]bool{"step-40000/pg-writes-flat": true, "step-80000/pg-writes-flat": false, "step-150000/pg-writes-flat": false} {
+		if c, seen := got[name]; !seen || c.OK != want {
+			t.Errorf("%s: ok %v (reported %v), want %v: %s", name, c.OK, seen, want, c.Detail)
+		}
+	}
+}
+
 func TestScalePlanSplitsTheHotMerchant(t *testing.T) {
 	plan := defaultPlan()
 	plan.DSN, plan.ClickHouse, plan.Worlds = "postgres://x", "x:9000", []string{"scale"}
@@ -194,7 +221,7 @@ func TestScalePlanSplitsTheHotMerchant(t *testing.T) {
 }
 
 func TestUnsentAtCloseReadsTheGatesCount(t *testing.T) {
-	err := errors.New("openrails: gate: closed with 12989 usage items unsent (stream ust_1 items 3183 to 16171): context deadline exceeded")
+	err := errors.New("openrails: gate: closed with 12989 usage items unsent (stream gs_1 items 3183 to 16171): context deadline exceeded")
 	if n := unsentAtClose(err); n != 12989 {
 		t.Fatalf("%d unsent", n)
 	}
@@ -269,5 +296,33 @@ func TestABacklogBelowZeroSettles(t *testing.T) {
 	}
 	if (Step{Rate: 400, BacklogStart: 100, BacklogEnd: 2000}).settles() {
 		t.Error("a backlog that grew past three seconds of traffic settled")
+	}
+}
+
+// Every load merchant prices its usage in the currency its customers' credit
+// is in, at the price the worlds were built on, and declares nothing more.
+func TestLoadMerchantsPriceTheirCreditCurrency(t *testing.T) {
+	if _, ok := currency.Lookup(string(loadCurrency)); !ok {
+		t.Fatalf("%s is not a registry currency", loadCurrency)
+	}
+	cfg := embeddedConfig("load_x", "load_x", []string{"hot", "n1"})
+	for _, m := range cfg.Merchants {
+		if _, refused := merchantbootstrap.ScopeDeclaration(&cfg, m.MerchantDocument); len(refused) > 0 {
+			t.Errorf("%s's declaration is refused: %v", m.Slug, refused)
+		}
+	}
+	doc := meteredCatalog(defaultPlan())
+	if err := doc.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	price := doc.Products["usage-compute"].Prices["compute"]
+	if price.Currency.Value != loadCurrency {
+		t.Errorf("usage is priced in %s, not %s", price.Currency.Value, loadCurrency)
+	}
+	if got := string(price.Metered.Pricing.PerUnit.UnitAmount) + " " + string(price.Currency.Value); got != "0.001 USD" {
+		t.Errorf("a unit of compute costs %s, not 0.001 USD", got)
+	}
+	if got := credits(defaultPlan().DrainFunding); got != "10 USD" {
+		t.Errorf("a draining customer is funded %s", got)
 	}
 }

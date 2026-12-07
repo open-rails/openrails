@@ -165,6 +165,73 @@ func (q *Queries) ListUsageBalanceAccounts(ctx context.Context, arg ListUsageBal
 	return items, nil
 }
 
+const listUsageBalanceAlertState = `-- name: ListUsageBalanceAlertState :many
+SELECT
+    w.customer_id::uuid AS customer_id,
+    w.low_alerted_at,
+    w.depleted_alerted_at,
+    COALESCE(c.low_balance_amounts ->> $1::text, '')::text AS own_low_amount,
+    EXISTS (
+        SELECT 1 FROM billing.running_charges r
+        WHERE r.merchant_id = w.merchant_id AND r.customer_id = w.customer_id
+          AND r.currency = w.currency AND r.stopped_at IS NULL
+    )::boolean AS has_running_charge,
+    EXISTS (
+        SELECT 1 FROM billing.wallet_grants g
+        WHERE g.merchant_id = w.merchant_id AND g.customer_id = w.customer_id
+          AND g.currency = w.currency AND g.expires_at IS NOT NULL AND g.remaining > 0
+    )::boolean AS has_expiring_grant
+FROM billing.wallets w
+LEFT JOIN billing.customers c ON c.merchant_id = w.merchant_id AND c.id = w.customer_id
+WHERE w.merchant_id = $2::uuid
+  AND w.currency = $1::text
+  AND w.customer_id = ANY($3::uuid[])
+`
+
+type ListUsageBalanceAlertStateParams struct {
+	Currency    string
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListUsageBalanceAlertStateRow struct {
+	CustomerID        uuid.UUID
+	LowAlertedAt      *time.Time
+	DepletedAlertedAt *time.Time
+	OwnLowAmount      string
+	HasRunningCharge  bool
+	HasExpiringGrant  bool
+}
+
+// Bulk alert state, customer low line, active running charges and expiring
+// grants for screening usage balance checks outside a write transaction.
+func (q *Queries) ListUsageBalanceAlertState(ctx context.Context, arg ListUsageBalanceAlertStateParams) ([]ListUsageBalanceAlertStateRow, error) {
+	rows, err := q.db.Query(ctx, listUsageBalanceAlertState, arg.Currency, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUsageBalanceAlertStateRow
+	for rows.Next() {
+		var i ListUsageBalanceAlertStateRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.LowAlertedAt,
+			&i.DepletedAlertedAt,
+			&i.OwnLowAmount,
+			&i.HasRunningCharge,
+			&i.HasExpiringGrant,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockBalanceCustomers = `-- name: LockBalanceCustomers :exec
 SELECT id FROM billing.customers
 WHERE merchant_id=$1::uuid AND id=ANY($2::uuid[])

@@ -27,7 +27,7 @@ import (
 
 // CustomerPaymentMethods is the customer's cards among ids, newest first,
 // ended agreements included, as GET
-// /v1/admin/customers/{customer_id}/payment-methods naming ids answers them.
+// /v1/customers/{customer_id}/payment-methods naming ids answers them.
 func (s *Service) CustomerPaymentMethods(ctx context.Context, customer billing.CustomerID, ids []billing.PaymentMethodID) ([]billing.PaymentMethod, error) {
 	if customer.IsZero() {
 		return nil, errCustomerID
@@ -94,7 +94,7 @@ func paymentMethodDeleteRefusal(ctx context.Context, log *slog.Logger, pm *model
 		if !errors.As(err, &processing) {
 			return api.Coded(billing.CodeServiceUnavailable, "Card removal could not be confirmed. Please try again.")
 		}
-		removal := billing.PaymentMethodRemoval{Status: billing.PaymentMethodRemovalPending, Reference: billing.ProviderIntentID(processing.Reference)}
+		removal := billing.PaymentMethodRemoval{Status: billing.PaymentMethodRemovalPending, Reference: billing.ProviderOperationID(processing.Reference)}
 		message := "Card removal is pending. You can retry this removal."
 		if processing.NeedsSupport {
 			removal.Status = billing.PaymentMethodRemovalNeedsSupport
@@ -109,7 +109,7 @@ func paymentMethodDeleteRefusal(ctx context.Context, log *slog.Logger, pm *model
 		log.InfoContext(ctx, "Payment method deletion refused for an unqualified vault", logx.Err(err))
 		return api.Coded(billing.CodePaymentMethodDeleteUnsupported, "This card can't be removed here. Contact support to remove it.")
 	case errors.Is(err, payments.ErrPaymentMethodCustodianUnsupported):
-		return api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"custodian": pm.Custodian})
+		return api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"card_vault": pm.Custodian})
 	case errors.Is(err, payments.ErrPaymentMethodsUnsupportedOnRail):
 		return api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"rail": pm.Rail})
 	case errors.Is(err, destructive.ErrHeld):
@@ -136,7 +136,7 @@ func (s *Service) PaymentMethodViews(ctx context.Context, customer billing.Custo
 	if err != nil {
 		return nil, err
 	}
-	def, err := checkout.NewMoneyService(s.rt.DB, timeutil.FirstClock(s.rt.Clock)).DefaultPaymentMethod(ctx, customer)
+	def, err := checkout.NewCollector(checkout.Deps{DB: s.rt.DB, Clock: timeutil.FirstClock(s.rt.Clock)}).DefaultPaymentMethod(ctx, customer)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +182,7 @@ func (s *Service) PaymentMethodViews(ctx context.Context, customer billing.Custo
 func paymentMethodView(pm *models.PaymentMethod, latest *models.PaymentMethodCharge, def bool, now time.Time) billing.PaymentMethod {
 	subs := make([]billing.PaymentMethodSubscription, 0, len(pm.Subscriptions))
 	for _, s := range pm.Subscriptions {
-		if s == nil || (s.Status != models.StatusActive && s.Status != models.StatusPending && s.Status != models.StatusPastDue) {
+		if s == nil || s.CancelAtPeriodEnd || (s.Status != models.StatusActive && s.Status != models.StatusPending && s.Status != models.StatusPastDue) {
 			continue
 		}
 		item := billing.PaymentMethodSubscription{ID: billing.SubscriptionID(s.ID), CreatedAt: s.CreatedAt}

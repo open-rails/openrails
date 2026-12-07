@@ -1,6 +1,6 @@
 # Standalone server
 
-The `server/` module (`github.com/open-rails/openrails/server`): the `openrails` binary and the library hosted products build on. It composes the engine (`openrails.New`) with its own AuthKit and a multi-merchant control plane, loads configuration, provisions the merchants a manifest declares, serves every route on one port, and ships as an image and a Helm chart. It adds no billing logic. Guides: [standalone](../standalone.md), its [configuration](../standalone.md#configuration-reference) and [Kubernetes](../standalone.md#kubernetes-and-helm) sections, and the [server package](../../server/doc.go).
+The `server/` module (`github.com/open-rails/openrails/server`): the `openrails` binary and the library hosted products build on. It composes the engine (`embedded.New`) with its own AuthKit and a multi-merchant control plane, loads configuration, provisions the merchants a manifest declares, serves every route on one port, and ships as an image and a Helm chart. It adds no billing logic. Guides: [standalone](../standalone.md), its [configuration](../standalone.md#configuration-reference) and [Kubernetes](../standalone.md#kubernetes-and-helm) sections, and the [server package](../../server/doc.go).
 
 ## Concepts
 
@@ -27,7 +27,7 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 1. Fills unset settings (`Config.WithDefaults`), and refuses a declared merchant's
    `Issuer` (a credential's merchant is its group) and a host `Engine.UserInfo`.
 2. Installs `customerDirectory` as the engine's `UserInfo`
-   ([customer directory](customer-directory.md)) and calls `openrails.New`, which
+   ([customer directory](customer-directory.md)) and calls `embedded.New`, which
    migrates.
 3. Builds AuthKit, single-tenant (it creates or adopts its one account directory).
    `controlplane.AuthKit` derives its configuration in three steps: facts from the
@@ -46,7 +46,7 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 
 ### Configuration
 
-`hostconfig.Load` (`server/internal/hostconfig`) layers `server.DefaultConfig()` (the engine's `billing.DefaultConfig()` with the server's own), `config.yaml` (`--config`, `OPENRAILS_CONFIG`), a logged `.env`, files under `VAULT_SECRETS_PATH` and the environment (`DATABASE_URL` is `database.url`). It decodes the one tree twice, into `server.Config` (the engine's keys inline) and the binary's own keys (connections and `logger`); a key neither reads is ignored and named in `Config.Ignored`, which the binary logs at WARN (`WarnIgnored`), unless it nearly spells a key under `GuardedSections` (`auth`, `admin_console`, `captcha`), which refuses boot, every `auth` key and `AUTH_*` variable but `auth.keys.path` included (a key of the binary's own, which `hostdeps.AuthKeys` watches). An environment variable outside the known sections is not OpenRails' and is never read. An application the operator declares, in the merchant manifest (`DeclareRemoteApplications`) or the bootstrap manifest, may read its keys on a private network; one registered at run time may not. Every command loads the same way. `server.New` takes `server.Config` as decoded and passes its `Engine` to `openrails.New`.
+`hostconfig.Load` (`server/internal/hostconfig`) layers `server.DefaultConfig()` (the engine's `billing.DefaultConfig()` with the server's own), `config.yaml` (`--config`, `OPENRAILS_CONFIG`), a logged `.env`, files under `VAULT_SECRETS_PATH` and the environment (`DATABASE_URL` is `database.url`). It decodes the one tree twice, into `server.Config` (the engine's keys inline) and the binary's own keys (connections and `logger`); a key neither reads is ignored and named in `Config.Ignored`, which the binary logs at WARN (`WarnIgnored`), unless it nearly spells a key under `GuardedSections` (`auth`, `admin_console`, `captcha`), which refuses boot, every `auth` key and `AUTH_*` variable but `auth.keys.path` included (a key of the binary's own, which `hostdeps.AuthKeys` watches). An environment variable outside the known sections is not OpenRails' and is never read. An application the operator declares, in the merchant manifest (`DeclareRemoteApplications`) or the bootstrap manifest, may read its keys on a private network; one registered at run time may not. Every command loads the same way. `server.New` takes `server.Config` as decoded and passes its `Engine` to `embedded.New`.
 
 ### Boot merchants
 
@@ -76,7 +76,7 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 
 `server/internal/http` builds one public handler: health and meta, the engine's route groups (all of them), `/v1/me`, `/v1/webhooks/{rail}/{account_id}`, AuthKit's routes, `/admin`, and the payment page on `CheckoutOrigin` by Host. Every native route passes `wrapHandler`: recovery, request log, security headers, CORS for browser-tier routes only (`BrowserTierRoutes`: the API routes, staff and programmatic included, so a merchant's own site runs the admin screens; not webhooks, AuthKit's routes or `/admin`), `RequestLimitsHTTP`, explicit billing credentials (`billingauth.ExplicitCredentials`) and the engine's `RateLimitHTTP`.
 
-`MetricsHandler` is the metrics listener on `MetricsPort`: the operator's Prometheus `GET /metrics` (dependency up/down, abuse-state fallbacks, per-job-kind health), apart from the public handler so it is never public; zero serves none, and the chart sets 9090 with its own ClusterIP Service. It is not the merchant dashboard's business metrics, the `/v1/metrics` route group on the public handler.
+`MetricsHandler` is the metrics listener on `MetricsPort`: the operator's Prometheus `GET /metrics` (dependency up/down, abuse-state fallbacks, per-job-kind health), apart from the public handler so it is never public; zero serves none, and the chart sets 9090 with its own ClusterIP Service. It is not the merchant dashboard's business metrics, the `Metrics` route group on the public handler.
 
 `Server.Run` binds job producers (`InitRiver`) before listening on `:3053`, starts the
 workers, failing `/health/ready` until they run (`Starting`), and on stop fails `/health/ready` (`Drain`) and keeps serving for
@@ -182,7 +182,7 @@ Checks:
 
 ### 9. Destructive-action safeguards
 `PurgeMerchant` uses the engine's gated purge, `DeleteUnusedMerchant` refuses any
-activity, and the merchant handle's `POST /v1/merchant/incidents/{id}/resolve` on a breaker trip or erasure hold (`ActingFor` the
+activity, and the merchant handle's `POST /v1/incidents/{id}/resolve` on a breaker trip or erasure hold (`ActingFor` the
 operator in process) needs a reason and a person other than the hold's opener. Gap:
 `DeleteMerchant`, `RestoreMerchant` and an operator's `RenameMerchant` record no
 actor; the caller audits them.

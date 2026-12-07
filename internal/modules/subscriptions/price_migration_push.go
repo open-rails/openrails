@@ -174,10 +174,10 @@ func (s *PriceMigrationService) pushSubject(ctx context.Context, migrationID, su
 // PushMove carries one subscriber's move to its provider: the body of its
 // price_migration_push operation. A canceled migration, or a subscriber gone
 // from its prices, needs no push; one before its last period before the
-// move, or with a change of its own pending, waits. sending durably records
-// that the push may reach its provider, before it can. An error is a push to
-// retry.
-func (s *PriceMigrationService) PushMove(ctx context.Context, migrationID, subscriptionID uuid.UUID, sending func(ctx context.Context, at time.Time) error) (MovePush, error) {
+// move, or with a change of its own pending, waits. sending durably records,
+// through d, that the push may reach its provider, before it can. An error is
+// a push to retry.
+func (s *PriceMigrationService) PushMove(ctx context.Context, migrationID, subscriptionID uuid.UUID, sending func(ctx context.Context, d *db.DB, at time.Time) error) (MovePush, error) {
 	m, sub, move, superseded, err := s.pushSubject(ctx, migrationID, subscriptionID)
 	if err != nil || superseded != "" {
 		return MovePush{Superseded: superseded}, err
@@ -202,8 +202,10 @@ func (s *PriceMigrationService) PushMove(ctx context.Context, migrationID, subsc
 	if err != nil {
 		return MovePush{}, err
 	}
-	if err := sending(ctx, s.now()); err != nil {
+	if live, err := s.markSending(ctx, m, sending); err != nil {
 		return MovePush{}, err
+	} else if !live {
+		return MovePush{Superseded: "the price migration was canceled"}, nil
 	}
 	err = s.pushProvider(ctx, m.ID, sub, source, move.Target, product)
 	if blocked := (*rails.PriceMigrationBlockedError)(nil); errors.As(err, &blocked) {
@@ -219,6 +221,26 @@ func (s *PriceMigrationService) PushMove(ctx context.Context, migrationID, subsc
 		return MovePush{Resolution: "pushed"}, nil
 	}
 	return MovePush{Resolution: "applied"}, nil
+}
+
+// markSending records the push as sending while it share-locks its live
+// migration: a cancel's update waits for the record and then sees it, or the
+// push finds the migration canceled and sends nothing.
+func (s *PriceMigrationService) markSending(ctx context.Context, m gen.BillingPriceMigration, sending func(ctx context.Context, d *db.DB, at time.Time) error) (bool, error) {
+	live := false
+	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.db.NewWithPgxTx(tx)
+		_, err := d.Gen(ctx).LockLivePriceMigration(ctx, gen.LockLivePriceMigrationParams{MerchantID: m.MerchantID, ID: m.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		live = true
+		return sending(ctx, d, s.now())
+	})
+	return live, err
 }
 
 // pushProvider dispatches the migration push through the rail's

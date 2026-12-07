@@ -40,7 +40,7 @@ func backupAccount(t *testing.T, a *authorityWorld) billing.PSPID {
 func nmiAccountOn(t *testing.T, a *authorityWorld, key, custodian string) billing.PSPID {
 	t.Helper()
 	params := nmiAccount(key, "critical-"+key)
-	params.Custodian = custodian
+	params.CardVault = custodian
 	psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", params)
 	require.NoError(t, err)
 	setNewPayments(t, a, psp.ID, true)
@@ -227,7 +227,7 @@ func TestPreferredPSP(t *testing.T) {
 		// card the merchant's vault holds; NMI runs a third's schedule.
 		vaulted := saveStoredCard(t, a, a.aliceToken, nmi, journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "1881", Exp: "1235"}))
 		bound := v.subscribe(t, a.aliceToken, "psp-vault", 24, 10_000_000, vaulted)
-		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", nmi, billing.UpdatePSPParams{Custodian: ptr("owned")})
+		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", nmi, billing.UpdatePSPParams{CardVault: ptr("owned")})
 		require.NoError(t, err)
 		neutral := saveStoredCard(t, a, a.aliceToken, nmi, vendor.collect(merchantBTTenant))
 		free := v.subscribe(t, a.aliceToken, "merchant-vault", 24, 10_000_000, neutral)

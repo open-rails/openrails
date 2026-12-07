@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -36,10 +37,9 @@ func LoadBalances(ctx context.Context, q *gen.Queries, merchant uuid.UUID, custo
 		out[c] = map[string]Stored{}
 	}
 	for _, r := range rows {
-		w := Window{StartsAt: r.WindowStartsAt.UTC(), Open: true}
+		w := Window{StartsAt: r.WindowStartsAt.UTC()}
 		if r.WindowEndsAt != nil {
-			end := r.WindowEndsAt.UTC()
-			w.EndsAt, w.Open = &end, end.After(w.StartsAt)
+			w.EndsAt = ptr(r.WindowEndsAt.UTC())
 		}
 		out[r.CustomerID][r.AllowanceKey] = Stored{Key: r.AllowanceKey, Balance: r.Remaining, Window: w,
 			Terms: Terms{Amount: r.Amount, MaxRollover: r.MaxRolloverAmount, MinRollover: r.MinRolloverAmount, PreserveOverage: r.PreserveOverageAtReset}}
@@ -54,8 +54,7 @@ type Saved struct {
 	Stored
 }
 
-// SaveBalances stores allowance grants in one statement. A window not open
-// is stored ending where it starts.
+// SaveBalances stores allowance grants in one statement.
 func SaveBalances(ctx context.Context, q *gen.Queries, merchant uuid.UUID, saved []Saved) error {
 	if len(saved) == 0 {
 		return nil
@@ -63,10 +62,7 @@ func SaveBalances(ctx context.Context, q *gen.Queries, merchant uuid.UUID, saved
 	p := gen.SaveAllowanceBalancesParams{MerchantID: merchant}
 	for _, s := range saved {
 		end := Epoch
-		switch {
-		case !s.Window.Open:
-			end = s.Window.StartsAt
-		case s.Window.EndsAt != nil:
+		if s.Window.EndsAt != nil {
 			end = *s.Window.EndsAt
 		}
 		p.CustomerIds = append(p.CustomerIds, s.Customer)
@@ -125,12 +121,8 @@ func LoadUses(ctx context.Context, store UsageStore, stored map[uuid.UUID]map[st
 }
 
 // Stamp is the window usage admitted at Now counts toward def in.
-func (c Customer) Stamp(ctx context.Context, defs []Definition, def Definition) (Window, error) {
-	anchors, err := c.anchors(ctx, def, defs)
-	if err != nil {
-		return Window{}, err
-	}
-	return Stamp(def, anchors, c.Now)
+func (c Customer) Stamp(ctx context.Context, def Definition) (Window, error) {
+	return Stamp(def, c.Anchors(ctx, def), c.Now)
 }
 
 // balances are the customer's stored allowance grants by allowance.
@@ -179,11 +171,8 @@ func (c Customer) loaded(ctx context.Context, defs []Definition) (Customer, erro
 
 // settle is where allowance def, at the amount its levels give the
 // customer, stands now.
-func (c Customer) settle(ctx context.Context, defs []Definition, def Definition, stored map[string]Stored, uses map[string][]Use) (Settled, Anchors, error) {
-	anchors, err := c.anchors(ctx, def, defs)
-	if err != nil {
-		return Settled{}, anchors, err
-	}
+func (c Customer) settle(ctx context.Context, def Definition, stored map[string]Stored, uses map[string][]Use) (Settled, Anchors, error) {
+	anchors := c.Anchors(ctx, def)
 	var prior *Stored
 	if s, ok := stored[def.Key]; ok {
 		prior = &s
@@ -200,15 +189,15 @@ func (c Customer) balanceLine(ctx context.Context, defs []Definition, def Defini
 	if err != nil {
 		return Line{}, err
 	}
-	s, anchors, err := c.settle(ctx, defs, def, stored, uses)
+	s, anchors, err := c.settle(ctx, def, stored, uses)
 	if err != nil {
 		return Line{}, err
 	}
 	most := def.Most()
-	line := Line{Def: def, CustomerAllowance: billing.CustomerAllowance{CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit,
-		Capacity: most, Used: subSat(most, s.Balance), Held: c.Holds[def.Key]}}
+	line := Line{Def: def, CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit,
+		Capacity: most, Used: subSat(most, s.Balance), Held: c.Holds[def.Key]}
 	line.Remaining = subSat(s.Balance, line.Held)
-	if !s.Window.Open || Never(def.UsagePeriod) {
+	if Never(def.UsagePeriod) {
 		return line, nil
 	}
 	line.WindowStartsAt, line.WindowEndsAt, line.ResetsAt = ptr(s.Window.StartsAt), s.Window.EndsAt, s.Window.EndsAt
@@ -216,17 +205,41 @@ func (c Customer) balanceLine(ctx context.Context, defs []Definition, def Defini
 	if !ok {
 		return line, nil
 	}
-	line.Next = &billing.ViewWindow{Remaining: balance}
+	line.Next = &NextWindow{Remaining: balance}
 	if start != nil {
 		line.Next.StartsAt = start
-		if FirstUse(def.UsagePeriod) {
-			line.Next.EndsAt = ptr(start.Add(def.width()))
-		} else if w, err := clockWindow(def, anchors, *start); err != nil {
+		w, err := clockWindow(def, anchors, *start)
+		if err != nil {
 			return line, err
-		} else if w != nil {
+		}
+		if w != nil {
 			line.Next.EndsAt = w.EndsAt
 		}
 	}
+	return line, nil
+}
+
+// chargeLine is where the customer stands on a charge allowance, as
+// billing's walk stands for a use now (s): Capacity is the most it gives in
+// now's bucket, Used the meter's usage of the window a use now counts in,
+// Remaining what it still includes less what live streams hold.
+func (c Customer) chargeLine(ctx context.Context, def Definition, s ChargeStanding) (Line, error) {
+	line := Line{Def: def, CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit,
+		Capacity: s.Amount, Used: s.Used, Held: c.Holds[def.Key]}
+	if s.Allowance == "" {
+		line.Capacity = def.Amount
+	}
+	line.Remaining = subSat(subSat(line.Capacity, line.Used), line.Held)
+	if s.Window == nil || s.Window.EndsAt == nil {
+		return line, nil
+	}
+	line.WindowStartsAt, line.WindowEndsAt, line.ResetsAt = ptr(s.Window.StartsAt), s.Window.EndsAt, s.Window.EndsAt
+	line.Next = &NextWindow{Remaining: def.Amount}
+	next, err := clockWindow(def, c.Anchors(ctx, def), *s.Window.EndsAt)
+	if err != nil || next == nil {
+		return line, err
+	}
+	line.Next.StartsAt, line.Next.EndsAt = s.Window.EndsAt, next.EndsAt
 	return line, nil
 }
 
@@ -284,7 +297,7 @@ func (c Customer) Fold(ctx context.Context, defs []Definition) ([]Saved, []Folde
 	var folds []Folded
 	for _, key := range slices.Sorted(maps.Keys(applying)) {
 		def := applying[key]
-		s, _, err := c.settle(ctx, defs, def, c.Balances, c.Uses)
+		s, _, err := c.settle(ctx, def, c.Balances, c.Uses)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -316,11 +329,13 @@ type Consumed struct {
 // the event store's usage. The caller holds the customer's lock. No line on
 // the meters, or one whose amount is 0 for the customer, is refused
 // allowance_not_granted; a line its meter's units do not fit
-// allowance_exhausted. Counters decide in the admission store, in one step
-// that takes from every counter or none less live holds, recorded under id,
-// before the transaction commits; a rollback gives the take back, and a
-// store that cannot answer refuses (ErrAdmissionUnavailable). Every grant
-// taken from, and every meter only counters count, is logged.
+// allowance_exhausted. A charge allowance refuses neither: what does not fit
+// it continues, its balance below zero. Counters decide in the admission
+// store, in one step that takes from every counter or none less live holds,
+// recorded under id, before the transaction commits; a rollback gives the
+// take back, and a store that cannot answer refuses
+// (ErrAdmissionUnavailable). Every grant taken from, and every meter only
+// counters count, is logged.
 func (c Customer) Consume(ctx context.Context, defs []Definition, units map[string]int64, id uuid.UUID, idempotencyKey string) (Consumed, error) {
 	c.Now = c.Now.UTC()
 	var counting []Definition
@@ -329,12 +344,22 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 			counting = append(counting, def)
 		}
 	}
+	// Live holds are read before the store's usage: a sync replaces a hold
+	// only once the store has its usage, so a use counts in one or both,
+	// never neither.
+	if c.Holds == nil {
+		holds, err := c.holder().holds(ctx)
+		if err != nil {
+			return Consumed{}, err
+		}
+		c.Holds = holds
+	}
 	c, err := c.loaded(ctx, defs)
 	if err != nil {
 		return Consumed{}, err
 	}
 	stored := c.Balances
-	if c, defs, err = c.Resolved(ctx, defs); err != nil {
+	if c, _, err = c.Resolved(ctx, defs); err != nil {
 		return Consumed{}, err
 	}
 	lines, err := c.Standings(ctx, counting)
@@ -350,22 +375,25 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 	var taking []Line
 	for _, line := range lines {
 		def, want := line.Def, units[line.Def.Meter]
-		if def.Amount == 0 {
+		if def.Amount == 0 && !def.Charge() {
 			// An allowance that gives the customer none refuses what it counts.
 			key := def.Key
-			return Consumed{Lines: customerAllowances(lines), Refusal: &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted, Allowance: &key}}, nil
+			return c.refused(lines, &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted, Allowance: &key})
 		}
 		if def.Balanced() {
-			s, _, err := c.settle(ctx, defs, def, stored, c.Uses)
+			s, _, err := c.settle(ctx, def, stored, c.Uses)
 			if err != nil {
 				return Consumed{}, err
 			}
 			settled[def.Key] = s
 		}
+		if def.Charge() {
+			continue
+		}
 		awp := def.Overrun == catalog.OverrunAdmitWhilePositive
 		if def.Throttle() {
 			// A counter decides in the admission store, with its take.
-			takes = append(takes, admissionstate.Take{Throttle: Counter(def.Meter, def.UsagePeriod), Allowance: def.Key, Capacity: def.Amount, Units: want, AdmitWhilePositive: awp})
+			takes = append(takes, admissionstate.Take{Throttle: Counter(def.Meter, def.UsagePeriod, c.CustomerID), Allowance: def.Key, Capacity: def.Amount, Units: want, AdmitWhilePositive: awp})
 			taking = append(taking, line)
 			continue
 		}
@@ -373,7 +401,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		if awp && line.Remaining > 0 || !awp && line.Remaining >= want {
 			continue
 		}
-		return Consumed{Lines: customerAllowances(lines), Refusal: c.exhausted(ctx, h, line)}, nil
+		return c.refused(lines, c.exhausted(ctx, h, line))
 	}
 	if len(takes) > 0 && c.Admission != nil {
 		// Registered first: a take whose answer was lost is given back too.
@@ -384,7 +412,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 			return Consumed{}, fmt.Errorf("%w: %w", ErrAdmissionUnavailable, err)
 		}
 		if refused >= 0 {
-			return Consumed{Lines: customerAllowances(lines), Refusal: c.exhausted(ctx, h, taking[refused])}, nil
+			return c.refused(lines, c.exhausted(ctx, h, taking[refused]))
 		}
 	}
 	var saved []Saved
@@ -415,7 +443,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		if f, ok := folded(c.CustomerID, def, prior, settled[def.Key]); ok && prior != nil {
 			folds = append(folds, f)
 		}
-		s := settled[def.Key].Spent(def, n, c.Now)
+		s := settled[def.Key].Spent(n)
 		saved = append(saved, Saved{Customer: c.CustomerID, Meter: def.Meter, Stored: s.Fold(def)})
 		stored[def.Key] = s.Fold(def)
 		log.MeterKeys, log.AllowanceKeys, log.Units = append(log.MeterKeys, def.Meter), append(log.AllowanceKeys, def.Key), append(log.Units, -n)
@@ -435,12 +463,21 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 	return Consumed{Lines: after}, err
 }
 
-func customerAllowances(lines []Line) []billing.CustomerAllowance {
+// refused is a refusal by why, with the customer's lines as they stand.
+func (c Customer) refused(lines []Line, why *billing.Refusal) (Consumed, error) {
+	views, err := customerAllowances(c.Units, lines)
+	return Consumed{Lines: views, Refusal: why}, err
+}
+
+func customerAllowances(reg currency.Registry, lines []Line) ([]billing.CustomerAllowance, error) {
 	out := make([]billing.CustomerAllowance, len(lines))
 	for i, l := range lines {
-		out[i] = l.CustomerAllowance
+		var err error
+		if out[i], err = l.View(reg); err != nil {
+			return nil, err
+		}
 	}
-	return out
+	return out, nil
 }
 
 // Taken is one consumption row: units taken of an allowance's meter at an
@@ -495,7 +532,7 @@ func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, 
 		back := int64(0)
 		if prior, ok := stored[t.Key]; ok {
 			w := prior.Window
-			lasts := w.Open && !c.Now.Before(w.StartsAt) && (w.EndsAt == nil || c.Now.Before(*w.EndsAt))
+			lasts := !c.Now.Before(w.StartsAt) && (w.EndsAt == nil || c.Now.Before(*w.EndsAt))
 			if def, applies := applying[t.Key]; applies && lasts && !t.At.Before(w.StartsAt) {
 				back = min(t.Units, max(subSat(def.Most(), prior.Balance), 0))
 				prior.Balance = addSat(prior.Balance, back)
@@ -521,7 +558,7 @@ func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, 
 
 // Refill refills the customer's allowance def now, as a staff action under
 // sourceID, after folding it: without rollover to its amount, with rollover
-// by one reset; a first-use window restarts now. The caller holds the
+// by one reset, in the window it is in. The caller holds the
 // customer's lock and has found no refill under sourceID. It answers def at
 // the amount its levels give the customer; ok is false when they give none.
 func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition, id uuid.UUID, sourceID string) (applied Definition, ok bool, err error) {
@@ -543,24 +580,15 @@ func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition,
 		return def, false, nil
 	}
 	applied = defs[i]
-	s, _, err := c.settle(ctx, defs, applied, c.Balances, c.Uses)
+	s, _, err := c.settle(ctx, applied, c.Balances, c.Uses)
 	if err != nil {
 		return applied, false, err
 	}
 	balance := max(s.Balance, applied.Amount)
 	if applied.MaxRolloverAmount > 0 {
-		balance = applied.refilled(s.Balance, 1)
+		balance = applied.Refilled(s.Balance, 1)
 	}
-	window, used := s.Window, s.Used
-	if FirstUse(applied.UsagePeriod) {
-		window, used = span(useBucket(applied, c.Now), applied.width()), 0
-		for _, u := range c.Uses[applied.Key] {
-			if !u.Start.Before(window.StartsAt) {
-				used = addSat(used, u.Units)
-			}
-		}
-	}
-	grant := Stored{Key: applied.Key, Balance: addSat(balance, used), Terms: applied.Terms(), Window: window}
+	grant := Stored{Key: applied.Key, Balance: addSat(balance, s.Used), Terms: applied.Terms(), Window: s.Window}
 	if err := SaveBalances(ctx, c.Q, c.MerchantID, []Saved{{Customer: c.CustomerID, Meter: applied.Meter, Stored: grant}}); err != nil {
 		return applied, false, err
 	}

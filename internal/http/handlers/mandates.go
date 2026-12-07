@@ -1,0 +1,54 @@
+package handlers
+
+import (
+	"github.com/open-rails/openrails/billing"
+	httprequest "github.com/open-rails/openrails/internal/http/request"
+)
+
+// ListMyMandates handles GET /v1/me/mandates: the customer's live charge
+// mandates, newest first.
+func ListMyMandates(r *httprequest.Request) {
+	customer, ok := selfAccountCustomer(r)
+	if !ok {
+		return
+	}
+	page, ok := r.Page()
+	if !ok {
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	out, err := svc.ListMandates(r.Request.Context(), billing.CustomerID(customer), page)
+	if err != nil {
+		writeRefusal(r, err, "listing mandates failed")
+		return
+	}
+	r.SetHeader("Cache-Control", "no-store")
+	r.SuccessJSON(out)
+}
+
+// RevokeMyMandate handles POST /v1/me/mandates/{id}/revoke: the
+// merchant charges the card under it no more.
+func RevokeMyMandate(r *httprequest.Request) {
+	customer, ok := selfAccountCustomer(r)
+	if !ok {
+		return
+	}
+	id, err := billing.ParseMandateID(r.Param("id"))
+	if err != nil || id.IsZero() {
+		r.ErrorCode(billing.CodeInvalidParam, "id is not a mandate id")
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	out, err := svc.RevokeMandate(r.Request.Context(), billing.CustomerID(customer), id)
+	if err != nil {
+		writeRefusal(r, err, "revoking the mandate failed")
+		return
+	}
+	r.SuccessJSON(out)
+}

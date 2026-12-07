@@ -36,6 +36,9 @@ func (r *Runtime) JoinReplicaSet(ctx context.Context, declarations []billing.Mer
 		if diffs := m.Differences(live); len(diffs) > 0 {
 			r.Log.ErrorContext(ctx, fmt.Sprintf("replica set: this process differs from the others running OpenRails on this database; once that lasts %s, every provider write that depends on it waits", replicaset.Settle),
 				"differs_on", strings.Join(diffs, "; "), "replica", m.ID.String())
+		} else if n := replicaset.UnconfiguredRedisReplicas(live); n > 1 {
+			r.Log.WarnContext(ctx, "replica set: multiple replicas share this billing database without Redis; rate limits, abuse state, and gateway 429 backoffs stay local to each replica (writes are not held)",
+				"replicas_without_redis", n, "replica", m.ID.String(), "remediation", "configure redis.url (or Deps.Redis embedded) on every replica, or run a single replica")
 		}
 	}
 	r.Go("replica set heartbeat", func(ctx context.Context) { m.Run(ctx, q) })

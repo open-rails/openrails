@@ -8,8 +8,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/providerposture"
@@ -26,14 +27,14 @@ func TestRefundSendFence(t *testing.T) {
 
 		// Asked while the merchant's writes are read-only, the refund waits.
 		setWritePosture(t, a.world, "readonly", a.alpha.MerchantID())
-		refund, err := a.alpha.Payments().Refund(t.Context(), "held", charge.ID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"})
+		refund, err := a.alpha.Payments().Refund(t.Context(), charge.ID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"}, openrails.WithIdempotencyKey("held"))
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPending, refund.Status)
 		operation := operationOf(t, a.world, intents.TypeRefund, charge.ID)
 
 		// NMI now reads the test account as live: when writes open, the
 		// posture gate holds the refund instead.
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		psp := charge.PSPID.UUID()
 		client, ok, err := rt.NMIArmer().ResolveNMIClient(ctx, a.alpha.MerchantID().UUID(), &psp)
@@ -66,6 +67,6 @@ func TestRefundSendFence(t *testing.T) {
 		for _, r := range reversed.Refunds {
 			require.False(t, r.Kind == billing.PaymentRefund && r.Status == billing.PaymentSucceeded, "the charged-back sale is not refunded too")
 		}
-		require.EqualValues(t, 10_000_000, reversed.AmountRefunded, "the chargeback alone")
+		require.Equal(t, decUSD(10_000_000), reversed.AmountRefunded, "the chargeback alone")
 	})
 }

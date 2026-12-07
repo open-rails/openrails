@@ -28,7 +28,7 @@ func TestSolanaCatalog(t *testing.T) {
 		done := make(chan created, 1)
 		go func() {
 			price, err := invoke[*billing.Price](context.Background(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductData: &billing.CreatePriceProduct{Key: "chain-inline", DisplayName: "Chain inline"},
-				Key: "chain-inline-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+				Key: "chain-inline-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), SellVia: []catalog.SellVia{catalog.SellViaSolana}, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 			done <- created{price, err}
 		}()
 		select {
@@ -63,7 +63,7 @@ func TestSolanaCatalog(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "chain-inline", product.Key)
 		again, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductData: &billing.CreatePriceProduct{Key: "chain-inline", DisplayName: "Chain inline"},
-			Key: "chain-inline-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+			Key: "chain-inline-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), SellVia: []catalog.SellVia{catalog.SellViaSolana}, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		require.Equal(t, result.price.ID, again.ID)
 		require.Equal(t, *result.price.SolanaPlan, *again.SolanaPlan, "a retry binds the same plan")
@@ -72,7 +72,10 @@ func TestSolanaCatalog(t *testing.T) {
 	t.Run("OR-J37-S88/a-refused-catalog-application-publishes-no-solana-plan", func(t *testing.T) {
 		s := newSolanaWorld(t, true, solanaFixtureOptions{hourly: 1})
 		grants := destructiveAccesses(t, s.authorityWorld, 1, "spent-budget")
-		require.NoError(t, s.alphaRemote.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+		{
+			_, err := s.alphaRemote.Entitlements().Revoke(t.Context(), grants[0].ID, billing.RevokeEntitlementGrantParams{Reason: "operator correction"})
+			require.NoError(t, err)
+		}
 		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
 products:
   chain-held:
@@ -107,7 +110,10 @@ products:
 	t.Run("OR-J37-S89/a-plan-no-cranker-can-publish-spends-no-budget", func(t *testing.T) {
 		s := newSolanaWorld(t, false, solanaFixtureOptions{hourly: 1})
 		grants := destructiveAccesses(t, s.authorityWorld, 1, "spent-budget")
-		require.NoError(t, s.alphaRemote.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+		{
+			_, err := s.alphaRemote.Entitlements().Revoke(t.Context(), grants[0].ID, billing.RevokeEntitlementGrantParams{Reason: "operator correction"})
+			require.NoError(t, err)
+		}
 		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
 products:
   chain-uncranked:

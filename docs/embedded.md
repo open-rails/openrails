@@ -1,6 +1,7 @@
 # Embedding OpenRails
 
-Embed OpenRails when your Go server should run billing in its own process. Your
+Embed OpenRails when your Go server should run billing in its own process
+(`github.com/open-rails/openrails/embedded`). Your
 app owns sign-in, the HTTP server and shutdown; OpenRails owns its schemas in
 your PostgreSQL (18 or newer), its River jobs and its routes. Your code calls
 the merchant's `*openrails.Client` with no network hop; the [client
@@ -17,7 +18,7 @@ raw, err := os.ReadFile("merchant.yaml")
 if err != nil {
 	return nil, nil, err
 }
-merchant, ignored, err := openrails.ParseMerchantDocument(raw)
+merchant, ignored, err := embedded.ParseMerchantDocument(raw)
 if err != nil {
 	return nil, nil, err // a field that looks like a typo refuses the file
 }
@@ -25,7 +26,7 @@ for _, field := range ignored {
 	log.Printf("merchant.yaml: ignoring a field OpenRails does not read: %s", field)
 }
 
-cfg := openrails.Config{
+cfg := embedded.Config{
 	Database: billing.DatabaseConfig{Schema: "billing"}, // the Postgres schema OpenRails' tables go in
 	Merchants: []billing.MerchantDeclaration{{
 		MerchantDocument: merchant,
@@ -35,7 +36,7 @@ cfg := openrails.Config{
 
 // Build the billing engine; it creates or upgrades its own tables. It has no logins
 // of its own: your auth guards its routes when you mount them.
-bill, err := openrails.New(ctx, cfg, openrails.Deps{
+bill, err := embedded.New(ctx, cfg, embedded.Deps{
 	Postgres: db,            // the same pool your app uses
 	UserInfo: ak.UserInfo(), // AuthKit's user lookup: each answer is the user's current email, name and username
 })
@@ -102,10 +103,10 @@ for _, p := range bill.Probes() { // optional parts: report them, never fail on 
 
 ## Config
 
-`openrails.Config` is `billing.Config`, plain data: build it in Go or decode it
+`embedded.Config` is `billing.Config`, plain data: build it in Go or decode it
 from your own YAML (its `yaml` tags are the standalone server's keys; durations
 are written `24h`). Libraries never read the environment. `New` gives a field
-left zero its value in `openrails.DefaultConfig()`, the one table of defaults;
+left zero its value in `embedded.DefaultConfig()`, the one table of defaults;
 an optional section is on once set.
 
 | Field | Meaning |
@@ -119,11 +120,11 @@ an optional section is on once set.
 | `RateLimits` | `billing.RateLimitsConfig`, one `*billing.RateLimit` per bucket: `Purchase` (10 a minute), `Payment` (40), `Subscribe` (20), `Webhook` (1200). Nil takes the default; `&billing.RateLimit{}` (`RequestsPerMinute` 0) leaves the bucket unlimited, so a host fronting billing with its own limiter sets every bucket to it. |
 | `Captcha` | `billing.CaptchaAccount`: `SiteKey`, `SecretKey`, `Provider` (`turnstile`, `recaptcha-v3`, `hcaptcha`); both keys turn it on. It challenges a subject at 3× a bucket's limit. |
 | `Vault` | `KVMount` (merchant configuration in Vault), `ScopePrefix` (default `openrails`), `TransitMount` (Solana signing, default `transit`). The client is `Deps.Vault`, which turns it on. |
-| `CardVault`, `HyperSwitch` | The hosted card vault a PSP can store its cards in (`custodian: platform`) and HyperSwitch ([custody](client.md#merchant-configuration-and-psps)). |
+| `CardVault`, `HyperSwitch` | The hosted card vault a PSP can store its cards in (`card_vault: platform`) and HyperSwitch ([custody](client.md#merchant-configuration-and-psps)). |
 | `Solana` | The deployment's crankers: they publish plans and pull renewals. Without one, Solana rebilling is off. |
 | `ReadCache` | Overrides how long a handle serves catalog and configuration reads from memory ([caching](client.md#caching)); code only. |
 
-How much OpenRails writes to a merchant's providers, whether the charges it initiates wait and whether its destructive actions run are the merchant's controls, kept in the database: `openrails merchant writes`, `merchant rebills` and `merchant destructive`, run with the engine's database and schema, change them ([merchant controls](standalone.md#merchant-controls)).
+How much OpenRails writes to a merchant's providers and whether its destructive actions run are the merchant's controls, kept in the database: `openrails merchant writes` and `merchant destructive`, run with the engine's database and schema, change them ([merchant controls](standalone.md#merchant-controls)).
 
 A return URL (a pay URL's `success_url` and `cancel_url`, a hosted payment's `return_url`, the Stripe billing portal's return) may name only the origin of `PublicURL`, of the merchant's `Issuer`, or one of its `checkout.embed_origins`. The event log keeps 90 days, and a rotated-out PSP webhook signing secret verifies for 24 hours. Every destructive action, a customer's own cancels and card removals included, counts against the destructive-action breaker's fixed quotas ([destructive holds](client.md#destructive-holds)).
 
@@ -131,7 +132,7 @@ Every process on one billing database is a replica of one service and must agree
 
 ## Deps
 
-`openrails.Deps` is everything outside the process. OpenRails borrows each one
+`embedded.Deps` is everything outside the process. OpenRails borrows each one
 and closes none.
 
 | Field | Meaning |
@@ -146,8 +147,9 @@ and closes none.
 | `Logger` | A `*slog.Logger`; nil is `slog.Default()`, read once in `New`. OpenRails never changes your logger or the default, and never logs secrets, card data or SQL arguments. At info it logs a standing state once per change and a loop's failures as one line; requests log at debug. |
 | `UserInfo` | Your directory, for the customer contacts staff read and search: `ak.UserInfo()`, or your own `Get` and `Search`. Answer only an email the person verified, as AuthKit does: a PSP import links the provider's cards and subscriptions to the customer holding the email. Without it, OpenRails knows only what your import declared and customers' verified token claims; a host without a directory implements `userinfo.Lookup` or runs AuthKit's, whose SCIM endpoint other systems push to ([customers](client.md#customers)). |
 | `Notifications` | Your in-process notice destinations: each merchant's channel, the `notify.Publisher` its customer notices are published to for the customers it addresses ([customer notices](#customer-notices)). |
-| `DeploymentNotifications` | Where the deployment's own incidents are told: the inbox producer and its operators' user IDs ([customer notices](#customer-notices)). |
+| `DeploymentNotifications` | Where the deployment's own incidents, and merchants' incidents only it can fix, are told: the inbox producer and its operators' user IDs ([customer notices](#customer-notices)). |
 | `Meter` | An OpenTelemetry `metric.MeterProvider` for the deployment's operator: `openrails.signals`, each counted signal's occurrences by `signal`, and `openrails.incidents.open`, open incidents by `type` and `severity` ([signals](architecture/incidents.md#signals-and-rules)). No instrument names a merchant, PSP or customer. Nil reports nothing. |
+| `TaxCalculator` | Optional `billing.TaxCalculator` for merchants configured with `tax.mode: "external"` (for example, wrapping Stripe Tax, Avalara, or Anrok). OpenRails calls `Calculate` synchronously during preview/checkout/invoice/renewal pricing with a bounded timeout and `fallback_on_error` policy, and invokes `Commit` and `Reverse` asynchronously through durable River jobs after invoice finalization, credit notes, and settled refunds. Nil is valid for `none` and `manual` tax modes. |
 | `CheckoutAssets` | The built payment page (`web/pay`) as an `fs.FS`. |
 | `StripeTransport`, `NMITransport`, `BasisTheoryTransport`, `FXTransport`, `Clock` | Test seams; refused beside a live PSP. |
 | `ProviderEndpoints` | Test seam: loopback fakes the provider clients reach instead of NMI, Stripe, Solana RPC and CCBill DataLink, and extra CCBill webhook source CIDRs for accounts that move no money. Each URL's host is a loopback IP literal; refused beside a live PSP. |
@@ -172,7 +174,7 @@ deps.Email = sender
 
 Usage needs an event store on ClickHouse: `Deps.ClickHouse`, with `Config.ClickHouse.Database` naming its database. Money stays in PostgreSQL. Whether `Deps.ClickHouse` is set decides what is served; no setting does.
 
-- **With ClickHouse:** usage events (`Usage().Create`, `POST /v1/app/usage/events`, and the `Gate`'s syncs), metered prices, failed-usage grace and cutoffs, usage history and usage metrics.
+- **With ClickHouse:** usage events (`Usage().Create`, `POST /v1/usage/events`, and the `Gate`'s syncs), metered prices, usage history and usage metrics.
 - **With PostgreSQL only:** subscriptions, one-time purchases, checkout with its draft (the cart), entitlements, meters, allowances and strict admissions (`AdmitParams.Strict`), credit packs and balances, running charges, usage invoices (billing what running charges leave owed), customer messages and the books.
 
 Without ClickHouse every usage route stays mounted and answers 409 `event_store_required` once its caller is authenticated, and the `Client`'s methods return the same error (`billing.ErrEventStoreRequired`). `Catalog.Apply` refuses a document declaring metered prices, and `Merchant.Update` refuses the settings only usage reads. A `Gate` over the engine starts, since a strict admission needs no store, and its first sync answers `billing.ErrEventStoreRequired` to every other `Admit`. Metered prices already stored stay dormant: `New` names them in one log line and a `config.invalid` incident. Their configuration is preserved. `GET /v1/config` reports `usage: false`.
@@ -192,18 +194,17 @@ users they are, where merchants share it.
 - **Slugs** are unique per engine; a duplicate is refused and reported. Each
   declared merchant is created on first boot and keeps its UUID;
   `Engine.DeclaredMerchant(slug)` returns it.
-- **Writes.** A merchant is created readonly, its rebills held: OpenRails sends nothing to its providers until writes are turned on. Turn them on once, in your own setup command or admin, with the merchant's `Merchant().UpdateControls` (a `Reason` is recorded with the change; `ActingFor` names the person deciding), never at every boot: an operator's later readonly brake must hold across restarts. A merchant that existed before this default kept its writes on upgrade ([merchant controls](standalone.md#merchant-controls)).
+- **Writes.** A merchant is created readonly: OpenRails sends nothing to its providers until writes are turned on. Turn them on once, in your own setup command or admin, with the merchant's `Merchant().UpdateControls` (a `Reason` is recorded with the change; `ActingFor` names the person deciding), never at every boot: an operator's later readonly brake must hold across restarts. A merchant that existed before this default kept its writes on upgrade ([merchant controls](standalone.md#merchant-controls)).
 
   ```go guide:merchant-writes
-  controls, err := shop.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{
-  	Writes:      catalog.Value(billing.ProviderWritesFull), // OpenRails may charge, refund and cancel at the PSPs
-  	RebillsHeld: catalog.Value(false),                      // renewals and retries run
-  	Reason:      reason,                                    // recorded in the merchant's configuration history
+  controls, err := shop.Merchant().UpdateControls(ctx, ops.UpdateMerchantControlsParams{
+  	Writes: catalog.Value(ops.ProviderWritesFull), // OpenRails may charge, refund and cancel at the PSPs
+  	Reason: reason,                                // recorded in the merchant's configuration history
   })
   if err != nil {
   	return err
   }
-  _, err = fmt.Fprintf(out, "writes %s, rebills held %t\n", controls.Writes, controls.RebillsHeld)
+  _, err = fmt.Fprintf(out, "writes %s, destructive armed %t\n", controls.Writes, controls.DestructiveArmed)
   return err
   ```
 - **`Issuer`** binds sign-ins: a request whose credential comes from that
@@ -231,7 +232,7 @@ The catalog has its own lifecycle: `New` never applies one ([catalog](client.md#
 
 `New` migrates through your pool, under an advisory lock, before it serves:
 one instance migrates, the rest wait. To migrate as a deploy step instead, run
-`openrails.Migrate(ctx, pool, cfg.Database)` (or `openrails migrate up`); `New`'s own migration is then a no-op under the same lock. With an event store, also run `openrails.MigrateClickHouse(ctx, pool, conn, cfg.ClickHouse)`, which takes its own advisory lock on `pool`.
+`embedded.Migrate(ctx, pool, cfg.Database)` (or `openrails migrate up`); `New`'s own migration is then a no-op under the same lock. With an event store, also run `embedded.MigrateClickHouse(ctx, pool, conn, cfg.ClickHouse)`, which takes its own advisory lock on `pool`.
 
 With `DatabaseConfig.SkipMigrations`, `New` applies nothing: it checks that every migration of the build is recorded with the build's content, in OpenRails', River's and the event store's ledgers, and is refused with `billing.ErrMigrationsRequired` until `Migrate` (and `MigrateClickHouse`) has run. `Migrate` migrates whatever the field says.
 
@@ -239,7 +240,7 @@ With `DatabaseConfig.SkipMigrations`, `New` applies nothing: it checks that ever
   migrations alone), so rolling upgrades work in both directions within v1.
 - Released migrations never change: a database that applied a migration whose
   file differs from the build's by even a byte is refused, and nothing is applied.
-- Only OpenRails' objects may live in its schemas. Before v1 the schema is one baseline migration that a release may change, so a database an earlier release built is refused: rebuild it (drop, migrate fresh, import its data again).
+- Only OpenRails' objects may live in its schemas. From v0.290.0 a release migrates a database and event store an earlier one built in place; one built before v0.290.0 is refused: rebuild it (drop, migrate fresh, import its data again). Before v1 a migration may remove what the previous release used (its name ends `_contract.up.sql`), so that release's replicas can fail until they are replaced.
 - 0.290 counts usage quantities in micro-units, and its schema change is in comments only, so the migration accepts a database an earlier build wrote in whole units and reads it a million times too small: rebuild the `billing` schema and the ClickHouse database together before upgrading ([standalone](standalone.md#upgrades-and-migrations)).
 
 ## River
@@ -255,10 +256,10 @@ Every process running OpenRails against one billing database, embedded in any ho
 - **One queue.** Every replica's River works the same `<schema>_river`: one leader schedules periodic work (a crashed leader is replaced within about 20 seconds), unique jobs coalesce across replicas, and each job runs on one. The billing pass is unique while it is unfinished; each merchant's due work and each pull are their own unique jobs.
 - **The database holds the claims**: River's job claims, row locks and unique indexes, the provider intents' claim, idempotency claims, webhook deduplication and charge admission. Every lease and claim runs on the database's clock, so a replica's own clock never decides whose claim is live. All replicas share one writable primary; keep clocks NTP-synchronized.
 - **Shared dependencies.** Every replica uses the same PostgreSQL database and schema, the same Redis (`Deps.Redis`: abuse state and the providers' request pacing) and the same ClickHouse (`Deps.ClickHouse`, or none on every replica), runs the same OpenRails version once deployed and declares the same merchant configuration (a Vault-served configuration agrees by construction; a declared document is compared by the digest of the document as declared, which `ParseMerchantDocument` records and a standalone server records for each entry of its boot manifest, so builds that decode one document differently agree, and so do a standalone server and hosts declaring the same document). A Redis that stops answering costs sharing, not service: each replica counts in memory meanwhile.
-- **Checked, not trusted.** Each replica registers in `replicas` and reports these every 15 seconds; its Redis holds an id (`openrails:replica_set:redis`) every replica on it reads, which a flush replaces for all of them and another Redis never shares. While live replicas disagree on Redis, ClickHouse or a merchant's configuration, reported for 5 minutes or more, the provider writes that depend on it wait: the merchant's write posture is readonly (Redis or ClickHouse: every merchant; a merchant's configuration: that merchant), its pages and reads serve, and a critical `replicas.disagree` incident, the `openrails_replicas` probe and the log name what differs. Once the replicas agree, what waited runs. A rolling deploy settles within the 5 minutes.
+- **Checked, not trusted.** Each replica registers in `replicas` and reports these every 15 seconds; its Redis holds an id (`openrails:replica_set:redis`) every replica on it reads, which a flush replaces for all of them and another Redis never shares. While live replicas disagree on Redis, ClickHouse or a merchant's configuration, reported for 5 minutes or more, the provider writes that depend on it wait: the merchant's write posture is readonly (Redis or ClickHouse: every merchant; a merchant's configuration: that merchant), its pages and reads serve, and a critical `replicas.disagree` incident, the `openrails_replicas` probe and the log name what differs. Once the replicas agree, what waited runs. A rolling deploy settles within the 5 minutes. Several replicas with no Redis at all agree, but each keeps its own rate limits, card-testing counts, captcha challenges, lockouts and provider request pacing, so each limit is as many times looser: once two or more have run so for 5 minutes, the deployment's `replicas.disagree` incident (high) names it and holds nothing, until they share one Redis or one replica runs.
 - **Versions may differ while hosts deploy one after another.** It raises the `replicas.disagree` incident (high) naming them and holds nothing: a replica takes only the job kinds it knows, so a kind only a newer build has waits, its attempts untouched, for a replica running it. River's leader still rescues and schedules from its own build: a job of a newer kind stuck in a crashed replica is discarded by an older leader, and a periodic pass only a newer build declares runs once one leads.
-- **Caches.** A configuration edit through OpenRails reaches every replica at once (`NOTIFY`); one made in Vault directly is reloaded, in the background, by the first use of that merchant 30 seconds or more after its last load, or on restart. A handle's cached catalog reads show another replica's edit within a minute ([caching](client.md#caching)).
-- **Another copy of the database** (a restore, a clone) is a separate book: it writes nothing to providers until `openrails book arm`, which states that every other copy is stopped. Two armed copies on the same PSP accounts would collect the same renewal twice. Each Stripe webhook endpoint OpenRails manages carries `openrails_database`, a digest of the cluster, database and schema that manages it; a pass that finds another database's on its PSP's account raises a critical `config.foreign_database` incident and changes none of the account's endpoints. Once only one database uses the account, delete the other's endpoint or clear its `openrails_database` metadata at Stripe; the next pass takes it.
+- **Caches.** A configuration edit through OpenRails reaches every replica at once (`NOTIFY`); one made in Vault directly is reloaded, in the background, by the first use of that merchant 30 seconds or more after its last load, or on restart. A merchant whose configuration a replica refuses in part, from a file too, is reloaded the same way, since its refusal may rest on what the database held then. Replicas starting together declare each PSP and card vault once: a replica whose registration of it meets another's serves the one registered when it declares the same account, and is refused when it declares another under that key. A load that moves a PSP key to another account, or an account to another key, logs a warning and adds the key to the merchant's one `config.psp_key_moved` incident, open until a person resolves it; replicas declaring different accounts under a key move it on each load, and are told as one incident. A handle's cached catalog reads show another replica's edit within a minute ([caching](client.md#caching)).
+- **Another copy of the database** (a restore, a clone) is a separate book: it writes nothing to providers until it is armed. `Engine.BookStatus(ctx)` reports whether it is; `Engine.ArmBook(ctx, billing.ArmBookParams{By: name})` arms it (`openrails book arm --by NAME` standalone), recording who states that every other copy is stopped, and runs what the copy held. Two armed copies on the same PSP accounts would collect the same renewal twice. Each Stripe webhook endpoint OpenRails manages carries `openrails_database`, a digest of the cluster, database and schema that manages it; a pass that finds another database's on its PSP's account raises a critical `config.foreign_database` incident and changes none of the account's endpoints. Once only one database uses the account, delete the other's endpoint or clear its `openrails_database` metadata at Stripe; the next pass takes it.
 - **Settings.** Replicas also agree on `RateLimits`, `Captcha`, `TrustedProxies` and the mounted `Routes` (a route some replicas lack answers 404 there). `PublicURL` may differ per host: each replica reports its own, a Stripe PSP's webhook endpoint at any live replica's callback is kept, and the first replica to register one uses its own.
 
 Size PostgreSQL `max_connections` for every pool, plus the 4 connections of each replica's claim pool (idempotency and webhook claims), plus each replica's direct sessions:
@@ -286,7 +287,7 @@ session, err := pgxpool.ParseConfig(os.Getenv("DATABASE_SESSION_URL")) // direct
 if err != nil {
 	return nil, err
 }
-bill, err := openrails.New(ctx, cfg, openrails.Deps{Postgres: pool, PostgresSession: session})
+bill, err := embedded.New(ctx, cfg, embedded.Deps{Postgres: pool, PostgresSession: session})
 ```
 
 `New` refuses a `PostgresSession` beside a pool whose `DefaultQueryExecMode` is not `cache_describe`, `exec` or `simple_protocol`. Nothing OpenRails runs through the pool outlives its transaction: the merchant and every other `openrails.*` setting is set locally in the transaction that uses it, and its locks on the pool are transaction locks. What needs a session dials one from `PostgresSession`: the listeners and short session locks above, and `New`'s migrations. OpenRails' River works through the pool and listens on a direct session. `Migrate` and `MigrateClickHouse` hold session locks: give them a direct pool.
@@ -297,10 +298,10 @@ Without `PostgresSession`, `Postgres` reaches PostgreSQL directly or through a s
 
 ```go guide:embedded-mount
 // Billing. Public, customer (/me) and webhook routes are always mounted.
-err = openrailsgin.Mount(r, bill, openrails.Routes{
+err = openrailsgin.Mount(r, bill, embedded.Routes{
 	Auth:        ak.Authenticator(), // says who a request is; OpenRails decides what to admit
 	Prefix:      "/billing",         // the API is served at /billing/v1/*
-	RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true},
+	RouteGroups: embedded.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true},
 })
 if err != nil {
 	return err
@@ -318,11 +319,11 @@ adds the rest:
 
 | Group | Routes | For |
 |---|---|---|
-| `Admin` | `/v1/admin` | customer support |
-| `Catalog` | `/v1/catalog` | catalog reads and edits, price migrations |
-| `MerchantConfig` | `/v1/merchant` | configuration, PSPs, imports, incidents, archives |
-| `Metrics` | `/v1/metrics` | business metrics and dashboards |
-| `Programmatic` | `/v1/app` | your backends' application credentials |
+| `Admin` | `/v1/*` (`Group: Admin`) | customer support |
+| `Catalog` | `/v1/*` (`Group: CatalogAdmin`) | catalog reads and edits, price migrations |
+| `MerchantConfig` | `/v1/*` (`Group: MerchantConfig`) | configuration, PSPs, imports, incidents, archives |
+| `Metrics` | `/v1/*` (`Group: Metrics`) | business metrics and dashboards |
+| `Programmatic` | `/v1/*` (`Group: App`) | your backends' application credentials |
 
 A group never mounts without `Auth`, and `Mount` fails for a route neither of
 whose permissions `Auth` knows. The mount strips ambient cookies: browsers send
@@ -389,16 +390,18 @@ one merchant, declare your issuer; with several, mint sessions bound to the stor
 
 `Engine.Merchant(id)` returns the merchant's `*Client`; `Engine.DeclaredMerchant(slug)` gives a declared merchant's id. The handle acts as the host application at that merchant and holds every permission there: authorize your own request first. Each operation runs its route's checks (the merchant live, its rules, operation limits, the event store) and then calls OpenRails' service directly, with no JSON and no HTTP; its refusal is the `*billing.StatusError` the route would answer. It reads the directory on each call, so a merchant provisioned while running is served at once and a deleted one is `merchant_unresolved`.
 
-- `Client.ActingFor(invoker)` returns a handle whose calls act for a signed-in
+- `embedded.ActingFor(client, invoker)` returns a handle whose calls act for a signed-in
   person: the destructive-action breaker and the provider records name them.
 - `Client.Uncached()` returns a handle that reads catalog, configuration and
   entitlements live.
 - `NewGate(client, deps)` admits usage in process over the same handle
   ([the Gate](client.md#allowances-and-the-gate)).
+- `embedded.RedisEntitlementStore(client)` adapts a `go-redis` `redis.UniversalClient`
+  to `openrails.EntitlementCheckStore` for remote clients sharing entitlement checks.
 
 ### Transactions
 
-`Client.WithTx(tx)` returns a handle whose `Charges.Start` and `Charges.Stop` join `tx`, a transaction from your pool on the engine's database, so a crash leaves both your row and the billing change, or neither; every other call on it is refused:
+`embedded.WithTx(client, tx)` returns a handle whose `UsageSessions.Start` and `UsageSessions.Stop` join `tx`, a transaction from your pool on the engine's database, so a crash leaves both your row and the billing change, or neither; every other call on it is refused:
 
 ```go guide:embedded-tx
 shop, err := bill.Merchant(merchant)
@@ -410,12 +413,12 @@ if err != nil {
 	return err
 }
 defer func() { _ = tx.Rollback(ctx) }()
-inTx, err := shop.WithTx(tx) // Charges().Start and Stop join tx; nothing else runs on it
+inTx, err := embedded.WithTx(shop, tx) // UsageSessions().Start and Stop join tx; nothing else runs on it
 if err != nil {
 	return err
 }
-if _, err := inTx.Charges().Start(ctx, billing.StartRunningChargeParams{
-	Reference: jobID, CustomerID: customer, Currency: "USD", RatePerHour: 3_600_000,
+if _, err := inTx.UsageSessions().Start(ctx, billing.StartUsageSessionParams{
+	Reference: jobID, CustomerID: customer, Currency: "USD", RatePerHour: "3.6",
 }); err != nil {
 	return err
 }
@@ -441,11 +444,11 @@ OpenRails hands each customer notice to the merchant's one `notify.Publisher` (`
 
 OpenRails keeps a customer's contact (`billing.notifier_contacts`: your import's and, without `UserInfo`, the verified claims of its credential) only while its notices are emailed direct; a customer a publishing destination tells has none in OpenRails, and a merchant whose recorded `notifications` change starts publishing a customer's notices has its kept contacts forgotten an hour later, when every replica serves the change (an erasure's mark stays). Pass User Intelligence and OpenRails the same `ak.Contacts()`: each reads a customer's address from your AuthKit, a native user and one your merchant's application pushed over SCIM alike.
 
-`openrails.Notifications(publisher, merchantID, issuers...)` is one merchant's channel: `publisher` is the inbox's producer for that merchant (`inbox.Inbox.Publisher`, writing in its own transaction); a customer's ID is its inbox user ID when it is one of the host's own users or comes from a listed issuer. A customer it does not address, and no document endpoint takes, is emailed direct.
+`embedded.Notifications(publisher, merchantID, issuers...)` is one merchant's channel: `publisher` is the inbox's producer for that merchant (`inbox.Inbox.Publisher`, writing in its own transaction); a customer's ID is its inbox user ID when it is one of the host's own users or comes from a listed issuer. A customer it does not address, and no document endpoint takes, is emailed direct.
 
 A merchant several hosts share (one merchant and billing schema, each host an engine with its own issuer and inbox) names each host's receiver in its merchant document by issuer (`notifications.issuers`), not through `Deps.Notifications`: any host's process may run a notice's job, and the customer's issuer picks the same endpoint whichever does. Hosts that share one inbox store, whose shared accounts see the same notices, name its endpoint as the default; their own users (no issuer) all take it.
 
-A channel's `Operators` are the inbox user IDs told of the merchant's [incidents](architecture/incidents.md): an incident that needs a person is published to each as a notice (`openrails.incident`) linking to it and naming its actions, and withdrawn when it closes. The operators follow the destination the merchant's own users take: the document's default endpoint, with its `notifications.operators`, else your channel and its `Operators`. `Deps.DeploymentNotifications` does the same for the deployment's own incidents. No destination or no operator tells no one; the incident stays on the console.
+A channel's `Operators` are the inbox user IDs told of the merchant's [incidents](architecture/incidents.md): an incident that needs a person is published to each as a notice (`openrails.incident`) linking to it and naming its actions, and withdrawn when it closes. The operators follow the destination the merchant's own users take: the document's default endpoint, with its `notifications.operators`, else your channel and its `Operators`. `Deps.DeploymentNotifications` does the same for the deployment's own incidents and for merchants' incidents only the deployment can fix. No destination or no operator tells no one; the incident stays on the console.
 
 ## Browser configuration
 

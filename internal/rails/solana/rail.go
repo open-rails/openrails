@@ -47,7 +47,7 @@ func (r *Rail) ProbeWrites(string) bool { return false }
 // VerifyPosture proves the Solana RPC endpoint matches the PSP's declared network.
 func (r *Rail) VerifyPosture(ctx context.Context, target rails.PSPTarget) (rails.PostureResult, error) {
 	if r.deps.RPCResolver == nil {
-		return rails.PostureResult{Settled: true}, nil
+		return rails.PostureResult{Settled: true, Armed: true}, nil
 	}
 	client, err := r.deps.RPCResolver.Resolve(ctx, target.MerchantID)
 	if err == nil && client == nil {

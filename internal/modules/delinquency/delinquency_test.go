@@ -66,7 +66,7 @@ func (unreadable) MerchantSettings(context.Context, billing.MerchantID) (string,
 func (unreadable) MerchantMessages(context.Context, billing.MerchantID) (billing.MessageSettings, error) {
 	return billing.MessageSettings{}, errors.New("vault sealed")
 }
-func (unreadable) StoredCurrencies(context.Context, billing.MerchantID) ([]billing.MerchantCurrency, error) {
+func (unreadable) StoredCurrencies(context.Context, billing.MerchantID) ([]billing.PricingUnit, error) {
 	return nil, errors.New("vault sealed")
 }
 func (unreadable) MerchantNotifications(context.Context, billing.MerchantID) (*billing.NotificationsConfig, error) {

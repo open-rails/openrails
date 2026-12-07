@@ -17,8 +17,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
@@ -87,7 +87,7 @@ func (s *stripeAccounts) count(secret, path string) int {
 }
 
 func stripePSP(account, secret string, archived bool) billing.PSPConfig {
-	return openrails.StripePSP{AccountID: account, Environment: billing.EnvironmentTest, SecretKey: secret,
+	return embedded.StripePSP{AccountID: account, Environment: billing.EnvironmentTest, SecretKey: secret,
 		WebhookSigningSecret: "whsec_" + account, PublishableKey: "pk_test_" + account, Archived: archived}.PSPConfig()
 }
 
@@ -164,7 +164,7 @@ func drainingStripeMembership(t *testing.T) (*authorityWorld, *stripeAccounts, *
 	m.PSPs = billing.PSPs{"old": stripePSP("acct_old", "sk_test_old", true), "new": stripePSP("acct_new", "sk_test_new", false)}
 	setCfgMerchant(&a.cfg, "alpha", m)
 	var err error
-	a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+	a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
 	require.NoError(t, err)
 	a.alpha, err = declaredMerchant(a.engine, "alpha")
 	require.NoError(t, err)
@@ -195,7 +195,7 @@ func TestVerificationBinding(t *testing.T) {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the owning account's renewal is the evidence the row converges on")
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["stripe:member"])
 	})
@@ -233,7 +233,7 @@ func TestVerificationBinding(t *testing.T) {
 		held, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionStatus("unverified"), held.Status)
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["stripe:member"], "a held cancel keeps access")
 		armDestructive(t, a, true)
@@ -257,7 +257,7 @@ func TestVerificationBinding(t *testing.T) {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionStatus("unverified")
 		}, 30*time.Second, 50*time.Millisecond, "a cancel the switch holds parks the row for another read")
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["stripe:member"], "a held cancel keeps access")
 		armDestructive(t, a, true)
@@ -268,7 +268,7 @@ func TestVerificationBinding(t *testing.T) {
 		}, 30*time.Second, 50*time.Millisecond, "once allowed, the held cancel converges without another webhook")
 	})
 	t.Run("OR-J15-S07/verification-burst-reads-only-flagged-subscriptions", func(t *testing.T) {
-		const members = 201 // more than one NMI batch
+		const members = 101 // a bootstrap's burst, more than one NMI batch
 		a, accounts := nmiAccountsWorld(t)
 		old := accounts.cores["nmi-old-key"]
 		old.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
@@ -280,7 +280,7 @@ func TestVerificationBinding(t *testing.T) {
 		m := cfgMerchant(a.cfg, "alpha")
 		m.PSPs = billing.PSPs{"old": nmiPSP("old", true), "new": nmiPSP("new", false)}
 		setCfgMerchant(&a.cfg, "alpha", m)
-		a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+		a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
 		require.NoError(t, err)
 		a.alpha, err = declaredMerchant(a.engine, "alpha")
 		require.NoError(t, err)
@@ -315,16 +315,16 @@ func TestVerificationBinding(t *testing.T) {
 				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subs.Items[0].CurrentPeriodEndsAt.After(now)
 			}, 2*time.Minute, 50*time.Millisecond, "the archived account's flagged renewals are read with its own credentials")
 		}
-		require.Equal(t, 1, old.RosterTruncations(), "the automatic verifier never reads the owning account's roster")
+		// Bootstrap verification (>100 rows) pages the owning account's roster
+		// and falls back cleanly to per-ID reads on a truncated roster page,
+		// while never reading a sibling account's roster.
+		require.Equal(t, 0, old.RosterTruncations(), "bootstrap verification attempted the owning account's roster and fell back on truncation")
 		require.Equal(t, 1, accounts.cores["nmi-new-key"].RosterTruncations(), "the automatic verifier never reads a sibling account's roster")
 	})
 	t.Run("OR-J34-S30/switch-turned-off-during-a-pull-holds-the-pulls-retractions", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		customer, key := chargebackLiveAccess(t, a, sub)
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		// The import's queued reads, and any pull they queued, finish first:
 		// the request the hold catches is this pull's.
 		settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.psp_catch_up", "openrails.provider_refresh_requested")
@@ -384,7 +384,7 @@ func TestVerificationBinding(t *testing.T) {
 				t.Fatal("provider refresh did not finish")
 			}
 		}
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements[key], "a switch turned off before the pull's convergence holds its retractions")
 		drift := incidentsOf(t, a.alpha, incidents.AccessUnjustified, converge.KindGrantEffect.Subject, "")
@@ -421,7 +421,7 @@ func chargebackLiveAccess(t *testing.T, a *authorityWorld, sub *billing.Subscrip
 			" VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6, false)", a.alpha.MerchantID().UUID(), customer.UUID(), product, id.String(), now.Add(-time.Hour), end)
 		return err
 	}))
-	access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
+	access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 	require.NoError(t, err)
 	require.True(t, access.Entitlements[key])
 	return customer, key
@@ -434,7 +434,7 @@ type nmiAccounts struct {
 }
 
 func nmiPSP(name string, archived bool) billing.PSPConfig {
-	return openrails.NMIPSP{GatewayID: name + "-gateway", Environment: billing.EnvironmentTest, SecurityKey: "nmi-" + name + "-key",
+	return embedded.NMIPSP{GatewayID: name + "-gateway", Environment: billing.EnvironmentTest, SecurityKey: "nmi-" + name + "-key",
 		WebhookSigningSecret: "nmi-" + name + "-webhook", TokenizationKey: "nmi-" + name + "-collect", Archived: archived}.PSPConfig()
 }
 

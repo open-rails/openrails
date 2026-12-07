@@ -26,7 +26,7 @@ const KindCheckoutExpiry = "openrails.checkout_session_expiry"
 type CheckoutExpiryWorker struct {
 	DB        *db.DB
 	Checkouts *checkout.Service
-	Pages     *checkout.CollectionService
+	Pages     *checkout.Collector
 	Clock     clockwork.Clock
 }
 

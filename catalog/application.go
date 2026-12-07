@@ -8,7 +8,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
@@ -47,18 +46,13 @@ func (f Field[T]) validateField() error {
 	return nil
 }
 
-// MarshalJSON writes the value, or null for an omitted or null field. An int64
-// is money and travels as a decimal string.
+// MarshalJSON writes the value, or null for an omitted or null field.
 func (f Field[T]) MarshalJSON() ([]byte, error) {
 	if err := f.validateField(); err != nil {
 		return nil, err
 	}
 	if !f.Set || f.Null {
 		return []byte("null"), nil
-	}
-	// All int64 declaration fields are money; keep SDK JSON precision exact.
-	if v, ok := any(f.Value).(int64); ok {
-		return json.Marshal(strconv.FormatInt(v, 10))
 	}
 	return json.Marshal(f.Value)
 }
@@ -69,20 +63,6 @@ func (f *Field[T]) UnmarshalJSON(raw []byte) error {
 	*f = Field[T]{Set: true}
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		f.Null = true
-		return nil
-	}
-	if value, ok := any(&f.Value).(*int64); ok {
-		text := string(raw)
-		if len(raw) > 0 && raw[0] == '"' {
-			if err := json.Unmarshal(raw, &text); err != nil {
-				return err
-			}
-		}
-		parsed, err := strconv.ParseInt(text, 10, 64)
-		if err != nil {
-			return fmt.Errorf("money must be an exact int64: %w", err)
-		}
-		*value = parsed
 		return nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -102,11 +82,9 @@ type Application struct {
 	// granting it, before Products apply.
 	EntitlementReplacements []EntitlementReplacement `json:"entitlement_replacements,omitempty"`
 	// DefaultEntitlements are the boolean entitlements every customer holds,
-	// product or not; TierEntitlements those each trust tier's customers
-	// hold. None names an allowance: every customer gets an allowance's
-	// amount, and its levels raise it.
+	// product or not. None names an allowance: every customer gets an
+	// allowance's amount, and its levels raise it.
 	DefaultEntitlements Field[[]string]         `json:"default_entitlements,omitzero"`
-	TierEntitlements    map[string][]string     `json:"tier_entitlements,omitempty"`
 	Products            map[string]ApplyProduct `json:"products,omitempty"`
 	Meters              map[string]ApplyMeter   `json:"meters,omitempty"`
 	// Allowances declare the metered entitlements, by key.
@@ -214,7 +192,7 @@ type ApplyPrice struct {
 
 // ApplyFixedPrice declares checkout or renewal terms.
 type ApplyFixedPrice struct {
-	UnitAmount            Field[int64]          `json:"unit_amount,omitzero"`
+	UnitAmount            Field[Decimal]        `json:"unit_amount,omitzero"`
 	AccessDurationHours   Field[int]            `json:"access_duration_hours,omitzero"`
 	BillingIntervalHours  Field[int]            `json:"billing_interval_hours,omitzero"`
 	BillingIntervalMonths Field[int]            `json:"billing_interval_months,omitzero"`
@@ -235,7 +213,7 @@ func (a Application) Validate() error {
 	if err := validateReplacements(a.EntitlementReplacements, a.Products); err != nil {
 		return err
 	}
-	count := len(a.Products) + len(a.Meters) + len(a.Allowances) + len(a.EntitlementReplacements) + len(a.TierEntitlements)
+	count := len(a.Products) + len(a.Meters) + len(a.Allowances) + len(a.EntitlementReplacements)
 	if a.DefaultEntitlements.Set {
 		count++
 		if a.DefaultEntitlements.Null || a.DefaultEntitlements.Value == nil {
@@ -243,17 +221,6 @@ func (a Application) Validate() error {
 		}
 		if _, err := syntax.NormalizeProductEntitlements(a.DefaultEntitlements.Value); err != nil {
 			return fmt.Errorf("default_entitlements: %w", err)
-		}
-	}
-	for _, tier := range slices.Sorted(maps.Keys(a.TierEntitlements)) {
-		if tier == "" || len(tier) > 64 || strings.TrimSpace(tier) != tier {
-			return fmt.Errorf("tier_entitlements: tier %q must be 1 to 64 bytes, unpadded", tier)
-		}
-		if a.TierEntitlements[tier] == nil {
-			return fmt.Errorf("tier_entitlements %q must be a string list, not null; use [] for none", tier)
-		}
-		if _, err := syntax.NormalizeProductEntitlements(a.TierEntitlements[tier]); err != nil {
-			return fmt.Errorf("tier_entitlements %q: %w", tier, err)
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(a.Products)) {
@@ -352,8 +319,13 @@ func (a Application) Validate() error {
 					return fmt.Errorf("price %q: %w", priceKey, err)
 				}
 			}
-			if price.UnitAmount.Set && price.UnitAmount.Value < 0 {
-				return fmt.Errorf("price %q: money cannot be negative", priceKey)
+			if price.UnitAmount.Set {
+				if !price.UnitAmount.Value.Valid() {
+					return fmt.Errorf("price %q: invalid unit_amount %q", priceKey, price.UnitAmount.Value)
+				}
+				if price.UnitAmount.Value.Sign() < 0 {
+					return fmt.Errorf("price %q: money cannot be negative", priceKey)
+				}
 			}
 			if err := syntax.ValidateSellVia(price.SellVia.Value, SellViaCard, SellViaSolana); err != nil {
 				return fmt.Errorf("price %q: %w", priceKey, err)
@@ -414,14 +386,9 @@ func (a Application) Validate() error {
 // refuseGranted refuses a list granting allowance key: entitlement lists and
 // products grant boolean entitlements only.
 func (a Application) refuseGranted(key string) error {
-	hint := fmt.Sprintf("%q is an allowance, which no list or product grants: every customer gets its amount, and a level (tier: or entitlement:) raises it", key)
+	hint := fmt.Sprintf("%q is an allowance, which no list or product grants: every customer gets its amount, and a level (entitlement:) raises it", key)
 	if slices.Contains(a.DefaultEntitlements.Value, key) {
 		return fmt.Errorf("default_entitlements: %s", hint)
-	}
-	for _, tier := range slices.Sorted(maps.Keys(a.TierEntitlements)) {
-		if slices.Contains(a.TierEntitlements[tier], key) {
-			return fmt.Errorf("tier_entitlements %q: %s", tier, hint)
-		}
 	}
 	for _, product := range slices.Sorted(maps.Keys(a.Products)) {
 		if slices.Contains(a.Products[product].Entitlements.Value, key) {
@@ -460,16 +427,23 @@ func (a Application) CanonicalDigest() ([32]byte, error) {
 		products[key] = p
 	}
 	a.Products = products
+	if len(a.Allowances) > 0 {
+		allowances := make(map[string]ApplyAllowance, len(a.Allowances))
+		for key, l := range a.Allowances {
+			if l.UsagePeriod.Set && !l.UsagePeriod.Null {
+				norm, err := l.UsagePeriod.Value.Normalized()
+				if err != nil {
+					return [32]byte{}, err
+				}
+				l.UsagePeriod.Value.Interval = norm.Interval
+			}
+			allowances[key] = l
+		}
+		a.Allowances = allowances
+	}
 	a.DefaultEntitlements.Value = slices.Sorted(slices.Values(a.DefaultEntitlements.Value))
 	if a.DefaultEntitlements.Set && a.DefaultEntitlements.Value == nil {
 		a.DefaultEntitlements.Value = []string{}
-	}
-	if a.TierEntitlements != nil {
-		tiers := make(map[string][]string, len(a.TierEntitlements))
-		for tier, keys := range a.TierEntitlements {
-			tiers[tier] = append([]string{}, slices.Sorted(slices.Values(keys))...)
-		}
-		a.TierEntitlements = tiers
 	}
 	a.EntitlementReplacements = slices.Clone(a.EntitlementReplacements)
 	slices.SortFunc(a.EntitlementReplacements, func(x, y EntitlementReplacement) int { return strings.Compare(x.From, y.From) })

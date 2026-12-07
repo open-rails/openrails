@@ -26,6 +26,15 @@ export interface StripeCardHandle {
   handleNextAction(clientSecret: string): Promise<void>
 }
 
+export type StripeFailureReason =
+  | "elements_script_failed"
+  | "elements_mount_failed"
+  | "tokenization_failed"
+
+function isStripeValidationError(error: { type?: string } | undefined): boolean {
+  return error?.type === "validation_error" || error?.type === "card_error"
+}
+
 export const StripeCardEntry = React.forwardRef<
   StripeCardHandle,
   {
@@ -34,6 +43,7 @@ export const StripeCardEntry = React.forwardRef<
     defaultCountry?: string
     /** Completeness of the entered card, from the element's change events. */
     onCompleteChange?: (complete: boolean) => void
+    onFailure?: (reason: StripeFailureReason) => void
     unavailableMessage: string
     verificationPendingMessage: string
   }
@@ -43,6 +53,7 @@ export const StripeCardEntry = React.forwardRef<
     client,
     defaultCountry,
     onCompleteChange,
+    onFailure,
     unavailableMessage,
     verificationPendingMessage,
   },
@@ -54,8 +65,10 @@ export const StripeCardEntry = React.forwardRef<
     null
   )
   const completeRef = React.useRef(onCompleteChange)
+  const failureRef = React.useRef(onFailure)
   React.useEffect(() => {
     completeRef.current = onCompleteChange
+    failureRef.current = onFailure
   })
 
   const publishable = psp.config?.publishable_key
@@ -66,33 +79,48 @@ export const StripeCardEntry = React.forwardRef<
     void loadStripeFor(publishable).then(
       (stripe) => {
         if (canceled || !host.current) return
-        const elements = stripe.elements({
-          mode: "setup",
-          paymentMethodTypes: ["card"],
-          paymentMethodCreation: "manual",
-          appearance: stripeAppearance(host.current),
-        })
-        // Cards only: the panel saves a card, so no Link bank or wallets.
-        const element = elements.create("payment", {
-          wallets: { link: "never", applePay: "never", googlePay: "never" },
-          ...(defaultCountry
-            ? {
-                defaultValues: {
-                  billingDetails: { address: { country: defaultCountry } },
-                },
-              }
-            : {}),
-        })
-        element.on("change", (event: StripePaymentElementChangeEvent) => {
-          completeRef.current?.(event.complete)
-        })
-        element.mount(host.current)
-        mounted.current = { stripe, elements }
-        unmount = () => element.destroy()
+        try {
+          const elements = stripe.elements({
+            mode: "setup",
+            paymentMethodTypes: ["card"],
+            paymentMethodCreation: "manual",
+            appearance: stripeAppearance(host.current),
+          })
+          // Cards only: the panel saves a card, so no Link bank or wallets.
+          const element = elements.create("payment", {
+            wallets: { link: "never", applePay: "never", googlePay: "never" },
+            ...(defaultCountry
+              ? {
+                  defaultValues: {
+                    billingDetails: { address: { country: defaultCountry } },
+                  },
+                }
+              : {}),
+          })
+          element.on("change", (event: StripePaymentElementChangeEvent) => {
+            completeRef.current?.(event.complete)
+          })
+          element.on("loaderror", () => {
+            if (!canceled) {
+              setError(unavailableMessage)
+              failureRef.current?.("elements_mount_failed")
+            }
+          })
+          element.mount(host.current)
+          mounted.current = { stripe, elements }
+          unmount = () => element.destroy()
+        } catch (cause: unknown) {
+          if (!canceled) {
+            setError(cause instanceof Error ? cause.message : unavailableMessage)
+            failureRef.current?.("elements_mount_failed")
+          }
+        }
       },
       (cause: unknown) => {
-        if (!canceled)
+        if (!canceled) {
           setError(cause instanceof Error ? cause.message : unavailableMessage)
+          failureRef.current?.("elements_script_failed")
+        }
       }
     )
     return () => {
@@ -108,13 +136,27 @@ export const StripeCardEntry = React.forwardRef<
       if (!current) throw new Error(unavailableMessage)
       setError(undefined)
       const validation = await current.elements.submit()
-      if (validation.error)
+      if (validation.error) {
+        if (!isStripeValidationError(validation.error)) {
+          failureRef.current?.("tokenization_failed")
+        }
         throw new Error(validation.error.message ?? unavailableMessage)
-      const created = await current.stripe.createPaymentMethod({
-        elements: current.elements,
-      })
-      if (created.error || !created.paymentMethod)
+      }
+      let created
+      try {
+        created = await current.stripe.createPaymentMethod({
+          elements: current.elements,
+        })
+      } catch (cause) {
+        failureRef.current?.("tokenization_failed")
+        throw cause
+      }
+      if (created.error || !created.paymentMethod) {
+        if (!isStripeValidationError(created.error)) {
+          failureRef.current?.("tokenization_failed")
+        }
         throw new Error(created.error?.message ?? unavailableMessage)
+      }
       return created.paymentMethod.id
     }
     const handleNextAction = async (clientSecret: string) => {

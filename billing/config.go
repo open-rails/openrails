@@ -5,9 +5,26 @@ import (
 	"strings"
 )
 
-// Config is the engine's settings: plain data, as openrails.New takes them
+// PCICompliance is the deployment's PCI DSS compliance level: whether this
+// OpenRails server stays out of raw-PAN scope (saq_a, the default) or may
+// accept raw card fields and pass them straight through to a gateway (saq_d).
+type PCICompliance string
+
+const (
+	// PCIComplianceSAQA keeps OpenRails out of raw-PAN scope (the default):
+	// browsers tokenize directly with the gateway or custodian, and any
+	// request carrying a typed card field is refused with
+	// 403 direct_card_not_enabled.
+	PCIComplianceSAQA PCICompliance = "saq_a"
+	// PCIComplianceSAQD opts the deployment into ephemeral direct-card
+	// pass-through on gateways that support server-side card submission (NMI
+	// non-custodial); raw PAN and CVV are never persisted or logged.
+	PCIComplianceSAQD PCICompliance = "saq_d"
+)
+
+// Config is the engine's settings: plain data, as embedded.New takes them
 // and as the standalone server's file spells them (the yaml keys).
-// Everything that reaches outside the process is in openrails.Deps. Whether
+// Everything that reaches outside the process is in embedded.Deps. Whether
 // money is real is each PSP's declared environment, never the deployment's;
 // how much OpenRails may write to providers, and whether the charges it
 // initiates wait, are each merchant's controls.
@@ -63,6 +80,10 @@ type Config struct {
 	HyperSwitch HyperSwitchConfig `yaml:"hyperswitch"`
 	// Solana is the deployment's Solana configuration: its crankers.
 	Solana SolanaConfig `yaml:"solana"`
+	// PCICompliance is the deployment's PCI compliance level: saq_a (the
+	// default, raw card input refused) or saq_d (enables ephemeral direct-card
+	// pass-through on supported non-custodial card gateways).
+	PCICompliance PCICompliance `yaml:"pci_compliance"`
 	// ReadCache overrides how long the engine's handles serve catalog and
 	// configuration reads from memory. Set in code: the standalone server
 	// reads through no handle.
@@ -79,13 +100,13 @@ type DatabaseConfig struct {
 	Schema string `yaml:"schema"`
 	// SkipMigrations makes New check the schemas and apply nothing: a
 	// migration missing, or recorded with other content, is
-	// ErrMigrationsRequired. Run openrails.Migrate (and MigrateClickHouse)
+	// ErrMigrationsRequired. Run embedded.Migrate (and MigrateClickHouse)
 	// first.
 	SkipMigrations bool `yaml:"skip_migrations"`
 }
 
 // ClickHouseConfig names the ClickHouse database the event store keeps its
-// tables in. New creates or upgrades it, as openrails.MigrateClickHouse does;
+// tables in. New creates or upgrades it, as embedded.MigrateClickHouse does;
 // with Database.SkipMigrations it only checks it.
 type ClickHouseConfig struct {
 	// Database holds the event store's tables.
@@ -213,8 +234,9 @@ func DefaultConfig() Config {
 			Payment:   &RateLimit{RequestsPerMinute: 40},
 			Webhook:   &RateLimit{RequestsPerMinute: 1200},
 		},
-		Captcha: CaptchaAccount{Provider: "turnstile"},
-		Vault:   VaultConfig{ScopePrefix: "openrails", TransitMount: "transit"},
+		Captcha:       CaptchaAccount{Provider: "turnstile"},
+		Vault:         VaultConfig{ScopePrefix: "openrails", TransitMount: "transit"},
+		PCICompliance: PCIComplianceSAQA,
 	}
 }
 
@@ -222,6 +244,7 @@ func DefaultConfig() Config {
 // DefaultConfig's value.
 func (c Config) WithDefaults() Config {
 	c.Database.Schema = strings.ToLower(strings.TrimSpace(c.Database.Schema))
+	c.PCICompliance = PCICompliance(strings.ToLower(strings.TrimSpace(string(c.PCICompliance))))
 	fill(reflect.ValueOf(&c).Elem(), reflect.ValueOf(DefaultConfig()))
 	return c
 }

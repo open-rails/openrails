@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // DunningViews reads the dunning of each subscription past_due or
@@ -47,7 +48,9 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 	var dues, starts []time.Time
 	for _, sub := range dunned {
 		c, ok := cases[sub.ID]
-		out[sub.ID] = dunningOf(policy, sub, c, ok, prices[sub.PriceID])
+		if out[sub.ID], err = dunningOf(policy, sub, c, ok, prices[sub.PriceID]); err != nil {
+			return nil, err
+		}
 		if sub.CurrentPeriodEndsAt != nil {
 			// A resumed case counts from its first own attempt: the
 			// provider's declines before it spend none of the case.
@@ -94,16 +97,20 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 // OpenRails knows the schedule of the cases it collects (engine and NMI
 // schedules), on their renewal invoice; a provider runs its own retries and
 // OpenRails holds none of them.
-func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.Case, ok bool, price *models.Price) *billing.SubscriptionDunning {
+func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.Case, ok bool, price *models.Price) (*billing.SubscriptionDunning, error) {
 	out := &billing.SubscriptionDunning{WaitingForNewCard: sub.Status == models.StatusAwaitingMethod}
 	if price != nil && price.ID == sub.PriceID {
 		if amount, err := SeatAmount(price.Amount, sub.Quantity); err == nil {
 			currency := catalogwire.Currency(price.Currency)
-			out.Amount, out.Currency = &amount, &currency
+			dec, err := moneyutil.FormatMoney(amount, price.Currency)
+			if err != nil {
+				return nil, err
+			}
+			out.Amount, out.Currency = &dec, &currency
 		}
 	}
 	if !ok || OwnerOf(sub) == lifecycle.Provider {
-		return out
+		return out, nil
 	}
 	invoice := billing.InvoiceID(c.InvoiceID)
 	out.InvoiceID, out.Attempts, out.Resumed = &invoice, c.Declines+c.TransientDeclines, c.ResumedAt != nil
@@ -114,7 +121,7 @@ func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.
 	}
 	left, final, err := policy.Outlook(c.CycleHours(), c.Declines, next)
 	if err != nil {
-		return out
+		return out, nil
 	}
 	out.RetriesLeft = &left
 	switch {
@@ -130,5 +137,5 @@ func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.
 	case out.NextRetryAt != nil && left > 0:
 		out.FinalRetryAt = &final
 	}
-	return out
+	return out, nil
 }

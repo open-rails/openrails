@@ -26,15 +26,15 @@ func (id *IncidentID) UnmarshalText(b []byte) error {
 	return err
 }
 
-// IncidentState is where an incident stands: open; resolved (its cause
+// IncidentStatus is where an incident stands: open; resolved (its cause
 // cleared, or a person resolved it); dismissed (a person accepted it, with
 // why: it resolves when its items clear).
-type IncidentState string
+type IncidentStatus string
 
 const (
-	IncidentOpen      IncidentState = "open"
-	IncidentResolved  IncidentState = "resolved"
-	IncidentDismissed IncidentState = "dismissed"
+	IncidentOpen      IncidentStatus = "open"
+	IncidentResolved  IncidentStatus = "resolved"
+	IncidentDismissed IncidentStatus = "dismissed"
 )
 
 // IncidentScope is whose incidents a list reads: the merchant's, or the
@@ -62,10 +62,10 @@ type Incident struct {
 	PSPID      *PSPID     `json:"psp_id"`
 	// Subject is what it is about within its type and PSP: empty for one per
 	// type and PSP.
-	Subject     string        `json:"subject"`
-	Severity    string        `json:"severity"`
-	State       IncidentState `json:"state"`
-	NeedsPerson bool          `json:"needs_person"`
+	Subject     string         `json:"subject"`
+	Severity    string         `json:"severity"`
+	Status      IncidentStatus `json:"status"`
+	NeedsPerson bool           `json:"needs_person"`
 	// ItemKey is the item it holds open last seen, else the one last seen;
 	// OpenItems how many it holds open; ItemsDropped how many past its cap it
 	// did not store.
@@ -82,7 +82,7 @@ type Incident struct {
 	Action         *string        `json:"action"`
 	Evidence       map[string]any `json:"evidence"`
 	// Actions are what a person may approve on it
-	// (POST /v1/merchant/incidents/{id}/actions/{action}).
+	// (POST /v1/incidents/{id}/actions/{action}).
 	Actions    []string   `json:"actions"`
 	ResolvedAt *time.Time `json:"resolved_at"`
 	ResolvedBy *string    `json:"resolved_by"`
@@ -103,7 +103,7 @@ type Incident struct {
 	UpdatedAt time.Time    `json:"updated_at"`
 }
 
-// IncidentListParams pages incidents: open ones unless State names another,
+// IncidentListParams pages incidents: open ones unless Status names another,
 // most severe first, then oldest; a snoozed one only with IncludeSnoozed.
 // Scope deployment lists the deployment's, which needs a root: permission.
 // Type is one incident type or a prefix ending in ".*" ("pull.*" lists what
@@ -114,15 +114,15 @@ type Incident struct {
 // page, open or closed; unknown ones are absent.
 type IncidentListParams struct {
 	PageRequest
-	IDs            []IncidentID  `form:"ids,comma"`
-	Scope          IncidentScope `form:"scope"`
-	State          IncidentState `form:"state"`
-	Severity       string        `form:"severity"`
-	Type           string        `form:"type"`
-	PSPID          PSPID         `form:"psp_id"`
-	IncludeSnoozed bool          `form:"include_snoozed"`
-	NeedsPerson    bool          `form:"needs_person"`
-	Acknowledged   *bool         `form:"acknowledged"`
+	IDs            []IncidentID   `form:"ids,comma"`
+	Scope          IncidentScope  `form:"scope"`
+	Status         IncidentStatus `form:"status"`
+	Severity       string         `form:"severity"`
+	Type           string         `form:"type"`
+	PSPID          PSPID          `form:"psp_id"`
+	IncludeSnoozed bool           `form:"include_snoozed"`
+	NeedsPerson    bool           `form:"needs_person"`
+	Acknowledged   *bool          `form:"acknowledged"`
 }
 
 // IncidentItem is one record an incident is about: open until it clears.
@@ -139,17 +139,17 @@ type IncidentItem struct {
 	// Action is the action a person approved on it (ActedBy, ActedAt);
 	// Operations the provider operations it queued: the item clears once
 	// every one succeeded.
-	Action     *string            `json:"action"`
-	ActedBy    *string            `json:"acted_by"`
-	ActedAt    *time.Time         `json:"acted_at"`
-	Operations []ProviderIntentID `json:"operation_ids"`
+	Action     *string               `json:"action"`
+	ActedBy    *string               `json:"acted_by"`
+	ActedAt    *time.Time            `json:"acted_at"`
+	Operations []ProviderOperationID `json:"operation_ids"`
 	// ActionFailed: every operation Action queued ended, and FailedOperations
 	// did not succeed (failed, superseded or expired). When every one
 	// failed, a refund_charge, cancel_and_refund or cancel_provider_schedule
 	// is offered again, its retry keyed to the attempt; otherwise the item is
 	// dismissed once handled.
-	ActionFailed     bool               `json:"action_failed"`
-	FailedOperations []ProviderIntentID `json:"failed_operation_ids"`
+	ActionFailed     bool                  `json:"action_failed"`
+	FailedOperations []ProviderOperationID `json:"failed_operation_ids"`
 	// Actions are the incident's actions a person may approve on it now (an
 	// open item of a merchant's open incident, not acted on, or a refund or
 	// cancel whose every operation failed): those its own recommendation
@@ -191,10 +191,10 @@ type ResolveIncidentParams struct {
 // Naming none, either acts on every operation the hold holds, which must
 // number Expect (the incident's evidence counts them as operations).
 type IncidentActionParams struct {
-	Reason     string             `json:"reason"`
-	Items      []string           `json:"items,omitzero"`
-	Operations []ProviderIntentID `json:"operations,omitzero"`
-	Expect     *int               `json:"expect,omitzero"`
+	Reason     string                `json:"reason"`
+	Items      []string              `json:"items,omitzero"`
+	Operations []ProviderOperationID `json:"operations,omitzero"`
+	Expect     *int                  `json:"expect,omitzero"`
 }
 
 // IncidentActionResult is the incident after an approved action and what
@@ -212,7 +212,7 @@ type IncidentActionResult struct {
 type IncidentActionDone struct {
 	Key        string                `json:"key"`
 	Outcome    IncidentActionOutcome `json:"outcome"`
-	Operations []ProviderIntentID    `json:"operation_ids"`
+	Operations []ProviderOperationID `json:"operation_ids"`
 	Detail     *string               `json:"detail"`
 	Execution  map[string]any        `json:"execution"`
 }

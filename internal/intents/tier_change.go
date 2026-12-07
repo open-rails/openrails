@@ -19,9 +19,9 @@ const TypeTierChange = subscriptions.TypeTierChange
 // implement OperatorResolver and/or UnsentResolver.
 type TierChangeAdapter interface {
 	Rail() string
-	CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error)
-	Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome
-	Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome
+	CheckRelevance(ctx context.Context, intent gen.BillingAction) (Relevance, error)
+	Execute(ctx context.Context, intent gen.BillingAction) Outcome
+	Verify(ctx context.Context, intent gen.BillingAction) Outcome
 	Backoff(attempts int32) time.Duration
 	CommitsTerminalOutcome() bool
 	PrunePolicy() (keepPayload, keepEvidence bool)
@@ -69,7 +69,7 @@ func (h *TierChangeHandler) adapter(rail string) (TierChangeAdapter, bool) {
 
 func (*TierChangeHandler) Type() string { return TypeTierChange }
 
-func (h *TierChangeHandler) PrunePolicyFor(in gen.BillingProviderIntent) (keepPayload, keepEvidence bool) {
+func (h *TierChangeHandler) PrunePolicyFor(in gen.BillingAction) (keepPayload, keepEvidence bool) {
 	if adapter, ok := h.adapter(in.Rail); ok {
 		return adapter.PrunePolicy()
 	}
@@ -80,21 +80,21 @@ func (h *TierChangeHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
-func (h *TierChangeHandler) BackoffFor(in gen.BillingProviderIntent) time.Duration {
+func (h *TierChangeHandler) BackoffFor(in gen.BillingAction) time.Duration {
 	if adapter, ok := h.adapter(in.Rail); ok {
 		return adapter.Backoff(in.Attempts)
 	}
 	return h.Policy.Delay(in.Attempts)
 }
 
-func (h *TierChangeHandler) CommitsTerminalOutcomeFor(in gen.BillingProviderIntent) bool {
+func (h *TierChangeHandler) CommitsTerminalOutcomeFor(in gen.BillingAction) bool {
 	if adapter, ok := h.adapter(in.Rail); ok {
 		return adapter.CommitsTerminalOutcome()
 	}
 	return false
 }
 
-func (h *TierChangeHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
+func (h *TierChangeHandler) CheckRelevance(ctx context.Context, intent gen.BillingAction) (Relevance, error) {
 	adapter, ok := h.adapter(intent.Rail)
 	if !ok {
 		return StillRelevant(), nil
@@ -102,7 +102,7 @@ func (h *TierChangeHandler) CheckRelevance(ctx context.Context, intent gen.Billi
 	return adapter.CheckRelevance(ctx, intent)
 }
 
-func (h *TierChangeHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *TierChangeHandler) Execute(ctx context.Context, intent gen.BillingAction) Outcome {
 	adapter, ok := h.adapter(intent.Rail)
 	if !ok {
 		return Parked(fmt.Sprintf("unsupported tier change rail %q", intent.Rail))
@@ -110,7 +110,7 @@ func (h *TierChangeHandler) Execute(ctx context.Context, intent gen.BillingProvi
 	return adapter.Execute(ctx, intent)
 }
 
-func (h *TierChangeHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *TierChangeHandler) Verify(ctx context.Context, intent gen.BillingAction) Outcome {
 	adapter, ok := h.adapter(intent.Rail)
 	if !ok {
 		return Ambiguous(fmt.Sprintf("unsupported tier change rail %q", intent.Rail))
@@ -118,7 +118,7 @@ func (h *TierChangeHandler) Verify(ctx context.Context, intent gen.BillingProvid
 	return adapter.Verify(ctx, intent)
 }
 
-func (h *TierChangeHandler) SupportsResolve(in gen.BillingProviderIntent) bool {
+func (h *TierChangeHandler) SupportsResolve(in gen.BillingAction) bool {
 	adapter, ok := h.adapter(in.Rail)
 	if !ok {
 		return false
@@ -127,7 +127,7 @@ func (h *TierChangeHandler) SupportsResolve(in gen.BillingProviderIntent) bool {
 	return ok
 }
 
-func (h *TierChangeHandler) Resolve(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
+func (h *TierChangeHandler) Resolve(ctx context.Context, intent gen.BillingAction, resolution Resolution) (Outcome, error) {
 	adapter, ok := h.adapter(intent.Rail)
 	if !ok {
 		return Outcome{}, fmt.Errorf("%w: %s", ErrResolutionUnsupported, intent.IntentType)
@@ -139,7 +139,7 @@ func (h *TierChangeHandler) Resolve(ctx context.Context, intent gen.BillingProvi
 	return resolver.Resolve(ctx, intent, resolution)
 }
 
-func (h *TierChangeHandler) SupportsUnsentResolve(in gen.BillingProviderIntent) bool {
+func (h *TierChangeHandler) SupportsUnsentResolve(in gen.BillingAction) bool {
 	adapter, ok := h.adapter(in.Rail)
 	if !ok {
 		return false
@@ -148,7 +148,7 @@ func (h *TierChangeHandler) SupportsUnsentResolve(in gen.BillingProviderIntent) 
 	return ok
 }
 
-func (h *TierChangeHandler) ResolveUnsent(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
+func (h *TierChangeHandler) ResolveUnsent(ctx context.Context, intent gen.BillingAction, resolution Resolution) (Outcome, error) {
 	adapter, ok := h.adapter(intent.Rail)
 	if !ok {
 		return Outcome{}, fmt.Errorf("%w (status=%s)", ErrResolutionNotUnknown, intent.Status)

@@ -36,13 +36,21 @@ func propertyPath(property string) ([]string, bool) {
 	return keys, true
 }
 
+// PropertyPath splits a validated property into its nested JSON object keys,
+// outermost first.
+func PropertyPath(property string) ([]string, error) {
+	keys, ok := propertyPath(property)
+	if !ok {
+		return nil, fmt.Errorf("%q is neither a property key nor a JSONPath such as $.usage.tokens", property)
+	}
+	return keys, nil
+}
+
 // ValidateProperty refuses a property that is neither a key nor a JSONPath
 // of keys.
 func ValidateProperty(property string) error {
-	if _, ok := propertyPath(property); !ok {
-		return fmt.Errorf("%q is neither a property key nor a JSONPath such as $.usage.tokens", property)
-	}
-	return nil
+	_, err := PropertyPath(property)
+	return err
 }
 
 // Event is what a meter reads of one usage event: its properties, whose

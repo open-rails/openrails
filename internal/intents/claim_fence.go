@@ -34,9 +34,47 @@ func (c *claim) lose() { c.lost.Store(true) }
 
 type claimKey struct{}
 
-func withClaim(ctx context.Context, in gen.BillingProviderIntent) (context.Context, *claim) {
+func withClaim(ctx context.Context, in gen.BillingAction) (context.Context, *claim) {
 	c := &claim{id: in.ID, status: in.Status, token: in.ClaimToken}
 	return context.WithValue(ctx, claimKey{}, c), c
+}
+
+// claimFor returns the active claim's status and token ctx carries for
+// operation id. A missing, mismatched, non-claimed, or heartbeat-lost claim
+// returns ErrClaimLost.
+func claimFor(ctx context.Context, id uuid.UUID) (string, int32, error) {
+	c, ok := ctx.Value(claimKey{}).(*claim)
+	if !ok || c == nil || c.id != id || c.token <= 0 || (c.status != StatusInFlight && c.status != StatusUnknownNeedsVerify) || c.lost.Load() {
+		return "", 0, ErrClaimLost
+	}
+	return c.status, c.token, nil
+}
+
+// claimForRow resolves the claim status and token for store methods that
+// receive the claimed row directly. When ctx carries a runner claim, it must
+// match in and still be live (so reloading a row after losing a claim cannot
+// adopt a successor's token). Without a runner claim on ctx (e.g., direct
+// store claims), in itself must carry a positive claim token in a claimed
+// status; Postgres enforces both status and token against the live row.
+func claimForRow(ctx context.Context, in gen.BillingAction) (string, int32, error) {
+	if c, ok := ctx.Value(claimKey{}).(*claim); ok && c != nil {
+		if c.id != in.ID || c.token <= 0 || c.token != in.ClaimToken || (c.status != StatusInFlight && c.status != StatusUnknownNeedsVerify) || c.lost.Load() {
+			return "", 0, ErrClaimLost
+		}
+		return c.status, c.token, nil
+	}
+	if in.ClaimToken <= 0 || (in.Status != StatusInFlight && in.Status != StatusUnknownNeedsVerify) {
+		return "", 0, ErrClaimLost
+	}
+	return in.Status, in.ClaimToken, nil
+}
+
+// ClaimTokenForRow resolves the active claim token for in so handlers that
+// commit their own terminal or evidence transitions can pass the fenced token
+// to Postgres. A lapsed, mismatched, or missing claim returns ErrClaimLost.
+func ClaimTokenForRow(ctx context.Context, in gen.BillingAction) (int32, error) {
+	_, token, err := claimForRow(ctx, in)
+	return token, err
 }
 
 // ProviderCallHold is the lease a charge still needs when it starts: the
@@ -103,7 +141,7 @@ const FencedOutcome = incidents.OperationFenced
 // row no longer carries its token, and answers ErrClaimFenced; when the claim
 // still holds, the transition's own predicate refused it, and it answers
 // refused.
-func (s *Store) fenced(ctx context.Context, in gen.BillingProviderIntent, status, reason string, evidence map[string]any, refused error) error {
+func (s *Store) fenced(ctx context.Context, in gen.BillingAction, status, reason string, evidence map[string]any, refused error) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err

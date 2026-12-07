@@ -15,14 +15,15 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND position=sqlc.arg(position)::b
 -- name: ListEventLog :many
 SELECT position,id,source,event_type,version,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
 FROM billing.eventlog_events
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND position>sqlc.arg(after_position)::bigint AND erased_at IS NULL
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND position>sqlc.arg(after_position)::bigint
+  AND source='host' AND erased_at IS NULL
 ORDER BY position LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListEventLogByTypes :many
 SELECT position,id,source,event_type,version,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
 FROM billing.eventlog_events
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND position>sqlc.arg(after_position)::bigint
-AND event_type=ANY(sqlc.arg(event_types)::text[]) AND erased_at IS NULL
+  AND source='host' AND event_type=ANY(sqlc.arg(event_types)::text[]) AND erased_at IS NULL
 ORDER BY position LIMIT sqlc.arg(row_limit)::int;
 
 -- CROSS-MERCHANT: bounded retention discovery returns only merchant IDs.
@@ -59,12 +60,14 @@ ON CONFLICT DO NOTHING;
 -- the stream's last fact, so recorded_at is strictly increasing in commit
 -- order (a customer notice's sequence) and a restored stream resumes past it
 -- by the clock. An id already retained, erased or not, appends nothing: the
--- first fact recorded under an id stands.
+-- first fact recorded under an id stands. A host fact's evt_ id is retained
+-- under its former hev_ prefix too.
 WITH bump AS (
     UPDATE billing.eventlog_streams
        SET position = position + 1, head_id = sqlc.arg(id)::text, recorded_at = greatest(recorded_at + interval '1 microsecond', clock_timestamp())
      WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-       AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events e WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.id = sqlc.arg(id)::text)
+       AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events e WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
+           AND e.id IN (sqlc.arg(id)::text, regexp_replace(sqlc.arg(id)::text, '^evt_', 'hev_')))
     RETURNING position, recorded_at
 )
 INSERT INTO billing.eventlog_events (merchant_id, position, id, source, event_type, version, occurred_at, recorded_at, subject_type, subject_id, data)
@@ -100,4 +103,24 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND source = 'notification' AND 
 -- The issuer an event's account snapshot names, '' when it has none.
 SELECT COALESCE(issuer, '')::text AS issuer FROM billing.customers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
+
+-- name: ListHostEventsForWebhookDispatch :many
+SELECT position, id, event_type
+FROM billing.eventlog_events
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND source = 'host'
+  AND erased_at IS NULL
+  AND position > sqlc.arg(after_position)::bigint
+  AND position <= sqlc.arg(through_position)::bigint
+ORDER BY position ASC
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: GetHostEventForWebhookDelivery :one
+SELECT id, source, event_type, version, occurred_at, recorded_at, subject_type,
+       COALESCE(subject_id, '')::text AS subject_id, data, erased_at
+FROM billing.eventlog_events
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::text
+  AND source = 'host'
+LIMIT 1;
 

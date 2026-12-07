@@ -167,7 +167,7 @@ func TestSharedCards(t *testing.T) {
 			require.Equal(t, price.ProductID, sub.ProductID)
 			require.Equal(t, "NMI membership", sub.ProductName)
 			require.NotNil(t, sub.Amount)
-			require.EqualValues(t, 10_000_000, *sub.Amount, "what NMI bills a cycle, in micros")
+			require.Equal(t, decUSD(10_000_000), *sub.Amount, "what NMI bills a cycle")
 			require.Equal(t, "USD", string(*sub.Currency))
 			require.NotNil(t, sub.StartedAt)
 		}

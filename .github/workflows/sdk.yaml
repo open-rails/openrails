@@ -18,12 +18,9 @@ env:
 
 jobs:
   billing-ui:
-    name: billing-ui artifact
+    name: billing-ui & billing-admin artifacts
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: web/billing-ui
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -37,13 +34,18 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-          cache-dependency-path: web/billing-ui/pnpm-lock.yaml
+          cache-dependency-path: |
+            web/billing-ui/pnpm-lock.yaml
+            web/billing-admin/pnpm-lock.yaml
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm critical:build
-      - run: pnpm critical:static
+      - run: pnpm --dir web/billing-ui install --frozen-lockfile --ignore-scripts
+      - run: pnpm --dir web/billing-ui critical:build
+      - run: pnpm --dir web/billing-ui critical:static
+      - run: pnpm --dir web/billing-admin install --frozen-lockfile --ignore-scripts
+      - run: pnpm --dir web/billing-admin critical:build
+      - run: pnpm --dir web/billing-admin critical:static
       - name: Generated contract matches this commit
-        run: pnpm contract:check
+        run: pnpm --dir web/billing-ui contract:check

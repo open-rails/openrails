@@ -3,6 +3,7 @@ package checkout
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -12,11 +13,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/discounts"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // A draft is the customer's cart: one per customer of a merchant, lines the
@@ -29,15 +35,17 @@ var ErrNotDraft = apperr.New(http.StatusConflict, billing.CodeCheckoutSessionNot
 // lookup, BeforeComplete once it is written, before it commits.
 const FreezeFailpointKind = "checkout_freeze"
 
-// draftLine is one stored line of a draft.
+// draftLine is one stored line of a draft: Amount, a chosen amount, in
+// native units of its price's currency.
 type draftLine struct {
 	PriceID  uuid.UUID `json:"price_id"`
 	Quantity *int      `json:"quantity,omitempty"`
 	Amount   *int64    `json:"amount,omitempty,string"`
 }
 
-// draftParams are a draft's stored lines as a request names them.
-func draftParams(ctx context.Context, q *gen.Queries, raw []byte) ([]billing.LineParams, error) {
+// draftParams are a draft's stored lines as a request names them, a chosen
+// amount in its price's currency's major units.
+func draftParams(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, raw []byte) ([]billing.LineParams, error) {
 	var lines []draftLine
 	if err := json.Unmarshal(raw, &lines); err != nil {
 		return nil, err
@@ -50,9 +58,23 @@ func draftParams(ctx context.Context, q *gen.Queries, raw []byte) ([]billing.Lin
 	if err != nil {
 		return nil, err
 	}
+	currencies := map[uuid.UUID]string{}
+	if slices.ContainsFunc(lines, func(l draftLine) bool { return l.Amount != nil }) {
+		rows, err := q.ListPricesWithProductByIDs(ctx, gen.ListPricesWithProductByIDsParams{MerchantID: merchantID, Ids: ids})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			currencies[row.BillingPrice.ID] = models.DerefStr(row.BillingPrice.Currency)
+		}
+	}
 	out := make([]billing.LineParams, 0, len(lines))
 	for _, l := range lines {
-		out = append(out, billing.LineParams{PriceID: refs[l.PriceID], Quantity: l.Quantity, Amount: l.Amount})
+		amount, err := moneyutil.FormatMoneyPtr(l.Amount, currencies[l.PriceID])
+		if err != nil {
+			return nil, fmt.Errorf("draft line %s: %w", refs[l.PriceID], err)
+		}
+		out = append(out, billing.LineParams{PriceID: refs[l.PriceID], Quantity: l.Quantity, Amount: amount})
 	}
 	return out, nil
 }
@@ -69,7 +91,7 @@ func (s *Service) Draft(ctx context.Context, customer uuid.UUID) (*Session, erro
 	if err != nil {
 		return nil, err
 	}
-	q := s.database.Gen(ctx)
+	q := s.deps.db.Gen(ctx)
 	row, err := q.GetCheckoutDraft(ctx, gen.GetCheckoutDraftParams{MerchantID: mid.UUID(), CustomerID: customer})
 	if db.IsNotFound(err) || err == nil && draftLapsed(row, s.now()) {
 		return nil, ErrNotFound
@@ -83,7 +105,7 @@ func (s *Service) Draft(ctx context.Context, customer uuid.UUID) (*Session, erro
 // SetDraftLine puts price in the customer's draft, starting one when they
 // have none: quantity 0 removes its line, and a price of a product already in
 // the draft takes that line's place. It returns the draft's id.
-func (s *Service) SetDraftLine(ctx context.Context, customer, price uuid.UUID, quantity *int, amount *int64) (uuid.UUID, error) {
+func (s *Service) SetDraftLine(ctx context.Context, customer, price uuid.UUID, quantity *int, amount *catalog.Decimal) (uuid.UUID, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return uuid.Nil, err
@@ -96,8 +118,8 @@ func (s *Service) SetDraftLine(ctx context.Context, customer, price uuid.UUID, q
 		return uuid.Nil, apperr.Invalidf("quantity 0 removes the line; send no amount").WithParam("amount")
 	}
 	var id uuid.UUID
-	err = s.database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.database.NewWithPgxTx(tx).Gen(ctx)
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
 		var err error
 		id, err = s.changeDraft(ctx, q, mid.UUID(), customer, !remove, func(lines []draftLine) ([]draftLine, error) {
 			if remove {
@@ -112,14 +134,25 @@ func (s *Service) SetDraftLine(ctx context.Context, customer, price uuid.UUID, q
 				return nil, err
 			}
 			productOf := map[uuid.UUID]uuid.UUID{}
+			var priceCurrency string
 			for _, row := range rows {
 				productOf[row.BillingPrice.ID] = row.BillingProduct.ID
+				if row.BillingPrice.ID == price {
+					priceCurrency = models.DerefStr(row.BillingPrice.Currency)
+				}
 			}
 			product, ok := productOf[price]
 			if !ok {
 				return nil, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "price not found")
 			}
-			line := draftLine{PriceID: price, Quantity: quantity, Amount: amount}
+			line := draftLine{PriceID: price, Quantity: quantity}
+			if amount != nil {
+				native, err := moneyutil.ParseMoney(priceCurrency, *amount)
+				if err != nil {
+					return nil, apperr.Invalidf("amount: %v", err).WithParam("amount")
+				}
+				line.Amount = &native
+			}
 			at := slices.IndexFunc(lines, func(l draftLine) bool { return l.PriceID == price || productOf[l.PriceID] == product })
 			if at < 0 {
 				if len(lines) >= billing.MaxLines {
@@ -147,7 +180,106 @@ func (s *Service) DeleteDraft(ctx context.Context, customer uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	return s.database.Gen(ctx).DeleteCheckoutDraft(ctx, gen.DeleteCheckoutDraftParams{MerchantID: mid.UUID(), CustomerID: customer})
+	return s.deps.db.Gen(ctx).DeleteCheckoutDraft(ctx, gen.DeleteCheckoutDraftParams{MerchantID: mid.UUID(), CustomerID: customer})
+}
+
+// SetDraftDiscount applies or clears a promo code on the customer's draft.
+// Applying validates the code against the draft's current lines without
+// reserving a redemption.
+func (s *Service) SetDraftDiscount(ctx context.Context, customer uuid.UUID, rawCode string) (uuid.UUID, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	normalized, err := discounts.ValidateDraftCode(rawCode)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	var id uuid.UUID
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
+		now := s.now()
+		row, err := q.LockCheckoutDraft(ctx, gen.LockCheckoutDraftParams{MerchantID: mid.UUID(), CustomerID: customer})
+		if db.IsNotFound(err) || err == nil && draftLapsed(row, now) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var codePtr *string
+		if normalized != "" {
+			lines, err := draftParams(ctx, q, mid.UUID(), row.DraftLines)
+			if err != nil {
+				return err
+			}
+			if len(lines) == 0 {
+				return apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "Add at least one item to your draft before applying a discount code.").WithParam("discount_code")
+			}
+			quote, err := s.deps.invoices.Quote(ctx, q, mid.UUID(), customer, lines, now)
+			if err != nil {
+				return err
+			}
+			if i := quote.Refused(); i >= 0 || quote.Currency == "" {
+				return apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "Discount cannot be applied while a draft line is unavailable.").WithParam("discount_code")
+			}
+			applied, err := discounts.ValidateAndPrice(ctx, q, mid.UUID(), customer, normalized, quote.Currency, discountCandidates(quote), now, false)
+			if err != nil {
+				return err
+			}
+			c := applied.Code.Code
+			codePtr = &c
+		}
+		id = row.ID
+		return q.SetCheckoutDraftDiscountCode(ctx, gen.SetCheckoutDraftDiscountCodeParams{
+			MerchantID:        mid.UUID(),
+			ID:                row.ID,
+			DraftDiscountCode: codePtr,
+			ExpiresAt:         now.Add(retention.CheckoutDrafts),
+			Now:               now,
+		})
+	})
+	return id, err
+}
+
+// SetDraftTaxAddress sets or clears (when addr == nil) the tax address on the
+// customer's checkout draft.
+func (s *Service) SetDraftTaxAddress(ctx context.Context, customer uuid.UUID, addr *billing.TaxAddress) (uuid.UUID, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	var raw []byte
+	if addr != nil {
+		norm, err := tax.NormalizeAddress(addr, "tax_address")
+		if err != nil {
+			return uuid.Nil, err
+		}
+		raw, err = tax.MarshalOptionalJSON(norm)
+		if err != nil {
+			return uuid.Nil, err
+		}
+	}
+	var id uuid.UUID
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
+		now := s.now()
+		row, err := q.LockCheckoutDraft(ctx, gen.LockCheckoutDraftParams{MerchantID: mid.UUID(), CustomerID: customer})
+		if db.IsNotFound(err) || err == nil && draftLapsed(row, now) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		id = row.ID
+		return q.SetCheckoutDraftTaxAddress(ctx, gen.SetCheckoutDraftTaxAddressParams{
+			MerchantID: mid.UUID(),
+			ID:         row.ID,
+			TaxAddress: raw,
+			ExpiresAt:  now.Add(retention.CheckoutDrafts),
+			Now:        now,
+		})
+	})
+	return id, err
 }
 
 // changeDraft is the one way a draft changes: under its row lock, in q's
@@ -200,33 +332,69 @@ func (s *Service) changeDraft(ctx context.Context, q *gen.Queries, merchantID, c
 	if err != nil {
 		return uuid.Nil, err
 	}
-	return row.ID, q.SetCheckoutDraftLines(ctx, gen.SetCheckoutDraftLinesParams{MerchantID: merchantID, ID: row.ID, DraftLines: raw, ExpiresAt: expires, Now: now})
+	if err := q.SetCheckoutDraftLines(ctx, gen.SetCheckoutDraftLinesParams{MerchantID: merchantID, ID: row.ID, DraftLines: raw, ExpiresAt: expires, Now: now}); err != nil {
+		return uuid.Nil, err
+	}
+	if row.DraftDiscountCode != nil && *row.DraftDiscountCode != "" {
+		clearDiscount := len(next) == 0
+		if !clearDiscount {
+			params, perr := draftParams(ctx, q, merchantID, raw)
+			if perr != nil {
+				return uuid.Nil, perr
+			}
+			quote, qerr := s.deps.invoices.Quote(ctx, q, merchantID, customer, params, now)
+			var ae *apperr.Error
+			switch {
+			case errors.As(qerr, &ae):
+				clearDiscount = true
+			case qerr != nil:
+				return uuid.Nil, qerr
+			case quote.Refused() >= 0 || quote.Currency == "":
+				clearDiscount = true
+			default:
+				if _, derr := discounts.ValidateAndPrice(ctx, q, merchantID, customer, *row.DraftDiscountCode, quote.Currency, discountCandidates(quote), now, false); errors.As(derr, &ae) {
+					clearDiscount = true
+				} else if derr != nil {
+					return uuid.Nil, derr
+				}
+			}
+		}
+		if clearDiscount {
+			if err := q.SetCheckoutDraftDiscountCode(ctx, gen.SetCheckoutDraftDiscountCodeParams{
+				MerchantID: merchantID, ID: row.ID, DraftDiscountCode: nil, ExpiresAt: expires, Now: now,
+			}); err != nil {
+				return uuid.Nil, err
+			}
+		}
+	}
+	return row.ID, nil
 }
 
 // lockDraft takes the row lock of the draft in names, to freeze it at the
-// revision its customer saw, and reads its lines. A draft frozen meanwhile by
-// this request's key is a retry racing it: errRaced reads it by the key.
-func lockDraft(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, in CreateInput, now time.Time) ([]billing.LineParams, error) {
+// revision its customer saw, and reads its lines, optional draft discount
+// code, and optional draft tax address. A draft frozen meanwhile by this
+// request's key is a retry racing it: errRaced reads it by the key.
+func lockDraft(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, in CreateInput, now time.Time) ([]billing.LineParams, string, *billing.TaxAddress, error) {
 	row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: in.Draft})
 	switch {
 	case db.IsNotFound(err) || err == nil && (row.CustomerID != in.CustomerID || draftLapsed(row, now)):
-		return nil, ErrNotFound
+		return nil, "", nil, ErrNotFound
 	case err != nil:
-		return nil, err
+		return nil, "", nil, err
 	case row.Status != string(billing.CheckoutSessionDraft) && in.Key != "" && row.IdempotencyKey != nil && *row.IdempotencyKey == in.Key:
-		return nil, errRaced
+		return nil, "", nil, errRaced
 	case row.Status != string(billing.CheckoutSessionDraft):
-		return nil, ErrNotDraft
+		return nil, "", nil, ErrNotDraft
 	case row.Revision != in.DraftRevision:
-		return nil, apperr.New(http.StatusConflict, billing.CodeRevisionMismatch,
+		return nil, "", nil, apperr.New(http.StatusConflict, billing.CodeRevisionMismatch,
 			fmt.Sprintf("the draft is at revision %d, not %d: it changed since it was read", row.Revision, in.DraftRevision)).
 			WithMetadata(map[string]any{"revision": row.Revision})
 	}
-	lines, err := draftParams(ctx, q, row.DraftLines)
+	lines, err := draftParams(ctx, q, merchantID, row.DraftLines)
 	if err == nil && len(lines) == 0 {
 		err = apperr.Invalidf("the draft has no lines").WithParam("draft_id")
 	}
-	return lines, err
+	return lines, models.DerefStr(row.DraftDiscountCode), tax.ParseStoredAddress(row.TaxAddress), err
 }
 
 // keyTaken is a unique violation of the session's idempotency key.
@@ -238,7 +406,13 @@ func keyTaken(err error) bool {
 // freezeParams are a new session's terms written onto the draft id.
 func freezeParams(id uuid.UUID, p gen.CreateCheckoutSessionParams) gen.FreezeCheckoutDraftParams {
 	return gen.FreezeCheckoutDraftParams{
-		MerchantID: p.MerchantID, ID: id, Currency: p.Currency, Total: p.Total,
+		MerchantID: p.MerchantID, ID: id, Currency: p.Currency,
+		Subtotal: p.Subtotal, DiscountAmount: p.DiscountAmount,
+		TaxAmount: p.TaxAmount, TaxInclusiveAmount: p.TaxInclusiveAmount,
+		TaxProvider: p.TaxProvider, TaxCalculationID: p.TaxCalculationID,
+		TaxAddress: p.TaxAddress, TaxExempt: p.TaxExempt, CustomerTaxID: p.CustomerTaxID,
+		Total:      p.Total,
+		DiscountID: p.DiscountID, DiscountCodeID: p.DiscountCodeID,
 		IdempotencyKey: p.IdempotencyKey, RequestDigest: p.RequestDigest, ExpiresAt: p.ExpiresAt, Now: p.Now,
 		CustomerType: p.CustomerType, PurchaseNumber: p.PurchaseNumber, IpCountry: p.IpCountry, Language: p.Language,
 		AttributionSource: p.AttributionSource, AttributionMedium: p.AttributionMedium, AttributionCampaign: p.AttributionCampaign,

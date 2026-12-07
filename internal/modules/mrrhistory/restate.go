@@ -47,10 +47,11 @@ func Restate(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subscripti
 // span is one subscription's history to write: from its start to its
 // cutoff, where it adds cut (or nothing), or to its end.
 type span struct {
-	sub    *gen.BillingSubscription
-	cutoff time.Time
-	cut    level
-	ends   *time.Time
+	sub      *gen.BillingSubscription
+	quantity *int32
+	cutoff   time.Time
+	cut      level
+	ends     *time.Time
 }
 
 // bill is a paid bill of a subscription, valued by what it paid.
@@ -92,7 +93,17 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 	}
 	firstLive := map[uuid.UUID]gen.FirstLiveMRRLevelsRow{}
 	for _, l := range live {
-		firstLive[l.SubscriptionID] = l
+		firstLive[l.SubscriptionItemID] = l
+	}
+	liveItems, err := q.ListLiveSubscriptionItemsBySubscriptions(ctx, gen.ListLiveSubscriptionItemsBySubscriptionsParams{MerchantID: merchant, SubscriptionIds: ids})
+	if err != nil {
+		return fmt.Errorf("read subscription items: %w", err)
+	}
+	primaryItemBySub := map[uuid.UUID]gen.BillingSubscriptionItem{}
+	for _, it := range liveItems {
+		if it.IsPrimary {
+			primaryItemBySub[it.SubscriptionID] = it
+		}
 	}
 	billRows, err := q.ListPaidSubscriptionBills(ctx, gen.ListPaidSubscriptionBillsParams{MerchantID: merchant, SubscriptionIds: ids})
 	if err != nil {
@@ -134,10 +145,24 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 	var rows []logRow
 	for i := range subs {
 		s := &subs[i]
+		primaryItem, ok := primaryItemBySub[s.ID]
+		if !ok {
+			item, err := syncPrimaryItemForMRR(ctx, q, s)
+			if err != nil {
+				return err
+			}
+			primaryItem = item
+			primaryItemBySub[s.ID] = primaryItem
+		}
+		primaryID := primaryItem.ID
 		if err := q.NameRestatedSubscription(ctx, s.ID.String()); err != nil {
 			return err
 		}
-		deleted, err := q.DeleteImportedMRRLevels(ctx, gen.DeleteImportedMRRLevelsParams{MerchantID: merchant, SubscriptionID: s.ID})
+		deleted, err := q.DeleteImportedMRRLevels(ctx, gen.DeleteImportedMRRLevelsParams{
+			MerchantID:         merchant,
+			SubscriptionID:     s.ID,
+			SubscriptionItemID: primaryID,
+		})
 		if err != nil {
 			return fmt.Errorf("delete %s's history: %w", s.ID, err)
 		}
@@ -146,18 +171,18 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 		returned := map[entry]bool{}
 		for _, d := range deleted {
 			if d.Returned {
-				returned[entry{truncate(d.OccurredAt), d.Currency, d.ProductID}] = true
+				returned[entry{d.SubscriptionItemID, truncate(d.OccurredAt), d.Currency, d.ProductID}] = true
 			}
 		}
 		if s.PriceID == nil || prices[*s.PriceID] == nil {
 			continue
 		}
-		now, adding, err := levelNow(ctx, q, s, asOf)
+		now, adding, err := levelNow(ctx, q, s, primaryItem.Quantity, asOf)
 		if err != nil {
 			return err
 		}
-		sp := &span{sub: s, cutoff: asOf, cut: now}
-		l, hasLive := firstLive[s.ID]
+		sp := &span{sub: s, quantity: primaryItem.Quantity, cutoff: asOf, cut: now}
+		l, hasLive := firstLive[primaryID]
 		if hasLive {
 			sp.cutoff, sp.cut = l.OccurredAt, level{currency: l.Currency, product: l.ProductID, price: l.PriceID, mrr: l.MrrBefore}
 		} else if !adding {
@@ -172,18 +197,21 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 				sp.ends = &end
 			}
 		}
-		// One that ended with no bill paid added nothing: its customer's
-		// next subscription is new, not a reactivation.
-		if s.StartedAt != nil && !(sp.ends != nil && len(bills[s.ID]) == 0) {
+		// One that ended with no bill paid added nothing once its provider's
+		// read has settled it: its customer's next subscription is new, not a
+		// reactivation. Before a read (ProviderReadAt == nil), a book-imported
+		// canceled subscription with a recorded start still reconstructs its
+		// imported MRR history through its end.
+		if s.StartedAt != nil && !(sp.ends != nil && len(bills[s.ID]) == 0 && s.ProviderReadAt != nil) {
 			for _, h := range spanLines(sp, bills[s.ID], versions[s.ID], prices) {
 				// History precedes the first live change: its step there is
 				// dated a microsecond before it.
 				if hasLive && !h.at.Before(sp.cutoff) {
 					h.at = sp.cutoff.Add(-time.Microsecond)
 				}
-				written := levelRows(s, level{currency: h.currency, product: h.product, price: h.price, mrr: h.before},
+				written := levelRows(s, primaryID, level{currency: h.currency, product: h.product, price: h.price, mrr: h.before},
 					level{currency: h.currency, product: h.product, price: h.price, mrr: h.after}, h.at, h.cause, true)
-				if h.before == 0 && returned[entry{h.at, h.currency, h.product}] {
+				if h.before == 0 && returned[entry{primaryID, h.at, h.currency, h.product}] {
 					for j := range written {
 						yes := true
 						written[j].Returned = &yes
@@ -200,8 +228,8 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 				return err
 			}
 			for j := range latest {
-				if latest[j].Kind == "level" {
-					rows = append(rows, notBefore(levelRows(s, prevLevel(&latest[j]), now, asOf, CauseRenewed, false), latest)...)
+				if latest[j].Kind == "level" && latest[j].SubscriptionItemID != nil && *latest[j].SubscriptionItemID == primaryID {
+					rows = append(rows, notBefore(levelRows(s, primaryID, prevLevel(&latest[j]), now, asOf, CauseRenewed, false), latest)...)
 				}
 			}
 		}
@@ -214,6 +242,7 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 
 // entry is a history's level entering a product in a currency at an instant.
 type entry struct {
+	item     uuid.UUID
 	at       time.Time
 	currency string
 	product  uuid.UUID
@@ -249,6 +278,8 @@ func spanLines(sp *span, paid []bill, versions []version, prices map[uuid.UUID]*
 	subQuantity := int32(1)
 	if s.Quantity != nil {
 		subQuantity = *s.Quantity
+	} else if sp.quantity != nil && *sp.quantity > 0 {
+		subQuantity = *sp.quantity
 	}
 	// Each bill's MRR is its own: what it paid over the cycle its line
 	// states, never its price's amount today.

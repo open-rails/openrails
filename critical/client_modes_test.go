@@ -21,7 +21,9 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -54,7 +56,7 @@ func masked(t *testing.T, v any) any {
 		switch v := v.(type) {
 		case map[string]any:
 			for k, e := range v {
-				if k == "id" || k == "reference" || k == "granted_by" || k == "request_id" || k == "key" || strings.HasSuffix(k, "_id") || strings.HasSuffix(k, "_at") || strings.HasSuffix(k, "_key") || k == "revision" || strings.HasSuffix(k, "_revision") {
+				if k == "id" || k == "number" || k == "reference" || k == "granted_by" || k == "request_id" || k == "key" || strings.HasSuffix(k, "_id") || strings.HasSuffix(k, "_at") || strings.HasSuffix(k, "_key") || k == "revision" || strings.HasSuffix(k, "_revision") {
 					v[k] = "*"
 					continue
 				}
@@ -149,12 +151,8 @@ type modesWorld struct {
 
 func newModesWorld(t *testing.T) *modesWorld {
 	t.Helper()
-	// Credits are the merchant's own unit.
-	s := newCreditShop(t, func(w *world) {
-		m := cfgMerchant(w.cfg, "alpha")
-		m.Currencies = append(m.Currencies, billing.MerchantCurrency{Code: "CREDITS", Name: "Credits", Scale: 2})
-		setCfgMerchant(&w.cfg, "alpha", m)
-	})
+	// Credits are the merchant's own unit, which every world declares.
+	s := newCreditShop(t)
 	catalogFromFile(t, s.a.world)
 	doc, err := catalog.ParseApplicationYAML([]byte(modesCatalog))
 	require.NoError(t, err)
@@ -190,7 +188,7 @@ func (m *modesWorld) subscribe(t *testing.T, key string) billing.SubscriptionID 
 // subscribeTo buys a monthly price for alice by card: its subscription.
 func (m *modesWorld) subscribeTo(t *testing.T, key string, price billing.PriceID) billing.SubscriptionID {
 	t.Helper()
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: m.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := m.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -238,29 +236,32 @@ func TestClientModes(t *testing.T) {
 		})
 
 		// Access. Alice holds the plan, so each comp queues after her paid month.
-		comps := map[string]billing.ProductAccessID{}
+		comps := map[string]billing.EntitlementGrantID{}
 		alike(t, a, true, func(md clientMode) (any, error) {
-			out, err := md.c.Access().Grant(ctx, "comp-"+md.name, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(24), Reason: billing.GrantReasonComp}})
+			out, err := md.c.Entitlements().Grant(ctx, []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(24), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("comp-"+md.name))
 			if err == nil && len(out) == 1 {
 				comps[md.name] = out[0].ID
 			}
 			return out, err
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
-			return md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "absent"}, Tenure: true})
+			return md.c.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "absent"}, Tenure: true})
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
-			return collect(t, md.c.Access().List(ctx, billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}})), nil
+			return collect(t, md.c.Entitlements().List(ctx, billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}})), nil
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
-			return collect(t, md.c.Access().ListGrants(ctx, billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, LiveOnly: true})), nil
+			return collect(t, md.c.Entitlements().ListGrants(ctx, billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{customer}, LiveOnly: true})), nil
 		})
 		require.Len(t, comps, 2, "one comp from each mode")
 		alike(t, a, false, func(md clientMode) (any, error) {
-			return collect(t, md.c.Access().ListGrants(ctx, billing.ProductAccessListParams{IDs: []billing.ProductAccessID{comps["embedded"], comps["remote"]}})), nil
+			return collect(t, md.c.Entitlements().ListGrants(ctx, billing.EntitlementGrantListParams{IDs: []billing.EntitlementGrantID{comps["embedded"], comps["remote"]}})), nil
 		})
 		for _, md := range clientModes(a) {
-			require.NoError(t, md.c.Access().Revoke(ctx, comps[md.name], billing.RevokeProductAccessParams{Reason: "mode check"}))
+			{
+				_, err := md.c.Entitlements().Revoke(ctx, comps[md.name], billing.RevokeEntitlementGrantParams{Reason: "mode check"})
+				require.NoError(t, err)
+			}
 		}
 
 		// Customers.
@@ -269,7 +270,7 @@ func TestClientModes(t *testing.T) {
 			return md.c.Customers().Update(ctx, customer, billing.UpdateCustomerParams{})
 		})
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical", SourceID: "modes-" + md.name}})
+			return md.c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1_000_000), Source: "critical", SourceID: "modes-" + md.name}})
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
 			fresh := billing.CustomerID(uuid.New())
@@ -280,7 +281,8 @@ func TestClientModes(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			return masked(t, read), md.c.Customers().Delete(ctx, fresh)
+			_, err = md.c.Customers().Delete(ctx, fresh)
+			return masked(t, read), err
 		})
 
 		// Subscriptions.
@@ -296,7 +298,7 @@ func TestClientModes(t *testing.T) {
 		})
 		sessions := map[string]billing.CheckoutSessionID{}
 		alike(t, a, true, func(md clientMode) (any, error) {
-			out, err := md.c.Checkouts().Create(ctx, "checkout-"+md.name, billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: lines})
+			out, err := md.c.Checkouts().Create(ctx, billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: lines}, openrails.WithIdempotencyKey("checkout-"+md.name))
 			if err == nil {
 				sessions[md.name] = out.ID
 			}
@@ -305,7 +307,7 @@ func TestClientModes(t *testing.T) {
 		alike(t, a, false, func(md clientMode) (any, error) { return md.c.Checkouts().Get(ctx, sessions["embedded"]) })
 		invoices := map[string]billing.InvoiceID{}
 		alike(t, a, true, func(md clientMode) (any, error) {
-			out, err := md.c.Invoices().Create(ctx, "invoice-"+md.name, billing.CreateInvoiceParams{CustomerID: customer, Lines: lines})
+			out, err := md.c.Invoices().Create(ctx, billing.CreateInvoiceParams{CustomerID: customer, Lines: lines}, openrails.WithIdempotencyKey("invoice-"+md.name))
 			if err == nil {
 				invoices[md.name] = out.ID
 			}
@@ -316,19 +318,19 @@ func TestClientModes(t *testing.T) {
 		// Payments.
 		alike(t, a, false, func(md clientMode) (any, error) { return md.c.Payments().Get(ctx, payment) })
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Payments().Refund(ctx, "refund-"+md.name, payment, billing.RefundPaymentParams{Amount: 1_000_000, Reason: "mode check"})
+			return md.c.Payments().Refund(ctx, payment, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "mode check"}, openrails.WithIdempotencyKey("refund-"+md.name))
 		})
 
 		// Charges.
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "rent-" + md.name, CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
+			return md.c.UsageSessions().Start(ctx, billing.StartUsageSessionParams{Reference: "rent-" + md.name, CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
 		})
-		alike(t, a, false, func(md clientMode) (any, error) { return md.c.Charges().Get(ctx, "rent-embedded") })
+		alike(t, a, false, func(md clientMode) (any, error) { return md.c.UsageSessions().Get(ctx, "rent-embedded") })
 		alike(t, a, false, func(md clientMode) (any, error) {
-			return collect(t, md.c.Charges().List(ctx, billing.RunningChargeListParams{CustomerID: customer})), nil
+			return collect(t, md.c.UsageSessions().List(ctx, billing.UsageSessionListParams{CustomerID: customer})), nil
 		})
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Charges().Stop(ctx, "rent-"+md.name, billing.StopRunningChargeParams{})
+			return md.c.UsageSessions().Stop(ctx, "rent-"+md.name, billing.StopUsageSessionParams{})
 		})
 
 		// Merchant configuration and events.
@@ -415,24 +417,26 @@ func TestClientModes(t *testing.T) {
 			return firstErr(c.Uncached().Catalog().ListPrices(ctx, billing.PriceListParams{Kind: "bogus"}))
 		})
 		refusedAlike(t, a, billing.CodeInvalidParam, func(c *openrails.Client) error {
-			_, err := c.Access().Check(ctx, billing.CheckEntitlementsParams{Entitlements: []string{"modes"}})
+			_, err := c.Entitlements().Check(ctx, billing.CheckEntitlementsParams{Entitlements: []string{"modes"}})
 			return err
 		})
 		refusedAlike(t, a, billing.CodeInvalidParam, func(c *openrails.Client) error {
-			_, err := c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes"}, At: a.clock.Now().Add(time.Hour), Tenure: true})
+			_, err := c.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes"}, At: a.clock.Now().Add(time.Hour), Tenure: true})
 			return err
 		})
 		refusedAlike(t, a, billing.CodeIdempotencyKeyRequired, func(c *openrails.Client) error {
-			_, err := c.Access().Grant(ctx, "", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: m.product}})
+			_, err := c.Entitlements().Grant(ctx, []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: m.product}})
 			return err
 		})
 		refusedAlike(t, a, billing.CodeInvalidParam, func(c *openrails.Client) error {
-			return c.Access().Revoke(ctx, billing.ProductAccessID(uuid.New()), billing.RevokeProductAccessParams{})
+			_, err := c.Entitlements().Revoke(ctx, billing.EntitlementGrantID(uuid.New()), billing.RevokeEntitlementGrantParams{})
+			return err
 		})
 		refusedAlike(t, a, billing.CodeResourceNotFound, func(c *openrails.Client) error {
-			return c.Access().Revoke(ctx, billing.ProductAccessID(uuid.New()), billing.RevokeProductAccessParams{Reason: "none"})
+			_, err := c.Entitlements().Revoke(ctx, billing.EntitlementGrantID(uuid.New()), billing.RevokeEntitlementGrantParams{Reason: "none"})
+			return err
 		})
-		refusedAlike(t, a, billing.CodeCustomerNotFound, func(c *openrails.Client) error {
+		refusedAlike(t, a, billing.CodeResourceNotFound, func(c *openrails.Client) error {
 			_, err := c.Customers().Get(ctx, unknown)
 			return err
 		})
@@ -443,16 +447,16 @@ func TestClientModes(t *testing.T) {
 			_, err := c.Customers().Credit(ctx, nil)
 			return err
 		})
-		refusedAlike(t, a, billing.CodeSubscriptionNotFound, func(c *openrails.Client) error {
+		refusedAlike(t, a, billing.CodeResourceNotFound, func(c *openrails.Client) error {
 			_, err := c.Subscriptions().Get(ctx, billing.SubscriptionID(uuid.New()))
 			return err
 		})
 		refusedAlike(t, a, billing.CodeIdempotencyKeyRequired, func(c *openrails.Client) error {
-			_, err := c.Checkouts().Create(ctx, "", billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: m.pack}}})
+			_, err := c.Checkouts().Create(ctx, billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: m.pack}}})
 			return err
 		})
 		refusedAlike(t, a, billing.CodeInvalidParam, func(c *openrails.Client) error {
-			_, err := c.Checkouts().Create(ctx, "4242424242424242", billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: m.pack}}})
+			_, err := c.Checkouts().Create(ctx, billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: m.pack}}}, openrails.WithIdempotencyKey("4242424242424242"))
 			return err
 		})
 		refusedAlike(t, a, billing.CodeResourceNotFound, func(c *openrails.Client) error {
@@ -460,7 +464,7 @@ func TestClientModes(t *testing.T) {
 			return err
 		})
 		refusedAlike(t, a, billing.CodeIdempotencyKeyRequired, func(c *openrails.Client) error {
-			_, err := c.Invoices().Create(ctx, " ", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: m.pack}}})
+			_, err := c.Invoices().Create(ctx, billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: m.pack}}}, openrails.WithIdempotencyKey(" "))
 			return err
 		})
 		refusedAlike(t, a, billing.CodeResourceNotFound, func(c *openrails.Client) error {
@@ -472,15 +476,15 @@ func TestClientModes(t *testing.T) {
 			return err
 		})
 		refusedAlike(t, a, billing.CodeInvalidParam, func(c *openrails.Client) error {
-			_, err := c.Payments().Refund(ctx, "both", billing.PaymentID(uuid.New()), billing.RefundPaymentParams{Full: true, Amount: 1})
+			_, err := c.Payments().Refund(ctx, billing.PaymentID(uuid.New()), billing.RefundPaymentParams{Full: true, Amount: catalog.Decimal("1")}, openrails.WithIdempotencyKey("both"))
 			return err
 		})
 		refusedAlike(t, a, billing.CodeIdempotencyKeyRequired, func(c *openrails.Client) error {
-			_, err := c.Payments().Refund(ctx, "", billing.PaymentID(uuid.New()), billing.RefundPaymentParams{Full: true})
+			_, err := c.Payments().Refund(ctx, billing.PaymentID(uuid.New()), billing.RefundPaymentParams{Full: true})
 			return err
 		})
-		refusedAlike(t, a, billing.CodeRunningChargeNotFound, func(c *openrails.Client) error {
-			_, err := c.Charges().Get(ctx, "never-started")
+		refusedAlike(t, a, billing.CodeResourceNotFound, func(c *openrails.Client) error {
+			_, err := c.UsageSessions().Get(ctx, "never-started")
 			return err
 		})
 		refusedAlike(t, a, billing.CodeAsOfRequired, func(c *openrails.Client) error {
@@ -504,27 +508,27 @@ func TestClientModes(t *testing.T) {
 		for _, order := range [][2]*openrails.Client{{a.alpha, a.alphaRemote}, {a.alphaRemote, a.alpha}} {
 			first, then := order[0], order[1]
 			key := fmt.Sprintf("replay-%p", first)
-			made, err := first.Invoices().Create(ctx, key, billing.CreateInvoiceParams{CustomerID: customer, Lines: lines})
+			made, err := first.Invoices().Create(ctx, billing.CreateInvoiceParams{CustomerID: customer, Lines: lines}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
-			again, err := then.Invoices().Create(ctx, key, billing.CreateInvoiceParams{CustomerID: customer, Lines: lines})
+			again, err := then.Invoices().Create(ctx, billing.CreateInvoiceParams{CustomerID: customer, Lines: lines}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
 			require.Equal(t, made.ID, again.ID, "the invoice its key made")
-			session, err := first.Checkouts().Create(ctx, key, billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: lines})
+			session, err := first.Checkouts().Create(ctx, billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: lines}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
-			replayed, err := then.Checkouts().Create(ctx, key, billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: lines})
+			replayed, err := then.Checkouts().Create(ctx, billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: lines}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
 			require.Equal(t, session.ID, replayed.ID, "the checkout its key made")
-			grants, err := first.Access().Grant(ctx, key, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(1)}})
+			grants, err := first.Entitlements().Grant(ctx, []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(1)}}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
-			regranted, err := then.Access().Grant(ctx, key, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(1)}})
+			regranted, err := then.Entitlements().Grant(ctx, []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(1)}}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
 			require.Equal(t, grants[0].ID, regranted[0].ID, "the grant its key made")
-			refund, err := first.Payments().Refund(ctx, key, payment, billing.RefundPaymentParams{Amount: 500_000, Reason: "replay"})
+			refund, err := first.Payments().Refund(ctx, payment, billing.RefundPaymentParams{Amount: decUSD(500_000), Reason: "replay"}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
-			refunded, err := then.Payments().Refund(ctx, key, payment, billing.RefundPaymentParams{Amount: 500_000, Reason: "replay"})
+			refunded, err := then.Payments().Refund(ctx, payment, billing.RefundPaymentParams{Amount: decUSD(500_000), Reason: "replay"}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
 			require.Equal(t, refund.ID, refunded.ID, "the refund its key made")
-			_, err = then.Payments().Refund(ctx, key, payment, billing.RefundPaymentParams{Amount: 600_000, Reason: "replay"})
+			_, err = then.Payments().Refund(ctx, payment, billing.RefundPaymentParams{Amount: decUSD(600_000), Reason: "replay"}, openrails.WithIdempotencyKey(key))
 			requireCode(t, err, billing.CodeIdempotencyKeyReused)
 		}
 	})
@@ -559,7 +563,7 @@ func TestClientModes(t *testing.T) {
 		require.True(t, vote(gates["remote"], "vote-5").Allowed(), "a released vote comes back")
 		require.NoError(t, first.Capture(ctx, nil), "a strict ticket is already taken: Capture confirms it")
 		for _, md := range clientModes(a) {
-			_, err := gates[md.name].Admit(ctx, billing.AdmitParams{RequestID: "priced", CustomerID: customer, Strict: true, EstimatedAmount: 1})
+			_, err := gates[md.name].Admit(ctx, billing.AdmitParams{RequestID: "priced", CustomerID: customer, Strict: true, EstimatedAmount: catalog.Decimal("1")})
 			requireCode(t, err, billing.CodeInvalidParam)
 		}
 	})
@@ -574,30 +578,36 @@ func TestClientModes(t *testing.T) {
 		_, err := a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status = 'unverified', unverified_reason = 'unconfirmed' WHERE merchant_id = $1 AND id = $2",
 			a.alpha.MerchantID().UUID(), unconfirmed.UUID())
 		require.NoError(t, err)
-		require.NoError(t, a.alpha.Customers().Delete(ctx, customer), "in process: the host's own account deletion")
+		{
+			_, err := a.alpha.Customers().Delete(ctx, customer)
+			require.NoError(t, err, "in process: the host's own account deletion")
+		}
 		for _, id := range []billing.SubscriptionID{sub, unconfirmed} {
 			ended, err := a.alpha.Subscriptions().Get(ctx, id)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionCanceled, ended.Status, "the account's subscriptions end with it, the unverified one too")
 		}
-		check, err := a.alpha.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "extra"}})
+		check, err := a.alpha.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "extra"}})
 		require.NoError(t, err)
 		require.False(t, check.Entitlements["modes"] || check.Entitlements["extra"], "its access ended now")
 		require.NotEmpty(t, collect(t, a.alpha.Subscriptions().List(ctx, billing.SubscriptionListParams{CustomerID: customer})), "its billing stays")
-		require.NoError(t, a.alpha.Customers().Delete(ctx, customer), "deleting again changes nothing")
+		{
+			_, err := a.alpha.Customers().Delete(ctx, customer)
+			require.NoError(t, err, "deleting again changes nothing")
+		}
 	})
 
 	t.Run("OR-J63-S06/a-withtx-charge-commits-with-the-hosts-transaction-and-nothing-else-runs-on-it", func(t *testing.T) {
 		w := newWorld(t)
 		ctx := t.Context()
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "withtx"}})
+		_, err := w.alpha.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(10_000_000), Source: "critical", SourceID: "withtx"}})
 		require.NoError(t, err)
-		start := billing.StartRunningChargeParams{Reference: "in-tx", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600}
+		start := billing.StartUsageSessionParams{Reference: "in-tx", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
 		tx, err := w.pool.Begin(ctx)
 		require.NoError(t, err)
 		host := withTx(t, w.alpha, tx)
-		_, err = host.Charges().Start(ctx, start)
+		_, err = host.UsageSessions().Start(ctx, start)
 		require.NoError(t, err)
 		_, err = host.Customers().Get(ctx, customer)
 		require.ErrorContains(t, err, "WithTx")
@@ -605,16 +615,16 @@ func TestClientModes(t *testing.T) {
 		require.ErrorContains(t, err, "WithTx", "a cached read too")
 		require.ErrorContains(t, firstErr(host.Catalog().ListProducts(ctx, billing.ProductListParams{Keys: []string{"modes-plan"}})), "WithTx", "and a batched catalog read")
 		require.NoError(t, tx.Rollback(ctx))
-		_, err = w.alpha.Charges().Get(ctx, "in-tx")
-		requireCode(t, err, billing.CodeRunningChargeNotFound)
+		_, err = w.alpha.UsageSessions().Get(ctx, "in-tx")
+		requireCode(t, err, billing.CodeResourceNotFound)
 		require.NoError(t, pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
-			_, err := withTx(t, w.alpha, tx).Charges().Start(ctx, start)
+			_, err := withTx(t, w.alpha, tx).UsageSessions().Start(ctx, start)
 			return err
 		}))
-		charge, err := w.alpha.Charges().Get(ctx, "in-tx")
+		charge, err := w.alpha.UsageSessions().Get(ctx, "in-tx")
 		require.NoError(t, err)
 		require.Equal(t, "in-tx", charge.Reference)
-		_, err = w.alpha.WithTx(nil)
+		_, err = embedded.WithTx(w.alpha, nil)
 		require.Error(t, err)
 	})
 
@@ -624,16 +634,16 @@ func TestClientModes(t *testing.T) {
 		m.subscribe(t, "tenure-plan")
 		a.clock.Advance(3 * time.Hour)
 		for _, md := range clientModes(a) {
-			check, err := md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "absent"}, Tenure: true})
+			check, err := md.c.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "absent"}, Tenure: true})
 			require.NoError(t, err)
 			route, err := invoke[*billing.AccessTenure](ctx, md.c, "GetAccessTenure", customer, billing.GetAccessTenureParams{Entitlements: []string{"modes", "absent"}})
 			require.NoError(t, err)
 			require.Equal(t, route.Seconds, check.Tenure, md.name)
 			require.GreaterOrEqual(t, check.Tenure["modes"], int64(3*3600))
-			plain, err := md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes"}})
+			plain, err := md.c.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes"}})
 			require.NoError(t, err)
 			require.Nil(t, plain.Tenure, "tenure only when asked")
-			prefixed, err := md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Prefixes: []string{"mod"}, Tenure: true})
+			prefixed, err := md.c.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Prefixes: []string{"mod"}, Tenure: true})
 			require.NoError(t, err, "a prefix check may ask for tenure: %s", md.name)
 			require.Equal(t, map[string]int64{}, prefixed.Tenure, "of each requested key: none")
 		}
@@ -642,7 +652,7 @@ func TestClientModes(t *testing.T) {
 	t.Run("OR-J63-S08/a-withtx-call-needs-no-connection-but-the-hosts-transaction", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "one-connection"}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(10_000_000), Source: "critical", SourceID: "one-connection"}})
 		require.NoError(t, err)
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
@@ -657,17 +667,17 @@ func TestClientModes(t *testing.T) {
 			held = append(held, conn)
 		}
 		host := withTx(t, w.alpha, tx)
-		_, err = host.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "one-connection", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
+		_, err = host.UsageSessions().Start(ctx, billing.StartUsageSessionParams{Reference: "one-connection", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
 		require.NoError(t, err)
-		_, err = host.Charges().Stop(ctx, "one-connection", billing.StopRunningChargeParams{})
+		_, err = host.UsageSessions().Stop(ctx, "one-connection", billing.StopUsageSessionParams{})
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit(ctx))
 		for _, conn := range held {
 			conn.Release()
 		}
-		charge, err := w.alpha.Charges().Get(t.Context(), "one-connection")
+		charge, err := w.alpha.UsageSessions().Get(t.Context(), "one-connection")
 		require.NoError(t, err)
-		require.Equal(t, billing.RunningChargeStopped, charge.State)
+		require.Equal(t, billing.UsageSessionStopped, charge.Status)
 	})
 
 	t.Run("OR-J63-S09/a-deletion-whose-cancels-cannot-all-run-changes-nothing", func(t *testing.T) {
@@ -675,14 +685,14 @@ func TestClientModes(t *testing.T) {
 		a, ctx, customer := m.a, t.Context(), m.customer
 		plan, extra := m.subscribe(t, "two-plan"), m.subscribeTo(t, "two-extra", m.extra)
 		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(1) })
-		err := a.alpha.Customers().Delete(ctx, customer)
+		_, err := a.alpha.Customers().Delete(ctx, customer)
 		requireCode(t, err, billing.CodeRateLimitExceeded)
 		for _, id := range []billing.SubscriptionID{plan, extra} {
 			sub, err := a.alpha.Subscriptions().Get(ctx, id)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionActive, sub.Status, "one cancel the limit refuses leaves both subscriptions live")
 		}
-		check, err := a.alpha.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "extra"}})
+		check, err := a.alpha.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "extra"}})
 		require.NoError(t, err)
 		require.True(t, check.Entitlements["modes"] && check.Entitlements["extra"], "and its access")
 	})
@@ -703,27 +713,27 @@ func TestClientModes(t *testing.T) {
 		}
 		// Over HTTP the controls need a person's credential: the console's.
 		person := a.remote(t, a.alpha.MerchantID(), a.aliceToken)
-		_, err := a.alphaRemote.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesReadOnly), Reason: "an API key"})
+		_, err := a.alphaRemote.Merchant().UpdateControls(ctx, ops.UpdateMerchantControlsParams{Writes: catalog.Value(ops.ProviderWritesReadOnly), Reason: "an API key"})
 		requireCode(t, err, billing.CodePersonRequired)
 		for _, md := range []struct {
 			name            string
 			controls, staff *openrails.Client
 		}{{"embedded", a.alpha, a.alpha}, {"remote", person, a.alphaRemote}} {
-			held, err := md.controls.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesReadOnly), Reason: "review " + md.name})
+			held, err := md.controls.Merchant().UpdateControls(ctx, ops.UpdateMerchantControlsParams{Writes: catalog.Value(ops.ProviderWritesReadOnly), Reason: "review " + md.name})
 			require.NoError(t, err, md.name)
-			require.Equal(t, billing.ProviderWritesReadOnly, held.Writes)
+			require.Equal(t, ops.ProviderWritesReadOnly, held.Writes)
 			read, err := md.controls.Merchant().GetControls(ctx)
 			require.NoError(t, err)
-			require.Equal(t, billing.ProviderWritesReadOnly, read.Writes, "read back at once")
+			require.Equal(t, ops.ProviderWritesReadOnly, read.Writes, "read back at once")
 			require.Equal(t, "review "+md.name, *read.Reason)
 			before := refunds()
-			_, err = md.staff.Payments().Refund(ctx, "parked-"+md.name, payment, billing.RefundPaymentParams{Amount: 1_000_000, Reason: "controls"})
+			_, err = md.staff.Payments().Refund(ctx, payment, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "controls"}, openrails.WithIdempotencyKey("parked-"+md.name))
 			require.NoError(t, err, "accepted: it waits on the writes")
 			settleOperations(t, m.fleet)
 			require.Equal(t, before, refunds(), "readonly: nothing reaches the provider")
-			raised, err := md.controls.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesFull), Reason: "review done " + md.name})
+			raised, err := md.controls.Merchant().UpdateControls(ctx, ops.UpdateMerchantControlsParams{Writes: catalog.Value(ops.ProviderWritesFull), Reason: "review done " + md.name})
 			require.NoError(t, err)
-			require.Equal(t, billing.ProviderWritesFull, raised.Writes)
+			require.Equal(t, ops.ProviderWritesFull, raised.Writes)
 			eventually(t, func() bool { return refunds() == before+1 }, 20*time.Second, 50*time.Millisecond, "full: the parked refund runs (%s)", md.name)
 		}
 	})

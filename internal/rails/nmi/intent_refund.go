@@ -20,7 +20,7 @@ import (
 // rail state: the stamped provenance account when present, else the
 // merchant's pull scope. ok=false = no declared NMI account; err = declared
 // but not armable (fail closed: the caller parks, never charges).
-func resolveIntentClient(ctx context.Context, r NMIClientResolver, intent gen.BillingProviderIntent) (*nmiint.NMIClient, bool, error) {
+func resolveIntentClient(ctx context.Context, r NMIClientResolver, intent gen.BillingAction) (*nmiint.NMIClient, bool, error) {
 	if r == nil {
 		return nil, false, errors.New("nmi client resolver is not configured")
 	}
@@ -55,7 +55,7 @@ func NewRefundAdapter(d *db.DB, resolver NMIClientResolver, clock clockwork.Cloc
 func (*refundAdapter) Rail() string                { return string(models.RailNMI) }
 func (*refundAdapter) KeepRelevantAfterSend() bool { return false }
 
-func (a *refundAdapter) BeforeFence(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload) (any, *intents.Outcome) {
+func (a *refundAdapter) BeforeFence(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload) (any, *intents.Outcome) {
 	client, ok, err := resolveIntentClient(ctx, a.Resolver, intent)
 	if err != nil {
 		out := intents.BeforeEffect(intents.ParkedOn("nmi rail not armable (fail closed): "+err.Error(), err))
@@ -90,7 +90,7 @@ func (a *refundAdapter) BeforeFence(ctx context.Context, intent gen.BillingProvi
 	return client, nil
 }
 
-func (a *refundAdapter) Send(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, fence intents.SendFence, prepared any) intents.Outcome {
+func (a *refundAdapter) Send(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, fence intents.SendFence, prepared any) intents.Outcome {
 	if !fence.First {
 		// Another claim fenced it: that claim's send is read back, not repeated.
 		return a.RecoverReceipt(ctx, intent, p)
@@ -139,7 +139,7 @@ func (a *refundAdapter) Send(ctx context.Context, intent gen.BillingProviderInte
 // Verify resumes known successful responses. NMI does not expose a caller
 // operation key on refund actions: matching an amount can select an earlier
 // partial refund, and absence in a read cannot prove a lost request never landed.
-func (a *refundAdapter) Verify(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload) intents.Outcome {
+func (a *refundAdapter) Verify(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload) intents.Outcome {
 	return a.RecoverReceipt(ctx, intent, p)
 }
 
@@ -147,7 +147,7 @@ func (a *refundAdapter) Verify(ctx context.Context, intent gen.BillingProviderIn
 // an operator-attested release when NMI shows no unrecorded refunds of that sale
 // and RefundReleaseWait has passed since its send.
 // It never re-sends the refund.
-func (a *refundAdapter) Resolve(ctx context.Context, intent gen.BillingProviderIntent, p intents.RefundPayload, resolution intents.Resolution) (intents.Outcome, error) {
+func (a *refundAdapter) Resolve(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, resolution intents.Resolution) (intents.Outcome, error) {
 	ref, err := a.KnownReceipt(ctx, intent, p)
 	if err != nil {
 		return intents.Outcome{}, err

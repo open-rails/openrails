@@ -169,35 +169,20 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		if err != nil {
 			return nil, err
 		}
-		scope, err := scoped.allowanceScope(ctx)
+		units, err := scoped.merchantUnits(ctx)
 		if err != nil {
 			return nil, err
 		}
-		out.plan, err = planCatalogApplication(params, live, scoped.rt.EventStore != nil, scope)
+		out.plan, err = planCatalogApplication(params, live, scoped.rt.EventStore != nil, units)
 		if err != nil {
 			return nil, err
 		}
 		if err := scoped.refuseUsageCatalog(params); err != nil {
 			return nil, err
 		}
-		if err := scoped.checkCatalogUnits(ctx, params); err != nil {
-			return nil, err
-		}
 		params = out.plan.document
 		if accounts, err = merchants.Of(scoped.catalogDatabase()).PSPScopes(ctx, mid); err != nil {
 			return nil, err
-		}
-		// A unit's list price in a currency is one live pay-any-amount
-		// product: the stored ones this document does not declare, then its
-		// own in key order, archived ones holding none.
-		listPrices, err := storedListPrices(ctx, q, mid.UUID())
-		if err != nil {
-			return nil, err
-		}
-		for k, holder := range listPrices {
-			if _, declared := params.Products[holder]; declared {
-				delete(listPrices, k)
-			}
 		}
 		for _, productKey := range slices.Sorted(maps.Keys(params.Products)) {
 			declared := params.Products[productKey]
@@ -213,13 +198,6 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 				product.CreditGrant = &declared.CreditGrant.Value
 			}
 			credit, err := normalizeCreditGrant(product.CreditGrant)
-			if k, ok := listPriceKey(credit); ok && err == nil && !declared.Archived.Value {
-				if holder, taken := listPrices[k]; taken && holder != productKey {
-					err = listPriceTaken(k, holder)
-				} else {
-					listPrices[k] = productKey
-				}
-			}
 			if isRefusal(err) {
 				out.fail(productKey, "", err)
 				for _, key := range slices.Sorted(maps.Keys(declared.Prices)) {
@@ -258,6 +236,19 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 					solanaChecks = append(solanaChecks, *check)
 				}
 			}
+			var storedCredit *models.CreditGrant
+			if len(declared.ProviderPrices) > 0 && product.CreditGrant != nil {
+				storedCredit, err = scoped.storedCreditGrant(ctx, product.CreditGrant)
+				if isRefusal(err) {
+					for _, key := range slices.Sorted(maps.Keys(declared.ProviderPrices)) {
+						out.fail(productKey, key, err)
+					}
+					continue
+				}
+				if err != nil {
+					return nil, err
+				}
+			}
 			for _, priceKey := range slices.Sorted(maps.Keys(declared.ProviderPrices)) {
 				var current *models.Price
 				if versions := byKey[priceKey]; len(versions) > 0 {
@@ -273,7 +264,7 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 						return nil, err
 					}
 				}
-				providerChecks = append(providerChecks, providerPriceCheck{product: &models.Product{ID: product.ID.UUID(), Key: product.Key, Archived: product.Archived}, key: priceKey, decl: declared.ProviderPrices[priceKey], current: current})
+				providerChecks = append(providerChecks, providerPriceCheck{product: &models.Product{ID: product.ID.UUID(), Key: product.Key, Archived: product.Archived, CreditGrant: storedCredit}, key: priceKey, decl: declared.ProviderPrices[priceKey], current: current})
 			}
 		}
 		return out, nil
@@ -323,17 +314,21 @@ func (s *Service) preparePrice(ctx context.Context, out *catalogApplicationPrepa
 	if prior := byKey[key]; len(prior) > 0 && prior[0].Provider != nil {
 		return nil, apperr.Invalidf("price key %q of product %q is a provider price: declare it under provider_prices", key, product.Key)
 	}
-	current, request, err := catalogApplicationPriceRequest(product, key, decl, byKey, byID)
+	reg, err := s.registryFor(ctx, string(decl.Currency.Value))
 	if err != nil {
 		return nil, err
 	}
-	if err := validateCatalogPriceTerms(request); err != nil {
+	current, request, err := catalogApplicationPriceRequest(reg, product, key, decl, byKey, byID)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCatalogPriceTerms(reg, &request); err != nil {
 		return nil, err
 	}
 	if request.Metered != nil {
 		return nil, nil
 	}
-	if err := validateCreditPrice(product.CreditGrant, request); err != nil {
+	if err := validateCreditPrice(wireCreditSale(product.CreditGrant), request); err != nil {
 		return nil, err
 	}
 	links := map[string]map[string]string{}
@@ -352,10 +347,13 @@ func (s *Service) preparePrice(ctx context.Context, out *catalogApplicationPrepa
 		}
 		return nil, nil
 	}
-	if why := sellViaRefusal(request, accounts); why != "" {
+	if why := sellViaRefusal(request, accounts, product.CreditGrant != nil); why != "" {
 		return nil, apperr.Invalidf("it cannot sell: %s", why)
 	}
 	if request.BillingIntervalHours == nil || !sellsVia(methods, catalogwire.SellViaSolana) || solanaPSP(accounts) == nil {
+		return nil, nil
+	}
+	if product.CreditGrant != nil && !railreg.SupportsRecurringCreditGrant(models.RailSolana) {
 		return nil, nil
 	}
 	if why := solanaPlanRefusal(request); why != "" {
@@ -418,17 +416,18 @@ func sellsVia(methods []catalogwire.SellVia, method catalogwire.SellVia) bool {
 // sellViaRefusal is why a price of ours restricted to some methods cannot
 // sell through any of them, "" when one can. Unrestricted prices sell through
 // whatever the merchant arms.
-func sellViaRefusal(req billing.CreatePriceParams, accounts []merchants.PSPScope) string {
+func sellViaRefusal(req billing.CreatePriceParams, accounts []merchants.PSPScope, hasCreditGrant bool) string {
 	if len(req.SellVia) == 0 {
 		return ""
 	}
 	recurring := req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil
+	recurringCredit := recurring && hasCreditGrant
 	var why []string
 	if slices.Contains(req.SellVia, catalogwire.SellViaCard) {
 		card := false
 		for _, a := range accounts {
 			rail := models.Rail(a.Rail)
-			if !a.Archived && a.Declared && !a.Superseded && railreg.SellsOnLocalTerms(rail) && railreg.CanSellNew(rail, recurring) && moneyutil.RequireFiatCurrency(string(req.Currency)) == nil {
+			if !a.Archived && a.Declared && !a.Superseded && railreg.SellsOnLocalTerms(rail) && railreg.CanSellNew(rail, recurring) && (!recurringCredit || railreg.SupportsRecurringCreditGrant(rail)) && moneyutil.RequireFiatCurrency(string(req.Currency)) == nil {
 				card = true
 			}
 		}
@@ -438,7 +437,9 @@ func sellViaRefusal(req billing.CreatePriceParams, accounts []merchants.PSPScope
 		why = append(why, "no card PSP of the merchant can sell it")
 	}
 	if slices.Contains(req.SellVia, catalogwire.SellViaSolana) {
-		if solanaPSP(accounts) == nil {
+		if recurringCredit && !railreg.SupportsRecurringCreditGrant(models.RailSolana) {
+			why = append(why, "recurring credit_grant prices cannot sell on Solana")
+		} else if solanaPSP(accounts) == nil {
 			why = append(why, "the merchant declares no Solana PSP")
 		} else {
 			return ""
@@ -451,7 +452,15 @@ func sellViaRefusal(req billing.CreatePriceParams, accounts []merchants.PSPScope
 // version's with its terms, else the new terms' id.
 func (s *Service) catalogPriceStorageID(ctx context.Context, productID billing.ProductID, req billing.CreatePriceParams, current *billing.Price) (uuid.UUID, error) {
 	if current == nil {
-		return newPriceID(productID.UUID(), req.Key, req), nil
+		reg, err := s.registryFor(ctx, string(req.Currency))
+		if err != nil {
+			return uuid.Nil, err
+		}
+		terms, err := storedTerms(reg, req)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return terms.id(productID.UUID(), req.Key), nil
 	}
 	prices, err := s.requirePriceService()
 	if err != nil {

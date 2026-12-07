@@ -2,7 +2,6 @@ package subscriptions
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -35,7 +34,7 @@ import (
 // Sentinel errors for subscription operations. The typed ones carry the
 // status and wire code handlers answer with.
 var (
-	ErrSubscriptionNotFound  = apperr.New(http.StatusNotFound, billing.CodeSubscriptionNotFound, "subscription not found")
+	ErrSubscriptionNotFound  = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "subscription not found").WithParam("subscription")
 	ErrSubscriptionNotActive = apperr.New(http.StatusConflict, billing.CodeSubscriptionNotActive, "subscription is not active")
 	// ErrCancelUnsupportedOnRail refuses a server-side cancel on a rail that has
 	// no cancel operation.
@@ -113,30 +112,6 @@ func (r *CustomerSubscriptionResponse) EvaluationTime() time.Time {
 	return time.Now().UTC() //openrails:clock default when no clock is supplied
 }
 
-// GetCustomerSubscription retrieves a customer's current subscription with enriched data.
-func (s *CustomerSubscriptionService) GetCustomerSubscription(ctx context.Context, userID string) (*CustomerSubscriptionResponse, error) {
-	subscription, err := s.SubscriptionRepo.GetActiveSubscription(ctx, userID)
-	switch {
-	case err == nil:
-		resp := &CustomerSubscriptionResponse{Subscription: subscription}
-		if err := s.enrichSubscriptionResponses(ctx, []*CustomerSubscriptionResponse{resp}); err != nil {
-			return nil, err
-		}
-		return resp, nil
-	case db.IsNotFound(err):
-		access, accessErr := s.activeProductAccess(ctx, userID)
-		if accessErr != nil {
-			return nil, accessErr
-		}
-		if access != nil {
-			return &CustomerSubscriptionResponse{Access: access}, nil
-		}
-		return nil, sql.ErrNoRows
-	default:
-		return nil, fmt.Errorf("failed to get subscription: %w", err)
-	}
-}
-
 // GetCustomerSubscriptionByID retrieves a subscription by ID with ownership verification and enriched data
 func (s *CustomerSubscriptionService) GetCustomerSubscriptionByID(ctx context.Context, userID string, subscriptionID uuid.UUID) (*CustomerSubscriptionResponse, error) {
 	subscription, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
@@ -200,7 +175,11 @@ func (s *CustomerSubscriptionService) enrichSubscriptionResponses(ctx context.Co
 		applySubscriptionAccess(responses, active)
 	}
 	if s.SubscriptionRepo != nil && s.SubscriptionRepo.Database() != nil {
-		if err := LoadScheduledChanges(ctx, s.SubscriptionRepo.Database(), subscriptionsOf(responses)); err != nil {
+		subModels := subscriptionsOf(responses)
+		if err := LoadScheduledChanges(ctx, s.SubscriptionRepo.Database(), subModels); err != nil {
+			return err
+		}
+		if err := LoadSubscriptionItems(ctx, s.SubscriptionRepo.Database(), subModels); err != nil {
 			return err
 		}
 	}
@@ -268,7 +247,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 	if customer, _ := billing.ParseCustomerID(userID); customer.IsZero() || subscription.CustomerID != customer.UUID() {
 		return ErrSubscriptionNotFound
 	}
-	if !providerCancellable(subscription.Status) {
+	if !providerCancellable(subscription.Status) || subscription.CancelAtPeriodEnd {
 		return ErrSubscriptionNotActive
 	}
 
@@ -364,7 +343,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		if err != nil {
 			return fmt.Errorf("lock subscription: %w", err)
 		}
-		if !providerCancellable(locked.Status) {
+		if !providerCancellable(locked.Status) || locked.CancelAtPeriodEnd {
 			return ErrSubscriptionNotActive
 		}
 		endsNow := stripeStop && CancelModeFor(locked, now) == CancelModeDestructive
@@ -373,6 +352,16 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		}
 		locked.SetCancelReason(reason)
 		locked.DeletionScheduledAt = subscription.DeletionScheduledAt
+		if err := dropPendingChange(ctx, txdb, locked, now); err != nil {
+			return fmt.Errorf("failed to clear pending change: %w", err)
+		}
+		if err := txdb.Gen(ctx).ClearPendingSubscriptionItems(ctx, gen.ClearPendingSubscriptionItemsParams{
+			MerchantID:     locked.MerchantID,
+			SubscriptionID: locked.ID,
+			UpdatedAt:      now,
+		}); err != nil {
+			return fmt.Errorf("failed to clear pending subscription items: %w", err)
+		}
 		if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, locked, now); err != nil {
 			return fmt.Errorf("failed to update subscription status: %w", err)
 		}
@@ -389,9 +378,19 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		if err := txEntSvc.RevokeSourcesForSubscription(ctx, subscription.CustomerID.String(), subscription.ID, models.AccessRevokeSuperseded, models.AccessSourceGrace); err != nil {
 			return fmt.Errorf("failed to bound subscription access windows: %w", err)
 		}
+		noticeType := models.NotificationSubscriptionEnded
+		noticeData := models.NotificationData{Reason: string(SubscriptionEndReasonUserCancel), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)}
+		if subscription.CancelAtPeriodEnd {
+			noticeType = models.NotificationSubscriptionCanceled
+			noticeData.AccessEnded = false
+			if subscription.CurrentPeriodEndsAt != nil {
+				at := subscription.CurrentPeriodEndsAt.UTC()
+				noticeData.EndedAt = &at
+			}
+		}
 		if err := CreateNotificationIfAbsent(ctx, txdb, &models.NotificationEvent{
-			ID: uuidutil.DerivedV7(now, subscription.ID, "cancel:user:"+now.UTC().Format(time.RFC3339Nano)), CustomerID: subscription.CustomerID, EventType: models.NotificationPremiumEnded, CreatedAt: now,
-			Data: billing.NotificationData{Reason: string(PremiumEndReasonUserCancel), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
+			ID: uuidutil.DerivedV7(now, subscription.ID, "cancel:user:"+now.UTC().Format(time.RFC3339Nano)), CustomerID: subscription.CustomerID, EventType: noticeType, CreatedAt: now,
+			Data: noticeData,
 		}); err != nil {
 			return fmt.Errorf("record cancellation notification: %w", err)
 		}
@@ -459,23 +458,6 @@ func windowAccess(window *models.ProductAccess) *billing.SubscriptionAccess {
 		}
 	}
 	return grant
-}
-
-// activeProductAccess is the customer's newest live window, when they hold a
-// product without a live subscription.
-func (s *CustomerSubscriptionService) activeProductAccess(ctx context.Context, userID string) (*billing.SubscriptionAccess, error) {
-	if s.EntitlementService == nil {
-		return nil, nil
-	}
-	customer, err := uuid.Parse(userID)
-	if err != nil {
-		return nil, err
-	}
-	window, err := s.EntitlementService.FirstLiveAccess(ctx, customer, s.now())
-	if err != nil || window == nil {
-		return nil, err
-	}
-	return windowAccess(window), nil
 }
 
 // NewCustomerSubscriptionService creates a new CustomerSubscriptionService

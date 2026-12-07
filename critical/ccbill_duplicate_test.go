@@ -23,7 +23,7 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 		alice := customerOf(a.alice)
 
 		// Alice opens a CCBill page for the membership.
-		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(decUSD(10_000_000)),
 			Payment: &billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		reservation := ccbillReservation(t, raw)
@@ -74,13 +74,13 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 		refunds := res.Done[0].Execution["refunds"].([]any)
 		require.Len(t, refunds, 1, "its sale")
 		require.Equal(t, "queued", refunds[0].(map[string]any)["refund"], "CCBill refunded it; its notice books it")
-		require.Equal(t, "10000000", refunds[0].(map[string]any)["amount"])
+		require.Equal(t, "10000000", refunds[0].(map[string]any)["amount"], "an action's execution is native units")
 		sent := dataLink.Refunds()
 		require.Len(t, sent, 1, "DataLink refunds the subscription's one charge, which cancels it")
 		require.Equal(t, "0778899001122334481", sent[0].SubscriptionID)
 		require.Equal(t, "10.00", sent[0].Amount)
-		require.Equal(t, 1, recoveryCount(t, a.world, "provider_intents", "intent_type = 'provider_cancel' AND rail = 'ccbill'"))
-		require.Equal(t, 1, recoveryCount(t, a.world, "provider_intents", "intent_type = 'refund' AND rail = 'ccbill' AND status = 'unknown_needs_verify'"), "CCBill shows it; its notice books it")
+		require.Equal(t, 1, recoveryCount(t, a.world, "actions", "intent_type = 'provider_cancel' AND rail = 'ccbill'"))
+		require.Equal(t, 1, recoveryCount(t, a.world, "actions", "intent_type = 'refund' AND rail = 'ccbill' AND status = 'unknown_needs_verify'"), "CCBill shows it; its notice books it")
 		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "transaction_id = '812233445566778851' AND refunded_payment_id IS NULL"))
 		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "refunded_payment_id IS NOT NULL AND status = 'pending'"), "its refund awaits CCBill's notice")
 

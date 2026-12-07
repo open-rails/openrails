@@ -74,6 +74,11 @@ const pspReadsPerRun = 1000
 // time; a larger run is a bootstrap's.
 const bootstrapRows = 100
 
+// unreadRetryCooldown is the minimum pause before ReadQueued re-probes a PSP
+// after a batch fails with ErrProviderUnread, preventing remaining due batches
+// from immediately re-running with wait=0 and failing in a tight loop.
+const unreadRetryCooldown = 5 * time.Minute
+
 // A PSPReader reads one PSP's subscriptions at its provider, as many to a
 // request as the provider allows. It writes nothing.
 type PSPReader interface {
@@ -275,9 +280,11 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 					backoff = &until
 					break groups
 				}
-				if errors.Is(err, errPSPUnread) {
-					// The provider could not be read: its rows wait out their
-					// backoff rather than fail one batch after another.
+				if errors.Is(err, ErrProviderUnread) {
+					// The provider could not be read: stop the pass rather than
+					// fail one batch after another, keeping any records already
+					// read by a partially settled batch.
+					roster = append(roster, read...)
 					unread = true
 					break groups
 				}
@@ -306,7 +313,11 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		case !errors.Is(err, pgx.ErrNoRows):
 			return err
 		}
-		if len(full) == 0 || unread {
+		if unread {
+			next = unreadNextDue(next, v.Clock.Now())
+			return nil
+		}
+		if len(full) == 0 {
 			return nil
 		}
 		if _, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); !errors.Is(err, pgx.ErrNoRows) {
@@ -481,15 +492,16 @@ const (
 	readCatchUp
 )
 
-// errPSPUnread is a decision read its provider did not answer: the batch's
-// rows wait out their backoff and the PSP's read is recorded failed.
-var errPSPUnread = errors.New("the provider could not be read")
+// ErrProviderUnread marks a provider-wide read failure (such as a failed
+// decision batch or a failed roster pull): the current batch defers and the
+// pass stops instead of hammering subsequent batches in a tight loop.
+var ErrProviderUnread = errors.New("the provider could not be read")
 
 // readBatch reads one batch of rows and settles each: a row its read settled
 // is deleted, one whose read failed is deferred with its error, the rest of
 // the batch settling without it. It answers the live records the batch read,
-// the terms a run accepts. A decision read its provider did not answer is
-// errPSPUnread.
+// the terms a run accepts. A decision or provider-wide read its provider did
+// not answer returns ErrProviderUnread.
 func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.SubscriptionLifecycleService, reader PSPReader, provider Provider, psp uuid.UUID, due []gen.ListDuePSPReadsRow, now time.Time, mode readMode) ([]RemoteSubscription, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -530,23 +542,32 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	} else {
 		reads, unread = reader.Verify(ctx, subs, now)
 	}
+	providerUnread := firstProviderUnread(unread, readErrs(reads)...)
 	var schedules map[string]string
 	var chargeErr error
 	if len(charges) > 0 {
-		schedules, chargeErr = reader.ChargeSchedules(ctx, slices.Compact(slices.Sorted(maps.Values(charges))))
+		if unread == nil && providerUnread == nil {
+			schedules, chargeErr = reader.ChargeSchedules(ctx, slices.Compact(slices.Sorted(maps.Values(charges))))
+			providerUnread = firstProviderUnread(chargeErr)
+		} else if providerUnread != nil {
+			chargeErr = providerUnread
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		// The job ended (a shutdown): no read failed, and its rows stay due.
 		return nil, err
 	}
-	for _, err := range append([]error{unread, chargeErr}, readErrs(reads)...) {
-		if _, ok := BackoffUntil(err); ok {
-			// Nothing of the batch is settled or deferred: its rows stay due.
-			return nil, err
-		}
+	if err := batchBackoffError(append([]error{unread, chargeErr}, readErrs(reads)...), func(err error) {
+		recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+	}); err != nil {
+		// Nothing of the batch is settled or deferred: its rows stay due.
+		return nil, err
 	}
 	if unread != nil {
 		return nil, v.unreadBatch(ctx, mid, psp, due, now, mode, unread)
+	}
+	if providerUnread != nil && allBatchUnread(subs, reads, charges, chargeErr) {
+		return nil, v.unreadBatch(ctx, mid, psp, due, now, mode, providerUnread)
 	}
 	failed := failures.New("subscriptions")
 	settled := map[uuid.UUID]bool{}
@@ -625,6 +646,9 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		}
 		for id, err := range undecided {
 			if _, ok := BackoffUntil(err); ok {
+				if isCredentialsRefused(err) {
+					recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+				}
 				return nil, err
 			}
 			delete(settled, id)
@@ -726,6 +750,10 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	if err := failed.Err(); err != nil {
 		v.Log.WarnContext(ctx, "psp reads: rows deferred", "psp_id", psp, logx.Err(err))
 	}
+	if providerUnread != nil {
+		recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, providerUnread)
+		return roster, providerUnread
+	}
 	// The provider answered: the queue's decision reads keep its known-through.
 	if mode == readVerify {
 		recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, nil)
@@ -734,7 +762,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 }
 
 // unreadBatch defers every row of a batch its provider did not answer, its
-// error kept on it, records the PSP's failed read and answers errPSPUnread.
+// error kept on it, records the PSP's failed read and answers ErrProviderUnread.
 func (v *Verifier) unreadBatch(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, due []gen.ListDuePSPReadsRow, now time.Time, mode readMode, cause error) error {
 	q := v.DB.Gen(ctx)
 	reason := truncate(cause.Error(), 400)
@@ -746,7 +774,49 @@ func (v *Verifier) unreadBatch(ctx context.Context, mid billing.MerchantID, psp 
 	}
 	v.Log.WarnContext(ctx, "psp reads: the provider could not be read; the batch waits", "psp_id", psp, "rows", len(due), "catch_up", mode == readCatchUp, logx.Err(cause))
 	recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, cause)
-	return fmt.Errorf("%w: %w", errPSPUnread, cause)
+	if errors.Is(cause, ErrProviderUnread) {
+		return cause
+	}
+	return fmt.Errorf("%w: %w", ErrProviderUnread, cause)
+}
+
+func unreadNextDue(next *time.Time, now time.Time) *time.Time {
+	if next == nil {
+		return nil
+	}
+	floor := now.Add(unreadRetryCooldown)
+	if next.Before(floor) {
+		return &floor
+	}
+	return next
+}
+
+func firstProviderUnread(first error, rest ...error) error {
+	if errors.Is(first, ErrProviderUnread) {
+		return first
+	}
+	for _, err := range rest {
+		if errors.Is(err, ErrProviderUnread) {
+			return err
+		}
+	}
+	return nil
+}
+
+func allBatchUnread(subs []*models.Subscription, reads map[uuid.UUID]*PSPRead, charges map[uuid.UUID]string, chargeErr error) bool {
+	if len(subs) == 0 && len(charges) == 0 {
+		return false
+	}
+	if len(charges) > 0 && chargeErr == nil {
+		return false
+	}
+	for _, sub := range subs {
+		r := reads[sub.ID]
+		if r == nil || r.Err == nil {
+			return false
+		}
+	}
+	return true
 }
 
 // readErrs are the reads' errors.
@@ -822,7 +892,7 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		}
 	}
 	var start *time.Time
-	if read.Terms != nil && read.Terms.StartedAt != nil && (sub.StartedAt == nil || read.Terms.StartedAt.Before(*sub.StartedAt)) {
+	if read.Terms != nil && ShouldRecoverStart(sub, read.Terms.StartedAt) {
 		start = read.Terms.StartedAt
 	}
 	var txns []RemoteTransaction
@@ -950,4 +1020,20 @@ func BackoffUntil(err error) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return b.BackoffUntil(), true
+}
+
+// batchBackoffError returns the first error in errs carrying a provider backoff.
+// When that backoff is also a credentials refusal (e.g. CCBill auth-lockout
+// circuit breaker), onCredentialsRefused runs first so the PSP transitions to
+// credentials_refused and fires unavailability alerts while rows remain due.
+func batchBackoffError(errs []error, onCredentialsRefused func(error)) error {
+	for _, err := range errs {
+		if _, ok := BackoffUntil(err); ok {
+			if isCredentialsRefused(err) && onCredentialsRefused != nil {
+				onCredentialsRefused(err)
+			}
+			return err
+		}
+	}
+	return nil
 }

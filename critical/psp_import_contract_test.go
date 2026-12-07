@@ -25,8 +25,8 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/ccbillmock"
-	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -54,17 +54,17 @@ type importWorld struct {
 }
 
 func importNMIPSP(gateway, securityKey string, archived bool) billing.PSPConfig {
-	return openrails.NMIPSP{GatewayID: gateway, Environment: billing.EnvironmentTest, SecurityKey: securityKey, WebhookSigningSecret: "critical-import-webhook",
+	return embedded.NMIPSP{GatewayID: gateway, Environment: billing.EnvironmentTest, SecurityKey: securityKey, WebhookSigningSecret: "critical-import-webhook",
 		TokenizationKey: "critical-import-collect", Archived: archived}.PSPConfig()
 }
 
 func importStripePSP(secretKey string) billing.PSPConfig {
-	return openrails.StripePSP{AccountID: "acct_import", Environment: billing.EnvironmentTest, SecretKey: secretKey, WebhookSigningSecret: "whsec_import",
+	return embedded.StripePSP{AccountID: "acct_import", Environment: billing.EnvironmentTest, SecretKey: secretKey, WebhookSigningSecret: "whsec_import",
 		PublishableKey: "pk_test_import"}.PSPConfig()
 }
 
 func importCCBillPSP(subacc, password string) billing.PSPConfig {
-	return openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subacc, Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt",
+	return embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subacc, Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt",
 		DatalinkUsername: "critical-datalink", DatalinkPassword: password}.PSPConfig()
 }
 
@@ -95,7 +95,7 @@ func bootImportWorldDeclaring(t *testing.T, declare bool, configure func(*world)
 	iw.authorityWorld = newAuthorityWorld(t, func(w *world) {
 		w.posture = "full"
 		declared := billing.PSPs{}
-		sandbox := openrails.ProviderEndpoints{}
+		sandbox := embedded.ProviderEndpoints{}
 		for _, key := range psps {
 			switch key {
 			case "nmi":
@@ -119,7 +119,7 @@ func bootImportWorldDeclaring(t *testing.T, declare bool, configure func(*world)
 				declared[key] = importCCBillPSP("0001", "critical-datalink-password")
 			case "solana":
 				sandbox.SolanaRPCURL = deadRPC
-				declared[key] = openrails.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: solanago.NewWallet().PublicKey().String(), RPCURL: deadRPC}.PSPConfig()
+				declared[key] = embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: solanago.NewWallet().PublicKey().String(), RPCURL: deadRPC}.PSPConfig()
 				continue
 			}
 		}
@@ -181,7 +181,7 @@ func (iw *importWorld) restart(t *testing.T, change func(billing.PSPs)) {
 		change(cfgMerchant(iw.cfg, "alpha").PSPs)
 	}
 	var err error
-	iw.engine, err = openrails.New(t.Context(), iw.cfg, iw.deps)
+	iw.engine, err = embedded.New(t.Context(), iw.cfg, iw.deps)
 	require.NoError(t, err)
 	iw.applyAllowances()
 	iw.alpha, err = declaredMerchant(iw.engine, "alpha")
@@ -316,7 +316,7 @@ func (iw *importWorld) settled(t *testing.T, id billing.PSPImportID, refs ...str
 	eventually(t, func() bool {
 		recs = iw.records(t, id)
 		for _, ref := range refs {
-			if recs[ref].State != billing.PSPImportRead {
+			if recs[ref].Status != billing.PSPImportRead {
 				return false
 			}
 		}
@@ -329,7 +329,7 @@ func (iw *importWorld) settled(t *testing.T, id billing.PSPImportID, refs ...str
 // read of its provider.
 func requireLanded(t *testing.T, r billing.PSPImportRecord) {
 	t.Helper()
-	require.Contains(t, []billing.PSPImportRecordState{billing.PSPImportAwaitingRead, billing.PSPImportRead}, r.State, "%s %s: %v", r.Kind, r.Ref, deref(r.Reason))
+	require.Contains(t, []billing.PSPImportRecordStatus{billing.PSPImportAwaitingRead, billing.PSPImportRead}, r.Status, "%s %s: %v", r.Kind, r.Ref, deref(r.Reason))
 }
 
 // converge has Stripe announce a subscription, as its webhook does, and waits
@@ -407,7 +407,7 @@ func (iw *importWorld) subscriptions(t *testing.T, customer billing.CustomerID) 
 
 func (iw *importWorld) entitled(t *testing.T, customer billing.CustomerID, entitlement string) bool {
 	t.Helper()
-	access, err := iw.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
+	access, err := iw.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
 	require.NoError(t, err)
 	return access.Entitlements[entitlement]
 }
@@ -480,7 +480,7 @@ func TestPSPImport(t *testing.T) {
 		}
 
 		recs := iw.apply(t, imp.ID)
-		require.Equal(t, billing.PSPImportBlocked, recs[gold].State)
+		require.Equal(t, billing.PSPImportBlocked, recs[gold].Status)
 		require.Contains(t, *recs[gold].Reason, `plan "gold" is unmapped`)
 		require.Contains(t, *recs[silver].Reason, `plan "silver" is unmapped`)
 		prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), iw.alpha, "ListPrices", billing.PriceListParams{})
@@ -494,7 +494,7 @@ func TestPSPImport(t *testing.T) {
 		reads := iw.nmi.Reads()["v5:plans/{id}"]
 		price, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
-		require.EqualValues(t, 20_000_000, price.UnitAmount)
+		require.Equal(t, decUSD(20_000_000), price.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), price.Currency)
 		require.Equal(t, 720, *price.BillingIntervalHours)
 		require.False(t, price.Archived)
@@ -503,7 +503,7 @@ func TestPSPImport(t *testing.T) {
 		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{}))
 		recs = iw.apply(t, imp.ID)
 		requireLanded(t, recs[gold])
-		require.Equal(t, billing.PSPImportBlocked, recs[silver].State)
+		require.Equal(t, billing.PSPImportBlocked, recs[silver].Status)
 		iw.settled(t, imp.ID, gold)
 		subs := iw.subscriptions(t, customerOf(iw.alice))
 		require.Len(t, subs, 1)
@@ -512,7 +512,7 @@ func TestPSPImport(t *testing.T) {
 		require.Equal(t, gold, *subs[0].RailSubscriptionID)
 
 		recs = iw.apply(t, imp.ID)
-		require.Equal(t, billing.PSPImportRead, recs[gold].State)
+		require.Equal(t, billing.PSPImportRead, recs[gold].Status)
 		require.Len(t, iw.subscriptions(t, customerOf(iw.alice)), 1, "applying again lands nothing twice")
 
 		iw.nmi.AddPlan(nmimock.Plan{ID: "bronze", Name: "Bronze", Amount: "5.00", Months: 1})
@@ -556,7 +556,7 @@ func TestPSPImport(t *testing.T) {
 			require.NoError(t, err)
 		}
 		require.Equal(t, 3, iw.stripe.Reads("/v1/prices/"), "each mapping reads its price by id")
-		require.EqualValues(t, 14_990_000, prices["old"].UnitAmount)
+		require.Equal(t, decUSD(14_990_000), prices["old"].UnitAmount)
 		require.True(t, prices["old"].Provider.Retired)
 		require.False(t, prices["pro"].Provider.Retired)
 
@@ -608,7 +608,7 @@ func TestPSPImport(t *testing.T) {
 		ccbillPrice := func(product, key, psp, rbo string, amount int64, archived bool, hours int, oneOff bool) *billing.Price {
 			t.Helper()
 			price, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: product, Key: key, PSP: psp, FlexID: flex, RecurringBillingOptionID: rbo,
-				UnitAmount: &amount, Currency: "USD", BillingIntervalHours: new(hours), Archived: archived, OneOff: oneOff})
+				UnitAmount: ptr(decUSD(amount)), Currency: "USD", BillingIntervalHours: new(hours), Archived: archived, OneOff: oneOff})
 			require.NoError(t, err)
 			return price
 		}
@@ -662,11 +662,11 @@ func TestPSPImport(t *testing.T) {
 		require.Equal(t, lite.ID, *iw.subscriptions(t, customerOf(erin))[0].PriceID, "a one-off price at the same amount never matches a rebill")
 		requireLanded(t, recs[undated])
 		require.Equal(t, lite.ID, *iw.subscriptions(t, customerOf(gina))[0].PriceID, "only recurring prices match, whatever the cadence")
-		require.Equal(t, billing.PSPImportBlocked, recs[m999].State)
+		require.Equal(t, billing.PSPImportBlocked, recs[m999].Status)
 		require.Contains(t, *recs[m999].Reason, "2 match")
-		require.Equal(t, billing.PSPImportBlocked, recs[m14].State)
+		require.Equal(t, billing.PSPImportBlocked, recs[m14].Status)
 		require.Contains(t, *recs[m14].Reason, "latest rebill 14.00 every 30 days: 0 match")
-		require.Equal(t, billing.PSPImportBlocked, recs[none].State)
+		require.Equal(t, billing.PSPImportBlocked, recs[none].Status)
 		require.Contains(t, *recs[none].Reason, "no rebill: 0 match")
 		require.Empty(t, iw.subscriptions(t, customerOf(dave)))
 
@@ -704,9 +704,9 @@ func TestPSPImport(t *testing.T) {
 		subs := iw.subscriptions(t, customerOf(dave))
 		require.Len(t, subs, 1)
 		require.Equal(t, legacy.ID, *subs[0].PriceID)
-		require.Equal(t, billing.PSPImportBlocked, recs[m14].State, "a cleared pick lands nothing")
+		require.Equal(t, billing.PSPImportBlocked, recs[m14].Status, "a cleared pick lands nothing")
 		require.Empty(t, iw.subscriptions(t, customerOf(frank)))
-		require.Equal(t, billing.PSPImportBlocked, recs[m999].State)
+		require.Equal(t, billing.PSPImportBlocked, recs[m999].Status)
 		require.Len(t, iw.subscriptions(t, customerOf(iw.alice)), 1)
 	})
 
@@ -717,7 +717,7 @@ func TestPSPImport(t *testing.T) {
 		price := func(key, rbo, currency string) *billing.Price {
 			t.Helper()
 			p, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "premium", Key: key, PSP: "ccbill",
-				FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: rbo, UnitAmount: new(int64(23_000_000)), Currency: catalog.Currency(currency), BillingIntervalHours: new(720)})
+				FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: rbo, UnitAmount: ptr(decIn(23_000_000, catalog.Currency(currency))), Currency: catalog.Currency(currency), BillingIntervalHours: new(720)})
 			require.NoError(t, err)
 			return p
 		}
@@ -731,7 +731,7 @@ func TestPSPImport(t *testing.T) {
 		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "ccbill"}, HistorySince: &since})
 
 		recs := iw.apply(t, imp.ID)
-		require.Equal(t, billing.PSPImportBlocked, recs[id].State)
+		require.Equal(t, billing.PSPImportBlocked, recs[id].Status)
 		require.Contains(t, *recs[id].Reason, "USD accounting amount, not a billed amount in EUR", "USD digits match no price beside one in EUR")
 		require.Empty(t, iw.subscriptions(t, customerOf(iw.alice)))
 
@@ -766,7 +766,7 @@ func TestPSPImport(t *testing.T) {
 		iw.clock.Advance(time.Minute)
 		iw.start(t)
 		// Loading the PSPs, here or in another process, pulls none of them.
-		replica, err := openrails.New(t.Context(), iw.cfg, iw.deps)
+		replica, err := embedded.New(t.Context(), iw.cfg, iw.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, replica.Close(context.Background())) })
 		iw.noImports(t)
@@ -788,7 +788,7 @@ func TestPSPImport(t *testing.T) {
 			t.Helper()
 			r, ok := recs[ref]
 			require.True(t, ok, "%s is staged", ref)
-			require.Equal(t, billing.PSPImportLinked, r.State, "%s: %v", ref, deref(r.Reason))
+			require.Equal(t, billing.PSPImportLinked, r.Status, "%s: %v", ref, deref(r.Reason))
 			require.Equal(t, who, *r.Customer)
 		}
 		nmiRecs := iw.records(t, imports["nmi"].ID)
@@ -966,7 +966,7 @@ func TestPSPImport(t *testing.T) {
 			{ProductKey: "gold", Key: "nmi-gold", PSP: "nmi", PlanID: "gold", Archived: true},
 			{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic", Archived: true},
 			{ProductKey: "premium", Key: "ccbill-23", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023",
-				UnitAmount: ptr(int64(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true},
+				UnitAmount: ptr(decUSD(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true},
 		} {
 			price, err := invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", p)
 			require.NoError(t, err)
@@ -993,7 +993,7 @@ func TestPSPImport(t *testing.T) {
 				for ref, r := range iw.apply(t, id) {
 					switch r.Kind {
 					case billing.PSPImportCustomer:
-						require.Equal(t, billing.PSPImportLanded, r.State, "%s %s: %v", key, ref, deref(r.Reason))
+						require.Equal(t, billing.PSPImportLanded, r.Status, "%s %s: %v", key, ref, deref(r.Reason))
 					case billing.PSPImportSubscription:
 						requireLanded(t, r)
 					}
@@ -1147,10 +1147,10 @@ func TestPSPImport(t *testing.T) {
 		}
 		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{}))
 		recs := iw.apply(t, imp.ID)
-		require.Equal(t, billing.PSPImportLanded, recs[customers["alice"]].State)
+		require.Equal(t, billing.PSPImportLanded, recs[customers["alice"]].Status)
 		require.Nil(t, recs[customers["alice"]].Reason)
-		require.Equal(t, billing.PSPImportLanded, recs[customers["bob"]].State, "a customer already mapping another keeps it")
-		require.Equal(t, billing.PSPImportBlocked, recs[customers["carol"]].State, "a customer object another customer holds blocks only its customer")
+		require.Equal(t, billing.PSPImportLanded, recs[customers["bob"]].Status, "a customer already mapping another keeps it")
+		require.Equal(t, billing.PSPImportBlocked, recs[customers["carol"]].Status, "a customer object another customer holds blocks only its customer")
 		require.Contains(t, *recs[customers["carol"]].Reason, customerOf(dave).UUID().String())
 		require.Len(t, iw.subscriptions(t, customerOf(iw.alice)), 1)
 		require.Len(t, iw.subscriptions(t, customerOf(iw.bob)), 1)
@@ -1194,21 +1194,28 @@ func TestPSPImport(t *testing.T) {
 		since := start.Add(-24 * time.Hour)
 		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &since})
 		recs := iw.apply(t, imp.ID)
-		require.Equal(t, billing.PSPImportBlocked, recs[bundle].State, "a subscription billing two prices lands on neither")
+		require.Equal(t, billing.PSPImportBlocked, recs[bundle].Status, "a subscription billing two prices lands on neither")
 		require.Contains(t, deref(recs[bundle].Reason), "2 prices")
 		requireLanded(t, recs[seats])
 		require.Empty(t, iw.subscriptions(t, customerOf(iw.alice)))
 
-		// The refresh's read of the roster and Stripe's own event of it place
-		// it on no price either.
+		// Native Stripe convergence now supports multi-item subscriptions:
+		// Stripe's webhook event converges Alice's 2-item bundle onto one
+		// subscription with both items and both entitlements (replacing the
+		// old single-item "several_prices" quarantine on subscription_converge).
 		refreshMerchant(t, iw.fleet, iw.alpha.MerchantID().UUID())
 		body := stripeNotice(t, "evt_bundle", "customer.subscription.updated", stripemock.Object{"id": bundle, "object": "subscription"})
 		status, raw := callback(t, iw.authorityWorld, "acct_import", body, stripeSignature(body, "whsec_import"))
 		require.Equal(t, http.StatusOK, status, raw)
 		settle(t, iw.fleet, "openrails.subscription_converge")
-		require.Empty(t, iw.subscriptions(t, customerOf(iw.alice)), "nothing lands it on its first item's price")
-		unattributed := onlyIncident(t, iw.world, incidents.OrphanUnattributed)
-		require.Equal(t, "several_prices", unattributed.Subject)
+		aliceSubs := iw.subscriptions(t, customerOf(iw.alice))
+		require.Len(t, aliceSubs, 1, "multi-item Stripe subscription converges cleanly")
+		aliceItems := collectSubItems(t, iw.alpha, aliceSubs[0].ID)
+		require.Len(t, aliceItems, 2)
+		require.NotNil(t, aliceItems[0].RailItemID)
+		require.NotNil(t, aliceItems[1].RailItemID)
+		require.True(t, iw.entitled(t, customerOf(iw.alice), "member:basic"))
+		require.True(t, iw.entitled(t, customerOf(iw.alice), "member:addon"))
 
 		// Stripe's seats are its own: the subscription is its price's.
 		iw.converge(t, customerOf(iw.bob), seats)
@@ -1324,7 +1331,7 @@ func TestPSPImport(t *testing.T) {
 		require.Equal(t, "nmi-gold", receipt.Warnings[0].Key)
 		require.Contains(t, receipt.Warnings[0].Message, "declared terms")
 		gold := price("nmi-gold")
-		require.EqualValues(t, 20_000_000, gold.UnitAmount)
+		require.Equal(t, decUSD(20_000_000), gold.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), gold.Currency)
 		require.Equal(t, 720, *gold.BillingIntervalHours)
 		require.Equal(t, "gold", gold.Provider.IDs["plan_id"])
@@ -1349,7 +1356,7 @@ func TestPSPImport(t *testing.T) {
 		require.Equal(t, "nmi-silver", receipt.Warnings[0].Key)
 		require.Contains(t, receipt.Warnings[0].Message, "12.00")
 		silver := price("nmi-silver")
-		require.EqualValues(t, 10_000_000, silver.UnitAmount)
+		require.Equal(t, decUSD(10_000_000), silver.UnitAmount)
 		require.Equal(t, gold.ID, price("nmi-gold").ID, "confirmed terms keep the declared price")
 		require.Empty(t, iw.nmi.Unexpected())
 	})
@@ -1399,17 +1406,17 @@ func TestPSPImport(t *testing.T) {
 		require.NoError(t, err)
 		silverPrice, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: goldProduct.ID, Key: "nmi-silver", PSP: "nmi", PlanID: "silver", Archived: true})
 		require.NoError(t, err)
-		require.EqualValues(t, 12_000_000, silverPrice.UnitAmount)
+		require.Equal(t, decUSD(12_000_000), silverPrice.UnitAmount)
 		goldPrice, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: goldProduct.ID, Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
-		require.EqualValues(t, 20_000_000, goldPrice.UnitAmount)
+		require.Equal(t, decUSD(20_000_000), goldPrice.UnitAmount)
 		require.False(t, goldPrice.Provider.Retired)
 		// The plan NMI deleted maps on its subscription's terms, retired.
 		legacyProduct, err := invoke[*billing.Product](t.Context(), iw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "legacy", DisplayName: "Legacy", Entitlements: []string{"member:legacy"}})
 		require.NoError(t, err)
 		legacyPrice, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: legacyProduct.ID, Key: "nmi-legacy", PSP: "nmi", PlanID: "legacy", Archived: true})
 		require.NoError(t, err, "a plan gone from the gateway still maps")
-		require.EqualValues(t, 15_000_000, legacyPrice.UnitAmount)
+		require.Equal(t, decUSD(15_000_000), legacyPrice.UnitAmount)
 		require.Equal(t, 720, *legacyPrice.BillingIntervalHours)
 		require.False(t, legacyPrice.Provider.Retired, "NMI's lone not-found is no evidence: a plausible pull decides")
 		// One neither NMI nor a staged subscription knows is refused.
@@ -1462,7 +1469,7 @@ func TestPSPImport(t *testing.T) {
 		reads = map[string]int{"price": iw.stripe.Reads("/v1/prices/price_inline")}
 		inlinePrice, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: legacyProduct.ID, Key: "stripe-inline", PSP: "stripe", PriceID: "price_inline", Archived: true})
 		require.NoError(t, err)
-		require.EqualValues(t, 15_000_000, inlinePrice.UnitAmount)
+		require.Equal(t, decUSD(15_000_000), inlinePrice.UnitAmount)
 		require.Equal(t, reads["price"]+1, iw.stripe.Reads("/v1/prices/price_inline"))
 		require.Empty(t, iw.nmi.Unexpected())
 	})
@@ -1618,10 +1625,10 @@ func TestPSPImport(t *testing.T) {
 		require.Contains(t, receipt.Warnings[0].Message, "keeps its terms")
 		kept := price("nmi-gold")
 		require.Equal(t, gold.ID, kept.ID)
-		require.EqualValues(t, 20_000_000, kept.UnitAmount)
+		require.Equal(t, decUSD(20_000_000), kept.UnitAmount)
 		require.False(t, kept.Provider.Retired, "NMI's lone not-found is no evidence")
 		require.Nil(t, iw.retiredAt(t, "gold"))
-		require.EqualValues(t, 10_000_000, price("nmi-silver").UnitAmount)
+		require.Equal(t, decUSD(10_000_000), price("nmi-silver").UnitAmount)
 
 		// A pull whose roster is plausible finds it gone.
 		iw.nmiMember(t, iw.alice.Email, "silver", "10.00", start)

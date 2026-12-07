@@ -44,36 +44,44 @@ type Results struct {
 // WorldResult is one world: the standalone server over HTTP, or embedded
 // engines.
 type WorldResult struct {
-	Name       string           `json:"name"`
-	Mode       string           `json:"mode"`
-	Phases     []Span           `json:"phases"`
-	Decisions  map[string]*Hist `json:"decisions"`
-	Syncs      map[string]*Hist `json:"syncs"`
-	Counters   map[string]int64 `json:"counters"`
-	Steps      []Step           `json:"steps"`
-	Saturation string           `json:"saturation"`
+	Name      string           `json:"name"`
+	Mode      string           `json:"mode"`
+	Phases    []Span           `json:"phases"`
+	Decisions map[string]*Hist `json:"decisions"`
+	Syncs     map[string]*Hist `json:"syncs"`
+	// ReplyBytes, ViewsAsked and ViewsAnswered are each remote sync's reply
+	// length and its views, by phase and class.
+	ReplyBytes    map[string]*Hist `json:"reply_bytes"`
+	ViewsAsked    map[string]*Hist `json:"views_asked"`
+	ViewsAnswered map[string]*Hist `json:"views_answered"`
+	Counters      map[string]int64 `json:"counters"`
+	Steps         []Step           `json:"steps"`
+	Saturation    string           `json:"saturation"`
 	// CooldownSeconds is how long the settlement backlog took to settle at
 	// the base rates after the ramp, within four minutes; SettleSeconds how
 	// long, once traffic stopped, every capture took to be stored before the
 	// gate processes stopped, within settleBound. Either is -1 past its bound.
-	CooldownSeconds float64               `json:"cooldown_seconds"`
-	SettleSeconds   float64               `json:"settle_seconds"`
-	TopUps          *Hist                 `json:"top_ups,omitempty"`
-	BillingPass     *PassResult           `json:"billing_pass,omitempty"`
-	Checks          []Check               `json:"checks"`
-	Overshoot       *Overshoot            `json:"overshoot,omitempty"`
-	Storage         []TableStorage        `json:"clickhouse_storage"`
-	Queries         map[string]QueryStats `json:"clickhouse_queries"`
-	Rows            *RowStats             `json:"rows,omitempty"`
-	Samples         []Sample              `json:"samples"`
-	Outage          *OutageResult         `json:"outage,omitempty"`
-	Crash           []CrashResult         `json:"crash,omitempty"`
-	ProcErrors      []string              `json:"process_errors"`
-	Errors          []string              `json:"errors"`
-	smu             sync.Mutex
-	captured        map[string]map[string]int64 // merged, by merchant slug and customer
-	amounts         map[string]map[string]int64
-	admissions      []admission
+	CooldownSeconds float64 `json:"cooldown_seconds"`
+	SettleSeconds   float64 `json:"settle_seconds"`
+	// RollupSeconds is how long, once the checks began, the rollups took to
+	// roll up the newest raw event; -1 past rollupLimit.
+	RollupSeconds float64               `json:"rollup_seconds"`
+	TopUps        *Hist                 `json:"top_ups,omitempty"`
+	BillingPass   *PassResult           `json:"billing_pass,omitempty"`
+	Checks        []Check               `json:"checks"`
+	Overshoot     *Overshoot            `json:"overshoot,omitempty"`
+	Storage       []TableStorage        `json:"clickhouse_storage"`
+	Queries       map[string]QueryStats `json:"clickhouse_queries"`
+	Rows          *RowStats             `json:"rows,omitempty"`
+	Samples       []Sample              `json:"samples"`
+	Outage        *OutageResult         `json:"outage,omitempty"`
+	Crash         []CrashResult         `json:"crash,omitempty"`
+	ProcErrors    []string              `json:"process_errors"`
+	Errors        []string              `json:"errors"`
+	smu           sync.Mutex
+	captured      map[string]map[string]int64 // merged, by merchant slug and customer
+	amounts       map[string]map[string]int64
+	admissions    []admission
 }
 
 type Span struct {
@@ -558,6 +566,7 @@ func (f *fleet) stopAll() {
 func (w *WorldResult) collect(specs []gateSpec) {
 	if w.Decisions == nil {
 		w.Decisions, w.Syncs, w.Counters = map[string]*Hist{}, map[string]*Hist{}, map[string]int64{}
+		w.ReplyBytes, w.ViewsAsked, w.ViewsAnswered = map[string]*Hist{}, map[string]*Hist{}, map[string]*Hist{}
 		w.captured, w.amounts = map[string]map[string]int64{}, map[string]map[string]int64{}
 	}
 	merge := func(dst map[string]*Hist, src map[string]*Hist) {
@@ -576,6 +585,9 @@ func (w *WorldResult) collect(specs []gateSpec) {
 		}
 		merge(w.Decisions, r.Decisions)
 		merge(w.Syncs, r.Syncs)
+		merge(w.ReplyBytes, r.ReplyBytes)
+		merge(w.ViewsAsked, r.ViewsAsked)
+		merge(w.ViewsAnswered, r.ViewsAnswered)
 		for k, v := range r.Counters {
 			w.Counters[k] += v
 		}
@@ -596,6 +608,30 @@ func (w *WorldResult) collect(specs []gateSpec) {
 			}
 		}
 	}
+	for i := range w.Steps {
+		st := &w.Steps[i]
+		st.Started, st.Unavailable, st.Errors = w.startedIn(stepPhase(st.Rate))
+	}
+}
+
+// startedIn counts the decisions that started in phase, of every merchant,
+// and those of them that answered unavailable or failed, whenever they
+// ended: one that waited past its step counts in it.
+func (w *WorldResult) startedIn(phase string) (started, unavailable, failed int64) {
+	for k, h := range w.Decisions {
+		parts := strings.SplitN(k, "|", 4)
+		if len(parts) != 4 || parts[0] != phase {
+			continue
+		}
+		started += int64(h.N)
+		switch parts[3] {
+		case "unavailable":
+			unavailable += int64(h.N)
+		case "error":
+			failed += int64(h.N)
+		}
+	}
+	return started, unavailable, failed
 }
 
 func freeAddr() (string, error) {
@@ -616,24 +652,64 @@ type seeded struct {
 	drains      []billing.CustomerID
 }
 
-const steadyFunding = 10_000_000_000 // $10,000: never runs out
+// loadCurrency is what every load merchant prices usage in and funds its
+// customers' credit in. Its registry scale counts millionths, as a catalog
+// declaration does, so the plan's amounts serve both unchanged.
+const loadCurrency catalog.Currency = "USD"
+
+// usdDecimal writes native units of loadCurrency as the wire's decimal;
+// usdMicros reads one back.
+func usdDecimal(micros int64) catalog.Decimal {
+	return catalog.FormatDecimal(micros, catalog.UnitScale)
+}
+
+func usdMicros(d catalog.Decimal) (int64, error) {
+	if d == "" {
+		return 0, nil
+	}
+	return d.ParseInt64(catalog.UnitScale)
+}
+
+// merchantDocument is a load merchant's configuration, as a file declares it.
+func merchantDocument(slug string) billing.MerchantDocument {
+	return billing.MerchantDocument{Slug: slug, DisplayName: strings.ToUpper(slug)}
+}
+
+// credits writes an amount of loadCurrency as a person reads it.
+func credits(native int64) string {
+	if native < 0 {
+		return "-" + credits(-native)
+	}
+	return catalog.Amount{Value: native, Currency: loadCurrency}.String()
+}
+
+const steadyFunding = 10_000_000_000 // 10,000 USD: never runs out
+
+// meteredCatalog prices each unit of compute at UnitPrice of loadCurrency.
+func meteredCatalog(plan Plan) *catalog.Application {
+	return &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+		Meters: map[string]catalog.ApplyMeter{"compute": {EventType: catalog.Value("compute"), ValueProperty: catalog.Value("units"), Aggregation: catalog.Value(catalog.AggregationSum)}},
+		Products: map[string]catalog.ApplyProduct{"usage-compute": {DisplayName: catalog.Value("Usage compute"), Prices: map[string]catalog.ApplyPrice{"compute": {
+			Kind: catalog.PriceMetered, Currency: catalog.Value(loadCurrency),
+			Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{
+				Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: usdDecimal(plan.UnitPrice), DivideBy: 1}},
+			}},
+		}}}},
+	}
+}
+
+// grant is a wallet grant of amount loadCurrency.
+func grant(customer billing.CustomerID, amount int64, sourceID string, expiresAt *time.Time) billing.CreateCreditGrantParams {
+	return billing.CreateCreditGrantParams{CustomerID: customer, Currency: loadCurrency, Amount: usdDecimal(amount), Source: "load", SourceID: sourceID, ExpiresAt: expiresAt}
+}
 
 // seed gives a merchant its meter (UnitPrice per unit) and funds its
 // customers: steady ones generously, draining ones with DrainFunding.
 func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, customers, drains int) error {
-	doc := &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
-		Meters: map[string]catalog.ApplyMeter{"compute": {EventType: catalog.Value("compute"), ValueProperty: catalog.Value("units"), Aggregation: catalog.Value(catalog.AggregationSum)}},
-		Products: map[string]catalog.ApplyProduct{"usage-compute": {DisplayName: catalog.Value("Usage compute"), Prices: map[string]catalog.ApplyPrice{"compute": {
-			Kind: catalog.PriceMetered, Currency: catalog.Value(catalog.Currency("USD")),
-			Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{
-				Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: plan.UnitPrice, DivideBy: 1}},
-			}},
-		}}}},
-	}
-	if _, err := c.Catalog().Apply(ctx, doc); err != nil {
+	if _, err := c.Catalog().Apply(ctx, meteredCatalog(plan)); err != nil {
 		return fmt.Errorf("catalog: %w", err)
 	}
-	var grants []billing.CreateWalletGrantParams
+	var grants []billing.CreateCreditGrantParams
 	for i := range customers + drains {
 		id := billing.CustomerID(uuid.New())
 		amount := int64(steadyFunding)
@@ -643,13 +719,13 @@ func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, custom
 			s.drains = append(s.drains, id)
 			amount = plan.DrainFunding
 		}
-		grants = append(grants, billing.CreateWalletGrantParams{CustomerID: id, Currency: "USD", Amount: amount, Source: "load", SourceID: "fund-" + id.String()})
+		grants = append(grants, grant(id, amount, "fund-"+id.String(), nil))
 	}
 	return grantAll(ctx, c, grants)
 }
 
 // grantAll makes grants in batches, a few at a time.
-func grantAll(ctx context.Context, c *openrails.Client, grants []billing.CreateWalletGrantParams) error {
+func grantAll(ctx context.Context, c *openrails.Client, grants []billing.CreateCreditGrantParams) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	sem := make(chan struct{}, 8)

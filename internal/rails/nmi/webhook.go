@@ -122,7 +122,7 @@ func (r *Rail) Apply(ctx context.Context, dispatcher any, msg rails.WebhookDispa
 	if !webhooks.DispatchSignatureVerified(msg) {
 		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("nmi webhook signature was not verified before processing"))
 	}
-	var payload webhooks.NMIWebhookEvent
+	var payload NMIWebhookEvent
 	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
 		return fmt.Errorf("parse nmi webhook payload: %w", err)
 	}
@@ -149,7 +149,7 @@ func (r *Rail) ReplayOrphan(ctx context.Context, dispatcher any, eventType, key 
 		return fmt.Errorf("nmi webhook dispatcher is required")
 	}
 	service := r.newWebhookService(d)
-	service.Data = webhooks.NMIWebhookEvent{EventID: key, EventType: eventType, EventBody: body}
+	service.Data = NMIWebhookEvent{EventID: key, EventType: eventType, EventBody: body}
 	return service.handleWebhook(ctx)
 }
 
@@ -161,7 +161,6 @@ func (r *Rail) newWebhookService(d *webhooks.WebhookDispatcher) *NMIWebhookServi
 		Rail:                         string(models.RailNMI),
 		SubscriptionRepo:             d.SubscriptionRepo,
 		PaymentService:               d.PaymentService,
-		MoneyService:                 d.MoneyService,
 		DeduplicationService:         d.DeduplicationService,
 		SubscriptionLifecycleService: d.SubscriptionLifecycleService,
 		ConvergeEnqueuer:             d.ConvergeEnqueuer,
@@ -192,7 +191,7 @@ func extractAccountID(body []byte) string {
 	}
 	var payload struct {
 		Merchant *struct {
-			ID webhooks.Stringish `json:"id"`
+			ID rails.Stringish `json:"id"`
 		} `json:"merchant"`
 	}
 	if err := json.Unmarshal(envelope.EventBody, &payload); err != nil || payload.Merchant == nil {

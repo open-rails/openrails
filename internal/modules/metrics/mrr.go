@@ -115,30 +115,26 @@ func snapshotSQL(plan *Plan, b *binder, merchant string, src snapshotSource, lea
 var (
 	movementsSource = snapshotSource{from: "mrr_mv m", merchant: "m.merchant_id", at: "m.occurred_at",
 		dims: map[string]string{"currency": "m.currency"}}
-	// pspLinesSource is the lines with their subscription's PSP.
-	pspLinesSource = snapshotSource{from: "mrr_ln l\n  JOIN billing.subscriptions s ON s.merchant_id = l.merchant_id AND s.id = l.subscription_id",
-		merchant: "l.merchant_id", at: "l.occurred_at",
-		dims: map[string]string{"currency": "l.currency", "product_id": "'prod_' || l.product_id::text", "product_group": productGroupKey("l"), "psp": "'psp_' || s.psp_id::text"}}
 )
 
 // compileMRR is MRR, its customers and their values at a period's start: the
-// movements before each edge; by PSP the lines, per subscription; by product
-// the units' movements from the lines (lineMovements); without a currency a
-// count of customers counts each once.
+// movements before each edge; by PSP the collapsed per-subscription (or
+// subscription-product) lines; by product the units' movements from the lines
+// (lineMovements); without a currency a count of customers counts each once.
 func compileMRR(plan *Plan, merchantID uuid.UUID, leaves []*Measure) ([]stmt, error) {
 	edges := snapshotEdges(plan, leaves)
 	one := func(srcOf func(*binder, string) snapshotSource, ls []*Measure, exprOf func(*Measure) string) (stmt, error) {
 		b := &binder{}
 		m := b.arg(merchantID)
 		src, scoped := srcOf(b, m), plan
-		if byProducts(plan) && !byPSP(plan) {
+		if byProducts(plan) {
 			scoped = withoutProducts(plan)
 		}
 		sql, err := snapshotSQL(scoped, b, m, src, ls, exprOf, edges)
 		return stmt{family: FamMRR, sql: sql, args: b.args, leaves: ls, hasTime: true, snapshot: true}, err
 	}
 	if byPSP(plan) {
-		st, err := one(func(*binder, string) snapshotSource { return pspLinesSource }, leaves, func(m *Measure) string { return m.ByLine })
+		st, err := one(func(b *binder, m string) snapshotSource { return pspLineSource(plan, b, m, edges[len(edges)-1]) }, leaves, func(m *Measure) string { return m.ByLine })
 		return []stmt{st}, err
 	}
 	movements := func(*binder, string) snapshotSource { return movementsSource }
@@ -188,32 +184,28 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	a, unit, gain := "m", "m.customer_id", "m.logo_delta = 1"
 	cols, source := "m.currency, m.kind, m.delta, m.logo_delta, m.voluntary, m.cause, ", "mrr_mv m"
 	if byPSP(plan) {
+		sc := productScope{}
+		if byProducts(plan) {
+			sc = bindProducts(plan, b)
+		}
 		a, unit, gain = "l", "l.subscription_id", "l.subscriber_delta = 1"
 		cols = `l.currency, CASE WHEN l.cause = 'prune' THEN 'correction'
            WHEN l.subscriber_delta = -1 AND l.movement_id IS NOT NULL
-            AND NOT bool_or(l.subscriber_delta = 1) OVER (PARTITION BY l.movement_id) THEN 'churn' END AS kind,
+            AND NOT bool_or(l.subscriber_delta = 1) OVER (PARTITION BY l.movement_id) THEN 'churn'
+           WHEN l.mrr_before > 0 AND l.delta > 0 THEN 'expansion'
+           WHEN l.mrr_before > 0 AND l.delta < 0 THEN 'contraction' END AS kind,
          l.delta, l.subscriber_delta AS logo_delta, l.cause IN ('canceled', 'merchant_canceled') AS voluntary, l.cause,
-         'psp_' || s.psp_id::text AS psp, `
-		source = pspLinesSource.from
-	}
-	// By product, a PSP's subscriptions of the products; else the units'
-	// movements from the lines.
-	scope := ""
-	if byProducts(plan) {
-		sc := bindProducts(plan, b)
-		if byPSP(plan) {
-			scope = strings.TrimPrefix(sc.in("l"), " AND ")
-		} else {
-			source = "(" + lineMovements(sc, m, b.arg(plan.To), b.arg(plan.AsOf)) + ") m"
-			if sc.by != "" {
-				unit = "(m.customer_id, m.product)"
-			}
+         'psp_' || l.psp_id::text AS psp, `
+		source = "(" + pspUnitLines(sc, m, b.arg(plan.To), b.arg(plan.AsOf)) + ") l"
+		if sc.by != "" {
+			unit = "(l.subscription_id, l.product)"
+			cols += "l.product, "
 		}
-		switch {
-		case sc.by == "":
-		case byPSP(plan):
-			cols += sc.key("l") + " AS product, "
-		default:
+	} else if byProducts(plan) {
+		sc := bindProducts(plan, b)
+		source = "(" + lineMovements(sc, m, b.arg(plan.To), b.arg(plan.AsOf)) + ") m"
+		if sc.by != "" {
+			unit = "(m.customer_id, m.product)"
 			cols += "m.product, "
 		}
 	}
@@ -227,9 +219,6 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	where := []string{a + ".merchant_id = " + m, a + ".occurred_at >= " + b.arg(start), a + ".occurred_at < " + b.arg(plan.To), a + ".occurred_at <= " + b.arg(plan.AsOf)}
 	if f := plan.Filters["currency"]; f != nil {
 		where = append(where, a+".currency = ANY("+b.arg(f)+")")
-	}
-	if scope != "" {
-		where = append(where, scope)
 	}
 	from := b.arg(plan.From)
 	join, ctWhere := churnTypes(plan, b)
@@ -368,7 +357,7 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
   WHERE l.merchant_id = ` + m + ` AND l.delta < 0 AND l.occurred_at >= ` + from + ` AND l.occurred_at < ` + upto + ` AND l.occurred_at <= ` + asOf + sc.in("l") + `
 ), dc AS MATERIALIZED (
   SELECT sc.subscription_id, sc.decided_at, sc.reversed_at
-  FROM mrr_ep sc
+  FROM mrr_ep_items sc
   WHERE sc.merchant_id = ` + m + ` AND sc.decided_at < ` + upto + ` AND sc.decided_at <= ` + asOf + `
 ), dd AS (
   SELECT dl.movement_id, max(dc.decided_at) AS decided_at
@@ -433,18 +422,19 @@ func compileScheduled(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 	ahead := `SELECT m.occurred_at AS at, m.currency, 'churn' AS kind, m.delta AS amount
   FROM mrr_mv m
   WHERE m.merchant_id = ` + m + ` AND m.occurred_at >= ` + from + ` AND m.occurred_at < ` + to + ` AND m.occurred_at > ` + asOf + ` AND m.scheduled`
-	changes := `SELECT c.effective_at, c.currency, CASE WHEN c.amount < 0 THEN 'contraction' ELSE 'expansion' END, c.amount
-  FROM ` + mrrhistory.ScheduledChangesSQL("mrr_now", m) + ` c
-  WHERE c.effective_at >= ` + from + ` AND c.effective_at < ` + to
+	changes := `SELECT c.effective_at, c.currency, CASE WHEN sum(c.amount) < 0 THEN 'contraction' ELSE 'expansion' END, sum(c.amount)::bigint
+  FROM ` + mrrhistory.ScheduledItemChangesSQL("mrr_now_items", m) + ` c
+  WHERE c.effective_at >= ` + from + ` AND c.effective_at < ` + to + `
+  GROUP BY c.subscription_id, c.customer_id, c.currency, c.effective_at
+  HAVING sum(c.amount) <> 0`
 	if byProducts(plan) {
 		sc := bindProducts(plan, b)
 		ahead = `SELECT l.occurred_at AS at, l.currency, 'churn' AS kind, l.delta AS amount` + sc.keyCol("l") + `
   FROM mrr_ln l
   WHERE l.merchant_id = ` + m + ` AND l.occurred_at >= ` + from + ` AND l.occurred_at < ` + to + ` AND l.occurred_at > ` + asOf + sc.in("l")
-		changes = `SELECT c.effective_at, c.currency, CASE WHEN c.amount < 0 THEN 'contraction' ELSE 'expansion' END, c.amount` + sc.keyCol("sm") + `
-  FROM ` + mrrhistory.ScheduledChangesSQL("mrr_now", m) + ` c
-  JOIN mrr_now sm ON sm.subscription_id = c.subscription_id
-  WHERE c.effective_at >= ` + from + ` AND c.effective_at < ` + to + sc.in("sm")
+		changes = `SELECT c.effective_at, c.currency, CASE WHEN c.amount < 0 THEN 'contraction' ELSE 'expansion' END, c.amount` + sc.keyCol("c") + `
+  FROM ` + mrrhistory.ScheduledItemChangesSQL("mrr_now_items", m) + ` c
+  WHERE c.effective_at >= ` + from + ` AND c.effective_at < ` + to + sc.in("c")
 	}
 	sql := "SELECT " + strings.Join(sel, ",\n       ") + `
 FROM (
@@ -489,12 +479,12 @@ func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 		own = " AND x.currency = cur.currency"
 	}
 	sql := `WITH l AS MATERIALIZED (
-  SELECT l.subscription_id, l.currency, l.occurred_at, l.delta
+  SELECT l.subscription_id, l.subscription_item_id, l.currency, l.occurred_at, l.delta
   FROM mrr_ln l
   WHERE l.merchant_id = ` + m + ` AND l.occurred_at < ` + last + ` AND l.occurred_at <= ` + asOf + lines + `
 ), c AS MATERIALIZED (
   SELECT sc.subscription_id, sc.decided_at - interval '1 microsecond' AS decided_at, sc.reversed_at - interval '1 microsecond' AS reversed_at
-  FROM mrr_ep sc
+  FROM mrr_ep_items sc
   WHERE sc.merchant_id = ` + m + ` AND sc.decided_at <= ` + last + ` AND sc.decided_at <= ` + asOf + `
 ), g AS (
   SELECT l.currency, width_bucket(v.at, ` + e + `::timestamptz[]) AS k, sum(v.amount) AS amount
@@ -503,19 +493,25 @@ func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
   WHERE v.at IS NOT NULL AND v.at <= ` + asOf + ` AND (c.reversed_at IS NULL OR c.reversed_at > greatest(c.decided_at, l.occurred_at))
   GROUP BY 1, 2
 ), ch AS (
-  SELECT x.id, x.subscription_id, x.created_at, x.closed_at, p.currency,
-         least(` + mrrhistory.UnitMRRSQL("p", "cy") + ` * greatest(COALESCE(x.to_quantity, s.quantity), 1), 1000000000000000)::bigint AS target
-  FROM (SELECT c.id, c.subscription_id, c.occurred_at AS created_at, c.to_price_id, c.to_quantity,
-               lead(c.occurred_at) OVER (PARTITION BY c.subscription_id ORDER BY c.id) AS closed_at
-        FROM billing.subscription_changes c WHERE c.merchant_id = ` + m + ` AND c.kind = 'pending_change') x
-  JOIN billing.subscriptions s ON s.merchant_id = ` + m + ` AND s.id = x.subscription_id
-  JOIN billing.prices p ON p.merchant_id = ` + m + ` AND p.id = x.to_price_id
+  SELECT x.id, x.subscription_id, x.subscription_item_id, x.created_at, x.closed_at, p.currency,
+         CASE WHEN x.to_price_id IS NULL AND x.to_quantity IS NULL THEN 0::bigint
+              ELSE least(` + mrrhistory.UnitMRRSQL("p", "cy") + ` * greatest(COALESCE(x.to_quantity, si.quantity), 1), 1000000000000000)::bigint END AS target
+  FROM (SELECT c.id, c.subscription_id, COALESCE(c.subscription_item_id, pi.id) AS subscription_item_id,
+               c.occurred_at AS created_at, c.to_price_id, c.to_quantity, c.to_due_at,
+               lead(c.occurred_at) OVER (PARTITION BY c.subscription_id, COALESCE(c.subscription_item_id, pi.id) ORDER BY c.id) AS closed_at
+        FROM billing.subscription_changes c
+        JOIN billing.subscription_items pi ON pi.merchant_id = c.merchant_id AND pi.subscription_id = c.subscription_id AND pi.is_primary AND pi.removed_at IS NULL
+        WHERE c.merchant_id = ` + m + ` AND c.kind = 'pending_change') x
+  JOIN billing.subscription_items si ON si.merchant_id = ` + m + ` AND si.id = x.subscription_item_id
+  JOIN billing.prices p ON p.merchant_id = ` + m + ` AND p.id = COALESCE(x.to_price_id, si.price_id)
   CROSS JOIN LATERAL ` + mrrhistory.PriceCycleSQL("p") + ` cy
-  WHERE x.created_at < ` + last + ` AND x.created_at <= ` + asOf + ` AND (x.closed_at IS NULL OR x.closed_at >= ` + first + `)` + changes + `
+  WHERE x.to_due_at IS NOT NULL
+    AND x.created_at < ` + last + ` AND x.created_at <= ` + asOf + ` AND (x.closed_at IS NULL OR x.closed_at >= ` + first + `)` + changes + `
   UNION ALL
-  SELECT mv.subscription_id, mv.subscription_id, mv.created_at, NULL::timestamptz, p.currency,
+  SELECT mv.subscription_id, mv.subscription_id, pi.id, mv.created_at, NULL::timestamptz, p.currency,
          least(mv.unit_mrr::numeric * mv.quantity, 1000000000000000)::bigint
   FROM ` + mrrhistory.MigrationMovesSQL(m) + ` mv
+  JOIN billing.subscription_items pi ON pi.merchant_id = ` + m + ` AND pi.subscription_id = mv.subscription_id AND pi.is_primary AND pi.removed_at IS NULL
   JOIN billing.prices p ON p.merchant_id = ` + m + ` AND p.id = mv.price_id
   WHERE mv.created_at < ` + last + ` AND mv.created_at <= ` + asOf + changes + `
 ), d AS (
@@ -524,7 +520,7 @@ func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
     SELECT e.k, ch.id, ch.currency, ch.target, sum(l.delta) AS level
     FROM unnest(` + e + `::timestamptz[]) WITH ORDINALITY AS e(edge, k)
     JOIN ch ON ch.created_at < e.edge AND (ch.closed_at IS NULL OR ch.closed_at >= e.edge)
-    JOIN l ON l.subscription_id = ch.subscription_id AND l.currency = ch.currency AND l.occurred_at < e.edge
+    JOIN l ON l.subscription_id = ch.subscription_id AND l.subscription_item_id = ch.subscription_item_id AND l.currency = ch.currency AND l.occurred_at < e.edge
     WHERE NOT EXISTS (SELECT 1 FROM c WHERE c.subscription_id = ch.subscription_id AND c.decided_at < e.edge
       AND (c.reversed_at IS NULL OR c.reversed_at >= e.edge))
     GROUP BY e.k, ch.id, ch.currency, ch.target
@@ -668,7 +664,7 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure, del delinq
 		parts = append(parts, sql)
 	}
 	if len(now) > 0 {
-		risk := mrrhistory.RiskNowSQL("mrr_now", b.arg(del.customers), b.arg(del.currencies), b.arg(del.since))
+		risk := mrrhistory.RiskNowSQL("mrr_now_items", b.arg(del.customers), b.arg(del.currencies), b.arg(del.since))
 		grouped := slices.Contains(plan.Dims, "risk_reason")
 		cols, product := "r.currency", ""
 		if byProducts(plan) {

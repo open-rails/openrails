@@ -22,13 +22,12 @@ type PSPRoutingMatch struct {
 	Product  string           `json:"product,omitempty"`  // product key
 	Price    string           `json:"price,omitempty"`    // price key
 	Mode     string           `json:"mode,omitempty"`     // one_off | subscription
-	Country  string           `json:"country,omitempty"`  // unsupported; nonempty values are rejected
 }
 
 // IsCatchAll reports a match with no conditions — it accepts every input, so
 // no later rule can ever be reached.
 func (m PSPRoutingMatch) IsCatchAll() bool {
-	return m.Currency == "" && m.Product == "" && m.Price == "" && m.Mode == "" && m.Country == ""
+	return m.Currency == "" && m.Product == "" && m.Price == "" && m.Mode == ""
 }
 
 // ProviderRefundAccess is what a refund made in the provider's own dashboard
@@ -41,7 +40,7 @@ const (
 	ProviderRefundKeep         ProviderRefundAccess = "keep"
 )
 
-// MerchantCurrency is a unit the merchant defines (credits, API tokens, an
+// PricingUnit is a unit the merchant defines (credits, API tokens, an
 // in-game currency): a balance its customers hold, never money. Code is four
 // to twelve upper-case letters or digits starting with a letter, never a
 // currency in OpenRails' registry; three-letter codes are ISO 4217's. Name is
@@ -49,7 +48,7 @@ const (
 // sign, the code when omitted. An amount in it is an integer count of
 // 10^-Scale units: Scale 0 (the default) counts whole units, at most 6.
 // Each merchant's units are its own: another merchant does not know them.
-type MerchantCurrency struct {
+type PricingUnit struct {
 	// Code is the unit's code: up to twelve upper-case letters or digits, starting with a letter.
 	Code catalog.Currency `json:"code"`
 	// Name is how it reads ("Gold coins").

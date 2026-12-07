@@ -64,7 +64,7 @@ func cached(plan *Plan) bool {
 	for _, m := range plan.Measures {
 		for _, leaf := range m.components() {
 			switch leaf.Family {
-			case FamMRR, FamMRRFlows, FamMRRBase, FamExpansion, FamPlanMoves, FamEntries, FamFirstUpgrade, FamMRRTrailing, FamScheduled, FamCommitted, FamUnconfirmed, FamMembers, FamMemberMoves, FamCohort, FamRisk, FamRiskFlows, FamRiskMoves, FamRunoff, FamRenewalsDue, FamForecast:
+			case FamMRR, FamMRRFlows, FamMRRBase, FamExpansion, FamPlanMoves, FamEntries, FamMRRTrailing, FamScheduled, FamCommitted, FamUnconfirmed, FamMembers, FamMemberMoves, FamCohort, FamRisk, FamRiskMoves, FamRunoff, FamRenewalsDue, FamForecast:
 				return true
 			}
 		}
@@ -258,6 +258,15 @@ func (c *resultCache) computeOnce(ctx context.Context, key string, compute func(
 	}
 	c.put(ctx, key, res)
 	return res, nil
+}
+
+// inFlight reports whether key is currently being computed by another caller
+// in this process.
+func (c *resultCache) inFlight(key string) bool {
+	c.mu.Lock()
+	_, ok := c.pending[key]
+	c.mu.Unlock()
+	return ok
 }
 
 // cacheable reports whether plan's results are cached for merchantID.

@@ -21,12 +21,31 @@ import (
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
+// ShouldRecoverStart reports whether a provider-stated start should update
+// sub.StartedAt. Before any provider read has settled the subscription
+// (ProviderReadAt == nil), any existing StartedAt came strictly from a book
+// import, so the provider's start replaces it unconditionally (whether earlier
+// or later). Once settled by a provider read, only a missing start or an
+// earlier provider start updates it.
+func ShouldRecoverStart(sub *models.Subscription, start *time.Time) bool {
+	if sub == nil || start == nil {
+		return false
+	}
+	if sub.StartedAt == nil {
+		return true
+	}
+	if sub.ProviderReadAt == nil {
+		return !sub.StartedAt.Equal(*start)
+	}
+	return start.Before(*sub.StartedAt)
+}
+
 // FillSubscriptionUnknowns sets a subscription's price where no source
-// recorded it, and its start where none is recorded or the evidence put it
-// later, as its provider's record states them, in d's transaction, and
-// restates its MRR history from its start. A price of another product, or
-// OpenRails' own, is refused with the reason; a start after a paid bill of it
-// is not its start and is left.
+// recorded it, and its start where no provider read has settled it yet or
+// where none is recorded or the evidence put it later, as its provider's
+// record states them, in d's transaction, and restates its MRR history from
+// its start. A price of another product, or OpenRails' own, is refused with
+// the reason; a start after a paid bill of it is not its start and is left.
 func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price *models.Price, start *time.Time, now time.Time, clock clockwork.Clock) (string, error) {
 	sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id)
 	if err != nil {
@@ -53,7 +72,7 @@ func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price
 		}
 		changed = true
 	}
-	if start != nil && (sub.StartedAt == nil || start.Before(*sub.StartedAt)) {
+	if ShouldRecoverStart(sub, start) {
 		n, err := subscriptionlog.Write(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 			return q.RecoverSubscriptionStart(ctx, gen.RecoverSubscriptionStartParams{MerchantID: sub.MerchantID, ID: sub.ID, StartedAt: start.UTC(), Now: now})
 		})

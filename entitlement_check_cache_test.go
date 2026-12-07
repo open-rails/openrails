@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -39,7 +38,7 @@ func newEntitlementServer(t *testing.T, answer func(billing.CheckEntitlementsPar
 	s := &entitlementServer{merchant: billing.MerchantID(uuid.New()), answer: answer}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests.Add(1)
-		if r.URL.Path != "/v1/app/entitlements/check" || r.Method != http.MethodPost {
+		if r.URL.Path != "/v1/entitlements/check" || r.Method != http.MethodPost {
 			t.Errorf("unexpected entitlement check: %s %s", r.Method, r.URL.Path)
 		}
 		if r.Header.Get("Authorization") != "Bearer test-key" {
@@ -120,7 +119,7 @@ func remoteHandle(t *testing.T, url string, mid billing.MerchantID, credential R
 
 func check(t *testing.T, client *Client, customer billing.CustomerID, keys ...string) *billing.EntitlementCheck {
 	t.Helper()
-	out, err := client.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: keys})
+	out, err := client.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: keys})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +128,7 @@ func check(t *testing.T, client *Client, customer billing.CustomerID, keys ...st
 
 func checkLive(t *testing.T, client *Client, customer billing.CustomerID, keys ...string) *billing.EntitlementCheck {
 	t.Helper()
-	out, err := client.Uncached().Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: keys})
+	out, err := client.Uncached().Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: keys})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,25 +214,25 @@ func TestEntitlementCheckCachesAllowedKeysOnly(t *testing.T) {
 	}
 	historical := params
 	historical.At = time.Now()
-	if _, err := client.Access().Check(t.Context(), historical); err != nil {
+	if _, err := client.Entitlements().Check(t.Context(), historical); err != nil {
 		t.Fatal(err)
 	}
 	prefix := params
 	prefix.Prefixes = []string{"prefix:"}
-	if _, err := client.Access().Check(t.Context(), prefix); err != nil {
+	if _, err := client.Entitlements().Check(t.Context(), prefix); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Uncached().Access().Check(t.Context(), params); err != nil {
+	if _, err := client.Uncached().Entitlements().Check(t.Context(), params); err != nil {
 		t.Fatal(err)
 	}
 	invalid := params
 	invalid.PrefixLimit = -1
-	if _, err := client.Access().Check(t.Context(), invalid); !errors.Is(err, billing.ErrInvalid) {
+	if _, err := client.Entitlements().Check(t.Context(), invalid); !errors.Is(err, billing.ErrInvalid) {
 		t.Fatalf("invalid check error = %v, want invalid request", err)
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := client.Access().Check(canceled, params); !errors.Is(err, context.Canceled) {
+	if _, err := client.Entitlements().Check(canceled, params); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled cached check error = %v, want context canceled", err)
 	}
 	wantRequests(t, server, 8)
@@ -387,7 +386,7 @@ func TestEntitlementCheckCacheRequiresMetadataAndScope(t *testing.T) {
 			client := remoteHandle(t, server.URL, mid, RemoteCredential{APIKey: "test-key"}, EntitlementCheckCacheOptions{})
 			params := billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(uuid.New()), Entitlements: []string{"premium"}}
 			for range 2 {
-				out, err := client.Access().Check(t.Context(), params)
+				out, err := client.Entitlements().Check(t.Context(), params)
 				switch {
 				case !test.bound && !errors.Is(err, billing.ErrUnreachable):
 					t.Fatalf("unbound check = %+v, %v; want ErrUnreachable", out, err)
@@ -424,7 +423,7 @@ func TestEntitlementCheckCacheDoesNotSkipTokenProvider(t *testing.T) {
 	}}, EntitlementCheckCacheOptions{})
 	params := billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(uuid.New()), Entitlements: []string{"premium"}}
 	for range 2 {
-		if _, err := client.Access().Check(t.Context(), params); err != nil {
+		if _, err := client.Entitlements().Check(t.Context(), params); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -568,7 +567,7 @@ func TestEntitlementCheckLiveDenialRefusesInFlightFill(t *testing.T) {
 	}
 	inFlight := make(chan result, 1)
 	go func() {
-		out, err := client.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"premium"}})
+		out, err := client.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"premium"}})
 		inFlight <- result{out, err}
 	}()
 	<-evaluated
@@ -592,9 +591,10 @@ func TestEntitlementCheckLiveDenialRefusesInFlightFill(t *testing.T) {
 	wantRequests(t, server, 4)
 }
 
-// slowRedis stands in for Redis: it answers the lookup script after delay with
-// every entry at ttl milliseconds, and accepts every other script. The fill
-// script takes fillDelay, then reports its context's error to filled.
+// slowRedis stands in for a Redis EntitlementCheckStore: it answers the lookup
+// script after delay with every entry at ttl milliseconds, and accepts every
+// other script. The fill script takes fillDelay, then reports its context's
+// error to filled.
 type slowRedis struct {
 	delay     time.Duration
 	ttl       int64
@@ -603,40 +603,30 @@ type slowRedis struct {
 	filled    chan<- error
 }
 
-func (slowRedis) DialHook(next redis.DialHook) redis.DialHook { return next }
-
-func (slowRedis) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
-	return next
+func (r slowRedis) Eval(ctx context.Context, script string, keys []string, args ...any) (any, error) {
+	return r.EvalSha(ctx, newEntitlementScript(script).sha, keys, args...)
 }
 
-func (r slowRedis) ProcessHook(redis.ProcessHook) redis.ProcessHook {
-	return func(ctx context.Context, cmd redis.Cmder) error {
-		reply, ok := cmd.(*redis.Cmd)
-		args := cmd.Args()
-		if !ok || len(args) < 3 {
-			return errors.New("unexpected Redis command")
+func (r slowRedis) EvalSha(ctx context.Context, sha1 string, keys []string, _ ...any) (any, error) {
+	now := time.Now()
+	values := []any{now.Unix(), int64(now.Nanosecond() / 1000), ""}
+	switch sha1 {
+	case entitlementRedisLookup.sha:
+		time.Sleep(r.delay)
+		for range len(keys) - 1 {
+			values = append(values, r.ttl, r.value)
 		}
-		now := time.Now()
-		values := []any{now.Unix(), int64(now.Nanosecond() / 1000), ""}
-		switch args[1] {
-		case entitlementRedisLookup.Hash():
-			time.Sleep(r.delay)
-			for range args[2].(int) - 1 {
-				values = append(values, r.ttl, r.value)
-			}
-			reply.SetVal(values)
-		case entitlementRedisProbe.Hash():
-			reply.SetVal(values)
-		case entitlementRedisFill.Hash():
-			time.Sleep(r.fillDelay)
-			if r.filled != nil {
-				r.filled <- ctx.Err()
-			}
-			reply.SetVal(int64(1))
-		default:
-			return errors.New("unexpected Redis script")
+		return values, nil
+	case entitlementRedisProbe.sha:
+		return values, nil
+	case entitlementRedisFill.sha:
+		time.Sleep(r.fillDelay)
+		if r.filled != nil {
+			r.filled <- ctx.Err()
 		}
-		return nil
+		return int64(1), nil
+	default:
+		return nil, errors.New("unexpected Redis script")
 	}
 }
 
@@ -657,10 +647,8 @@ func TestEntitlementCheckRedisReplyPastDeadlineGoesLive(t *testing.T) {
 		{name: "reply delayed past its deadline", delay: 5 * time.Millisecond, ttl: 2, requests: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
-			store.AddHook(slowRedis{delay: test.delay, ttl: test.ttl, value: string(value)})
-			t.Cleanup(func() { _ = store.Close() })
-			client := cachedClient(t, server, EntitlementCheckCacheOptions{MaxAge: time.Minute, Redis: store})
+			store := slowRedis{delay: test.delay, ttl: test.ttl, value: string(value)}
+			client := cachedClient(t, server, EntitlementCheckCacheOptions{MaxAge: time.Minute, Store: store})
 			before := server.requests.Load()
 			if !check(t, client, billing.CustomerID(uuid.New()), "premium").Entitlements["premium"] {
 				t.Fatal("premium denied")
@@ -674,16 +662,14 @@ func TestEntitlementCheckRedisReplyPastDeadlineGoesLive(t *testing.T) {
 
 func TestEntitlementLiveEvictionKeepsCallerDeadline(t *testing.T) {
 	server := newEntitlementServer(t, grants(nil))
-	store := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
-	t.Cleanup(func() { _ = store.Close() })
 	synctest.Test(t, func(t *testing.T) {
 		filled := make(chan error, 1)
-		store.AddHook(slowRedis{fillDelay: 200 * time.Millisecond, filled: filled})
+		store := slowRedis{fillDelay: 200 * time.Millisecond, filled: filled}
 		remote, err := NewRemote(server.URL, RemoteOptions{
 			// Closed connections leave no transport goroutine in the bubble.
 			HTTPClient:            &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
 			Credentials:           map[billing.MerchantID]RemoteCredential{server.merchant: {APIKey: "test-key"}},
-			EntitlementCheckCache: EntitlementCheckCacheOptions{MaxAge: time.Minute, Redis: store},
+			EntitlementCheckCache: EntitlementCheckCacheOptions{MaxAge: time.Minute, Store: store},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -696,7 +682,7 @@ func TestEntitlementLiveEvictionKeepsCallerDeadline(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
 		started := time.Now()
-		out, err := client.Uncached().Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(uuid.New()), Entitlements: []string{"premium"}})
+		out, err := client.Uncached().Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(uuid.New()), Entitlements: []string{"premium"}})
 		if err != nil || out.Entitlements["premium"] {
 			t.Fatalf("live check = %+v, %v; want the denial", out, err)
 		}
@@ -713,6 +699,63 @@ func TestEntitlementLiveEvictionKeepsCallerDeadline(t *testing.T) {
 		}
 		if elapsed := time.Since(started); elapsed != 200*time.Millisecond {
 			t.Fatalf("eviction landed after %v, want its own 200ms", elapsed)
+		}
+	})
+}
+
+type scriptFallbackStore struct {
+	evalShaErr error
+	evalVal    any
+	evalErr    error
+	evalCalls  int
+	shaCalls   int
+}
+
+func (s *scriptFallbackStore) Eval(_ context.Context, _ string, _ []string, _ ...any) (any, error) {
+	s.evalCalls++
+	return s.evalVal, s.evalErr
+}
+
+func (s *scriptFallbackStore) EvalSha(_ context.Context, _ string, _ []string, _ ...any) (any, error) {
+	s.shaCalls++
+	return nil, s.evalShaErr
+}
+
+func TestEntitlementScriptFallbackOnNoScript(t *testing.T) {
+	script := newEntitlementScript("return 1")
+
+	t.Run("NOSCRIPT falls back to Eval", func(t *testing.T) {
+		store := &scriptFallbackStore{
+			evalShaErr: errors.New("NOSCRIPT No matching script. Please use EVAL."),
+			evalVal:    int64(1),
+		}
+		got, err := script.run(t.Context(), store, []string{"k"})
+		if err != nil {
+			t.Fatalf("run() unexpected error: %v", err)
+		}
+		if got != int64(1) {
+			t.Fatalf("run() = %v, want 1", got)
+		}
+		if store.shaCalls != 1 || store.evalCalls != 1 {
+			t.Fatalf("calls = (sha:%d, eval:%d), want (1, 1)", store.shaCalls, store.evalCalls)
+		}
+	})
+
+	t.Run("non-NOSCRIPT error propagates without calling Eval", func(t *testing.T) {
+		wantErr := errors.New("ERR connection refused")
+		store := &scriptFallbackStore{
+			evalShaErr: wantErr,
+			evalVal:    int64(1),
+		}
+		got, err := script.run(t.Context(), store, []string{"k"})
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("run() err = %v, want %v", err, wantErr)
+		}
+		if got != nil {
+			t.Fatalf("run() = %v, want nil", got)
+		}
+		if store.shaCalls != 1 || store.evalCalls != 0 {
+			t.Fatalf("calls = (sha:%d, eval:%d), want (1, 0)", store.shaCalls, store.evalCalls)
 		}
 	})
 }

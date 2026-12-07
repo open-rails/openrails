@@ -55,12 +55,12 @@ type UsageCollectionRequest struct {
 // whether the key's first request started it.
 type UsageCollection struct {
 	Replayed  bool
-	Operation gen.BillingProviderIntent
+	Operation gen.BillingAction
 }
 
 // DefaultPaymentMethod is the customer's default card, nil without one.
-func (s *MoneyService) DefaultPaymentMethod(ctx context.Context, customer billing.CustomerID) (*uuid.UUID, error) {
-	if s == nil || s.db == nil {
+func (s *Collector) DefaultPaymentMethod(ctx context.Context, customer billing.CustomerID) (*uuid.UUID, error) {
+	if s == nil || s.deps == nil || s.deps.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
 	if customer.IsZero() {
@@ -70,7 +70,7 @@ func (s *MoneyService) DefaultPaymentMethod(ctx context.Context, customer billin
 	if err != nil {
 		return nil, err
 	}
-	c, err := ledger.ReadCustomerCollection(ctx, s.db.Gen(ctx), mid.UUID(), customer.UUID())
+	c, err := ledger.ReadCustomerCollection(ctx, s.deps.db.Gen(ctx), mid.UUID(), customer.UUID())
 	return c.Card, err
 }
 
@@ -82,7 +82,7 @@ func cardCurrency(currency string) bool {
 
 // CanCollectUsage reports whether a customer's default card can collect usage
 // off-session in currency through one PSP under a live unscheduled mandate.
-func (s *MoneyService) CanCollectUsage(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, defaultCard *uuid.UUID) (bool, error) {
+func (s *Collector) CanCollectUsage(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, defaultCard *uuid.UUID) (bool, error) {
 	if defaultCard == nil || !cardCurrency(currency) {
 		return false, nil
 	}
@@ -98,30 +98,24 @@ func (s *MoneyService) CanCollectUsage(ctx context.Context, q *gen.Queries, merc
 	return method != nil, nil
 }
 
-// CollectDueUsageInvoice queues the scheduled collection of a usage invoice whose
-// next charge is due: one invoice_collection operation, which its own job
-// charges. An invoice whose customer has no card that can pay it waits until a
-// card is designated; one of a merchant whose rebills are held waits for
-// their release.
-func (s *MoneyService) CollectDueUsageInvoice(ctx context.Context, customer billing.CustomerID, invoiceID uuid.UUID) error {
-	if s == nil || s.db == nil {
+// CollectDueUsageInvoice stages the scheduled collection of a usage invoice whose
+// next charge is due: one invoice_collection action, which its own job charges
+// once controls permit (parking on hold.controls while readonly or limited).
+func (s *Collector) CollectDueUsageInvoice(ctx context.Context, customer billing.CustomerID, invoiceID uuid.UUID) error {
+	if s == nil || s.deps == nil || s.deps.db == nil {
 		return fmt.Errorf("money service not initialized")
 	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
+	if _, err := merchant.Require(ctx); err != nil {
 		return err
 	}
-	if c, err := (controls.View{DB: s.db}).Get(ctx, mid.UUID()); err != nil || c.RebillsHeld {
-		return err
-	}
-	_, _, err = s.enqueueUsageCollection(ctx, customer, invoiceID, usageCollectionEnqueue{origin: intents.OriginSystem, originReason: "scheduled usage collection"})
+	_, _, err := s.enqueueUsageCollection(ctx, customer, invoiceID, usageCollectionEnqueue{origin: intents.OriginSystem, originReason: "scheduled usage collection"})
 	return err
 }
 
 // PayUsageNow is the customer paying their usage invoice with a saved card,
 // in person. It is called only by the verified-customer command; its
 // customer-present posture is frozen in the accepted operation.
-func (s *MoneyService) PayUsageNow(ctx context.Context, runner *intents.Runner, principal billingauth.Payer, request UsageCollectionRequest) (*UsageCollection, error) {
+func (s *Collector) PayUsageNow(ctx context.Context, runner *intents.Runner, principal billingauth.Payer, request UsageCollectionRequest) (*UsageCollection, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -133,8 +127,8 @@ func (s *MoneyService) PayUsageNow(ctx context.Context, runner *intents.Runner, 
 	return s.collectUsage(ctx, runner, customer, request)
 }
 
-func (s *MoneyService) collectUsage(ctx context.Context, runner *intents.Runner, customer billing.CustomerID, request UsageCollectionRequest) (*UsageCollection, error) {
-	if s == nil || s.db == nil {
+func (s *Collector) collectUsage(ctx context.Context, runner *intents.Runner, customer billing.CustomerID, request UsageCollectionRequest) (*UsageCollection, error) {
+	if s == nil || s.deps == nil || s.deps.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
 	if runner == nil {
@@ -173,12 +167,12 @@ func scheduledUsageCollectionKey(invoiceID uuid.UUID, ordinal int64) string {
 }
 
 // collectible is what a scheduled collection of a usage or merchant invoice
-// charges: a usage invoice's unpaid part, a merchant invoice's total.
+// charges: a usage invoice's unpaid part, a merchant invoice's remaining due.
 func collectible(invoice gen.BillingInvoice) int64 {
 	if invoice.Origin == string(billing.InvoiceOriginUsage) {
 		return usage.Due(invoice)
 	}
-	return invoice.Total
+	return max(invoice.Total-invoice.CreditedAmount, 0)
 }
 
 func scheduledUsageCollectionEligible(invoice gen.BillingInvoice, now time.Time) bool {
@@ -207,7 +201,7 @@ type usageCollectionEnqueue struct {
 // on the row and the second replays the first's operation (replayed=true).
 // intentID == Nil means the invoice was not eligible (scheduled path); the
 // manual path reports why.
-func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer billing.CustomerID, invoiceID uuid.UUID, opts usageCollectionEnqueue) (intentID uuid.UUID, replayed bool, err error) {
+func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing.CustomerID, invoiceID uuid.UUID, opts usageCollectionEnqueue) (intentID uuid.UUID, replayed bool, err error) {
 	tid, err := merchant.Require(ctx)
 	if err != nil {
 		return uuid.Nil, false, err
@@ -216,7 +210,7 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer bill
 	if opts.initiator == "" {
 		opts.initiator = charge.InitiatorMerchant
 	}
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: tid.UUID(), ID: customer.UUID()}); err != nil {
 			return fmt.Errorf("lock usage customer: %w", err)
@@ -256,8 +250,8 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer bill
 			if !opts.manual {
 				return nil
 			}
-			if invoice.OperationID != nil {
-				live, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: tid.UUID(), ID: *invoice.OperationID})
+			if invoice.CollectionID != nil {
+				live, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: tid.UUID(), ID: *invoice.CollectionID})
 				if err == nil && live.Status == intents.StatusUnknownNeedsVerify {
 					return ErrCollectionOutcomeUnknown
 				}
@@ -266,8 +260,8 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer bill
 		}
 		// A page the customer opened on it may still be paid: nothing else
 		// collects the invoice until its provider says.
-		if invoice.PaymentStatus == string(billing.PaymentIntentRequiresAction) && invoice.OperationID != nil {
-			waiting, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: tid.UUID(), ID: *invoice.OperationID})
+		if invoice.PaymentStatus == string(billing.PaymentIntentRequiresAction) && invoice.CollectionID != nil {
+			waiting, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: tid.UUID(), ID: *invoice.CollectionID})
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
@@ -278,23 +272,50 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer bill
 				return ErrCollectionInProgress
 			}
 		}
+		if !opts.manual {
+			existing, err := q.GetLatestSystemInvoiceCollection(ctx, gen.GetLatestSystemInvoiceCollectionParams{MerchantID: tid.UUID(), InvoiceID: invoiceID})
+			if err == nil {
+				if existing.Status == intents.StatusDiscarded {
+					// Operator discarded this invoice's scheduled collection: suppress re-staging.
+					return nil
+				}
+				intentID, replayed = existing.ID, true
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("check existing invoice collection: %w", err)
+			}
+		}
 		next, err := s.usageCharge(ctx, q, tid.UUID(), customer.UUID(), invoice, opts, now)
 		if err != nil {
 			return err
 		}
+		readOnly := !opts.manual && (controls.View{DB: s.deps.db.NewWithPgxTx(tx)}).Posture(ctx, tid.UUID()).ReadOnly()
 		switch next.kind {
 		case usageChargeNone:
 			return nil
 		case usageChargeAgreementStop:
-			return stopCollectionForAgreement(ctx, s.db.NewWithPgxTx(tx), invoice, now)
+			if readOnly {
+				return nil
+			}
+			return stopCollectionForAgreement(ctx, s.deps.db.NewWithPgxTx(tx), invoice, now)
 		case usageChargePolicySpent:
-			return endSpentCollection(ctx, s.db.NewWithPgxTx(tx), invoice, now)
+			if readOnly {
+				return nil
+			}
+			return endSpentCollection(ctx, s.deps.db.NewWithPgxTx(tx), invoice, now)
 		case usageChargeNoCard:
+			if readOnly {
+				return nil
+			}
 			// No card can pay it: charging waits until one is designated.
 			_, err := q.ParkUsageCollection(ctx, gen.ParkUsageCollectionParams{MerchantID: tid.UUID(), ID: invoice.ID, Now: now})
 			return err
 		case usageChargeObserved:
-			local := NewMoneyService(s.db.NewWithPgxTx(tx), s.Clock())
+			if readOnly {
+				return nil
+			}
+			local := NewCollector(Deps{DB: s.deps.db.NewWithPgxTx(tx), Clock: s.Clock()})
 			_, err := local.RecoverObservedUsagePayment(ctx, next.receipt)
 			return err // committed readback; no new operation or invented initiator
 		}
@@ -308,8 +329,16 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer bill
 			key = scheduledUsageCollectionKey(invoiceID, ordinal)
 		}
 		paymentID := uuidutil.NewV7()
-		intent, err := intents.NewStore(s.db.NewWithPgxTx(tx)).Enqueue(ctx, intents.EnqueueParams{
+		custID := customer.UUID()
+		invID := invoiceID
+		methodID := method.ID
+		amount := due
+		// Defer binding billing.payment_collections and setting
+		// invoices.payment_status='processing' until Execute claims the action
+		// so staged charges can be cleanly discarded while held.
+		intent, err := intents.NewStore(s.deps.db.NewWithPgxTx(tx)).Enqueue(ctx, intents.EnqueueParams{
 			MerchantID: tid.UUID(), Provider: normalizeRail(method.Rail), PspID: psp, IntentType: TypeInvoiceCollection,
+			CustomerID: &custID, InvoiceID: &invID, PaymentMethodID: &methodID, Amount: &amount, Currency: invoice.Currency,
 			Payload: intents.InvoiceCollectionPayload{
 				InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx),
 				InvoiceID:              invoiceID, CustomerID: customer.UUID(), PaymentID: paymentID, PaymentMethodID: method.ID, Initiator: opts.initiator,
@@ -334,6 +363,9 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer bill
 		if err != nil {
 			return fmt.Errorf("enqueue invoice collection: %w", err)
 		}
+		if intent.Status == intents.StatusDiscarded {
+			return nil
+		}
 		canonical, err := intents.DecodeInvoiceCollectionPayload(intent)
 		if err != nil {
 			return err
@@ -344,9 +376,6 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer bill
 		if canonical.PaymentID != paymentID {
 			intentID, replayed = intent.ID, true
 			return nil
-		}
-		if err := usage.StartCollection(ctx, s.db.NewWithPgxTx(tx), invoice, intent.ID, psp, method.ID, due, now); err != nil {
-			return err
 		}
 		intentID = intent.ID
 		return nil
@@ -392,9 +421,8 @@ type usageCharge struct {
 
 // usageCharge decides one collection of invoice, locked in q's transaction,
 // at now, and writes nothing: whether it is eligible, the card that pays it
-// and the PSP it goes through, or why none does. A usage pass's collection
-// and a forecast both decide through it.
-func (s *MoneyService) usageCharge(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, invoice gen.BillingInvoice, opts usageCollectionEnqueue, now time.Time) (usageCharge, error) {
+// and the PSP it goes through, or why none does.
+func (s *Collector) usageCharge(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, invoice gen.BillingInvoice, opts usageCollectionEnqueue, now time.Time) (usageCharge, error) {
 	eligible := scheduledUsageCollectionEligible(invoice, now)
 	if opts.manual {
 		eligible = opts.initiator == charge.InitiatorCustomer && usage.Due(invoice) > 0 &&
@@ -407,7 +435,7 @@ func (s *MoneyService) usageCharge(ctx context.Context, q *gen.Queries, merchant
 	// A scheduled retry on a case the merchant's current, lowered policy
 	// already spends ends it, uncharged.
 	if c, ok := collection.CaseOf(invoice); ok && !opts.manual && c.Declines > 0 {
-		policy, err := subscriptions.DunningPolicy(ctx, s.db)
+		policy, err := subscriptions.DunningPolicy(ctx, s.deps.db)
 		if err != nil {
 			return usageCharge{}, err
 		}
@@ -427,7 +455,7 @@ func (s *MoneyService) usageCharge(ctx context.Context, q *gen.Queries, merchant
 	}
 	// The account the charge goes through: the card's own PSP, or the one
 	// PSP of its rail that reaches its custodian.
-	psp, err := payments.RoutePSP(ctx, payments.CustodyOf(s.db), *method)
+	psp, err := payments.RoutePSP(ctx, payments.CustodyOf(s.deps.db), *method)
 	if err != nil {
 		return usageCharge{}, fmt.Errorf("route invoice %s collection: %w", invoice.ID, err)
 	}
@@ -440,7 +468,7 @@ func (s *MoneyService) usageCharge(ctx context.Context, q *gen.Queries, merchant
 			return usageCharge{kind: usageChargeObserved, method: method, psp: psp, receipt: receipt}, nil
 		}
 	}
-	custody, err := payments.FreezeCustodianBinding(ctx, s.custodiansRegistry(), q, payments.CustodyOf(s.db), *method, psp, s.hyperSwitchDeployment)
+	custody, err := payments.FreezeCustodianBinding(ctx, s.custodiansRegistry(), q, payments.CustodyOf(s.deps.db), *method, psp, s.deps.hyperSwitchDeployment)
 	if err != nil {
 		return usageCharge{}, err
 	}
@@ -474,57 +502,6 @@ func (s *MoneyService) usageCharge(ctx context.Context, q *gen.Queries, merchant
 	return usageCharge{kind: usageChargeCard, method: method, psp: psp, custody: custody, instrument: instrument, due: due, amountMinor: amountMinor, providerCustomerRef: providerCustomerRef}, nil
 }
 
-// UsageCollectionQuote is what the usage pass's scheduled collection of a due
-// usage invoice would do: charge Amount of Currency on PaymentMethodID through
-// PSPID, or Waits, saying why it charges nothing.
-type UsageCollectionQuote struct {
-	Amount          int64
-	Currency        string
-	PaymentMethodID uuid.UUID
-	PSPID           uuid.UUID
-	Rail            string
-	Waits           string
-}
-
-// QuoteDueUsageCollection is the usage pass's scheduled collection of
-// customer's invoice, in d's transaction, at now. It writes nothing; a nil
-// quote is an invoice not eligible now.
-func (s *MoneyService) QuoteDueUsageCollection(ctx context.Context, d *db.DB, customer, invoiceID uuid.UUID, now time.Time) (*UsageCollectionQuote, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	q := d.Gen(ctx)
-	invoice, err := q.LockCollectedInvoice(ctx, gen.LockCollectedInvoiceParams{MerchantID: mid.UUID(), CustomerID: customer, ID: invoiceID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) {
-		return nil, nil
-	}
-	c, err := s.usageCharge(ctx, q, mid.UUID(), customer, invoice, usageCollectionEnqueue{initiator: charge.InitiatorMerchant, origin: intents.OriginSystem}, now)
-	if err != nil {
-		return nil, err
-	}
-	out := &UsageCollectionQuote{Amount: collectible(invoice), Currency: invoice.Currency}
-	switch c.kind {
-	case usageChargeNone:
-		return nil, nil
-	case usageChargeAgreementStop:
-		out.Waits = "the card's agreement does not cover this charge: collection stops"
-	case usageChargeNoCard:
-		out.Waits = "no card can pay it: charging waits until one is designated"
-	case usageChargeObserved:
-		out.Waits = "the provider already took this payment: it is booked"
-	default:
-		out.PaymentMethodID, out.PSPID, out.Rail = c.method.ID, c.psp, normalizeRail(c.method.Rail)
-	}
-	return out, nil
-}
-
 // collectionMethodFor resolves the customer-owned saved method the collection
 // charges: the explicitly bound one (a retry or the customer's payment) or
 // the customer's default card, which a non-fiat currency has none of and a
@@ -532,7 +509,7 @@ func (s *MoneyService) QuoteDueUsageCollection(ctx context.Context, d *db.DB, cu
 // the instrument takes the money. The row is read under
 // a shared lock so the instrument the operation freezes cannot be remapped
 // before it commits; a read (opts.read) takes none.
-func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, opts usageCollectionEnqueue) (*gen.BillingPaymentMethod, error) {
+func (s *Collector) collectionMethodFor(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, opts usageCollectionEnqueue) (*gen.BillingPaymentMethod, error) {
 	id := opts.paymentMethodID
 	if id == nil {
 		c, err := ledger.ReadCustomerCollection(ctx, q, merchantID, customerID)
@@ -577,7 +554,7 @@ func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, 
 		}
 	}
 	if opts.initiator == charge.InitiatorMerchant {
-		if err := requireCollectionAgreement(ctx, q, payments.CustodyOf(s.db), method, opts.read); err != nil {
+		if err := requireCollectionAgreement(ctx, q, payments.CustodyOf(s.deps.db), method, opts.read); err != nil {
 			if opts.manual && errors.Is(err, payments.ErrAgreementRequired) {
 				return nil, fmt.Errorf("%w: %w", ErrDefaultPaymentMethodInvalid, err)
 			}

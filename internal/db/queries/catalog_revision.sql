@@ -43,7 +43,7 @@ FOR UPDATE OF p;
 -- Whether a live subscription of the product has a plan change in flight: a
 -- scheduled change, a live price migration of its price or an open tier
 -- intent. Its tier group cannot move then.
-SELECT EXISTS (
+SELECT (EXISTS (
     SELECT 1 FROM billing.subscriptions s
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.product_id = sqlc.arg(product_id)::uuid
       AND s.deleted_at IS NULL
@@ -54,11 +54,15 @@ SELECT EXISTS (
                      AND (m.from_price_id = p.id
                           OR (m.from_product_id = p.product_id AND m.from_price_key = p.key AND m.to_price_id <> p.id AND m.created_at >= p.created_at))
                    WHERE p.merchant_id = s.merchant_id AND p.id = s.price_id)
-        OR EXISTS (SELECT 1 FROM billing.provider_intents i
+        OR EXISTS (SELECT 1 FROM billing.actions i
                    WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
                      AND ((i.intent_type = 'tier_change' AND i.rail <> 'solana') OR i.intent_type = 'initial_membership')
                      AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')))
-)::boolean AS blocked;
+) OR EXISTS (
+    SELECT 1 FROM billing.subscription_items si
+    WHERE si.merchant_id = sqlc.arg(merchant_id)::uuid AND si.product_id = sqlc.arg(product_id)::uuid
+      AND si.subscription_live_engine AND si.removed_at IS NULL AND si.pending_effective_at IS NOT NULL
+))::boolean AS blocked;
 
 -- name: ListProductSubscriptionIDs :many
 -- The product's subscriptions not deleted, whose tier group is the product's.

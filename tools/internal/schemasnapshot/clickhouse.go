@@ -67,18 +67,24 @@ func CheckClickHouseMigrations(list []byte) error {
 	return nil
 }
 
-// CaptureClickHouse migrates a scratch database on the server addr names
-// (host:port, or a clickhouse:// DSN) and returns the list. The scratch
-// database is dropped.
-func CaptureClickHouse(ctx context.Context, addr string) ([]byte, error) {
+// OpenClickHouse connects to the server addr names: host:port, or a
+// clickhouse:// DSN.
+func OpenClickHouse(addr string) (driver.Conn, error) {
 	opts := &clickhouse.Options{Addr: []string{addr}}
 	if strings.Contains(addr, "://") {
 		var err error
 		if opts, err = clickhouse.ParseDSN(addr); err != nil {
-			return nil, fmt.Errorf("clickhouse snapshot: %w", err)
+			return nil, err
 		}
 	}
-	conn, err := clickhouse.Open(opts)
+	return clickhouse.Open(opts)
+}
+
+// CaptureClickHouse migrates a scratch database on the server addr names
+// (host:port, or a clickhouse:// DSN) and returns the list. The scratch
+// database is dropped.
+func CaptureClickHouse(ctx context.Context, addr string) ([]byte, error) {
+	conn, err := OpenClickHouse(addr)
 	if err != nil {
 		return nil, fmt.Errorf("clickhouse snapshot: %w", err)
 	}

@@ -36,7 +36,7 @@ func NormalizePSPDeclaration(psp string, p billing.PSPConfig) (billing.PSPConfig
 	if err := ValidatePSPKeys(psp, p); err != nil {
 		return p, err
 	}
-	if err := ValidatePSPFields(psp, string(p.Rail), map[string]bool{"custodian": strings.TrimSpace(p.Custodian) != ""}); err != nil {
+	if err := ValidatePSPFields(psp, string(p.Rail), map[string]bool{"card_vault": strings.TrimSpace(p.CardVault) != ""}); err != nil {
 		return p, err
 	}
 	if err := ValidatePSPAccount(psp, string(p.Rail), p.AccountID); err != nil {
@@ -261,8 +261,8 @@ func ConfigurationFields(m billing.MerchantDocument) []string {
 	if len(m.PSPs) > 0 {
 		out = append(out, "psps")
 	}
-	if len(m.Custodians) > 0 {
-		out = append(out, "custodians")
+	if len(m.CardVaults) > 0 {
+		out = append(out, "card_vaults")
 	}
 	settings := reflect.ValueOf(m.MerchantSettings)
 	for i := range settings.NumField() {
@@ -468,13 +468,18 @@ func validateNotificationEndpoint(field, endpoint, producer, secret string) erro
 var EndpointPolicy = httpx.Policy{Allow: func(ip net.IP) bool { return ip.IsLoopback() }}
 
 // ValidateEventNotices checks a merchant's event notice destination: an https
-// URL (http on a loopback host) and a signing secret Standard Webhooks takes.
+// URL (http on a loopback host) whose host is no private, link-local or
+// metadata address (EndpointPolicy), and a signing secret Standard Webhooks
+// takes.
 // Nil is none.
 func ValidateEventNotices(n *billing.EventNoticesConfig) error {
 	if n == nil {
 		return nil
 	}
 	if err := validateIssuer(n.URL); err != nil {
+		return fmt.Errorf("event_notices.url: %w", err)
+	}
+	if err := EndpointPolicy.ValidateURL(n.URL); err != nil {
 		return fmt.Errorf("event_notices.url: %w", err)
 	}
 	if _, err := webhook.ParseSecret(n.Secrets.SigningSecret); err != nil {

@@ -61,7 +61,10 @@ function load(src: string): Promise<void> {
       el.src = src
       el.async = true
       el.onload = () => resolve()
-      el.onerror = () => reject(new Error("The challenge could not load."))
+      el.onerror = () => {
+        loaded.delete(src)
+        reject(new Error("The challenge could not load."))
+      }
       document.head.appendChild(el)
     })
     loaded.set(src, script)
@@ -70,32 +73,41 @@ function load(src: string): Promise<void> {
 }
 
 /** The challenge, while a pay waits for one. */
-export function CaptchaPrompt() {
+export function CaptchaPrompt({ onFailure }: { onFailure?: () => void } = {}) {
   const current = useSyncExternalStore(
     (l) => (listeners.add(l), () => listeners.delete(l)),
     () => pending
   )
   const host = useRef<HTMLDivElement>(null)
+  const failureRef = useRef(onFailure)
+  useEffect(() => {
+    failureRef.current = onFailure
+  })
   useEffect(() => {
     if (!current || !host.current) return
     const { captcha, resolve, reject } = current
     const el = host.current
+    const fail = (cause: unknown) => {
+      failureRef.current?.()
+      reject(cause instanceof Error ? cause : new Error("The challenge failed."))
+    }
     load(captcha.script_url)
       .then(() => {
-      if (captcha.provider === "recaptcha-v3" && window.grecaptcha) {
-        const g = window.grecaptcha
-        g.ready(() => g.execute(captcha.site_key, { action: captcha.action }).then(resolve, reject))
-        return
-      }
-      const widget = captcha.provider === "hcaptcha" ? window.hcaptcha : window.turnstile
-      if (!widget) throw new Error("The challenge could not load.")
-      widget.render(el, {
-        sitekey: captcha.site_key,
-        callback: (token: string) => resolve(token),
-        "error-callback": () => reject(new Error("The challenge failed.")),
+        if (captcha.provider === "recaptcha-v3") {
+          const g = window.grecaptcha
+          if (!g) throw new Error("The challenge could not load.")
+          g.ready(() => g.execute(captcha.site_key, { action: captcha.action }).then(resolve, fail))
+          return
+        }
+        const widget = captcha.provider === "hcaptcha" ? window.hcaptcha : window.turnstile
+        if (!widget) throw new Error("The challenge could not load.")
+        widget.render(el, {
+          sitekey: captcha.site_key,
+          callback: (token: string) => resolve(token),
+          "error-callback": () => fail(new Error("The challenge failed.")),
+        })
       })
-    })
-      .catch(reject)
+      .catch(fail)
   }, [current])
   if (!current) return null
   return (

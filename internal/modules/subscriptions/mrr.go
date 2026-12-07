@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // MRRView is a subscription's MRR and its risk.
@@ -22,17 +23,19 @@ type MRRView struct {
 // mrrNamed is the named subscriptions' MRR facts at $3 ($1 the merchant, $2
 // their ids).
 var mrrNamed = mrrhistory.NowSQL("billing.mrr_log", "r.merchant_id = $1 AND r.subscription_id = ANY($2::uuid[])", "$3::timestamptz")
+var mrrNamedItems = mrrhistory.NowItemsSQL("billing.mrr_log", "r.merchant_id = $1 AND r.subscription_id = ANY($2::uuid[])", "$3::timestamptz")
 
 // mrrViewsSQL is each named subscription with a price: what it adds at $3
 // and its end ahead from its facts (none before its first: its price's
 // currency), a scheduled change of its MRR, and its open at-risk case.
-var mrrViewsSQL = `WITH n AS MATERIALIZED ` + mrrNamed + `
+var mrrViewsSQL = `WITH n AS MATERIALIZED ` + mrrNamed + `,
+ni AS MATERIALIZED ` + mrrNamedItems + `
 SELECT s.id, s.customer_id, COALESCE(n.currency, p.currency, '')::text, COALESCE(n.mrr, 0)::bigint, n.ends_at, x.amount::bigint, x.effective_at::timestamptz,
        c.entry_reason, c.since
 FROM billing.subscriptions s
 JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
 LEFT JOIN n ON n.subscription_id = s.id
-LEFT JOIN ` + mrrhistory.ScheduledChangesSQL("n", "$1") + ` x ON x.subscription_id = s.id
+LEFT JOIN ` + mrrhistory.ScheduledChangesSQL("ni", "$1") + ` x ON x.subscription_id = s.id
 LEFT JOIN ` + mrrhistory.CaseSQL("billing.mrr_log", "r.merchant_id = $1 AND r.subscription_id = ANY($2::uuid[])", "$3::timestamptz") + ` c ON c.subscription_id = s.id
 WHERE s.merchant_id = $1 AND s.id = ANY($2::uuid[])`
 
@@ -72,16 +75,21 @@ func MRRViews(ctx context.Context, d *db.DB, merchantID uuid.UUID, ids []uuid.UU
 			rows.Close()
 			return nil, err
 		}
-		view := MRRView{MRR: &billing.SubscriptionMRR{Amount: amount, Currency: catalog.Currency(currency)}}
+		money := moneyutil.Wire{}
+		view := MRRView{MRR: &billing.SubscriptionMRR{Amount: money.Amount(amount, currency), Currency: catalog.Currency(currency)}}
 		switch {
 		case ends != nil && amount > 0:
-			view.MRR.Scheduled = &billing.ScheduledMRR{Kind: billing.ScheduledMRRChurn, Amount: -amount, EffectiveAt: ends.UTC()}
+			view.MRR.Scheduled = &billing.ScheduledMRR{Kind: billing.ScheduledMRRChurn, Amount: money.Amount(-amount, currency), EffectiveAt: ends.UTC()}
 		case change != nil && effective != nil:
 			kind := billing.ScheduledMRRExpansion
 			if *change < 0 {
 				kind = billing.ScheduledMRRContraction
 			}
-			view.MRR.Scheduled = &billing.ScheduledMRR{Kind: kind, Amount: *change, EffectiveAt: effective.UTC()}
+			view.MRR.Scheduled = &billing.ScheduledMRR{Kind: kind, Amount: money.Amount(*change, currency), EffectiveAt: effective.UTC()}
+		}
+		if money.Err != nil {
+			rows.Close()
+			return nil, money.Err
 		}
 		if reason != nil && since != nil {
 			cases[id] = caseOf{reason: *reason, since: since.UTC()}

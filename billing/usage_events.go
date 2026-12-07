@@ -29,21 +29,20 @@ const (
 //
 // It names its customer by CustomerID or by CustomerKey, the merchant's own
 // key for it (UpdateCustomerParams.Key), exactly one (invalid_param); a key no
-// customer of the merchant holds refuses it customer_not_found. Timestamp
+// customer of the merchant holds refuses it resource_not_found. Timestamp
 // places it in its pricing period and day: receipt when zero, up to 35 days
-// back and not ahead. Properties hold what its meters read (a meter's
-// value_property, by default value, and its dimensions) and anything else
-// the sender keeps with it. A meter's value is a decimal in its unit, a JSON
+// back and not ahead. The events route refuses one dated longer ago than the
+// store keeps raw events, less a day, with no copy found (usage_expired).
+// Properties hold what its meters read (a meter's value_property, by default
+// value, and its dimensions) and anything else the sender keeps with it. A meter's value is a decimal in its unit, a JSON
 // number or a numeric string ("0.25"), read exactly into micro-units
 // (catalog.Unit to a unit): more than six decimal places, a negative value or
 // more than MaxUsageValue micro-units is refused invalid_param naming it.
 //
 // Currency is inferred when the merchant's metered prices price EventType in
 // exactly one currency; when none prices it, several do, or a price takes any
-// currency, it is required (invalid_param). Outcome is succeeded when empty;
-// a failed event states its cost in Amount, which otherwise is what a
-// dynamic price charges. Invoker is who acted, of InvokerType (customer when
-// empty). AdmittedAt is when a gate admitted its request, placing it in the
+// currency, it is required (invalid_param). Amount is what a
+// dynamic price charges. Invoker is who acted. AdmittedAt is when a gate admitted its request, placing it in the
 // limit windows current then; null is Timestamp.
 type UsageEvent struct {
 	ID          string           `json:"id,omitempty"`
@@ -54,10 +53,8 @@ type UsageEvent struct {
 	Timestamp   time.Time        `json:"timestamp,omitzero"`
 	Properties  UsageProperties  `json:"properties,omitempty"`
 	Currency    catalog.Currency `json:"currency,omitempty"`
-	Outcome     UsageOutcome     `json:"outcome,omitempty"`
 	Invoker     string           `json:"invoker,omitempty"`
-	InvokerType InvokerType      `json:"invoker_type,omitempty"`
-	Amount      *int64           `json:"amount,omitempty,string"`
+	Amount      *catalog.Decimal `json:"amount,omitempty"`
 	AdmittedAt  *time.Time       `json:"admitted_at,omitempty"`
 
 	decodeErr error
@@ -137,20 +134,20 @@ type UsageEventRefusal struct {
 
 // UsageEventRef names one event of a gate's outbox.
 type UsageEventRef struct {
-	StreamID UsageStreamID `json:"stream_id"`
-	Source   string        `json:"source"`
-	ID       string        `json:"id"`
+	SessionID GateSessionID `json:"session_id"`
+	Source    string        `json:"source"`
+	ID        string        `json:"id"`
 }
 
 // OutboxItem is one usage event as a gate's outbox stores it: its id is
 // minted before Put, so a resend after a crash sends the same id, on the
-// stream it was first queued on.
+// session it was first queued on.
 type OutboxItem struct {
-	StreamID UsageStreamID `json:"stream_id"`
-	Event    UsageEvent    `json:"event"`
+	SessionID GateSessionID `json:"session_id"`
+	Event     UsageEvent    `json:"event"`
 }
 
 // Ref names the item's event.
 func (o OutboxItem) Ref() UsageEventRef {
-	return UsageEventRef{StreamID: o.StreamID, Source: o.Event.Source, ID: o.Event.ID}
+	return UsageEventRef{SessionID: o.SessionID, Source: o.Event.Source, ID: o.Event.ID}
 }

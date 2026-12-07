@@ -6,7 +6,7 @@ INSERT INTO billing.payments (
     id, merchant_id, channel, rail, transaction_id, amount, currency,
     status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at,
     card_brand, card_last4, customer_id, psp_id, reversal_kind, token_type,
-    invoice_id, checkout_session_id, refund_reason, payment_method_id
+    invoice_id, checkout_session_id, refund_reason, payment_method_id, tax_reversed_amount
 ) VALUES (
     sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(channel)::text, sqlc.narg(rail)::text,
     sqlc.arg(transaction_id)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency),
@@ -16,7 +16,8 @@ INSERT INTO billing.payments (
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     sqlc.narg(card_brand), sqlc.narg(card_last4), sqlc.arg(customer_id),
     sqlc.narg(psp_id)::uuid, sqlc.narg(reversal_kind), sqlc.narg(token_type),
-    sqlc.narg(invoice_id)::uuid, sqlc.narg(checkout_session_id)::uuid, sqlc.narg(refund_reason)::text, sqlc.narg(payment_method_id)::uuid
+    sqlc.narg(invoice_id)::uuid, sqlc.narg(checkout_session_id)::uuid, sqlc.narg(refund_reason)::text, sqlc.narg(payment_method_id)::uuid,
+    sqlc.narg(tax_reversed_amount)::bigint
 );
 
 -- name: CreatePaymentIfNotExists :execrows
@@ -24,7 +25,7 @@ INSERT INTO billing.payments (
     id, merchant_id, channel, rail, transaction_id, amount, currency,
     status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at,
     card_brand, card_last4, customer_id, psp_id, reversal_kind, token_type,
-    invoice_id, checkout_session_id, refund_reason, payment_method_id
+    invoice_id, checkout_session_id, refund_reason, payment_method_id, tax_reversed_amount
 ) VALUES (
     sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(channel)::text, sqlc.narg(rail)::text,
     sqlc.arg(transaction_id)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency),
@@ -34,7 +35,8 @@ INSERT INTO billing.payments (
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     sqlc.narg(card_brand), sqlc.narg(card_last4), sqlc.arg(customer_id),
     sqlc.narg(psp_id)::uuid, sqlc.narg(reversal_kind), sqlc.narg(token_type),
-    sqlc.narg(invoice_id)::uuid, sqlc.narg(checkout_session_id)::uuid, sqlc.narg(refund_reason)::text, sqlc.narg(payment_method_id)::uuid
+    sqlc.narg(invoice_id)::uuid, sqlc.narg(checkout_session_id)::uuid, sqlc.narg(refund_reason)::text, sqlc.narg(payment_method_id)::uuid,
+    sqlc.narg(tax_reversed_amount)::bigint
 )
 ON CONFLICT DO NOTHING;
 
@@ -180,7 +182,7 @@ UPDATE billing.payments r SET status = 'failed'
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid
   AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
   AND EXISTS (
-    SELECT 1 FROM billing.provider_intents i
+    SELECT 1 FROM billing.actions i
     WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
       AND i.intent_type = 'refund'
       AND i.payload->>'reservation_id' = r.id::text

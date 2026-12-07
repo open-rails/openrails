@@ -1,11 +1,11 @@
 /* eslint-disable react-refresh/only-export-components */
-import { useMemo, type ReactNode } from "react"
+import { startTransition, useMemo, type ReactNode } from "react"
 import { useLocation, useNavigate } from "react-router-dom"
 import {
   AdminShell,
   BillingPageSkeleton,
   type BillingAdminNavigation,
-} from "@openrails/billing-ui/admin"
+} from "@openrails/billing-admin"
 import { useRedirect } from "./lib/redirect"
 
 // Billing takes the console's colours (style.css).
@@ -23,8 +23,10 @@ export function useShellNavigation(): BillingAdminNavigation {
       search: location.search,
       navigate(to: string, options?: { replace?: boolean }) {
         const path = to.slice("/admin".length) || "/"
-        if (options?.replace) redirect(path)
-        else void navigate(path)
+        startTransition(() => {
+          if (options?.replace) redirect(path)
+          else void navigate(path)
+        })
       },
     }),
     [location.pathname, location.search, navigate, redirect]

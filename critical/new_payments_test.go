@@ -81,7 +81,7 @@ func TestTakesNewPayments(t *testing.T) {
 		a, _ := vaultNMIWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "routed-pass", DisplayName: "Routed pass"})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 		require.NoError(t, err)
 
 		primary, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiAccount("primary", "critical-primary"))
@@ -122,7 +122,7 @@ func TestTakesNewPayments(t *testing.T) {
 
 	t.Run("OR-J06-S160/a-psp-keyed-like-its-rail-yields-the-rail-while-it-takes-no-new-payments", func(t *testing.T) {
 		a, journal := vaultNMIWorld(t)
-		price := oneTimePrice(t, a, "rail-keyed-pass", 10_000_000)
+		price := oneTimePrice(t, a, "rail-keyed-pass", amount("10 USD"))
 		first, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiAccount("nmi", "critical-first"))
 		require.NoError(t, err)
 		setNewPayments(t, a, first.ID, true)
@@ -142,7 +142,7 @@ func TestTakesNewPayments(t *testing.T) {
 		require.NotNil(t, explicit.PSP)
 		require.Equal(t, "second", *explicit.PSP, "naming the rail is naming the rail, not its namesake")
 
-		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)),
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(decUSD(10_000_000)),
 			Payment: &billing.PaymentParams{Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}, map[string]string{"Idempotency-Key": "rail-keyed-off"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)

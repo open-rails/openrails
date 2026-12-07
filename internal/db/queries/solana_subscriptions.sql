@@ -28,7 +28,7 @@ SELECT s.id, s.psp_id, s.rail_subscription_id::text AS subscription_pda,
                   ORDER BY i.created_at, i.id LIMIT 1), s.current_period_ends_at)::timestamptz AS due_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.rail = 'solana' AND s.collection_policy = 'engine'
-  AND s.status <> 'canceled' AND s.deleted_at IS NULL AND s.rail_subscription_id IS NOT NULL AND s.rail_state IS NOT NULL
+  AND s.status <> 'canceled' AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL AND s.rail_subscription_id IS NOT NULL AND s.rail_state IS NOT NULL
   AND s.current_period_ends_at IS NOT NULL;
 
 -- name: SetSolanaSubscriptionState :execrows
@@ -57,7 +57,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.rail = 'solana' AND s.ra
 -- The merchant's live Solana subscriptions due a pull by before.
 SELECT s.rail_subscription_id::text AS subscription_pda
 FROM billing.subscriptions s
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.collection_policy = 'engine' AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL
   AND s.rail = 'solana' AND s.rail_subscription_id IS NOT NULL
   AND s.current_period_ends_at <= sqlc.arg(before)::timestamptz
   AND COALESCE((SELECT i.next_collection_attempt_at FROM billing.invoices i
@@ -70,7 +70,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.collection_policy = 'eng
 -- Whether the subscription's renewal pull is signed and unresolved, or due
 -- by now: a plan change then waits for it.
 SELECT EXISTS (
-    SELECT 1 FROM billing.provider_intents p
+    SELECT 1 FROM billing.actions p
     WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.subscription_id = sqlc.arg(subscription_id)::uuid AND p.intent_type = 'solana_pull'
       AND (p.status IN ('in_flight', 'unknown_needs_verify')
            OR (p.status IN ('pending', 'failed_retryable') AND (p.next_attempt_at <= sqlc.arg(now)::timestamptz OR p.result_evidence ? 'transaction_id')))

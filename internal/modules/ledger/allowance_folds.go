@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/retention"
 )
 
@@ -68,11 +67,13 @@ func (s *Service) FoldAllowances(ctx context.Context, since time.Time) error {
 	return s.db.Gen(ctx).SetAllowancesFoldedThrough(ctx, gen.SetAllowancesFoldedThroughParams{MerchantID: mid.UUID(), FoldedThrough: through})
 }
 
-// foldCustomers folds customers' grants through at. The event store's usage
-// is read first, from the grants as they stood then, so no lock is held
-// across it; under their locks, taken at once, the grants are read again
-// (they only move forward, so what was read covers them) with the
-// customers' grants and tiers, once for all of them.
+// foldCustomers folds customers' grants through at, and moves their charged
+// meters' checkpoints forward. The event store's usage is read first, from
+// the grants and checkpoints as they stood then, so no lock is held across
+// it; under their locks, taken at once, the grants are read again (they
+// only move forward, so what was read covers them) with the customers'
+// grants and tiers, once for all of them, and a checkpoint is written only
+// over an older one.
 func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, customers []uuid.UUID, store *eventstore.Store, at time.Time) error {
 	q := s.db.Gen(ctx)
 	defs, err := allowances.Definitions(ctx, q, merchantID)
@@ -91,40 +92,24 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 	if err != nil {
 		return err
 	}
+	checkpoints, err := s.chargeCheckpoints(ctx, q, merchantID, customers, s.now())
+	if err != nil {
+		return err
+	}
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		s := s.WithDatabase(s.db.NewWithPgxTx(tx))
 		q := gen.New(tx)
 		if err := q.LockBalanceCustomers(ctx, gen.LockBalanceCustomersParams{MerchantID: merchantID, CustomerIds: customers}); err != nil {
 			return err
 		}
-		currencyTiers, err := s.CustomersQualifyingTiers(ctx, customers)
-		if err != nil {
-			return err
-		}
-		order, err := s.TierOrder(ctx)
-		if err != nil {
-			return err
-		}
-		tiers := make(map[uuid.UUID][]string, len(customers))
-		for _, c := range customers {
-			tiers[c] = []string{merchantconfig.DefaultTrustLevel}
-			for _, set := range currencyTiers[c] {
-				for _, tier := range set {
-					if !slices.Contains(tiers[c], tier) {
-						tiers[c] = append(tiers[c], tier)
-					}
-				}
-			}
-		}
-		entitled, err := allowances.LoadEntitled(ctx, q, merchantID, at, customers, tiers)
-		if err != nil {
-			return err
-		}
-		var subscriptions map[uuid.UUID][]allowances.Subscription
-		if allowances.SubscriptionAnchored(defs) {
-			if subscriptions, err = allowances.LoadSubscriptions(ctx, q, merchantID, customers); err != nil {
+		if checkpoints != nil {
+			if err := q.SaveChargeCheckpoints(ctx, gen.SaveChargeCheckpointsParams{MerchantID: merchantID, Checkpoints: checkpoints}); err != nil {
 				return err
 			}
+		}
+		entitled, err := allowances.LoadEntitled(ctx, q, merchantID, at, customers)
+		if err != nil {
+			return err
 		}
 		stored, err := allowances.LoadBalances(ctx, q, merchantID, customers)
 		if err != nil {
@@ -137,8 +122,8 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 			if e, ok := entitled[c]; ok {
 				held = &e
 			}
-			reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: c, Now: at, Tiers: tiers[c], CurrencyTiers: currencyTiers[c], TierOrder: order,
-				Entitled: held, Subscriptions: subscriptions[c], Balances: stored[c], Uses: uses[c],
+			reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: c, Now: at,
+				Entitled: held, Balances: stored[c], Uses: uses[c],
 				Period: func(ctx context.Context, unit string, when time.Time) (time.Time, time.Time, error) {
 					return s.PricingPeriod(ctx, q, merchantID, c, unit, when)
 				}}

@@ -49,9 +49,8 @@ type StripeWebhookService struct {
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
-	MoneyService                 *checkout.MoneyService
 	DeduplicationService         *webhooks.DeduplicationService
-	CollectionService            *checkout.CollectionService
+	Collector                    *checkout.Collector
 	Clock                        clockwork.Clock
 	// ConvergeEnqueuer: subscription-state events are wake-up signals; the
 	// handler marks the subscription dirty and the coalesced River job fetches
@@ -277,6 +276,7 @@ var HandledStripeEventTypes = []string{
 	"customer.subscription.deleted",
 	"refund.created",
 	"refund.updated",
+	"refund.failed",
 	"charge.succeeded",
 	"payment_method.attached",
 	"payment_method.detached",
@@ -322,7 +322,7 @@ func (s *StripeWebhookService) handleEvent(ctx context.Context, eventType string
 		return s.handleCheckoutSessionAsyncPaymentFailed(ctx, obj)
 	case "checkout.session.expired":
 		return s.handleCheckoutSessionExpired(ctx, obj)
-	case "refund.created", "refund.updated":
+	case "refund.created", "refund.updated", "refund.failed":
 		return s.handleRefund(ctx, obj)
 	case "charge.succeeded":
 		return s.handleChargeSucceeded(ctx, obj)
@@ -692,7 +692,7 @@ func zeroTimePtr(t time.Time) *time.Time {
 }
 
 func (s *StripeWebhookService) handleCheckoutSessionExpired(ctx context.Context, obj json.RawMessage) error {
-	if s.CollectionService == nil {
+	if s.Collector == nil {
 		return nil
 	}
 
@@ -701,7 +701,7 @@ func (s *StripeWebhookService) handleCheckoutSessionExpired(ctx context.Context,
 		return fmt.Errorf("parse checkout session: %w", err)
 	}
 	if invoicePayment(sess) {
-		return s.CollectionService.CloseInvoiceHosted(ctx, parseOperationID(sess.Metadata), false)
+		return s.Collector.CloseInvoiceHosted(ctx, parseOperationID(sess.Metadata), false)
 	}
 
 	return nil
@@ -740,14 +740,14 @@ func (s *StripeWebhookService) handleCheckoutSessionCompleted(ctx context.Contex
 	if strings.TrimSpace(sess.Metadata["order_id"]) == "" {
 		return nil
 	}
-	if s.CollectionService == nil {
+	if s.Collector == nil {
 		return errors.New("invoice purchase settlement unavailable")
 	}
 	// A page OpenRails opened names its collection, committed before the page
 	// was: one it cannot find is money nothing records.
 	operation := parseOperationID(sess.Metadata)
 	if operation != uuid.Nil {
-		err := s.CollectionService.SettleInvoiceHosted(ctx, operation, sess.ID, sess.PaymentIntent, sess.Currency, sess.AmountTotal)
+		err := s.Collector.SettleInvoiceHosted(ctx, operation, sess.ID, sess.PaymentIntent, sess.Currency, sess.AmountTotal)
 		if err == nil || !db.IsNotFound(err) {
 			return err
 		}
@@ -781,7 +781,7 @@ func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx conte
 	if err := json.Unmarshal(obj, &sess); err != nil {
 		return fmt.Errorf("parse checkout session: %w", err)
 	}
-	if s.CollectionService == nil {
+	if s.Collector == nil {
 		return nil
 	}
 	sessionID := parseOperationID(sess.Metadata)
@@ -789,7 +789,7 @@ func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx conte
 		return nil
 	}
 	if invoicePayment(sess) {
-		return s.CollectionService.CloseInvoiceHosted(ctx, sessionID, true)
+		return s.Collector.CloseInvoiceHosted(ctx, sessionID, true)
 	}
 	return nil
 }
@@ -849,6 +849,9 @@ func (s *StripeWebhookService) recordStripeRefund(ctx context.Context, refund st
 	if s.PaymentService == nil {
 		return fmt.Errorf("payment service is required for stripe refund")
 	}
+	if refundReturned(refund.Status) {
+		return s.raiseStripeRefundReturned(ctx, refund)
+	}
 	if !stripeRefundSucceeded(refund.Status) {
 		s.Log.InfoContext(ctx, "Stripe refund is not succeeded; skipping ledger and entitlement changes", "refund_id", refund.ID, "status", refund.Status)
 		return nil
@@ -899,7 +902,7 @@ func (s *StripeWebhookService) recordStripeRefund(ctx context.Context, refund st
 				return err
 			}
 			absorbed, err := s.disputes().RefundAbsorbed(ctx, d, original.ID, refundID)
-			if err == nil && !absorbed && refund.Metadata[subscriptions.StripeRefundMetadataKey] == "" {
+			if err == nil && !absorbed && refund.Metadata[StripeRefundMetadataKey] == "" {
 				absorbed, err = s.disputes().AbsorbByPrevention(ctx, d, original.ID, refundID, amount, currency, s.atOrNow(at).Add(rdrRefundLead))
 			}
 			if err != nil || absorbed {
@@ -1002,7 +1005,7 @@ func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType stri
 	cause := fmt.Sprintf("STRIPE DISPUTE %s: %s status=%s", disputeID, strings.TrimSpace(dispute.Reason), strings.TrimSpace(dispute.Status))
 	if err := s.endDisputedCharge(ctx, original, func(sub *models.Subscription) string {
 		// A membership already canceled is not this dispute's cancellation to undo.
-		if sub.Status == models.StatusCanceled {
+		if sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd {
 			return fmt.Sprintf("STRIPE DISPUTE %s after cancellation: %s status=%s", disputeID, strings.TrimSpace(dispute.Reason), strings.TrimSpace(dispute.Status))
 		}
 		return cause

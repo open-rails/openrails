@@ -20,6 +20,14 @@ func TestRedact(t *testing.T) {
 		"dial postgres://billing:hunter2@db:5432/x":       "dial postgres://[redacted]@db:5432/x",
 		"security_key=abc123 gateway refused":             "security_key=[redacted] gateway refused",
 		"whsec_critical_fixture did not verify":           "[redacted] did not verify",
+		"whsec_aB3+cD4/eF5= did not verify":               "[redacted] did not verify",
+		"mywhsec_value and campus_plan stayed intact":     "mywhsec_value and campus_plan stayed intact",
+		"access_level process_id success_code intact":     "access_level process_id success_code intact",
+		"pay url pus_AbCdEf0123_-99 leaked":               "pay url [redacted] leaked",
+		"session csess_AbCdEf0123_-99 leaked":             "session [redacted] leaked",
+		"bt key key_prod_abc123_XYZ rejected":             "bt key [redacted] rejected",
+		"bt test key_test_abc123-XYZ rejected":            "bt test [redacted] rejected",
+		"vault batch hvb.AAAAAQJ1234_-x expired":          "vault batch [redacted] expired",
 		"GET https://x.test/v1?signature=abc&id=7 failed": "GET https://x.test/v1?signature=REDACTED&id=7 failed",
 	} {
 		if got := Redact(in); got != want {
@@ -28,6 +36,14 @@ func TestRedact(t *testing.T) {
 	}
 	if !Err(nil).Equal(slog.Attr{}) {
 		t.Error("Err(nil) adds an attribute")
+	}
+	for _, word := range []string{"access_level", "process_id", "success_code", "campus_plan"} {
+		if ContainsSecretKey(word) {
+			t.Errorf("ContainsSecretKey(%q) = true, want false", word)
+		}
+	}
+	if !ContainsSecretKey("Bearer csess_abc123_-XYZ") {
+		t.Error("ContainsSecretKey missed csess_ token")
 	}
 }
 

@@ -65,7 +65,7 @@ func runHeldWakes(t *testing.T, w *world, fleet *river.Client[pgx.Tx]) (release 
 	if len(held) == 0 {
 		return func() {}
 	}
-	table := pgx.Identifier{w.schema, "provider_intents"}.Sanitize()
+	table := pgx.Identifier{w.schema, "actions"}.Sanitize()
 	tx, err := w.pool.Begin(t.Context())
 	require.NoError(t, err)
 	release = func() { _ = tx.Rollback(context.Background()) }
@@ -79,7 +79,7 @@ func runHeldWakes(t *testing.T, w *world, fleet *river.Client[pgx.Tx]) (release 
 	// A wake's first write is PrepareDispatch's recovery of a lost lease.
 	eventually(t, func() bool {
 		var waiting int
-		err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%' AND query LIKE '%executor lease expired; verify before retry%'", w.schema+".provider_intents").Scan(&waiting)
+		err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%' AND query LIKE '%executor lease expired; verify before retry%'", w.schema+".actions").Scan(&waiting)
 		return err == nil && waiting >= len(held)
 	}, 20*time.Second, 20*time.Millisecond, "each held wake runs and reaches its first write")
 	return release
@@ -90,7 +90,7 @@ func runHeldWakes(t *testing.T, w *world, fleet *river.Client[pgx.Tx]) (release 
 // step may fall short of one.
 func (s *solanaWorld) toNextRead(t *testing.T) {
 	t.Helper()
-	rows, err := s.pool.Query(t.Context(), "SELECT next_attempt_at FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+	rows, err := s.pool.Query(t.Context(), "SELECT next_attempt_at FROM "+pgx.Identifier{s.schema, "actions"}.Sanitize()+
 		" WHERE intent_type = 'solana_pull' AND status = 'unknown_needs_verify'")
 	require.NoError(t, err)
 	due, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
@@ -433,7 +433,7 @@ func TestSolanaPulls(t *testing.T) {
 		s.renewed(t, sub, due.Add(pullMargin).Add(168*time.Hour))
 		settleOperations(t, fleet)
 		require.Equal(t, sends+1, s.wire.sends(), "one pull for the period")
-		operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
+		operations := pgx.Identifier{s.schema, "actions"}.Sanitize()
 		var frozenPlan, frozenOwner string
 		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT payload -> 'agreement' -> 'row' ->> 'plan_pda', payload -> 'agreement' -> 'row' ->> 'merchant_address' FROM "+operations+
 			" WHERE intent_type = 'solana_pull' AND status = 'succeeded'").Scan(&frozenPlan, &frozenOwner))
@@ -458,7 +458,7 @@ func TestSolanaPulls(t *testing.T) {
 		sends := s.wire.sends()
 		s.clock.advanceTo(due.Add(pullMargin))
 		wakeOperations(t, fleet)
-		operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
+		operations := pgx.Identifier{s.schema, "actions"}.Sanitize()
 		eventually(t, func() bool {
 			var blocked bool
 			err := s.pool.QueryRow(t.Context(), "SELECT blocked_by IN (SELECT id FROM "+pgx.Identifier{s.schema, "incidents"}.Sanitize()+

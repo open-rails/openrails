@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -20,28 +22,28 @@ import (
 
 // NormalizeCurrencies validates the merchant's own units and returns its
 // currency registry: OpenRails' with them.
-func NormalizeCurrencies(in []billing.MerchantCurrency) (currency.Registry, error) {
+func NormalizeCurrencies(in []billing.PricingUnit) (currency.Registry, error) {
 	units := make([]currency.Units, 0, len(in))
 	for i, c := range in {
 		u, err := currency.Unit(string(c.Code), c.Name, c.Symbol, c.Scale)
 		if err != nil {
-			return currency.Registry{}, fmt.Errorf("currencies[%d]: %w", i, err)
+			return currency.Registry{}, fmt.Errorf("pricing_units[%d]: %w", i, err)
 		}
 		units = append(units, u)
 	}
 	registry, err := currency.NewRegistry(units)
 	if err != nil {
-		return currency.Registry{}, fmt.Errorf("currencies: %w", err)
+		return currency.Registry{}, fmt.Errorf("pricing_units: %w", err)
 	}
 	return registry, nil
 }
 
 // Currencies are a registry's units as the wire shows them, in code order.
-func Currencies(r currency.Registry) []billing.MerchantCurrency {
+func Currencies(r currency.Registry) []billing.PricingUnit {
 	units := r.Units()
-	out := make([]billing.MerchantCurrency, 0, len(units))
+	out := make([]billing.PricingUnit, 0, len(units))
 	for _, u := range units {
-		out = append(out, billing.MerchantCurrency{Code: catalog.Currency(u.Code), Name: u.Name, Symbol: u.Symbol, Scale: u.Decimals})
+		out = append(out, billing.PricingUnit{Code: catalog.Currency(u.Code), Name: u.Name, Symbol: u.Symbol, Scale: u.Decimals})
 	}
 	return out
 }
@@ -49,7 +51,7 @@ func Currencies(r currency.Registry) []billing.MerchantCurrency {
 // UnitsDoc names, among a merchant's refused documents, the units a loaded
 // document removed or rescaled while something counts them: their previous
 // declaration keeps serving.
-const UnitsDoc = "currencies"
+const UnitsDoc = "pricing_units"
 
 // UnitsInUse are the merchant's units something counts: a balance, a price, a
 // product's credit or a rate card.
@@ -68,8 +70,34 @@ func CountedScales(ctx context.Context, q *gen.Queries, merchant uuid.UUID) (map
 	return out, err
 }
 
+// WithCountedUnits is reg with each unit the merchant's grants were written
+// in that reg does not declare, at the scale they were written at: a stored
+// amount means what its scale says, declared or not, as for a restored
+// merchant before its declaration is bound.
+func WithCountedUnits(ctx context.Context, q *gen.Queries, merchant uuid.UUID, reg currency.Registry) (currency.Registry, error) {
+	counted, err := CountedScales(ctx, q, merchant)
+	if err != nil {
+		return reg, err
+	}
+	units := reg.Units()
+	for _, code := range slices.Sorted(maps.Keys(counted)) {
+		if _, ok := reg.Lookup(code); ok {
+			continue
+		}
+		u, err := currency.Unit(code, code, "", counted[code])
+		if err != nil {
+			return reg, err
+		}
+		units = append(units, u)
+	}
+	if len(units) == len(reg.Units()) {
+		return reg, nil
+	}
+	return currency.NewRegistry(units)
+}
+
 // ChangedUnits are the units held declares that next removes or rescales.
-func ChangedUnits(held []billing.MerchantCurrency, next currency.Registry) []string {
+func ChangedUnits(held []billing.PricingUnit, next currency.Registry) []string {
 	var out []string
 	for _, u := range held {
 		code := strings.ToUpper(strings.TrimSpace(string(u.Code)))
@@ -87,12 +115,12 @@ func ChangedUnits(held []billing.MerchantCurrency, next currency.Registry) []str
 // it, named by its code: configuration is authored in a file or Vault, but a
 // unit's scale is what its stored amounts mean, evidence its grants supply. Another unit in use keeps the declaration served before
 // (previous), and one no declaration served is named alone.
-func KeepCountedUnits(inUse []string, counted map[string]int, previous []billing.MerchantCurrency, doc *billing.MerchantSettings) string {
-	served := map[string]billing.MerchantCurrency{}
+func KeepCountedUnits(inUse []string, counted map[string]int, previous []billing.PricingUnit, doc *billing.MerchantSettings) string {
+	served := map[string]billing.PricingUnit{}
 	for _, u := range previous {
 		served[strings.ToUpper(string(u.Code))] = u
 	}
-	currencies := slices.Clone(doc.Currencies)
+	currencies := slices.Clone(doc.PricingUnits)
 	declared := map[string]int{}
 	for i, u := range currencies {
 		declared[strings.ToUpper(string(u.Code))] = i
@@ -106,7 +134,7 @@ func KeepCountedUnits(inUse []string, counted map[string]int, previous []billing
 			// The served declaration names and shows the unit; the book's
 			// scale is what its amounts were written at.
 			if !kept || old.Scale != scale {
-				old, kept = billing.MerchantCurrency{Code: catalog.Currency(code), Name: code, Scale: scale}, true
+				old, kept = billing.PricingUnit{Code: catalog.Currency(code), Name: code, Scale: scale}, true
 				if ok {
 					old.Name, old.Symbol = currencies[i].Name, currencies[i].Symbol
 				}
@@ -127,7 +155,7 @@ func KeepCountedUnits(inUse []string, counted map[string]int, previous []billing
 	if len(why) == 0 {
 		return ""
 	}
-	doc.Currencies = currencies
+	doc.PricingUnits = currencies
 	return "units that balances, prices, credit or rate cards count keep their declaration (" + strings.Join(why, ", ") + "); declare them as they were"
 }
 
@@ -145,20 +173,6 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 			add(fmt.Sprintf("usage_billing.currencies[%d].currency", i), c.Currency)
 		}
 	}
-	if p := in.BillingPolicy; p != nil {
-		add("billing_policy.policy_currency", p.PolicyCurrency)
-		for j, w := range windowsOf(p.BadSpendWindows) {
-			add(fmt.Sprintf("billing_policy.bad_spend_windows[%d].currency", j), w.Currency)
-		}
-		for i, level := range p.Levels {
-			for j, w := range windowsOf(level.BadSpendWindows) {
-				add(fmt.Sprintf("billing_policy.levels[%d].bad_spend_windows[%d].currency", i, j), w.Currency)
-			}
-		}
-	}
-	for i, w := range in.DelegatedInvokerWastedSpendLimits {
-		add(fmt.Sprintf("delegated_invoker_wasted_spend_limits[%d].currency", i), w.Currency)
-	}
 	if in.PSPRouting != nil {
 		for i, rule := range *in.PSPRouting {
 			add(fmt.Sprintf("psp_routing[%d].match.currency", i), rule.Match.Currency)
@@ -169,11 +183,6 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 		// take money.
 		for i, line := range in.BalanceNotices.DueAmounts {
 			add(fmt.Sprintf("balance_notices.due_amounts[%d].currency", i), line.Currency)
-		}
-	}
-	for i, tier := range in.TrustTiers {
-		for j, req := range tier.Requirements {
-			add(fmt.Sprintf("trust_tiers[%d].requirements[%d].currency", i, j), req.Currency)
 		}
 	}
 	for i, code := range codes {
@@ -194,9 +203,17 @@ func UnitRefusal(param string, err error) error {
 		fmt.Sprintf("%s: %v; it takes a currency from OpenRails' registry", param, err)).WithParam(param)
 }
 
-func windowsOf(ws *[]billing.BudgetWindow) []billing.BudgetWindow {
-	if ws == nil {
-		return nil
+// StoredRegistry is merchantID's registry as q's process reads its
+// configuration now (db.MerchantConfigOf): OpenRails' currencies alone when
+// none is bound.
+func StoredRegistry(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (currency.Registry, error) {
+	config := db.MerchantConfigOf(q)
+	if config == nil {
+		return currency.Registry{}, nil
 	}
-	return *ws
+	declared, err := config.StoredCurrencies(ctx, billing.MerchantID(merchantID))
+	if err != nil {
+		return currency.Registry{}, fmt.Errorf("read the merchant's units: %w", err)
+	}
+	return NormalizeCurrencies(declared)
 }

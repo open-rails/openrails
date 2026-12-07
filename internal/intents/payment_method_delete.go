@@ -34,7 +34,7 @@ type NMIPaymentMethodDeletePayload struct {
 	RailMethodRef    string    `json:"rail_method_ref,omitempty"`
 }
 
-func decodeNMIVaultDeletePayload(intent gen.BillingProviderIntent) (NMIPaymentMethodDeletePayload, error) {
+func decodeNMIVaultDeletePayload(intent gen.BillingAction) (NMIPaymentMethodDeletePayload, error) {
 	var p NMIPaymentMethodDeletePayload
 	if len(intent.Payload) == 0 {
 		return p, errors.New("nmi vault delete intent has no payload")
@@ -54,7 +54,7 @@ func decodeNMIVaultDeletePayload(intent gen.BillingProviderIntent) (NMIPaymentMe
 // and ends the card in one transaction.
 type cardRemoval interface {
 	refuse(ctx context.Context, pm *models.PaymentMethod) error
-	admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingProviderIntent, error)
+	admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingAction, error)
 }
 
 // PaymentMethodDeleteThrough adapts the write-through Runner to the producer surface
@@ -102,7 +102,7 @@ func (t *PaymentMethodDeleteThrough) ExecutePaymentMethodDelete(ctx context.Cont
 	}
 	row := prior
 	if !found {
-		row, err = t.record(ctx, pm, func(ctx context.Context, store *Store) (gen.BillingProviderIntent, error) {
+		row, err = t.record(ctx, pm, func(ctx context.Context, store *Store) (gen.BillingAction, error) {
 			return removal.admit(ctx, store, pm)
 		})
 		if err != nil {
@@ -116,26 +116,26 @@ func (t *PaymentMethodDeleteThrough) ExecutePaymentMethodDelete(ctx context.Cont
 // record writes a removal's operation through enqueue. A customer's own is
 // first admitted against the destructive-action breaker in the same
 // transaction, so the operation it writes is what counts it.
-func (t *PaymentMethodDeleteThrough) record(ctx context.Context, pm *models.PaymentMethod, enqueue func(context.Context, *Store) (gen.BillingProviderIntent, error)) (gen.BillingProviderIntent, error) {
+func (t *PaymentMethodDeleteThrough) record(ctx context.Context, pm *models.PaymentMethod, enqueue func(context.Context, *Store) (gen.BillingAction, error)) (gen.BillingAction, error) {
 	store := t.Runner.Store
 	if store == nil {
-		return gen.BillingProviderIntent{}, errors.New("payment method removal store is unavailable")
+		return gen.BillingAction{}, errors.New("payment method removal store is unavailable")
 	}
 	if origin, _ := paymentMethodDeleteAuthority(ctx, pm.CustomerID); origin != OriginUser {
 		return enqueue(ctx, store)
 	}
 	if t.Runner.Admissions == nil {
-		return gen.BillingProviderIntent{}, errors.New("destructive-action breaker is not configured")
+		return gen.BillingAction{}, errors.New("destructive-action breaker is not configured")
 	}
 	actor, err := destructive.ActorFromContext(ctx)
 	if err != nil {
-		return gen.BillingProviderIntent{}, err
+		return gen.BillingAction{}, err
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingProviderIntent{}, err
+		return gen.BillingAction{}, err
 	}
-	var row gen.BillingProviderIntent
+	var row gen.BillingAction
 	var held *destructive.HeldError
 	err = store.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		err := t.Runner.Admissions.AdmitTx(ctx, tx, destructive.Spend{MerchantID: mid.UUID(), Class: destructive.Actions, Units: 1, Actor: actor,
@@ -152,12 +152,12 @@ func (t *PaymentMethodDeleteThrough) record(ctx context.Context, pm *models.Paym
 		return t.Runner.Admissions.StampAdmission(ctx, tx, mid.UUID(), row.ID)
 	})
 	if held != nil {
-		return gen.BillingProviderIntent{}, held
+		return gen.BillingAction{}, held
 	}
 	return row, err
 }
 
-func methodDeleteOutcome(row gen.BillingProviderIntent) payments.PaymentMethodDeleteOutcome {
+func methodDeleteOutcome(row gen.BillingAction) payments.PaymentMethodDeleteOutcome {
 	out := payments.PaymentMethodDeleteOutcome{}
 	if row.LastFailureReason != nil {
 		out.Reason = *row.LastFailureReason
@@ -167,7 +167,7 @@ func methodDeleteOutcome(row gen.BillingProviderIntent) payments.PaymentMethodDe
 		out.Done = true
 	case StatusSuperseded:
 		out.InUse = true
-	case StatusFailedTerminal, StatusExpired:
+	case StatusFailedTerminal, StatusExpired, StatusDiscarded:
 		out.Terminal = true
 	default:
 		// Any custodian's pending removal names its operation: the customer
@@ -182,7 +182,7 @@ func methodDeleteOutcome(row gen.BillingProviderIntent) payments.PaymentMethodDe
 // RemovalNeedsSupport reports whether an NMI card removal waits for an
 // operator: NMI cannot confirm it under the key that saw the card and no
 // retry will, so only a receipt naming the card's vault finishes it.
-func RemovalNeedsSupport(row gen.BillingProviderIntent) bool {
+func RemovalNeedsSupport(row gen.BillingAction) bool {
 	if row.IntentType != TypeMethodDelete || row.Rail != string(models.RailNMI) || row.LastFailureReason == nil {
 		return false
 	}

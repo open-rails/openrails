@@ -28,7 +28,7 @@ func TestBalanceGuards(t *testing.T) {
 		// customers' top-ups share no row: neither waits on the other.
 		for round := range 16 {
 			used, plain := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
-			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: used, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: fmt.Sprintf("fund-%d", round)}})
+			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: used, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: fmt.Sprintf("fund-%d", round)}})
 			require.NoError(t, err)
 			spend(t, w.alpha, used, fmt.Sprintf("use-%d", round), 400)
 			w.clock.Advance(time.Second)
@@ -38,7 +38,7 @@ func TestBalanceGuards(t *testing.T) {
 			for i, customer := range []billing.CustomerID{used, plain} {
 				group.Go(func() {
 					<-start
-					_, errs[i] = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 500, Source: "critical", SourceID: fmt.Sprintf("top-up-%d-%d", round, i)}})
+					_, errs[i] = w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(500), Source: "critical", SourceID: fmt.Sprintf("top-up-%d-%d", round, i)}})
 				})
 			}
 			close(start)
@@ -85,7 +85,7 @@ func TestBalanceGuards(t *testing.T) {
 
 		// A guard holds whoever writes: the schema's owner here.
 		customer := billing.CustomerID(uuid.New())
-		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "s64-grant"}})
+		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "s64-grant"}})
 		require.NoError(t, err)
 		exec := func(statement string) error {
 			_, err := w.pool.Exec(t.Context(), statement, mid, customer.UUID())

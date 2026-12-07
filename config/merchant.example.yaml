@@ -1,0 +1,335 @@
+# One merchant's document, with every key: a reference, read by nothing.
+# Generated from billing.MerchantDocument; regenerate with
+# `go -C server test ./internal/hostconfig -run TestExamples -update`. A key left out keeps
+# its default, which its description names; values here are empty. A file
+# document names its slug; a merchant manifest keys each document by it under
+# merchants.<slug>, and with vault.kv_mount Vault holds them. Secrets belong
+# in Vault, or in a manifest mounted from a secret. A list shows one element,
+# a map one <key>.
+# Slug is the merchant's name.
+slug: ""
+# DisplayName is the merchant's name as its customers see it.
+display_name: ""
+# PSPs is the operator-declared PSP catalog: the merchant's payment service providers, keyed by PSP key (e.g. mobius).
+psps:
+  nmi:
+    # The rail this PSP is on.
+    rail: nmi
+    # GatewayID is the NMI dashboard's Gateway ID: the PSP's account.
+    gateway_id: ""
+    # Environment is live (the default), test (a gateway account in test mode) or sandbox (a sandbox.nmi.com account).
+    environment: ""
+    # Archived drains the PSP: its subscriptions stay, it takes no new work.
+    archived: false
+    # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
+    takes_new_payments: true
+    # CardVault is where this PSP stores the cards it takes: a declared card vault's key, or billing.PlatformCardVault for the deployment's hosted vault; "" means NMI's customer vault.
+    card_vault: ""
+    # WebhookOverlapExpiresAt ends the previous secret's verification, RFC 3339.
+    webhook_overlap_expires_at: ""
+    # TokenizationKey is the public Collect.js key the browser's card fields use.
+    tokenization_key: ""
+    # TokenizationURL overrides the Collect.js script URL.
+    tokenization_url: ""
+    # DisputeRatioLimit is the acquirer's limit on chargebacks over settled sales in a month, as a percentage ("0.9%"): monitored like a card network's program.
+    dispute_ratio_limit: ""
+    # Its credentials.
+    secrets:
+      # SecurityKey is the gateway's private API key. Required.
+      security_key: ""
+      # WebhookSigningSecret verifies NMI's webhooks. Required.
+      webhook_signing_secret: ""
+      # WebhookSigningSecretPrevious is the rotated-out secret.
+      webhook_signing_secret_previous: ""
+  stripe:
+    # The rail this PSP is on.
+    rail: stripe
+    # AccountID is the Stripe account, acct_….
+    account_id: ""
+    # Environment is live (the default) or test, as the secret key's prefix says.
+    environment: ""
+    # Archived drains the PSP: its subscriptions stay, it takes no new work.
+    archived: false
+    # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
+    takes_new_payments: true
+    # WebhookOverlapExpiresAt ends the previous secret's verification, RFC 3339.
+    webhook_overlap_expires_at: ""
+    # PublishableKey (pk_…) enables embedded Elements; without it purchase redirects to Stripe Checkout.
+    publishable_key: ""
+    # DisputeRatioLimit is the acquirer's limit on chargebacks over settled sales in a month, as a percentage ("0.9%"): monitored like a card network's program.
+    dispute_ratio_limit: ""
+    # Its credentials.
+    secrets:
+      # SecretKey is the account's secret or restricted key. Required.
+      secret_key: ""
+      # WebhookSigningSecret verifies the webhook endpoint's events. Required.
+      webhook_signing_secret: ""
+      # WebhookSigningSecretThin verifies the thin-event endpoint.
+      webhook_signing_secret_thin: ""
+      # WebhookSigningSecretPrevious is the rotated-out secret.
+      webhook_signing_secret_previous: ""
+  ccbill:
+    # The rail this PSP is on.
+    rail: ccbill
+    # ClientAccnum and ClientSubacc are the CCBill account and subaccount numbers, like 945280 and 0000: the PSP's account.
+    client_accnum: ""
+    # ClientAccnum and ClientSubacc are the CCBill account and subaccount numbers, like 945280 and 0000: the PSP's account.
+    client_subacc: ""
+    # Environment is live (the default) or sandbox (CCBill's sandbox).
+    environment: ""
+    # Archived drains the PSP: its subscriptions stay, it takes no new work.
+    archived: false
+    # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
+    takes_new_payments: true
+    # WebhookOverlapExpiresAt ends the previous token's verification, RFC 3339.
+    webhook_overlap_expires_at: ""
+    # RequireWebhookToken false still accepts a delivery to the tokenless URL while the URL in CCBill is changed; a wrong token is always refused.
+    require_webhook_token: true
+    # DisputeRatioLimit is the acquirer's limit on chargebacks over settled sales in a month, as a percentage ("0.9%"): monitored like a card network's program.
+    dispute_ratio_limit: ""
+    # Its credentials.
+    secrets:
+      # Salt signs FlexForm links and verifies their callbacks. Required.
+      salt: ""
+      # DatalinkUsername is the DataLink user OpenRails reads transactions as.
+      datalink_username: ""
+      # DatalinkPassword is the DataLink user's password.
+      datalink_password: ""
+      # WebhookToken is the secret last segment of the webhook URL registered in CCBill, /v1/webhooks/ccbill/{account_id}/{token}: 32 or more of A-Z, a-z, 0-9, _ and -.
+      webhook_token: ""
+      # WebhookTokenPrevious is the rotated-out token.
+      webhook_token_previous: ""
+  solana:
+    # The rail this PSP is on.
+    rail: solana
+    # Environment is mainnet (the default), devnet or testnet.
+    environment: ""
+    # Archived drains the PSP: its subscriptions stay, it takes no new work.
+    archived: false
+    # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
+    takes_new_payments: true
+    # Treasury is the Solana address every payment to the merchant lands in: the PSP's identity.
+    treasury: ""
+    # Its credentials.
+    secrets:
+      # RPCURL is the PSP's own Solana JSON-RPC endpoint, tried before the network's public one.
+      rpc_url: ""
+# CardVaults is the operator-declared card vault catalog, keyed by card vault key.
+card_vaults:
+  basis_theory:
+    # Kind is the vendor: basis_theory or hyperswitch.
+    kind: basis_theory
+    # Environment is the tenant's money class: live (the default) or test.
+    environment: ""
+    # AccountID is the vault-native tenant identity (Basis Theory: the tenant id).
+    account_id: ""
+    # Archived drains the card vault: instruments it holds stay chargeable, no new arrangement may reference it.
+    archived: false
+    # Settings are the declared NON-secret knobs, validated against the kind's registry: public_api_key, network_tokens.
+    settings:
+      public_api_key: ""
+      network_tokens: false
+      account_updater: false
+      account_updater_lookahead_days: 0
+    # Secrets are the kind's credential slots (Basis Theory: api_key, the private application key), named in-process custodians/<kind>/<environment>/<account_id>/<key>.
+    secrets:
+      # Required.
+      api_key: ""
+  hyperswitch:
+    # Kind is the vendor: basis_theory or hyperswitch.
+    kind: hyperswitch
+    # Environment is the tenant's money class: live (the default) or test.
+    environment: ""
+    # AccountID is the vault-native tenant identity (Basis Theory: the tenant id).
+    account_id: ""
+    # Archived drains the card vault: instruments it holds stay chargeable, no new arrangement may reference it.
+    archived: false
+    # Settings are the declared NON-secret knobs, validated against the kind's registry: public_api_key, network_tokens.
+    settings:
+      public_api_key: ""
+      profile_id: ""
+    # Secrets are the kind's credential slots (Basis Theory: api_key, the private application key), named in-process custodians/<kind>/<environment>/<account_id>/<key>.
+    secrets:
+      # Required.
+      api_key: ""
+# UsageBilling is automatic usage billing on credit, per currency.
+usage_billing:
+  # BillingDay is the day of the month usage is invoiced.
+  billing_day: 0
+  # Currencies are the currencies usage is billed in, each with its credit.
+  currencies:
+      # CreditLimit is the unpaid usage a customer may run up, in the currency's major units.
+    - credit_limit: 0 USD
+      # MinimumInvoiceAmount is the smallest usage invoice invoiced.
+      minimum_invoice_amount: 0 USD
+      # CollectionThreshold invoices arrears in the currency once they reach it, before the credit limit: nil is the credit limit.
+      collection_threshold: 0 USD
+      # DelinquencyGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days; nil is 14.
+      delinquency_grace_days: 0
+      # DelinquencyFloor is the smallest overdue balance in the currency that can make a customer delinquent: nil is one unit of the currency, 0 delinquent once anything is overdue.
+      delinquency_floor: 0 USD
+# Profile is what customers see of the merchant: its links, mailbox, logo and statement name.
+profile:
+  # LogoURL is the merchant's logo, an https URL.
+  logo_url: ""
+  # FromEmail is the mailbox the merchant's billing mail is sent from.
+  from_email: ""
+  # SupportURL is where customers get help.
+  support_url: ""
+  # SubscribeURL is where new customers, and those whose access ended, buy a subscription.
+  subscribe_url: ""
+  # BillingURL is where customers manage and cancel their subscriptions and payment agreements.
+  billing_url: ""
+  # TermsURL is the merchant's terms of service.
+  terms_url: ""
+  # PrivacyURL is the merchant's privacy policy.
+  privacy_url: ""
+  # StatementDescriptor is the name card charges carry on statements, shown under the pay button.
+  statement_descriptor: ""
+# BillingPeriodBoundary cuts usage statement periods: fixed_interval (default), calendar_month or anniversary.
+billing_period_boundary: ""
+# RepriceNoticeWindowDays is how long after its creation a price migration that raises a price moves no one, unless short notice is acknowledged (default 30): 0 to 3650 days.
+reprice_notice_window_days: 0
+# ProviderRefundAccess decides what a refund made in the provider's own dashboard does to access, on every rail: ProviderRefundRevokeOnFull (default), ProviderRefundRevokeOnAny or ProviderRefundKeep.
+provider_refund_access: ""
+# FraudWarningRefund decides what an actionable early fraud warning does: FraudWarningRefundCharge (default) or FraudWarningRecord.
+fraud_warning_refund: ""
+# PSPRouting are ordered rules that pick one PSP before a purchase is attempted.
+psp_routing:
+    # Match is the purchases the rule applies to; empty matches every one.
+  - match:
+      # Registered currency code, uppercase (matched case-insensitively).
+      currency: ""
+      # product key.
+      product: ""
+      # price key.
+      price: ""
+      # one_off | subscription.
+      mode: ""
+    # Prefer are purchase selectors in preference order: PSP keys ("mobius"), or a rail kind, which resolves to that rail's one armed PSP.
+    prefer: []
+# DunningPolicy replaces the built-in dunning schedule.
+dunning_policy:
+  # Tiers are the retry schedules by billing cycle length.
+  tiers:
+      # MaxCycleHours bounds the cycles this tier schedules; 0 is every longer one.
+    - max_cycle_hours: 0
+      # RetryAfterHours are the retries after a declined renewal, in hours from the first attempt.
+      retry_after_hours: []
+  # TransientRetryMinutes are the quick retries after a transient decline, in minutes.
+  transient_retry_minutes: []
+  # CustomerRetries is how many declined attempts of the customer's own (retry-now, or paying the renewal invoice) one renewal takes on one card before only another card is charged.
+  customer_retries: 0
+  # AccessDuringDunning is DunningAccessKeep (default: members keep access until a confirmed outcome ends it) or DunningAccessSuspend (access ends with the paid period while a declined renewal is retried).
+  access_during_dunning: ""
+  # AccessWhileRenewalHeld is DunningAccessKeep (default: a renewal with no outcome because collection is stopped keeps access until it is attempted) or DunningAccessSuspend (access ends at the renewal allowance, min(24h, max(2h, period/10)) past the paid period, while nothing is sent).
+  access_while_renewal_held: ""
+# ResumedAttemptsPerDay caps the attempts the merchant's resumed dunning cases (renewals missed while OpenRails was not collecting) make together each UTC day: nil is 50, 0 holds them.
+resumed_attempts_per_day: 0
+# Checkout is the checkout's settings (embed origins, billing fields); a patch replaces it whole.
+checkout:
+  # EmbedOrigins are the origins that may frame the merchant's embedded pay URLs: exact https origins (http on loopback), at most 10, no wildcards.
+  embed_origins: []
+  # BillingFields are the billing details a new card's form asks for and OpenRails requires; absent, country always and the postal code in the US.
+  billing_fields:
+    # Country is required (default), optional or hidden.
+    country: ""
+    # PostalCode is auto (default: asked for, and required, in the US only), required, optional or hidden.
+    postal_code: ""
+  # Fallbacks keeps a backup PSP out of payment_options until the PSPs it stands in for are not offered or have failed AfterFailures times combined on the payable.
+  fallbacks:
+    <key>:
+      # For names the primary PSP keys this fallback stands in for (e.g. ["mobius"]).
+      for: []
+      # AfterFailures is the combined failed attempts on the payable through For that reveal this fallback (1 to 100).
+      after_failures: 0
+# BalanceNotices are the default low-balance lines of the merchant's customers; a patch replaces it whole.
+balance_notices:
+  # LowAmounts are low-balance lines per currency; none for a currency not listed.
+  low_amounts:
+      # Amount is the line, in the currency's units; 0 turns it off.
+    - amount: 0 USD
+  # DueAmounts are amount-due lines per registry currency; none for a currency not listed.
+  due_amounts:
+      # Amount is the line, in the currency's units; 0 turns it off.
+    - amount: 0 USD
+# Accounting is how the merchant's books are dated; a patch replaces it whole.
+accounting:
+  # Timezone is the IANA zone (Europe/Berlin) whose days and months the metrics, MRR reports and usage history group in, and where usage posts at the end of each day; empty is UTC.
+  timezone: ""
+  # Basis is which view of revenue leads the overview's Revenue charts: accrual (recognised revenue, the default) or cash (cash collected).
+  basis: ""
+# Tax configures tax calculation (none, manual tax_rates, or external TaxCalculator); a patch replaces it whole.
+tax:
+  # Mode selects none (default), manual, or external.
+  mode: ""
+  # DefaultBehavior selects exclusive (default) or inclusive.
+  default_behavior: ""
+  # RequireAddress refuses checkouts when no tax address is supplied (either on the checkout or stored on the customer) while Mode is not none.
+  require_address: false
+  # FallbackOnError selects fail_closed (default) or zero for external mode.
+  fallback_on_error: ""
+  # DefaultTaxCode is passed to an external TaxCalculator for products that do not declare their own tax_code.
+  default_tax_code: ""
+# PricingUnits are the merchant's own units (PricingUnit), at most 32.
+pricing_units:
+    # Code is the unit's code: up to twelve upper-case letters or digits, starting with a letter.
+  - code: ""
+    # Name is how it reads ("Gold coins").
+    name: ""
+    # Symbol is its display mark; the code when omitted.
+    symbol: ""
+    # Scale is its decimal places: 0 counts whole units, at most 6.
+    scale: 0
+# Limits are the abuse limits every customer is held to, by key; a patch replaces them whole.
+limits:
+  <key>:
+    # Meter is the meter it counts, which the catalog declares, or rated-spend.
+    meter: ""
+    # Amount is the most each window admits: the meter's units ("100"), or spend in a real currency ("50 USD").
+    amount: ""
+    # UsagePeriod is its window: on a meter at most a day.
+    usage_period:
+      # Interval is how long a window lasts, in words ("1 minute", "1 hour", "1 day").
+      interval: ""
+      # Kind is the window's shape: fixed (the default), rolling or rate.
+      kind: ""
+# Messages is the merchant's messages document: which event types send its customers a message.
+messages:
+  # Events are the settings of each event type, by event type.
+  events:
+    <key>:
+      # Enabled sends the event type's message; nil keeps its default.
+      enabled: false
+# Notifications are the merchant's notice endpoints: User Intelligence's producer routes in the merchant's own applications, where its customers' notices are published over HTTP, in every mode, by the customer's issuer.
+notifications:
+  # URL is the default endpoint, where the receiving host mounts its inbox handler: https, or http on a loopback host.
+  url: ""
+  # Producer is OpenRails' producer name in that inbox; empty is "openrails".
+  producer: ""
+  # Secrets are the default endpoint's credentials.
+  secrets:
+    # SigningSecret is shared with the receiving inbox: whsec_ and the base64 of 24-64 random bytes.
+    signing_secret: ""
+  # Issuers are the endpoints of one issuer's customers each, matched exactly against the customer's issuer.
+  issuers:
+      # Issuer is the customers' issuer, as their tokens carry it.
+    - issuer: ""
+      # URL is where that host mounts its inbox handler: https, or http on a loopback host.
+      url: ""
+      # Producer is OpenRails' producer name in that inbox; empty is "openrails".
+      producer: ""
+      # Secrets are the endpoint's credentials.
+      secrets:
+        # SigningSecret is shared with the receiving inbox: whsec_ and the base64 of 24-64 random bytes.
+        signing_secret: ""
+  # Operators are the inbox user IDs (UUIDs) told of the merchant's incidents; none tells no one.
+  operators: []
+# EventNotices is where the merchant's host is told its event log has new facts.
+event_notices:
+  # URL receives the notices: https, or http on a loopback host.
+  url: ""
+  # Secrets are the destination's credentials.
+  secrets:
+    # SigningSecret is shared with the receiving inbox: whsec_ and the base64 of 24-64 random bytes.
+    signing_secret: ""

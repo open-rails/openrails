@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
@@ -55,7 +56,7 @@ func restartAlpha(t *testing.T, a *authorityWorld, m billing.MerchantDeclaration
 	require.NoError(t, a.engine.Close(t.Context()))
 	setCfgMerchant(&a.cfg, "alpha", m)
 	var err error
-	a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+	a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
 	require.NoError(t, err)
 	a.applyAllowances()
 	a.alpha, err = declaredMerchant(a.engine, "alpha")
@@ -177,10 +178,10 @@ func staleAndLive(t *testing.T, stale bool, configure ...func(*world)) (a *autho
 	}
 	a, p := newNMIWorld(t, append([]func(*world){func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs = billing.PSPs{liveKey: openrails.NMIPSP{GatewayID: "critical-" + liveKey, Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
+		m.PSPs = billing.PSPs{liveKey: embedded.NMIPSP{GatewayID: "critical-" + liveKey, Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
 			WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
 		if stale {
-			m.PSPs["nmi"] = openrails.NMIPSP{GatewayID: "critical-nmi", Environment: billing.EnvironmentTest, SecurityKey: "critical-stale-key",
+			m.PSPs["nmi"] = embedded.NMIPSP{GatewayID: "critical-nmi", Environment: billing.EnvironmentTest, SecurityKey: "critical-stale-key",
 				WebhookSigningSecret: "critical-stale-webhook", TokenizationKey: "critical-stale-collect"}.PSPConfig()
 		}
 		setCfgMerchant(&w.cfg, "alpha", m)
@@ -389,10 +390,19 @@ func TestKnownThroughMetrics(t *testing.T) {
 		// it reads through the known-through, as the figure does, never the
 		// renewal nmi's gap may hide others beside.
 		var series int64
+		var sawKnownBucket bool
 		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "year", Range: window}) {
+			bucket, err := time.Parse(time.RFC3339, row["time"].(string))
+			require.NoError(t, err)
+			if !bucket.Before(nmi.asOf) {
+				require.Nil(t, row["cash"], "a bucket starting at or after the known-through is unknown")
+				continue
+			}
 			require.NotNil(t, row["cash"], "the bucket of the known-through is known through it")
+			sawKnownBucket = true
 			series += whole(t, row["cash"])
 		}
+		require.True(t, sawKnownBucket, "the year bucket holding nmi's known-through is present")
 		require.Equal(t, figure, series, "the chart and the figure agree")
 		require.True(t, live.dues[0].After(nmi.asOf), "live renewed after nmi's known-through")
 
@@ -448,9 +458,9 @@ func TestKnownThroughMetrics(t *testing.T) {
 		a, p := newNMIWorld(t, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.PSPs = billing.PSPs{
-				"nmi": openrails.NMIPSP{GatewayID: "critical-nmi", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
+				"nmi": embedded.NMIPSP{GatewayID: "critical-nmi", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
 					WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig(),
-				"legacy": openrails.NMIPSP{GatewayID: "critical-legacy", Environment: billing.EnvironmentTest}.PSPConfig(),
+				"legacy": embedded.NMIPSP{GatewayID: "critical-legacy", Environment: billing.EnvironmentTest}.PSPConfig(),
 			}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
@@ -546,7 +556,7 @@ func TestKnownThroughMetrics(t *testing.T) {
 		require.Len(t, f.Awaiting, 1)
 		require.Equal(t, "USD", string(f.Awaiting[0].Currency))
 		require.EqualValues(t, 2, f.Awaiting[0].Subscriptions, "both renewals came due unseen")
-		require.Positive(t, f.Awaiting[0].MRR)
+		require.Positive(t, parseUSD(t, f.Awaiting[0].MRR))
 		require.Empty(t, atRiskMRR(t, a.alpha, riskWindow(b.asOf, now.Add(time.Second))))
 
 		// Cash and payments after the known-through are missing, never zero.
@@ -575,10 +585,10 @@ func TestKnownThroughMetrics(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionActive, sub.Status)
 			require.NotNil(t, sub.MRR)
-			require.Positive(t, sub.MRR.Amount)
-			carried += sub.MRR.Amount
+			require.Positive(t, parseUSD(t, sub.MRR.Amount))
+			carried += parseUSD(t, sub.MRR.Amount)
 		}
-		require.Equal(t, carried, f.Awaiting[0].MRR)
+		require.Equal(t, decUSD(carried), f.Awaiting[0].MRR)
 
 		// The rebill due in the gap is left out of every rebill count.
 		rebills := metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"rebills"}, Range: window})

@@ -215,11 +215,13 @@ SELECT (
     EXISTS (SELECT 1 FROM billing.prices WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(price_ids)::uuid[]) AND kind = 'metered')
     OR EXISTS (SELECT 1 FROM billing.invoice_lines WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_id = ANY(sqlc.arg(price_ids)::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_id = ANY(sqlc.arg(price_ids)::uuid[]))
+    OR EXISTS (SELECT 1 FROM billing.subscription_items WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+        AND (price_id = ANY(sqlc.arg(price_ids)::uuid[]) OR pending_price_id = ANY(sqlc.arg(price_ids)::uuid[])))
     OR EXISTS (SELECT 1 FROM billing.price_migrations WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND from_price_id = ANY(sqlc.arg(price_ids)::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.price_migrations WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND to_price_id = ANY(sqlc.arg(price_ids)::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.subscription_changes WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'pending_change'
         AND (to_price_id = ANY(sqlc.arg(price_ids)::uuid[]) OR from_price_id = ANY(sqlc.arg(price_ids)::uuid[])))
-    OR EXISTS (SELECT 1 FROM billing.provider_intents WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_id = ANY(sqlc.arg(price_ids)::uuid[]))
+    OR EXISTS (SELECT 1 FROM billing.actions WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_id = ANY(sqlc.arg(price_ids)::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.price_psp_bindings WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_id = ANY(sqlc.arg(price_ids)::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.import_records WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND manual_price_id = ANY(sqlc.arg(price_ids)::uuid[]))
 )::boolean AS referenced;

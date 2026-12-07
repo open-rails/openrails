@@ -15,23 +15,26 @@ type PageRequest struct {
 	Cursor string `form:"cursor"`
 }
 
-// ListPage is one page of a list, in the list's own invoice. Next is the opaque
-// cursor of the following page; "" marks the last page.
+// ListPage is one page of a list, in the list's own invoice. HasMore reports
+// whether another page follows; Next is the opaque cursor of the following
+// page ("" marks the last page).
 //
-// On the wire it is {"data": [...], "next_cursor": string|null}: the one list
-// envelope. data is never null.
+// On the wire it is {"data": [...], "has_more": bool, "next_cursor": string|null}:
+// the one list envelope. data is never null.
 type ListPage[T any] struct {
-	Items []T
-	Next  string
+	Items   []T
+	HasMore bool
+	Next    string
 }
 
 type listPageJSON[T any] struct {
 	Data       []T     `json:"data"`
+	HasMore    bool    `json:"has_more"`
 	NextCursor *string `json:"next_cursor"`
 }
 
 func (p ListPage[T]) MarshalJSON() ([]byte, error) {
-	out := listPageJSON[T]{Data: p.Items}
+	out := listPageJSON[T]{Data: p.Items, HasMore: p.HasMore || p.Next != ""}
 	if out.Data == nil {
 		out.Data = []T{}
 	}
@@ -46,9 +49,10 @@ func (p *ListPage[T]) UnmarshalJSON(raw []byte) error {
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return err
 	}
-	p.Items, p.Next = in.Data, ""
-	if in.NextCursor != nil {
+	p.Items, p.HasMore, p.Next = in.Data, in.HasMore, ""
+	if in.NextCursor != nil && *in.NextCursor != "" {
 		p.Next = *in.NextCursor
+		p.HasMore = true
 	}
 	return nil
 }

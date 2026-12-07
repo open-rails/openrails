@@ -28,7 +28,7 @@ FROM billing.custodians c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (c.id = sqlc.narg(custodian_id)::uuid
        OR (sqlc.narg(custodian_id)::uuid IS NULL AND c.psp_id = sqlc.narg(psp_id)::uuid))
-RETURNING custodian, custodian_id;
+RETURNING custodian, custodian_id, created_at;
 
 -- name: GetPSPVault :one
 -- The custodian a PSP's own vault is.
@@ -68,7 +68,7 @@ SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pm.customer_id = sqlc.arg(customer_id)::uuid
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
   )
@@ -83,7 +83,7 @@ WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(after_at)::timestamptz IS NULL
        OR (pm.created_at, pm.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
   )
@@ -128,7 +128,7 @@ SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.customer_id = $1
   AND pm.rail = ANY(sqlc.arg(rails)::text[])
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
   )
@@ -168,7 +168,7 @@ SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.psp_id = sqlc.arg(psp_id)::uuid AND pm.rail = 'nmi'
   AND pm.rail_customer_ref = sqlc.arg(rail_customer_ref)::text
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status <> 'succeeded'
   )

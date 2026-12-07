@@ -32,29 +32,22 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 -- The grant a payment bought.
 SELECT * FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
-  AND funding_source = 'purchase';
+  AND funding_source IN ('purchase', 'recurring');
 
 -- name: ListSpendableWalletGrants :many
 -- Live grants (effective, unexpired, not voided) with an amount left, in
 -- spending order. A posting through an instant draws the grants that had not
--- lapsed just before it (live_at). Reads only; a draw locks them.
+-- lapsed just before it (live_at), and of a credit allowance's, and of
+-- credit given back to usage, only those that had begun by then: neither
+-- pays for usage before it. Reads only; a draw locks them.
 SELECT id, amount, expires_at, remaining AS available
 FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
   AND effective_at <= sqlc.arg(as_of)::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
+  AND (source NOT IN ('allowance', 'usage_reversal') OR effective_at <= COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
 ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC;
-
--- name: SumCustomersSpendableGrants :many
--- What ListSpendableWalletGrants can take, summed per customer, for many.
-SELECT customer_id, COALESCE(sum(remaining), 0)::bigint AS available
-FROM billing.wallet_grants
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-  AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
-  AND effective_at <= sqlc.arg(as_of)::timestamptz
-  AND (expires_at IS NULL OR expires_at > COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
-GROUP BY customer_id;
 
 -- name: LockSpendableWalletGrants :many
 -- ListSpendableWalletGrants, locked in spending order for a draw.
@@ -64,32 +57,103 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
   AND effective_at <= sqlc.arg(as_of)::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
+  AND (source NOT IN ('allowance', 'usage_reversal') OR effective_at <= COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
 ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC
 FOR UPDATE;
 
 -- name: ListLapsedWalletGrants :many
--- Grants past their expiry with an amount left, to expire.
+-- Grants past their expiry with an amount left, to expire: those that
+-- expired by as_of, and of a credit allowance's and credit given back to
+-- usage only those that expired by allowance_as_of, which waits for the late
+-- usage of their window.
 SELECT id, expires_at::timestamptz AS expires_at, remaining
 FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND currency = sqlc.arg(currency)::text AND remaining > 0
   AND expires_at IS NOT NULL AND expires_at <= sqlc.arg(as_of)::timestamptz
+  AND (source NOT IN ('allowance', 'usage_reversal') OR expires_at <= sqlc.arg(allowance_as_of)::timestamptz)
 ORDER BY expires_at ASC, id ASC;
 
+-- name: ListAllowanceWalletGrants :many
+-- The grants credit allowances issued the customers in a unit for the
+-- windows that start at or after starts_from, in window order, with what
+-- lapsed at each one's end. The allowance and window are in source_id.
+SELECT g.customer_id, g.id, g.source_id, g.amount, g.remaining, g.effective_at, g.expires_at,
+       COALESCE(-x.amount, 0)::bigint AS expired
+FROM billing.wallet_grants g
+LEFT JOIN billing.wallet_transactions x ON x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.type = 'expire'
+WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND g.currency = sqlc.arg(currency)::text AND g.source = 'allowance'
+  AND g.effective_at >= sqlc.arg(starts_from)::timestamptz
+ORDER BY g.customer_id, g.effective_at, g.created_at, g.id;
+
+-- name: ListEndedAllowanceWalletGrants :many
+-- Allowance and usage-reversal grants whose expiry has passed by as_of and
+-- still hold a remaining amount: what reads exclude beyond the unposted usage
+-- each window still pays, however many windows ago it ended.
+SELECT customer_id, effective_at, expires_at::timestamptz AS expires_at, remaining
+FROM billing.wallet_grants
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
+  AND source IN ('allowance', 'usage_reversal')
+  AND expires_at IS NOT NULL AND expires_at <= sqlc.arg(as_of)::timestamptz
+ORDER BY customer_id, expires_at, effective_at, created_at, id;
+
+-- name: ListUsageFallGrants :many
+-- The grants that may give back credit a fall's credit share came from, in
+-- the order they give it back: those whose usage posting draws named the
+-- invoices carrying the fallen periods' lines, then those drawn by usage
+-- postings since the earliest fallen period began; within each the newest
+-- draw first, and of one posting's draws the reverse of spending order. Each
+-- with its window, source, what usage drew of it in all and what earlier
+-- falls gave back of it or took of it lapsed (the customer's grants of usage
+-- given back whose source_id names it second, read once).
+WITH given AS (
+    SELECT split_part(b.source_id, ':', 2) AS origin, sum(b.amount)::bigint AS amount
+    FROM billing.wallet_grants b
+    WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.customer_id = sqlc.arg(customer_id)::uuid
+      AND b.currency = sqlc.arg(currency)::text AND b.source = 'usage_reversal'
+    GROUP BY 1
+), recent AS (
+    SELECT x.grant_id, max(x.occurred_at) AS last_drawn_at, COALESCE(bool_or(x.invoice_id = ANY(sqlc.arg(invoice_ids)::uuid[])), false) AS paid_them
+    FROM billing.wallet_transactions x
+    WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.customer_id = sqlc.arg(customer_id)::uuid
+      AND x.currency = sqlc.arg(currency)::text AND x.type = 'spend' AND x.amount < 0
+      AND x.operation = sqlc.arg(operation)::text
+      AND (x.invoice_id = ANY(sqlc.arg(invoice_ids)::uuid[]) OR x.occurred_at >= sqlc.arg(since)::timestamptz)
+    GROUP BY x.grant_id
+)
+SELECT g.id, g.source, g.source_id, g.effective_at, g.expires_at, COALESCE(t.drawn, 0)::bigint AS drawn, COALESCE(given.amount, 0)::bigint AS given_back
+FROM recent d
+JOIN billing.wallet_grants g ON g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.id = d.grant_id
+CROSS JOIN LATERAL (
+    SELECT -sum(x.amount) AS drawn
+    FROM billing.wallet_transactions x
+    WHERE x.merchant_id = g.merchant_id AND x.grant_id = g.id
+      AND x.type = 'spend' AND x.amount < 0 AND x.operation = sqlc.arg(operation)::text
+) t
+LEFT JOIN given ON given.origin = g.id::text
+ORDER BY d.paid_them DESC, d.last_drawn_at DESC, g.priority DESC, g.expires_at DESC NULLS FIRST, g.created_at DESC, g.id DESC;
+
 -- name: CreditExpiryDueBy :one
--- CROSS-MERCHANT: an indexed due-work probe by grant expiry.
+-- CROSS-MERCHANT: an indexed due-work probe by grant expiry; a credit
+-- allowance's grant, or credit given back to usage, once it expired by
+-- allowance_now.
 SELECT EXISTS (
     SELECT 1 FROM billing.wallet_grants
     WHERE expires_at IS NOT NULL AND expires_at <= sqlc.arg(now)::timestamptz
       AND remaining > 0
+      AND (source NOT IN ('allowance', 'usage_reversal') OR expires_at <= sqlc.arg(allowance_now)::timestamptz)
 );
 
 -- name: ListDueCreditExpiries :many
--- CROSS-MERCHANT: a cursor over the grants that still own unexpired work.
+-- CROSS-MERCHANT: a cursor over the grants that still own unexpired work; a
+-- credit allowance's, or credit given back, once it expired by allowance_now.
 SELECT merchant_id, id, customer_id, currency, expires_at::timestamptz AS expires_at
 FROM billing.wallet_grants
 WHERE expires_at IS NOT NULL AND expires_at <= sqlc.arg(now)::timestamptz
   AND remaining > 0
+  AND (source NOT IN ('allowance', 'usage_reversal') OR expires_at <= sqlc.arg(allowance_now)::timestamptz)
   AND (sqlc.narg(after_at)::timestamptz IS NULL OR
        (expires_at, merchant_id, id) > (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_merchant_id)::uuid, sqlc.narg(after_id)::uuid))
 ORDER BY expires_at, merchant_id, id

@@ -16,7 +16,7 @@ const methods = {
     "getCheckoutSession",
     "getInvoice",
     "payCheckoutSession",
-    "getCheckoutSessionCollection",
+    "getCheckoutSessionPaymentIntent",
     "reportCheckoutPayURLFailure",
     "getEntitlements",
     "setLowBalanceLine",

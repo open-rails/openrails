@@ -44,6 +44,7 @@ func TestAnalyzers(t *testing.T) {
 			root + "critical/adaptercheck",
 		}},
 		{boundary, []string{root + "internal/boundary"}},
+		{thinclient, []string{"github.com/open-rails/openrails"}},
 		{directive, []string{root + "internal/marks"}},
 	} {
 		t.Run(c.analyzer.Name, func(t *testing.T) {

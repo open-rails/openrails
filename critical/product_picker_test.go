@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 )
 
 // A merchant selling two products: the overview's product picker lists them,
@@ -40,7 +41,7 @@ func pageWithoutUsageStore(t *testing.T) {
 		hung.hung.Store(false)
 	})
 	price := mrrPlan(t, a.alpha, "s43-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed",
-		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	buyAs(t, a, p, a.aliceToken, price, 10_000_000, "s43-monthly")
 	a.clock.Advance(time.Hour)
 
@@ -152,7 +153,7 @@ func (r hungRow) ScanStruct(any) error { return r.err }
 func twoProducts(t *testing.T) {
 	a, p := newPaymentWorld(t)
 	monthly := func(amount int64) billing.CreatePriceParams {
-		return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
+		return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
 	}
 	tier := func(key string, rank int, amount int64) billing.PriceID {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("s30-plans"), TierRank: rank, Entitlements: []string{"s30-plans:paid"}})
@@ -296,6 +297,17 @@ func (p pageAnswer) cell(t *testing.T, id string, dims map[string]string, measur
 			match = match && row[cells[dim]] == value
 		}
 		if match {
+			if answer.Result.Columns[cells[measure]].Unit == "money" {
+				raw, ok := row[cells[measure]].(string)
+				require.True(t, ok, "money cell %s must be a decimal string, got %T (%v)", measure, row[cells[measure]], row[cells[measure]])
+				cur := "USD"
+				if idx, ok := cells["currency"]; ok {
+					if c, ok := row[idx].(string); ok && c != "" {
+						cur = c
+					}
+				}
+				return parseDec(t, catalog.Decimal(raw), knownScale(cur))
+			}
 			return whole(t, row[cells[measure]])
 		}
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
@@ -202,7 +203,7 @@ func TestPSPControls(t *testing.T) {
 	t.Run("OR-J06-S128/a-psp-re-armed-after-a-duplicate-clears-its-incident", func(t *testing.T) {
 		a, _ := newNMIWorld(t, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.PSPs["second"] = openrails.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key"}.PSPConfig()
+			m.PSPs["second"] = embedded.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key"}.PSPConfig()
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		incident := duplicateAccount(t, a.world)
@@ -224,7 +225,7 @@ func TestPSPControls(t *testing.T) {
 		require.Equal(t, billing.PSPStatusActive, rearmed.Status)
 		closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, closed.State, "a re-armed PSP clears its duplicate incident")
+		require.Equal(t, billing.IncidentResolved, closed.Status, "a re-armed PSP clears its duplicate incident")
 		require.Zero(t, closed.OpenItems)
 		require.Empty(t, incidentItems(t, a.alpha, incident.ID))
 	})
@@ -256,7 +257,7 @@ func TestPSPControls(t *testing.T) {
 				})
 				eventually(t, func() bool {
 					closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
-					return err == nil && closed.State == billing.IncidentResolved && len(incidentItems(t, a.alpha, incident.ID)) == 0
+					return err == nil && closed.Status == billing.IncidentResolved && len(incidentItems(t, a.alpha, incident.ID)) == 0
 				}, 10*time.Second, 50*time.Millisecond)
 			})
 		}
@@ -271,7 +272,7 @@ func TestPSPControls(t *testing.T) {
 						if configuration == "file" {
 							a, _ = newNMIWorld(t, func(w *world) {
 								m := cfgMerchant(w.cfg, "alpha")
-								m.PSPs["second"] = openrails.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key"}.PSPConfig()
+								m.PSPs["second"] = embedded.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key"}.PSPConfig()
 								setCfgMerchant(&w.cfg, "alpha", m)
 							})
 						} else {
@@ -310,12 +311,12 @@ func TestPSPControls(t *testing.T) {
 							})
 							eventually(t, func() bool {
 								closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
-								return err == nil && closed.State == billing.IncidentResolved && len(incidentItems(t, a.alpha, incident.ID)) == 0
+								return err == nil && closed.Status == billing.IncidentResolved && len(incidentItems(t, a.alpha, incident.ID)) == 0
 							}, 10*time.Second, 50*time.Millisecond)
 						}
 						closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
 						require.NoError(t, err)
-						require.Equal(t, billing.IncidentResolved, closed.State)
+						require.Equal(t, billing.IncidentResolved, closed.Status)
 						require.Empty(t, incidentItems(t, a.alpha, incident.ID))
 						require.Empty(t, incidentsOf(t, a.alpha, incidents.ConfigInvalid, merchants.DuplicateAccount, ""))
 						for _, key := range keys {
@@ -356,7 +357,7 @@ func TestPSPControls(t *testing.T) {
 		payment, err := a.alpha.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, catalog.Currency("USD"), payment.Currency)
-		require.EqualValues(t, 30_000_000, payment.Amount)
+		require.EqualValues(t, 30_000_000, parseUSD(t, payment.Amount))
 		effects := p.provider.effects(t)
 		require.Len(t, effects, 1)
 		require.Equal(t, "usd", effects[0].Currency)
@@ -475,7 +476,7 @@ func TestPSPControls(t *testing.T) {
 				}
 				product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "limited-membership", DisplayName: "Limited membership"})
 				require.NoError(t, err)
-				price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+				price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 				require.NoError(t, err)
 				sub := membershipAtPrice(t, a, p.provider, price.ID, a.aliceToken, "limited-customer-purchase")
 				require.Len(t, p.provider.effects(t), 1, "limited allows a customer's own purchase")
@@ -513,7 +514,7 @@ func TestPSPControls(t *testing.T) {
 	t.Run("OR-J06-S04/rotation-and-archive-preserve-identity-without-exposing-secrets", func(t *testing.T) {
 		a, p := newPSPWorld(t)
 		initial := takingPSP(t, a.alphaRemote, pspInput())
-		replica, err := openrails.New(t.Context(), a.cfg, a.deps)
+		replica, err := embedded.New(t.Context(), a.cfg, a.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, replica.Close(context.Background())) })
 		other, err := replica.Merchant(a.alpha.MerchantID())
@@ -627,10 +628,7 @@ func TestPSPControls(t *testing.T) {
 	})
 	t.Run("OR-J06-S30/a-declared-stripe-psp-registers-its-webhook-endpoint", func(t *testing.T) {
 		a, p := newPSPWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
 		eventually(t, func() bool { return len(p.provider.core.WebhookEndpoints("acct_e2e")) == 1 }, 20*time.Second, 20*time.Millisecond,
@@ -649,10 +647,7 @@ func TestPSPControls(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
 		url := stripeWebhookBase + "/v1/webhooks/stripe/acct_e2e"
 		id := p.core.SeedWebhookEndpoint("acct_e2e", url, stripeapi.APIVersion, []string{"invoice.paid"})
-		fleet := hostFleet(t, a.world)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, a.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, a.world)
 		// The daily backstop queues the PSP's pass.
 		runRegistered(t, fleet, "openrails.stripe_webhook_reconcile", 1)
 		// Adoption marks the endpoint, then sets its events: wait for both.
@@ -691,7 +686,7 @@ func stripeWebhookPasses(t *testing.T, fleet *river.Client[pgx.Tx], states ...ri
 }
 
 // engineFleet is a host fleet composed with engine's jobs in w's River schema.
-func engineFleet(t *testing.T, w *world, engine *openrails.Engine) *river.Client[pgx.Tx] {
+func engineFleet(t *testing.T, w *world, engine *embedded.Engine) *river.Client[pgx.Tx] {
 	t.Helper()
 	fleet := engineRiver(t, engine, billingWorkers(2))
 	fleet.PeriodicJobs().Clear()
@@ -713,7 +708,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.NoError(t, fleet.Stop(t.Context()))
 		settled := len(stripeWebhookPasses(t, fleet))
 
-		restarted, err := openrails.New(t.Context(), a.cfg, a.deps)
+		restarted, err := embedded.New(t.Context(), a.cfg, a.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, restarted.Close(context.Background())) })
 		other, err := restarted.Merchant(a.alpha.MerchantID())
@@ -728,7 +723,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.NoError(t, a.engine.Close(t.Context()))
 		cfg := a.cfg
 		cfg.PublicURL = "https://billing-moved.example.test"
-		moved, err := openrails.New(t.Context(), cfg, a.deps)
+		moved, err := embedded.New(t.Context(), cfg, a.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, moved.Close(context.Background())) })
 		engineFleet(t, a.world, moved)
@@ -813,10 +808,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 	})
 	t.Run("OR-J06-S87/an-unresolved-undeclared-account-is-told-once-and-stays-open", func(t *testing.T) {
 		w := undeclaredAccountWorld(t)
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w)
 		var undeclared []billing.Incident
 		eventually(t, func() bool {
 			undeclared = incidentsOf(t, w.alpha, incidents.ConfigInvalid, merchantdocs.UndeclaredAccountSubject, "")
@@ -831,7 +823,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.Equal(t, 1, incidentNoticeJobs(t, fleet, undeclared[0].ID), "days of passes tell it no more")
 		open, err := invoke[*billing.Incident](t.Context(), w.alpha, "GetIncident", undeclared[0].ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentOpen, open.State, "it stays open for a person")
+		require.Equal(t, billing.IncidentOpen, open.Status, "it stays open for a person")
 		require.True(t, open.NeedsPerson)
 		require.EqualValues(t, 1, open.Episode)
 	})
@@ -861,7 +853,7 @@ func undeclaredAccountWorld(t *testing.T) *world {
 	m.PSPs = nil
 	setCfgMerchant(&w.cfg, "alpha", m)
 	var err error
-	w.engine, err = openrails.New(t.Context(), w.cfg, w.deps)
+	w.engine, err = embedded.New(t.Context(), w.cfg, w.deps)
 	require.NoError(t, err)
 	w.alpha, err = declaredMerchant(w.engine, "alpha")
 	require.NoError(t, err)

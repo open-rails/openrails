@@ -26,27 +26,48 @@ type SchemaLimits = billing.MetricsLimits
 
 func intp(v int) *int { return &v }
 
-// Schema builds the registry dump.
+// Schema builds the full registry dump (including operator-only GroupOps
+// measures).
 func Schema() SchemaDoc {
+	return SchemaFor(true)
+}
+
+// SchemaFor builds the registry dump. When includeOps is false, operator-only
+// (GroupOps) measures, examples referencing them, and dimensions referenced
+// exclusively by GroupOps measures are omitted.
+func SchemaFor(includeOps bool) SchemaDoc {
 	doc := SchemaDoc{
 		Grains:   Grains,
 		Deferred: Deferred,
 		Caveats:  Caveats,
 		Limits:   SchemaLimits{MaxBuckets: MaxBuckets, MaxLimit: MaxLimit},
-		QueryShape: `POST body: {"measures":[...], "by":[dims incl "time"], "grain":"auto|day|week|month|quarter|year", ` +
-			`"range":{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} or {"last":"7d"}, "filters":{dim:[values]}, ` +
+		QueryShape: `POST body: {"measures":[...], "by":[dims incl "time"], "grain":"auto|hour|day|week|month|quarter|year", ` +
+			`"range":{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} or {"last":"7d"} / {"last":"P7D"}, "filters":{dim:[values]}, ` +
 			`"order":[{"measure"|"dimension":name,"dir":"asc|desc"}], "limit":N, "compare":"previous_period|previous_year"}. ` +
 			`Dates are inclusive days in the merchant's accounting timezone (RFC3339 accepted, [from,to)); "last" is a relative trailing window ending today ` +
-			`(Nh|Nd|Nw|Nm|Ny, e.g. "24h" = the 24 hours ending now, "7d" = past 7 days incl. today — prefer it for recurring/saved queries so they stay current). ` +
+			`(Nh|Nd|Nw|Nm|Ny or ISO 8601 such as "PT24H", "PT15M", "P7D", "P1W", "P1M", "P1Y", e.g. "24h"/"PT24H" = the 24 hours ending now, "7d"/"P7D" = past 7 days incl. today — prefer it for recurring/saved queries so they stay current). ` +
 			`grain "auto" is day up to 45 days, week up to 26 weeks, then month. ` +
-			`A funnel measure (attempts, purchases, rebills, payments) splits by its outcome or kind dimension; its rates are ratio measures over it. ` +
+			`A funnel measure (attempts, rebills, checkouts, payments) splits by its outcome or kind dimension; its rates are ratio measures over it. ` +
 			`Unknown keys/names are 400s with corrective errors. ` +
 			`Response: {columns, rows, grain, range, compare_rows?, truncated}; time series zero-fill every bucket; truncated says rows past the limit were cut.`,
 	}
+	usedByIncluded := map[string]bool{}
+	usedByOps := map[string]bool{}
 	for i := range Measures {
 		m := &Measures[i]
 		if m.Internal {
 			continue
+		}
+		if m.Group == GroupOps {
+			for _, d := range m.Dims {
+				usedByOps[d] = true
+			}
+			if !includeOps {
+				continue
+			}
+		}
+		for _, d := range m.Dims {
+			usedByIncluded[d] = true
 		}
 		thresholds := m.Thresholds
 		if thresholds == nil {
@@ -70,9 +91,12 @@ func Schema() SchemaDoc {
 	}
 	for i := range Dimensions {
 		d := &Dimensions[i]
+		if !includeOps && usedByOps[d.Name] && !usedByIncluded[d.Name] {
+			continue
+		}
 		doc.Dimensions = append(doc.Dimensions, SchemaDimension{Name: d.Name, Description: d.Description, Values: d.Values})
 	}
-	doc.Examples = []SchemaExample{
+	examples := []SchemaExample{
 		{
 			Intent: "count of users who canceled per day, for the past 7 days",
 			Query: Query{
@@ -141,16 +165,15 @@ func Schema() SchemaDoc {
 				Measures: []string{"usage_charged"},
 				By:       []string{"customer"},
 				Range:    &QueryRange{From: "2026-06-01", To: "2026-06-30"},
-				Filters:  map[string][]string{"charge": {"charged"}},
 				Order:    []OrderTerm{{Measure: "usage_charged", Dir: "desc"}},
 				Limit:    intp(10),
 			},
 		},
 		{
-			Intent: "one customer's usage this month by rate card and charge (failed usage forgiven apart)",
+			Intent: "one customer's usage this month by rate card",
 			Query: Query{
 				Measures: []string{"usage_charged"},
-				By:       []string{"rate_card", "charge"},
+				By:       []string{"event_type"},
 				Range:    &QueryRange{From: "2026-06-01", To: "2026-06-30"},
 				Filters:  map[string][]string{"customer": {"0b9f6d3e-5c7a-4c1e-9f2a-6d8e1b2c3d4e"}},
 			},
@@ -244,5 +267,20 @@ func Schema() SchemaDoc {
 			},
 		},
 	}
+	for _, ex := range examples {
+		if !includeOps && exampleReadsOps(ex) {
+			continue
+		}
+		doc.Examples = append(doc.Examples, ex)
+	}
 	return doc
+}
+
+func exampleReadsOps(ex SchemaExample) bool {
+	for _, name := range ex.Query.Measures {
+		if m := measureByName[name]; m != nil && m.Group == GroupOps {
+			return true
+		}
+	}
+	return false
 }

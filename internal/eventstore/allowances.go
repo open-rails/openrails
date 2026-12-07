@@ -13,11 +13,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 )
 
-// An allowance's usage is the limit_usage rows of its key: each window of
-// its usage period, or each bucket of a window its first use opens or that
-// follows the customer's anchors. Its
-// balance is read from them until a fold burns a closed window into the
-// customer's grant in PostgreSQL.
+// An allowance's usage is the limit_usage rows of its key: each of the
+// customer's windows of its usage period, or each grid bucket of a window
+// that follows the pricing periods. Its balance is read from them until a
+// fold burns a closed window into the customer's grant in PostgreSQL.
 
 // AllowancePrefix leads an allowance's limit_usage key.
 const AllowancePrefix = "allowance:"
@@ -34,6 +33,18 @@ const allowanceChunk = 400
 // each one's floor, and of every window without an end: a superset of what
 // their grants have not folded, which the reader narrows.
 func (s *Store) AllowanceUsage(ctx context.Context, floors map[billing.CustomerID]time.Time) ([]LimitRow, error) {
+	return s.allowanceUsage(ctx, floors, false)
+}
+
+// AllowanceUsageForView reads customers' allowance rows for admission views
+// from limit_usage (rolled up) plus the pre-aggregated limit_usage_tail for
+// unrolled windows. Exact reads (folds, customer balance reads) use
+// AllowanceUsage instead.
+func (s *Store) AllowanceUsageForView(ctx context.Context, floors map[billing.CustomerID]time.Time) ([]LimitRow, error) {
+	return s.allowanceUsage(ctx, floors, true)
+}
+
+func (s *Store) allowanceUsage(ctx context.Context, floors map[billing.CustomerID]time.Time, view bool) ([]LimitRow, error) {
 	mid, err := s.merchant(ctx)
 	if err != nil {
 		return nil, err
@@ -54,7 +65,12 @@ func (s *Store) AllowanceUsage(ctx context.Context, floors map[billing.CustomerI
 		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
 		filter := fmt.Sprintf("%s AND startsWith(limit_key, %s) AND (window_ends_at IS NULL OR toUnixTimestamp64Micro(window_ends_at) > transform(toString(customer_id), [%s], [%s], toInt64(0)))",
 			who, stringLiteral(AllowancePrefix), strings.Join(ids, ", "), strings.Join(micros, ", "))
-		rows, err := s.limitRows(ctx, who, filter)
+		var rows []LimitRow
+		if view {
+			rows, err = s.limitRowsView(ctx, filter)
+		} else {
+			rows, err = s.limitRows(ctx, who, filter)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -64,9 +80,11 @@ func (s *Store) AllowanceUsage(ctx context.Context, floors map[billing.CustomerI
 }
 
 // AllowanceWindowsEnded are the customers with an allowance window that
-// ended in (from, to]: those whose grants a fold may move. A bucket of a
-// window its first use opens ends where that window would, from the
-// bucket's start.
+// ended in (from, to]: those whose grants a fold may move. A grid bucket
+// ends where its longest window would, from the bucket's start. The
+// rollup's granules holding no window that ended then
+// are skipped (limit_usage's by_window_end), so the read grows with the
+// windows that ended, not with the windows the merchant keeps.
 func (s *Store) AllowanceWindowsEnded(ctx context.Context, from, to time.Time) ([]billing.CustomerID, error) {
 	mid, err := s.merchant(ctx)
 	if err != nil {
@@ -87,4 +105,25 @@ func (s *Store) AllowanceWindowsEnded(ctx context.Context, from, to time.Time) (
 		}
 	})
 	return out, err
+}
+
+// AllowanceUnfolded reports whether the store holds usage of allowance key
+// a fold may not have burnt into its grants: in a window that never ends, or
+// that ends after after (zero: in any window).
+func (s *Store) AllowanceUnfolded(ctx context.Context, key string, after time.Time) (bool, error) {
+	mid, err := s.merchant(ctx)
+	if err != nil {
+		return false, err
+	}
+	who := "merchant_id = " + mid
+	filter := who + " AND limit_key = " + stringLiteral(AllowancePrefix+key)
+	if !after.IsZero() {
+		filter += " AND (window_ends_at IS NULL OR window_ends_at > " + timeLiteral(after) + ")"
+	}
+	var one uint8
+	found := false
+	err = s.readRollup(ctx, "read unfolded allowance usage", rollupOf("limit_usage"), who, func(src string) string {
+		return `SELECT merchant_id, toUInt8(1), max(rolled_through) FROM (` + src + `) WHERE ` + orMark(filter) + ` GROUP BY merchant_id`
+	}, []any{&one}, func() { found = true })
+	return found, err
 }

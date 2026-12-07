@@ -21,7 +21,7 @@ import (
 // its bindings (a provider price's provider object, or one of ours' Solana
 // plan).
 type priceWrite struct {
-	req                   billing.CreatePriceParams
+	terms                 pricedTerms
 	product               *models.Product
 	id                    uuid.UUID
 	links                 map[string]map[string]string
@@ -36,7 +36,7 @@ type priceWrite struct {
 // row, and records its movement. Provider reads completed before entry.
 // Nested calls reuse the existing transaction through a savepoint.
 func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.Price, error) {
-	req, product, priceID := w.req, w.product, w.id
+	req, product, priceID := w.terms.req, w.product, w.id
 	if req.FixedPriceTerms != nil && !w.providerOwned {
 		w.providerMonths = req.BillingIntervalMonths
 	}
@@ -68,8 +68,8 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 		if len(chain) > 0 && chain[0].Kind() != req.Kind {
 			return priceConflict(nil, product.Key, key, w)
 		}
-		if req.Metered != nil {
-			if err := s.checkMeteredPrice(ctx, gen.New(tx), tid.UUID(), req); err != nil {
+		if w.terms.metered != nil {
+			if err := s.checkMeteredPrice(ctx, gen.New(tx), tid.UUID(), w.terms.metered, req.Archived); err != nil {
 				return err
 			}
 		}
@@ -129,23 +129,10 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			existing.Archived = req.Archived
 			price = existing
 		} else {
-			price = &models.Price{
-				ID:            priceID,
-				MerchantID:    tid.UUID(),
-				ProductID:     req.ProductID.UUID(),
-				Archived:      req.Archived,
-				Currency:      string(req.Currency),
-				Metered:       req.Metered,
-				PSPLinks:      w.links,
-				ProviderOwned: w.providerOwned,
-				ProviderPSPID: w.providerPSPID, ProviderSnapshot: w.providerSnapshot, BillingIntervalMonths: w.providerMonths, ProviderAccessDefault: w.providerAccessDefault,
-				Key: key, CreatedAt: now, UpdatedAt: now,
-			}
-			if fixed := req.FixedPriceTerms; fixed != nil {
-				price.Amount, price.CustomerAmount, price.Quantity = fixed.UnitAmount, fixed.CustomerAmount, fixed.Quantity
-				price.AccessDurationHours, price.BillingIntervalHours = fixed.AccessDurationHours, fixed.BillingIntervalHours
-				price.SellVia = fixed.SellVia
-			}
+			price = w.terms.row(key)
+			price.ID, price.MerchantID, price.PSPLinks, price.CreatedAt, price.UpdatedAt = priceID, tid.UUID(), w.links, now, now
+			price.ProviderOwned, price.ProviderPSPID, price.ProviderSnapshot = w.providerOwned, w.providerPSPID, w.providerSnapshot
+			price.BillingIntervalMonths, price.ProviderAccessDefault = w.providerMonths, w.providerAccessDefault
 			if err := prices.Create(ctx, price); err != nil {
 				if db.IsUniqueViolation(err) {
 					return priceConflict(err, product.Key, key, w)

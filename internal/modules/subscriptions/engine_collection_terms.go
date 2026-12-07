@@ -81,10 +81,13 @@ func SelectEngineRenewalPeriod(terms RenewalTerms, admittedAt time.Time) (Renewa
 	return terms, terms.Validate()
 }
 
-func DecodeSubscriptionCollectionPayload(in gen.BillingProviderIntent) (SubscriptionCollectionPayload, error) {
+func DecodeSubscriptionCollectionPayload(in gen.BillingAction) (SubscriptionCollectionPayload, error) {
 	var p SubscriptionCollectionPayload
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
 		return p, err
+	}
+	if p.InvoiceID == uuid.Nil && in.InvoiceID != nil && *in.InvoiceID != uuid.Nil {
+		p.InvoiceID = *in.InvoiceID
 	}
 	if err := p.Renewal.Validate(); err != nil {
 		return p, err
@@ -168,7 +171,7 @@ func EngineCollectionDue(sub *models.Subscription, next *time.Time, at time.Time
 
 // EngineRenewalDue reports a live engine renewal whose period has ended.
 func EngineRenewalDue(sub *models.Subscription, at time.Time) bool {
-	return sub != nil && sub.CanceledAt == nil && sub.DeletionScheduledAt == nil && sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.After(at) &&
+	return sub != nil && !sub.CancelAtPeriodEnd && sub.CanceledAt == nil && sub.DeletionScheduledAt == nil && sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.After(at) &&
 		(sub.Status == models.StatusActive || sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod)
 }
 

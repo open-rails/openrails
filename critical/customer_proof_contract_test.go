@@ -22,8 +22,8 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/keys"
 	"github.com/open-rails/authkit/verify"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/stretchr/testify/require"
 )
 
@@ -111,9 +111,11 @@ func TestCustomerProofResolution(t *testing.T) {
 		require.ErrorIs(t, err, billing.ErrNotFound)
 		_, err = a.alpha.Customers().Get(t.Context(), other)
 		require.ErrorIs(t, err, billing.ErrNotFound, "proof resolution must not admit an absent customer")
-		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"customer.network_linked"}, Limit: 100})
+		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventCustomerCreated)}, Limit: 100})
 		require.NoError(t, err)
-		require.Empty(t, events.Events, "proof resolution must not announce platform enrollment")
+		for _, e := range events.Data {
+			require.NotEqual(t, other.String(), e.Subject.ID, "proof resolution must not announce an absent customer")
+		}
 		stale := authtest.StaleSession(t, a.auth, a.aliceToken)
 		older, _ := authenticateCustomerProof(t, a.auth, provider, stale, nil)
 		require.ErrorIs(t, older.(auth.RecentSignInChecker).CheckRecentSignIn(t.Context()), auth.ErrStepUpRequired)
@@ -199,7 +201,7 @@ func TestCustomerProofResolution(t *testing.T) {
 		require.True(t, asserted.(auth.Asserted).Asserted())
 		binding, err := a.engine.ResolveCustomer(t.Context(), provider, asserted)
 		require.NoError(t, err)
-		require.Equal(t, openrails.CustomerProof{MerchantID: a.alpha.MerchantID(), CustomerID: customer}, binding)
+		require.Equal(t, embedded.CustomerProof{MerchantID: a.alpha.MerchantID(), CustomerID: customer}, binding)
 
 		sender := authtest.NewDPoPKey(t)
 		claims := map[string]any{"iss": app.Issuer, "sub": customer.String(), "aud": resource, "client_id": "merchant-ui", "scope": billing.ScopeSelf, "iat": now.Unix(), "exp": now.Add(10 * time.Minute).Unix(), "jti": uuid.NewString(), "cnf": map[string]any{"jkt": sender.Thumbprint()}}
@@ -214,7 +216,7 @@ func TestCustomerProofResolution(t *testing.T) {
 		for range 2 {
 			got, err := a.engine.ResolveCustomer(t.Context(), provider, foreign)
 			require.NoError(t, err)
-			require.Equal(t, openrails.CustomerProof{MerchantID: binding.MerchantID, CustomerID: binding.CustomerID, Issuer: &app.Issuer}, got)
+			require.Equal(t, embedded.CustomerProof{MerchantID: binding.MerchantID, CustomerID: binding.CustomerID, Issuer: &app.Issuer}, got)
 		}
 		require.Equal(t, calls, provider.calls.Load())
 		_, err = provider.Authenticate(request)

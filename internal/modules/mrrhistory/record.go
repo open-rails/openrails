@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,8 +15,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// MRR causes: why a subscription's MRR changed. A level row carries the
-// first six; an end, the cause of its cancel type.
+// MRR causes: why a subscription's MRR changed. A level row carries one of
+// the first eight; an end, the cause of its cancel type.
 const (
 	CauseSubscribed       = "subscribed"
 	CauseResumed          = "resumed"
@@ -22,6 +24,8 @@ const (
 	CausePriceChange      = "price_change"
 	CauseSeatChange       = "seat_change"
 	CausePrune            = "prune"
+	CauseItemAdded        = "item_added"
+	CauseItemRemoved      = "item_removed"
 	CauseCanceled         = "canceled"
 	CauseMerchantCanceled = "merchant_canceled"
 	CauseExpired          = "expired"
@@ -74,11 +78,11 @@ func ForRestate(ctx context.Context) context.Context {
 func forRestate(ctx context.Context) bool { v, _ := ctx.Value(restateKey{}).(bool); return v }
 
 // Record writes what one write of a subscription changed of its MRR facts,
-// in q's transaction under the row lock its writer holds: a level row when
-// what it adds while live changed (two for a move to another product or
-// currency), a cancel row when a cancel is decided, reversed or amended, and
-// a risk row when the reason its MRR is at risk changed. old is the row
-// before the write, nil for an insert. No row is dated before the
+// in q's transaction under the row lock its writer holds: item-scoped level
+// rows when what any item adds while live changed (two for a move to another
+// product or currency), a cancel row when a cancel is decided, reversed or
+// amended, and a risk row when the reason its MRR is at risk changed. old is
+// the row before the write, nil for an insert. No row is dated before the
 // subscription's latest fact: the lock orders its writes, whatever clock
 // dated them. Nothing is written at an end: reads take it from the cancel
 // row.
@@ -86,6 +90,24 @@ func Record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription
 	if s == nil || old != nil && !factsDiffer(old, s) && who.Reason == "" {
 		return nil
 	}
+	return record(ctx, q, old, s, s.UpdatedAt, who)
+}
+
+// RecordItems records item-level MRR diffs for s at instant at in q's
+// transaction even when no column on billing.subscriptions itself changed
+// (for example, adding, updating, or removing an add-on item). If at is zero,
+// s.UpdatedAt is used.
+func RecordItems(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, at time.Time, who Who) error {
+	if s == nil {
+		return nil
+	}
+	if at.IsZero() {
+		at = s.UpdatedAt
+	}
+	return record(ctx, q, s, s, at, who)
+}
+
+func record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, at time.Time, who Who) error {
 	if _, ok := q.DBTX().(pgx.Tx); !ok {
 		return ErrNoTransaction
 	}
@@ -93,28 +115,203 @@ func Record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription
 	if err != nil {
 		return fmt.Errorf("mrr: read %s's facts: %w", s.ID, err)
 	}
-	last := map[string]*gen.LatestMRRLogRow{}
+	lastLevel := map[uuid.UUID]*gen.LatestMRRLogRow{}
+	var lastCancel, lastRisk *gen.LatestMRRLogRow
 	for i := range latest {
-		last[latest[i].Kind] = &latest[i]
+		r := &latest[i]
+		switch r.Kind {
+		case "level":
+			if r.SubscriptionItemID != nil {
+				lastLevel[*r.SubscriptionItemID] = r
+			}
+		case "cancel":
+			lastCancel = r
+		case "risk":
+			lastRisk = r
+		}
 	}
 	var rows []logRow
-	if s.PriceID != nil && !forRestate(ctx) {
-		cur, ok, err := levelNow(ctx, q, s, s.UpdatedAt)
+	if !forRestate(ctx) && !(s.Status == "canceled" && s.DeletedAt == nil && !endAhead(s, at)) {
+		levelOut, err := recordItemLevels(ctx, q, old, s, at, lastLevel)
 		if err != nil {
 			return err
 		}
-		if ok {
-			cause := causeOf(old, s)
-			rows = append(rows, levelRows(s, prevLevel(last["level"]), cur, changedAt(s, cause), cause, false)...)
-		}
+		rows = append(rows, levelOut...)
 	}
-	if r, ok := cancelRow(s, last["cancel"], who); ok {
+	if r, ok := cancelRow(s, lastCancel, who); ok {
 		rows = append(rows, r)
 	}
-	if r, ok := riskRow(s, last["risk"]); ok {
+	if r, ok := riskRow(s, lastRisk); ok {
 		rows = append(rows, r)
 	}
 	return appendRows(ctx, q, s.MerchantID, notBefore(rows, latest))
+}
+
+func recordItemLevels(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, at time.Time, lastLevel map[uuid.UUID]*gen.LatestMRRLogRow) ([]logRow, error) {
+	items, err := ensureLiveItemsForMRR(ctx, q, old, s)
+	if err != nil {
+		return nil, err
+	}
+	priceIDs := make([]uuid.UUID, 0, len(items))
+	hasPrimaryPrice := false
+	for i := range items {
+		if items[i].PriceID != nil {
+			priceIDs = append(priceIDs, *items[i].PriceID)
+			if items[i].IsPrimary {
+				hasPrimaryPrice = true
+			}
+		}
+	}
+	var prices map[uuid.UUID]*gen.BillingPrice
+	if len(priceIDs) > 0 {
+		prices, err = loadPrices(ctx, q, s.MerchantID, priceIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var versions map[uuid.UUID][]version
+	if hasPrimaryPrice {
+		versions, err = loadVersions(ctx, q, s.MerchantID, []uuid.UUID{s.ID})
+		if err != nil {
+			return nil, err
+		}
+	}
+	var rows []logRow
+	liveByID := make(map[uuid.UUID]struct{}, len(items))
+	adding := adds(s)
+	atTrunc := truncate(at)
+	for i := range items {
+		item := &items[i]
+		liveByID[item.ID] = struct{}{}
+		prev := prevLevel(lastLevel[item.ID])
+		var cur level
+		if item.PriceID != nil {
+			p, ok := prices[*item.PriceID]
+			if !ok {
+				continue
+			}
+			var t *Terms
+			if item.IsPrimary {
+				t = termsAt(versions[s.ID], p.ID, atTrunc)
+			}
+			cur = level{currency: TermsCurrency(p, t), product: item.ProductID, price: *item.PriceID}
+			if adding {
+				cur.mrr = ItemTermsMRR(item.Quantity, p, t)
+			}
+		}
+		cause := itemCause(old, s, item, prev, cur)
+		rows = append(rows, levelRows(s, item.ID, prev, cur, changedAt(s, cause, at), cause, false)...)
+	}
+	// Any item with a prior MRR level that is no longer live (soft-removed)
+	// leaves MRR in the same transaction change_id.
+	var removedIDs []uuid.UUID
+	for id, row := range lastLevel {
+		if _, ok := liveByID[id]; !ok && prevLevel(row).mrr > 0 {
+			removedIDs = append(removedIDs, id)
+		}
+	}
+	slices.SortFunc(removedIDs, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	for _, id := range removedIDs {
+		prev := prevLevel(lastLevel[id])
+		cause := CauseItemRemoved
+		if s.DeletedAt != nil {
+			cause = CausePrune
+		}
+		rows = append(rows, levelRows(s, id, prev, level{}, at, cause, false)...)
+	}
+	return rows, nil
+}
+
+// ensureLiveItemsForMRR loads s's live subscription items and guarantees the
+// primary item exists and matches s's primary columns (protecting callers that
+// updated billing.subscriptions directly in a transaction before Record).
+func ensureLiveItemsForMRR(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription) ([]gen.BillingSubscriptionItem, error) {
+	items, err := q.ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{MerchantID: s.MerchantID, SubscriptionID: s.ID})
+	if err != nil {
+		return nil, fmt.Errorf("mrr: read %s's items: %w", s.ID, err)
+	}
+	var primary *gen.BillingSubscriptionItem
+	for i := range items {
+		if items[i].IsPrimary {
+			primary = &items[i]
+			break
+		}
+	}
+	needsSync := primary == nil || (primary != nil && primaryOutOfSync(primary, s) && (old == nil || primaryFieldsDiffer(old, s)))
+	if !needsSync {
+		return items, nil
+	}
+	if _, err := syncPrimaryItemForMRR(ctx, q, s); err != nil {
+		return nil, err
+	}
+	items, err = q.ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{MerchantID: s.MerchantID, SubscriptionID: s.ID})
+	if err != nil {
+		return nil, fmt.Errorf("mrr: reload %s's items: %w", s.ID, err)
+	}
+	return items, nil
+}
+
+func primaryFieldsDiffer(o, n *gen.BillingSubscription) bool {
+	return o.ProductID != n.ProductID || !sameUUID(o.PriceID, n.PriceID) || !sameInt32(o.Quantity, n.Quantity) || !sameString(o.TierGroup, n.TierGroup)
+}
+
+func primaryOutOfSync(p *gen.BillingSubscriptionItem, s *gen.BillingSubscription) bool {
+	if p.ProductID != s.ProductID || !sameUUID(p.PriceID, s.PriceID) {
+		return true
+	}
+	if s.CollectionPolicy == "provider" && s.Rail == "stripe" {
+		return false
+	}
+	return !sameInt32(p.Quantity, s.Quantity)
+}
+
+func syncPrimaryItemForMRR(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription) (gen.BillingSubscriptionItem, error) {
+	item, err := q.UpsertPrimarySubscriptionItem(ctx, gen.UpsertPrimarySubscriptionItemParams{
+		MerchantID:                    s.MerchantID,
+		SubscriptionID:                s.ID,
+		CustomerID:                    s.CustomerID,
+		ProductID:                     s.ProductID,
+		PriceID:                       s.PriceID,
+		TierGroup:                     s.TierGroup,
+		Quantity:                      s.Quantity,
+		AccessDurationHoursSnapshot:   s.AccessDurationHoursSnapshot,
+		ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
+		PendingPriceID:                s.PendingPriceID,
+		PendingQuantity:               s.PendingQuantity,
+		PendingEffectiveAt:            s.PendingEffectiveAt,
+		PendingAt:                     s.PendingAt,
+		CreatedAt:                     s.CreatedAt,
+		UpdatedAt:                     s.UpdatedAt,
+	})
+	if err != nil {
+		return gen.BillingSubscriptionItem{}, fmt.Errorf("mrr: ensure primary item for %s: %w", s.ID, err)
+	}
+	return item, nil
+}
+
+func itemCause(o, n *gen.BillingSubscription, item *gen.BillingSubscriptionItem, prev, cur level) string {
+	if n.DeletedAt != nil {
+		return CausePrune
+	}
+	if item.IsPrimary {
+		return causeOf(o, n)
+	}
+	switch {
+	case prev.mrr == 0 && cur.mrr > 0:
+		if o == nil || o.StartedAt == nil || o.Status == "pending" {
+			return CauseSubscribed
+		}
+		if (o.Status == "canceled" || o.CancelAtPeriodEnd) && n.Status != "canceled" && !n.CancelAtPeriodEnd {
+			return CauseResumed
+		}
+		return CauseItemAdded
+	case prev.mrr > 0 && cur.mrr == 0:
+		return CauseItemRemoved
+	case prev.price != cur.price:
+		return CausePriceChange
+	default:
+		return CauseSeatChange
+	}
 }
 
 // notBefore dates rows no earlier than the latest of a subscription's facts.
@@ -150,7 +347,7 @@ func CancelReason(ctx context.Context, q *gen.Queries, merchant, subscription uu
 
 // factsDiffer reports a change of anything the MRR facts read.
 func factsDiffer(o, n *gen.BillingSubscription) bool {
-	return o.Status != n.Status || !sameUUID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt32(o.Quantity, n.Quantity) ||
+	return o.Status != n.Status || o.CancelAtPeriodEnd != n.CancelAtPeriodEnd || !sameUUID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt32(o.Quantity, n.Quantity) ||
 		!sameTime(o.StartedAt, n.StartedAt) || !sameTime(o.EndedAt, n.EndedAt) || !sameTime(o.CurrentPeriodStartsAt, n.CurrentPeriodStartsAt) ||
 		!sameTime(o.CurrentPeriodEndsAt, n.CurrentPeriodEndsAt) || !sameTime(o.DeletedAt, n.DeletedAt) || !sameString(o.CancelType, n.CancelType) ||
 		!sameTime(o.CanceledAt, n.CanceledAt) || !sameString(o.UnverifiedReason, n.UnverifiedReason)
@@ -177,7 +374,7 @@ func prevLevel(r *gen.LatestMRRLogRow) level {
 // levelNow is what s adds while live at at, and whether its level is its
 // writer's to record: a canceled subscription whose MRR has ended keeps the
 // level it ended at.
-func levelNow(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, at time.Time) (level, bool, error) {
+func levelNow(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, primaryQty *int32, at time.Time) (level, bool, error) {
 	if s.PriceID == nil || s.Status == "canceled" && s.DeletedAt == nil && !endAhead(s, at) {
 		return level{}, false, nil
 	}
@@ -196,7 +393,11 @@ func levelNow(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, a
 	t := termsAt(versions[s.ID], p.ID, truncate(at))
 	l := level{currency: TermsCurrency(p, t), product: s.ProductID, price: *s.PriceID}
 	if adds(s) {
-		l.mrr = TermsMRR(s, p, t)
+		qty := s.Quantity
+		if qty == nil {
+			qty = primaryQty
+		}
+		l.mrr = ItemTermsMRR(qty, p, t)
 	}
 	return l, true, nil
 }
@@ -231,28 +432,29 @@ func causeOf(o, n *gen.BillingSubscription) string {
 		return CausePriceChange
 	case !sameInt32(o.Quantity, n.Quantity):
 		return CauseSeatChange
-	case o.Status == "canceled":
+	case (o.Status == "canceled" || o.CancelAtPeriodEnd) && n.Status != "canceled" && !n.CancelAtPeriodEnd:
 		return CauseResumed
 	}
 	return CauseRenewed
 }
 
-// changedAt is when a write moved s's level: the write, but a subscription
-// adds from its start, which its provider may date before the write recorded
-// it.
-func changedAt(s *gen.BillingSubscription, cause string) time.Time {
-	if cause == CauseSubscribed && s.StartedAt != nil && s.StartedAt.Before(s.UpdatedAt) {
+// changedAt is when a write moved s's level: at, but a subscription adds from
+// its start, which its provider may date before the write recorded it.
+func changedAt(s *gen.BillingSubscription, cause string, at time.Time) time.Time {
+	if cause == CauseSubscribed && s.StartedAt != nil && s.StartedAt.Before(at) {
 		return *s.StartedAt
 	}
-	return s.UpdatedAt
+	return at
 }
 
-// levelRows are the rows a change of level from prev to cur at at writes:
-// one in place, or a leave of prev's product or currency and an entry into
-// cur's.
-func levelRows(s *gen.BillingSubscription, prev, cur level, at time.Time, cause string, imported bool) []logRow {
+// levelRows are the rows a change of level for itemID from prev to cur at at
+// writes: one in place, or a leave of prev's product or currency and an entry
+// into cur's.
+func levelRows(s *gen.BillingSubscription, itemID uuid.UUID, prev, cur level, at time.Time, cause string, imported bool) []logRow {
 	row := func(l level, before, after int64) logRow {
 		r := newRow(s, "level", at)
+		id := itemID
+		r.SubscriptionItemID = &id
 		r.Currency, r.ProductID, r.PriceID = &l.currency, &l.product, &l.price
 		r.MRRBefore, r.MRR, r.Cause, r.Imported = &before, &after, &cause, &imported
 		return r
@@ -276,7 +478,7 @@ func levelRows(s *gen.BillingSubscription, prev, cur level, at time.Time, cause 
 // reversal when a resume takes the open one back, an amendment when the
 // open one's type, decision date, end or reason changed. None is overwritten.
 func cancelRow(s *gen.BillingSubscription, prev *gen.LatestMRRLogRow, who Who) (logRow, bool) {
-	canceled := s.Status == "canceled" && s.DeletedAt == nil
+	canceled := (s.Status == "canceled" || s.CancelAtPeriodEnd) && s.DeletedAt == nil
 	open := prev != nil && prev.Action != nil && *prev.Action != "reversed"
 	switch {
 	case canceled && !open:
@@ -306,16 +508,24 @@ func decision(s *gen.BillingSubscription, action string, base time.Time, who Who
 	if s.CancelType != nil {
 		cancelType = *s.CancelType
 	}
+	endsAt := s.EndedAt
+	if endsAt == nil && s.CancelAtPeriodEnd {
+		endsAt = s.CurrentPeriodEndsAt
+	}
 	at := base
 	if s.CanceledAt != nil {
 		at = *s.CanceledAt
 	}
-	if s.EndedAt != nil && s.EndedAt.Before(at) {
-		at = *s.EndedAt
+	if endsAt != nil && endsAt.Before(at) {
+		at = *endsAt
 	}
 	at = truncate(at)
-	r := newRow(s, "cancel", s.UpdatedAt)
-	r.Action, r.CancelType, r.DecidedAt, r.EndsAt = &action, &cancelType, &at, truncatePtr(s.EndedAt)
+	occurredAt := s.UpdatedAt
+	if action == "decided" && at.Before(occurredAt) {
+		occurredAt = at
+	}
+	r := newRow(s, "cancel", occurredAt)
+	r.Action, r.CancelType, r.DecidedAt, r.EndsAt = &action, &cancelType, &at, truncatePtr(endsAt)
 	r.Reason, r.Actor, r.Origin = text(who.Reason), text(who.Actor), text(who.Origin)
 	if r.Reason == nil {
 		r.Reason = reason
@@ -342,7 +552,7 @@ func riskReason(s *gen.BillingSubscription) *string {
 // at its period end it keeps its reason until its MRR ends, and a pruned
 // one adds none to keep.
 func riskRow(s *gen.BillingSubscription, prev *gen.LatestMRRLogRow) (logRow, bool) {
-	if s.DeletedAt != nil || s.Status == "canceled" {
+	if s.DeletedAt != nil || s.Status == "canceled" || s.CancelAtPeriodEnd {
 		return logRow{}, false
 	}
 	reason := riskReason(s)
@@ -361,27 +571,28 @@ func riskRow(s *gen.BillingSubscription, prev *gen.LatestMRRLogRow) (logRow, boo
 // logRow is an mrr_log row as its writer encodes it; ord is its place in
 // the write, which its id follows.
 type logRow struct {
-	Ord            int        `json:"ord"`
-	SubscriptionID uuid.UUID  `json:"subscription_id"`
-	CustomerID     uuid.UUID  `json:"customer_id"`
-	Kind           string     `json:"kind"`
-	OccurredAt     time.Time  `json:"occurred_at"`
-	Currency       *string    `json:"currency"`
-	ProductID      *uuid.UUID `json:"product_id"`
-	PriceID        *uuid.UUID `json:"price_id"`
-	MRRBefore      *int64     `json:"mrr_before"`
-	MRR            *int64     `json:"mrr"`
-	Cause          *string    `json:"cause"`
-	Imported       *bool      `json:"imported"`
-	Returned       *bool      `json:"returned"`
-	Action         *string    `json:"action"`
-	CancelType     *string    `json:"cancel_type"`
-	DecidedAt      *time.Time `json:"decided_at"`
-	EndsAt         *time.Time `json:"ends_at"`
-	Reason         *string    `json:"reason"`
-	Actor          *string    `json:"actor"`
-	Origin         *string    `json:"origin"`
-	RiskReason     *string    `json:"risk_reason"`
+	Ord                int        `json:"ord"`
+	SubscriptionID     uuid.UUID  `json:"subscription_id"`
+	SubscriptionItemID *uuid.UUID `json:"subscription_item_id"`
+	CustomerID         uuid.UUID  `json:"customer_id"`
+	Kind               string     `json:"kind"`
+	OccurredAt         time.Time  `json:"occurred_at"`
+	Currency           *string    `json:"currency"`
+	ProductID          *uuid.UUID `json:"product_id"`
+	PriceID            *uuid.UUID `json:"price_id"`
+	MRRBefore          *int64     `json:"mrr_before"`
+	MRR                *int64     `json:"mrr"`
+	Cause              *string    `json:"cause"`
+	Imported           *bool      `json:"imported"`
+	Returned           *bool      `json:"returned"`
+	Action             *string    `json:"action"`
+	CancelType         *string    `json:"cancel_type"`
+	DecidedAt          *time.Time `json:"decided_at"`
+	EndsAt             *time.Time `json:"ends_at"`
+	Reason             *string    `json:"reason"`
+	Actor              *string    `json:"actor"`
+	Origin             *string    `json:"origin"`
+	RiskReason         *string    `json:"risk_reason"`
 }
 
 func newRow(s *gen.BillingSubscription, kind string, at time.Time) logRow {

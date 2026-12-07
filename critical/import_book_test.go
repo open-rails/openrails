@@ -161,7 +161,7 @@ func (c *claimWorld) readAll(t *testing.T, ms ...claimed) {
 // provider write.
 func (c *claimWorld) noMoney(t *testing.T) {
 	t.Helper()
-	for _, table := range []string{"payments", "invoices", "wallet_transactions", "provider_intents"} {
+	for _, table := range []string{"payments", "invoices", "wallet_transactions", "actions"} {
 		require.Zero(t, c.count(t, table, "true"), "an import writes no %s", table)
 	}
 	require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
@@ -187,7 +187,7 @@ func TestImportBook(t *testing.T) {
 			for _, table := range []string{
 				"customers", "subscriptions", "product_access", "imports", "import_records",
 				"psp_reads", "incidents", "incident_items", "eventlog_events",
-				"invoice_lines", "payments", "provider_intents",
+				"invoice_lines", "payments", "actions",
 			} {
 				counts[table] = c.count(t, table, "true")
 			}
@@ -199,7 +199,7 @@ func TestImportBook(t *testing.T) {
 		}
 		preview := func() billing.BillingImportResult {
 			t.Helper()
-			status, raw := c.a.request(t, http.MethodPost, "/v1/merchant/billing-import/preview", c.a.alphaKey.Secret, book)
+			status, raw := c.a.request(t, http.MethodPost, "/v1/billing-import/preview", c.a.alphaKey.Secret, book)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var result billing.BillingImportResult
 			require.NoError(t, json.Unmarshal(raw, &result))
@@ -284,7 +284,7 @@ func TestImportBook(t *testing.T) {
 		same(t, read.Read, after.Read)
 		require.Equal(t, "unverified", c.stored(t, later).Status)
 		require.Equal(t, paid, c.count(t, "payments", "true"), "the book records no money; the read recorded NMI's")
-		require.Zero(t, c.count(t, "provider_intents", "true"))
+		require.Zero(t, c.count(t, "actions", "true"))
 	})
 
 	t.Run("OR-J61-S03/an-end-keeps-why-the-member-left", func(t *testing.T) {
@@ -340,7 +340,7 @@ func TestImportBook(t *testing.T) {
 		eventually(t, func() bool {
 			return c.p.core.Reads()["v5:subscriptions/{id}"] >= reads+1
 		}, time.Minute, 100*time.Millisecond, "its provider is read again")
-		require.Zero(t, c.count(t, "provider_intents", "true"), "nothing is stopped at NMI")
+		require.Zero(t, c.count(t, "actions", "rail <> 'local'"), "nothing is stopped at NMI")
 		require.Empty(t, c.p.core.Calls())
 	})
 
@@ -488,7 +488,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "incidents", "type = 'import.review' AND subject = 'conflict:live_at_provider' AND "+c.openItems()+" = 1"))
 		require.Equal(t, "merchant", c.stored(t, left).CancelType)
 		require.Equal(t, paid, c.count(t, "payments", "true"), "the book records no money")
-		require.Zero(t, c.count(t, "provider_intents", "true"))
+		require.Zero(t, c.count(t, "actions", "true"))
 	})
 
 	t.Run("OR-J61-S35/exact-subscription-inputs-replay-in-any-order", func(t *testing.T) {
@@ -827,7 +827,7 @@ func TestImportBook(t *testing.T) {
 		require.Len(t, open, 1, "the import's window is superseded")
 		require.WithinDuration(t, *paid.CurrentPeriodEndsAt, open[0], time.Millisecond, "grace runs from the paid period's end")
 		for _, at := range []time.Time{*paid.CurrentPeriodStartsAt, paid.CurrentPeriodEndsAt.Add(-time.Minute), paid.CurrentPeriodEndsAt.Add(time.Hour)} {
-			got, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: paid.CustomerID, Entitlements: []string{"nmi:member"}, At: at})
+			got, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: paid.CustomerID, Entitlements: []string{"nmi:member"}, At: at})
 			require.NoError(t, err)
 			require.True(t, got.Entitlements["nmi:member"], "entitled at %s", at)
 		}
@@ -1009,7 +1009,7 @@ func TestImportBook(t *testing.T) {
 			require.Equal(t, "unverified", c.stored(t, held).Status, "the book's end cancels nothing")
 			require.True(t, entitled(t, c.a.alpha, held.customer, "nmi:member"), "the paid period a read recorded stands, a chargeback's included")
 		}
-		require.Zero(t, c.count(t, "provider_intents", "true"), "nothing is stopped at NMI")
+		require.Zero(t, c.count(t, "actions", "rail <> 'local'"), "nothing is stopped at NMI")
 		require.Empty(t, c.p.core.Calls())
 		require.False(t, destructiveArmed(t, c.a.world, c.a.alpha.MerchantID()), "the book never arms destructive actions")
 
@@ -1060,7 +1060,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "Ann's next charge is recorded")
 		require.NotEqual(t, "canceled", c.stored(t, ann).Status, "NMI's charge renews her")
 		require.Zero(t, c.count(t, "incidents", "type = 'pull.charge.after_cancel'"), "a renewal is no charge after a cancel")
-		require.Zero(t, c.count(t, "provider_intents", "true"), "nothing is refunded or stopped at NMI")
+		require.Zero(t, c.count(t, "actions", "true"), "nothing is refunded or stopped at NMI")
 		require.Empty(t, c.p.core.Calls())
 	})
 
@@ -1364,7 +1364,7 @@ func (c *claimWorld) accessUntil(t *testing.T, m claimed, end time.Time) {
 		at   time.Time
 		want bool
 	}{{end.Add(-time.Minute), true}, {end.Add(time.Hour), false}} {
-		got, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: m.customer, Entitlements: []string{"nmi:member"}, At: check.at})
+		got, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: m.customer, Entitlements: []string{"nmi:member"}, At: check.at})
 		require.NoError(t, err, "check access at %s", check.at)
 		require.Equal(t, check.want, got.Entitlements["nmi:member"], "access at %s ends at %s", check.at, end)
 	}

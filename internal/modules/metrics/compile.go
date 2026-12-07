@@ -27,6 +27,13 @@ type stmt struct {
 	unknownNull bool
 	// loader: a revenue statement whose rows runRevenue folds in Go.
 	loader bool
+	// usesLog: reads the MRR log's derived relations (wrapped by onLog or
+	// WithTemp before execution).
+	usesLog bool
+	// usesTemp: wrapped with WithTemp against transaction-local pg_temp
+	// tables (executes with QueryExecModeDescribeExec to avoid statement
+	// caching against ephemeral pg_temp OIDs).
+	usesTemp bool
 }
 
 // Statement is one SQL statement Execute runs for a plan, in the billing
@@ -51,12 +58,30 @@ func Statements(plan *Plan, merchantID uuid.UUID) ([]Statement, error) {
 	return out, nil
 }
 
-// compile builds one parameterized statement per source family involved.
+// compile builds one parameterized statement per source family involved,
+// wrapping MRR-log statements with their self-contained CTE chain.
+func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) ([]stmt, error) {
+	stmts, err := compileRaw(plan, merchantID, burns, del)
+	if err != nil {
+		return nil, err
+	}
+	for i := range stmts {
+		if stmts[i].usesLog {
+			stmts[i] = onLog(stmts[i], merchantID, plan.AsOf)
+		}
+	}
+	return stmts, nil
+}
+
+// compileRaw builds one parameterized statement per source family involved,
+// leaving MRR-log statements unwrapped (usesLog=true) so the caller can wrap
+// them with either mrrhistory.With (single-statement CTEs) or
+// mrrhistory.WithTemp (shared transaction-local temp tables).
 // Every SQL fragment comes from the registry; client values ride in args.
 // Usage families are the event store's (usage.go) and compile to none;
 // burns are the usage the depletion measure reads, del the customers
 // delinquent at the plan's instant that at-risk MRR and members read.
-func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) ([]stmt, error) {
+func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) ([]stmt, error) {
 	// Group leaf components by family, preserving first-seen order. Snapshot
 	// leaves with different edge semantics (period-start components like churn's
 	// denominator) get their own statement.
@@ -119,7 +144,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 			}
 			for i := range mrr {
 				mrr[i].atEnd = plan.HasTime && !k.periodStart
-				mrr[i] = onLog(mrr[i], merchantID, plan.AsOf)
+				mrr[i].usesLog = true
 			}
 			stmts = append(stmts, mrr...)
 			continue
@@ -131,8 +156,6 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 			st, err = compilePlanMoves(plan, merchantID, leaves)
 		case "entries":
 			st, err = compileEntries(plan, merchantID, leaves)
-		case "first_upgrade":
-			st, err = compileFirstUpgrade(plan, merchantID, leaves)
 		case "scheduled":
 			st, err = compileScheduled(plan, merchantID, leaves)
 		case "cohort":
@@ -163,7 +186,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 		}
 		st.atEnd = plan.HasTime && !k.periodStart && edgeKinds[spec.Kind]
 		if logFamilies[fam] {
-			st = onLog(st, merchantID, plan.AsOf)
+			st.usesLog = true
 		}
 		stmts = append(stmts, st)
 	}
@@ -172,9 +195,9 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 
 // logFamilies read what the MRR log derives (mrrhistory.Derived).
 var logFamilies = map[Family]bool{
-	FamMRR: true, FamMRRFlows: true, FamMRRBase: true, FamExpansion: true, FamPlanMoves: true, FamEntries: true, FamFirstUpgrade: true,
+	FamMRR: true, FamMRRFlows: true, FamMRRBase: true, FamExpansion: true, FamPlanMoves: true, FamEntries: true,
 	FamMRRTrailing: true, FamScheduled: true, FamCommitted: true, FamUnconfirmed: true, FamCohort: true, FamCancellations: true,
-	FamRisk: true, FamRiskFlows: true, FamRiskMoves: true, FamRenewalsDue: true, FamForecast: true,
+	FamRisk: true, FamRiskMoves: true, FamRenewalsDue: true, FamForecast: true,
 }
 
 // onLog is st after the CTEs reading the merchant's MRR log by asOf: one
@@ -186,6 +209,104 @@ func onLog(st stmt, merchantID uuid.UUID, asOf time.Time) stmt {
 	return st
 }
 
+// needsMRRLog reports whether plan executes any statement over the MRR log.
+func needsMRRLog(plan *Plan) bool {
+	for _, m := range plan.Measures {
+		for _, leaf := range m.components() {
+			if logFamilies[leaf.Family] {
+				return true
+			}
+		}
+		if plan.Compare != "" && !plan.HasTime && m.Change != "" {
+			if c := measureByName[m.Change]; c != nil {
+				for _, leaf := range c.components() {
+					if logFamilies[leaf.Family] {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// usesEventStore reports whether plan reads from the external event store
+// (ClickHouse) in addition to or instead of PostgreSQL.
+func usesEventStore(plan *Plan) bool {
+	for _, m := range plan.Measures {
+		for _, leaf := range m.components() {
+			if storeFamily(leaf.Family) || leaf.Family == FamDepletion {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// needsDelinquent reports whether plan reads the delinquency set.
+func needsDelinquent(plan *Plan) bool {
+	for _, m := range plan.Measures {
+		for _, leaf := range m.components() {
+			switch families[leaf.Family].Kind {
+			case "risk", "members", "member_moves":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mrrLogExecutions estimates how many MRR-log SQL statement executions
+// s.execute(ctx, plan) will perform (counting multi-family composites,
+// forecast rates + forecast, comparison windows, and levelChanges).
+func mrrLogExecutions(plan *Plan) int {
+	type famKey struct {
+		fam                Family
+		periodStart, prior bool
+	}
+	seen := map[famKey]bool{}
+	perCut := 0
+	for _, m := range plan.Measures {
+		for _, leaf := range m.components() {
+			if !logFamilies[leaf.Family] {
+				continue
+			}
+			k := famKey{fam: leaf.Family, periodStart: leaf.SnapshotAtPeriodStart, prior: leaf.Prior}
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			if leaf.Family == FamForecast {
+				perCut += 2 // forecastRates (FamMRRTrailing prior) + FamForecast
+			} else {
+				perCut++
+			}
+		}
+	}
+	total := perCut
+	if plan.Compare != "" {
+		total *= 2
+		if !plan.HasTime {
+			for _, m := range plan.Measures {
+				if m.Change == "" {
+					continue
+				}
+				c := measureByName[m.Change]
+				if c == nil {
+					continue
+				}
+				for _, leaf := range c.components() {
+					if logFamilies[leaf.Family] {
+						total++
+						break
+					}
+				}
+			}
+		}
+	}
+	return total
+}
+
 // edgeKinds are the family kinds read at snapshotEdges, their rows dated by
 // the edge.
 var edgeKinds = map[string]bool{"snapshot": true, "depletion": true, "mrr": true, "committed": true, "unconfirmed": true, "risk": true, "members": true}
@@ -193,46 +314,41 @@ var edgeKinds = map[string]bool{"snapshot": true, "depletion": true, "mrr": true
 // merchantCols: explicit merchant predicate per family (the merchant scope,
 // and it anchors the (merchant_id, time) indexes).
 var merchantCols = map[Family]string{
-	FamPayments:       "p.merchant_id",
-	FamGrants:         "g.merchant_id",
-	FamSubsSnapshot:   "s.merchant_id",
-	FamEntitlSnapshot: "e.merchant_id",
-	FamCreditsSold:    "cl.merchant_id",
-	FamWebhookHealth:  "wh.merchant_id",
-	FamSignals:        "sg.merchant_id",
-	FamAttempts:       "a.merchant_id",
-	FamPurchases:      "ck.merchant_id",
-	FamFirstPayments:  "a.merchant_id",
-	FamBuyers:         "a.merchant_id",
-	FamCardTesting:    "a.merchant_id",
-	FamRebillCycles:   "cy.merchant_id",
-	FamIncidents:      "f.merchant_id",
-	FamCheckouts:      "o.merchant_id",
-	FamSales:          "o.merchant_id",
-	FamDisputes:       "d.merchant_id",
-	FamFraudWarnings:  "fw.merchant_id",
-	FamNetwork:        "na.merchant_id",
-	FamNetworkPrior:   "nap.merchant_id",
-	FamRisk:           "e.merchant_id",
-	FamRiskFlows:      "c.merchant_id",
-	FamRiskMoves:      "x.merchant_id",
-	FamMRR:            "m.merchant_id",
-	FamMRRTrailing:    "m.merchant_id",
-	FamMRRFlows:       "m.merchant_id",
-	FamMRRBase:        "m.merchant_id",
-	FamExpansion:      "m.merchant_id",
-	FamPlanMoves:      "l.merchant_id",
-	FamEntries:        "m.merchant_id",
-	FamFirstUpgrade:   "l.merchant_id",
-	FamScheduled:      "m.merchant_id",
-	FamCommitted:      "l.merchant_id",
-	FamUnconfirmed:    "t.merchant_id",
-	FamMembers:        "pa.merchant_id",
-	FamMemberMoves:    "mm.merchant_id",
-	FamCohort:         "m.merchant_id",
-	FamCancellations:  "sc.merchant_id",
-	FamRenewalsDue:    "s.merchant_id",
-	FamForecast:       "s.merchant_id",
+	FamPayments:      "p.merchant_id",
+	FamSubsSnapshot:  "s.merchant_id",
+	FamCreditsSold:   "cl.merchant_id",
+	FamWebhookHealth: "wh.merchant_id",
+	FamSignals:       "sg.merchant_id",
+	FamAttempts:      "a.merchant_id",
+	FamFirstPayments: "a.merchant_id",
+	FamBuyers:        "a.merchant_id",
+	FamCardTesting:   "a.merchant_id",
+	FamRebillCycles:  "cy.merchant_id",
+	FamIncidents:     "f.merchant_id",
+	FamCheckouts:     "o.merchant_id",
+	FamSales:         "o.merchant_id",
+	FamDisputes:      "d.merchant_id",
+	FamFraudWarnings: "fw.merchant_id",
+	FamNetwork:       "na.merchant_id",
+	FamNetworkPrior:  "nap.merchant_id",
+	FamRisk:          "e.merchant_id",
+	FamRiskMoves:     "x.merchant_id",
+	FamMRR:           "m.merchant_id",
+	FamMRRTrailing:   "m.merchant_id",
+	FamMRRFlows:      "m.merchant_id",
+	FamMRRBase:       "m.merchant_id",
+	FamExpansion:     "m.merchant_id",
+	FamPlanMoves:     "l.merchant_id",
+	FamEntries:       "m.merchant_id",
+	FamScheduled:     "m.merchant_id",
+	FamCommitted:     "l.merchant_id",
+	FamUnconfirmed:   "t.merchant_id",
+	FamMembers:       "pa.merchant_id",
+	FamMemberMoves:   "mm.merchant_id",
+	FamCohort:        "m.merchant_id",
+	FamCancellations: "sc.merchant_id",
+	FamRenewalsDue:   "s.merchant_id",
+	FamForecast:      "s.merchant_id",
 }
 
 func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {

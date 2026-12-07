@@ -51,7 +51,7 @@ func (s *PaymentService) queueRefundReceipt(ctx context.Context, refund *models.
 	}
 	q := s.db.Gen(ctx)
 	amount := -refund.Amount
-	data := billing.NotificationData{
+	data := models.NotificationData{
 		Amount: &amount, Currency: catalog.Currency(refund.Currency), Rail: billing.Rail(refund.Rail),
 		PaymentID: billing.PaymentID(refund.ID), RefundedPaymentID: billing.PaymentID(*refund.RefundedPaymentID),
 		Voided: strings.HasPrefix(refund.TransactionID, voidPrefix),

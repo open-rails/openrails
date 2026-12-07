@@ -20,11 +20,12 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
@@ -43,7 +44,7 @@ import (
 func operationOf(t *testing.T, w *world, kind string, payment billing.PaymentID) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND intent_type = $2 AND payment_id = $3", w.alpha.MerchantID().UUID(), kind, payment.UUID()).Scan(&id))
 	return id
 }
@@ -52,13 +53,13 @@ func operationOf(t *testing.T, w *world, kind string, payment billing.PaymentID)
 // executor that stopped renewing its claim leaves it.
 func lapseLease(t *testing.T, w *world, id uuid.UUID) {
 	t.Helper()
-	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
 		" SET lease_expires_at = now() - interval '1 second' WHERE id = $1 AND lease_expires_at IS NOT NULL", id)
 	require.NoError(t, err)
 }
 
 // fencedOutcomes are the answers of lapsed claims kept on operation id.
-func fencedOutcomes(t *testing.T, row gen.BillingProviderIntent) []map[string]any {
+func fencedOutcomes(t *testing.T, row gen.BillingAction) []map[string]any {
 	t.Helper()
 	var evidence struct {
 		Fenced []map[string]any `json:"fenced_outcomes"`
@@ -75,7 +76,7 @@ func heldStripeRefund(t *testing.T, s *sales, paid billing.PaymentID, key string
 	t.Helper()
 	alpha := s.a.alpha.MerchantID()
 	setWritePosture(t, s.a.world, "readonly", alpha)
-	refund, err := s.a.alpha.Payments().Refund(t.Context(), key, paid, billing.RefundPaymentParams{Full: true, Reason: "Concurrency scenario"})
+	refund, err := s.a.alpha.Payments().Refund(t.Context(), paid, billing.RefundPaymentParams{Full: true, Reason: "Concurrency scenario"}, openrails.WithIdempotencyKey(key))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentPending, refund.Status)
 	setWritePosture(t, s.a.world, "full", alpha)
@@ -111,7 +112,7 @@ func TestConcurrency(t *testing.T) {
 func staleClaimFenced(t *testing.T) {
 	s := newSales(t)
 	w := s.a.world
-	runner := embedded.Graph(w.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(w.engine).Runtime.IntentRunner()
 	store := runner.Store
 	ctx := merchant.WithID(t.Context(), s.a.alpha.MerchantID())
 
@@ -130,7 +131,7 @@ func staleClaimFenced(t *testing.T) {
 	require.Equal(t, intents.StatusFailedRetryable, verified.Status, "Stripe holds no refund under the key: it may be sent")
 
 	held := s.p.core.Hold(stripeRefundPosts, stripemock.HoldRequest)
-	done := make(chan gen.BillingProviderIntent, 1)
+	done := make(chan gen.BillingAction, 1)
 	go func() {
 		row, _ := runner.ExecuteNowByID(context.WithoutCancel(ctx), id)
 		done <- row
@@ -150,7 +151,7 @@ func staleClaimFenced(t *testing.T) {
 	require.ErrorIs(t, store.MarkFailedRetryable(ctx, stale, at, "stale: retry"), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.MarkUnknown(ctx, stale, at, "stale: unknown", nil), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.Park(ctx, stale, at, "stale: park"), intents.ErrClaimFenced)
-	hold, err := incidents.Raise(ctx, embedded.Graph(w.engine).Runtime.DB.Gen(ctx), incidents.Incident{Merchant: s.a.alpha.MerchantID().UUID(), Type: incidents.HoldControls, Subject: incidents.ControlReadonly})
+	hold, err := incidents.Raise(ctx, internalengine.Graph(w.engine).Runtime.DB.Gen(ctx), incidents.Incident{Merchant: s.a.alpha.MerchantID().UUID(), Type: incidents.HoldControls, Subject: incidents.ControlReadonly})
 	require.NoError(t, err)
 	require.ErrorIs(t, store.Block(ctx, stale, hold.ID, "stale: block", nil, false, at), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.MarkSuperseded(ctx, stale, "stale: supersede"), intents.ErrClaimFenced)
@@ -171,7 +172,7 @@ func staleClaimFenced(t *testing.T) {
 	require.Equal(t, "re_stale_answer", kept[6]["evidence"].(map[string]any)["provider_refund_id"], "the late provider answer is not dropped")
 
 	held.Release()
-	var final gen.BillingProviderIntent
+	var final gen.BillingAction
 	select {
 	case final = <-done:
 	case <-time.After(15 * time.Second):
@@ -218,7 +219,7 @@ func staleClaimFenced(t *testing.T) {
 func lapsedClaimReadBack(t *testing.T) {
 	s := newSales(t)
 	w := s.a.world
-	runner := embedded.Graph(w.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(w.engine).Runtime.IntentRunner()
 	store := runner.Store
 	ctx := merchant.WithID(t.Context(), s.a.alpha.MerchantID())
 	paid := s.buy(t, "s202-sale")
@@ -230,7 +231,7 @@ func lapsedClaimReadBack(t *testing.T) {
 
 	lapseLease(t, w, id)
 	now = w.clock.Now()
-	for name, claim := range map[string]func(context.Context, uuid.UUID, time.Time, time.Duration) (gen.BillingProviderIntent, bool, error){
+	for name, claim := range map[string]func(context.Context, uuid.UUID, time.Time, time.Duration) (gen.BillingAction, bool, error){
 		"due": store.ClaimDueByID, "now": store.ClaimNowByID, "first": store.ClaimFirstByID,
 	} {
 		_, ok, err := claim(ctx, id, now, intents.DefaultLease)
@@ -252,7 +253,7 @@ func lapsedClaimReadBack(t *testing.T) {
 func stripeRefundKeyInUse(t *testing.T) {
 	s := newSales(t)
 	w := s.a.world
-	runner := embedded.Graph(w.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(w.engine).Runtime.IntentRunner()
 	store := runner.Store
 	ctx := merchant.WithID(t.Context(), s.a.alpha.MerchantID())
 	paid := s.buy(t, "s20-201-sale")
@@ -265,7 +266,7 @@ func stripeRefundKeyInUse(t *testing.T) {
 	}
 	inline := make(chan answer, 1)
 	go func() {
-		refund, err := s.a.alpha.Payments().Refund(context.WithoutCancel(t.Context()), "s20-201-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Key in use"})
+		refund, err := s.a.alpha.Payments().Refund(context.WithoutCancel(t.Context()), paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Key in use"}, openrails.WithIdempotencyKey("s20-201-refund"))
 		inline <- answer{refund, err}
 	}()
 	select {
@@ -300,7 +301,7 @@ func stripeRefundKeyInUse(t *testing.T) {
 	refund, err := s.a.alpha.Payments().Get(t.Context(), a.refund.ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status, "the reservation completes with Stripe's refund")
-	_, err = s.a.alpha.Payments().Refund(t.Context(), "s20-201-reissue", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Re-issue"})
+	_, err = s.a.alpha.Payments().Refund(t.Context(), paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Re-issue"}, openrails.WithIdempotencyKey("s20-201-reissue"))
 	requireCode(t, err, billing.CodePaymentNotRefundable)
 	require.Len(t, s.p.core.Refunds(), 1)
 }
@@ -314,7 +315,7 @@ func chargebackReleasesHeldRefund(t *testing.T) {
 	w := s.a.world
 	paid := s.buy(t, "s20-202-sale")
 	setWritePosture(t, w, "readonly", s.a.alpha.MerchantID())
-	refund, err := s.a.alpha.Payments().Refund(t.Context(), "s20-202-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Before the chargeback"})
+	refund, err := s.a.alpha.Payments().Refund(t.Context(), paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Before the chargeback"}, openrails.WithIdempotencyKey("s20-202-refund"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentPending, refund.Status)
 	id := operationOf(t, w, intents.TypeRefund, paid.ID)
@@ -329,7 +330,7 @@ func chargebackReleasesHeldRefund(t *testing.T) {
 		}
 	}
 	require.Len(t, chargebacks, 1, "the chargeback is booked")
-	require.EqualValues(t, -10_000_000, chargebacks[0].Amount)
+	require.EqualValues(t, -10_000_000, parseUSD(t, chargebacks[0].Amount))
 	released, err := s.a.alpha.Payments().Get(t.Context(), refund.ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentFailed, released.Status, "the unsent refund is released")
@@ -347,8 +348,8 @@ func chargebackReleasesHeldRefund(t *testing.T) {
 func nmiReadDefersInFlightSale(t *testing.T) {
 	nmi, journal := newNMIWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
 	fleet := quietFleet(t, nmi.world)
-	_, book := soleProduct(t, nmi, "x1-book", 5_000_000, nil, nil)
-	_, film := soleProduct(t, nmi, "x1-film", 3_000_000, nil, nil)
+	_, book := soleProduct(t, nmi, "x1-book", amount("5 USD"), nil, nil)
+	_, film := soleProduct(t, nmi, "x1-film", amount("3 USD"), nil, nil)
 	runRegistered(t, fleet, "openrails.psp_transactions", 1)
 
 	first := newCheckout(t, nmi, "x1-first", book)
@@ -417,8 +418,9 @@ func nmiReadDefersInFlightSale(t *testing.T) {
 	require.NotNil(t, booked[0].InvoiceID)
 	require.Equal(t, *done.InvoiceID, *booked[0].InvoiceID, "on the checkout's own invoice")
 	var state string
-	require.NoError(t, nmi.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{nmi.schema, "provider_intents"}.Sanitize()+
-		" WHERE merchant_id = $1 AND checkout_session_id = $2 AND intent_type = 'nmi_sale'", nmi.alpha.MerchantID().UUID(), second.ID.UUID()).Scan(&state))
+	require.NoError(t, nmi.pool.QueryRow(t.Context(), "SELECT a.status FROM "+pgx.Identifier{nmi.schema, "actions"}.Sanitize()+" a"+
+		" JOIN "+pgx.Identifier{nmi.schema, "payment_collections"}.Sanitize()+" pc ON pc.merchant_id = a.merchant_id AND pc.action_id = a.id"+
+		" WHERE pc.merchant_id = $1 AND pc.checkout_session_id = $2 AND a.intent_type = 'nmi_sale'", nmi.alpha.MerchantID().UUID(), second.ID.UUID()).Scan(&state))
 	require.Equal(t, intents.StatusSucceeded, state)
 	runRegistered(t, fleet, "openrails.psp_transactions", 1)
 	require.Len(t, charged(), 1, "a later read books nothing more")
@@ -428,7 +430,7 @@ func nmiReadDefersInFlightSale(t *testing.T) {
 func subscriptionOperation(t *testing.T, w *world, kind string, subscription billing.SubscriptionID) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND intent_type = $2 AND subscription_id = $3 ORDER BY created_at DESC LIMIT 1", w.alpha.MerchantID().UUID(), kind, subscription.UUID()).Scan(&id))
 	return id
 }
@@ -440,7 +442,7 @@ func subscriptionOperation(t *testing.T, w *world, kind string, subscription bil
 // schedule, a further upgrade is refused before anything is charged.
 func nmiScheduleWritersSerialize(t *testing.T) {
 	a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
-	runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	schedule := *sub.RailSubscriptionID
 	_, err := invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("membership-level"), TierRank: catalog.Value(1)})
@@ -448,12 +450,12 @@ func nmiScheduleWritersSerialize(t *testing.T) {
 	tier := func(key string, rank int, amount int64) billing.PriceID {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("membership-level"), TierRank: rank, Entitlements: []string{"membership:" + key}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		return price.ID
 	}
 	migrationOf := func(from billing.PriceID, key string, amount int64) uuid.UUID {
-		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
+		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		_, err = a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: from, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
@@ -507,7 +509,7 @@ func nmiScheduleWritersSerialize(t *testing.T) {
 func resumeWaitsOutDelete(t *testing.T) {
 	a, p, sub := nmiMembershipWithAccess(t, catalog.Value(168))
 	enableLifecycleMaintenance(t, a)
-	runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	schedule := *sub.RailSubscriptionID
 	path := "/v1/me/subscriptions/" + sub.ID.String()
@@ -519,7 +521,7 @@ func resumeWaitsOutDelete(t *testing.T) {
 	held := p.core.Hold(func(r *http.Request) bool {
 		return r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/subscriptions/")
 	}, nmimock.HoldRequest)
-	done := make(chan gen.BillingProviderIntent, 1)
+	done := make(chan gen.BillingAction, 1)
 	go func() {
 		row, _ := runner.ExecuteNowByID(context.WithoutCancel(ctx), deletion)
 		done <- row
@@ -531,7 +533,8 @@ func resumeWaitsOutDelete(t *testing.T) {
 	}
 	status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 	require.Equal(t, http.StatusBadRequest, status, "a resume waits out a delete that may have reached NMI: %s", raw)
-	subscriptionState(t, a, sub.ID, "canceled")
+	inFlight := subscriptionState(t, a, sub.ID, "active")
+	require.True(t, inFlight.CancelAtPeriodEnd)
 
 	held.Release()
 	select {
@@ -541,11 +544,14 @@ func resumeWaitsOutDelete(t *testing.T) {
 		t.Fatal("the delete never finished")
 	}
 	require.False(t, p.core.ScheduleLive(schedule), "NMI deleted the schedule")
-	ended := subscriptionState(t, a, sub.ID, "canceled")
+	ended := subscriptionState(t, a, sub.ID, "active")
+	require.True(t, ended.CancelAtPeriodEnd)
 	require.False(t, ended.Resumable, "its cancellation is final")
 	status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	subscriptionState(t, a, sub.ID, "canceled")
+	stillEnded := subscriptionState(t, a, sub.ID, "active")
+	require.True(t, stillEnded.CancelAtPeriodEnd)
+	require.False(t, stillEnded.Resumable)
 }
 
 // An ahead-of-renewal account update is throttled by the vault, then held by
@@ -562,7 +568,7 @@ func accountUpdateHeldPastWindow(t *testing.T) {
 	refreshesDue(t, v, fleet)
 	eventually(t, func() bool { return v.vendor.throttledCalls() == 1 && operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond)
 	var request uuid.UUID
-	require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{v.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{v.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND intent_type = 'account_updater' ORDER BY created_at LIMIT 1", v.alpha.MerchantID().UUID()).Scan(&request))
 	require.Equal(t, 1, v.vendor.throttledAt(request.String()))
 
@@ -577,7 +583,7 @@ func accountUpdateHeldPastWindow(t *testing.T) {
 	var state string
 	eventually(t, func() bool {
 		driveOperations(t, fleet)
-		require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{v.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{v.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND id = $2", v.alpha.MerchantID().UUID(), request).Scan(&state))
 		return state == intents.StatusExpired
 	}, 20*time.Second, 50*time.Millisecond, "the request expires past its window")
@@ -687,7 +693,7 @@ func resumeWaitsForPause(t *testing.T) {
 // a renewal a later claim may have sent again, so it is refused.
 func lapsedProofNeverCloses(t *testing.T) {
 	a, _, sub := purchasedMembership(t)
-	runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
 	store := runner.Store
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	// Limited writes admit the renewal and hold its charge unsent.
@@ -696,10 +702,10 @@ func lapsedProofNeverCloses(t *testing.T) {
 	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	var collection uuid.UUID
-	var stale gen.BillingProviderIntent
+	var stale gen.BillingAction
 	eventually(t, func() bool {
 		var status string
-		if a.pool.QueryRow(t.Context(), "SELECT id, status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		if a.pool.QueryRow(t.Context(), "SELECT id, status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'subscription_collection' AND lease_expires_at IS NULL",
 			a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&collection, &status) != nil {
 			return false

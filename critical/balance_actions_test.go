@@ -10,14 +10,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/stretchr/testify/require"
 )
 
 // lowAt600 sets a merchant low-balance line of 600 USD units.
 func lowAt600(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.MerchantSettings.BalanceNotices = &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: walletUnit, Amount: 600}}}
+	m.MerchantSettings.BalanceNotices = &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: walletUnit, Amount: decCredits(600)}}}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -37,7 +39,7 @@ func checkLowActions(t *testing.T, w *world, customer billing.CustomerID, count 
 	events, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Types: []string{"balance.low"}, Limit: 100})
 	require.NoError(t, err)
 	var published int
-	for _, event := range events.Events {
+	for _, event := range events.Data {
 		var data struct {
 			CustomerID string `json:"customer_id"`
 		}
@@ -49,10 +51,10 @@ func checkLowActions(t *testing.T, w *world, customer billing.CustomerID, count 
 	require.Equal(t, count, published)
 }
 
-func fundForBalance(t *testing.T, w *world, amount int64, expires *time.Time) (billing.CustomerID, billing.WalletGrantID) {
+func fundForBalance(t *testing.T, w *world, amount int64, expires *time.Time) (billing.CustomerID, billing.CreditGrantID) {
 	t.Helper()
 	customer := billing.CustomerID(uuid.New())
-	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: amount, Source: "critical", SourceID: "funding-" + customer.String(), ExpiresAt: expires}})
+	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(amount), Source: "critical", SourceID: "funding-" + customer.String(), ExpiresAt: expires}})
 	require.NoError(t, err)
 	return customer, grants[0].ID
 }
@@ -76,22 +78,22 @@ func TestBalanceActions(t *testing.T) {
 	}
 	usage := func(customer billing.CustomerID, key string, amount int64) billing.SyncUsageParams {
 		item := walletInput(customer, key, 1)
-		item.Amount = ptr(amount)
-		return billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{item}}
+		item.Amount = ptr(decCredits(amount))
+		return billing.SyncUsageParams{SessionID: newStream(), Events: []billing.UsageEvent{item}}
 	}
 	t.Run("OR-J25-S40", func(t *testing.T) {
 		t.Run("a-sync-whose-answer-was-lost-alerts-once-and-its-resend-not-again", func(t *testing.T) {
 			w := setup(t)
 			customer, _ := fundForBalance(t, w, 1000, nil)
 			request := usage(customer, "crossing-usage", 500)
-			failAfterCommit(t, request.StreamID)
+			failAfterCommit(t, request.SessionID)
 			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", request)
 			require.Error(t, err)
 			// It committed with its usage stored: the balance counts it, and
 			// the check after its commit records the crossing.
 			walletBalance(t, w.alpha, customer, 500, 500, 1000)
 			eventually(t, func() bool { return lowNotices(t, w, customer) == 1 }, 10*time.Second, 50*time.Millisecond, "the crossing is told")
-			settleUsage(t, w.alpha, request.StreamID, request.Events...)
+			settleUsage(t, w.alpha, request.SessionID, request.Events...)
 			walletBalance(t, w.alpha, customer, 500, 500, 1000)
 			checkLowActions(t, w, customer, 1)
 		})
@@ -99,7 +101,7 @@ func TestBalanceActions(t *testing.T) {
 			m := newMixedSale(t, lowAt600)
 			payment := m.buy(t, "pack-low-refund")
 			fund(t, m.a.alpha, m.customer, "kept", 300)
-			_, err := m.a.alpha.Payments().Refund(t.Context(), "pack-low-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
+			_, err := m.a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return the credit pack"}, openrails.WithIdempotencyKey("pack-low-return"))
 			require.NoError(t, err)
 			walletBalance(t, m.a.alpha, m.customer, 300, 0, 300)
 			checkLowActions(t, m.a.world, m.customer, 1)
@@ -128,7 +130,7 @@ func TestBalanceActions(t *testing.T) {
 			w.clock.advanceTo(lapse.Add(time.Second))
 			spend(t, w.alpha, customer, "while-expiry-is-pending", 10)
 			for _, event := range balanceFacts(t, w, customer, "balance.low") {
-				require.Equal(t, "290", event["available_amount"], "a low event reflects the settled available amount")
+				require.Equal(t, "290", event["available_amount"], "a low event reflects the settled available amount, stored in native units")
 			}
 			runBalanceDeadline(t, fleet, job)
 			checkLowActions(t, w, customer, 1)
@@ -150,7 +152,7 @@ func TestBalanceActions(t *testing.T) {
 		// The usage settles; its balance is checked after it committed, and
 		// that check fails.
 		request := usage(customer, "crossing-while-failing", 500)
-		settleUsage(t, w.alpha, request.StreamID, request.Events...)
+		settleUsage(t, w.alpha, request.SessionID, request.Events...)
 		walletBalance(t, w.alpha, customer, 500, 500, 1000)
 		checkLowActions(t, w, customer, 0)
 		// The check is a job queued with the usage, which runs once the
@@ -188,7 +190,7 @@ func TestBalanceActions(t *testing.T) {
 		m := newMixedSale(t, lowAt600)
 		payment := m.buy(t, "pack-refund")
 		walletBalance(t, m.a.alpha, m.customer, 25_000_000, 0, 25_000_000)
-		_, err := m.a.alpha.Payments().Refund(t.Context(), "pack-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
+		_, err := m.a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return the credit pack"}, openrails.WithIdempotencyKey("pack-return"))
 		require.NoError(t, err)
 		walletBalance(t, m.a.alpha, m.customer, 0, 0, 0)
 		requireDepletedNotice(t, m.a.world, m.customer, "")
@@ -198,7 +200,7 @@ func TestBalanceActions(t *testing.T) {
 		fleet := quietFleet(t, w)
 		lapse := w.clock.Now().Add(100 * time.Second)
 		customer, grant := fundForBalance(t, w, 1000, &lapse)
-		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lapse-running-balance", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
+		_, err := w.alpha.UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: "lapse-running-balance", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
 		require.NoError(t, err)
 		w.clock.advanceTo(lapse.Add(time.Second))
 		require.False(t, runPass(t, fleet))
@@ -227,7 +229,11 @@ func TestBalanceActions(t *testing.T) {
 		// A changed low line re-tells low at it, and never depleted.
 		setLine := func(amount *int64) {
 			t.Helper()
-			_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: walletUnit, Amount: amount}}})
+			var dec *catalog.Decimal
+			if amount != nil {
+				dec = ptr(decCredits(*amount))
+			}
+			_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: walletUnit, Amount: dec}}})
 			require.NoError(t, err)
 		}
 		setLine(ptr(int64(700)))
@@ -279,7 +285,7 @@ func TestBalanceActions(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 		_, err = tx.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+
-			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD' FOR NO KEY UPDATE", w.alpha.MerchantID().UUID(), customer.UUID())
+			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3 FOR NO KEY UPDATE", w.alpha.MerchantID().UUID(), customer.UUID(), walletUnit)
 		require.NoError(t, err)
 		// Above the line, the sync's check reads the account's alerts and
 		// changes nothing: it does not wait.

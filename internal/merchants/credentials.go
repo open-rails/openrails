@@ -18,18 +18,11 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
-
-// DefaultNMICollectJSURL is the standard NMI Collect.js script URL.
-const DefaultNMICollectJSURL = rails.DefaultNMICollectJSURL
-
-// NMICollectJSURLAllowed accepts only NMI's own Collect.js script.
-func NMICollectJSURLAllowed(raw string) bool { return rails.NMICollectJSURLAllowed(raw) }
 
 // ErrNoActivePSP means the merchant has PSPs on the requested rail, but all
 // are archived and therefore drain-only.
@@ -49,26 +42,6 @@ type StripeCredentials struct {
 	WebhookSigningPrevious string
 }
 
-// NMITokenizationConfig is browser-facing NMI tokenization configuration for a
-// merchant/provider. The key is public, but it is still loaded from the
-// merchant-scoped provider config so merchant A's browser config does not bleed
-// into merchant B.
-type NMITokenizationConfig struct {
-	TokenizationKey string
-	CollectJSURL    string
-}
-
-// LoadStripeCredentials loads the credentials of the merchant's active Stripe
-// PSP. A missing credential is an empty field, so a PSP with only a webhook
-// secret (or only an API key) still loads.
-func (s *Service) LoadStripeCredentials(ctx context.Context, id billing.MerchantID) (StripeCredentials, error) {
-	scope, ok, err := s.ActivePSPScope(ctx, id, "stripe")
-	if err != nil || !ok {
-		return StripeCredentials{}, err
-	}
-	return s.stripeCredentials(scope), nil
-}
-
 func (s *Service) stripeCredentials(scope PSPScope) StripeCredentials {
 	creds := StripeCredentials{
 		AccountID:            scope.AccountID,
@@ -80,67 +53,6 @@ func (s *Service) stripeCredentials(scope PSPScope) StripeCredentials {
 		creds.WebhookSigningPrevious = scope.Secret("webhook_signing_secret_previous")
 	}
 	return creds
-}
-
-// LoadNMIWebhookSigningSecret is the active NMI PSP's webhook signing secret.
-func (s *Service) LoadNMIWebhookSigningSecret(ctx context.Context, id billing.MerchantID, provider string) (string, error) {
-	if id.IsZero() || strings.ToLower(strings.TrimSpace(provider)) != string(models.RailNMI) {
-		return "", nil
-	}
-	scope, ok, err := s.ActivePSPScope(ctx, id, "nmi")
-	if err != nil || !ok {
-		return "", err
-	}
-	return scope.Secret("webhook_signing_secret"), nil
-}
-
-// LoadNMITokenizationConfig loads merchant-scoped browser tokenization config
-// for an NMI provider. Missing values return empty fields, except CollectJSURL
-// defaults to NMI's standard URL when a supported provider is selected.
-func (s *Service) LoadNMITokenizationConfig(ctx context.Context, id billing.MerchantID, provider string) (NMITokenizationConfig, error) {
-	var cfg NMITokenizationConfig
-	if id.IsZero() || strings.ToLower(strings.TrimSpace(provider)) != string(models.RailNMI) {
-		return cfg, nil
-	}
-	scope, ok, err := s.ActivePSPScope(ctx, id, "nmi")
-	if err != nil {
-		return cfg, err
-	}
-	if !ok {
-		cfg.CollectJSURL = DefaultNMICollectJSURL
-		return cfg, nil
-	}
-	cfg.TokenizationKey = settingText(scope.Settings, "tokenization_key")
-	cfg.CollectJSURL = settingText(scope.Settings, "tokenization_url")
-	if !NMICollectJSURLAllowed(cfg.CollectJSURL) {
-		cfg.CollectJSURL = DefaultNMICollectJSURL
-	}
-	return cfg, nil
-}
-
-func settingText(settings map[string]any, key string) string {
-	switch v := settings[key].(type) {
-	case nil:
-		return ""
-	case string:
-		return strings.TrimSpace(v)
-	default:
-		return strings.TrimSpace(fmt.Sprint(v))
-	}
-}
-
-// ActivePSPSecretRef resolves the active PSP for a merchant rail and returns
-// that account's credential reference for key.
-func (s *Service) ActivePSPSecretRef(ctx context.Context, id billing.MerchantID, rail, key string) (SecretRef, bool, error) {
-	scope, ok, err := s.ActivePSPScope(ctx, id, rail)
-	if err != nil || !ok {
-		return SecretRef{}, ok, err
-	}
-	ref, err := scope.SecretRef(key)
-	if err != nil {
-		return SecretRef{}, false, err
-	}
-	return ref, true, nil
 }
 
 // activePSPsNoted is the active PSP count last logged per merchant rail.
@@ -251,33 +163,6 @@ func (s *Service) StripeWebhookDocumentVersion(ctx context.Context, id billing.M
 		return doc.Revision, doc.Value.Environment, true, nil
 	}
 	return 0, "", false, nil
-}
-
-// PSPIdentities lists the merchant's current PSP identities on rail from
-// Postgres alone, oldest first: what was provisioned, whether or not a
-// configuration names it now. Only identity fields are set.
-func (s *Service) PSPIdentities(ctx context.Context, id billing.MerchantID, rail string) ([]PSPScope, error) {
-	if s == nil || s.database == nil || id.IsZero() {
-		return nil, nil
-	}
-	var rows []gen.BillingPsp
-	err := s.database.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
-		var err error
-		rows, err = s.database.Gen(ctx).ListPSPsForMerchant(ctx, id.UUID())
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	var out []PSPScope
-	for _, row := range rows {
-		if row.SupersededAt != nil || row.Rail != rail {
-			continue
-		}
-		scope := PSPScope{ID: row.ID, Rail: row.Rail, Environment: row.Environment, AccountID: row.AccountID, Key: row.Key, CreatedAt: row.CreatedAt}
-		out = append(out, scope)
-	}
-	return out, nil
 }
 
 // PSPScopes lists every PSP identity of the merchant, archived ones too,
@@ -405,18 +290,6 @@ func (s *Service) LoadStripeCredentialsForPSP(ctx context.Context, id billing.Me
 		return StripeCredentials{}, err
 	}
 	return s.stripeCredentials(scope), nil
-}
-
-// ResolveActivePSPIDForRail returns the PSP whose credentials the account-less
-// webhook routes verify with: the account whose secret validated the
-// signature is the attribution. ok=false when nothing is armed on the
-// rail.
-func (s *Service) ResolveActivePSPIDForRail(ctx context.Context, id billing.MerchantID, rail string) (uuid.UUID, bool, error) {
-	scope, ok, err := s.ActivePSPScope(ctx, id, rail)
-	if err != nil || !ok {
-		return uuid.Nil, false, err
-	}
-	return scope.ID, scope.ID != uuid.Nil, nil
 }
 
 // PSPIdentity is the globally unique rail-native PSP identity plus the

@@ -15,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/rails"
 )
 
-func (h *InitialMembershipIntentHandler) stripeEngine(in gen.BillingProviderIntent) (rails.CardEngineAdapter, rails.PSPTarget, error) {
+func (h *InitialMembershipIntentHandler) stripeEngine(in gen.BillingAction) (rails.CardEngineAdapter, rails.PSPTarget, error) {
 	reg := h.railRegistry()
 	if reg == nil {
 		return nil, rails.PSPTarget{}, errors.New("Stripe engine account resolver unavailable")
@@ -34,8 +34,8 @@ func (h *InitialMembershipIntentHandler) stripeEngine(in gen.BillingProviderInte
 	}, nil
 }
 
-func (h *InitialMembershipIntentHandler) executeStripeInitial(ctx context.Context, in gen.BillingProviderIntent, p InitialMembershipPayload) intents.Outcome {
-	if h.Purchases.Config == nil {
+func (h *InitialMembershipIntentHandler) executeStripeInitial(ctx context.Context, in gen.BillingAction, p InitialMembershipPayload) intents.Outcome {
+	if h.Collector.deps.config == nil {
 		return intents.Parked("Stripe engine writes unavailable")
 	}
 	if posture := (controls.View{DB: h.database()}).Posture(ctx, in.MerchantID); posture.ReadOnly() {
@@ -72,7 +72,7 @@ func (h *InitialMembershipIntentHandler) executeStripeInitial(ctx context.Contex
 	return h.executeStripeInitialDecline(ctx, in)
 }
 
-func (h *InitialMembershipIntentHandler) verifyStripeInitial(ctx context.Context, in gen.BillingProviderIntent, p InitialMembershipPayload) intents.Outcome {
+func (h *InitialMembershipIntentHandler) verifyStripeInitial(ctx context.Context, in gen.BillingAction, p InitialMembershipPayload) intents.Outcome {
 	engine, target, err := h.stripeEngine(in)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -124,15 +124,15 @@ func (h *InitialMembershipIntentHandler) verifyStripeInitial(ctx context.Context
 
 // Cancellation uses the original submission fence and the normal Execute lease.
 // Recovery always reads the same payment before considering another cancel.
-func (h *InitialMembershipIntentHandler) executeStripeInitialDecline(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *InitialMembershipIntentHandler) executeStripeInitialDecline(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	current, err := intents.NewStore(h.database()).Get(ctx, in.ID)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	if h.Purchases.Config == nil {
+	if h.Collector.deps.config == nil {
 		return intents.Parked("Stripe execution mode unavailable")
 	}
-	if blocked, reason := intents.GateExecution(ctx, h.Purchases.Posture, current.MerchantID, intents.ActingOrigin(current)); blocked {
+	if blocked, reason := intents.GateExecution(ctx, h.Collector.deps.posture, current.MerchantID, intents.ActingOrigin(current)); blocked {
 		return intents.Parked(reason)
 	}
 	engine, target, err := h.stripeEngine(current)
@@ -179,5 +179,5 @@ func (h *InitialMembershipIntentHandler) executeStripeInitialDecline(ctx context
 }
 
 func (h *InitialMembershipIntentHandler) authenticationAbandoned(p InitialMembershipPayload) bool {
-	return h.Purchases.Clock().Now().After(p.Terms.AcceptedAt.Add(subscriptions.EngineAuthenticationWindow))
+	return h.Collector.Clock().Now().After(p.Terms.AcceptedAt.Add(subscriptions.EngineAuthenticationWindow))
 }

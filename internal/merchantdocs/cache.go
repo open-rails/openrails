@@ -14,9 +14,10 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 )
 
-// Recheck is how often an access reloads a Vault-held merchant: the bound on
-// how late an edit made outside OpenRails is seen. Edits through OpenRails
-// reach every replica at once.
+// Recheck is how often an access reloads a Vault-held merchant, the bound on
+// how late an edit made outside OpenRails is seen (edits through OpenRails
+// reach every replica at once), and a merchant refusing a document, whose
+// refusal may rest on what PostgreSQL held then.
 const Recheck = 30 * time.Second
 
 // loadTimeout bounds a load.
@@ -49,16 +50,15 @@ func waitOnSource[T any](ctx context.Context, fn func(context.Context) (T, error
 type SyncFunc func(ctx context.Context, id billing.MerchantID, previous, loaded Set) (Set, error)
 
 // Cache serves each merchant's configuration from memory, loaded on first
-// use. Nothing sweeps every merchant: a Vault-held set reloads in the
-// background when an access finds it older than Recheck, or when another
-// replica announces an edit. A failed reload keeps serving the cached set, so
-// payments ride out a brief Vault outage.
+// use. Nothing sweeps every merchant: a Vault-held set, and one refusing a
+// document, reloads in the background when an access finds it older than
+// Recheck, or when another replica announces an edit. A failed reload keeps
+// serving the cached set, so payments ride out a brief Vault outage.
 type Cache struct {
-	source  Source
-	recheck time.Duration
-	now     func() time.Time
-	base    context.Context
-	stop    context.CancelFunc
+	source Source
+	now    func() time.Time
+	base   context.Context
+	stop   context.CancelFunc
 	// reloads are the background reloads running; Close waits for them.
 	reloads sync.WaitGroup
 
@@ -105,15 +105,10 @@ type loading struct {
 // database out of reach) is not run again for each of them.
 const loadRetry = 5 * time.Second
 
-// NewCache serves source. A file never changes underneath, so only a
-// writable source is rechecked.
+// NewCache serves source.
 func NewCache(logger *slog.Logger, source Source) *Cache {
 	base, stop := context.WithCancel(context.Background())
-	c := &Cache{source: source, now: time.Now, base: base, stop: stop, entries: map[billing.MerchantID]*entry{}, Log: logger}
-	if source.Writable() {
-		c.recheck = Recheck
-	}
-	return c
+	return &Cache{source: source, now: time.Now, base: base, stop: stop, entries: map[billing.MerchantID]*entry{}, Log: logger}
 }
 
 // Source is where the configuration lives.
@@ -208,12 +203,19 @@ func (c *Cache) Get(ctx context.Context, id billing.MerchantID) (Set, error) {
 	set, loaded, checked := e.set, e.loaded, e.checked
 	e.mu.RUnlock()
 	if loaded {
-		if c.recheck > 0 && c.now().Sub(checked) >= c.recheck {
+		if c.due(set, checked) {
 			c.refresh(id, e)
 		}
 		return set, nil
 	}
 	return c.load(ctx, id, e, false)
+}
+
+// due reports whether an access reloads a set loaded at checked: Recheck
+// after, when Vault holds it or it refuses a document. A file serving whole
+// never changes underneath.
+func (c *Cache) due(set Set, checked time.Time) bool {
+	return (c.source.Writable() || len(set.Rejected) > 0) && c.now().Sub(checked) >= Recheck
 }
 
 // Reload reads the merchant's configuration from its source now, waiting at
@@ -551,12 +553,12 @@ func (c *Cache) MerchantMessages(ctx context.Context, id billing.MerchantID) (bi
 // MerchantSettings is the merchant document's display name and settings.
 // StoredCurrencies are the units the merchant's document declares in the
 // source now, read past the cache (db.MerchantConfig).
-func (c *Cache) StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]billing.MerchantCurrency, error) {
+func (c *Cache) StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]billing.PricingUnit, error) {
 	set, err := c.source.Load(ctx, id)
 	if err != nil || !set.HasMerchant {
 		return nil, err
 	}
-	return set.Merchant.Value.Currencies, nil
+	return set.Merchant.Value.PricingUnits, nil
 }
 
 // MerchantNotifications is where the merchant document sends its customers'

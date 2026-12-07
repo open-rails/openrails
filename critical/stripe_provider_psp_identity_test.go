@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -58,7 +58,7 @@ func testStripeProviderPSPIdentity(t *testing.T) {
 			w.cfg.Merchants[i].DisplayName = ""
 		}
 	})
-	rt := embedded.Graph(w.engine).Runtime
+	rt := internalengine.Graph(w.engine).Runtime
 	wire := stripeMoneyClassWire{live: stripemock.NewUnstarted(stripemock.Options{Clock: w.clock.Now}), test: stripemock.NewUnstarted(stripemock.Options{Clock: w.clock.Now})}
 	rt.StripeClients = stripeapi.NewWiredFactory(wire, rt.Posture())
 	fleet := engineFleet(t, w, w.engine)

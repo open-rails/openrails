@@ -6,22 +6,14 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/modules/productaccess"
 )
-
-func productAccessService(r *httprequest.Request) *productaccess.Service {
-	if r.State == nil {
-		return nil
-	}
-	return r.State.ProductAccessService
-}
 
 // ListProductAccess is one page of product-access windows, newest first:
 // of the customers ?customer_id= and the products ?product_id= name (comma
 // separated, any when absent); ?live=true keeps those live now, ?ids reads
 // named ones.
 func ListProductAccess(r *httprequest.Request) {
-	var params billing.ProductAccessListParams
+	var params billing.EntitlementGrantListParams
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
@@ -37,10 +29,28 @@ func ListProductAccess(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// CreateProductAccess grants a batch of products free, across any customers,
-// all or none in one transaction.
+// CreateProductAccess grants one product free to one customer.
 func CreateProductAccess(r *httprequest.Request) {
-	var req billing.CreateProductAccessBatchParams
+	var req billing.CreateEntitlementGrantParams
+	if !r.BindJSON(&req) {
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	granted, err := svc.CreateProductAccess(r.Request.Context(), r.Header("Idempotency-Key"), req)
+	if err != nil {
+		writeRefusal(r, err, "failed to grant product access")
+		return
+	}
+	r.JSON(http.StatusCreated, granted)
+}
+
+// CreateProductAccessBatch grants a batch of products free, across any
+// customers, all or none in one transaction.
+func CreateProductAccessBatch(r *httprequest.Request) {
+	var req billing.CreateEntitlementGrantBatchParams
 	if !r.BindJSON(&req) {
 		return
 	}
@@ -53,18 +63,18 @@ func CreateProductAccess(r *httprequest.Request) {
 		writeRefusal(r, err, "failed to grant product access")
 		return
 	}
-	r.JSON(http.StatusCreated, billing.CreateProductAccessBatchResult{Items: granted})
+	r.JSON(http.StatusCreated, billing.CreateEntitlementGrantBatchResult{Items: granted})
 }
 
 // RevokeProductAccess revokes a product-access window with the reason; a window
 // not yet started is removed. Revoking again changes nothing.
 func RevokeProductAccess(r *httprequest.Request) {
-	id, err := billing.ParseProductAccessID(r.Param("id"))
+	id, err := billing.ParseEntitlementGrantID(r.Param("id"))
 	if err != nil || id.IsZero() {
-		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid product access id").WithParam("id"))
+		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid entitlement grant id").WithParam("id"))
 		return
 	}
-	var params billing.RevokeProductAccessParams
+	var params billing.RevokeEntitlementGrantParams
 	if !r.BindJSON(&params) {
 		return
 	}
@@ -76,5 +86,5 @@ func RevokeProductAccess(r *httprequest.Request) {
 		writeRefusal(r, err, "failed to revoke product access")
 		return
 	}
-	r.NoContent()
+	r.SuccessJSON(billing.DeleteResult{ID: id.String(), Deleted: true})
 }

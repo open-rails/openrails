@@ -7,7 +7,7 @@ export const de: BillingUiMessageBundle = {
     collectionStoppedTitle: "Automatische Zahlungen gestoppt",
 
     paymentFailed: "Zahlung fehlgeschlagen",
-    membershipEnded: "Premium-Mitgliedschaft beendet",
+    membershipEnded: "Abonnement beendet",
     membershipDowngraded: "Mitgliedschaft herabgestuft",
     retryScheduled:
       "Bei Erstellung dieser Mitteilung war ein weiterer Zahlungsversuch für {date} geplant.",
@@ -16,8 +16,8 @@ export const de: BillingUiMessageBundle = {
     retryStopped: "Es war kein weiterer automatischer Zahlungsversuch geplant.",
     retryUnknown:
       "Bei Erstellung dieser Mitteilung lag kein Wiederholungsplan vor.",
-    endedAt: "Dein Premium-Zugang endete am {date}.",
-    ended: "Dein Premium-Zugang ist beendet.",
+    endedAt: "Dein Abonnementzugang endete am {date}.",
+    ended: "Dein Abonnementzugang ist beendet.",
     downgradedTo: "Deine Mitgliedschaft wurde von {from} auf {to} geändert.",
     downgraded: "Die geplante Herabstufung deiner Mitgliedschaft ist erfolgt.",
     instructions: {
@@ -196,6 +196,7 @@ export const de: BillingUiMessageBundle = {
     addTitle: "Karte hinzufügen",
     addDescription:
       "Kartendaten gehen direkt an den Zahlungsdienstleister; diese Seite sieht sie nie.",
+    addDescriptionServer: "Kartendaten werden verschlüsselt an den Zahlungsdienstleister übermittelt.",
     save: "Karte speichern",
     added: "Karte gespeichert.",
     provider: "Zahlungsanbieter",
@@ -270,6 +271,7 @@ export const de: BillingUiMessageBundle = {
     timezone: "Zeitzone",
     total: "Gesamt",
     requests: "Anfragen",
+    chart: "Nutzungsdiagramm",
     discount: "Mengenrabatt",
     empty: "Keine Nutzung in diesem Zeitraum",
     emptyDescription: "Nutzung erscheint hier, sobald sie erfasst wird.",
@@ -326,5 +328,61 @@ export const de: BillingUiMessageBundle = {
       "Dieser Plan ist nicht mehr verfügbar.",
     subscription_not_active:
       "Nur ein aktives Abonnement kann den Plan wechseln.",
+  },
+  cart: {
+    empty: "Dein Warenkorb ist leer.",
+    quantity: "Menge {quantity}",
+    remove: "Entfernen",
+    total: "Gesamt",
+    checkout: "Zur Kasse",
+    emptyCart: "Warenkorb leeren",
+  },
+  embeddedPayment: {
+    title: "Zahlung",
+    loading: "Sichere Zahlungsseite wird geladen…",
+    loadErrorTitle: "Die sichere Zahlungsseite konnte nicht geladen werden.",
+    loadErrorDescription: "Bitte versuche es in einem Moment erneut.",
+  },
+  cardForm: {
+    setupAriaLabel: "Sichere Karteneinrichtung",
+    platformSetupAriaLabel: "Sichere Plattform-Karteneinrichtung",
+    platformPaymentAriaLabel: "Sichere Plattform-Kartenzahlung",
+    fullNameLabel: "Vollständiger Name",
+    countryLabel: "Land oder Region",
+    countryLabelOptional: "Land oder Region (optional)",
+    selectCountry: "Land auswählen",
+    zipCode: "Postleitzahl",
+    postcode: "Postleitzahl",
+    postalCode: "Postleitzahl",
+    optionalField: "{label} (optional)",
+    cardNumber: "Kartennummer",
+    expiry: "Gültig bis",
+    cvc: "Prüfziffer",
+    processing: "Wird verarbeitet…",
+    securedBy: "Gesichert durch",
+    saveOptIn:
+      "Zahlungsdaten bei {merchant} für künftige Käufe speichern",
+    statementDescriptor:
+      "Die Abbuchung erscheint als „{descriptor}“ auf deiner Kartenabrechnung.",
+    checkBillingDetails: "Prüfe die Rechnungsangaben",
+    saveUnconfirmed:
+      "Das Speichern der Karte ist nicht bestätigt. Prüfe deine gespeicherten Karten, bevor du es erneut versuchst.",
+    entryIncomplete: "Die Karteneingabe konnte nicht abgeschlossen werden.",
+    platformLoadError: "Die sichere Karteneingabe konnte nicht geladen werden.",
+    retrySavingCard: "Speichern der Karte erneut versuchen",
+    retryPayment: "Zahlung erneut versuchen",
+    platformSaveUnconfirmed:
+      "Das Speichern der Karte ist nicht bestätigt. Versuche es erneut, um dieselbe Karte zu prüfen.",
+    platformPaymentUnconfirmed:
+      "Das Zahlungsergebnis ist nicht bestätigt. Versuche es erneut, um dieselbe Zahlung zu prüfen.",
+    checkCardDetails: "Prüfe deine Kartendaten und versuche es erneut.",
+    validation: {
+      fullNameRequired: "Vollständiger Name ist erforderlich",
+      fullNameTooLong: "Vollständiger Name ist zu lang",
+      selectCountry: "Wähle ein Land aus",
+      postalCodeTooLong: "Postleitzahl ist zu lang",
+      fieldRequired: "{label} ist erforderlich",
+      invalidZipCode: "Gib eine gültige Postleitzahl ein",
+    },
   },
 }

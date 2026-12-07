@@ -248,6 +248,53 @@ func (q *Queries) ListAllowanceFoldMerchants(ctx context.Context) ([]ListAllowan
 	return items, nil
 }
 
+const listChargeCheckpoints = `-- name: ListChargeCheckpoints :many
+SELECT customer_id, meter_key, checkpoint_at, windows, excess
+FROM billing.charge_checkpoints
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+ORDER BY customer_id, meter_key
+`
+
+type ListChargeCheckpointsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListChargeCheckpointsRow struct {
+	CustomerID   uuid.UUID
+	MeterKey     string
+	CheckpointAt time.Time
+	Windows      []byte
+	Excess       []byte
+}
+
+// Where customers' charged meters stood at their checkpoints.
+func (q *Queries) ListChargeCheckpoints(ctx context.Context, arg ListChargeCheckpointsParams) ([]ListChargeCheckpointsRow, error) {
+	rows, err := q.db.Query(ctx, listChargeCheckpoints, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListChargeCheckpointsRow
+	for rows.Next() {
+		var i ListChargeCheckpointsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.MeterKey,
+			&i.CheckpointAt,
+			&i.Windows,
+			&i.Excess,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listConsumedByKey = `-- name: ListConsumedByKey :many
 SELECT id, meter_key, units, created_at
 FROM billing.allowance_log
@@ -339,6 +386,27 @@ func (q *Queries) SaveAllowanceBalances(ctx context.Context, arg SaveAllowanceBa
 		arg.WindowStartsAts,
 		arg.WindowEndsAts,
 	)
+	return err
+}
+
+const saveChargeCheckpoints = `-- name: SaveChargeCheckpoints :exec
+INSERT INTO billing.charge_checkpoints AS c (merchant_id, customer_id, meter_key, checkpoint_at, windows, excess)
+SELECT $1::uuid, x.customer_id, x.meter_key, x.checkpoint_at, x.windows, x.excess
+FROM jsonb_to_recordset($2::jsonb) AS x(customer_id uuid, meter_key text, checkpoint_at timestamptz, windows jsonb, excess jsonb)
+ORDER BY x.customer_id, x.meter_key
+ON CONFLICT (merchant_id, customer_id, meter_key) DO UPDATE SET
+    checkpoint_at = EXCLUDED.checkpoint_at, windows = EXCLUDED.windows, excess = EXCLUDED.excess, updated_at = now()
+WHERE c.checkpoint_at < EXCLUDED.checkpoint_at
+`
+
+type SaveChargeCheckpointsParams struct {
+	MerchantID  uuid.UUID
+	Checkpoints []byte
+}
+
+// Moves charged meters' checkpoints forward, never back.
+func (q *Queries) SaveChargeCheckpoints(ctx context.Context, arg SaveChargeCheckpointsParams) error {
+	_, err := q.db.Exec(ctx, saveChargeCheckpoints, arg.MerchantID, arg.Checkpoints)
 	return err
 }
 

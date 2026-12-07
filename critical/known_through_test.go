@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/riverqueue/river"
@@ -39,7 +40,7 @@ type legacyNMIBook struct {
 // of a legacy book leaves it: declared, never connected.
 func unconnectedNMI(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest}.PSPConfig()}
+	m.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest}.PSPConfig()}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -68,7 +69,7 @@ func importNMIBookAttributing(t *testing.T, a *authorityWorld, p *nmiJournal, ke
 	require.NoError(t, err)
 	// Declared terms stand in while NMI cannot be read.
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: key + "-monthly", PSP: key, PlanID: "monthly",
-		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
+		Currency: "USD", UnitAmount: ptr(decUSD(10_000_000)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	b := legacyNMIBook{asOf: a.clock.Now().Truncate(time.Second)}
 	book := billing.DeclaredBilling{AsOf: b.asOf, DefaultPSP: billing.PSPRef{Key: key}}
@@ -146,7 +147,7 @@ func pspEvents(t *testing.T, client *openrails.Client, kind billing.HostEventTyp
 	t.Helper()
 	page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{string(kind)}, Limit: 100})
 	require.NoError(t, err)
-	return page.Events
+	return page.Data
 }
 
 // troubleNotices counts the facts that tell the customers of a payment
@@ -159,7 +160,7 @@ func troubleNotices(t *testing.T, w *world, customers []billing.CustomerID) int 
 	}
 	var n int
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
-		` WHERE source = 'notification' AND subject_id = ANY($1) AND event_type IN ('premium_ended', 'subscription_canceled', 'payment_method_failed', 'payment_method_update_required', 'payment_authentication_required')`, ids).Scan(&n))
+		` WHERE source = 'notification' AND subject_id = ANY($1) AND event_type IN ('subscription_ended', 'subscription_canceled', 'payment_method_failed', 'payment_method_update_required', 'payment_authentication_required')`, ids).Scan(&n))
 	return n
 }
 
@@ -191,10 +192,10 @@ func connectNMI(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx]) *r
 	require.NoError(t, fleet.StopAndCancel(ctx))
 	require.NoError(t, a.engine.Close(t.Context()))
 	m := cfgMerchant(a.cfg, "alpha")
-	m.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
+	m.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
 	setCfgMerchant(&a.cfg, "alpha", m)
 	var err error
-	a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+	a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
 	require.NoError(t, err)
 	a.applyAllowances()
 	a.alpha, err = declaredMerchant(a.engine, "alpha")
@@ -306,7 +307,7 @@ func TestKnownThrough(t *testing.T) {
 		require.Zero(t, f.CatchUp.Canceled)
 		require.Zero(t, f.CatchUp.Unconfirmed)
 		eventually(t, func() bool { return len(pspEvents(t, a.alpha, billing.HostEventPSPRecovered)) == 1 }, 20*time.Second, 20*time.Millisecond)
-		require.Equal(t, billing.IncidentResolved, onlyIncidentOf(t, a.world, incidents.PSPStale).State, "caught up, its incident resolves")
+		require.Equal(t, billing.IncidentResolved, onlyIncidentOf(t, a.world, incidents.PSPStale).Status, "caught up, its incident resolves")
 		require.Zero(t, troubleNotices(t, a.world, b.customers), "no payment-failed, past-due or cancellation notice")
 		requireTypedHostFacts(t, eventLog(t, a.alpha))
 	})

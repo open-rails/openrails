@@ -2,8 +2,12 @@ package subscriptions
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -21,12 +25,17 @@ const (
 )
 
 // resolveRestored resolves, when n restores a product, the access-ended
-// notices of the customer's subscriptions to it whose access is live again:
-// a new subscription's older ones, and a renewal's own and older ones when
-// an access end was recorded since its period began. Selected from billing
-// rows and facts, never the inbox.
+// notices of the customer's subscriptions to it whose access is live again
+// on the business clock, which places access: a new subscription's older
+// ones, and a renewal's own and older ones when an access end of its product
+// was recorded since its period began. Selected from billing rows and facts,
+// never the inbox.
 func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent) error {
-	if n.Data.SubscriptionID.IsZero() {
+	renewal := n.EventType == models.NotificationSubscriptionRenewed
+	switch {
+	case n.Data.SubscriptionID.IsZero(), renewal && n.Data.PeriodStartsAt == nil:
+		return nil
+	case !renewal && n.EventType != models.NotificationSubscriptionStarted:
 		return nil
 	}
 	subscriptionID := n.Data.SubscriptionID.UUID()
@@ -35,30 +44,28 @@ func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent)
 		return err
 	}
 	q := d.Gen(ctx)
-	switch n.EventType {
-	case models.NotificationPremiumStarted:
-	case models.NotificationPremiumRenewed:
-		if n.Data.PeriodStartsAt == nil {
-			return nil
-		}
-		lapsed, err := q.PremiumEndedNotificationExistsSince(ctx, gen.PremiumEndedNotificationExistsSinceParams{MerchantID: mid.UUID(), CustomerID: n.CustomerID, Since: *n.Data.PeriodStartsAt})
+	sub, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{ID: subscriptionID, MerchantID: mid.UUID()})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || sub.CustomerID != n.CustomerID || sub.Status != string(models.StatusActive) || sub.CancelAtPeriodEnd {
+		return err
+	}
+	if renewal {
+		lapsed, err := q.SubscriptionEndedNotificationExistsSince(ctx, gen.SubscriptionEndedNotificationExistsSinceParams{MerchantID: mid.UUID(), CustomerID: n.CustomerID,
+			ProductID: billing.ProductID(sub.ProductID).String(), Since: *n.Data.PeriodStartsAt})
 		if err != nil || !lapsed {
 			return err
 		}
-	default:
-		return nil
 	}
-	active, err := q.ActiveCustomerSubscriptionExists(ctx, gen.ActiveCustomerSubscriptionExistsParams{MerchantID: mid.UUID(), CustomerID: n.CustomerID, SubscriptionID: subscriptionID})
-	if err != nil || !active {
-		return err
-	}
-	ids, err := q.ListRestoredProductSubscriptions(ctx, gen.ListRestoredProductSubscriptionsParams{MerchantID: mid.UUID(), CustomerID: n.CustomerID, SubscriptionID: subscriptionID, AtTime: n.CreatedAt})
+	ids, err := q.ListRestoredProductSubscriptions(ctx, gen.ListRestoredProductSubscriptionsParams{MerchantID: mid.UUID(), CustomerID: n.CustomerID, SubscriptionID: subscriptionID,
+		AtTime: db.BusinessTimeOf(q, n.CreatedAt)})
 	if err != nil {
 		return err
 	}
 	refs := make([]notice.Ref, 0, len(ids))
 	for _, id := range ids {
-		if id != subscriptionID || n.EventType == models.NotificationPremiumRenewed {
+		if id != subscriptionID || renewal {
 			refs = append(refs, notice.Subscription(id, noticeEnded))
 		}
 	}
@@ -80,15 +87,16 @@ func clearedNotices(sub *models.Subscription, from models.SubscriptionStatus, ca
 	to := sub.Status
 	var kinds []string
 	unpaid := inDunningStatus(from) || from == models.StatusUnverified
+	canceling := to == models.StatusCanceled || (sub.CancelAtPeriodEnd && !sub.LoadedCancelAtPeriodEnd())
 	switch {
-	case from == to:
+	case from == to && !canceling:
 	case to == models.StatusActive || to == models.StatusCanceled:
 		if unpaid {
 			kinds = append(kinds, noticeFailed, noticeCard)
-		} else if to == models.StatusCanceled && cardAsked {
+		} else if canceling && cardAsked {
 			kinds = append(kinds, noticeCard)
 		}
-		if to == models.StatusActive && (unpaid || from == models.StatusCanceled) {
+		if to == models.StatusActive && !sub.CancelAtPeriodEnd && (unpaid || from == models.StatusCanceled) {
 			kinds = append(kinds, noticeEnded)
 		}
 	case from == models.StatusAwaitingMethod && to == models.StatusPastDue:
@@ -104,11 +112,12 @@ func clearedNotices(sub *models.Subscription, from models.SubscriptionStatus, ca
 // subscriptionNoticesCleared is clearedNotices of sub's unsaved change.
 func subscriptionNoticesCleared(ctx context.Context, d *db.DB, sub *models.Subscription) ([]notice.Ref, error) {
 	from := sub.LoadedStatus()
-	if from == sub.Status {
+	canceling := sub.CancelAtPeriodEnd && !sub.LoadedCancelAtPeriodEnd()
+	if from == sub.Status && !canceling {
 		return nil, nil
 	}
 	asked := false
-	if sub.Status == models.StatusCanceled && from == models.StatusActive {
+	if (sub.Status == models.StatusCanceled || canceling) && from == models.StatusActive {
 		var err error
 		if asked, err = notificationinbox.Open(ctx, d.Gen(ctx), sub.CustomerID, notice.Subscription(sub.ID, noticeCard)); err != nil {
 			return nil, err

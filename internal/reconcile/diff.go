@@ -223,8 +223,8 @@ type correlator struct {
 // how documents the successful path; ambiguous=true means candidates existed
 // but identity could not be pinned to exactly one subscription.
 func (c *correlator) subForTxn(provider Provider, t *RemoteTransaction) (sub *LocalSubscription, how string, ambiguous bool) {
-	if t.StripeBill != nil {
-		if s := c.local.byPSID[t.StripeBill.SubscriptionID]; s != nil && s.CollectionPolicy == models.CollectionPolicyProvider {
+	if t.ProviderBill != nil {
+		if s := c.local.byPSID[t.ProviderBill.BillSubscriptionID()]; s != nil && s.CollectionPolicy == models.CollectionPolicyProvider {
 			return s, "verified_invoice", false
 		}
 	}
@@ -756,7 +756,7 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 			action.Backfill = &BackfillPaymentAction{
 				Rail:          link.railName,
 				TransactionID: t.TransactionID,
-				StripeBill:    t.StripeBill,
+				ProviderBill:  t.ProviderBill,
 				NextBillingAt: r.NextBillingAt,
 				AmountCents:   int64(minor),
 				Currency:      currency,
@@ -934,6 +934,7 @@ func decideApply(s *LocalSubscription, snap *RemoteSnapshot, now time.Time, opts
 		CycleHours:         s.CycleHours,
 		CycleMonths:        s.CycleMonths,
 		Status:             s.Status,
+		CancelAtPeriodEnd:  s.CancelAtPeriodEnd,
 		Rail:               s.Rail,
 		CollectionPolicy:   s.CollectionPolicy,
 		RailSubscriptionID: s.RailSubscriptionID,
@@ -1248,6 +1249,19 @@ func diffDuplicates(provider Provider, idx *localIndex, ridx *remoteIndex) []Fin
 	return findings
 }
 
+// unresolvedAliases are the successful sales naming a PaymentIntent that no
+// local payment records by their own id: without the rail's resolver, whether
+// one is the PaymentIntent's recorded payment is unknown.
+func unresolvedAliases(snap *RemoteSnapshot, payments map[string]*LocalPayment) map[string]bool {
+	out := map[string]bool{}
+	for _, t := range snap.Transactions {
+		if t.Type == TransactionTypeSale && t.Success && payments[t.TransactionID] == nil && decodeBreadcrumbs(t.Raw).PaymentIntent != "" {
+			out[t.TransactionID] = true
+		}
+	}
+	return out
+}
+
 // diffTransactions covers PS-4 (missing charge), PS-5 (unrecorded refund) and
 // PS-6 (chargeback vs live subscription).
 func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, corr *correlator, paymentsByTxnID map[string]*LocalPayment, traits ProviderTraits, now time.Time, opts diffOptions) []Finding {
@@ -1255,8 +1269,12 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 	var findings []Finding
 
 	var conflicts map[string]bool
-	if opts.ResolvePaymentAliases != nil {
+	conflict := "Stripe charge contradicts its retained PaymentIntent allocation"
+	switch {
+	case opts.ResolvePaymentAliases != nil:
 		conflicts = opts.ResolvePaymentAliases(snap, paymentsByTxnID)
+	case traits.UsesPaymentIntentAliases:
+		conflicts, conflict = unresolvedAliases(snap, paymentsByTxnID), "the charge's PaymentIntent allocation could not be resolved; review it before recording it"
 	}
 
 	for i := range snap.Transactions {
@@ -1268,7 +1286,7 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 				if t.Type == TransactionTypeRefund {
 					kind = FindingRefundUnrecorded
 				}
-				findings = append(findings, Finding{Provider: provider, Type: kind, SubjectKey: t.TransactionID, Severity: SeverityHigh, Status: FindingStatusRequiresReview, RequiresAdmin: true, RemoteEvidence: remoteTxnEvidence(t), RecommendedAction: "Stripe charge contradicts its retained PaymentIntent allocation"})
+				findings = append(findings, Finding{Provider: provider, Type: kind, SubjectKey: t.TransactionID, Severity: SeverityHigh, Status: FindingStatusRequiresReview, RequiresAdmin: true, RemoteEvidence: remoteTxnEvidence(t), RecommendedAction: conflict})
 				continue
 			}
 		}
@@ -1334,8 +1352,8 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 // chargedAfterCancel: the provider charged a subscription after OpenRails
 // canceled it for good. An expired cancel is excluded: a later provider charge
 // proves that membership alive again.
-func chargedAfterCancel(status, cancelType string, canceledAt *time.Time, at time.Time) bool {
-	if status != string(models.StatusCanceled) || canceledAt == nil || !at.After(*canceledAt) {
+func chargedAfterCancel(status string, cancelAtPeriodEnd bool, cancelType string, canceledAt *time.Time, at time.Time) bool {
+	if (status != string(models.StatusCanceled) && !cancelAtPeriodEnd) || canceledAt == nil || !at.After(*canceledAt) {
 		return false
 	}
 	switch models.CancelType(cancelType) {
@@ -1390,7 +1408,7 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 		action := &BackfillPaymentAction{
 			Rail:           sub.Rail,
 			TransactionID:  t.TransactionID,
-			StripeBill:     t.StripeBill,
+			ProviderBill:   t.ProviderBill,
 			NextBillingAt:  t.NextBillingAt,
 			AmountCents:    int64(minor),
 			Currency:       currency,
@@ -1408,7 +1426,7 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 			action.NextBillingAt = remote.NextBillingAt
 		}
 		t.recordCurrencyProvenance(action.Metadata, inherited, "inherited_from_subscription_price")
-		if chargedAfterCancel(sub.Status, sub.CancelType, sub.CanceledAt, t.OccurredAt) {
+		if chargedAfterCancel(sub.Status, sub.CancelAtPeriodEnd, sub.CancelType, sub.CanceledAt, t.OccurredAt) {
 			action.Metadata["refund_review"] = "charged after cancellation"
 			f.Severity = SeverityCritical
 			// A charge this pass does not record waits for a person, and
@@ -1671,6 +1689,12 @@ func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, payments
 		}
 	}
 
+	if traits.RailRefundRule {
+		// The rail's own rule qualifies its refunds; this pass has none.
+		f.Status, f.RequiresAdmin = FindingStatusRequiresReview, true
+		f.RecommendedAction = "the provider's refund rule is unavailable to this pass; review the refund before recording it"
+		return f, true
+	}
 	f.Apply = &ApplyAction{RecordRefund: action}
 	return f, true
 }
@@ -1788,7 +1812,7 @@ func diffPaymentMethods(provider Provider, local *LocalState, ridx *remoteIndex,
 // wire id; a memo that is not a UUID stays verbatim.
 func operationRef(memoLocalID string) string {
 	if u, err := uuid.Parse(memoLocalID); err == nil {
-		return billing.ProviderIntentID(u).String()
+		return billing.ProviderOperationID(u).String()
 	}
 	return memoLocalID
 }
@@ -1806,12 +1830,20 @@ func mappedPrice(planIdx map[string][]planLink, plan string) *LocalPrice {
 // the roster contradicts: it cut paid access short, or the roster still lists
 // the member 48 hours after it.
 func ccbillLapseInDoubt(provider Provider, s *LocalSubscription, now time.Time) bool {
-	if !TraitsFor(provider).ChecksLapseInDoubt || s.Status != string(models.StatusCanceled) || s.EndedAt == nil ||
+	if !TraitsFor(provider).ChecksLapseInDoubt ||
+		(s.Status != string(models.StatusCanceled) && !s.CancelAtPeriodEnd) ||
 		s.CancelType != string(models.CancelTypeExpired) && s.CancelType != string(models.CancelTypeUser) && s.CancelType != string(models.CancelTypeUnknown) {
 		return false
 	}
-	cutShort := s.CurrentPeriodEndsAt != nil && s.EndedAt.Before(*s.CurrentPeriodEndsAt)
-	return cutShort || now.Sub(*s.EndedAt) > 48*time.Hour
+	end := s.EndedAt
+	if end == nil && s.CancelAtPeriodEnd {
+		end = s.CurrentPeriodEndsAt
+	}
+	if end == nil {
+		return false
+	}
+	cutShort := s.CurrentPeriodEndsAt != nil && end.Before(*s.CurrentPeriodEndsAt)
+	return cutShort || now.Sub(*end) > 48*time.Hour
 }
 
 // stoppedRebillingOnly reports a canceled remote whose provider only stopped

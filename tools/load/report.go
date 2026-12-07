@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/open-rails/openrails/billing"
 )
 
 // summarize renders summary.md from the raw results.
@@ -31,8 +33,8 @@ func summarize(r *Results) string {
 	p("")
 	plan := r.Plan
 	if r.Worlds["http"] != nil || r.Worlds["embedded"] != nil {
-		p("Workload: %d gate processes per world, each with one gate per merchant and every customer spread over all of them. Hot merchant at %.0f events/s from %d customers (%.1f requests/s each), ramped through %v with its active customers growing at that rate up to %d; %d other merchants at %.0f events/s each from all their customers; requests of %d to %d units at %d micros a unit; tickets open %.0f ms on average, %.0f%% for 2 to 6 s; %d draining customers a merchant funded %d micros at %.0f requests/s.",
-			plan.Processes, plan.Hot.Rate, plan.active(plan.Hot, plan.Hot.Rate), plan.CustomerRate, plan.Ramp, plan.Hot.Customers, len(plan.Normal), firstRate(plan), plan.Units[0], plan.Units[1], plan.UnitPrice, plan.WorkMeanMS, 100*plan.LongShare, plan.DrainCustomers, plan.DrainFunding, plan.DrainRate)
+		p("Workload: %d gate processes per world, each with one gate per merchant and every customer spread over all of them. Hot merchant at %.0f events/s from %d customers (%.1f requests/s each), ramped through %v with its active customers growing at that rate up to %d; %d other merchants at %.0f events/s each from all their customers; requests of %d to %d units at %s a unit; tickets open %.0f ms on average, %.0f%% for 2 to 6 s; %d draining customers a merchant funded %s at %.0f requests/s.",
+			plan.Processes, plan.Hot.Rate, plan.active(plan.Hot, plan.Hot.Rate), plan.CustomerRate, plan.Ramp, plan.Hot.Customers, len(plan.Normal), firstRate(plan), plan.Units[0], plan.Units[1], credits(plan.UnitPrice), plan.WorkMeanMS, 100*plan.LongShare, plan.DrainCustomers, credits(plan.DrainFunding), plan.DrainRate)
 		p("")
 	}
 	if len(r.Errors) > 0 {
@@ -96,14 +98,19 @@ func summarize(r *Results) string {
 		p("")
 		p("### Syncs (client-observed, including ClickHouse's async-insert wait)")
 		p("")
-		p("| phase | merchant | syncs | p50 ms | p99 ms | max ms | failed | lost replies |")
-		p("|---|---|---|---|---|---|---|---|")
+		p("Reply KB and views count the syncs answered 200, whether or not the client could read the reply; views answered are the asked ones not answered null.")
+		p("")
+		p("| phase | merchant | syncs | p50 ms | p99 ms | max ms | failed | lost replies | reply p99 KB | reply max KB | views asked p99 | views asked | views answered |")
+		p("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 		for _, k := range sortedKeys(w.Syncs) {
 			h := w.Syncs[k]
 			phase, class, _ := strings.Cut(k, "|")
-			p("| %s | %s | %d | %s | %s | %s | %d | %d |", phase, class, h.N, ms(h.Q(0.5)), ms(h.Q(0.99)), ms(h.Max), w.Counters["sync_failures|"+k], w.Counters["lost_replies|"+k])
+			bytes, asked, answered := w.ReplyBytes[k], w.ViewsAsked[k], w.ViewsAnswered[k]
+			p("| %s | %s | %d | %s | %s | %s | %d | %d | %s | %s | %d | %.0f | %.0f |", phase, class, h.N, ms(h.Q(0.5)), ms(h.Q(0.99)), ms(h.Max), w.Counters["sync_failures|"+k], w.Counters["lost_replies|"+k],
+				kb(bytes.Q(0.99)), kb(maxOf(bytes)), asked.Q(0.99), sumOf(asked), sumOf(answered))
 		}
 		p("")
+		unavailableCauses(p, w.Counters)
 		queryTable(p, w.Queries)
 		if len(w.Steps) > 0 {
 			p("### Ramp of the hot merchant")
@@ -115,8 +122,10 @@ func summarize(r *Results) string {
 					s.BacklogStart, s.BacklogEnd, 100*s.MachineBusy, topCores(s.Cores, 4), strings.Join(s.Reasons, "; "))
 			}
 			p("")
-			p("Saturation: %s. Back at the base rates, the settlement backlog settled in %.0f s (-1: not within four minutes). Once traffic stopped, every capture was stored in %.0f s (-1: not within %s), before the gate processes stopped.",
-				w.Saturation, w.CooldownSeconds, w.SettleSeconds, settleBound)
+			p("Saturation: %s. Back at the base rates, the settlement backlog settled in %.0f s (-1: not within four minutes). Once traffic stopped, every capture was stored in %.0f s (-1: not within %s), before the gate processes stopped. The rollups then caught up with the newest event in %.0f s (-1: not within %s).",
+				w.Saturation, w.CooldownSeconds, w.SettleSeconds, settleBound, w.RollupSeconds, rollupLimit)
+			p("")
+			p("Warm p99 is a decision's wall time in its gate process, which also drives the load. A suspect not yet profiled: the gate holds its view lock while it applies a sync's views, up to %d, and every decision's lookup waits behind it.", billing.MaxSyncViews)
 			p("")
 			loadTables(p, w.Steps)
 		}
@@ -124,7 +133,7 @@ func summarize(r *Results) string {
 			p("### Overshoot")
 			p("")
 			p("%d draining customers, %d drained. Overshoot max %s, median %s (drained); bound max %s; max overshoot/bound %.2f; %d over the bound. %.1f%% of their admissions were decided on the server.",
-				o.Customers, o.Drained, usd(o.Max), usd(o.Median), usd(o.MaxBound), o.MaxRatio, o.Violations, 100*o.ServerShare)
+				o.Customers, o.Drained, credits(o.Max), credits(o.Median), credits(o.MaxBound), o.MaxRatio, o.Violations, 100*o.ServerShare)
 			p("")
 		}
 		if w.TopUps != nil && w.TopUps.N > 0 {
@@ -348,8 +357,6 @@ func okMark(ok bool) string {
 
 func ms(us int64) string { return fmt.Sprintf("%.2f", float64(us)/1000) }
 
-func usd(micros int64) string { return fmt.Sprintf("$%.4f", float64(micros)/1e6) }
-
 func mb(b uint64) string { return fmt.Sprintf("%.1f MB", float64(b)/(1<<20)) }
 
 func hasPhase(w *WorldResult, name string) bool {
@@ -465,4 +472,47 @@ func topCores(cores map[string]float64, n int) string {
 		out = append(out, fmt.Sprintf("%s %.2f", e.k, e.v))
 	}
 	return strings.Join(out, ", ")
+}
+
+// kb is n bytes in KB.
+func kb(n int64) string { return fmt.Sprintf("%.0f", float64(n)/1024) }
+
+func maxOf(h *Hist) int64 {
+	if h == nil {
+		return 0
+	}
+	return h.Max
+}
+
+func sumOf(h *Hist) float64 {
+	if h == nil {
+		return 0
+	}
+	return h.Sum
+}
+
+// unavailableCauses tables the unavailable decisions by phase, class and
+// cause, when there are any.
+func unavailableCauses(p func(string, ...any), counters map[string]int64) {
+	var keys []string
+	for k := range counters {
+		if strings.HasPrefix(k, "unavailable_cause|") {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	sort.Strings(keys)
+	p("### Unavailable decisions by cause")
+	p("")
+	p("| phase | merchant | cause | decisions |")
+	p("|---|---|---|---|")
+	for _, k := range keys {
+		parts := strings.SplitN(strings.TrimPrefix(k, "unavailable_cause|"), "|", 3)
+		if len(parts) == 3 {
+			p("| %s | %s | %s | %d |", parts[0], parts[1], parts[2], counters[k])
+		}
+	}
+	p("")
 }

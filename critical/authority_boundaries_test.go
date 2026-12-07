@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
@@ -111,7 +112,7 @@ func TestAuthorityBoundaries(t *testing.T) {
 		}
 		for _, mutation := range mutations {
 			token := a.signedToken(t, mutation.change)
-			status, raw := a.request(t, "POST", "/v1/catalog/products", token, billing.CreateProductParams{Key: mutation.name, DisplayName: "Refused"})
+			status, raw := a.request(t, "POST", "/v1/products", token, billing.CreateProductParams{Key: mutation.name, DisplayName: "Refused"})
 			require.Equal(t, http.StatusUnauthorized, status, mutation.name+": "+string(raw))
 		}
 		parts := strings.Split(a.aliceToken, ".")
@@ -119,7 +120,7 @@ func TestAuthorityBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		signature[0] ^= 0x80
 		parts[2] = base64.RawURLEncoding.EncodeToString(signature)
-		status, raw := a.request(t, "POST", "/v1/catalog/products", strings.Join(parts, "."), billing.CreateProductParams{Key: "bad-signature", DisplayName: "Refused"})
+		status, raw := a.request(t, "POST", "/v1/products", strings.Join(parts, "."), billing.CreateProductParams{Key: "bad-signature", DisplayName: "Refused"})
 		require.Equal(t, http.StatusUnauthorized, status, string(raw))
 		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{})
 		require.NoError(t, err)
@@ -134,7 +135,7 @@ func TestAuthorityBoundaries(t *testing.T) {
 		require.ErrorAs(t, err, &mismatch)
 		require.Equal(t, a.alpha.MerchantID(), mismatch.Merchant)
 		require.Equal(t, a.beta.MerchantID(), mismatch.Bound)
-		status, raw := a.request(t, "POST", "/v1/catalog/products", a.betaKey.Secret, billing.CreateProductParams{Key: "wire-misdirected", DisplayName: "Refused"}, map[string]string{"OpenRails-Expected-Merchant": a.alpha.MerchantID().String()})
+		status, raw := a.request(t, "POST", "/v1/products", a.betaKey.Secret, billing.CreateProductParams{Key: "wire-misdirected", DisplayName: "Refused"}, map[string]string{"OpenRails-Expected-Merchant": a.alpha.MerchantID().String()})
 		require.Equal(t, 412, status, string(raw))
 		require.Contains(t, string(raw), `"code":"merchant_mismatch"`)
 		for _, client := range []*openrails.Client{a.alpha, a.beta} {
@@ -184,7 +185,7 @@ func TestAuthorityBoundaries(t *testing.T) {
 		// Cut existing and future AuthKit TCP connections. Its owned schema pool
 		// cloned this DSN; closing only the input pool would not create an outage.
 		a.storage.cut()
-		status, raw := a.request(t, "POST", "/v1/catalog/products", cold.Secret, billing.CreateProductParams{Key: "outage-write", DisplayName: "Refused"})
+		status, raw := a.request(t, "POST", "/v1/products", cold.Secret, billing.CreateProductParams{Key: "outage-write", DisplayName: "Refused"})
 		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{})
 		require.NoError(t, err)
 		require.Len(t, products.Items, 1, "an authority outage must not authorize a mutation")
@@ -207,7 +208,7 @@ func takesCredential(route httproutes.Route) bool {
 // customer's. It answers the routes it sent.
 func credentialSweep(t *testing.T, a *authorityWorld) map[string]bool {
 	t.Helper()
-	routes, err := a.engine.Routes(openrails.Routes{Auth: a.auth.Authenticator(), RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}})
+	routes, err := a.engine.Routes(embedded.Routes{Auth: a.auth.Authenticator(), RouteGroups: embedded.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}})
 	require.NoError(t, err)
 	mounted := map[string]bool{}
 	for _, route := range routes {

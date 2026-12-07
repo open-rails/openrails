@@ -130,7 +130,7 @@ func NewHostGate(rt *app.Runtime) *HostGate {
 // an *api.APIError.
 func (g *HostGate) Admit(ctx context.Context, key string, mid billing.MerchantID, invoker *billingauth.Invoker, items int64, tx pgx.Tx) (context.Context, Route, error) {
 	route, ok := index[key]
-	if !ok || !route.Staff() && route.Auth != AuthApplication && route.Auth != AuthSignedIn {
+	if !ok || route.Auth == AuthRoot || !route.Staff() && route.Auth != AuthApplication && route.Auth != AuthSignedIn {
 		return ctx, route, api.Coded(billing.CodeInternalError, "openrails: "+key+" is not a route the host calls")
 	}
 	if !g.env.mounts(route) {

@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -116,7 +116,7 @@ func TestMerchantHost(t *testing.T) {
 		require.Equal(t, billing.UnusedMerchantRefusedUsed, deletion.Refusal)
 		before, err := invoke[*billing.Price](t.Context(), w.alpha, "GetPrice", price.ID)
 		require.NoError(t, err)
-		require.EqualValues(t, 10_000_000, before.UnitAmount)
+		require.Equal(t, decUSD(10_000_000), before.UnitAmount)
 		w.command(t, map[string]any{"Op": "host-delete-unused", "Merchant": beta.ID, "ID": alpha.ID.String()}, &deletion)
 		require.Equal(t, billing.UnusedMerchantRefusedGroupMismatch, deletion.Refusal)
 		var deleted billing.Merchant
@@ -143,7 +143,7 @@ func TestMerchantHost(t *testing.T) {
 	})
 	t.Run("OR-J32-S09/a-merchant-still-billing-its-customers-is-not-deleted", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t, 7*24)
-		directory := embedded.Graph(a.engine).Runtime.Merchants
+		directory := internalengine.Graph(a.engine).Runtime.Merchants
 		id := a.alpha.MerchantID()
 		// Deleted, every route would refuse it and its customers could no
 		// longer cancel: a live subscription refuses the deletion.
@@ -160,11 +160,14 @@ func TestMerchantHost(t *testing.T) {
 		require.ErrorIs(t, err, billing.ErrConflict)
 		require.ErrorContains(t, err, "paid access still running")
 		// Its access ended, it deletes.
-		access, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
+		access, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
 		require.NoError(t, err)
 		for _, w := range access.Items {
 			if w.Status == "active" {
-				require.NoError(t, a.alpha.Access().Revoke(t.Context(), w.ID, billing.RevokeProductAccessParams{Reason: "merchant winding down"}))
+				{
+					_, err := a.alpha.Entitlements().Revoke(t.Context(), w.ID, billing.RevokeEntitlementGrantParams{Reason: "merchant winding down"})
+					require.NoError(t, err)
+				}
 			}
 		}
 		deleted, err := directory.SoftDelete(t.Context(), id)
@@ -192,9 +195,9 @@ func TestMerchantHost(t *testing.T) {
 			w.command(t, map[string]any{"Op": "host-complete-group-deletions"}, &completed)
 			require.Zero(t, completed)
 		}
-		status, raw := w.request(t, "GET", "/v1/admin/customers", key.Secret, nil)
+		status, raw := w.request(t, "GET", "/v1/customers", key.Secret, nil)
 		require.Contains(t, []int{401, 403}, status, string(raw))
-		status, raw = w.request(t, "GET", "/v1/admin/customers", freshKey.Secret, nil)
+		status, raw = w.request(t, "GET", "/v1/customers", freshKey.Secret, nil)
 		require.Equal(t, 200, status, string(raw))
 		var found billing.MerchantName
 		w.command(t, map[string]any{"Op": "host-find", "ID": "unused-shop"}, &found)
@@ -539,7 +542,7 @@ products:
 		require.True(t, deletion.Deleted)
 		require.NotNil(t, groupDeletedAt(unused.MerchantID), "its group's deletion is recorded")
 		require.NotNil(t, group(unused.MerchantID).DeletedAt, "its AuthKit group is deleted")
-		status, raw := w.request(t, "GET", "/v1/admin/customers", key.Secret, nil)
+		status, raw := w.request(t, "GET", "/v1/customers", key.Secret, nil)
 		require.Contains(t, []int{401, 403}, status, string(raw))
 
 		// A merchant staff delete queues its group's deletion; restored
@@ -592,26 +595,26 @@ products:
 		require.NoError(t, err)
 		expiredAt := a.clock.Now().Add(-time.Hour)
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+checkouts+`
-			(merchant_id, id, customer_id, origin, status, currency, total, payment_method_id, payment_status, expires_at, expired_at, attribution_source)
-			VALUES ($1, $2, $3, 'customer', 'expired', 'USD', $4, $5, 'requires_payment_method', $6, $6, 'discarded'),
-			       ($7, $8, $3, 'customer', 'expired', 'USD', $4, NULL, 'requires_payment_method', $6, $6, 'other merchant')`,
+			(merchant_id, id, customer_id, origin, status, currency, subtotal, discount_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_exempt, total, payment_method_id, payment_status, expires_at, expired_at, attribution_source)
+			VALUES ($1, $2, $3, 'customer', 'expired', 'USD', $4, 0, 0, 0, 'none', 'none', $4, $5, 'requires_payment_method', $6, $6, 'discarded'),
+			       ($7, $8, $3, 'customer', 'expired', 'USD', $4, 0, 0, 0, 'none', 'none', $4, NULL, 'requires_payment_method', $6, $6, 'other merchant')`,
 			merchant, checkout, customer, paidPrice.UnitAmount, method, expiredAt, otherMerchant, otherCheckout)
 		require.NoError(t, err)
 		// A zero-total purchase preserves both receipt links without creating a
 		// payment that would exercise the separate retained-history refusal.
 		_, err = a.pool.Exec(t.Context(), "WITH completed AS (INSERT INTO "+checkouts+`
-			(merchant_id, id, customer_id, origin, status, currency, total, invoice_id, payment_method_id, payment_status, expires_at, completed_at,
+			(merchant_id, id, customer_id, origin, status, currency, subtotal, discount_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_exempt, total, invoice_id, payment_method_id, payment_status, expires_at, completed_at,
 			 last_payment_error, idempotency_key, request_digest, lines_digest, customer_type, purchase_number, opened_at, submitted_at,
 			 pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, billing_country, ip_country, language,
 			 attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate)
-			VALUES ($1, $2, $3, 'merchant', 'complete', 'USD', 0, $4, $5, 'succeeded', $6, $7,
+			VALUES ($1, $2, $3, 'merchant', 'complete', 'USD', 0, 0, 0, 0, 'none', 'none', 0, $4, $5, 'succeeded', $6, $7,
 			        '{"message":"prior attempt"}', 'checkout-purge', repeat('b', 32)::bytea, repeat('c', 32)::bytea, 'new', 1, $7, $7,
 			        repeat('a', 32)::bytea, 'https://example.com/paid', 'https://example.com/canceled', true, false, 'US', 'CA', 'en',
 			        'email', 'online', 'promotion', 'term', 'content', 'referrer', 'affiliate')
 			RETURNING merchant_id, id, customer_id, invoice_id, completed_at
 			) INSERT INTO `+invoices+`
-			(merchant_id, id, customer_id, origin, status, currency, total, number, payment_status, completed_at, checkout_session_id, collection_method)
-			SELECT merchant_id, invoice_id, customer_id, 'checkout', 'paid', 'USD', 0, 1001, 'succeeded', completed_at, id, 'charge_automatically' FROM completed`,
+			(merchant_id, id, customer_id, origin, status, currency, subtotal, total, number, payment_status, finalized_at, completed_at, checkout_session_id, collection_method)
+			SELECT merchant_id, invoice_id, customer_id, 'checkout', 'paid', 'USD', 0, 0, 1001, 'succeeded', completed_at, completed_at, id, 'charge_automatically' FROM completed`,
 			merchant, keptCheckout, customer, keptInvoice, method, a.clock.Now(), expiredAt)
 		require.NoError(t, err)
 		inserted, err := a.pool.Exec(t.Context(), "INSERT INTO "+lines+`
@@ -713,8 +716,8 @@ products:
 		// The checkout and payment both record that the refund is still owed.
 		occurred := a.clock.Now()
 		_, err = a.pool.Exec(t.Context(), "WITH expired AS (INSERT INTO "+table("checkout_sessions")+`
-			(merchant_id, id, customer_id, origin, status, currency, total, payment_id, payment_status, expires_at, expired_at, attribution_source)
-			VALUES ($1, $2, $3, 'customer', 'expired', 'USD', $4, $5, 'succeeded', $6, $6, 'late-capture')
+			(merchant_id, id, customer_id, origin, status, currency, subtotal, discount_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_exempt, total, payment_id, payment_status, expires_at, expired_at, attribution_source)
+			VALUES ($1, $2, $3, 'customer', 'expired', 'USD', $4, 0, 0, 0, 'none', 'none', $4, $5, 'succeeded', $6, $6, 'late-capture')
 			RETURNING merchant_id, id, customer_id, currency, total, payment_id
 			) INSERT INTO `+table("payments")+`
 			(merchant_id, id, customer_id, channel, rail, psp_id, transaction_id, amount, currency, occurred_at, checkout_session_id)
@@ -727,7 +730,7 @@ products:
 			FROM `+table("prices")+` WHERE merchant_id = $1 AND public_id = $3`, merchant, checkout, string(price.ID))
 		require.NoError(t, err)
 		require.EqualValues(t, 1, inserted.RowsAffected())
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("provider_intents")+`
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("actions")+`
 			(merchant_id, id, rail, intent_type, payment_id, idempotency_key, status, next_attempt_at, origin, psp_id)
 			VALUES ($1, $2, 'stripe', 'refund', $3, 'late-checkout-purge-refund', 'pending', $4, 'system', $5)`,
 			merchant, refund, payment, occurred.AddDate(1, 0, 0), psp.ID.UUID())
@@ -756,7 +759,7 @@ products:
 			FROM `+table("merchants")+` m
 			JOIN `+table("checkout_sessions")+` s ON s.merchant_id = m.id
 			JOIN `+table("payments")+` p ON p.merchant_id = m.id AND p.checkout_session_id = s.id AND p.id = s.payment_id
-			JOIN `+table("provider_intents")+` r ON r.merchant_id = m.id AND r.payment_id = p.id
+			JOIN `+table("actions")+` r ON r.merchant_id = m.id AND r.payment_id = p.id
 			WHERE m.id = $1 AND s.id = $2 AND p.id = $3 AND r.id = $4`, merchant, checkout, payment, refund).Scan(&merchantLive, &checkoutIntact, &refundPending))
 		require.True(t, merchantLive, "the merchant is not tombstoned")
 		require.True(t, checkoutIntact, "the checkout and captured payment survive the rollback")
@@ -764,19 +767,14 @@ products:
 	})
 	t.Run("OR-J32-S07/a-purge-the-event-store-refused-to-delete-from-is-retried-by-its-job", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
-		// Vault holds the merchant's configuration: its policy is set there.
-		windows := []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}
-		_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{
-			BillingPolicy: &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &windows}},
-		}})
-		require.NoError(t, err)
-		// Dollars, which the window counts in.
 		usageMeter(t, a.alpha, 100)
+		// An allowance on the meter counts usage in limit_usage to delete.
+		_, err := invoke[*billing.Allowance](t.Context(), a.alpha, "SetAllowance", "daily", billing.SetAllowanceParams{
+			Meter: "compute", Amount: "1000", UsagePeriod: &catalog.UsagePeriod{Interval: "1 day"},
+		})
+		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.New())
-		// A failed item counts in its grace window: limit usage to delete.
-		failed := usageInput(customer, "purged-failure", 1)
-		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(1))
-		settleUsage(t, a.alpha, newStream(), usageInput(customer, "purged", 2), failed)
+		settleUsage(t, a.alpha, newStream(), usageInput(customer, "purged", 2))
 		// The rollup job has taken its window into the rollups.
 		ageUsage(t, a.world, "1", 10*time.Minute)
 		rollUp(t, a.world)
@@ -809,15 +807,22 @@ products:
 		}
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, purge(&inventory))
-		// The store refuses the deletion from limit_usage, the last table it
-		// deletes from and one the purge's posting does not read.
+		// The purge's own ledger posts the usage, which changes the rows
+		// counted: it refuses until a fresh inventory counts them (OR-J32-S25).
+		var refused billing.MerchantPurge
+		require.ErrorContains(t, purge(&refused, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)),
+			"Take a fresh purge inventory")
+		require.NoError(t, purge(&inventory))
+		// The store refuses the deletion from usage_history, the one table
+		// the purge's posting does not read (usage_events, usage_periods and
+		// limit_usage it does), and keeps it and limit_usage after it.
 		store := "`" + a.schema + "`"
-		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage TO "+store+".limit_usage_away"))
+		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".usage_history TO "+store+".usage_history_away"))
 		var purged billing.MerchantPurge
 		require.NoError(t, purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)),
 			"the purge commits; the store's deletion is its job's")
-		require.NotZero(t, rows("limit_usage_away"), "the store kept the merchant's limit usage")
-		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage_away TO "+store+".limit_usage"))
+		require.NotZero(t, rows("usage_history_away", "limit_usage"), "the store kept the merchant's history and limit usage")
+		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".usage_history_away TO "+store+".usage_history"))
 
 		fleet := hostFleet(t, a.world)
 		require.NoError(t, a.engine.Start(t.Context()))
@@ -828,9 +833,9 @@ products:
 	})
 	t.Run("OR-J32-S25/a-purge-posts-an-arrears-customers-usage-on-her-credit-line-and-raises-no-balance-alert", func(t *testing.T) {
 		a, alice := vaultUsageBillingAccount(t, behindWall(time.Second, "the host CLI's purge posts usage through its own wall clock"))
-		balance := func() *billing.Wallet {
+		balance := func() *billing.CreditBalance {
 			t.Helper()
-			b, err := invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", alice, billing.GetWalletParams{Currency: "USD"})
+			b, err := invoke[*billing.CreditBalance](t.Context(), a.alphaRemote, "GetCreditBalance", alice, billing.GetCreditBalanceParams{Currency: "USD"})
 			require.NoError(t, err)
 			return b
 		}
@@ -856,7 +861,7 @@ products:
 		raw, err := purge("--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)).CombinedOutput()
 		require.Error(t, err, "%s", raw)
 		require.Contains(t, string(raw), "Take a fresh purge inventory")
-		require.EqualValues(t, 10_000_000, oneUsageInvoice(t, a, alice).Total, "the purge posted her usage and issued it")
+		require.Equal(t, decUSD(10_000_000), oneUsageInvoice(t, a, alice).Total, "the purge posted her usage and issued it")
 		require.Equal(t, billing.BillingModeArrears, balance().Receivable.BillingMode)
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.depleted"), "the purge judged her owed against her credit line, not as a prepaid overdraft")
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.low"))

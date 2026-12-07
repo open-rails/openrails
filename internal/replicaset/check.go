@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -19,24 +20,25 @@ import (
 )
 
 // Check raises the deployment's replicas.disagree incident while the live
-// replicas disagree deployment-wide (their versions, Redis, the event store),
-// and a merchant's while they disagree on what its provider writes depend on
-// (its configuration), which holds them as its write posture says and is
-// critical; each resolves once they agree. It returns what disagrees
-// deployment-wide ("" when nothing).
+// replicas disagree deployment-wide (their versions, Redis, the event store)
+// or several run with no Redis, and a merchant's while they disagree on what
+// its provider writes depend on (its configuration), which holds them as its
+// write posture says and is critical; each resolves once they agree. It
+// returns what differs deployment-wide ("" when nothing).
 func Check(ctx context.Context, d *db.DB) (string, error) {
 	q := d.GenDirectory()
 	set, err := q.ReplicaSetDisagreement(ctx)
 	if err != nil {
 		return "", fmt.Errorf("replica set: %w", err)
 	}
-	versions := Versions(set.Versions)
-	deployment := Joined(set.Disagreement, versions)
+	differs := Joined(set.Disagreement, Versions(set.Versions))
+	noRedis := NoRedisWarning(int(set.WithoutRedis))
+	deployment := Joined(differs, noRedis)
 	live, err := q.ListLiveReplicas(ctx)
 	if err != nil {
 		return deployment, fmt.Errorf("live replicas: %w", err)
 	}
-	if err := settleDeployment(ctx, q, deployment, live); err != nil {
+	if err := settleDeployment(ctx, q, differs, int(set.WithoutRedis), live); err != nil {
 		return deployment, fmt.Errorf("replica set: %w", err)
 	}
 	merchants, err := q.ListReplicaSetMerchants(ctx, IncidentType)
@@ -66,18 +68,26 @@ func Versions(list string) string {
 	return "OpenRails version (" + list + ")"
 }
 
-// settleDeployment raises the deployment's incident while what disagrees,
-// and resolves it once nothing does.
-func settleDeployment(ctx context.Context, q *gen.Queries, what string, live []gen.BillingReplica) error {
-	if what == "" {
+// settleDeployment raises the deployment's incident while what disagrees or
+// more than one replica runs with no Redis (withoutRedis counts them), and
+// resolves it once neither holds.
+func settleDeployment(ctx context.Context, q *gen.Queries, what string, withoutRedis int, live []gen.BillingReplica) error {
+	var actions []string
+	if what != "" {
+		actions = append(actions, Action(what, false))
+	}
+	if withoutRedis > 1 {
+		actions = append(actions, noRedisAction(withoutRedis))
+	}
+	if len(actions) == 0 {
 		_, err := incidents.Resolve(ctx, q, uuid.Nil, IncidentType, nil, "")
 		return err
 	}
-	evidence, err := json.Marshal(map[string]any{"disagree_on": what, "writes_wait": false, "replicas": Report(live, "")})
+	evidence, err := json.Marshal(map[string]any{"disagree_on": what, "without_redis": withoutRedis, "writes_wait": false, "replicas": Report(live, "")})
 	if err != nil {
 		return err
 	}
-	_, err = incidents.Raise(ctx, q, incidents.Incident{Type: IncidentType, Action: Action(what, false), Evidence: evidence})
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Type: IncidentType, Action: strings.Join(actions, " "), Evidence: evidence})
 	return err
 }
 
@@ -105,18 +115,46 @@ func settle(ctx context.Context, q *gen.Queries, mid uuid.UUID, slug string, liv
 	return err
 }
 
-// logged is the deployment-wide disagreement last logged.
+// noRedisLogKey distinguishes pure multi-replica unconfigured-Redis warnings
+// from replica-set disagreements in LogChange.
+const noRedisLogKey = "replicas.no_redis"
+
+// logged is the deployment-wide disagreement or warning last logged.
 var logged logx.States
 
-// LogChange logs a deployment-wide disagreement when it changes.
+// LogChange logs a deployment-wide disagreement or multi-replica
+// unconfigured-Redis warning when it changes.
 func LogChange(ctx context.Context, log *slog.Logger, what string) {
+	logChange(ctx, &logged, log, what)
+}
+
+func isOnlyNoRedis(what string) bool {
+	return strings.HasPrefix(what, "no Redis (") && !strings.Contains(what, ",")
+}
+
+func logChange(ctx context.Context, states *logx.States, log *slog.Logger, what string) {
+	log = logx.Or(log)
 	if what == "" {
-		if logged.Clear(IncidentType) {
+		if states.Clear(IncidentType) {
 			log.InfoContext(ctx, "replica set: the replicas agree again; provider writes resume")
+		}
+		if states.Clear(noRedisLogKey) {
+			log.InfoContext(ctx, "replica set: Redis is now shared across replicas or a single replica is running")
 		}
 		return
 	}
-	if logged.Changed(IncidentType, what) {
-		log.ErrorContext(ctx, "replica set: the processes running OpenRails on this database disagree; every provider write waits", "disagree_on", what)
+	if isOnlyNoRedis(what) {
+		if states.Clear(IncidentType) {
+			log.InfoContext(ctx, "replica set: the replicas agree again; provider writes resume")
+		}
+		if states.Changed(noRedisLogKey, what) {
+			log.WarnContext(ctx, "replica set: multiple replicas share this billing database without Redis; rate limits, abuse state, and gateway 429 backoffs are not shared across replicas (writes are not held)",
+				"warning", what, "remediation", "configure redis.url (or Deps.Redis embedded) on every replica, or run a single replica")
+		}
+		return
+	}
+	states.Clear(noRedisLogKey)
+	if states.Changed(IncidentType, what) {
+		log.ErrorContext(ctx, "replica set: the processes running OpenRails on this database differ; the replicas.disagree incident names what holds", "disagree_on", what)
 	}
 }

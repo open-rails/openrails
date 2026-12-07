@@ -74,12 +74,33 @@ func (s *Service) createPriceWithProduct(ctx context.Context, req billing.Create
 		if err := defaultKeyCadenceConflict(defaulted, current, req, key); err != nil {
 			return err
 		}
+		reg, err := scoped.registryFor(ctx, string(req.Currency))
+		if err != nil {
+			return err
+		}
 		terms := req
 		terms.Key = key
-		if current != nil && !samePriceTerms(current.View(), terms) {
-			return ErrCatalogConflict
+		if err := validateCatalogPriceTerms(reg, &terms); err != nil {
+			return err
 		}
-		existing, err := prices.FindByTerms(ctx, req, key)
+		if current != nil {
+			currentReg, err := scoped.registryFor(ctx, current.Currency)
+			if err != nil {
+				return err
+			}
+			view, err := current.View(currentReg)
+			if err != nil {
+				return err
+			}
+			if !samePriceTerms(view, terms) {
+				return ErrCatalogConflict
+			}
+		}
+		stored, err := storedTerms(reg, terms)
+		if err != nil {
+			return err
+		}
+		existing, err := prices.FindByTerms(ctx, stored.row(key))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}

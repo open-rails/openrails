@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -67,7 +66,7 @@ func (s *SubscriptionLifecycleService) askForCard(ctx context.Context, d *db.DB,
 		if err != nil {
 			return nil, fmt.Errorf("ask for a card on %s: %w", id, err)
 		}
-		if dunningOnly && !inDunningStatus(sub.Status) {
+		if sub.CancelAtPeriodEnd || (dunningOnly && !inDunningStatus(sub.Status)) {
 			continue
 		}
 		queued, err := s.ApplyEffects(ctx, d, sub, []lifecycle.Effect{lifecycle.Notify{Kind: lifecycle.NoticeUpdateMethod}}, now, EffectOptions{})
@@ -93,10 +92,10 @@ func (s *SubscriptionLifecycleService) AskForExpiringCard(ctx context.Context, d
 	if err != nil {
 		return nil, fmt.Errorf("ask for an expiring card on %s: %w", id, err)
 	}
-	if sub.Status != models.StatusActive || sub.CurrentPeriodEndsAt == nil {
+	if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd || sub.CurrentPeriodEndsAt == nil {
 		return nil, nil
 	}
 	renewal := sub.CurrentPeriodEndsAt.UTC()
-	notice := billing.NotificationData{Reason: "card_expiring", PeriodEndsAt: &renewal}
+	notice := models.NotificationData{Reason: "card_expiring", PeriodEndsAt: &renewal}
 	return s.ApplyEffects(ctx, d, sub, []lifecycle.Effect{lifecycle.Notify{Kind: lifecycle.NoticeUpdateMethod}}, now, EffectOptions{Notice: notice})
 }

@@ -3,8 +3,10 @@
 package critical_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 )
 
 // An event's value may be a decimal, as the sender writes it: a JSON number
@@ -37,7 +40,7 @@ products:
 // storageEvent is one storage event of the customer's, its value as the
 // sender wrote it.
 func storageEvent(customer billing.CustomerID, id string, gbHours any) billing.UsageEvent {
-	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: "USD", EventType: "storage",
 		Properties: billing.UsageProperties{"gb_hours": gbHours}, Source: "critical", ID: id}
 }
 
@@ -50,15 +53,15 @@ func meterQuantities(t *testing.T, w *world, client *openrails.Client, customer 
 		From: now.Add(-time.Hour), To: now.Add(time.Hour)})
 	require.NoError(t, err)
 	out := map[string]int64{}
-	for _, r := range report.Rows {
+	for _, r := range report.Data {
 		require.NotNil(t, r.Quantity)
-		out[r.Key] = *r.Quantity
+		out[r.Key] = parseQty(t, *r.Quantity)
 	}
 	return out
 }
 
-// decimalCustomer is a customer who uses dollars, which no wallet holds:
-// what it uses is owed.
+// decimalCustomer is a customer who uses dollars with no dollar credit: what
+// it uses is owed.
 func decimalCustomer() billing.CustomerID { return billing.CustomerID(uuid.New()) }
 
 // inWallet are events in walletUnit: usage a wallet pays.
@@ -91,7 +94,7 @@ func TestUsageDecimals(t *testing.T) {
 		require.Empty(t, createEvents(t, w.alpha, storageEvent(quarter, "quarter", "0.25")).Refused)
 		balance(t, w.alpha, quarter, -25_000, 25_000, 0)
 
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		dollars(t, w.alpha, customer, 0, 55_000)
@@ -141,7 +144,7 @@ func TestUsageDecimals(t *testing.T) {
 			same(t, map[string]int64{"storage": 1_500_000}, meterQuantities(t, w, w.alpha, customer))
 		}
 
-		fleet := startFleet(t, w)
+		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		for _, customer := range []billing.CustomerID{aggregated, individual} {
@@ -154,9 +157,12 @@ func TestUsageDecimals(t *testing.T) {
 
 	t.Run("OR-J24-S175/a-tier-boundary-and-included-units-on-a-decimal-quantity-bill-as-declared", func(t *testing.T) {
 		w := newWorld(t)
-		// Half a GB-hour free, then $1 up to 1.5 billable GB-hours and $0.50
-		// past them.
-		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, included: '0.5', pricing: {model: tiered, tiered: {mode: graduated, tiers: [{up_to: '1.5', unit_amount: 1 USD}, {unit_amount: 0.50 USD}]}}}`))
+		// Half a GB-hour a billing period free (an allowance with overage
+		// charge), then $1 up to 1.5 billable GB-hours and $0.50 past them.
+		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, pricing: {model: tiered, tiered: {mode: graduated, tiers: [{up_to: '1.5', unit_amount: 1 USD}, {unit_amount: 0.50 USD}]}}}`))
+		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "storage-included", billing.SetAllowanceParams{Meter: "storage", Amount: "0.5",
+			Overage: catalog.OverageCharge, UsagePeriod: &catalog.UsagePeriod{Interval: catalog.BillingPeriodInterval}})
+		require.NoError(t, err)
 		customer := decimalCustomer()
 		for i, step := range []struct {
 			gbHours string
@@ -182,7 +188,7 @@ allowances:
     meter: gpu
     amount: "0"
     levels: [{entitlement: plan, amount: "2.5"}]
-    usage_period: {interval: "1 day", anchor: first_use}
+    usage_period: {interval: "1 day"}
 products:
   plan: {display_name: Plan, entitlements: [plan]}
   metered:
@@ -191,15 +197,19 @@ products:
       gpu: {kind: metered, currency: CREDITS, metered: {meter: gpu, pricing: {model: per_unit, per_unit: {unit_amount: 0.40 CREDITS}}}}
 `)
 		// A cost or a count refuses on its own customer: a request past both
-		// would name either.
+		// would name either. Each customer's day runs on an hour or more past
+		// the clock, so a gate deciding on the wall clock stays in it.
 		customer := func(funds int64) billing.CustomerID {
 			c := billing.CustomerID(uuid.New())
+			for nextReset(t, a.world, c, "1 day").Sub(a.clock.Now()) < time.Hour {
+				c = billing.CustomerID(uuid.New())
+			}
 			grantAllowanceProduct(t, a.alpha, c, "plan", 48)
 			fund(t, a.alpha, c, "funds", funds)
 			return c
 		}
 		render := func(c billing.CustomerID, id, hours string) billing.AdmitParams {
-			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit,
+			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), Currency: walletUnit,
 				Usage: &billing.UsageEstimate{EventType: "render", Properties: billing.UsageProperties{"hours": hours}}}
 		}
 		g := newGate(t, a.alpha, openrails.GateDeps{})
@@ -224,9 +234,9 @@ products:
 		gateFlush(t, g)
 
 		day := customerAllowance(t, a.alpha, counted, "gpu-day")
-		require.EqualValues(t, 2_500_000, day.Capacity)
-		require.EqualValues(t, 2_500_000, day.Used)
-		require.EqualValues(t, 750_000, customerAllowance(t, a.alpha, priced, "gpu-day").Used)
+		require.EqualValues(t, 2_500_000, parseQty(t, day.Capacity))
+		require.EqualValues(t, 2_500_000, parseQty(t, day.Used))
+		require.EqualValues(t, 750_000, parseQty(t, customerAllowance(t, a.alpha, priced, "gpu-day").Used))
 		walletBalance(t, a.alpha, counted, 900, 100, 1000)
 		walletBalance(t, a.alpha, priced, 0, 30, 30)
 	})
@@ -237,9 +247,14 @@ products:
 		applyAllowances(t, a.alpha, `schema_version: 1
 meters:
   upload: {event_type: upload, value_property: mb, aggregation: sum}
+  exact-upload: {event_type: exact-upload, value_property: mb, aggregation: sum}
 allowances:
   uploads:
     meter: upload
+    amount: "0"
+    levels: [{entitlement: plan, amount: "9007199254.740992"}]
+  exact-uploads:
+    meter: exact-upload
     amount: "0"
     levels: [{entitlement: plan, amount: "9007199254.740992"}]
 products:
@@ -257,14 +272,16 @@ products:
 			return c
 		}
 		upload := func(c billing.CustomerID, id string, mb any) billing.UsageEvent {
-			return billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, EventType: "upload",
+			return billing.UsageEvent{CustomerID: c, Invoker: c.String(), Currency: walletUnit, EventType: "upload",
 				Properties: billing.UsageProperties{"mb": mb}, Source: "critical", ID: id}
 		}
 		estimate := func(c billing.CustomerID, id string, mb any, strict bool) billing.AdmitParams {
-			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, Strict: strict,
+			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), Currency: walletUnit, Strict: strict,
 				Usage: &billing.UsageEstimate{EventType: "upload", Properties: billing.UsageProperties{"mb": mb}}}
 		}
-		used := func(c billing.CustomerID) int64 { return customerAllowance(t, a.alpha, c, "uploads").Used }
+		used := func(c billing.CustomerID, key string) int64 {
+			return parseQty(t, customerAllowance(t, a.alpha, c, key).Used)
+		}
 		g := newGate(t, a.alpha, openrails.GateDeps{})
 
 		// A gate's estimate.
@@ -273,24 +290,40 @@ products:
 		require.Equal(t, "usage.properties.mb", *requireCode(t, err, billing.CodeInvalidParam).Param)
 		require.NoError(t, gateAdmit(t, g, estimate(estimated, "at", bound, false)).Release(t.Context()))
 
-		// An exact consumption, decided on OpenRails.
+		// An exact consumption, decided on OpenRails, of a meter no price
+		// prices: a priced meter's usage is the gate's (meter_priced).
 		consumed := customer()
-		_, err = g.Admit(t.Context(), estimate(consumed, "consume-above", "9007199254.740993", true))
+		consume := func(id string, mb any) billing.AdmitParams {
+			p := estimate(consumed, id, mb, true)
+			p.Usage.EventType = "exact-upload"
+			return p
+		}
+		_, err = g.Admit(t.Context(), consume("consume-above", "9007199254.740993"))
 		requireCode(t, err, billing.CodeInvalidParam)
-		require.Zero(t, used(consumed), "the refused consumption takes nothing")
-		require.NoError(t, gateAdmit(t, g, estimate(consumed, "consume-at", bound, true)).Capture(t.Context(), nil))
-		require.EqualValues(t, int64(1)<<53, used(consumed))
+		require.Zero(t, used(consumed, "exact-uploads"), "the refused consumption takes nothing")
+		require.NoError(t, gateAdmit(t, g, consume("consume-at", bound)).Capture(t.Context(), nil))
+		require.EqualValues(t, int64(1)<<53, used(consumed, "exact-uploads"))
 
 		// A gate's capture: the store refuses the one above, as the events
-		// route would, and counts the one at the bound.
+		// route would, and counts the one at the bound. Flush returns the
+		// refusal, and only it.
 		captured := customer()
 		above := gateAdmit(t, g, estimate(captured, "capture-above", "1", false))
 		require.NoError(t, above.Capture(t.Context(), &billing.CaptureUsage{Properties: billing.UsageProperties{"mb": "9007199254.740993"}}))
 		at := gateAdmit(t, g, estimate(captured, "capture-at", "1", false))
 		require.NoError(t, at.Capture(t.Context(), &billing.CaptureUsage{Properties: billing.UsageProperties{"mb": bound}}))
-		gateFlush(t, g)
+		flush, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		err = g.Flush(flush)
+		var joined interface{ Unwrap() []error }
+		require.ErrorAs(t, err, &joined)
+		require.Len(t, joined.Unwrap(), 1, "%v", err)
+		require.ErrorContains(t, err, `usage event "capture-above"`)
+		refusal := requireCode(t, err, billing.CodeInvalidParam)
+		require.NotNil(t, refusal.Param, "%v", err)
+		require.True(t, strings.HasSuffix(*refusal.Param, ".properties.mb"), *refusal.Param)
 		require.EqualValues(t, 1, storeCount(t, a.world, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND id = 'capture-above' AND outcome = 'refused'"))
-		require.EqualValues(t, int64(1)<<53, used(captured))
+		require.EqualValues(t, int64(1)<<53, used(captured, "uploads"))
 
 		// The events route, rating and the allowance alike.
 		sent := customer()
@@ -302,8 +335,8 @@ products:
 			require.Equal(t, fmt.Sprintf("events[%d].properties.mb", i), *refused.Error.Param)
 		}
 		uploads := customerAllowance(t, a.alpha, sent, "uploads")
-		require.EqualValues(t, int64(1)<<53, uploads.Used)
-		require.EqualValues(t, 0, uploads.Remaining)
+		require.EqualValues(t, int64(1)<<53, parseQty(t, uploads.Used))
+		require.EqualValues(t, 0, parseQty(t, uploads.Remaining))
 		// 9,007,199,254.740992 MB at one native unit each rounds half up once.
 		walletBalance(t, a.alpha, sent, 10_000_000_000-9_007_199_255, 9_007_199_255, 10_000_000_000)
 	})
@@ -312,8 +345,8 @@ products:
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, walletUploadDocument)
 		lapse := w.clock.Now().Add(time.Hour)
-		grant := func(c billing.CustomerID) billing.WalletGrantID {
-			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: c, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "lapses", ExpiresAt: &lapse}})
+		grant := func(c billing.CustomerID) billing.CreditGrantID {
+			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: c, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapses", ExpiresAt: &lapse}})
 			require.NoError(t, err)
 			return grants[0].ID
 		}
@@ -383,7 +416,7 @@ products:
 
 // uploadEvent is one upload of the customer's, mb as the sender wrote it.
 func uploadEvent(c billing.CustomerID, id, mb string) billing.UsageEvent {
-	return billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "upload",
+	return billing.UsageEvent{CustomerID: c, Invoker: c.String(), Currency: "USD", EventType: "upload",
 		Properties: billing.UsageProperties{"mb": mb}, Source: "critical", ID: id}
 }
 

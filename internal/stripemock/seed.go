@@ -93,6 +93,25 @@ func (m *Mock) Refund(charge string, amount int64) (Object, error) {
 	return clone(out.(Object)), nil
 }
 
+// ReturnRefund is Stripe failing a refund it had settled, as a bank
+// returns it: the money goes back to the account, and the charge is
+// refundable again. Stripe moves only a succeeded refund to failed. It
+// returns the refund, as refund.updated carries it.
+func (m *Mock) ReturnRefund(id string) (Object, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	re, ok := m.refunds[id]
+	if !ok || re["status"] != "succeeded" {
+		return nil, fmt.Errorf("stripemock: refund %s is not succeeded", id)
+	}
+	ch := m.charges[fmt.Sprint(re["charge"])]
+	ch["amount_refunded"] = ch["amount_refunded"].(int64) - re["amount"].(int64)
+	ch["refunded"] = false
+	re["status"] = "failed"
+	re["failure_reason"] = "expired_or_canceled_card"
+	return clone(re), nil
+}
+
 // AddCustomer seeds a customer an account already has and returns its id.
 func (m *Mock) AddCustomer(email, name string, metadata map[string]string) string {
 	m.mu.Lock()
@@ -146,6 +165,12 @@ func (m *Mock) addSubscription(customer, method, price string, amount int64, sta
 // AddSubscriptionItem adds an item billing price to a subscription, over its
 // current period: it then bills several prices.
 func (m *Mock) AddSubscriptionItem(sub, price string, amount int64) {
+	_ = m.AddSubscriptionItemWithQuantity(sub, price, amount, 1)
+}
+
+// AddSubscriptionItemWithQuantity adds an item billing price and quantity to a
+// subscription over its current period and returns the new si_… id.
+func (m *Mock) AddSubscriptionItemWithQuantity(sub, price string, amount, quantity int64) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	items := m.subs[sub]["items"].(Object)
@@ -153,8 +178,37 @@ func (m *Mock) AddSubscriptionItem(sub, price string, amount int64) {
 	item := Object{"id": price, "unit_amount": amount, "currency": "usd"}
 	if stored, ok := m.prices[price]; ok {
 		item["object"], item["product"], item["recurring"] = "price", stored["product"], stored["recurring"]
+		if cur, ok := stored["currency"]; ok && cur != "" {
+			item["currency"] = cur
+		}
 	}
-	items["data"] = append(data, Object{"id": m.id("si"), "price": item, "current_period_start": data[0]["current_period_start"], "current_period_end": data[0]["current_period_end"]})
+	itemID := m.id("si")
+	row := Object{
+		"id":                   itemID,
+		"price":                item,
+		"current_period_start": data[0]["current_period_start"],
+		"current_period_end":   data[0]["current_period_end"],
+	}
+	if quantity > 1 {
+		row["quantity"] = quantity
+	}
+	items["data"] = append(data, row)
+	return itemID
+}
+
+// RemoveSubscriptionItem drops the named si_… item from sub.
+func (m *Mock) RemoveSubscriptionItem(sub, itemID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	items := m.subs[sub]["items"].(Object)
+	data := items["data"].([]Object)
+	out := make([]Object, 0, len(data))
+	for _, it := range data {
+		if id, _ := it["id"].(string); id != itemID {
+			out = append(out, it)
+		}
+	}
+	items["data"] = out
 }
 
 // SetQuantity sets a subscription's seats: its item's quantity.
@@ -162,6 +216,38 @@ func (m *Mock) SetQuantity(sub string, quantity int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.subs[sub]["items"].(Object)["data"].([]Object)[0]["quantity"] = quantity
+}
+
+// RecutInitialInvoice replaces sub's latest subscription_create invoice with a
+// fresh multi-line invoice reflecting all current items on sub.
+func (m *Mock) RecutInitialInvoice(sub string, paid bool) Object {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.subs[sub]; ok {
+		if prev, ok := s["latest_invoice"].(Object); ok {
+			if prevID, _ := prev["id"].(string); prevID != "" {
+				delete(m.invoices, prevID)
+			}
+		}
+	}
+	inv := m.invoiceLocked(sub, m.subscriptionTotalLocked(sub), paid)
+	inv["billing_reason"] = "subscription_create"
+	return clone(inv)
+}
+
+func (m *Mock) subscriptionTotalLocked(sub string) int64 {
+	s := m.subs[sub]
+	data := s["items"].(Object)["data"].([]Object)
+	var total int64
+	for _, it := range data {
+		unit, _ := it["price"].(Object)["unit_amount"].(int64)
+		qty := int64(1)
+		if q, ok := it["quantity"].(int64); ok && q > 0 {
+			qty = q
+		}
+		total += unit * qty
+	}
+	return total
 }
 
 // invoiceLocked cuts the subscription's latest invoice; paid moves money.
@@ -179,20 +265,62 @@ func (m *Mock) invoiceLocked(sub string, amount int64, paid bool) Object {
 
 func (m *Mock) newInvoiceLocked(sub string, amount int64) Object {
 	s := m.subs[sub]
-	item := s["items"].(Object)["data"].([]Object)[0]
-	price := item["price"].(Object)["id"]
+	data := s["items"].(Object)["data"].([]Object)
 	id := m.id("in")
-	inv := Object{"object": "invoice", "id": id, "customer": s["customer"], "currency": "usd", "total": amount, "amount_due": amount,
-		"amount_paid": int64(0), "amount_remaining": amount, "amount_paid_off_stripe": int64(0), "starting_balance": int64(0),
+	var lines []Object
+	total := amount
+	if len(data) <= 1 {
+		item := data[0]
+		price := item["price"].(Object)["id"]
+		lines = []Object{{
+			"object":            "line_item",
+			"id":                m.id("il"),
+			"invoice":           id,
+			"description":       "Subscription " + fmt.Sprint(price),
+			"currency":          "usd",
+			"amount":            amount,
+			"quantity":          int64(1),
+			"subscription_item": item["id"],
+			"parent":            Object{"type": "subscription_item_details", "subscription_item_details": Object{"subscription_item": item["id"]}},
+			"period":            Object{"start": item["current_period_start"], "end": item["current_period_end"]},
+			"pricing":           Object{"type": "price_details", "price_details": Object{"price": price}},
+		}}
+	} else {
+		total = 0
+		lines = make([]Object, 0, len(data))
+		for _, item := range data {
+			priceObj := item["price"].(Object)
+			price := priceObj["id"]
+			unit, _ := priceObj["unit_amount"].(int64)
+			qty := int64(1)
+			if q, ok := item["quantity"].(int64); ok && q > 0 {
+				qty = q
+			}
+			lineAmt := unit * qty
+			total += lineAmt
+			lines = append(lines, Object{
+				"object":            "line_item",
+				"id":                m.id("il"),
+				"invoice":           id,
+				"description":       "Subscription " + fmt.Sprint(price),
+				"currency":          "usd",
+				"amount":            lineAmt,
+				"quantity":          qty,
+				"subscription_item": item["id"],
+				"parent":            Object{"type": "subscription_item_details", "subscription_item_details": Object{"subscription_item": item["id"]}},
+				"period":            Object{"start": item["current_period_start"], "end": item["current_period_end"]},
+				"pricing":           Object{"type": "price_details", "price_details": Object{"price": price}},
+			})
+		}
+	}
+	inv := Object{"object": "invoice", "id": id, "customer": s["customer"], "currency": "usd", "total": total, "amount_due": total,
+		"amount_paid": int64(0), "amount_remaining": total, "amount_paid_off_stripe": int64(0), "starting_balance": int64(0),
 		"pre_payment_credit_notes_amount": int64(0), "post_payment_credit_notes_amount": int64(0), "created": m.now().Unix(),
 		"billing_reason": "subscription_cycle", "status": "draft", "attempt_count": int64(0), "metadata": map[string]string{}, "livemode": false,
 		"status_transitions": Object{"finalized_at": nil, "paid_at": nil},
 		"parent":             Object{"type": "subscription_details", "subscription_details": Object{"subscription": sub}},
-		"lines": Object{"object": "list", "has_more": false, "url": "/v1/invoices/" + id + "/lines", "data": []Object{{"object": "line_item", "id": m.id("il"),
-			"invoice": id, "description": "Subscription " + fmt.Sprint(price), "currency": "usd", "amount": amount, "quantity": int64(1),
-			"period":  Object{"start": item["current_period_start"], "end": item["current_period_end"]},
-			"pricing": Object{"type": "price_details", "price_details": Object{"price": price}}}}},
-		"payments": Object{"object": "list", "data": []Object{}, "has_more": false, "url": "/v1/invoice_payments"}}
+		"lines":              Object{"object": "list", "has_more": false, "url": "/v1/invoices/" + id + "/lines", "data": lines},
+		"payments":           Object{"object": "list", "data": []Object{}, "has_more": false, "url": "/v1/invoice_payments"}}
 	m.invoices[id] = inv
 	s["latest_invoice"] = inv
 	return inv
@@ -258,14 +386,20 @@ func (m *Mock) RenewSubscription(sub string, paid bool) Object {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.subs[sub]
-	item := s["items"].(Object)["data"].([]Object)[0]
+	data := s["items"].(Object)["data"].([]Object)
+	item := data[0]
 	start, end := item["current_period_end"].(int64), item["current_period_end"].(int64)+monthHours*3600
-	item["current_period_start"], item["current_period_end"] = start, end
+	for _, it := range data {
+		it["current_period_start"], it["current_period_end"] = start, end
+	}
 	if price, ok := m.schedulePriceLocked(s, start); ok {
 		amount, _ := m.priceAmountLocked(price)
 		item["price"] = Object{"id": price, "unit_amount": amount, "currency": "usd"}
 	}
 	amount := item["price"].(Object)["unit_amount"].(int64)
+	if len(data) > 1 {
+		amount = m.subscriptionTotalLocked(sub)
+	}
 	s["status"] = "active"
 	if !paid {
 		s["status"] = "past_due"
@@ -450,4 +584,62 @@ func (m *Mock) ChargeDispute(id, charge, status, reason string) Object {
 // disputeBalanceLocked is a dispute's withdrawal of its charge and its fee.
 func (m *Mock) disputeBalanceLocked(id string, ch Object) Object {
 	return m.balanceLocked("adjustment", "dispute", id, -ch["amount"].(int64), fmt.Sprint(ch["currency"]), func(int64) int64 { return DisputeFee })
+}
+
+// AddPaidProrationAdjustmentInvoice cuts and pays a subscription_update invoice
+// carrying a negative proration credit line (with creditQty) and a positive
+// charge line (with chargeQty), returning the finalized paid invoice object.
+func (m *Mock) AddPaidProrationAdjustmentInvoice(sub, creditItemID, creditPriceID string, creditAmount, creditQty int64, chargeItemID, chargePriceID string, chargeAmount, chargeQty int64) Object {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.subs[sub]
+	data := s["items"].(Object)["data"].([]Object)
+	start := data[0]["current_period_start"]
+	end := data[0]["current_period_end"]
+	id := m.id("in")
+	total := creditAmount + chargeAmount
+	lines := []Object{
+		{
+			"object":            "line_item",
+			"id":                m.id("il"),
+			"invoice":           id,
+			"description":       "Unused time on " + creditPriceID,
+			"currency":          "usd",
+			"amount":            creditAmount,
+			"quantity":          creditQty,
+			"subscription_item": creditItemID,
+			"parent":            Object{"type": "subscription_item_details", "subscription_item_details": Object{"subscription_item": creditItemID}},
+			"period":            Object{"start": start, "end": end},
+			"pricing":           Object{"type": "price_details", "price_details": Object{"price": creditPriceID}},
+		},
+		{
+			"object":            "line_item",
+			"id":                m.id("il"),
+			"invoice":           id,
+			"description":       "Remaining time on " + chargePriceID,
+			"currency":          "usd",
+			"amount":            chargeAmount,
+			"quantity":          chargeQty,
+			"subscription_item": chargeItemID,
+			"parent":            Object{"type": "subscription_item_details", "subscription_item_details": Object{"subscription_item": chargeItemID}},
+			"period":            Object{"start": start, "end": end},
+			"pricing":           Object{"type": "price_details", "price_details": Object{"price": chargePriceID}},
+		},
+	}
+	inv := Object{
+		"object": "invoice", "id": id, "customer": s["customer"], "currency": "usd",
+		"total": total, "amount_due": total, "amount_paid": int64(0), "amount_remaining": total,
+		"amount_paid_off_stripe": int64(0), "starting_balance": int64(0),
+		"pre_payment_credit_notes_amount": int64(0), "post_payment_credit_notes_amount": int64(0),
+		"created": m.now().Unix(), "billing_reason": "subscription_update", "status": "open",
+		"attempt_count": int64(1), "metadata": map[string]string{}, "livemode": false,
+		"status_transitions": Object{"finalized_at": m.now().Unix(), "paid_at": nil},
+		"parent":             Object{"type": "subscription_details", "subscription_details": Object{"subscription": sub}},
+		"lines":              Object{"object": "list", "has_more": false, "url": "/v1/invoices/" + id + "/lines", "data": lines},
+		"payments":           Object{"object": "list", "data": []Object{}, "has_more": false, "url": "/v1/invoice_payments"},
+	}
+	m.invoices[id] = inv
+	s["latest_invoice"] = inv
+	m.payInvoiceLocked(inv)
+	return clone(inv)
 }

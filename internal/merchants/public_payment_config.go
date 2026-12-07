@@ -33,9 +33,9 @@ const (
 	// fields, then purchase charges that saved card; any authentication runs
 	// in the page. No card data reaches the host.
 	FlowElements = rails.BrowserFlowElements
-	// FlowCard: the page posts the card to OpenRails, which vaults it at the
-	// gateway (the PSP's card_entry is server). The browser loads no
-	// gateway script and needs no public key.
+	// FlowCard: the page posts the card to OpenRails, which forwards it
+	// ephemerally to the gateway (requires deployment pci_compliance: saq_d).
+	// The browser loads no gateway script and needs no public key.
 	FlowCard = rails.BrowserFlowCard
 )
 
@@ -54,7 +54,7 @@ type PublicPSPConfig = billing.PSPPaymentConfig
 // required public value the operator never declared. The reason is returned so
 // the caller can log a misconfiguration loudly instead of serving a PSP a
 // frontend cannot drive.
-func PublicPSPConfigFor(scope PSPScope, custodian *CustodianScope) (PublicPSPConfig, string, bool) {
+func PublicPSPConfigFor(scope PSPScope, custodian *CustodianScope, directCardEnabled bool) (PublicPSPConfig, string, bool) {
 	rail := strings.ToLower(strings.TrimSpace(scope.Rail))
 	provider, ok := rails.As[rails.BrowserProfileProvider](rails.DefaultStatic(), models.Rail(rail))
 	if !ok {
@@ -73,22 +73,12 @@ func PublicPSPConfigFor(scope PSPScope, custodian *CustodianScope) (PublicPSPCon
 		PSPID:       billing.PSPID(scope.ID),
 		Key:         key,
 		Rail:        billing.Rail(rail),
-		Custodian:   rail,
+		CardVault:   rail,
 		DisplayName: rails.DisplayName(models.Rail(rail)),
 		Flow:        profile.Flow,
 	}
 	if profile.DisplayName != "" {
 		out.DisplayName = profile.DisplayName
-	}
-
-	entry, err := config.CardEntry(rail, scope.Settings, scope.CustodianID != nil)
-	if err != nil {
-		return PublicPSPConfig{}, err.Error(), false
-	}
-	if entry == config.CardEntryServer {
-		// No tokenizer key is served: the page must not load the gateway.
-		out.Flow = FlowCard
-		return out, "", true
 	}
 
 	if scope.CustodianID != nil {
@@ -112,7 +102,7 @@ func PublicPSPConfigFor(scope PSPScope, custodian *CustodianScope) (PublicPSPCon
 		if !ok {
 			return PublicPSPConfig{}, reason, false
 		}
-		out.Custodian = d.Kind
+		out.CardVault = d.Kind
 		out.Flow = d.BrowserFlow
 		if len(public) > 0 {
 			out.Config = public
@@ -120,6 +110,7 @@ func PublicPSPConfigFor(scope PSPScope, custodian *CustodianScope) (PublicPSPCon
 		return out, "", true
 	}
 
+	canDirectCard := directCardEnabled && rails.SupportsServerCardEntry(models.Rail(rail))
 	for _, want := range profile.Settings {
 		value := publicSettingValue(scope.Settings, want.Setting)
 		if value == "" || (want.Allowed != nil && !want.Allowed(value)) {
@@ -127,6 +118,12 @@ func PublicPSPConfigFor(scope PSPScope, custodian *CustodianScope) (PublicPSPCon
 		}
 		if value == "" {
 			if want.Required {
+				if canDirectCard {
+					out.Flow = FlowCard
+					out.Config = nil
+					out.DirectCard = true
+					return out, "", true
+				}
 				return PublicPSPConfig{}, "missing required public setting " + want.Setting, false
 			}
 			continue
@@ -139,6 +136,7 @@ func PublicPSPConfigFor(scope PSPScope, custodian *CustodianScope) (PublicPSPCon
 	if profile.EmbeddedFlow != "" && publicSettingValue(scope.Settings, profile.EmbeddedSetting) != "" {
 		out.Flow = profile.EmbeddedFlow
 	}
+	out.DirectCard = canDirectCard
 	return out, "", true
 }
 
@@ -203,11 +201,12 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 				// down: it is listed as temporarily unavailable, without the
 				// values a browser would drive it with.
 				s.notePSP(ctx, slog.LevelWarn, scope.ID, "unchecked", "payment config: PSP credentials could not be checked; listed as temporarily unavailable", logx.Err(err), "merchant_id", id.String(), "rail", scope.Rail, "psp", scope.Key)
-				cfg, _, _ := PublicPSPConfigFor(scope, custodian)
+				cfg, _, _ := PublicPSPConfigFor(scope, custodian, s.directCard)
 				if cfg.PSPID.IsZero() {
 					cfg.PSPID, cfg.Rail, cfg.Key = billing.PSPID(scope.ID), billing.Rail(strings.ToLower(scope.Rail)), strings.ToLower(scope.Key)
 				}
 				cfg.Config = nil
+				cfg.DirectCard = false
 				cfg.Status, cfg.RetryAfter = billing.PSPTemporarilyUnavailable, pspRetryAfterSeconds
 				out = append(out, cfg)
 				continue
@@ -223,7 +222,7 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 					platformConfig, platformErr = s.PlatformCustodianConfig(ctx, id, custodian.ID)
 					platformRead = true
 				}
-				cfg := PublicPSPConfig{PSPID: billing.PSPID(scope.ID), Key: scope.Key, Rail: billing.Rail(scope.Rail), Custodian: custodian.Kind, Flow: desc.BrowserFlow, DisplayName: rails.DisplayName(models.Rail(scope.Rail))}
+				cfg := PublicPSPConfig{PSPID: billing.PSPID(scope.ID), Key: scope.Key, Rail: billing.Rail(scope.Rail), CardVault: custodian.Kind, Flow: desc.BrowserFlow, DisplayName: rails.DisplayName(models.Rail(scope.Rail))}
 				if platformErr != nil {
 					cfg.Status, cfg.RetryAfter = billing.PSPTemporarilyUnavailable, pspRetryAfterSeconds
 				} else {
@@ -234,7 +233,7 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 				continue
 			}
 		}
-		cfg, reason, ok := PublicPSPConfigFor(scope, custodian)
+		cfg, reason, ok := PublicPSPConfigFor(scope, custodian, s.directCard)
 		if !ok {
 			s.notePSP(ctx, slog.LevelWarn, scope.ID, "withheld: "+reason, "payment config: armed PSP withheld from browsers", "merchant_id", id.String(), "rail", scope.Rail, "psp", scope.Key, "reason", reason)
 			continue
@@ -252,6 +251,21 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 	}
 	for i := range out {
 		out[i].Routed = taking[out[i].PSPID] && (selectors == nil || selectors[out[i].Key] || selectors[string(out[i].Rail)])
+	}
+	return out, nil
+}
+
+// BrowserPSPs are the PSPs a browser can pay through now: those PublicPSPs
+// lists without a status. A PSP it withholds, such as an NMI account without
+// a tokenization_key, is not among them however routing ranks it.
+func (s *Service) BrowserPSPs(ctx context.Context, id billing.MerchantID, armed func(context.Context, PSPScope) (bool, error)) (map[billing.PSPID]bool, error) {
+	psps, err := s.PublicPSPs(ctx, id, armed)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[billing.PSPID]bool, len(psps))
+	for _, p := range psps {
+		out[p.PSPID] = p.Status == ""
 	}
 	return out, nil
 }

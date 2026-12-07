@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/modules/metrics"
 )
 
 // Service persists per-merchant dashboards. Every read and write uses the
@@ -48,7 +49,12 @@ func (s *Service) Get(ctx context.Context) (*Dashboard, error) {
 		case !errors.Is(err, merchantconfig.ErrNoSettings):
 			return nil, fmt.Errorf("dashboard: settings: %w", err)
 		}
-		return &Dashboard{Widgets: DefaultWidgets(profile, basis), IsDefault: true, Profile: &profile}, nil
+		rows, err := q.ListDashboardProducts(ctx, queryMerchant.UUID())
+		if err != nil {
+			return nil, fmt.Errorf("dashboard: products: %w", err)
+		}
+		products := metrics.GroupDashboardProducts(rows)
+		return &Dashboard{Widgets: DefaultWidgets(profile, basis, products...), IsDefault: true, Profile: &profile}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("dashboard: load config: %w", err)
@@ -62,7 +68,8 @@ func (s *Service) Get(ctx context.Context) (*Dashboard, error) {
 
 // Put validates and replaces the merchant's dashboard. Every widget query must
 // pass the metrics compiler; errors return widget-indexed and all-at-once.
-func (s *Service) Put(ctx context.Context, widgets []Widget, updatedBy string) (*Dashboard, error) {
+// When allow is non-nil, it is called for every validated plan before saving.
+func (s *Service) Put(ctx context.Context, widgets []Widget, updatedBy string, now time.Time, allow func(*metrics.Plan) error) (*Dashboard, error) {
 	zone := time.UTC
 	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
 	switch {
@@ -74,8 +81,16 @@ func (s *Service) Put(ctx context.Context, widgets []Widget, updatedBy string) (
 	case !errors.Is(err, merchantconfig.ErrNoSettings):
 		return nil, fmt.Errorf("dashboard: settings: %w", err)
 	}
-	if verr := ValidateWidgets(widgets, zone); verr != nil {
+	plans, verr := ValidateWidgetsPlans(widgets, now, zone)
+	if verr != nil {
 		return nil, verr
+	}
+	if allow != nil {
+		for _, plan := range plans {
+			if err := allow(plan); err != nil {
+				return nil, err
+			}
+		}
 	}
 	merchantID, err := merchant.Require(ctx)
 	if err != nil {

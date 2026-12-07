@@ -39,7 +39,7 @@ func (q *Queries) CountMatchingPurgeInventories(ctx context.Context, arg CountMa
 }
 
 const getLiveMerchant = `-- name: GetLiveMerchant :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, tier_rules_revision, tier_rules_digest, tier_rules_generation, writes, rebills_held, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, cancel_window_started_at, cancels_in_window, allowances_folded_through FROM billing.merchants
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, cancel_window_started_at, cancels_in_window, allowances_folded_through FROM billing.merchants
 WHERE id = $1::uuid AND deleted_at IS NULL
 `
 
@@ -56,11 +56,7 @@ func (q *Queries) GetLiveMerchant(ctx context.Context, id uuid.UUID) (BillingMer
 		&i.DeletedAt,
 		&i.PermissionGroupDeletedAt,
 		&i.CatalogRevision,
-		&i.TierRulesRevision,
-		&i.TierRulesDigest,
-		&i.TierRulesGeneration,
 		&i.Writes,
-		&i.RebillsHeld,
 		&i.DestructiveArmed,
 		&i.CatalogSource,
 		&i.FirstPullCompletedAt,
@@ -98,7 +94,7 @@ func (q *Queries) GetLiveMerchantBySlug(ctx context.Context, slug string) (GetLi
 }
 
 const getMerchantByGroupID = `-- name: GetMerchantByGroupID :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, tier_rules_revision, tier_rules_digest, tier_rules_generation, writes, rebills_held, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, cancel_window_started_at, cancels_in_window, allowances_folded_through FROM billing.merchants WHERE permission_group_id = $1::text
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, cancel_window_started_at, cancels_in_window, allowances_folded_through FROM billing.merchants WHERE permission_group_id = $1::text
 `
 
 // Includes deleted rows so a group cannot silently acquire a new identity.
@@ -115,11 +111,7 @@ func (q *Queries) GetMerchantByGroupID(ctx context.Context, groupID string) (Bil
 		&i.DeletedAt,
 		&i.PermissionGroupDeletedAt,
 		&i.CatalogRevision,
-		&i.TierRulesRevision,
-		&i.TierRulesDigest,
-		&i.TierRulesGeneration,
 		&i.Writes,
-		&i.RebillsHeld,
 		&i.DestructiveArmed,
 		&i.CatalogSource,
 		&i.FirstPullCompletedAt,

@@ -130,7 +130,7 @@ func (r *Request) InternalError(msg string, cause error) {
 	// A saturated database pool is a retryable 503, never a 500.
 	var refusal *apperr.Error
 	if errors.As(cause, &refusal) && refusal.Status == http.StatusServiceUnavailable {
-		r.APIError(api.NewAPIError(refusal.Status, api.ErrorTypeForStatus(refusal.Status), refusal.Code, refusal.Message))
+		r.APIError(api.NewAPIError(refusal.Status, api.TypeForCode(refusal.Status, refusal.Code), refusal.Code, refusal.Message))
 		return
 	}
 	requestID := r.RequestID()
@@ -357,6 +357,9 @@ func (r *Request) Query(key string) string { return r.Request.URL.Query().Get(ke
 
 // Header returns a request header value.
 func (r *Request) Header(key string) string { return r.Request.Header.Get(key) }
+
+// Writer returns the underlying http.ResponseWriter (e.g. for http.MaxBytesReader).
+func (r *Request) Writer() http.ResponseWriter { return r.w }
 
 // SetHeader sets a response header.
 func (r *Request) SetHeader(key, value string) { r.w.Header().Set(key, value) }
@@ -609,12 +612,13 @@ func (r *Request) writeJSON(code int, body any) {
 // decodeBody is BindJSON's decoder, returning the refusal's cause.
 func (r *Request) decodeBody(data any) error {
 	raw, err := io.ReadAll(r.Request.Body)
+	// The body may carry a card; decoded values are copies, so the full
+	// backing buffer read from the wire is wiped once decoding is done
+	// (even if ReadAll returned a partial body with an error).
+	defer func() { clear(raw[:cap(raw)]) }()
 	if err != nil {
 		return err
 	}
-	// The body may carry a card; decoded values are copies, so the bytes read
-	// from the wire are wiped once decoding is done.
-	defer clear(raw)
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return io.EOF
 	}

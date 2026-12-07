@@ -236,6 +236,62 @@ func lineSource(plan *Plan, b *binder, merchant string, hi any) snapshotSource {
 		dims: map[string]string{"currency": "m.currency", "product_id": "m.product", "product_group": "m.product"}}
 }
 
+// pspUnitLines collapses item-level mrr_ln rows into one row per
+// (subscription, [product], currency, movement_id, occurred_at), carrying the
+// subscription's PSP, exact running mrr_before, and unit-scoped
+// subscriber_delta (+1 on entry, -1 on exit within the subscription or
+// subscription-product unit).
+func pspUnitLines(sc productScope, merchant, hi, asOf string) string {
+	key, products, in := sc.keyCol("l"), "", sc.in("l")
+	if sc.by == "product_group" || sc.groups != "" {
+		group := "COALESCE('tier_group:' || p.tier_group, 'prod_' || l.product_id::text)"
+		products, in = "\n          LEFT JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id", sc.inGroup("l", group)
+		if sc.by == "product_group" {
+			key = ", " + group + " AS product"
+		}
+	}
+	unit := "g.subscription_id" + sc.unit("g")
+	return `SELECT x.merchant_id, x.id, x.subscription_id, x.movement_id, x.currency` + sc.unit("x") + `, x.occurred_at,
+       x.delta, x.mrr_before,
+       ((x.mrr_before + x.delta) > 0)::int - (x.mrr_before > 0)::int AS subscriber_delta,
+       x.cause, x.psp_id
+  FROM (
+    SELECT g.*,
+           COALESCE(sum(g.delta) OVER (PARTITION BY ` + unit + `, g.currency ORDER BY g.occurred_at, g.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0)::bigint AS mrr_before
+    FROM (
+      SELECT l.merchant_id,
+             COALESCE(l.movement_id, (array_agg(l.id ORDER BY l.id))[1]) AS id,
+             l.subscription_id, l.movement_id, l.currency` + sc.unit("l") + `, l.occurred_at,
+             sum(l.delta)::bigint AS delta,
+             (array_agg(l.cause ORDER BY l.cause = 'upgrade' DESC, abs(l.delta) DESC, l.subscription_item_id))[1] AS cause,
+             s.psp_id
+      FROM (
+        SELECT l.merchant_id, l.id, l.subscription_id, l.subscription_item_id, l.movement_id, l.currency, l.occurred_at, l.delta, l.cause` + key + `
+        FROM mrr_ln l` + products + `
+        WHERE l.merchant_id = ` + merchant + ` AND l.occurred_at < ` + hi + ` AND l.occurred_at <= ` + asOf + in + `
+      ) l
+      JOIN billing.subscriptions s ON s.merchant_id = l.merchant_id AND s.id = l.subscription_id
+      GROUP BY l.merchant_id, l.subscription_id, l.movement_id, l.currency` + sc.unit("l") + `, l.occurred_at, s.psp_id
+      HAVING sum(l.delta) <> 0
+    ) g
+  ) x`
+}
+
+// pspLineSource is the snapshot source for by-PSP MRR queries, optionally
+// scoped by product.
+func pspLineSource(plan *Plan, b *binder, merchant string, hi any) snapshotSource {
+	sc := productScope{}
+	if byProducts(plan) {
+		sc = bindProducts(plan, b)
+	}
+	return snapshotSource{
+		from:     "(" + pspUnitLines(sc, merchant, b.arg(hi), b.arg(plan.AsOf)) + ") l",
+		merchant: "l.merchant_id",
+		at:       "l.occurred_at",
+		dims:     map[string]string{"currency": "l.currency", "product_id": "l.product", "product_group": "l.product", "psp": "'psp_' || l.psp_id::text"},
+	}
+}
+
 // scopeNamed is plan's product scope with its filters as the named
 // placeholders @lm_products and @lm_groups (placeholders binds them).
 func scopeNamed(plan *Plan) productScope {

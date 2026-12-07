@@ -2,6 +2,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react"
 import type { z } from "zod"
 
 import { localError, toBillingError, type BillingError } from "../client/errors"
+import { OPENRAILS_CURRENCY_SCALES } from "../client/generated/currencies"
 import type {
   CurrencyScales,
   CustomerConfig,
@@ -166,7 +167,7 @@ export function useCurrencyScales(): CurrencyScales {
       (config?.currencies ?? []).map((c) => [c.code.toUpperCase(), c.decimals])
     )
     const units = Object.fromEntries(
-      (customer?.currencies ?? []).map((u) => [u.code.toUpperCase(), u.scale])
+      (customer?.pricing_units ?? []).map((u) => [u.code.toUpperCase(), u.scale])
     )
     return { ...served, ...units, ...client.currencies }
   }, [config, customer, client])
@@ -175,6 +176,47 @@ export function useCurrencyScales(): CurrencyScales {
 const noStore = {
   subscribe: () => () => undefined,
   snapshot: () => null,
+}
+
+/**
+ * Currency scales that also work standalone outside a `BillingProvider`
+ * (falling back to the built-in currency registry). Reads already-loaded
+ * merchant pricing units passively without triggering an authenticated
+ * `GET /me/config` request.
+ */
+export function useOptionalCurrencyScales(): CurrencyScales {
+  const ctx = useOptionalBillingContext()
+  const configStore = ctx?.config
+  const customerStore = ctx?.customerConfig
+  const configSnap = useSyncExternalStore(
+    configStore?.subscribe ?? noStore.subscribe,
+    configStore?.snapshot ?? noStore.snapshot,
+    configStore?.snapshot ?? noStore.snapshot
+  )
+  const customerSnap = useSyncExternalStore(
+    customerStore?.subscribe ?? noStore.subscribe,
+    customerStore?.snapshot ?? noStore.snapshot,
+    customerStore?.snapshot ?? noStore.snapshot
+  )
+  useEffect(() => {
+    configStore?.ensure()
+  }, [configStore])
+  return useMemo(() => {
+    if (!ctx) return OPENRAILS_CURRENCY_SCALES
+    const served = Object.fromEntries(
+      (configSnap?.config?.currencies ?? []).map((c) => [
+        c.code.toUpperCase(),
+        c.decimals,
+      ])
+    )
+    const units = Object.fromEntries(
+      (customerSnap?.config?.pricing_units ?? []).map((u) => [
+        u.code.toUpperCase(),
+        u.scale,
+      ])
+    )
+    return { ...served, ...units, ...ctx.client.currencies }
+  }, [ctx, configSnap?.config, customerSnap?.config])
 }
 
 /**

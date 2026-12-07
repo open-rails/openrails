@@ -50,6 +50,9 @@ type InitialMembershipPayload struct {
 	// RequestedPrice is the price reference a tier upgrade named (an id or
 	// price key); a replay may name either it or the canonical price id.
 	RequestedPrice string `json:"requested_price,omitempty"`
+	// ItemRequestDigest freezes the canonical request parameters for a paid
+	// mid-cycle subscription item mutation so replays reject parameter drift.
+	ItemRequestDigest string `json:"item_request_digest,omitempty"`
 	// Staff charge a change at the customer's request: merchant-initiated,
 	// under the card's recurring agreement.
 	Staff *StaffChange `json:"staff,omitempty"`
@@ -94,7 +97,7 @@ func (p InitialMembershipPayload) Upgrade() bool { return p.Terms.Replaces != ni
 // tier upgrade or a seat increase.
 func (p InitialMembershipPayload) Change() bool { _, ok := p.Terms.Changed(); return ok }
 
-func DecodeInitialMembershipPayload(in gen.BillingProviderIntent) (InitialMembershipPayload, error) {
+func DecodeInitialMembershipPayload(in gen.BillingAction) (InitialMembershipPayload, error) {
 	var p InitialMembershipPayload
 	decoder := json.NewDecoder(bytes.NewReader(in.Payload))
 	decoder.DisallowUnknownFields()
@@ -109,7 +112,7 @@ func DecodeInitialMembershipPayload(in gen.BillingProviderIntent) (InitialMember
 	if (p.Upgrade() && p.RequestedPrice == "") || (!change && p.RequestedPrice != "") || (change && (!strings.HasPrefix(p.PurchaseIdempotencyKey, TierChangeKeyPrefix) || in.SubscriptionID == nil || *in.SubscriptionID != changed)) {
 		return p, errors.New("engine change has no exact subscription-change binding")
 	}
-	if err := p.Terms.Validate(); err != nil {
+	if err := p.Terms.ValidateRecorded(); err != nil {
 		return p, err
 	}
 	if err := p.Instrument.Validate(); err != nil {

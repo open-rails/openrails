@@ -14,10 +14,12 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -39,7 +41,7 @@ const (
 )
 
 // ErrRunningChargeNotFound: no charge was started under the reference.
-var ErrRunningChargeNotFound = apperr.New(http.StatusNotFound, billing.CodeRunningChargeNotFound, "no running charge was started under this reference")
+var ErrRunningChargeNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "no running charge was started under this reference").WithParam("running_charge")
 
 func runningChargeInvalid(param, format string, args ...any) error {
 	return apperr.Invalidf(format, args...).WithParam(param)
@@ -58,52 +60,95 @@ func instant(t time.Time) time.Time { return t.UTC().Truncate(time.Microsecond) 
 // instantLayout writes an instant to the microsecond, in keys.
 const instantLayout = "2006-01-02T15:04:05.000000Z"
 
-// validateRunningChargeStart refuses malformed terms and answers the start
-// instant. A reference is exact text that survives JSON, a URL path segment
-// and PostgreSQL unchanged.
-func validateRunningChargeStart(in billing.StartRunningChargeParams, now time.Time) (time.Time, error) {
-	switch {
-	case strings.TrimSpace(in.Reference) == "" || strings.TrimSpace(in.Reference) != in.Reference || in.Reference == "." || in.Reference == "..":
-		return time.Time{}, runningChargeInvalid("reference", "reference required in canonical form")
-	case len(in.Reference) > runningChargeMaxTextBytes || !utf8.ValidString(in.Reference) || strings.ContainsRune(in.Reference, 0):
-		return time.Time{}, runningChargeInvalid("reference", "reference must be at most %d bytes of UTF-8", runningChargeMaxTextBytes)
-	case in.CustomerID.IsZero():
-		return time.Time{}, runningChargeInvalid("customer_id", "customer_id required")
-	case in.RatePerHour <= 0 || in.RatePerHour > billing.MaxRunningChargeRatePerHour:
-		return time.Time{}, runningChargeInvalid("rate_per_hour", "rate_per_hour must be 1 to %d", int64(billing.MaxRunningChargeRatePerHour))
-	case in.MinimumAmount < 0:
-		return time.Time{}, runningChargeInvalid("minimum_amount", "minimum_amount must be nonnegative")
-	case in.OverdraftAmount < 0:
-		return time.Time{}, runningChargeInvalid("overdraft_amount", "overdraft_amount must be nonnegative")
-	case len(in.Resource) > runningChargeMaxTextBytes || !utf8.ValidString(in.Resource) || strings.ContainsRune(in.Resource, 0):
-		return time.Time{}, runningChargeInvalid("resource", "resource must be at most %d bytes of UTF-8", runningChargeMaxTextBytes)
+type parsedRunningChargeStart struct {
+	ratePerHour     int64
+	minimumAmount   int64
+	overdraftAmount int64
+	startedAt       time.Time
+}
+
+// validateRunningChargeStart refuses malformed terms and answers the parsed
+// native amounts and start instant. A reference is exact text that survives
+// JSON, a URL path segment and PostgreSQL unchanged.
+func validateRunningChargeStart(reg currency.Registry, in billing.StartUsageSessionParams, now time.Time) (parsedRunningChargeStart, error) {
+	var parsed parsedRunningChargeStart
+	if strings.TrimSpace(in.Reference) == "" || strings.TrimSpace(in.Reference) != in.Reference || in.Reference == "." || in.Reference == ".." {
+		return parsed, runningChargeInvalid("reference", "reference required in canonical form")
+	}
+	if len(in.Reference) > runningChargeMaxTextBytes || !utf8.ValidString(in.Reference) || strings.ContainsRune(in.Reference, 0) {
+		return parsed, runningChargeInvalid("reference", "reference must be at most %d bytes of UTF-8", runningChargeMaxTextBytes)
+	}
+	if in.CustomerID.IsZero() {
+		return parsed, runningChargeInvalid("customer_id", "customer_id required")
+	}
+	code := string(in.Currency)
+	rate, err := moneyutil.ParseWire(reg, code, in.RatePerHour)
+	if err != nil {
+		return parsed, runningChargeInvalid("rate_per_hour", "rate_per_hour: %v", err)
+	}
+	if rate <= 0 || rate > billing.MaxUsageSessionRatePerHour {
+		most, err := moneyutil.FormatWire(reg, billing.MaxUsageSessionRatePerHour, code)
+		if err != nil {
+			return parsed, err
+		}
+		return parsed, runningChargeInvalid("rate_per_hour", "rate_per_hour must be positive and at most %s", most)
+	}
+	parsed.ratePerHour = rate
+	if in.MinimumAmount != "" {
+		minAmt, err := moneyutil.ParseWire(reg, code, in.MinimumAmount)
+		if err != nil {
+			return parsed, runningChargeInvalid("minimum_amount", "minimum_amount: %v", err)
+		}
+		if minAmt < 0 {
+			return parsed, runningChargeInvalid("minimum_amount", "minimum_amount must be nonnegative")
+		}
+		parsed.minimumAmount = minAmt
+	}
+	if in.OverdraftAmount != "" {
+		overdraft, err := moneyutil.ParseWire(reg, code, in.OverdraftAmount)
+		if err != nil {
+			return parsed, runningChargeInvalid("overdraft_amount", "overdraft_amount: %v", err)
+		}
+		if overdraft < 0 {
+			return parsed, runningChargeInvalid("overdraft_amount", "overdraft_amount must be nonnegative")
+		}
+		parsed.overdraftAmount = overdraft
+	}
+	if len(in.Resource) > runningChargeMaxTextBytes || !utf8.ValidString(in.Resource) || strings.ContainsRune(in.Resource, 0) {
+		return parsed, runningChargeInvalid("resource", "resource must be at most %d bytes of UTF-8", runningChargeMaxTextBytes)
 	}
 	if in.StartedAt == nil {
-		return now, nil
+		parsed.startedAt = now
+		return parsed, nil
 	}
 	startedAt := instant(*in.StartedAt)
 	if startedAt.After(now.Add(runningChargeClockSkew)) || startedAt.Before(now.Add(-retention.UsageIngestWindow)) {
-		return time.Time{}, runningChargeInvalid("started_at", "started_at must be within the last %d days and at most %d seconds ahead",
+		return parsed, runningChargeInvalid("started_at", "started_at must be within the last %d days and at most %d seconds ahead",
 			int(retention.UsageIngestWindow/retention.Day), int(runningChargeClockSkew/time.Second))
 	}
-	return startedAt, nil
+	parsed.startedAt = startedAt
+	return parsed, nil
 }
 
 // StartRunningChargeInTx starts a charge, or answers the one its reference
 // names, through the transaction-scoped DB db.BindMerchantTx returned. started
 // is false for a charge that already existed. It never commits or rolls back
 // the caller's transaction; a refusal writes nothing.
-func (s *Service) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, in billing.StartRunningChargeParams) (charge *billing.RunningCharge, started bool, err error) {
+func (s *Service) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, in billing.StartUsageSessionParams) (charge *billing.UsageSession, started bool, err error) {
 	if s == nil || txDB == nil {
 		return nil, false, fmt.Errorf("running charge requires a bound transaction")
 	}
 	in.Currency = catalog.Currency(normalizeCurrency(string(in.Currency)))
-	if err := moneyutil.ValidateCurrency(string(in.Currency)); err != nil {
-		return nil, false, apperr.New(http.StatusBadRequest, billing.CodeCurrencyUnsupported, err.Error()).WithParam("currency")
+	registry, err := merchantconfig.NewStore(txDB).Registry(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := chargeCurrency(registry, "currency", string(in.Currency)); err != nil {
+		return nil, false, err
 	}
 	txSvc := s.WithDatabase(txDB)
 	now := txSvc.now()
-	startedAt, err := validateRunningChargeStart(in, now)
+	parsed, err := validateRunningChargeStart(registry, in, now)
 	if err != nil {
 		return nil, false, err
 	}
@@ -118,14 +163,14 @@ func (s *Service) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, in bi
 		return nil, false, err
 	}
 	// Read before the balance moves (postUsageTx).
-	_, periodEnd, err := txSvc.PricingPeriod(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), startedAt)
+	_, periodEnd, err := txSvc.PricingPeriod(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), parsed.startedAt)
 	if err != nil {
 		return nil, false, err
 	}
 	byReference := gen.GetRunningChargeByReferenceParams{MerchantID: merchantID.UUID(), Reference: in.Reference}
 	existing, err := q.GetRunningChargeByReference(ctx, byReference)
 	if err == nil {
-		return replayRunningChargeStart(existing, in, now)
+		return replayRunningChargeStart(registry, existing, in, parsed, now)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, err
@@ -136,17 +181,17 @@ func (s *Service) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, in bi
 	if err != nil {
 		return nil, false, err
 	}
-	if in.MinimumAmount > 0 {
+	if parsed.minimumAmount > 0 {
 		lines := runningLines(running)
-		lines.overdraft = min(lines.overdraft, in.OverdraftAmount)
+		lines.overdraft = min(lines.overdraft, parsed.overdraftAmount)
 		if len(running) == 0 {
-			lines.overdraft = in.OverdraftAmount
+			lines.overdraft = parsed.overdraftAmount
 		}
 		floor, _, err := txSvc.capacityFloor(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), lines.overdraft)
 		if err != nil {
 			return nil, false, err
 		}
-		if satSub(bal.Available(), floor) < in.MinimumAmount {
+		if satSub(bal.Available(), floor) < parsed.minimumAmount {
 			return nil, false, ErrInsufficientCredits
 		}
 	}
@@ -160,15 +205,15 @@ func (s *Service) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, in bi
 	}
 	row, err := q.InsertRunningCharge(ctx, gen.InsertRunningChargeParams{
 		MerchantID: merchantID.UUID(), Reference: in.Reference, CustomerID: customer.UUID(), Currency: string(in.Currency),
-		RatePerHour: in.RatePerHour, OverdraftAmount: in.OverdraftAmount,
-		Resource: resource, StartedAt: startedAt, Now: now,
+		RatePerHour: parsed.ratePerHour, OverdraftAmount: parsed.overdraftAmount,
+		Resource: resource, StartedAt: parsed.startedAt, Now: now,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Another customer's start took the reference under its own lock.
 		if existing, err = q.GetRunningChargeByReference(ctx, byReference); err != nil {
 			return nil, false, err
 		}
-		return replayRunningChargeStart(existing, in, now)
+		return replayRunningChargeStart(registry, existing, in, parsed, now)
 	}
 	if err != nil {
 		return nil, false, err
@@ -182,7 +227,7 @@ func (s *Service) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, in bi
 	if err := db.MarkBalanceChanged(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency)); err != nil {
 		return nil, false, err
 	}
-	charge, err = runningChargeFromRow(row, now)
+	charge, err = runningChargeFromRow(registry, row, now)
 	return charge, true, err
 }
 
@@ -204,11 +249,12 @@ func queueRunningCharge(ctx context.Context, q *gen.Queries, merchantID, custome
 
 // replayRunningChargeStart answers a repeated start with the charge as it
 // stands, or refuses a changed term. The minimum is a gate, not a term.
-func replayRunningChargeStart(row gen.BillingRunningCharge, in billing.StartRunningChargeParams, now time.Time) (*billing.RunningCharge, bool, error) {
+func replayRunningChargeStart(reg currency.Registry, row gen.BillingRunningCharge, in billing.StartUsageSessionParams, parsed parsedRunningChargeStart, now time.Time) (*billing.UsageSession, bool, error) {
 	resource := ""
 	if row.Resource != nil {
 		resource = *row.Resource
 	}
+	w := moneyutil.Wire{Reg: reg}
 	checks := []struct {
 		field              string
 		same               bool
@@ -216,17 +262,20 @@ func replayRunningChargeStart(row gen.BillingRunningCharge, in billing.StartRunn
 	}{
 		{"customer_id", row.CustomerID == in.CustomerID.UUID(), row.CustomerID, in.CustomerID},
 		{"currency", row.Currency == string(in.Currency), row.Currency, in.Currency},
-		{"rate_per_hour", row.RatePerHour == in.RatePerHour, row.RatePerHour, in.RatePerHour},
-		{"overdraft_amount", row.OverdraftAmount == in.OverdraftAmount, row.OverdraftAmount, in.OverdraftAmount},
+		{"rate_per_hour", row.RatePerHour == parsed.ratePerHour, w.Amount(row.RatePerHour, row.Currency), in.RatePerHour},
+		{"overdraft_amount", row.OverdraftAmount == parsed.overdraftAmount, w.Amount(row.OverdraftAmount, row.Currency), w.Amount(parsed.overdraftAmount, string(in.Currency))},
 		{"resource", resource == in.Resource, resource, in.Resource},
 		{"started_at", in.StartedAt == nil || row.StartedAt.Equal(instant(*in.StartedAt)), row.StartedAt, in.StartedAt},
+	}
+	if w.Err != nil {
+		return nil, false, w.Err
 	}
 	for _, c := range checks {
 		if !c.same {
 			return nil, false, runningChargeTermsChanged(in.Reference, c.field, c.committed, c.retried)
 		}
 	}
-	charge, err := runningChargeFromRow(row, now)
+	charge, err := runningChargeFromRow(reg, row, now)
 	return charge, false, err
 }
 
@@ -234,7 +283,7 @@ func replayRunningChargeStart(row gen.BillingRunningCharge, in billing.StartRunn
 // caller-owned transaction, and posts nothing: what it accrued since its last
 // posting stays in the balance until the next posting takes it. Stopping a
 // stopped charge at the same instant answers it.
-func (s *Service) StopRunningChargeInTx(ctx context.Context, txDB *db.DB, reference string, in billing.StopRunningChargeParams) (*billing.RunningCharge, error) {
+func (s *Service) StopRunningChargeInTx(ctx context.Context, txDB *db.DB, reference string, in billing.StopUsageSessionParams) (*billing.UsageSession, error) {
 	if s == nil || txDB == nil {
 		return nil, fmt.Errorf("running charge requires a bound transaction")
 	}
@@ -261,11 +310,15 @@ func (s *Service) StopRunningChargeInTx(ctx context.Context, txDB *db.DB, refere
 		return nil, err
 	}
 	now := txSvc.now()
+	reg, err := merchantconfig.NewStore(txDB).Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if row.StoppedAt != nil {
 		if in.StoppedAt != nil && !row.StoppedAt.Equal(instant(*in.StoppedAt)) {
 			return nil, runningChargeTermsChanged(reference, "stopped_at", *row.StoppedAt, *in.StoppedAt)
 		}
-		return runningChargeFromRow(row, now)
+		return runningChargeFromRow(reg, row, now)
 	}
 	// A stop naming no instant stops now, or where another replica, its
 	// clock ahead, already posted it through.
@@ -292,7 +345,7 @@ func (s *Service) StopRunningChargeInTx(ctx context.Context, txDB *db.DB, refere
 	if err := db.MarkBalanceChanged(ctx, q, merchantID.UUID(), customer.UUID(), row.Currency); err != nil {
 		return nil, err
 	}
-	return runningChargeFromRow(row, now)
+	return runningChargeFromRow(reg, row, now)
 }
 
 func earlier(a, b time.Time) time.Time {
@@ -310,7 +363,7 @@ func later(a, b time.Time) time.Time {
 }
 
 // GetRunningCharge reads one charge by the host's reference.
-func (s *Service) GetRunningCharge(ctx context.Context, reference string) (*billing.RunningCharge, error) {
+func (s *Service) GetRunningCharge(ctx context.Context, reference string) (*billing.UsageSession, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -318,7 +371,11 @@ func (s *Service) GetRunningCharge(ctx context.Context, reference string) (*bill
 	if err != nil {
 		return nil, err
 	}
-	var out *billing.RunningCharge
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out *billing.UsageSession
 	err = s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		row, err := s.db.Gen(ctx).GetRunningChargeByReference(ctx, gen.GetRunningChargeByReferenceParams{MerchantID: merchantID.UUID(), Reference: reference})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -327,7 +384,7 @@ func (s *Service) GetRunningCharge(ctx context.Context, reference string) (*bill
 		if err != nil {
 			return err
 		}
-		out, err = runningChargeFromRow(row, s.now())
+		out, err = runningChargeFromRow(reg, row, s.now())
 		return err
 	})
 	return out, err
@@ -339,8 +396,8 @@ type runningChargeCursor struct {
 }
 
 // ListRunningCharges pages the merchant's charges, newest first.
-func (s *Service) ListRunningCharges(ctx context.Context, params billing.RunningChargeListParams) (billing.ListPage[billing.RunningCharge], error) {
-	var page billing.ListPage[billing.RunningCharge]
+func (s *Service) ListRunningCharges(ctx context.Context, params billing.UsageSessionListParams) (billing.ListPage[billing.UsageSession], error) {
+	var page billing.ListPage[billing.UsageSession]
 	if s == nil || s.db == nil {
 		return page, fmt.Errorf("money service not initialized")
 	}
@@ -360,13 +417,13 @@ func (s *Service) ListRunningCharges(ctx context.Context, params billing.Running
 	if present {
 		args.AfterID = &after.ID
 	}
-	switch params.State {
+	switch params.Status {
 	case "":
-	case billing.RunningChargeRunning, billing.RunningChargeStopped:
-		running := params.State == billing.RunningChargeRunning
+	case billing.UsageSessionRunning, billing.UsageSessionStopped:
+		running := params.Status == billing.UsageSessionRunning
 		args.Running = &running
 	default:
-		return page, apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, `state must be "running" or "stopped"`).WithParam("state")
+		return page, apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, `status must be "running" or "stopped"`).WithParam("status")
 	}
 	if !params.CustomerID.IsZero() {
 		customer := params.CustomerID.UUID()
@@ -396,15 +453,19 @@ func (s *Service) ListRunningCharges(ctx context.Context, params billing.Running
 	}); err != nil {
 		return page, err
 	}
-	items := make([]billing.RunningCharge, 0, len(rows))
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return page, err
+	}
+	items := make([]billing.UsageSession, 0, len(rows))
 	for _, row := range rows {
-		charge, err := runningChargeFromRow(row, now)
+		charge, err := runningChargeFromRow(reg, row, now)
 		if err != nil {
 			return page, err
 		}
 		items = append(items, *charge)
 	}
-	return pagination.Cut(items, limit, func(c billing.RunningCharge) any { return runningChargeCursor{ID: c.ID.UUID()} }), nil
+	return pagination.Cut(items, limit, func(c billing.UsageSession) any { return runningChargeCursor{ID: c.ID.UUID()} }), nil
 }
 
 // listDepletedCharges walks active candidates until a full page of matches or
@@ -463,28 +524,30 @@ func (s *Service) listDepletedCharges(ctx context.Context, page gen.ListRunningC
 
 // runningChargeFromRow is the charge as of now: a running one has charged its
 // total through now, a stopped one its total through the stop, posted or not.
-func runningChargeFromRow(row gen.BillingRunningCharge, now time.Time) (*billing.RunningCharge, error) {
-	out := &billing.RunningCharge{
-		ID: billing.RunningChargeID(row.ID), Reference: row.Reference, CustomerID: billing.CustomerID(row.CustomerID),
-		Currency: catalog.Currency(row.Currency), RatePerHour: row.RatePerHour, State: billing.RunningChargeRunning,
-		StartedAt: row.StartedAt, ChargedAmount: row.PostedAmount, PostedAmount: row.PostedAmount, AsOf: now,
-		OverdraftAmount: row.OverdraftAmount, Resource: row.Resource,
+func runningChargeFromRow(reg currency.Registry, row gen.BillingRunningCharge, now time.Time) (*billing.UsageSession, error) {
+	w := moneyutil.Wire{Reg: reg}
+	out := &billing.UsageSession{
+		ID: billing.UsageSessionID(row.ID), Reference: row.Reference, CustomerID: billing.CustomerID(row.CustomerID),
+		Currency: catalog.Currency(row.Currency), RatePerHour: w.Amount(row.RatePerHour, row.Currency), Status: billing.UsageSessionRunning,
+		StartedAt: row.StartedAt, PostedAmount: w.Amount(row.PostedAmount, row.Currency), AsOf: now,
+		OverdraftAmount: w.Amount(row.OverdraftAmount, row.Currency), Resource: row.Resource,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
+	through := now
 	if row.StoppedAt != nil {
-		stoppedAt := *row.StoppedAt
-		out.State, out.StoppedAt, out.AsOf = billing.RunningChargeStopped, &stoppedAt, stoppedAt
-		total, err := RunningChargeTotal(row.RatePerHour, row.StartedAt, stoppedAt)
-		out.ChargedAmount = total
-		return out, err
+		through = *row.StoppedAt
+		out.Status, out.StoppedAt, out.AsOf = billing.UsageSessionStopped, &through, through
 	}
-	total, err := RunningChargeTotal(row.RatePerHour, row.StartedAt, now)
+	total, err := RunningChargeTotal(row.RatePerHour, row.StartedAt, through)
 	if err != nil {
 		return nil, err
 	}
-	// A posting may run ahead of now by the clock skew a host's instant is allowed.
-	out.ChargedAmount = max(total, row.PostedAmount)
-	return out, nil
+	if row.StoppedAt == nil {
+		// A posting may run ahead of now by the clock skew a host's instant is allowed.
+		total = max(total, row.PostedAmount)
+	}
+	out.ChargedAmount = w.Amount(total, row.Currency)
+	return out, w.Err
 }
 
 // runningChargeLines are the lines a customer's running charges draw on its
@@ -528,15 +591,25 @@ func (s *Service) capacityFloor(ctx context.Context, q *gen.Queries, merchantID,
 // PublicWallet is bal as a customer's wallet in one currency: its pending
 // usage and what its running charges accrued, the rate they draw it at and
 // when its capacity reaches zero, with what it owes there (nil in a merchant's
-// unit). It reads through s's own connection.
-func (s *Service) PublicWallet(ctx context.Context, bal *models.MoneyBalance, receivable *billing.Receivable) (*billing.Wallet, error) {
+// unit). unissued, what credit allowances owe the customer and have not
+// issued, counts in its balance and what is available. It reads through s's
+// own connection.
+func (s *Service) PublicWallet(ctx context.Context, bal *models.MoneyBalance, receivable *billing.Receivable, unissued int64) (*billing.CreditBalance, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
-	out := &billing.Wallet{
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w := moneyutil.Wire{Reg: reg}
+	out := &billing.CreditBalance{
 		CustomerID: billing.CustomerID(bal.CustomerID), Currency: catalog.Currency(bal.Currency),
-		Balance: bal.Balance, PendingAmount: bal.Pending, AccruedAmount: bal.Accrued,
-		AvailableAmount: bal.Available(), AsOf: bal.AsOf, Receivable: receivable,
+		Balance: w.Amount(satAdd(bal.Balance, unissued), bal.Currency), OverdraftAmount: w.Amount(bal.Overdraft, bal.Currency), PendingAmount: w.Amount(bal.Pending, bal.Currency), AccruedAmount: w.Amount(bal.Accrued, bal.Currency),
+		AvailableAmount: w.Amount(satAdd(bal.Available(), unissued), bal.Currency), AccrualRatePerHour: w.Amount(0, bal.Currency), AsOf: bal.AsOf, Receivable: receivable,
+	}
+	if w.Err != nil {
+		return nil, w.Err
 	}
 	q := s.db.Gen(ctx)
 	charges, err := runningCharges(ctx, q, bal)
@@ -547,6 +620,6 @@ func (s *Service) PublicWallet(ctx context.Context, bal *models.MoneyBalance, re
 	if err != nil {
 		return out, err
 	}
-	out.AccrualRatePerHour, out.DepletesAt = view.accrualRate, view.exactAt(view.floor)
-	return out, nil
+	out.AccrualRatePerHour, out.DepletesAt = w.Amount(view.accrualRate, bal.Currency), view.exactAt(view.floor)
+	return out, w.Err
 }

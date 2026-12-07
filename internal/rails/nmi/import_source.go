@@ -74,6 +74,7 @@ type importSource struct {
 }
 
 func (s *importSource) Roster(ctx context.Context) ([]rails.ImportRecord, error) {
+	ctx = nmiint.Bulk(ctx)
 	var out []rails.ImportRecord
 	now := time.Now().UTC() //openrails:clock default when no clock is supplied
 	if s.now != nil {
@@ -101,35 +102,44 @@ func (s *importSource) Roster(ctx context.Context) ([]rails.ImportRecord, error)
 		}
 		seen[next], cursor = true, next
 	}
-	report, err := s.client.RecurringReport(ctx)
+	subs, err := readNMIRoster(ctx, s.client)
 	if err != nil {
-		return nil, fmt.Errorf("nmi recurring report: %w", err)
+		return nil, fmt.Errorf("nmi subscriptions: %w", err)
 	}
-	rows := make(map[string]nmiint.RecurringReportRow, len(report))
-	for _, r := range report {
-		rows[strings.TrimSpace(r.SubscriptionID)] = r
+	subIDs := make([]string, 0, len(subs))
+	for _, sub := range subs {
+		if id := strings.TrimSpace(sub.ID); id != "" {
+			subIDs = append(subIDs, id)
+		}
 	}
-	cursor, seen = "", map[string]bool{}
-	for {
-		page, err := s.client.ListSubscriptionsPage(ctx, cursor, importPageSize)
+	// Enrich live subscriptions with orderid/ponumber/email/name from
+	// report_type=recurring in bounded chunks rather than an unbounded full
+	// recurring report dump.
+	rows := make(map[string]nmiint.RecurringReportRow, len(subIDs))
+	for i := 0; i < len(subIDs); i += nmiint.MaxQueryIDs {
+		chunk := subIDs[i:min(i+nmiint.MaxQueryIDs, len(subIDs))]
+		schedules, err := s.client.ReadSchedules(ctx, chunk)
 		if err != nil {
-			return nil, fmt.Errorf("nmi subscriptions: %w", err)
+			return nil, fmt.Errorf("nmi recurring report: %w", err)
 		}
-		for _, sub := range page.Subscriptions {
-			rec, err := s.subscription(sub, rows[strings.TrimSpace(sub.ID)], now)
-			if err != nil {
-				return nil, err
+		for id, rec := range schedules {
+			rows[id] = nmiint.RecurringReportRow{
+				SubscriptionID: rec.SubscriptionID,
+				OrderID:        rec.OrderID,
+				PONumber:       rec.PONumber,
+				Email:          rec.Email,
+				FirstName:      rec.FirstName,
+				LastName:       rec.LastName,
+				PlanID:         rec.PlanID,
 			}
-			out = append(out, rec)
 		}
-		if !page.HasMore {
-			break
+	}
+	for _, sub := range subs {
+		rec, err := s.subscription(sub, rows[strings.TrimSpace(sub.ID)], now)
+		if err != nil {
+			return nil, err
 		}
-		next := string(page.NextCursor)
-		if seen[next] {
-			return nil, fmt.Errorf("nmi subscriptions: pagination repeated cursor %s", next)
-		}
-		seen[next], cursor = true, next
+		out = append(out, rec)
 	}
 	return out, nil
 }
@@ -214,6 +224,7 @@ func (s *importSource) subscription(sub nmiint.V5Subscription, row nmiint.Recurr
 // selects them: one settled, refunded or voided later is read in a later
 // window, and the last reads through now, keeping what predates the pull.
 func (s *importSource) History(ctx context.Context, since, until time.Time, last bool) ([]rails.ImportRecord, error) {
+	ctx = nmiint.Bulk(ctx)
 	through := until
 	if last {
 		through = time.Time{}

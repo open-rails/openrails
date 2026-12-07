@@ -23,6 +23,10 @@ const TypePriceMigrationPush = "price_migration_push"
 // the new amount though the subscription was not moved yet.
 const pushSentKey = "push_sent_at"
 
+// scheduleTaggedKey marks a Stripe push whose schedule carries its move's
+// key: a cancel releases only such a schedule and lists any other.
+const scheduleTaggedKey = "schedule_tagged"
+
 // PriceMigrationPushPayload is the stored payload; the subscription is the
 // intent's.
 type PriceMigrationPushPayload struct {
@@ -62,7 +66,11 @@ func (h *PriceMigrationPushHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
-func (h *PriceMigrationPushHandler) move(intent gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
+// PrunePolicy keeps a succeeded push's evidence: a cancel reads its
+// schedule_tagged.
+func (h *PriceMigrationPushHandler) PrunePolicy() (bool, bool) { return false, true }
+
+func (h *PriceMigrationPushHandler) move(intent gen.BillingAction) (uuid.UUID, uuid.UUID, error) {
 	var p PriceMigrationPushPayload
 	if err := json.Unmarshal(intent.Payload, &p); err != nil || p.PriceMigrationID == uuid.Nil || intent.SubscriptionID == nil {
 		return uuid.Nil, uuid.Nil, errors.New("price migration push names no move")
@@ -72,7 +80,7 @@ func (h *PriceMigrationPushHandler) move(intent gen.BillingProviderIntent) (uuid
 
 // CheckRelevance: a canceled migration, or a subscriber gone from its
 // prices, needs no push.
-func (h *PriceMigrationPushHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
+func (h *PriceMigrationPushHandler) CheckRelevance(ctx context.Context, intent gen.BillingAction) (Relevance, error) {
 	migration, subscription, err := h.move(intent)
 	if err != nil {
 		return SupersededBy(err.Error()), nil
@@ -90,7 +98,7 @@ func (h *PriceMigrationPushHandler) CheckRelevance(ctx context.Context, intent g
 	return StillRelevant(), nil
 }
 
-func (h *PriceMigrationPushHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *PriceMigrationPushHandler) Execute(ctx context.Context, intent gen.BillingAction) Outcome {
 	if h.Migrations == nil {
 		return Parked("price migrations are not wired")
 	}
@@ -107,8 +115,13 @@ func (h *PriceMigrationPushHandler) Execute(ctx context.Context, intent gen.Bill
 			return Parked("the NMI schedule waits for " + owner)
 		}
 	}
-	push, err := h.Migrations.PushMove(ctx, migration, subscription, func(ctx context.Context, at time.Time) error {
-		_, err := NewStore(h.DB).RecordProgressIfAbsent(ctx, intent.ID, pushSentKey, at.UTC().Format(time.RFC3339Nano))
+	tags := intent.Rail == string(models.RailStripe)
+	push, err := h.Migrations.PushMove(ctx, migration, subscription, func(ctx context.Context, d *db.DB, at time.Time) error {
+		store := NewStore(d)
+		if _, err := store.RecordProgressIfAbsent(ctx, intent.ID, pushSentKey, at.UTC().Format(time.RFC3339Nano)); err != nil || !tags {
+			return err
+		}
+		_, err := store.RecordProgressIfAbsent(ctx, intent.ID, scheduleTaggedKey, true)
 		return err
 	})
 	switch {
@@ -122,7 +135,11 @@ func (h *PriceMigrationPushHandler) Execute(ctx context.Context, intent gen.Bill
 	case push.Blocked != "":
 		return Terminal(push.Blocked)
 	}
-	return Succeeded(map[string]any{"resolution": push.Resolution})
+	evidence := map[string]any{"resolution": push.Resolution}
+	if tags {
+		evidence[scheduleTaggedKey] = true
+	}
+	return Succeeded(evidence)
 }
 
 // scheduleOwner is what else writes the subscription's NMI schedule now: a
@@ -160,6 +177,6 @@ func (h *PriceMigrationPushHandler) scheduleOwner(ctx context.Context, push, sub
 }
 
 // Verify: Execute never answers ambiguous; a push is retried.
-func (h *PriceMigrationPushHandler) Verify(context.Context, gen.BillingProviderIntent) Outcome {
+func (h *PriceMigrationPushHandler) Verify(context.Context, gen.BillingAction) Outcome {
 	return Retryable("a price migration push is retried, never verified")
 }

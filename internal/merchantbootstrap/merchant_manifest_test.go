@@ -41,11 +41,24 @@ merchants:
 	}, manifest.Ignored[""])
 	require.Equal(t, map[string]string{
 		"merchants.acme.slug":          "the entry's key is its slug; ignored",
-		"merchants.acme.card_vault":    "retired: each card PSP names where its new cards go (psps.<key>.custodian); ignored",
+		"merchants.acme.card_vault":    "retired: each card PSP names where its new cards go (psps.<key>.card_vault); ignored",
 		"merchants.acme.monthly_floor": "unknown field, ignored",
 	}, IgnoredFields("acme", manifest.Ignored["acme"]))
 	// A near miss of a PSP key refuses that PSP's document alone.
 	require.Equal(t, map[string]string{
 		"psps/mobius": `psps.mobius.gatewayid: unknown field; did you mean "gateway_id"?`,
 	}, RefusedDocuments(manifest.Ignored["acme"]))
+}
+
+func TestManifestRefusesRetiredRebillsHeld(t *testing.T) {
+	manifest, err := LoadManifest([]byte(`version: 1
+merchants:
+  acme:
+    display_name: Acme
+    rebills_held: true
+`), CheckManifestDeclaration)
+	require.NoError(t, err)
+	refused := RefusedDocuments(manifest.Ignored["acme"])
+	require.Contains(t, refused["merchant"], "rebills_held")
+	require.Contains(t, refused["merchant"], "openrails merchant writes limited")
 }

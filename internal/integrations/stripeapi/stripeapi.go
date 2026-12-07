@@ -2,6 +2,7 @@ package stripeapi
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,9 +43,10 @@ const APIVersion = "2026-06-24.dahlia"
 // request names no merchant, when its merchant's write posture is readonly or
 // when their key's posture is not proven, and pins the API version on every request.
 type guardTransport struct {
-	base     http.RoundTripper
-	readOnly bool
-	postures controls.Reader
+	base          http.RoundTripper
+	readOnly      bool
+	postures      controls.Reader
+	clientTimeout time.Duration
 	// fixture marks an injected fake transport.
 	fixture bool
 }
@@ -76,13 +78,58 @@ func (t *guardTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if mutating {
 		req = tagBook(req)
 	}
-	resp, err := t.transport().RoundTrip(req)
-	if err == nil && t.gated(req) {
-		if refusal := refused(req, resp); refusal != nil {
-			return nil, refusal
-		}
+	pace := pacerForRequest(req)
+	bulk := !mutating && isBulk(req.Context())
+	attempts := 1
+	if !mutating {
+		attempts = readAttempts
 	}
-	return resp, err
+	for attempt := range attempts {
+		attemptReq := req
+		if attempts > 1 {
+			attemptReq = req.Clone(req.Context())
+		}
+		resp, err := t.roundTripAttempt(pace, attemptReq, mutating, bulk)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			until, _ := pace.limited(req.Context(), resp.Header)
+			if !mutating {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+				_ = resp.Body.Close()
+				if attempt == attempts-1 {
+					return nil, &Backoff{Until: until, Cause: "stripe rate limit retries exhausted"}
+				}
+				limit := pace.waitLimit(req.Context(), false, t.clientTimeout)
+				if until.After(limit) {
+					return nil, &Backoff{Until: until, Cause: "stripe rate limit Retry-After exceeds wait limit"}
+				}
+				if err := sleepUntil(req.Context(), until); err != nil {
+					return nil, errors.Join(ErrRateLimited, err)
+				}
+				continue
+			}
+			return resp, nil
+		}
+		pace.answered()
+		if t.gated(req) {
+			if refusal := refused(req, resp); refusal != nil {
+				return nil, refusal
+			}
+		}
+		return resp, nil
+	}
+	return nil, ErrRateLimited
+}
+
+func (t *guardTransport) roundTripAttempt(pace *accountPacer, req *http.Request, mutating, bulk bool) (*http.Response, error) {
+	release, err := pace.admit(req.Context(), mutating, bulk, t.clientTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return t.transport().RoundTrip(req)
 }
 
 func (t *guardTransport) transport() http.RoundTripper {
@@ -180,7 +227,7 @@ func (f *Factory) newClient(readOnly bool, timeout time.Duration) *http.Client {
 	}
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: &guardTransport{readOnly: readOnly, postures: postures, fixture: fixture, base: base},
+		Transport: &guardTransport{readOnly: readOnly, postures: postures, clientTimeout: timeout, fixture: fixture, base: base},
 	}
 }
 

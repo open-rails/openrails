@@ -22,8 +22,8 @@ const TypeNMIVaultDiscard = "nmi_vault_discard"
 // subscription stopped at its provider, a vaulted card deleted, money
 // refunded. The destructive-action breaker holds each at execution while its
 // scope is tripped, and counts one no admitted action spent for.
-// billing.provider_intents.irreversible is a generated column mirroring this
-// set and indexed by provider_intents_irreversible_idx.
+// billing.actions.irreversible is a generated column mirroring this
+// set and indexed by actions_irreversible_idx.
 var irreversibleIntentTypes = []string{
 	TypeMethodDelete,
 	TypeNMIVaultDiscard,
@@ -46,20 +46,22 @@ func BreakerOperations() destructive.ProviderOperations {
 }
 
 // armedIntentTypes are the intent types the merchant's destructive arming
-// can hold: the deletes convergence and operators queue. Stripe cancels use
-// reversible cancel_at_period_end when active/trialing and are excluded by
-// isArmedIntent.
+// can hold: the deletes, local endings and reconcile retractions convergence
+// and operators queue. Stripe cancels use reversible cancel_at_period_end while
+// active and are excluded by isArmedIntent.
 var armedIntentTypes = map[string]struct{}{
-	TypeProviderCancel: {},
-	TypeMethodDelete:   {},
+	TypeProviderCancel:  {},
+	TypeMethodDelete:    {},
+	TypeSubscriptionEnd: {},
+	TypeReconcileApply:  {},
 }
 
 // isArmedIntent reports whether the merchant's destructive arming applies to
-// in. Stripe provider cancels are reversible when active/trialing and do not
-// wait on destructive arming.
-func isArmedIntent(in gen.BillingProviderIntent) bool {
+// in. Stripe provider cancels are reversible while active and do not wait on
+// destructive arming.
+func isArmedIntent(in gen.BillingAction) bool {
 	switch in.IntentType {
-	case TypeMethodDelete:
+	case TypeMethodDelete, TypeSubscriptionEnd, TypeReconcileApply:
 		return true
 	case TypeProviderCancel:
 		return in.Rail != string(models.RailStripe)
@@ -82,13 +84,13 @@ func ArmedIntentTypes() []string {
 // was asked for: a command's (its admitted action) or a customer's own
 // cancel or card removal. Any other write is its own action, counted once
 // sent.
-func spentAtAdmission(in gen.BillingProviderIntent) bool {
+func spentAtAdmission(in gen.BillingAction) bool {
 	return in.DestructiveActionID != nil || in.Origin == string(OriginUser)
 }
 
 // writeSpend is the breaker's view of an irreversible write at execution. An
 // approved system write is its approver's: they cannot reset a trip it opens.
-func writeSpend(in gen.BillingProviderIntent) destructive.Spend {
+func writeSpend(in gen.BillingAction) destructive.Spend {
 	class := destructive.Actions
 	if in.IntentType == TypeNMIVaultDiscard {
 		class = destructive.DeclineCleanup
@@ -104,7 +106,7 @@ func writeSpend(in gen.BillingProviderIntent) destructive.Spend {
 // approverOf is the person whose approval made a system write theirs, read
 // from approved_by (the history's staff:<invoker key>): issuer|id for a
 // foreign invoker, the deployment's own issuer left unnamed otherwise.
-func approverOf(in gen.BillingProviderIntent) (destructive.Actor, bool) {
+func approverOf(in gen.BillingAction) (destructive.Actor, bool) {
 	if in.ApprovedBy == nil {
 		return destructive.Actor{}, false
 	}
@@ -120,7 +122,7 @@ func approverOf(in gen.BillingProviderIntent) (destructive.Actor, bool) {
 
 // isChargebackStop is the NMI delete of a schedule whose charge a provider's
 // notice charged back (payment protection, NMIDeletePayload.Chargeback).
-func isChargebackStop(in gen.BillingProviderIntent) bool {
+func isChargebackStop(in gen.BillingAction) bool {
 	if in.Origin != string(OriginProvider) || in.IntentType != TypeProviderCancel || in.Rail != string(models.RailNMI) || in.SubscriptionID == nil {
 		return false
 	}
@@ -130,7 +132,7 @@ func isChargebackStop(in gen.BillingProviderIntent) bool {
 
 // These rows are emitted by customer cancellation admission. Their handler
 // still rechecks the captured subscription, account ownership and relevance.
-func isAcceptedCustomerCancel(in gen.BillingProviderIntent) bool {
+func isAcceptedCustomerCancel(in gen.BillingAction) bool {
 	if in.Origin != string(OriginUser) || in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.SubscriptionID == nil || *in.SubscriptionID == uuid.Nil || in.PspID == nil || *in.PspID == uuid.Nil || in.Actor == nil {
 		return false
 	}
@@ -144,13 +146,17 @@ func isAcceptedCustomerCancel(in gen.BillingProviderIntent) bool {
 // the claim holding attempt goes to the provider: the breaker counts it from
 // then. A claim that lost the intent, or whose attempt is already marked,
 // marks nothing.
-func (s *Store) MarkSent(ctx context.Context, merchantID, id uuid.UUID, attempt int32) error {
-	rows, err := s.db.Gen(ctx).MarkProviderIntentSent(ctx, gen.MarkProviderIntentSentParams{MerchantID: merchantID, ID: id, Attempt: attempt})
+func (s *Store) MarkSent(ctx context.Context, in gen.BillingAction) error {
+	token, err := ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return err
+	}
+	rows, err := s.db.Gen(ctx).MarkProviderIntentSent(ctx, gen.MarkProviderIntentSentParams{MerchantID: in.MerchantID, ID: in.ID, Attempt: in.Attempts, ClaimToken: token})
 	if err != nil {
 		return err
 	}
 	if rows != 1 {
-		return fmt.Errorf("intents: attempt %d of %s is no longer in flight", attempt, id)
+		return fmt.Errorf("intents: attempt %d of %s is no longer in flight: %w", in.Attempts, in.ID, ErrClaimLost)
 	}
 	return nil
 }

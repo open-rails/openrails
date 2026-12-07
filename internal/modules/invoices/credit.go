@@ -55,7 +55,7 @@ func fundCreditLine(ctx context.Context, d *db.DB, line gen.BillingInvoiceLine, 
 	expires := now.AddDate(0, 0, credit.ExpiresAfterDays)
 	_, err = fundPurchasedCredit(ctx, d, clock, purchasedCreditParams{
 		CustomerID: billing.CustomerID(line.CustomerID), PaymentID: paymentID, ProductID: models.DerefUUID(line.ProductID), InvoiceLineID: line.ID,
-		Amount: credit.Amount * quantity, PaidAmount: line.Amount, Currency: credit.Currency, StartsAt: now, ExpiresAt: &expires,
+		Amount: credit.Amount * quantity, PaidAmount: line.Amount - line.DiscountAmount - line.TaxInclusiveAmount, Currency: credit.Currency, StartsAt: now, ExpiresAt: &expires,
 		Description: line.Description,
 	})
 	return err
@@ -103,15 +103,16 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		if err != nil {
 			return fmt.Errorf("load credit funding payment: %w", err)
 		}
-		// A grant is of a merchant's unit its payment bought.
-		if payment.CustomerID != p.CustomerID.UUID() || !currency.IsUnitCode(p.Currency) || payment.ReversalKind != nil {
+		// A grant is of a merchant's unit, or of the currency its payment was
+		// in.
+		if payment.CustomerID != p.CustomerID.UUID() || payment.ReversalKind != nil || (!currency.IsUnitCode(p.Currency) && p.Currency != payment.Currency) {
 			return fmt.Errorf("credit funding does not match its charge")
 		}
 		line, err := q.GetInvoiceLine(ctx, gen.GetInvoiceLineParams{MerchantID: mid.UUID(), ID: p.InvoiceLineID})
 		if err != nil {
 			return fmt.Errorf("load credit invoice line: %w", err)
 		}
-		if payment.InvoiceID == nil || line.InvoiceID != *payment.InvoiceID || line.ProductID == nil || *line.ProductID != p.ProductID || line.Amount != p.PaidAmount {
+		if payment.InvoiceID == nil || line.InvoiceID != *payment.InvoiceID || line.ProductID == nil || *line.ProductID != p.ProductID || line.Amount-line.DiscountAmount != p.PaidAmount {
 			return fmt.Errorf("credit funding does not match its invoice line")
 		}
 		existing, err := q.GetPurchasedWalletGrant(ctx, gen.GetPurchasedWalletGrantParams{MerchantID: mid.UUID(), PaymentID: p.PaymentID})
@@ -128,7 +129,11 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		if held > math.MaxInt64-p.Amount {
 			return fmt.Errorf("credit purchase would overflow balance")
 		}
+		// A recurring price's line delivers its cycle's credit.
 		funding := ledger.Purchase
+		if line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil {
+			funding = ledger.Recurring
+		}
 		var description *string
 		if p.Description != "" {
 			description = &p.Description

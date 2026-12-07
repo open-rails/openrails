@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -25,10 +26,10 @@ import (
 type EffectOptions struct {
 	// RevokeReason labels ended access; empty derives it from the cancel type.
 	RevokeReason models.AccessRevokeReason
-	// EndedReason is the premium_ended notice's reason.
-	EndedReason PremiumEndReason
+	// EndedReason is the subscription_ended notice's reason.
+	EndedReason SubscriptionEndReason
 	// Notice is the base data of every customer notice.
-	Notice billing.NotificationData
+	Notice models.NotificationData
 }
 
 // ApplyEffects carries out a transition's effects in the caller's transaction,
@@ -62,7 +63,20 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 			if err := ents.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, from, models.AccessRevokeSuperseded, models.AccessSourceGrace); err != nil {
 				return nil, fmt.Errorf("end superseded renewal grace %s: %w", sub.ID, err)
 			}
-			if _, err := ents.PushAccess(ctx, subscriptionAccessFrom(sub, start, &e.End)); err != nil {
+			liveItems, err := d.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
+				MerchantID:     sub.MerchantID,
+				SubscriptionID: sub.ID,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("load live subscription items %s: %w", sub.ID, err)
+			}
+			if len(liveItems) > 0 {
+				for _, item := range liveItems {
+					if _, err := ents.PushAccess(ctx, itemAccessFrom(sub, item, start, &e.End)); err != nil {
+						return nil, fmt.Errorf("grant period %s item %s: %w", sub.ID, item.ID, err)
+					}
+				}
+			} else if _, err := ents.PushAccess(ctx, subscriptionAccessFrom(sub, start, &e.End)); err != nil {
 				return nil, fmt.Errorf("grant period %s: %w", sub.ID, err)
 			}
 			if err := pushRenewalGrace(ctx, d, ents, sub, start, e.End); err != nil {
@@ -196,8 +210,15 @@ func NoticeOf(sub *models.Subscription, kind lifecycle.NoticeKind, granted *life
 	if data.Rail == "" {
 		data.Rail, data.RailSubscriptionID = billing.Rail(sub.Rail), sub.RailSubscriptionID
 	}
-	if kind == lifecycle.NoticeEnded && opts.EndedReason != "" {
+	if (kind == lifecycle.NoticeEnded || kind == lifecycle.NoticeCanceled) && opts.EndedReason != "" {
 		data.Reason = string(opts.EndedReason)
+	}
+	if kind == lifecycle.NoticeCanceled {
+		data.AccessEnded = false
+		if sub.CurrentPeriodEndsAt != nil {
+			at := sub.CurrentPeriodEndsAt.UTC()
+			data.EndedAt = &at
+		}
 	}
 	if kind == lifecycle.NoticePaymentFailed && data.RetryStatus == "" {
 		recovery := subscriptionFailureNotice(sub, collection.Case{}, &FailMembershipParams{}, false)

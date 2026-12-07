@@ -69,8 +69,8 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
-  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
-LEFT JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
+LEFT JOIN billing.actions i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid
 GROUP BY 1, 2, 3, 4, 5, 6
@@ -234,7 +234,7 @@ func (q *Queries) GetPriceMigration(ctx context.Context, arg GetPriceMigrationPa
 
 const getPushedMigrationForPrice = `-- name: GetPushedMigrationForPrice :one
 SELECT (i.payload->>'price_migration_id')::uuid AS price_migration_id
-FROM billing.provider_intents i
+FROM billing.actions i
 WHERE i.merchant_id = $1::uuid AND i.subscription_id = $2::uuid
   AND i.intent_type = 'price_migration_push' AND i.status = 'succeeded' AND i.price_id = $3::uuid
 ORDER BY i.created_at DESC
@@ -353,12 +353,12 @@ func (q *Queries) ListLiveProductMigrations(ctx context.Context, arg ListLivePro
 }
 
 const listMigrationNoticeCohort = `-- name: ListMigrationNoticeCohort :many
-SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt FROM billing.price_migrations m
+SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
-  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid AND m.canceled_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > $3::uuid
 ORDER BY s.id
@@ -437,6 +437,8 @@ func (q *Queries) ListMigrationNoticeCohort(ctx context.Context, arg ListMigrati
 			&i.PendingEffectiveAt,
 			&i.PendingAt,
 			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -449,17 +451,17 @@ func (q *Queries) ListMigrationNoticeCohort(ctx context.Context, arg ListMigrati
 }
 
 const listMigrationPushesDue = `-- name: ListMigrationPushesDue :many
-SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt FROM billing.price_migrations m
+SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.collection_policy <> 'engine'
   AND s.current_period_ends_at >= greatest(m.effective_at, m.notice_ends_at)
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid AND m.canceled_at IS NULL
-  AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+  AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > $3::uuid
   AND s.pending_price_id IS NULL
-  AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i
+  AND NOT EXISTS (SELECT 1 FROM billing.actions i
                   WHERE i.merchant_id = s.merchant_id AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text)
 ORDER BY s.id
 LIMIT $4::int
@@ -538,10 +540,54 @@ func (q *Queries) ListMigrationPushesDue(ctx context.Context, arg ListMigrationP
 			&i.PendingEffectiveAt,
 			&i.PendingAt,
 			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPriceCohortCredits = `-- name: ListPriceCohortCredits :many
+SELECT DISTINCT l.credit_grant
+FROM billing.subscriptions s
+CROSS JOIN LATERAL (
+    SELECT line.credit_grant FROM billing.invoice_lines line
+    JOIN billing.invoices o ON o.merchant_id = line.merchant_id AND o.id = line.invoice_id
+    WHERE line.merchant_id = s.merchant_id AND line.subscription_id = s.id AND line.product_id = s.product_id AND line.source IS NULL
+    ORDER BY o.created_at DESC, line.position DESC LIMIT 1
+) l
+WHERE s.merchant_id = $1::uuid AND s.price_id = ANY($2::uuid[])
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
+  AND s.collection_policy = 'engine' AND s.rail NOT IN ('ccbill', 'solana')
+`
+
+type ListPriceCohortCreditsParams struct {
+	MerchantID uuid.UUID
+	PriceIds   []uuid.UUID
+}
+
+// The credit promises the prices' subscribers a migration moves carry,
+// distinct: each one's latest invoice line of its product, which its
+// renewals take (GetSubscriptionLastLine).
+func (q *Queries) ListPriceCohortCredits(ctx context.Context, arg ListPriceCohortCreditsParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, listPriceCohortCredits, arg.MerchantID, arg.PriceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var credit_grant []byte
+		if err := rows.Scan(&credit_grant); err != nil {
+			return nil, err
+		}
+		items = append(items, credit_grant)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -743,14 +789,16 @@ func (q *Queries) ListPriceMigrationsPage(ctx context.Context, arg ListPriceMigr
 }
 
 const listPushedStripeMigrationMoves = `-- name: ListPushedStripeMigrationMoves :many
-SELECT s.id FROM billing.price_migrations m
+SELECT s.id, (COALESCE(i.result_evidence, '{}'::jsonb) ? 'schedule_tagged')::boolean AS tagged
+FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
   AND s.rail = 'stripe' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
-JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
-  AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text AND i.status = 'succeeded'
+JOIN billing.actions i ON i.merchant_id = s.merchant_id
+  AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
+  AND (i.status = 'succeeded' OR COALESCE(i.result_evidence, '{}'::jsonb) ? 'push_sent_at')
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid
 ORDER BY s.id
 `
@@ -760,20 +808,26 @@ type ListPushedStripeMigrationMovesParams struct {
 	ID         uuid.UUID
 }
 
-// A rule's Stripe subscribers still on a source whose schedule was planted.
-func (q *Queries) ListPushedStripeMigrationMoves(ctx context.Context, arg ListPushedStripeMigrationMovesParams) ([]uuid.UUID, error) {
+type ListPushedStripeMigrationMovesRow struct {
+	ID     uuid.UUID
+	Tagged bool
+}
+
+// A rule's Stripe subscribers still on a source whose push was sent, and
+// whether the schedule it planted carries the move's key.
+func (q *Queries) ListPushedStripeMigrationMoves(ctx context.Context, arg ListPushedStripeMigrationMovesParams) ([]ListPushedStripeMigrationMovesRow, error) {
 	rows, err := q.db.Query(ctx, listPushedStripeMigrationMoves, arg.MerchantID, arg.ID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ListPushedStripeMigrationMovesRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i ListPushedStripeMigrationMovesRow
+		if err := rows.Scan(&i.ID, &i.Tagged); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -788,10 +842,10 @@ JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
 JOIN billing.price_migrations m ON m.merchant_id = s.merchant_id AND m.canceled_at IS NULL AND m.created_at >= s.created_at
   AND (m.from_price_id = p.id
        OR (m.from_product_id = p.product_id AND m.from_price_key = p.key AND m.to_price_id <> p.id AND m.created_at >= p.created_at))
-LEFT JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
+LEFT JOIN billing.actions i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
 WHERE s.merchant_id = $1::uuid AND s.id = ANY($2::uuid[])
-  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
 `
 
 type ListSubscriptionMigrationsParams struct {
@@ -841,6 +895,26 @@ func (q *Queries) ListSubscriptionMigrations(ctx context.Context, arg ListSubscr
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockLivePriceMigration = `-- name: LockLivePriceMigration :one
+SELECT id FROM billing.price_migrations
+WHERE merchant_id = $1::uuid AND id = $2::uuid AND canceled_at IS NULL
+FOR SHARE
+`
+
+type LockLivePriceMigrationParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A live migration, share-locked while a push records that it is sending:
+// a cancel waits for that record, or the push finds it canceled.
+func (q *Queries) LockLivePriceMigration(ctx context.Context, arg LockLivePriceMigrationParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockLivePriceMigration, arg.MerchantID, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockMigrationProduct = `-- name: LockMigrationProduct :one
@@ -908,7 +982,7 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
-  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail IN ('ccbill', 'solana')
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL AND s.rail IN ('ccbill', 'solana')
 WHERE m.merchant_id = $5::uuid AND m.id = $6::uuid
 ON CONFLICT (merchant_id, price_migration_id, subscription_id) WHERE kind = 'price_migration_blocked' DO NOTHING
 `

@@ -85,7 +85,7 @@ func (n *nmiEnds) importBob(t *testing.T) (*billing.Subscription, string) {
 func (n *nmiEnds) rebills(t *testing.T, id billing.SubscriptionID) int {
 	t.Helper()
 	var count int
-	require.NoError(t, n.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{n.a.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, n.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{n.a.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'manual_rebill'", n.a.alpha.MerchantID().UUID(), id.UUID()).Scan(&count))
 	return count
 }
@@ -251,7 +251,7 @@ func TestResumedCollection(t *testing.T) {
 		require.Nil(t, paid.ScheduledChange, "the paid retry applied the change")
 		require.Equal(t, 1, n.intents(t, "manual_rebill", "succeeded"))
 		var quoted int
-		require.NoError(t, n.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(n.a.world, "provider_intents")+
+		require.NoError(t, n.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(n.a.world, "actions")+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'manual_rebill' AND payload->'renewal' ? 'scheduled_change_at'", mid, id).Scan(&quoted))
 		require.Equal(t, 2, quoted, "both attempts quoted the change")
 

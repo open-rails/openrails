@@ -13,7 +13,7 @@ import (
 )
 
 const countHeldOperations = `-- name: CountHeldOperations :many
-SELECT intent_type, count(*)::bigint AS operations FROM billing.provider_intents
+SELECT intent_type, count(*)::bigint AS operations FROM billing.actions
 WHERE blocked_by = $1::uuid
 GROUP BY intent_type
 ORDER BY intent_type
@@ -59,7 +59,7 @@ func (q *Queries) CountHeldReads(ctx context.Context, incidentID uuid.UUID) (int
 
 const holdHasWork = `-- name: HoldHasWork :one
 SELECT (EXISTS (
-    SELECT 1 FROM billing.provider_intents WHERE blocked_by = $1::uuid
+    SELECT 1 FROM billing.actions WHERE blocked_by = $1::uuid
 ) OR EXISTS (
     SELECT 1 FROM billing.psp_reads WHERE blocked_by = $1::uuid
 ) OR EXISTS (
@@ -106,7 +106,7 @@ func (q *Queries) HoldResetAt(ctx context.Context, arg HoldResetAtParams) (time.
 }
 
 const listHeldOperations = `-- name: ListHeldOperations :many
-SELECT id FROM billing.provider_intents
+SELECT id FROM billing.actions
 WHERE merchant_id = $1::uuid AND blocked_by = $2::uuid
 ORDER BY id
 LIMIT $3::int
@@ -251,7 +251,7 @@ type ListOpenHoldsParams struct {
 	DeploymentTypes []string
 }
 
-// Holds: work parked on a holding incident (provider_intents.blocked_by,
+// Holds: work parked on a holding incident (actions.blocked_by,
 // psp_reads.blocked_by) and the open holding incidents the gate reads
 // (internal/holds).
 // The open holding incidents of the merchant of merchant_types and the
@@ -340,17 +340,17 @@ func (q *Queries) PSPFailingSince(ctx context.Context, arg PSPFailingSinceParams
 
 const releaseHeldOperations = `-- name: ReleaseHeldOperations :many
 WITH batch AS (
-    SELECT merchant_id, id FROM billing.provider_intents
+    SELECT merchant_id, id FROM billing.actions
     WHERE blocked_by = $1::uuid
     ORDER BY merchant_id, id
     LIMIT $2::int
     FOR UPDATE
 )
-UPDATE billing.provider_intents pi
+UPDATE billing.actions pi
 SET blocked_by = NULL, next_attempt_at = LEAST(pi.next_attempt_at, now()), updated_at = now()
 FROM batch
 WHERE pi.merchant_id = batch.merchant_id AND pi.id = batch.id
-RETURNING pi.merchant_id, pi.id
+RETURNING pi.merchant_id, pi.id, now()::timestamptz AS released_at
 `
 
 type ReleaseHeldOperationsParams struct {
@@ -361,10 +361,13 @@ type ReleaseHeldOperationsParams struct {
 type ReleaseHeldOperationsRow struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
+	ReleasedAt time.Time
 }
 
-// CROSS-MERCHANT: a batch of the operations a closed holding incident held,
-// each due now, in creation order, for their wakes.
+// CROSS-MERCHANT: a batch of the actions a closed holding incident held,
+// each unblocked and due now, in creation order, for paced River wave release.
+// next_attempt_at stays in business-clock coordinates (LEAST with now()) so
+// wall-clock River ScheduledAt paces drain without colliding with frozen clocks.
 func (q *Queries) ReleaseHeldOperations(ctx context.Context, arg ReleaseHeldOperationsParams) ([]ReleaseHeldOperationsRow, error) {
 	rows, err := q.db.Query(ctx, releaseHeldOperations, arg.IncidentID, arg.RowLimit)
 	if err != nil {
@@ -374,7 +377,7 @@ func (q *Queries) ReleaseHeldOperations(ctx context.Context, arg ReleaseHeldOper
 	var items []ReleaseHeldOperationsRow
 	for rows.Next() {
 		var i ReleaseHeldOperationsRow
-		if err := rows.Scan(&i.MerchantID, &i.ID); err != nil {
+		if err := rows.Scan(&i.MerchantID, &i.ID, &i.ReleasedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -148,6 +148,22 @@ func Merchant(a Agreement, mandate *Mandate) Context {
 	return Context{Initiator: InitiatorMerchant, Agreement: a, Cites: mandate}
 }
 
+// Collection is the flow of an invoice collection on a saved card. A customer
+// present cites the card's lineage, or stores it when it has none; the
+// merchant needs the customer's unscheduled mandate.
+func Collection(initiator Initiator, mandate *Mandate) (Context, error) {
+	switch initiator {
+	case InitiatorCustomer:
+		return Customer(AgreementCardOnFile, mandate), nil
+	case InitiatorMerchant:
+		if mandate == nil || mandate.Kind != AgreementUnscheduled || strings.TrimSpace(mandate.InitialTransactionID) == "" {
+			return Context{}, errors.New("collection requires the currency's active unscheduled mandate")
+		}
+		return Merchant(AgreementUnscheduled, mandate), nil
+	}
+	return Context{}, errors.New("collection initiation is not established")
+}
+
 // Storing reports whether the charge establishes its agreement's lineage.
 func (c Context) Storing() bool {
 	return c.Initiator == InitiatorCustomer && c.Agreement != AgreementNone && c.Cites == nil

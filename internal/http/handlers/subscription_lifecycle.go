@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -28,12 +30,16 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
+const maxCustomerCancelReasonChars = 500
+
 // CustomerCancelSubscriptionParams is the customer's cancel, at period end.
-// It carries no words of theirs: those are the host's, for User Intelligence.
-// RevokeOnChain (Solana) also asks for the on-chain cancel the customer's
-// wallet signs, answered as a solana_sign_transactions next action; Signature
-// completes it with the signature of the transaction the wallet sent.
+// Reason optionally records a brief customer-provided cancellation reason
+// (at most 500 characters). RevokeOnChain (Solana) also asks for the on-chain
+// cancel the customer's wallet signs, answered as a solana_sign_transactions
+// next action; Signature completes it with the signature of the transaction
+// the wallet sent.
 type CustomerCancelSubscriptionParams struct {
+	Reason        string `json:"reason,omitempty"`
 	RevokeOnChain bool   `json:"revoke_on_chain"`
 	Signature     string `json:"signature"`
 }
@@ -46,6 +52,19 @@ type CustomerCancelSubscriptionParams struct {
 func CancelSubscription(r *httprequest.Request) {
 	var req CustomerCancelSubscriptionParams
 	if !r.BindOptionalJSON(&req) {
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if strings.ContainsRune(reason, 0) {
+		r.APIError(api.Coded(billing.CodeInvalidParam, "reason must not contain NUL bytes").WithParam("reason"))
+		return
+	}
+	if utf8.RuneCountInString(reason) > maxCustomerCancelReasonChars {
+		r.APIError(api.Coded(billing.CodeInvalidParam, "reason must be at most 500 characters").WithParam("reason"))
+		return
+	}
+	if reason != "" && cardguard.ContainsPAN(reason) {
+		r.APIError(api.Coded(billing.CodeInvalidParam, "reason must not contain a card number").WithParam("reason"))
 		return
 	}
 	userID, sub, ok := ownSubscription(r)
@@ -93,12 +112,12 @@ func CancelSubscription(r *httprequest.Request) {
 		next = &billing.NextAction{Type: "solana_sign_transactions", Transactions: []string{prepared.Transaction}}
 	}
 	// A revoke asked after the cancel needs no second cancel.
-	if !req.RevokeOnChain || sub.Status != models.StatusCanceled {
+	if !req.RevokeOnChain || (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) {
 		svc, ok := billingService(r)
 		if !ok {
 			return
 		}
-		if err := svc.CancelSubscriptionForCustomer(ctx, billing.CustomerID(sub.CustomerID), sub, ""); err != nil {
+		if err := svc.CancelSubscriptionForCustomer(ctx, billing.CustomerID(sub.CustomerID), sub, reason); err != nil {
 			writeRefusal(r, err, "failed to cancel subscription")
 			return
 		}
@@ -168,7 +187,7 @@ func resume(r *httprequest.Request, sub *models.Subscription, origin intents.Ori
 	now := r.Clock.Now()
 	if !subscriptions.Resumable(sub, now) {
 		switch {
-		case sub.Status != models.StatusCanceled:
+		case sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd:
 			r.ErrorCode(billing.CodeInvalidParam, "subscription is not canceled")
 		case sub.CancelFinal():
 			r.ErrorCode(billing.CodeInvalidParam, subscriptions.ErrNotResumable.Error())
@@ -404,7 +423,12 @@ func mySubscription(r *httprequest.Request, userID string, id uuid.UUID) (billin
 	if !ok {
 		return billing.Subscription{}, false
 	}
-	one := []billing.Subscription{subscription.View()}
+	view, err := subscription.View()
+	if err != nil {
+		r.InternalError("failed to show the subscription", err)
+		return billing.Subscription{}, false
+	}
+	one := []billing.Subscription{view}
 	if err := svc.SubscriptionMandates(r.Request.Context(), one); err != nil {
 		r.InternalError("failed to read subscription mandates", err)
 		return billing.Subscription{}, false
@@ -418,7 +442,7 @@ func mySubscription(r *httprequest.Request, userID string, id uuid.UUID) (billin
 }
 
 // writeMerchantSubscription answers the subscription as GET
-// /v1/admin/subscriptions/{id} serves it.
+// /v1/subscriptions/{id} serves it.
 func writeMerchantSubscription(r *httprequest.Request, id uuid.UUID) {
 	svc, ok := billingService(r)
 	if !ok {

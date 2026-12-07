@@ -66,6 +66,10 @@ type SignatureInfo struct {
 	// BlockTime is the cluster-reported block time, nil when the node did not
 	// return one (older ledger ranges).
 	BlockTime *time.Time
+	// Memo is the SPL Memo string reported by getSignaturesForAddress, empty
+	// when absent. Solana RPC formats entries as "[<len>] <memo>" (joined with
+	// "; " when a transaction carries multiple memo instructions).
+	Memo string
 }
 
 // GetSignaturesForAddress finds transactions that reference a specific address.
@@ -164,10 +168,74 @@ func (c *RPCClient) signaturesForAddress(ctx context.Context, address, before, u
 			t := sig.BlockTime.Time().UTC()
 			info.BlockTime = &t
 		}
+		if sig.Memo != nil {
+			info.Memo = *sig.Memo
+		}
 		results = append(results, info)
 	}
 
 	return results, nil
+}
+
+// MaxMultipleAccountsBatch is Solana RPC's maximum pubkeys per getMultipleAccounts call.
+const MaxMultipleAccountsBatch = 100
+
+// GetMultipleAccounts returns raw account data for each address in addresses,
+// preserving order, with nil entries for accounts that do not exist. Requests
+// are chunked at MaxMultipleAccountsBatch (100) per RPC call and read at
+// Confirmed commitment (matching GetAccountData). If an endpoint reports JSON-RPC
+// method-not-found (-32601), it falls back cleanly to per-account GetAccountData.
+func (c *RPCClient) GetMultipleAccounts(ctx context.Context, addresses []solanago.PublicKey) ([][]byte, error) {
+	if len(addresses) == 0 {
+		return nil, nil
+	}
+	out := make([][]byte, len(addresses))
+	useSingleFallback := false
+	for start := 0; start < len(addresses); start += MaxMultipleAccountsBatch {
+		end := min(start+MaxMultipleAccountsBatch, len(addresses))
+		chunk := addresses[start:end]
+		if useSingleFallback {
+			for i, addr := range chunk {
+				data, gerr := c.GetAccountData(ctx, addr)
+				if gerr != nil {
+					return nil, gerr
+				}
+				out[start+i] = data
+			}
+			continue
+		}
+		resp, err := c.getMultipleAccountsWithOpts(ctx, chunk, &rpc.GetMultipleAccountsOpts{
+			Commitment: rpc.CommitmentConfirmed,
+			Encoding:   solanago.EncodingBase64,
+		})
+		if err != nil {
+			if isMethodNotFoundError(err) {
+				useSingleFallback = true
+				for i, addr := range chunk {
+					data, gerr := c.GetAccountData(ctx, addr)
+					if gerr != nil {
+						return nil, gerr
+					}
+					out[start+i] = data
+				}
+				continue
+			}
+			return nil, fmt.Errorf("failed to get multiple accounts (batch %d..%d): %w", start, end, err)
+		}
+		if resp == nil || len(resp.Value) != len(chunk) {
+			got := 0
+			if resp != nil {
+				got = len(resp.Value)
+			}
+			return nil, fmt.Errorf("failed to get multiple accounts (batch %d..%d): unexpected result length %d (want %d)", start, end, got, len(chunk))
+		}
+		for i, acc := range resp.Value {
+			if acc != nil && acc.Data != nil {
+				out[start+i] = acc.Data.GetBinary()
+			}
+		}
+	}
+	return out, nil
 }
 
 // ProgramAccountFilter is one memcmp filter for GetProgramAccounts: account
@@ -183,12 +251,15 @@ type ProgramAccount struct {
 	Data    []byte
 }
 
-// GetProgramAccounts lists the accounts owned by program that match every
-// memcmp filter: a bulk point-in-time listing (no slot gating).
-func (c *RPCClient) GetProgramAccounts(ctx context.Context, program solanago.PublicKey, filters []ProgramAccountFilter) ([]ProgramAccount, error) {
+// GetProgramAccountKeys lists the public keys of accounts owned by program that
+// match every memcmp filter, using a zero-length dataSlice so the RPC node
+// filters on-chain without serializing full account payloads over the wire.
+func (c *RPCClient) GetProgramAccountKeys(ctx context.Context, program solanago.PublicKey, filters []ProgramAccountFilter) ([]solanago.PublicKey, error) {
+	zero := uint64(0)
 	opts := &rpc.GetProgramAccountsOpts{
 		Commitment: rpc.CommitmentFinalized,
 		Encoding:   solanago.EncodingBase64,
+		DataSlice:  &rpc.DataSlice{Offset: &zero, Length: &zero},
 	}
 	for _, f := range filters {
 		opts.Filters = append(opts.Filters, rpc.RPCFilter{
@@ -197,15 +268,38 @@ func (c *RPCClient) GetProgramAccounts(ctx context.Context, program solanago.Pub
 	}
 	resp, err := c.getProgramAccountsWithOpts(ctx, program, opts)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get program accounts for %s: %w", program.String(), err)
+		return nil, fmt.Errorf("failed to get program account keys for %s: %w", program.String(), err)
 	}
-	out := make([]ProgramAccount, 0, len(resp))
+	out := make([]solanago.PublicKey, 0, len(resp))
 	for _, acc := range resp {
-		pa := ProgramAccount{Address: acc.Pubkey}
-		if acc.Account != nil && acc.Account.Data != nil {
-			pa.Data = acc.Account.Data.GetBinary()
+		out = append(out, acc.Pubkey)
+	}
+	return out, nil
+}
+
+// GetProgramAccounts lists the accounts owned by program that match every
+// memcmp filter: a bulk point-in-time listing (no slot gating). It fetches
+// matching pubkeys first with a zero-length dataSlice, then batch-fetches
+// account data via chunked getMultipleAccounts calls.
+func (c *RPCClient) GetProgramAccounts(ctx context.Context, program solanago.PublicKey, filters []ProgramAccountFilter) ([]ProgramAccount, error) {
+	keys, err := c.GetProgramAccountKeys(ctx, program, filters)
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return []ProgramAccount{}, nil
+	}
+	datas, err := c.GetMultipleAccounts(ctx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch program account data for %s: %w", program.String(), err)
+	}
+	out := make([]ProgramAccount, 0, len(keys))
+	for i, key := range keys {
+		if datas[i] == nil {
+			// Account closed between finalized key listing and confirmed batch read.
+			continue
 		}
-		out = append(out, pa)
+		out = append(out, ProgramAccount{Address: key, Data: datas[i]})
 	}
 	return out, nil
 }

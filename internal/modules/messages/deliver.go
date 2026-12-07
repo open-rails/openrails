@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -27,13 +28,11 @@ import (
 	"github.com/open-rails/openrails/internal/notificationinbox"
 )
 
-// Why a fact sends no message (Fate).
+// Why a fact sends no message.
 const (
-	skipDisabled        = "disabled"
 	skipTestEnvironment = "test_environment"
 	skipNoSender        = "no_sender"
 	skipNoContact       = "no_contact"
-	skipReadOnly        = "readonly"
 )
 
 // ErrHeld is a notice that waits and is tried again with backoff, never
@@ -44,11 +43,12 @@ var ErrHeld = notificationinbox.ErrHeld
 // up: its endpoint's next call is not due, or its own call failed (Called),
 // and another notice calls next. Late: the endpoint has failed for a day.
 type Waiting struct {
-	For    time.Duration
-	Called bool
-	Late   bool
-	Detail string
-	Err    error
+	Endpoint string
+	For      time.Duration
+	Called   bool
+	Late     bool
+	Detail   string
+	Err      error
 }
 
 func (w *Waiting) Error() string {
@@ -79,9 +79,10 @@ const HeldLate = 24 * time.Hour
 // customer's issuer picks: a document endpoint, the embedded host's
 // publisher, or direct (Direct). Nothing is told of a fact erased or pruned,
 // a customer erased (its row gone, or its erasure on the log: nothing
-// recorded after it is told), an event type the merchant does not tell (Published), a
-// one-time fact recorded or told while the merchant's writes are readonly,
-// or a one-time fact MaxWait old (a backlog's, logged; age). A notice carries the
+// recorded after it is told), an event type the merchant does not tell (Published), or a
+// one-time fact recorded or told while the merchant's writes are readonly;
+// direct also drops any message MaxWait old, while a publishing destination
+// never drops one for age. A notice carries the
 // livemode its fact was recorded with (notice.Args): the destination
 // decides, and direct sends none not in livemode. A withdrawal is always
 // handed on, a customer's erasure's too (withdrawErased). A publication
@@ -164,7 +165,7 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 	if err != nil {
 		return river.JobCancel(fmt.Errorf("customer notice of %s: customer: %w", args.EventID, err))
 	}
-	var data billing.NotificationData
+	var data models.NotificationData
 	if err := json.Unmarshal(fact.Data, &data); err != nil {
 		return river.JobCancel(fmt.Errorf("customer notice of %s: %w", args.EventID, err))
 	}
@@ -174,11 +175,6 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 	}
 	oneTime := notice.OneTimeFact(fact.EventType, changesNotice)
 	if oneTime && args.ReadOnly {
-		return nil
-	}
-	if old := age(fact); oneTime && old >= MaxWait {
-		s.Log.WarnContext(ctx, "customer notices: too old to tell; dropped", "merchant_id", mid, "event_id", args.EventID,
-			"event_type", fact.EventType, "age", old.Round(time.Minute).String())
 		return nil
 	}
 	row, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: args.MerchantID, ID: customer})
@@ -301,7 +297,7 @@ func (s *Service) failed(ctx context.Context, args notice.Args, change notice.Ch
 	case !errors.As(err, &endpoint):
 		return err
 	}
-	waiting := &Waiting{For: endpoint.Wait, Called: endpoint.Called, Late: endpoint.Late, Detail: endpoint.Detail, Err: err}
+	waiting := &Waiting{Endpoint: endpoint.Endpoint, For: endpoint.Wait, Called: endpoint.Called, Late: endpoint.Late, Detail: endpoint.Detail, Err: err}
 	if !endpoint.Called {
 		return waiting
 	}
@@ -319,7 +315,7 @@ func (s *Service) failed(ctx context.Context, args notice.Args, change notice.Ch
 // publication is the fact's notice of kind to customer, its id and sequence
 // unset; false when its merchant is gone. It names the customer by id only
 // and notes in d the message's sender, for a direct send.
-func (s *Service) publication(ctx context.Context, kind string, data billing.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID, livemode bool, d *notice.Delivery) (notify.Publication, bool, error) {
+func (s *Service) publication(ctx context.Context, kind string, data models.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID, livemode bool, d *notice.Delivery) (notify.Publication, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return notify.Publication{}, false, err
@@ -361,7 +357,7 @@ func (s *Service) capped(ctx context.Context, customer uuid.UUID, eventType, eve
 
 // recipient is why a direct send of a fact with data to customerID sends
 // nothing: a PSP that moves no real money, no sender, no address.
-func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUID, data billing.NotificationData) (string, error) {
+func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUID, data models.NotificationData) (string, error) {
 	test, err := s.DB.Gen(ctx).CustomerMessageOnTestPSP(ctx, gen.CustomerMessageOnTestPSPParams{
 		MerchantID: merchantID, PaymentID: optional(data.PaymentID.UUID()),
 		InvoiceID: optional(data.InvoiceID.UUID()), SubscriptionID: optional(data.SubscriptionID.UUID()), PspID: optional(data.PSPID.UUID()),
@@ -382,50 +378,8 @@ func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUI
 	return "", nil
 }
 
-// Fate is why the notice job would tell nothing of a fact of eventType with
-// data about customerID; "" tells it (but for the rate cap of a direct send).
-// It writes nothing.
-func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, eventType string, data billing.NotificationData) (string, error) {
-	settings, err := s.Profiles.Messages(ctx)
-	if err != nil {
-		return "", err
-	}
-	_, changesNotice := notice.Of(eventType, data, "")
-	if !Published(settings, eventType, data, changesNotice) {
-		return skipDisabled, nil
-	}
-	if notice.OneTimeFact(eventType, changesNotice) {
-		posture, err := (controls.View{DB: s.DB}).Read(ctx, merchantID)
-		if err != nil {
-			return "", err
-		}
-		if posture.ReadOnly() {
-			return skipReadOnly, nil
-		}
-	}
-	issuer := ""
-	row, err := s.DB.Gen(ctx).GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: customerID})
-	switch {
-	case err == nil && row.Issuer != nil:
-		issuer = *row.Issuer
-	case err != nil && !errors.Is(err, pgx.ErrNoRows):
-		return "", err
-	}
-	publishes, err := s.Destinations.Publishes(ctx, billing.MerchantID(merchantID), issuer)
-	if err != nil {
-		return "", err
-	}
-	if publishes {
-		return "", nil
-	}
-	if !Enabled(settings, eventType, data) {
-		return skipDisabled, nil
-	}
-	return s.recipient(ctx, merchantID, customerID, data)
-}
-
 // compose is the fact's message to customer, from the merchant's profile.
-func (s *Service) compose(ctx context.Context, merchantID uuid.UUID, eventType string, data billing.NotificationData, at time.Time, customer uuid.UUID) (message.Message, error) {
+func (s *Service) compose(ctx context.Context, merchantID uuid.UUID, eventType string, data models.NotificationData, at time.Time, customer uuid.UUID) (message.Message, error) {
 	cfg, _, err := s.Profiles.Get(ctx)
 	if err != nil && !errors.Is(err, merchantconfig.ErrNoSettings) {
 		return message.Message{}, err
@@ -451,7 +405,7 @@ func (s *Service) compose(ctx context.Context, merchantID uuid.UUID, eventType s
 
 // productName is what a subscription fact is about when it names nothing:
 // its product's display name, else its key.
-func (s *Service) productName(ctx context.Context, merchantID uuid.UUID, data billing.NotificationData) (string, error) {
+func (s *Service) productName(ctx context.Context, merchantID uuid.UUID, data models.NotificationData) (string, error) {
 	if data.ProductName != "" {
 		return "", nil
 	}

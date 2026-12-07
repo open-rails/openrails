@@ -17,17 +17,18 @@ import (
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // GetInvoiceCollection reads the collection one payment request made on the
 // invoice, by its Idempotency-Key. A nil actor is the already-authorized
 // merchant route; customer callers supply their original scoped actor. No
 // provider, clock expiry or idempotency write runs.
-func (s *Service) GetInvoiceCollection(ctx context.Context, actor *InvoiceActor, id billing.InvoiceID, key string) (*billing.Collection, error) {
+func (s *Service) GetInvoiceCollection(ctx context.Context, actor *InvoiceActor, id billing.InvoiceID, key string) (*billing.PaymentIntent, error) {
 	if id.IsZero() {
 		return nil, invoices.ErrNotFound
 	}
-	key, err := RequireIdempotencyKey(key)
+	key, err := RequireIdempotencyKeyQuery(key)
 	if err != nil {
 		return nil, err
 	}
@@ -60,20 +61,20 @@ func (s *Service) GetInvoiceCollection(ctx context.Context, actor *InvoiceActor,
 	if err != nil {
 		return nil, err
 	}
-	if models.DerefUUID(op.CustomerID) != invoice.CustomerID || op.InvoiceID == nil || *op.InvoiceID != invoice.ID {
+	if op.CustomerID != invoice.CustomerID || op.InvoiceID == nil || *op.InvoiceID != invoice.ID {
 		return nil, invoices.ErrNotFound
 	}
-	return collectionReceipt(op)
+	return collectionReceipt(ctx, rt.DB.Gen(ctx), op)
 }
 
 // GetCheckoutSessionCollection reads the collection the original checkout
 // payment key made, of a session of the merchant (and of actor's customer
 // when set). It performs no provider read or write.
-func (s *Service) GetCheckoutSessionCollection(ctx context.Context, actor *InvoiceActor, id billing.CheckoutSessionID, key string) (*billing.Collection, error) {
+func (s *Service) GetCheckoutSessionCollection(ctx context.Context, actor *InvoiceActor, id billing.CheckoutSessionID, key string) (*billing.PaymentIntent, error) {
 	if id.IsZero() {
 		return nil, checkout.ErrNotFound
 	}
-	key, err := RequireIdempotencyKey(key)
+	key, err := RequireIdempotencyKeyQuery(key)
 	if err != nil {
 		return nil, err
 	}
@@ -97,18 +98,29 @@ func (s *Service) GetCheckoutSessionCollection(ctx context.Context, actor *Invoi
 	if err != nil {
 		return nil, err
 	}
-	if models.DerefUUID(op.CustomerID) != session.CustomerID || op.CheckoutSessionID == nil || *op.CheckoutSessionID != session.ID {
+	if op.CustomerID != session.CustomerID || op.CheckoutSessionID == nil || *op.CheckoutSessionID != session.ID {
 		return nil, checkout.ErrNotFound
 	}
-	return collectionReceipt(op)
+	return collectionReceipt(ctx, s.rt.DB.Gen(ctx), op)
 }
 
-func collectionReceipt(op gen.BillingProviderIntent) (*billing.Collection, error) {
-	if op.Amount == nil || op.Currency == nil || op.PspID == nil || op.CustomerID == nil {
-		return nil, fmt.Errorf("collection %s has no accepted terms", op.ID)
+func collectionReceipt(ctx context.Context, q *gen.Queries, op gen.BillingPaymentCollection) (*billing.PaymentIntent, error) {
+	var action *gen.BillingAction
+	if op.ActionID != nil {
+		act, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: op.MerchantID, ID: *op.ActionID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("collection %s action: %w", op.ID, err)
+		}
+		if err == nil {
+			action = &act
+		}
 	}
-	out := &billing.Collection{ID: billing.ProviderIntentID(op.ID), CustomerID: billing.CustomerID(*op.CustomerID),
-		Status: collectionStatus(op), PSPID: billing.PSPID(*op.PspID), Amount: *op.Amount, Currency: catalog.Currency(*op.Currency)}
+	amount, err := moneyutil.FormatMoney(op.Amount, op.Currency)
+	if err != nil {
+		return nil, err
+	}
+	out := &billing.PaymentIntent{ID: billing.PaymentIntentID(op.ID), CustomerID: billing.CustomerID(op.CustomerID),
+		Status: collectionStatus(op, action), PSPID: billing.PSPID(op.PspID), Amount: amount, Currency: catalog.Currency(op.Currency)}
 	if op.InvoiceID != nil {
 		id := billing.InvoiceID(*op.InvoiceID)
 		out.InvoiceID = &id
@@ -123,8 +135,8 @@ func collectionReceipt(op gen.BillingProviderIntent) (*billing.Collection, error
 	}
 	// A card sale names the method it charged; a new card's is kept only once
 	// it succeeded.
-	if op.IntentType == payments.TypeNMISale && op.Status == intents.StatusSucceeded {
-		accepted, err := payments.DecodeNMISalePayload(op)
+	if action != nil && action.IntentType == payments.TypeCardSale && op.Status == intents.StatusSucceeded {
+		accepted, err := payments.DecodeNMISalePayload(*action)
 		if err != nil {
 			return nil, err
 		}
@@ -138,24 +150,26 @@ func collectionReceipt(op gen.BillingProviderIntent) (*billing.Collection, error
 
 // collectionStatus is a collection's status as its payment stands: a run
 // status is processing, unless its customer must authenticate.
-func collectionStatus(op gen.BillingProviderIntent) billing.CollectionStatus {
+func collectionStatus(op gen.BillingPaymentCollection, action *gen.BillingAction) billing.PaymentIntentStatus {
 	switch op.Status {
 	case intents.StatusSucceeded:
-		return billing.CollectionSucceeded
+		return billing.PaymentIntentSucceeded
 	case intents.StatusFailedTerminal:
-		return billing.CollectionFailed
+		return billing.PaymentIntentFailed
 	case intents.StatusExpired:
-		return billing.CollectionExpired
+		return billing.PaymentIntentExpired
 	case intents.StatusSuperseded:
-		return billing.CollectionCanceled
+		return billing.PaymentIntentCanceled
 	case models.OperationRequiresAction:
-		return billing.CollectionRequiresAction
+		return billing.PaymentIntentRequiresAction
 	}
-	var evidence struct {
-		AuthenticationRequired bool `json:"authentication_required"`
+	if action != nil {
+		var evidence struct {
+			AuthenticationRequired bool `json:"authentication_required"`
+		}
+		if json.Unmarshal(action.ResultEvidence, &evidence) == nil && evidence.AuthenticationRequired {
+			return billing.PaymentIntentRequiresAction
+		}
 	}
-	if json.Unmarshal(op.ResultEvidence, &evidence) == nil && evidence.AuthenticationRequired {
-		return billing.CollectionRequiresAction
-	}
-	return billing.CollectionProcessing
+	return billing.PaymentIntentProcessing
 }

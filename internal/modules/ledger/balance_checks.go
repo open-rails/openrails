@@ -111,18 +111,17 @@ func (c *balanceChecks) take() map[uuid.UUID]*pendingCheck {
 	return out
 }
 
-// checkHanded checks a merchant's handed accounts in a transaction of its
-// own, then deletes the jobs queued for them; when the check fails they
-// stay, and retry it.
+// checkHanded checks a merchant's handed accounts using two-stage screening
+// outside a write transaction (opening MerchantTx only when candidates need
+// exact verification), then deletes the jobs queued for them; when the check
+// fails they stay, and retry it.
 func (s *Service) checkHanded(ctx context.Context, merchantID uuid.UUID, p *pendingCheck) {
 	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
 	slices.SortFunc(p.accounts, compareAccounts)
 	args := UsageBalancesArgs{MerchantID: merchantID, Accounts: slices.Compact(p.accounts), Usage: true}
 	check, cancel := context.WithTimeout(ctx, balanceCheckBudget)
 	defer cancel()
-	err := s.db.MerchantTx(check, func(ctx context.Context, tx pgx.Tx) error {
-		return s.CheckUsageBalances(ctx, s.db.NewWithPgxTx(tx), args)
-	})
+	err := s.CheckUsageBalancesScreened(check, args)
 	if err != nil {
 		if s.db.Log != nil && ctx.Err() == nil {
 			s.db.Log.WarnContext(ctx, "usage balances: the replica's check failed; its jobs retry it", "merchant_id", merchantID, logx.Err(err))

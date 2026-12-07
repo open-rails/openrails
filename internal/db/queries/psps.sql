@@ -35,12 +35,13 @@ SELECT
      WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid
        AND s.collection_policy = 'engine' AND s.status <> 'canceled' AND s.deleted_at IS NULL)::bigint AS engine_subscriptions;
 
--- name: SupersedePSP :exec
+-- name: SupersedePSP :execrows
 -- The PSP's key now names another account: it drains and releases its
--- gateway account's fingerprint.
+-- gateway account's fingerprint. Guarded by superseded_at IS NULL so concurrent
+-- replicas reloading the same transition do not double-report the move.
 UPDATE billing.psps
-SET superseded_at = COALESCE(superseded_at, now()), credential_fingerprint = NULL, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+SET superseded_at = now(), credential_fingerprint = NULL, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND superseded_at IS NULL;
 
 -- name: GetPSP :one
 SELECT * FROM billing.psps
@@ -107,7 +108,7 @@ SELECT psp.id AS psp_id,
       + (SELECT count(*) FROM billing.payments payment
           WHERE payment.merchant_id = psp.merchant_id AND payment.psp_id = psp.id
             AND payment.status = 'pending' AND payment.deleted_at IS NULL)
-      + (SELECT count(*) FROM billing.provider_intents intent
+      + (SELECT count(*) FROM billing.actions intent
           WHERE intent.merchant_id = psp.merchant_id AND intent.psp_id = psp.id
             AND intent.status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify'))
        )::bigint AS open_obligations
@@ -117,19 +118,19 @@ WHERE psp.merchant_id = sqlc.arg(merchant_id)::uuid AND psp.id = ANY(sqlc.arg(ps
 -- name: SetPSPCredentialsValidated :exec
 -- When the provider last accepted the PSP's credentials.
 UPDATE billing.psps SET credentials_validated_at = sqlc.narg(validated_at)::timestamptz, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND superseded_at IS NULL;
 
 -- name: SetPSPWebhookEndpoint :exec
 -- The provider webhook endpoint OpenRails manages for the PSP.
 UPDATE billing.psps SET webhook_endpoint_id = sqlc.narg(endpoint_id)::text, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND superseded_at IS NULL;
 
--- name: SetPSPCredentialFingerprint :exec
+-- name: SetPSPCredentialFingerprint :execrows
 -- Records the keyed fingerprint of the credential naming the PSP's gateway
 -- account. The live fingerprint index refuses it when another PSP on the rail
 -- already holds it.
 UPDATE billing.psps SET credential_fingerprint = sqlc.arg(fingerprint)::text, credential_duplicate_at = NULL
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND superseded_at IS NULL;
 
 -- name: ClearPSPCredentialFingerprint :exec
 -- An archived PSP releases its gateway account.
@@ -137,11 +138,11 @@ UPDATE billing.psps SET credential_fingerprint = NULL, credential_duplicate_at =
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND (credential_fingerprint IS NOT NULL OR credential_duplicate_at IS NOT NULL);
 
--- name: MarkPSPCredentialDuplicate :exec
+-- name: MarkPSPCredentialDuplicate :execrows
 -- The PSP declares a gateway account another live PSP already declares.
 UPDATE billing.psps SET credential_fingerprint = sqlc.narg(fingerprint)::text,
     credential_duplicate_at = COALESCE(credential_duplicate_at, sqlc.arg(found_at)::timestamptz)
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND superseded_at IS NULL;
 
 -- name: ClearPSPCredentialDuplicate :exec
 UPDATE billing.psps SET credential_duplicate_at = NULL
@@ -151,7 +152,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- name: SetPSPWebhookDigest :exec
 -- The configuration digest the PSP's managed webhook endpoint was settled at.
 UPDATE billing.psps SET webhook_digest = sqlc.arg(digest)::text, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND superseded_at IS NULL;
 
 -- name: ListPSPWebhookDigests :many
 -- The merchant's current PSPs on the rail, each with the configuration digest

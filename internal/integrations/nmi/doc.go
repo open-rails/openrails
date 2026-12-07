@@ -43,10 +43,10 @@
 // NMI's duplicate check on: it is the only fence against a stalled replica.
 // An empty search never proves non-execution.
 //
-// Server card entry (settings.card_entry: server) vaults the card with
-// customer_vault=add_customer and keeps only brand, last four and expiry; it
-// puts the receiving servers in SAQ D scope and is refused on other rails and
-// on custodian-held cards. Webhooks verify HMAC-SHA256 over "<nonce>.<body>"
+// Direct-card pass-through (deployment pci_compliance: saq_d) vaults or charges
+// the card directly with customer_vault=add_customer and keeps only brand, last
+// four and expiry; it puts the receiving servers in SAQ D scope and is refused
+// on other rails and on custodian-held cards. Webhooks verify HMAC-SHA256 over "<nonce>.<body>"
 // from Webhook-Signature "t=<nonce>,s=<hex>". The nonce is not a time, so no
 // replay window applies: a replay or retry carries its event_id, which is
 // applied once while its record is kept (90 days); a transaction event dated
@@ -57,7 +57,7 @@
 // through the billing import, beside any subscription of its product its
 // customer holds, or kept as an orphan of its unmapped plan or unlinked vault
 // unless an import's review holds it. Unverified schedules are read in batches of 50;
-// an operator refresh reads in bulk above 200.
+// an operator refresh reads in bulk above 100.
 //
 // The Query API's start_date and end_date select a transaction by its last
 // change, which a settlement, refund or void moves, not by when it was made.

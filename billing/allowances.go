@@ -50,11 +50,6 @@ type SetAllowanceParams struct {
 	ExpectedRevision       *int64                   `json:"expected_revision,omitempty"`
 }
 
-// CustomerAllowanceListParams names the customer whose allowances are listed.
-type CustomerAllowanceListParams struct {
-	CustomerID CustomerID `form:"customer_id"`
-}
-
 // CustomerAllowance is where one customer stands on one allowance in its
 // current window, at the amount its levels give it (one at 0 is listed: it
 // refuses what it counts), and its balance in each currency. For
@@ -67,25 +62,26 @@ type CustomerAllowanceListParams struct {
 // wallet, each real currency the customer has an account in, and each unit
 // it uses or can buy on account. Unit is a currency allowance's currency, else its meter's
 // name. Held is what live gates' usage holds claim. Remaining is Capacity -
-// Used - Held and may be negative. A first-use window before its first use,
-// a rate allowance and one that never resets have no WindowStartsAt;
-// ResetsAt is null when nothing will refill.
+// Used - Held and may be negative. A rate allowance and one that never
+// resets have no WindowStartsAt; ResetsAt is null when nothing will refill.
+// A fixed window is the customer's own: the calendar's grid shifted by a
+// phase derived from the customer's id.
 type CustomerAllowance struct {
-	CustomerID     CustomerID `json:"customer_id"`
-	Allowance      string     `json:"allowance"`
-	Meter          string     `json:"meter"`
-	Unit           string     `json:"unit"`
-	Capacity       int64      `json:"capacity,string"`
-	Used           int64      `json:"used,string"`
-	Held           int64      `json:"held,string"`
-	Remaining      int64      `json:"remaining,string"`
-	WindowStartsAt *time.Time `json:"window_starts_at"`
-	ResetsAt       *time.Time `json:"resets_at"`
+	CustomerID     CustomerID      `json:"customer_id"`
+	Allowance      string          `json:"allowance"`
+	Meter          string          `json:"meter"`
+	Unit           string          `json:"unit"`
+	Capacity       catalog.Decimal `json:"capacity"`
+	Used           catalog.Decimal `json:"used"`
+	Held           catalog.Decimal `json:"held"`
+	Remaining      catalog.Decimal `json:"remaining"`
+	WindowStartsAt *time.Time      `json:"window_starts_at"`
+	ResetsAt       *time.Time      `json:"resets_at"`
 }
 
-// RefillCustomerAllowanceParams refills the customer's allowance now: to
-// its amount, or with rollover by one refill; a first-use window, or one
-// that never resets, restarts now. SourceID makes a retry
+// RefillCustomerAllowanceParams refills the customer's allowance now, in
+// its current window: to its amount, or with rollover by one refill.
+// SourceID makes a retry
 // replay the refill; Reason (1 to 500 characters) is why, kept in the staff
 // action audit with who asked.
 type RefillCustomerAllowanceParams struct {
@@ -111,12 +107,9 @@ const (
 	// DenyDelinquentUnpaidInvoice: a debt has outlived the merchant's grace
 	// window.
 	DenyDelinquentUnpaidInvoice DenyCode = "delinquent_unpaid_invoice"
-	// DenyDelegatedSpendNotAllowed: only the customer's own credential spends
-	// its balance, not a delegated invoker.
-	DenyDelegatedSpendNotAllowed DenyCode = "delegated_spend_not_allowed"
-	// DenyFailureRateLimited: a delegated invoker's wasted spend passed its
-	// cutoff.
-	DenyFailureRateLimited DenyCode = "failure_rate_limited"
+	// DenyUsageSuspended: the merchant suspended the customer's usage
+	// (CustomerSettings.UsageSuspension).
+	DenyUsageSuspended DenyCode = "usage_suspended"
 	// DenyAllowanceNotGranted: an allowance counts the meter and gives the
 	// customer none (its amount is 0 for it).
 	DenyAllowanceNotGranted DenyCode = "allowance_not_granted"
@@ -131,28 +124,28 @@ type Refusal struct {
 	RetryAfterSeconds *int64     `json:"retry_after_seconds"`
 }
 
-// ConsumptionID names one exact consumption: csm_ on the wire.
-type ConsumptionID uuid.UUID
+// ReservationID names one exact reservation: rsv_ on the wire.
+type ReservationID uuid.UUID
 
-const consumptionIDPrefix = "csm_"
+const reservationIDPrefix = "rsv_"
 
-func ParseConsumptionID(s string) (ConsumptionID, error) {
-	u, err := parsePrefixedID("consumption", consumptionIDPrefix, s)
-	return ConsumptionID(u), err
+func ParseReservationID(s string) (ReservationID, error) {
+	u, err := parsePrefixedID("reservation", reservationIDPrefix, s)
+	return ReservationID(u), err
 }
-func (id ConsumptionID) UUID() uuid.UUID { return uuid.UUID(id) }
-func (id ConsumptionID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
-func (id ConsumptionID) String() string  { return formatPrefixedID(consumptionIDPrefix, uuid.UUID(id)) }
-func (id ConsumptionID) MarshalText() ([]byte, error) {
+func (id ReservationID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id ReservationID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
+func (id ReservationID) String() string  { return formatPrefixedID(reservationIDPrefix, uuid.UUID(id)) }
+func (id ReservationID) MarshalText() ([]byte, error) {
 	return []byte(id.String()), nil
 }
-func (id *ConsumptionID) UnmarshalText(text []byte) error {
-	parsed, err := ParseConsumptionID(string(text))
+func (id *ReservationID) UnmarshalText(text []byte) error {
+	parsed, err := ParseReservationID(string(text))
 	*id = parsed
 	return err
 }
 
-// Consumption is one strict admission (AdmitParams.Strict), or its refusal:
+// Reservation is one strict admission (AdmitParams.Strict), or its refusal:
 // Refusal is allowance_exhausted (a line it does not fit, with its reset) or
 // allowance_not_granted (no line on a meter it reads), and then ID is empty
 // and nothing was taken. Units are what it takes of each meter reading its
@@ -161,12 +154,12 @@ func (id *ConsumptionID) UnmarshalText(text []byte) error {
 // refused it; a reversal that could not read them answers them empty (the
 // reversal stands). A reversal gives units back to a balance only while the
 // window they were taken in lasts.
-type Consumption struct {
-	ID         ConsumptionID       `json:"id"`
-	CustomerID CustomerID          `json:"customer_id"`
-	Units      map[string]int64    `json:"units"`
-	Allowances []CustomerAllowance `json:"allowances"`
-	Refusal    *Refusal            `json:"refusal"`
-	ConsumedAt *time.Time          `json:"consumed_at"`
-	ReversedAt *time.Time          `json:"reversed_at"`
+type Reservation struct {
+	ID         ReservationID              `json:"id"`
+	CustomerID CustomerID                 `json:"customer_id"`
+	Units      map[string]catalog.Decimal `json:"units"`
+	Allowances []CustomerAllowance        `json:"allowances"`
+	Refusal    *Refusal                   `json:"refusal"`
+	ReservedAt *time.Time                 `json:"reserved_at"`
+	ReversedAt *time.Time                 `json:"reversed_at"`
 }

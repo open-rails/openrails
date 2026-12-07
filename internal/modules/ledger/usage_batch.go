@@ -4,7 +4,10 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,8 +16,11 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 )
@@ -96,9 +102,14 @@ func (s *Service) checkNow(ctx context.Context, args UsageBalancesArgs, job int6
 	ctx = merchant.WithID(ctx, billing.MerchantID(args.MerchantID))
 	check, cancel := context.WithTimeout(ctx, checkNowBudget)
 	defer cancel()
-	err := s.db.MerchantTx(check, func(ctx context.Context, tx pgx.Tx) error {
-		return s.CheckUsageBalances(ctx, s.db.NewWithPgxTx(tx), args)
-	})
+	var err error
+	if args.Usage {
+		err = s.CheckUsageBalancesScreened(check, args)
+	} else {
+		err = s.db.MerchantTx(check, func(ctx context.Context, tx pgx.Tx) error {
+			return s.CheckUsageBalances(ctx, s.db.NewWithPgxTx(tx), args)
+		})
+	}
 	if err != nil {
 		if s.db.Log != nil {
 			s.db.Log.WarnContext(ctx, "usage balances: the check after commit failed; its job retries it", "merchant_id", args.MerchantID, logx.Err(err))
@@ -112,44 +123,131 @@ func (s *Service) checkNow(ctx context.Context, args UsageBalancesArgs, job int6
 	_ = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return db.DeleteRiverJobWith(ctx, gen.New(tx), job) })
 }
 
-// ViewCapacities are many customers' capacities in one currency as views
-// start from: GetAdmissionCapacity's for each, read without its writes or
-// lock, pending usage as the replica knows it (viewPending). A customer
-// whose usage terms do not resolve is in failed alone.
-func (s *Service) ViewCapacities(ctx context.Context, q *gen.Queries, customers []uuid.UUID, currency string) (out map[uuid.UUID]AdmissionCapacity, failed map[uuid.UUID]error, err error) {
+// ViewStandings holds the PostgreSQL snapshot state for one currency's views
+// before resolving pending usage from the event store outside the snapshot
+// transaction.
+type ViewStandings struct {
+	merchant   uuid.UUID
+	currency   string
+	balances   map[uuid.UUID]AdmissionCapacity
+	failed     map[uuid.UUID]error
+	queued     []uuid.UUID
+	fresh      map[uuid.UUID]*customerUsage
+	positions  map[uuid.UUID][]gen.ListUsagePositionsRow
+	postedGens map[uuid.UUID]uint64
+	recorded   bool
+}
+
+// ReadViewStandings reads all PostgreSQL state for customers' views in one
+// currency inside q's snapshot without calling ClickHouse. For queued accounts,
+// fresh cached entries are cloned from viewPending inside the snapshot, and
+// ListUsagePositions is preloaded inside the snapshot for every remaining
+// account (including any currently fetching), so a posting committing between
+// Phase 1 and Phase 2 can never pair pre-posting balance with post-posting
+// usage_totals.
+func (s *Service) ReadViewStandings(ctx context.Context, q *gen.Queries, customers []uuid.UUID, currency string) (*ViewStandings, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	merchantID := mid.UUID()
 	cur := normalizeCurrency(currency)
-	balances, queued, err := s.standings(ctx, q, mid.UUID(), customers, cur)
+	balances, queued, err := s.standings(ctx, q, merchantID, customers, cur)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	pending, err := s.viewPendingUsage(ctx, q, mid.UUID(), cur, queued)
-	if err != nil {
-		return nil, nil, err
-	}
-	for c, p := range pending {
-		capacity := balances[c]
-		capacity.Pending = p
-		balances[c] = capacity
-	}
-	// One read of the list prices, and of each currency's unit shortfalls,
-	// for every customer of the sync.
-	reads, err := s.newLineReads(ctx, q, mid.UUID(), customers)
-	if err != nil {
-		return nil, nil, err
-	}
-	out, failed = make(map[uuid.UUID]AdmissionCapacity, len(balances)), map[uuid.UUID]error{}
+	reads := s.newLineReads(merchantID, customers)
+	out, failed := make(map[uuid.UUID]AdmissionCapacity, len(balances)), map[uuid.UUID]error{}
 	for c, capacity := range balances {
-		if capacity, err = s.admissionCapacity(ctx, q, reads, billing.CustomerID(c), cur, capacity, ""); err != nil {
+		if capacity, err = s.admissionCapacity(ctx, q, reads, billing.CustomerID(c), cur, capacity); err != nil {
 			failed[c] = err
 			continue
 		}
 		out[c] = capacity
 	}
-	return out, failed, nil
+	st := &ViewStandings{
+		merchant: merchantID,
+		currency: cur,
+		balances: out,
+		failed:   failed,
+		queued:   queued,
+	}
+	if len(queued) > 0 {
+		store := s.eventStore(q)
+		if store == nil {
+			recorded, err := q.EventStoreRecorded(ctx)
+			if err != nil {
+				return nil, err
+			}
+			st.recorded = recorded
+		} else {
+			cold := queued
+			if s.views != nil {
+				st.fresh, cold, st.postedGens = s.views.snapshotFresh(merchantID, cur, queued)
+			}
+			if len(cold) > 0 {
+				since := usageOpenSince(s.now())
+				rows, err := q.ListUsagePositions(ctx, gen.ListUsagePositionsParams{
+					MerchantID:  merchantID,
+					CustomerIds: cold,
+					Currency:    cur,
+					StartedFrom: since,
+				})
+				if err != nil {
+					return nil, err
+				}
+				st.positions = make(map[uuid.UUID][]gen.ListUsagePositionsRow, len(cold))
+				for _, c := range cold {
+					st.positions[c] = nil
+				}
+				for _, r := range rows {
+					st.positions[r.CustomerID] = append(st.positions[r.CustomerID], r)
+				}
+			}
+		}
+	}
+	return st, nil
+}
+
+// ResolveViewPending resolves pending usage for st from viewPending and the
+// event store, holding no PostgreSQL snapshot transaction. q is used only as
+// a fallback for uncached immutable price versions (or if chargeSnap is nil).
+func (s *Service) ResolveViewPending(ctx context.Context, q *gen.Queries, st *ViewStandings, chargeSnap *ChargeSnapshot) (map[uuid.UUID]AdmissionCapacity, map[uuid.UUID]error, error) {
+	if st == nil {
+		return nil, nil, nil
+	}
+	if len(st.queued) == 0 {
+		return st.balances, st.failed, nil
+	}
+	if s.eventStore(q) == nil {
+		if st.recorded {
+			return nil, nil, eventstore.Required("usage not yet posted")
+		}
+		return st.balances, st.failed, nil
+	}
+	pending, err := s.viewPendingUsage(ctx, q, st.merchant, st.currency, st.queued, st.fresh, st.positions, st.postedGens, chargeSnap)
+	if err != nil {
+		return nil, nil, err
+	}
+	for c, p := range pending {
+		if capacity, ok := st.balances[c]; ok {
+			capacity.Pending = p
+			st.balances[c] = capacity
+		}
+	}
+	return st.balances, st.failed, nil
+}
+
+// ViewCapacities are many customers' capacities in one currency as views
+// start from: GetAdmissionCapacity's for each, read without its writes or
+// lock, pending usage as the replica knows it (viewPending). A customer
+// whose usage terms do not resolve is in failed alone.
+func (s *Service) ViewCapacities(ctx context.Context, q *gen.Queries, customers []uuid.UUID, currency string) (out map[uuid.UUID]AdmissionCapacity, failed map[uuid.UUID]error, err error) {
+	st, err := s.ReadViewStandings(ctx, q, customers, currency)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.ResolveViewPending(ctx, q, st, nil)
 }
 
 // capacities reads the customers' standings and their pending usage (the
@@ -186,24 +284,13 @@ func (s *Service) standings(ctx context.Context, q *gen.Queries, merchantID uuid
 	out := make(map[uuid.UUID]AdmissionCapacity, len(rows))
 	var queued []uuid.UUID
 	for _, r := range rows {
-		out[r.CustomerID] = AdmissionCapacity{Balance: r.Balance, Accrued: accrued[r.CustomerID], BillingMode: r.BillingMode,
+		out[r.CustomerID] = AdmissionCapacity{Balance: r.Balance, Overdraft: r.Overdraft, Accrued: accrued[r.CustomerID], BillingMode: r.BillingMode,
 			CreditLimit: r.CreditLimit, OutstandingOwed: r.AmountDue}
 		if r.Queued {
 			queued = append(queued, r.CustomerID)
 		}
 	}
 	return out, queued, nil
-}
-
-// FinishUsageActions checks the balances usage moved once the transaction
-// has committed (CheckUsageBalances): their alerts, and whether what they owe
-// and their pending usage reach the collection threshold.
-func (s *Service) FinishUsageActions(ctx context.Context, q *gen.Queries, changed []UsageAccount) error {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	return checkAfterCommit(ctx, q, UsageBalancesArgs{MerchantID: mid.UUID(), Accounts: changed, Usage: true})
 }
 
 // CheckUsageBalances checks balances in txDB's transaction, pending usage
@@ -277,6 +364,256 @@ func (s *Service) CheckUsageBalances(ctx context.Context, txDB *db.DB, args Usag
 		}
 	}
 	return nil
+}
+
+// CheckUsageBalancesScreened checks usage-triggered balances in two stages so
+// healthy accounts never hold a PostgreSQL write transaction or scan raw
+// usage_events:
+//
+// Stage 1 runs outside MerchantTx using auto-commit queries and the
+// pre-aggregated view tail (Store.UsagePeriodsForView) to screen out accounts
+// that cannot cross an alert, re-arm an alert, schedule a balance deadline, or
+// trigger usage billing.
+//
+// Stage 2 runs only for the surviving candidates: it re-reads exact pending
+// usage via Store.UsagePeriods and then opens MerchantTx to apply alerts and
+// usage billing in deterministic (customer, currency) order.
+//
+// Non-usage calls (args.Usage == false) fall through to the exact path inside
+// MerchantTx unchanged.
+func (s *Service) CheckUsageBalancesScreened(ctx context.Context, args UsageBalancesArgs) error {
+	merchantID := args.MerchantID
+	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
+	if !args.Usage {
+		return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return s.CheckUsageBalances(ctx, s.db.NewWithPgxTx(tx), args)
+		})
+	}
+	accounts := slices.Clone(args.Accounts)
+	slices.SortFunc(accounts, compareAccounts)
+	accounts = slices.Compact(accounts)
+	if len(accounts) == 0 {
+		return nil
+	}
+	return s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
+		q := s.db.Gen(ctx)
+		byCurrency := map[string][]uuid.UUID{}
+		for _, a := range accounts {
+			byCurrency[a.Currency] = append(byCurrency[a.Currency], a.Customer)
+		}
+
+		var notices models.BalanceNoticeConfiguration
+		noticesLoaded := false
+		alertCandidates := map[UsageAccount]bool{}
+		billingCandidates := map[UsageAccount]bool{}
+
+		for _, currency := range slices.Sorted(maps.Keys(byCurrency)) {
+			customers := byCurrency[currency]
+			armed, err := q.ListUsageBalanceAccounts(ctx, gen.ListUsageBalanceAccountsParams{
+				MerchantID: merchantID, Currency: currency, CustomerIds: customers,
+			})
+			if err != nil {
+				return err
+			}
+			_, curTerms, err := s.usageBillingConfig(ctx, currency)
+			if err != nil {
+				return err
+			}
+			billed := curTerms != nil
+			read := armed
+			if billed {
+				read = customers
+			}
+			// Preserve zero-ClickHouse-read invariant when no account can alert
+			// or trigger usage billing.
+			if len(read) == 0 {
+				continue
+			}
+			caps, queued, err := s.standings(ctx, q, merchantID, read, currency)
+			if err != nil {
+				return err
+			}
+			var forceVerify map[uuid.UUID]bool
+			if len(queued) > 0 {
+				var pending map[uuid.UUID]int64
+				pending, forceVerify, err = s.pendingUsageForView(ctx, q, merchantID, currency, queued, len(queued) >= viewPendingMerchantWide)
+				if err != nil {
+					return err
+				}
+				for c, p := range pending {
+					cap := caps[c]
+					cap.Pending = p
+					caps[c] = cap
+				}
+			}
+
+			if len(armed) > 0 {
+				if !noticesLoaded {
+					if notices, err = balanceNotices(ctx, s.db); err != nil {
+						return err
+					}
+					noticesLoaded = true
+				}
+				alertRows, err := q.ListUsageBalanceAlertState(ctx, gen.ListUsageBalanceAlertStateParams{
+					MerchantID: merchantID, Currency: currency, CustomerIds: armed,
+				})
+				if err != nil {
+					return err
+				}
+				alertByCustomer := make(map[uuid.UUID]gen.ListUsageBalanceAlertStateRow, len(alertRows))
+				for _, r := range alertRows {
+					alertByCustomer[r.CustomerID] = r
+				}
+				defaultLow := notices.LowAmounts[currency]
+				for _, c := range armed {
+					if forceVerify[c] {
+						alertCandidates[UsageAccount{Customer: c, Currency: currency}] = true
+						continue
+					}
+					state, found := alertByCustomer[c]
+					if needsAlertVerification(caps[c], state, found, defaultLow, args.Expired) {
+						alertCandidates[UsageAccount{Customer: c, Currency: currency}] = true
+					}
+				}
+			}
+
+			if billed {
+				var withPending []uuid.UUID
+				for _, c := range customers {
+					if forceVerify[c] {
+						billingCandidates[UsageAccount{Customer: c, Currency: currency}] = true
+						continue
+					}
+					if caps[c].Pending > 0 {
+						withPending = append(withPending, c)
+					}
+				}
+				if len(withPending) > 0 {
+					recRows, err := q.ListCustomersReceivables(ctx, gen.ListCustomersReceivablesParams{
+						MerchantID:  merchantID,
+						CustomerIds: withPending,
+						RowLimit:    int32(min(len(withPending)*len(catalog.Currencies()), math.MaxInt32)), // #nosec G115 -- clamped to int32
+					})
+					if err != nil {
+						return err
+					}
+					recByCustomer := make(map[uuid.UUID]gen.BillingReceivable, len(withPending))
+					for _, r := range recRows {
+						if r.Currency == currency {
+							recByCustomer[r.CustomerID] = r
+						}
+					}
+					for _, c := range withPending {
+						row, found := recByCustomer[c]
+						if needsBillingVerification(caps[c], row, found, curTerms) {
+							billingCandidates[UsageAccount{Customer: c, Currency: currency}] = true
+						}
+					}
+				}
+			}
+		}
+
+		if len(alertCandidates) == 0 && len(billingCandidates) == 0 {
+			return nil
+		}
+
+		// Stage 2: exact verification for candidates only. Re-read exact pending
+		// usage from Store.UsagePeriods outside MerchantTx, then open MerchantTx
+		// strictly for PostgreSQL writes in deterministic (customer, currency) order.
+		var candidates []UsageAccount
+		candByCurrency := map[string][]uuid.UUID{}
+		for _, a := range accounts {
+			if alertCandidates[a] || billingCandidates[a] {
+				candidates = append(candidates, a)
+				candByCurrency[a.Currency] = append(candByCurrency[a.Currency], a.Customer)
+			}
+		}
+		exactBalances := make(map[UsageAccount]AdmissionCapacity, len(candidates))
+		known := make(map[UsageAccount]int64, len(candidates))
+		for _, currency := range slices.Sorted(maps.Keys(candByCurrency)) {
+			candCustomers := candByCurrency[currency]
+			caps, err := s.capacities(ctx, q, merchantID, candCustomers, currency)
+			if err != nil {
+				return err
+			}
+			for _, c := range candCustomers {
+				a := UsageAccount{Customer: c, Currency: currency}
+				exactBalances[a] = caps[c]
+				known[a] = caps[c].Pending
+			}
+		}
+		return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			txDB := s.db.NewWithPgxTx(tx)
+			svc, txQ := s.WithDatabase(txDB), txDB.Gen(ctx)
+			svc.known = known
+			for _, a := range candidates {
+				if alertCandidates[a] {
+					if err := svc.applyBalanceAction(ctx, txQ, db.BalanceChange{
+						MerchantID: merchantID,
+						CustomerID: a.Customer,
+						Currency:   a.Currency,
+						Expired:    args.Expired,
+					}); err != nil {
+						return err
+					}
+				}
+				if b := exactBalances[a]; billingCandidates[a] && b.Pending > 0 {
+					if err := svc.requestUsageBilling(ctx, txQ, a.Customer, a.Currency, max(b.Pending-max(b.Balance, 0), 0)); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+	})
+}
+
+// needsAlertVerification reports whether an armed account screened in Stage 1
+// must be checked exactly in Stage 2. It is conservative: every account that
+// could fire an alert, re-arm an alert, schedule a balance deadline, or
+// handle an expiry returns true (zero false negatives).
+func needsAlertVerification(cap AdmissionCapacity, state gen.ListUsageBalanceAlertStateRow, found bool, defaultLow int64, expired bool) bool {
+	if !found || expired || state.HasRunningCharge || state.HasExpiringGrant ||
+		state.LowAlertedAt != nil || state.DepletedAlertedAt != nil {
+		return true
+	}
+	lowLine := defaultLow
+	if state.OwnLowAmount != "" {
+		parsed, err := strconv.ParseInt(state.OwnLowAmount, 10, 64)
+		if err != nil {
+			return true
+		}
+		lowLine = parsed
+	}
+	available := models.MoneyBalance{
+		Balance:   cap.Balance,
+		Overdraft: cap.Overdraft,
+		Pending:   cap.Pending,
+		Accrued:   cap.Accrued,
+	}.Available()
+	// With no active running charge, running-charge overdraft is 0 and both
+	// prepaid and arrears floors are bounded above by cap.OutstandingOwed, so
+	// prepaid floors with zero overdraft never miss a crossing.
+	floor, spendFloor := capacityFloors(false, 0, cap.OutstandingOwed, 0)
+	if available <= floor {
+		return true
+	}
+	return lowLine > 0 && available <= satAdd(spendFloor, lowLine)
+}
+
+// needsBillingVerification reports whether a usage-billed account with pending
+// usage screened in Stage 1 must be checked exactly in Stage 2.
+func needsBillingVerification(cap AdmissionCapacity, row gen.BillingReceivable, found bool, cur *models.UsageBillingCurrencyConfiguration) bool {
+	if cur == nil || cap.Pending <= 0 {
+		return false
+	}
+	if !found || row.UsageNextBillAt == nil {
+		return true
+	}
+	terms := resolveUsageTerms(row, cur)
+	uncovered := max(cap.Pending-max(cap.Balance, 0), 0)
+	owed := addSat(max(row.AmountDue, cap.OutstandingOwed), uncovered)
+	return owed > 0 && owed >= terms.threshold && owed >= terms.minimum
 }
 
 // compareAccounts orders accounts by customer, then currency.

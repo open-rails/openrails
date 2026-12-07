@@ -1,0 +1,126 @@
+// Visualization dispatcher and shared exports for dashboard widgets.
+// Renderers live in focused primitive modules under ./viz/.
+import type {
+  MetricsResult,
+  QueryMetricsParams,
+  WidgetViz as VizType,
+} from "#orba/lib/api/metrics"
+
+import { filteredCurrency } from "./lib"
+import type { ShownProduct } from "./products"
+import type { RangeWords } from "./range"
+import { registry as emptyRegistry, type Registry } from "./registry"
+import { MerchantUnitsContext, useDeclaredUnits } from "./units"
+import { BreakdownViz, DonutViz, FunnelViz, TableViz } from "./viz/breakdown"
+import { CohortViz, MatrixViz } from "./viz/cohort"
+import { ForecastViz, KpiViz, StatViz } from "./viz/kpi"
+import { TimeSeriesViz } from "./viz/time-series"
+
+export { MetricTooltip, usePSPKeys } from "./viz/shared"
+
+export interface WidgetVizProps {
+  viz: VizType
+  result: MetricsResult
+  query?: QueryMetricsParams
+  spark?: MetricsResult
+  products?: ShownProduct[]
+  words?: RangeWords
+  label?: string
+  collected?: MetricsResult
+  registry?: Registry
+}
+
+export function WidgetVizView(props: WidgetVizProps) {
+  const units = useDeclaredUnits()
+  return (
+    <MerchantUnitsContext.Provider value={units}>
+      <WidgetVizBody {...props} registry={props.registry ?? emptyRegistry()} />
+    </MerchantUnitsContext.Provider>
+  )
+}
+
+function WidgetVizBody({
+  viz,
+  result,
+  query,
+  spark,
+  collected,
+  words,
+  label,
+  products,
+  registry,
+}: WidgetVizProps & { registry: Registry }) {
+  const currency = filteredCurrency(query)
+  switch (viz) {
+    case "kpi":
+      return (
+        <KpiViz
+          result={result}
+          spark={spark}
+          currency={currency}
+          words={words}
+          products={products}
+          registry={registry}
+        />
+      )
+    case "forecast":
+      return (
+        <ForecastViz
+          result={result}
+          collected={collected}
+          currency={currency}
+          words={words}
+          registry={registry}
+        />
+      )
+    case "breakdown":
+      return <BreakdownViz result={result} products={products} />
+    case "stat":
+      return (
+        <StatViz
+          result={result}
+          currency={currency}
+          words={words}
+          products={products}
+          registry={registry}
+        />
+      )
+    case "line":
+    case "area":
+    case "bar":
+      return (
+        <TimeSeriesViz
+          viz={viz}
+          result={result}
+          currency={currency}
+          label={label}
+          products={products}
+          registry={registry}
+        />
+      )
+    case "donut":
+      return (
+        <DonutViz
+          result={result}
+          currency={currency}
+          products={products}
+          registry={registry}
+        />
+      )
+    case "table":
+      return (
+        <TableViz result={result} currency={currency} products={products} />
+      )
+    case "cohort":
+      return (
+        <CohortViz result={result} currency={currency} products={products} />
+      )
+    case "matrix":
+      return <MatrixViz result={result} currency={currency} />
+    case "funnel":
+      return <FunnelViz result={result} query={query} registry={registry} />
+    case "heading":
+    case "programs":
+      return null
+  }
+}

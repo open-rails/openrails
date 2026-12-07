@@ -55,7 +55,7 @@ func custodyWorld(t *testing.T, hosted ...bool) (*authorityWorld, *nmiJournal, *
 			"collection_applications": map[string]any{a.alpha.MerchantID().UUID().String(): map[string]string{"id": merchantBTApplication, "public_api_key": "public-merchant"}}}})
 		require.NoError(t, err)
 	}
-	_, err := invoke[*billing.Custodian](t.Context(), a.alphaRemote, "SetCustodian", "owned", billing.SetCustodianParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant,
+	_, err := invoke[*billing.CardVault](t.Context(), a.alphaRemote, "SetCardVault", "owned", billing.SetCardVaultParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant,
 		Settings: map[string]any{"public_api_key": "public-merchant"}, Credentials: map[string]string{"api_key": "private-merchant"}})
 	require.NoError(t, err)
 	return a, journal, vendor
@@ -77,7 +77,7 @@ func oneTimePrice(t *testing.T, a *authorityWorld, key string, amount int64) bil
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount)}})
 	require.NoError(t, err)
 	return price.ID
 }
@@ -103,9 +103,9 @@ func TestCardCustody(t *testing.T) {
 		// before any gateway is asked to charge it.
 		setNewPayments(t, a, primary.ID, false)
 		setNewPayments(t, a, backup.ID, true)
-		price := oneTimePrice(t, a, "custody-pass", 10_000_000)
+		price := oneTimePrice(t, a, "custody-pass", amount("10 USD"))
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}},
-			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "nmi-vault-elsewhere"})
+			ExpectedTotal: ptr(decUSD(10_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "nmi-vault-elsewhere"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_psp_mismatch"`)
 		require.Empty(t, journal.core.CallsTo(http.MethodPost, "transact.php", func(v url.Values) bool { return v.Get("type") == "sale" }), "no gateway was asked to charge the card")
@@ -117,13 +117,13 @@ func TestCardCustody(t *testing.T) {
 		// Neither PSP is keyed "nmi": a PSP keyed by its rail is what the rail
 		// selector routes to, so it would shadow the second gateway.
 		first := nmiAccount("primary", "critical-primary")
-		first.Custodian = "owned"
+		first.CardVault = "owned"
 		primary, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", first)
 		require.NoError(t, err)
 		setNewPayments(t, a, primary.ID, true)
 		backup, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiAccount("backup", "critical-backup"))
 		require.NoError(t, err)
-		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", backup.ID, billing.UpdatePSPParams{Custodian: ptr("owned")})
+		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", backup.ID, billing.UpdatePSPParams{CardVault: ptr("owned")})
 		require.NoError(t, err)
 		card := saveStoredCard(t, a, a.aliceToken, primary.ID, vendor.collect(merchantBTTenant))
 
@@ -137,9 +137,9 @@ func TestCardCustody(t *testing.T) {
 		// gateway is charged through the second, by the vault's proxy.
 		setNewPayments(t, a, primary.ID, false)
 		setNewPayments(t, a, backup.ID, true)
-		price := oneTimePrice(t, a, "portable-pass", 10_000_000)
+		price := oneTimePrice(t, a, "portable-pass", amount("10 USD"))
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}},
-			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{Token: vendor.collect(merchantBTTenant), PSPID: &backup.ID, BillingDetails: billedTo("US", "10001")}},
+			ExpectedTotal: ptr(decUSD(10_000_000)), Payment: &billing.PaymentParams{Token: vendor.collect(merchantBTTenant), PSPID: &backup.ID, BillingDetails: billedTo("US", "10001")}},
 			map[string]string{"Idempotency-Key": "neutral-card-elsewhere"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
@@ -188,11 +188,11 @@ func TestCardCustody(t *testing.T) {
 			return next(), nil
 		})
 
-		path := "/v1/admin/customers/" + card.CustomerID.String() + "/payment-methods/" + card.ID.String()
+		path := "/v1/customers/" + card.CustomerID.String() + "/payment-methods/" + card.ID.String()
 		status, raw := a.request(t, http.MethodDelete, path, a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		first := readCardRemoval(t, raw)
-		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
 		removals := func() []uuid.UUID {
 			t.Helper()
 			rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+intents+" WHERE merchant_id = $1 AND intent_type = 'method_delete' AND rail = 'nmi' AND payload->>'payment_method_id' = $2",
@@ -219,7 +219,7 @@ func TestCardCustody(t *testing.T) {
 		})
 		a.clock.Advance(time.Hour)
 		status, raw = a.request(t, http.MethodDelete, path, a.alphaKey.Secret, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		journal.core.ClearIntercepts()
 		require.Equal(t, []uuid.UUID{first.Reference.UUID()}, removals(), "the retry reused the removal it started")
 		var operationStatus string
@@ -240,10 +240,10 @@ func TestCardCustody(t *testing.T) {
 		card := saveStoredCard(t, a, a.aliceToken, psp.ID, vendor.collect(merchantBTTenant))
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "vault-membership", DisplayName: "Vault membership", Entitlements: []string{"vault:member"}})
 		require.NoError(t, err)
-		membership, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 23_000_000, BillingIntervalHours: ptr(24)}})
+		membership, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(23_000_000), BillingIntervalHours: ptr(24)}})
 		require.NoError(t, err)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: membership.ID}},
-			ExpectedTotal: ptr(int64(23_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "vault-membership"})
+			ExpectedTotal: ptr(decUSD(23_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "vault-membership"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
 		journal.money(t, 1, 2300)
@@ -282,10 +282,50 @@ func TestCardCustody(t *testing.T) {
 		require.Nil(t, current.CanceledAt)
 
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: oneTimePrice(t, a, "vault-pass", 10_000_000)}},
-			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "vault-card-gone"})
+			ExpectedTotal: ptr(decUSD(10_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card.ID}}, map[string]string{"Idempotency-Key": "vault-card-gone"})
 		require.NotEqual(t, http.StatusCreated, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_stale"`)
 		journal.money(t, 1, 2300)
+	})
+
+	t.Run("OR-J28-S30/a-basis-theory-delivery-dated-before-its-replay-record-is-kept-applies-nothing", func(t *testing.T) {
+		a, _, vendor := custodyWorld(t)
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiStoragePSP("owned"))
+		require.NoError(t, err)
+		setNewPayments(t, a, psp.ID, true)
+		card := saveStoredCard(t, a, a.aliceToken, psp.ID, vendor.collect(merchantBTTenant))
+		var token string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT rail_method_ref FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), card.ID.UUID()).Scan(&token))
+		// deleted delivers the vault's signed report that the token is gone,
+		// dated at.
+		deleted := func(id string, at time.Time) {
+			t.Helper()
+			body, err := json.Marshal(map[string]any{"id": id, "tenant_id": merchantBTTenant, "type": "token.deleted", "delivered_at": at.UTC(), "data": map[string]any{"token": map[string]any{"id": token}}})
+			require.NoError(t, err)
+			status, raw := a.request(t, http.MethodPost, "/v1/webhooks/basis_theory/"+merchantBTTenant, "", json.RawMessage(body), map[string]string{"BT-SIGNATURE": vendor.sign(t, body), "BT-SIGNATURE-VERSION": "v1"})
+			require.Equal(t, http.StatusOK, status, string(raw))
+		}
+		current := func() billing.PaymentMethod {
+			t.Helper()
+			cards, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", card.CustomerID, billing.PaymentMethodListParams{})
+			require.NoError(t, err)
+			require.Len(t, cards.Items, 1)
+			return cards.Items[0]
+		}
+		// The signature covers no time, and the event id is long forgotten: a
+		// delivery dated before its replay record would be kept is a replay,
+		// acknowledged unapplied, and a person is told.
+		deleted("evt-token-gone-replayed", a.clock.Now().Add(-91*24*time.Hour))
+		require.Equal(t, billing.PaymentMethodActive, current().Status, "the replay removes nothing")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.CardMissing, webhooks.CardGone, ""))
+		refused := incidentsOf(t, a.alpha, incidents.PSPWebhooks, incidents.WebhookReplayRefused, "")
+		require.Len(t, refused, 1)
+		require.Equal(t, "basis_theory:evt-token-gone-replayed", refused[0].ItemKey)
+		// A delivery of its own time applies.
+		deleted("evt-token-gone", a.clock.Now().Add(-time.Hour))
+		require.Equal(t, billing.PaymentMethodRemoved, current().Status)
+		require.Len(t, incidentsOf(t, a.alpha, incidents.CardMissing, webhooks.CardGone, ""), 1)
 	})
 
 	t.Run("OR-J12-S93/billing-details-round-trip-through-the-customer-edit", func(t *testing.T) {
@@ -329,7 +369,7 @@ func TestCardCustody(t *testing.T) {
 
 	t.Run("OR-J12-S94/a-removal-set-aside-keeps-a-platform-card-from-export-until-a-retry-erases-it", func(t *testing.T) {
 		a, _, vendor := custodyWorld(t, true)
-		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiStoragePSP(billing.PlatformCustodian))
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiStoragePSP(billing.PlatformCardVault))
 		require.NoError(t, err)
 		setNewPayments(t, a, psp.ID, true)
 		card := saveStoredCard(t, a, a.aliceToken, psp.ID, vendor.collect(merchantBTTenant))
@@ -344,11 +384,11 @@ func TestCardCustody(t *testing.T) {
 		require.Equal(t, billing.PaymentMethodRemovalPending, removal.Status)
 		var operation uuid.UUID
 		var cardStatus string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.id, m.status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" i JOIN "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.id, m.status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" i JOIN "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+
 			" m ON m.merchant_id = i.merchant_id AND i.idempotency_key = 'payment_method_delete:' || m.id::text WHERE m.merchant_id = $1 AND m.id = $2", a.alpha.MerchantID().UUID(), card.ID.UUID()).Scan(&operation, &cardStatus))
 		require.Equal(t, "removed", cardStatus)
-		require.Equal(t, billing.ProviderIntentID(operation), removal.Reference, "the pending removal names its operation")
-		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(operation)}, Reason: "set aside by hand"})
+		require.Equal(t, billing.ProviderOperationID(operation), removal.Reference, "the pending removal names its operation")
+		canceled, err := invoke[*billing.ProviderOperationCancelResult](t.Context(), a.alpha, "CancelProviderOperations", billing.CancelProviderOperationsParams{IDs: []billing.ProviderOperationID{billing.ProviderOperationID(operation)}, Reason: "set aside by hand"})
 		require.NoError(t, err)
 		require.Len(t, canceled.Canceled, 1)
 		operator(t, a.world, "writes", "full", "alpha", "review done")
@@ -361,10 +401,10 @@ func TestCardCustody(t *testing.T) {
 
 		// The customer asks again: the same removal runs, and erases the card.
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+card.ID.String(), a.aliceToken, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		var removals int
 		var operationStatus string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*), max(status) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'method_delete' AND rail = 'platform'",
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*), max(status) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'method_delete' AND rail = 'platform'",
 			a.alpha.MerchantID().UUID()).Scan(&removals, &operationStatus))
 		require.Equal(t, 1, removals, "the retry revived the removal it started")
 		require.Equal(t, "succeeded", operationStatus)

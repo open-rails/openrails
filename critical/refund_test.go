@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -25,16 +26,16 @@ func TestRefunds(t *testing.T) {
 		invoice := paidCheckoutInvoice(t, a, raw)
 		require.NotNil(t, invoice.Payment.PaymentID)
 		paymentID := *invoice.Payment.PaymentID
-		first, err := a.alpha.Payments().Refund(t.Context(), "partial-refund", paymentID, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Partial customer refund"})
+		first, err := a.alpha.Payments().Refund(t.Context(), paymentID, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Partial customer refund"}, openrails.WithIdempotencyKey("partial-refund"))
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, first.Status)
 		require.Equal(t, billing.PaymentRefund, first.Kind)
-		require.EqualValues(t, -10_000_000, first.Amount)
+		require.EqualValues(t, -10_000_000, parseUSD(t, first.Amount))
 		require.Equal(t, paymentID, *first.RefundedPaymentID)
 		require.NotNil(t, first.Card, "a refund names the card it returns money to")
 		require.Equal(t, "visa", *first.Card.Brand)
 		require.Equal(t, "4242", *first.Card.Last4)
-		replay, err := a.alpha.Payments().Refund(t.Context(), "partial-refund", paymentID, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Partial customer refund"})
+		replay, err := a.alpha.Payments().Refund(t.Context(), paymentID, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Partial customer refund"}, openrails.WithIdempotencyKey("partial-refund"))
 		require.NoError(t, err)
 		require.Equal(t, first.ID, replay.ID)
 		// A charge whose card Stripe has not named yet: its refund learns the
@@ -43,10 +44,10 @@ func TestRefunds(t *testing.T) {
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "payments"}.Sanitize()+" SET card_brand = NULL, card_last4 = NULL WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), paymentID.UUID())
 		require.NoError(t, err)
-		final, err := a.alpha.Payments().Refund(t.Context(), "final-refund", paymentID, billing.RefundPaymentParams{Full: true, Reason: "Refund remaining balance"})
+		final, err := a.alpha.Payments().Refund(t.Context(), paymentID, billing.RefundPaymentParams{Full: true, Reason: "Refund remaining balance"}, openrails.WithIdempotencyKey("final-refund"))
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, final.Status)
-		require.EqualValues(t, -20_000_000, final.Amount)
+		require.EqualValues(t, -20_000_000, parseUSD(t, final.Amount))
 		require.Nil(t, final.Card)
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
@@ -59,8 +60,8 @@ func TestRefunds(t *testing.T) {
 		charge, err := a.alpha.Payments().Get(t.Context(), paymentID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentRefunded, charge.Status)
-		require.EqualValues(t, 30_000_000, charge.Amount)
-		require.EqualValues(t, 30_000_000, charge.AmountRefunded)
+		require.EqualValues(t, 30_000_000, parseUSD(t, charge.Amount))
+		require.EqualValues(t, 30_000_000, parseUSD(t, charge.AmountRefunded))
 		require.Len(t, charge.Refunds, 2)
 		effects := p.effects(t)
 		require.Len(t, effects, 3)
@@ -78,7 +79,7 @@ func TestRefunds(t *testing.T) {
 		}
 		require.Equal(t, []int64{3000}, debits)
 		require.ElementsMatch(t, []int64{1000, 2000}, refunds)
-		_, err = a.alpha.Payments().Refund(t.Context(), "excess-refund", paymentID, billing.RefundPaymentParams{Amount: 1_000_000, Reason: "Cannot exceed settled value"})
+		_, err = a.alpha.Payments().Refund(t.Context(), paymentID, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "Cannot exceed settled value"}, openrails.WithIdempotencyKey("excess-refund"))
 		requireCode(t, err, billing.CodePaymentNotRefundable)
 		require.Len(t, p.effects(t), 3, "over-refund creates no provider economic effect")
 	})
@@ -86,7 +87,7 @@ func TestRefunds(t *testing.T) {
 		a, p, invoice := purchasedSale(t)
 		payment := *invoice.Payment.PaymentID
 		refund := func(key string, amount int64) error {
-			_, err := a.alpha.Payments().Refund(t.Context(), key, payment, billing.RefundPaymentParams{Amount: amount, Reason: "Boundary"})
+			_, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(amount), Reason: "Boundary"}, openrails.WithIdempotencyKey(key))
 			return err
 		}
 		sent := func() int { return len(p.core.Submitted("/v1/refunds")) }
@@ -102,7 +103,7 @@ func TestRefunds(t *testing.T) {
 		charge, err := a.alpha.Payments().Get(t.Context(), payment)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentRefunded, charge.Status)
-		require.EqualValues(t, 30_000_000, charge.AmountRefunded)
+		require.EqualValues(t, 30_000_000, parseUSD(t, charge.AmountRefunded))
 		requireCode(t, refund("boundary-after-full", 1), billing.CodePaymentNotRefundable)
 		var refunds []int64
 		for _, effect := range p.effects(t) {
@@ -140,7 +141,7 @@ func TestRefunds(t *testing.T) {
 			read, err := a.alpha.Payments().Get(t.Context(), paymentID)
 			require.NoError(t, err)
 			require.Equal(t, status, read.Status)
-			require.Equal(t, refunded, read.AmountRefunded)
+			require.Equal(t, refunded, parseUSD(t, read.AmountRefunded))
 			page, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: paid.CustomerID})
 			require.NoError(t, err)
 			found := false
@@ -148,7 +149,7 @@ func TestRefunds(t *testing.T) {
 				if listed.ID == paymentID {
 					found = true
 					require.Equal(t, status, listed.Status)
-					require.Equal(t, refunded, listed.AmountRefunded)
+					require.Equal(t, refunded, parseUSD(t, listed.AmountRefunded))
 				}
 			}
 			require.True(t, found, "the charge is listed")
@@ -169,7 +170,7 @@ func TestRefunds(t *testing.T) {
 		notice("evt_dispute_won", "charge.dispute.closed", dispute)
 		reads(billing.PaymentSucceeded, 0)
 		// A later partial refund is all that is refunded.
-		_, err = a.alpha.Payments().Refund(t.Context(), "after-won-dispute", paymentID, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Partial refund after the dispute"})
+		_, err = a.alpha.Payments().Refund(t.Context(), paymentID, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Partial refund after the dispute"}, openrails.WithIdempotencyKey("after-won-dispute"))
 		require.NoError(t, err)
 		reads(billing.PaymentPartiallyRefunded, 10_000_000)
 		read, err := a.alpha.Payments().Get(t.Context(), paymentID)

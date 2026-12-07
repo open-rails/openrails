@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails"
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/stretchr/testify/require"
 )
 
@@ -106,7 +107,11 @@ func newAuthorityWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config)
 			d.Postgres = a.authPool
 			d.KeySource = keys.Static{Signing: []keys.Signer{a.signer}}
 		}))
-		setCfgMerchant(&w.cfg, "alpha", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Alpha"}, Issuer: authtest.Issuer})
+		// Alpha's customers sign in at the issuer; it keeps the world's
+		// declaration (its units).
+		alpha := cfgMerchant(w.cfg, "alpha")
+		alpha.Issuer = authtest.Issuer
+		setCfgMerchant(&w.cfg, "alpha", alpha)
 		w.deps.UserInfo, w.deps.Contacts = a.auth.UserInfo(), a.auth.Contacts()
 		for _, change := range configure {
 			change(w)
@@ -139,7 +144,7 @@ func newAuthorityWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config)
 func (a *authorityWorld) serve(t *testing.T) {
 	t.Helper()
 	mux := http.NewServeMux()
-	require.NoError(t, openrailshttp.Mount(mux, a.engine, openrails.Routes{Auth: a.auth.Authenticator(), RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}}))
+	require.NoError(t, openrailshttp.Mount(mux, a.engine, embedded.Routes{Auth: a.auth.Authenticator(), RouteGroups: embedded.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}}))
 	a.server = httptest.NewServer(mux)
 	a.server.Client().Timeout = 5 * time.Second
 	t.Cleanup(a.server.Close)
@@ -164,7 +169,7 @@ func (a *authorityWorld) restart(t *testing.T) {
 	t.Helper()
 	require.NoError(t, a.engine.Close(context.Background()))
 	var err error
-	a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+	a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
 	require.NoError(t, err)
 	a.applyAllowances()
 	a.alpha, err = declaredMerchant(a.engine, "alpha")
@@ -262,15 +267,15 @@ func TestAuthority(t *testing.T) {
 	t.Run("OR-J01-S06/human-cannot-use-application-authority", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: 1000, Source: "critical", SourceID: "authority-control"}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: decCredits(1000), Source: "critical", SourceID: "authority-control"}})
 		require.NoError(t, err)
-		before, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "CREDITS"})
+		before, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: "CREDITS"})
 		require.NoError(t, err)
-		status, raw := a.request(t, "POST", "/v1/app/usage/sync", a.aliceToken, billing.SyncUsageParams{StreamID: newStream(),
-			Events: []billing.UsageEvent{{CustomerID: customer, Invoker: a.alice.ID, Currency: "USD", EventType: "critical.call", Outcome: billing.UsageSucceeded}}})
+		status, raw := a.request(t, "POST", "/v1/usage/sync", a.aliceToken, billing.SyncUsageParams{SessionID: newStream(),
+			Events: []billing.UsageEvent{{CustomerID: customer, Invoker: a.alice.ID, Currency: "USD", EventType: "critical.call"}}})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"application_required"`)
-		after, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "CREDITS"})
+		after, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: "CREDITS"})
 		require.NoError(t, err)
 		require.Equal(t, before.Balance, after.Balance)
 		require.Equal(t, before.PendingAmount, after.PendingAmount)

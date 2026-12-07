@@ -26,7 +26,7 @@ func staffDestructiveIntent(kind string) bool {
 
 // bindIntentAction restores accepted authority for background verification and
 // required consequences; it does not mint a replacement actor or admission.
-func (r *Runner) bindIntentAction(ctx context.Context, in gen.BillingProviderIntent) (context.Context, error) {
+func (r *Runner) bindIntentAction(ctx context.Context, in gen.BillingAction) (context.Context, error) {
 	if in.DestructiveActionID == nil {
 		if in.Origin == string(OriginAdmin) && staffDestructiveIntent(in.IntentType) {
 			return ctx, errors.New("staff destructive operation has no admission")
@@ -45,7 +45,7 @@ func (r *Runner) bindIntentAction(ctx context.Context, in gen.BillingProviderInt
 
 // finishIntentActionTx commits receipt completion with the canonical intent
 // outcome. Required descendants keep the original receipt unresolved.
-func finishIntentActionTx(ctx context.Context, tx pgx.Tx, in gen.BillingProviderIntent, outcome destructive.Outcome) error {
+func finishIntentActionTx(ctx context.Context, tx pgx.Tx, in gen.BillingAction, outcome destructive.Outcome) error {
 	if in.DestructiveActionID == nil {
 		return nil
 	}
@@ -72,11 +72,11 @@ func (s *Store) finishIntentAction(ctx context.Context, id uuid.UUID, transition
 
 // StartProtectedEffect is called immediately before the provider write. A
 // canonical unsent refusal retains its reservation but must face holds again.
-func StartProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingProviderIntent, clock clockwork.Clock) (context.Context, error) {
+func StartProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingAction, clock clockwork.Clock) (context.Context, error) {
 	return startProtectedEffect(ctx, database, in, clock)
 }
 
-func startProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingProviderIntent, clock clockwork.Clock) (context.Context, error) {
+func startProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingAction, clock clockwork.Clock) (context.Context, error) {
 	if in.DestructiveActionID == nil {
 		if in.Origin == string(OriginAdmin) && staffDestructiveIntent(in.IntentType) {
 			return ctx, errors.New("staff destructive operation has no admission")
@@ -100,7 +100,10 @@ func startProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingPr
 	if len(in.ResultEvidence) > 0 && json.Unmarshal(in.ResultEvidence, &evidence) != nil {
 		return ctx, errors.New("destructive effect evidence is malformed")
 	}
-	var err error
+	token, err := ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return ctx, err
+	}
 	if action.Kind != destructive.CancelSubscription && !cancelIntent(in.IntentType) {
 		action, err = admissions.StartPending(ctx, in.MerchantID, action.ID)
 	} else {
@@ -109,12 +112,12 @@ func startProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingPr
 	if err != nil {
 		return ctx, err
 	}
-	n, err := database.Gen(ctx).FenceDestructiveProviderSend(ctx, gen.FenceDestructiveProviderSendParams{MerchantID: in.MerchantID, ID: in.ID, DestructiveActionID: *in.DestructiveActionID, Attempts: in.Attempts, Now: clock.Now()})
+	n, err := database.Gen(ctx).FenceDestructiveProviderSend(ctx, gen.FenceDestructiveProviderSendParams{MerchantID: in.MerchantID, ID: in.ID, DestructiveActionID: *in.DestructiveActionID, Attempts: in.Attempts, ClaimToken: token, Now: clock.Now()})
 	if err != nil {
 		return ctx, err
 	}
 	if n != 1 {
-		return ctx, errors.New("destructive send fence lost its operation claim")
+		return ctx, ErrClaimLost
 	}
 	return destructive.BindAction(ctx, action), nil
 }
@@ -127,11 +130,11 @@ func parkedBeforeEffect(reason string) Outcome { return beforeEffect(Parked(reas
 // UnprovenBeforeEffect is a write its PSP's unproven credentials refused
 // before the wire (providerposture.ErrDisarmed): it waits on the PSP's
 // hold.psp_credentials incident, which proving them resolves.
-func UnprovenBeforeEffect(in gen.BillingProviderIntent, reason string) Outcome {
+func UnprovenBeforeEffect(in gen.BillingAction, reason string) Outcome {
 	return unprovenBeforeEffect(in, reason)
 }
 
-func unprovenBeforeEffect(in gen.BillingProviderIntent, reason string) Outcome {
+func unprovenBeforeEffect(in gen.BillingAction, reason string) Outcome {
 	if in.PspID == nil {
 		return parkedBeforeEffect(reason)
 	}
@@ -148,11 +151,11 @@ func beforeEffect(out Outcome) Outcome {
 
 // StartLocalCompletion is for a verified provider fact or a local-only detach.
 // Recovery of an effect already sent never starts a replacement command.
-func StartLocalCompletion(ctx context.Context, in gen.BillingProviderIntent) (context.Context, error) {
+func StartLocalCompletion(ctx context.Context, in gen.BillingAction) (context.Context, error) {
 	return startLocalCompletion(ctx, in)
 }
 
-func startLocalCompletion(ctx context.Context, in gen.BillingProviderIntent) (context.Context, error) {
+func startLocalCompletion(ctx context.Context, in gen.BillingAction) (context.Context, error) {
 	if in.DestructiveActionID == nil {
 		return ctx, nil
 	}
@@ -170,7 +173,7 @@ func startLocalCompletion(ctx context.Context, in gen.BillingProviderIntent) (co
 // CompleteTerminalAction reconciles a receipt before a dispatcher retires an
 // already-terminal provider job. In particular a resumed subscription can
 // supersede its pending stop without taking admission locks inside resume.
-func (r *Runner) CompleteTerminalAction(ctx context.Context, in gen.BillingProviderIntent) error {
+func (r *Runner) CompleteTerminalAction(ctx context.Context, in gen.BillingAction) error {
 	if in.DestructiveActionID == nil {
 		return nil
 	}
@@ -191,7 +194,7 @@ func (r *Runner) CompleteTerminalAction(ctx context.Context, in gen.BillingProvi
 	switch in.Status {
 	case StatusSucceeded:
 		outcome = destructive.OutcomeSucceeded
-	case StatusSuperseded, StatusExpired:
+	case StatusSuperseded, StatusExpired, StatusDiscarded:
 		if action.State == destructive.StateReserved {
 			outcome = destructive.OutcomeNoEffect
 		} else if cancelIntent(in.IntentType) {

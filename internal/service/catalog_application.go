@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,11 +18,21 @@ import (
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
+	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
+
+const applyCatalogOperation = "catalog_documents.apply"
+
+type catalogApplyReplay struct {
+	Digest  string                             `json:"digest"`
+	Receipt *billing.CatalogApplicationReceipt `json:"receipt"`
+}
 
 // ApplyCatalog applies a catalog document: each object it declares is made
 // to match it, whole, and each live product and price key it does not
@@ -35,6 +47,63 @@ func (s *Service) ApplyCatalog(ctx context.Context, document catalogwire.Applica
 		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidRequestBody, err.Error())
 	}
 	return s.applyCatalog(ctx, document, "")
+}
+
+// ApplyCatalogWithKey applies a catalog document under idempotencyKey when
+// non-empty: a retry with the same key and document replays its receipt; the
+// same key with another document is refused with idempotency_key_reused.
+func (s *Service) ApplyCatalogWithKey(ctx context.Context, idempotencyKey string, document catalogwire.Application) (*billing.CatalogApplicationReceipt, error) {
+	key := strings.TrimSpace(idempotencyKey)
+	if key == "" {
+		return s.ApplyCatalog(ctx, document)
+	}
+	key, err := RequireIdempotencyKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if err := document.Validate(); err != nil {
+		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidRequestBody, err.Error())
+	}
+	if s.rt == nil || s.rt.Idempotency == nil {
+		return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "catalog apply unavailable")
+	}
+	sum, err := document.CanonicalDigest()
+	if err != nil {
+		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidRequestBody, err.Error())
+	}
+	digest := hex.EncodeToString(sum[:])
+	claim, rec, err := s.rt.Idempotency.Begin(ctx, applyCatalogOperation, key)
+	if err != nil {
+		return nil, fmt.Errorf("claim idempotency key: %w", err)
+	}
+	if claim == nil {
+		if rec == nil || rec.Status != idempotency.StatusSucceeded {
+			return nil, apperr.New(http.StatusConflict, billing.CodeIdempotencyKeyInUse, "request with this Idempotency-Key is in progress")
+		}
+		var first catalogApplyReplay
+		if err := json.Unmarshal(rec.Result, &first); err != nil {
+			return nil, fmt.Errorf("read idempotency key: %w", err)
+		}
+		if first.Digest != digest {
+			return nil, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, "the Idempotency-Key was first sent with another catalog document")
+		}
+		return first.Receipt, nil
+	}
+	work, stop := claim.Hold(ctx)
+	receipt, err := s.ApplyCatalog(db.WithCommitGuard(work, claim.InTx), document)
+	stop()
+	if err != nil {
+		_ = claim.Fail(ctx, err)
+		return receipt, err
+	}
+	stored, err := json.Marshal(catalogApplyReplay{Digest: digest, Receipt: receipt})
+	if err == nil {
+		err = claim.Complete(ctx, stored)
+	}
+	if err != nil && !errors.Is(err, idempotency.ErrClaimLost) {
+		return nil, fmt.Errorf("settle idempotency key: %w", err)
+	}
+	return receipt, nil
 }
 
 // ApplyOperatorCatalog applies a catalog file for trusted operator tooling,
@@ -60,6 +129,14 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 		return nil, apperr.Invalidf("%s", err)
 	}
 	params = *normalized
+	// Refused at its own path in the document, before any terms are read.
+	if err := s.checkCatalogUnits(ctx, params); err != nil {
+		return nil, err
+	}
+	reg, err := s.merchantUnits(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for _, productKey := range slices.Sorted(maps.Keys(params.Products)) {
 		product := params.Products[productKey]
 		for _, key := range slices.Sorted(maps.Keys(product.Prices)) {
@@ -67,9 +144,12 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 			if price.Metered == nil {
 				continue
 			}
-			price.Metered, err = meteredTerms(billing.CreatePriceParams{
+			stored, err := meteredTerms(reg, billing.CreatePriceParams{
 				Key: key, Kind: price.Kind, Currency: price.Currency.Value, Metered: price.Metered,
 			})
+			if err == nil {
+				price.Metered, err = stored.Wire(reg, price.Currency.Value)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("product %q price %q: %w", productKey, key, err)
 			}
@@ -80,7 +160,7 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 	if err != nil {
 		return nil, err
 	}
-	scales, err := s.documentUnits(ctx, &params, true)
+	scales, err := s.normalizeDocumentAmounts(ctx, &params)
 	if err != nil {
 		return nil, err
 	}
@@ -278,12 +358,7 @@ func (s *Service) applyCatalogProducts(ctx context.Context, plan catalogPlan, re
 		}
 		cursor = page.Next
 	}
-	// A product giving up a unit's list price is written before the one
-	// taking it: the database holds one live list price at a time.
 	keys := slices.Sorted(maps.Keys(params.Products))
-	slices.SortStableFunc(keys, func(a, b string) int {
-		return releasesListPrice(existing[b], params.Products[b]) - releasesListPrice(existing[a], params.Products[a])
-	})
 	written := map[string]*billing.Product{}
 	for _, key := range keys {
 		decl := params.Products[key]
@@ -327,28 +402,6 @@ func (s *Service) applyCatalogProducts(ctx context.Context, plan catalogPlan, re
 		}
 	}
 	return nil
-}
-
-// releasesListPrice is 1 when writing decl gives up the live list price p
-// holds (it archives p or declares other credit), else 0.
-func releasesListPrice(p *billing.Product, decl catalogwire.ApplyProduct) int {
-	if p == nil || p.Archived {
-		return 0
-	}
-	held, ok := listPriceKey(p.CreditGrant)
-	switch {
-	case !ok:
-		return 0
-	case decl.Archived.Value, decl.CreditGrant.Set && decl.CreditGrant.Null:
-		return 1
-	case !decl.CreditGrant.Set:
-		return 0
-	}
-	next, err := normalizeCreditGrant(&decl.CreditGrant.Value)
-	if k, ok := listPriceKey(next); err == nil && ok && k == held {
-		return 0
-	}
-	return 1
 }
 
 // archiveUndeclared archives the live products and price keys the document
@@ -411,7 +464,7 @@ func (s *Service) writeCatalogProduct(ctx context.Context, p *billing.Product, k
 		return nil, err
 	}
 	if !p.Archived {
-		if err := s.validateProductCreditUpdate(ctx, p.ID, p.CreditGrant); err != nil {
+		if err := s.validateProductCreditUpdate(ctx, p.ID, wireCreditSale(p.CreditGrant)); err != nil {
 			return nil, err
 		}
 	}
@@ -456,7 +509,11 @@ func (s *Service) applyCatalogPrices(ctx context.Context, product *billing.Produ
 // applyDeclaredPrice makes a price key of ours its declaration: a version
 // with the declared terms, with its links, methods and archived state.
 func (s *Service) applyDeclaredPrice(ctx context.Context, product *billing.Product, key string, decl catalogwire.ApplyPrice, byKey map[string][]billing.Price, byID map[string]billing.Price) error {
-	current, req, err := catalogApplicationPriceRequest(product, key, decl, byKey, byID)
+	reg, err := s.registryFor(ctx, string(decl.Currency.Value))
+	if err != nil {
+		return err
+	}
+	current, req, err := catalogApplicationPriceRequest(reg, product, key, decl, byKey, byID)
 	if err != nil {
 		return err
 	}
@@ -578,7 +635,7 @@ func (s *Service) applyCatalogMeters(ctx context.Context, declarations map[strin
 
 // catalogApplicationPriceRequest is a price declaration's terms, whole, and
 // the key's version that has them, if one does.
-func catalogApplicationPriceRequest(product *billing.Product, key string, decl catalogwire.ApplyPrice, byKey map[string][]billing.Price, byID map[string]billing.Price) (current *billing.Price, req billing.CreatePriceParams, err error) {
+func catalogApplicationPriceRequest(reg currency.Registry, product *billing.Product, key string, decl catalogwire.ApplyPrice, byKey map[string][]billing.Price, byID map[string]billing.Price) (current *billing.Price, req billing.CreatePriceParams, err error) {
 	if chain := byKey[key]; len(chain) > 0 && chain[0].Kind != decl.Kind {
 		return nil, req, apperr.Invalidf("price key %q cannot change kind", key)
 	}
@@ -586,7 +643,7 @@ func catalogApplicationPriceRequest(product *billing.Product, key string, decl c
 		return nil, req, apperr.Invalidf("cannot explicitly activate price %q under archived product", key)
 	}
 	if decl.Kind == catalogwire.PriceMetered {
-		return catalogMeteredPriceRequest(product, key, decl, byKey[key], byID)
+		return catalogMeteredPriceRequest(reg, product, key, decl, byKey[key], byID)
 	}
 	optional := func(f catalogwire.Field[int]) *int {
 		if !f.Set || f.Null {
@@ -594,8 +651,12 @@ func catalogApplicationPriceRequest(product *billing.Product, key string, decl c
 		}
 		return &f.Value
 	}
+	unitAmount := decl.UnitAmount.Value
+	if unitAmount == "" {
+		unitAmount = "0"
+	}
 	req = billing.CreatePriceParams{ProductID: product.ID, Key: key, Kind: catalogwire.PriceFixed, FixedPriceTerms: &billing.FixedPriceTerms{
-		UnitAmount: decl.UnitAmount.Value, AccessDurationHours: optional(decl.AccessDurationHours),
+		UnitAmount: unitAmount, AccessDurationHours: optional(decl.AccessDurationHours),
 		BillingIntervalHours: optional(decl.BillingIntervalHours), BillingIntervalMonths: optional(decl.BillingIntervalMonths),
 	}, Currency: catalogwire.Currency(ledger.NormalizeCurrency(string(decl.Currency.Value))), Archived: decl.Archived.Value}
 	req.SellVia = decl.SellVia.Value

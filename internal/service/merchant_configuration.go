@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"github.com/google/uuid"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,11 +10,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingimport"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -86,9 +87,6 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 	if params.ExpectedRevision != nil && *params.ExpectedRevision < 0 {
 		return nil, apperr.Invalidf("expected_revision must not be negative").WithParam("expected_revision")
 	}
-	if err := s.refuseUsageSettings(params.MerchantSettings); err != nil {
-		return nil, err
-	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -112,7 +110,7 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		}
 		defer unlock()
 	}
-	if params.MerchantSettings != nil && (params.MerchantSettings.UsageBilling != nil || params.MerchantSettings.BillingPolicy != nil || params.MerchantSettings.TrustTiers != nil) {
+	if params.MerchantSettings != nil && params.MerchantSettings.UsageBilling != nil {
 		unlock, err := s.rt.DB.LockUsagePolicy(ctx, mid)
 		if err != nil {
 			return nil, err
@@ -154,7 +152,10 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings")
 		}
-		if err := s.refuseLevelTierRemoval(ctx, mid, settings); err != nil {
+		if err := merchantconfig.CheckCheckoutFallbackPSPs(settings.Config.CheckoutFallbacks, set.DeclaredPSPKeys()); err != nil {
+			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings.checkout.fallbacks")
+		}
+		if err := s.refuseUndeclaredLimitMeters(ctx, mid, settings.Limits); err != nil {
 			return nil, err
 		}
 		if usage := settings.Config.UsageBilling; usage != nil {
@@ -165,27 +166,11 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 					if err != nil {
 						return err
 					}
-					keys := make([]merchantconfig.TierAccount, 0, len(accounts))
 					for _, a := range accounts {
-						keys = append(keys, merchantconfig.TierAccount{CustomerID: a.CustomerID, Currency: a.Currency})
-					}
-					payments, err := merchantconfig.PaymentTierInputs(ctx, q, mid.UUID(), keys)
-					if err != nil {
-						return err
-					}
-					now := s.now()
-					customers := make([]uuid.UUID, 0, len(keys))
-					for _, k := range keys {
-						customers = append(customers, k.CustomerID)
-					}
-					held, err := settings.HeldEntitlements(ctx, q, mid.UUID(), customers, now)
-					if err != nil {
-						return err
-					}
-					for _, a := range accounts {
-						in := payments[merchantconfig.TierAccount{CustomerID: a.CustomerID, Currency: a.Currency}]
-						policy := settings.AccountPolicy(a.Currency, a.AssignedTier, in.NetPaidAmount, in.FirstPaidAt, now, merchantconfig.Holds(held, a.CustomerID))
-						limit := merchantconfig.UsageCreditLimit(a.Currency, policy, a.CreditLimit, cur.CreditLimit)
+						limit := cur.CreditLimit
+						if a.CreditLimit != nil {
+							limit = *a.CreditLimit
+						}
 						minimum := cur.MinimumInvoiceAmount
 						if a.UsageMinimumInvoiceAmount != nil {
 							minimum = *a.UsageMinimumInvoiceAmount
@@ -202,7 +187,7 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 			}
 		}
 		put := func(ctx context.Context) (merchantdocs.Set, error) { return cache.PutMerchant(ctx, mid, next, cas) }
-		if changed := merchantconfig.ChangedUnits(held.Value.MerchantSettings.Currencies, settings.Currencies); len(changed) > 0 {
+		if changed := merchantconfig.ChangedUnits(held.Value.MerchantSettings.PricingUnits, settings.Currencies); len(changed) > 0 {
 			set, err = s.putUnitChange(ctx, mid, changed, put)
 		} else {
 			set, err = put(ctx)
@@ -227,15 +212,23 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 	}
 }
 
-// refuseLevelTierRemoval refuses settings that no longer declare a trust
-// tier an allowance's level names.
-func (s *Service) refuseLevelTierRemoval(ctx context.Context, mid billing.MerchantID, settings merchantconfig.Settings) error {
+// refuseUndeclaredLimitMeters refuses a limit on a meter the catalog does
+// not declare: it would count nothing.
+func (s *Service) refuseUndeclaredLimitMeters(ctx context.Context, mid billing.MerchantID, limits []merchantconfig.Limit) error {
+	if len(limits) == 0 {
+		return nil
+	}
 	return s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		why, err := merchantconfig.LevelTierRemoved(ctx, s.rt.DB.Gen(ctx), mid.UUID(), settings.TierOrder)
-		if err != nil || why == "" {
+		meters, err := allowances.Meters(ctx, s.rt.DB.Gen(ctx), mid.UUID())
+		if err != nil {
 			return err
 		}
-		return apperr.Invalidf("%s", why).WithParam("settings.trust_tiers")
+		for _, l := range limits {
+			if _, ok := meters[l.Meter]; !ok && l.Meter != catalog.RatedSpendMeter {
+				return apperr.Invalidf("limit %q names meter %q, which the catalog does not declare", l.Key, l.Meter).WithParam("settings.limits." + l.Key + ".meter")
+			}
+		}
+		return nil
 	})
 }
 
@@ -255,7 +248,7 @@ func (s *Service) putUnitChange(ctx context.Context, mid billing.MerchantID, cha
 		}
 		for _, code := range changed {
 			if slices.Contains(inUse, code) {
-				return apperr.Invalidf("unit %s counts balances, prices or credit: it cannot be removed or rescaled", code).WithParam("settings.currencies")
+				return apperr.Invalidf("unit %s counts balances, prices or credit: it cannot be removed or rescaled", code).WithParam("settings.pricing_units")
 			}
 		}
 		set, err = put(ctx)
@@ -311,9 +304,6 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	if patch.FraudWarningRefund != nil {
 		current.FraudWarningRefund = patch.FraudWarningRefund
 	}
-	if patch.ArrearsGraceDays != nil {
-		current.ArrearsGraceDays = patch.ArrearsGraceDays
-	}
 	if patch.PSPRouting != nil {
 		current.PSPRouting = patch.PSPRouting
 	}
@@ -326,23 +316,20 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	if patch.Checkout != nil {
 		current.Checkout = patch.Checkout
 	}
+	if patch.Limits != nil {
+		current.Limits = patch.Limits
+	}
 	if patch.Accounting != nil {
 		current.Accounting = patch.Accounting
+	}
+	if patch.Tax != nil {
+		current.Tax = patch.Tax
 	}
 	if patch.BalanceNotices != nil {
 		current.BalanceNotices = patch.BalanceNotices
 	}
-	if patch.BillingPolicy != nil {
-		current.BillingPolicy = patch.BillingPolicy
-	}
-	if patch.TrustTiers != nil {
-		current.TrustTiers = patch.TrustTiers
-	}
-	if patch.DelegatedInvokerWastedSpendLimits != nil {
-		current.DelegatedInvokerWastedSpendLimits = patch.DelegatedInvokerWastedSpendLimits
-	}
-	if patch.Currencies != nil {
-		current.Currencies = patch.Currencies
+	if patch.PricingUnits != nil {
+		current.PricingUnits = patch.PricingUnits
 	}
 	return current
 }

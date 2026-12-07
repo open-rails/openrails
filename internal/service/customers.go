@@ -6,12 +6,15 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/customerkey"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -20,13 +23,15 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 // ErrCustomerNotFound is a customer the merchant never declared or billed.
-var ErrCustomerNotFound = apperr.New(http.StatusNotFound, billing.CodeCustomerNotFound, "customer not found")
+var ErrCustomerNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "customer not found").WithParam("customer")
 
 // errDirectoryUnavailable is a read the merchant's directory could not answer.
 var errDirectoryUnavailable = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "The customer directory is unavailable.")
@@ -46,7 +51,11 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 			return nil, errDirectoryUnavailable
 		}
 	}
-	settings, err := customerSettings(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids)
+	merchantSettings, err := s.merchantSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := customerSettings(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids, merchantSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +63,7 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 	if err != nil {
 		return nil, err
 	}
-	trust, err := s.ledgerService().CustomersTrustLevels(ctx, ids)
+	summaries, err := customerPaymentSummaries(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +75,11 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 		}
 		out[i] = billing.Customer{
 			ID: billing.CustomerID(row.ID), Key: row.Key, CreatedAt: row.CreatedAt,
-			Settings: settings[row.ID], Wallets: m.Wallets, DefaultPaymentMethodID: (*billing.PaymentMethodID)(row.DefaultPaymentMethodID), TrustLevels: trust[row.ID],
+			Settings: settings[row.ID], CreditBalances: m.Wallets, DefaultPaymentMethodID: (*billing.PaymentMethodID)(row.DefaultPaymentMethodID),
+			PaymentSummaries: summaries[row.ID],
+			TaxAddress:       tax.ParseStoredAddress(row.TaxAddress),
+			TaxID:            tax.TaxIDFromCustomer(row.TaxIDType, row.TaxIDValue),
+			TaxExempt:        billing.TaxExempt(row.TaxExempt),
 		}
 		if contact, ok := found[row.ID]; ok {
 			out[i].Contact = contact.Customer()
@@ -75,8 +88,39 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 	return out, nil
 }
 
+func customerPaymentSummaries(ctx context.Context, q *gen.Queries, mid uuid.UUID, ids []uuid.UUID) (map[uuid.UUID][]billing.CustomerPaymentSummary, error) {
+	out := make(map[uuid.UUID][]billing.CustomerPaymentSummary, len(ids))
+	for _, id := range ids {
+		out[id] = []billing.CustomerPaymentSummary{}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := q.ListCustomerPaymentSummaries(ctx, gen.ListCustomerPaymentSummariesParams{MerchantID: mid, CustomerIds: ids})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		var firstPaidAt *time.Time
+		if r.HasFirstPaid {
+			t := r.FirstPaidAt.UTC()
+			firstPaidAt = &t
+		}
+		paid, err := moneyutil.FormatMoney(r.NetPaidAmount, r.Currency)
+		if err != nil {
+			return nil, err
+		}
+		out[r.CustomerID] = append(out[r.CustomerID], billing.CustomerPaymentSummary{
+			Currency:      catalog.Currency(r.Currency),
+			NetPaidAmount: paid,
+			FirstPaidAt:   firstPaidAt,
+		})
+	}
+	return out, nil
+}
+
 // GetCustomer reads one customer: its contact, its settings, its default card,
-// and per currency its balance and effective trust tier.
+// and per currency its balance and payment summary.
 func (s *Service) GetCustomer(ctx context.Context, id billing.CustomerID) (*billing.Customer, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -199,6 +243,7 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 	cut := pagination.Cut(rows, limit, func(c gen.BillingCustomer) any {
 		return pagination.TimeID{At: c.CreatedAt, ID: c.ID}
 	})
+	page.HasMore = cut.HasMore
 	page.Next = cut.Next
 	page.Items, err = s.customers(ctx, mid, cut.Items)
 	return page, err
@@ -253,13 +298,17 @@ func idPrefix(search string) (lo, hi uuid.UUID, ok bool) {
 }
 
 // GetCustomerAccount is the customer's own summary. A customer never billed
-// has no money yet: empty lists, not a refusal.
+// has no money yet: empty lists, not a refusal. Its own read issues what its
+// credit allowances owe first.
 func (s *Service) GetCustomerAccount(ctx context.Context, customer billing.CustomerID) (*billing.CustomerAccount, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if err := s.issueWalletCredit(ctx, customer, ""); err != nil {
+		return nil, err
+	}
 	money, err := s.ledgerService().CustomersMoney(ctx, []uuid.UUID{customer.UUID()})
 	if err != nil {
 		return nil, err
@@ -276,11 +325,23 @@ func (s *Service) GetCustomerAccount(ctx context.Context, customer billing.Custo
 	if err != nil {
 		return nil, err
 	}
-	card, err := s.moneyService().DefaultPaymentMethod(ctx, customer)
+	card, err := s.collector().DefaultPaymentMethod(ctx, customer)
 	if err != nil {
 		return nil, err
 	}
-	return &billing.CustomerAccount{ID: billing.CustomerID(customer), Wallets: m.Wallets, DefaultPaymentMethodID: (*billing.PaymentMethodID)(card), LowBalanceLines: lines}, nil
+	return &billing.CustomerAccount{ID: billing.CustomerID(customer), CreditBalances: m.Wallets, DefaultPaymentMethodID: (*billing.PaymentMethodID)(card), LowBalanceLines: lines}, nil
+}
+
+// CreateCustomer makes one customer OpenRails has not billed yet and returns
+// its customer record.
+func (s *Service) CreateCustomer(ctx context.Context, params billing.CreateCustomerParams) (*billing.Customer, error) {
+	if params.CustomerID.IsZero() {
+		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
+	}
+	if err := s.EnsureCustomers(ctx, []billing.CustomerID{params.CustomerID}); err != nil {
+		return nil, err
+	}
+	return s.GetCustomer(ctx, params.CustomerID)
 }
 
 // EnsureCustomers makes the customers ids names that OpenRails has not
@@ -302,7 +363,9 @@ func (s *Service) EnsureCustomers(ctx context.Context, ids []billing.CustomerID)
 	if err != nil {
 		return err
 	}
-	return s.rt.DB.Gen(ctx).EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: mid.UUID(), Ids: uuidutil.Of(ids)})
+	return s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return db.EnsureCustomerRowsQ(ctx, gen.New(tx), mid.UUID(), uuidutil.Of(ids))
+	})
 }
 
 // DeleteCustomer is the customer's account deletion: access ends now on
@@ -340,7 +403,8 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID) err
 		}
 		for _, row := range subs.Items {
 			sub := row.Subscription
-			paid := sub.Status == models.StatusCanceled && subscriptions.SnapshotOf(sub).EndedAt.After(now)
+			paid := (sub.Status == models.StatusCanceled && subscriptions.SnapshotOf(sub).EndedAt.After(now)) ||
+				(sub.CancelAtPeriodEnd && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now))
 			if !sub.Status.Live() && !paid {
 				continue
 			}

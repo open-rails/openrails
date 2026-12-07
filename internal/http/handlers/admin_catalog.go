@@ -9,7 +9,7 @@ import (
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
-// Catalog handlers serve the merchant's catalog routes (/v1/catalog); the
+// Catalog handlers serve the merchant's catalog routes; the
 // merchant the request is bound to selects the catalog they act on.
 
 func newAdminBillingService(r *httprequest.Request) (*billingservice.Service, bool) {
@@ -114,7 +114,7 @@ func DeleteProduct(r *httprequest.Request) {
 		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
-	r.NoContent()
+	r.SuccessJSON(billing.DeleteResult{ID: id.String(), Deleted: true})
 }
 
 func productIDParam(r *httprequest.Request) (billing.ProductID, bool) {

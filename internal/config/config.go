@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/urlcheck"
 )
 
 // ErrLoopbackEndpoint refuses a fake provider endpoint whose destination is
@@ -534,7 +535,10 @@ func Validate(cfg *billing.Config) error {
 	if err := ValidateDatabase(cfg.Database); err != nil {
 		return fmt.Errorf("database config validation failed: %w", err)
 	}
-	return ValidateClickHouse(cfg.ClickHouse)
+	if err := ValidateClickHouse(cfg.ClickHouse); err != nil {
+		return err
+	}
+	return ValidatePCICompliance(cfg.PCICompliance)
 }
 
 // ValidateClickHouse refuses a database name that is not a plain identifier,
@@ -678,19 +682,7 @@ func (set PSPSet) ActiveRailByType(rail models.Rail) (string, *ResolvedPSP, erro
 
 // ValidatePublicURL permits HTTP only for explicitly authorized loopback hosts.
 func ValidatePublicURL(raw string, allowLoopback, originOnly bool) error {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("must be an absolute HTTPS URL without credentials, query or fragment")
-	}
-	if originOnly && u.Path != "" && u.Path != "/" {
-		return fmt.Errorf("must be an origin without a path")
-	}
-	ip := net.ParseIP(u.Hostname())
-	loopback := u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback())
-	if u.Scheme != "https" && !(u.Scheme == "http" && allowLoopback && loopback) {
-		return fmt.Errorf("must use HTTPS (HTTP requires an explicit loopback exception)")
-	}
-	return nil
+	return urlcheck.ValidatePublicURL(raw, allowLoopback, originOnly)
 }
 
 // MaxRiverSchema is the longest River schema: a Postgres name is at most 63

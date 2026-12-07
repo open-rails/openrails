@@ -64,7 +64,7 @@ func (h *NMIPaymentSourceUpdateHandler) Backoff(attempts int32) time.Duration {
 
 func (h *NMIPaymentSourceUpdateHandler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
-func decodeNMIPaymentSourceUpdatePayload(intent gen.BillingProviderIntent) (intents.NMIPaymentSourceUpdatePayload, error) {
+func decodeNMIPaymentSourceUpdatePayload(intent gen.BillingAction) (intents.NMIPaymentSourceUpdatePayload, error) {
 	var p intents.NMIPaymentSourceUpdatePayload
 	if len(intent.Payload) == 0 {
 		return p, errors.New("nmi payment source update intent has no payload")
@@ -88,7 +88,7 @@ func decodeNMIPaymentSourceUpdatePayload(intent gen.BillingProviderIntent) (inte
 // that follows the default also needs the target still to be the default. A
 // row moved to a THIRD method means a newer swap won — superseded, never
 // re-fought.
-func (h *NMIPaymentSourceUpdateHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *NMIPaymentSourceUpdateHandler) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
 	p, err := decodeNMIPaymentSourceUpdatePayload(intent)
 	if err != nil {
 		return intents.StillRelevant(), nil // Execute reports the terminal payload error
@@ -100,8 +100,8 @@ func (h *NMIPaymentSourceUpdateHandler) CheckRelevance(ctx context.Context, inte
 		}
 		return intents.Relevance{}, err
 	}
-	if sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod {
-		return intents.SupersededBy(fmt.Sprintf("subscription no longer rebilling (status=%s); payment-source update moot", sub.Status)), nil
+	if sub.CancelAtPeriodEnd || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod) {
+		return intents.SupersededBy(fmt.Sprintf("subscription no longer rebilling (status=%s, cancel_at_period_end=%t); payment-source update moot", sub.Status, sub.CancelAtPeriodEnd)), nil
 	}
 	cur := sub.PaymentMethodID
 	if p.Follow {
@@ -131,7 +131,7 @@ func (h *NMIPaymentSourceUpdateHandler) CheckRelevance(ctx context.Context, inte
 	}
 }
 
-func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	p, err := decodeNMIPaymentSourceUpdatePayload(intent)
 	if err != nil {
 		return intents.Terminal(err.Error())
@@ -229,7 +229,7 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 // new ⇒ the update landed (finalize local, done); old ⇒ it verifiably did not
 // (the executor re-sends); record gone or a vault matching neither ⇒ terminal
 // with a repair note — the verifier never writes provider state.
-func (h *NMIPaymentSourceUpdateHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *NMIPaymentSourceUpdateHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	p, err := decodeNMIPaymentSourceUpdatePayload(intent)
 	if err != nil {
 		return intents.Terminal(err.Error())
@@ -278,7 +278,7 @@ func (h *NMIPaymentSourceUpdateHandler) Verify(ctx context.Context, intent gen.B
 	}
 }
 
-func (h *NMIPaymentSourceUpdateHandler) loadSubscription(ctx context.Context, intent gen.BillingProviderIntent) (*models.Subscription, error) {
+func (h *NMIPaymentSourceUpdateHandler) loadSubscription(ctx context.Context, intent gen.BillingAction) (*models.Subscription, error) {
 	if intent.SubscriptionID == nil {
 		return nil, errors.New("intent has no subscription_id")
 	}
@@ -288,7 +288,7 @@ func (h *NMIPaymentSourceUpdateHandler) loadSubscription(ctx context.Context, in
 // resolveClient resolves the account-aware NMI client for the subscription
 // (rows pinned to a PSP resolve by account key). ok=false carries the intents.Parked
 // outcome to return.
-func (h *NMIPaymentSourceUpdateHandler) resolveClient(ctx context.Context, intent gen.BillingProviderIntent, sub *models.Subscription) (*nmiint.NMIClient, intents.Outcome, bool) {
+func (h *NMIPaymentSourceUpdateHandler) resolveClient(ctx context.Context, intent gen.BillingAction, sub *models.Subscription) (*nmiint.NMIClient, intents.Outcome, bool) {
 	if sub == nil {
 		return nil, intents.ParkedOn(fmt.Sprintf("resolve nmi client for provider %q: subscription is nil", intent.Rail), errors.New("subscription is nil")), false
 	}
@@ -324,7 +324,7 @@ type providerAccountPin struct {
 // with no vault ref); err is a read failure the caller classifies. A target
 // row deleted after a provider write may have landed is backstopped by the
 // frozen payload: its PSP was proven at enqueue, so the swap still converges.
-func (h *NMIPaymentSourceUpdateHandler) pinProviderAccount(ctx context.Context, intent gen.BillingProviderIntent, p intents.NMIPaymentSourceUpdatePayload) (pin providerAccountPin, refused *intents.Outcome, err error) {
+func (h *NMIPaymentSourceUpdateHandler) pinProviderAccount(ctx context.Context, intent gen.BillingAction, p intents.NMIPaymentSourceUpdatePayload) (pin providerAccountPin, refused *intents.Outcome, err error) {
 	if intent.SubscriptionID == nil || *intent.SubscriptionID == uuid.Nil {
 		return pin, ptr(intents.Terminal("intent has no subscription_id")), nil
 	}
@@ -386,7 +386,7 @@ func (h *NMIPaymentSourceUpdateHandler) pinProviderAccount(ctx context.Context, 
 // nothing to finalize. Customer-origin swaps may resume dunning; staff swaps
 // preserve it. The recurring mandate moves with it, citing the new card's recurring
 // lineage, else the verification the swap carries.
-func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen.BillingProviderIntent, p intents.NMIPaymentSourceUpdatePayload) error {
+func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen.BillingAction, p intents.NMIPaymentSourceUpdatePayload) error {
 	return h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		repo := subscriptions.NewSubscriptionRepo(h.DB.NewWithPgxTx(tx))

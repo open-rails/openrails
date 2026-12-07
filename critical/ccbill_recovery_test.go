@@ -22,7 +22,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -53,7 +53,7 @@ func ccbillOptions(t *testing.T, client *openrails.Client, options ...ccbillOpti
 	prices := map[string]billing.PriceID{}
 	for _, o := range options {
 		price, err := invoke[*billing.Price](t.Context(), client, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: o.key, PSP: "ccbill", RecurringBillingOptionID: o.option,
-			Currency: "USD", UnitAmount: ptr(o.amount), BillingIntervalHours: ptr(o.days * 24)})
+			Currency: "USD", UnitAmount: ptr(decUSD(o.amount)), BillingIntervalHours: ptr(o.days * 24)})
 		require.NoError(t, err)
 		prices[o.key] = price.ID
 	}
@@ -199,7 +199,7 @@ func TestCCBillRecovery(t *testing.T) {
 		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["912233445500000101"])
 		id, price := sub.ID.UUID(), priceRow(t, a.world, prices["option-19"])
 		require.Equal(t, 1, recoveryCount(t, a.world, "invoice_lines", "price_id = $2 AND amount = 19000000", price), "the renewal bills the price")
-		same(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID),
+		same(t, billing.SubscriptionMRR{Amount: "0", Currency: "USD"}, mrrOf(t, a.alpha, sub.ID),
 			"its MRR takes the price, and adds nothing while no source has recorded its start")
 		require.Zero(t, recoveryCount(t, a.world, "mrr_log", "subscription_id = $2 AND kind = 'level'", id), "no level until DataLink's history states its start")
 		require.Zero(t, mrrCount(t, a.world, a.alpha.MerchantID().UUID(), "mrr_ln", "subscription_id = $2", id), "in no movement until then")
@@ -324,7 +324,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink.AddRebill(ccbillmock.Rebill{SubscriptionID: "0223344556600000501", TransactionID: "0912233445500000501", At: now.Add(-30 * time.Hour), Amount: "23.00"})
 		dataLink.AddRebill(ccbillmock.Rebill{SubscriptionID: "0223344556600000502", TransactionID: "0912233445500000502", At: now.Add(-3*ccbillDay - 5*time.Hour), Amount: "14.95"})
 
-		rt := embedded.Graph(w.engine).Runtime
+		rt := internalengine.Graph(w.engine).Runtime
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
@@ -433,10 +433,16 @@ func TestCCBillRecovery(t *testing.T) {
 			status, body := ccbillNotice(t, a, event, fields)
 			require.Equal(t, http.StatusOK, status, body)
 		}
-		kind := func(customer billing.CustomerID) string {
+		kind := func(customer billing.CustomerID, periodEnd bool) string {
 			t.Helper()
 			sub := onlySubscription(t, a.alpha, customer)
-			require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+			if periodEnd {
+				require.Equal(t, billing.SubscriptionActive, sub.Status)
+				require.True(t, sub.CancelAtPeriodEnd)
+			} else {
+				require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+				require.False(t, sub.CancelAtPeriodEnd)
+			}
 			require.NotNil(t, sub.CancelType)
 			return string(*sub.CancelType)
 		}
@@ -445,12 +451,12 @@ func TestCCBillRecovery(t *testing.T) {
 		notice("Cancellation", "0223344556600000702", map[string]any{"reason": "user", "source": "webAdmin", "timestamp": now.Format(time.DateTime)})
 		notice("Cancellation", "0223344556600000703", map[string]any{"reason": "Failed Rebill", "source": "webAdmin", "timestamp": now.Format(time.DateTime)})
 		notice("Expiration", "0223344556600000704", map[string]any{"timestamp": now.Format(time.DateTime)})
-		require.Equal(t, "user", kind(inside), "CCBill dates it before the paid time ran out: no rebill was due")
+		require.Equal(t, "user", kind(inside, true), "CCBill dates it before the paid time ran out: no rebill was due")
 		require.True(t, entitledTo(t, a.alpha, inside, "ccbill:member"), "the member keeps the paid period")
-		require.Equal(t, "unknown", kind(after), "dated after the paid time ran out, it may be CCBill's failed-rebill cancel")
-		require.Equal(t, "expired", kind(failed), "CCBill states a failed rebill")
+		require.Equal(t, "unknown", kind(after, false), "dated after the paid time ran out, it may be CCBill's failed-rebill cancel")
+		require.Equal(t, "expired", kind(failed, false), "CCBill states a failed rebill")
 		require.False(t, entitledTo(t, a.alpha, failed, "ccbill:member"))
-		require.Equal(t, "unknown", kind(expired), "an expiry names no cause")
+		require.Equal(t, "unknown", kind(expired, false), "an expiry names no cause")
 
 		// An end of unknown reason is no member's: CCBill's rebill restores it.
 		status, body := ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": "0223344556600000702", "transactionId": "0912233445500000702",
@@ -487,10 +493,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000801", At: now.Add(-30 * time.Minute), Expires: lapsed})
 		dataLink.AddExpiry(ccbillmock.Expiry{SubscriptionID: "0223344556600000802", Expires: lapsed})
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000803", At: now.Add(-2 * time.Hour), Expires: paid})
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context()))
-		require.NoError(t, fleet.Start(t.Context()))
+		fleet := quietFleet(t, w)
 		refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
 
 		kind := func(customer billing.CustomerID) string {

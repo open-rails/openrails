@@ -12,7 +12,6 @@ import (
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -20,7 +19,7 @@ var errNMIRefundOriginalNotFound = errors.New("original NMI payment not found")
 
 // recordNMIRefund returns the original payment so the caller can apply its
 // existing access policy. A real NMI refund notice may name only the refund ID.
-func (s *NMIWebhookService) recordNMIRefund(ctx context.Context, body *webhooks.NMITransactionEventBody, transactionID string) (*models.Payment, error) {
+func (s *NMIWebhookService) recordNMIRefund(ctx context.Context, body *NMITransactionEventBody, transactionID string) (*models.Payment, error) {
 	originalID := getOriginalTransactionID(body)
 	var report nmiint.TransactionReport
 	var err error

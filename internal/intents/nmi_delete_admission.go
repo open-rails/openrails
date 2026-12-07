@@ -13,8 +13,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
-func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (gen.BillingProviderIntent, error) {
-	var row gen.BillingProviderIntent
+func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (gen.BillingAction, error) {
+	var row gen.BillingAction
 	mid, err := merchant.Require(ctx)
 	if err != nil || mid.UUID() != p.MerchantID {
 		return row, payments.ErrPaymentMethodDeleteUnsafe

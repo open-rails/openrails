@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -31,7 +32,7 @@ func openPurchase(t *testing.T, a *authorityWorld, price billing.PriceID, quanti
 // billFor is the merchant's bill to alice for price.
 func billFor(t *testing.T, a *authorityWorld, key string, price billing.PriceID) *billing.Invoice {
 	t.Helper()
-	bill, err := a.alphaRemote.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price}}})
+	bill, err := a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price}}}, openrails.WithIdempotencyKey(key))
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoiceOriginMerchant, bill.Origin)
 	return bill
@@ -59,7 +60,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 	t.Run("OR-J08-S72/a-merchant-invoice-is-open-and-payable-well-past-30-days", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
-		_, price := publicSale(t, a, "open-bill", 9_990_000, nil)
+		_, price := publicSale(t, a, "open-bill", amount("9.99 USD"), nil)
 		bill := billFor(t, a, "open-bill", price.ID)
 		a.clock.Advance(pastBothLimits)
 		require.False(t, runPass(t, fleet))
@@ -67,7 +68,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, open.Status)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken,
-			billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}},
+			billing.PayParams{ExpectedTotal: decUSD(9_990_000), Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}},
 			map[string]string{"Idempotency-Key": "late-bill"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		paid, err := a.alphaRemote.Invoices().Get(t.Context(), bill.ID)
@@ -78,7 +79,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 	t.Run("OR-J08-S73/a-merchant-voids-its-invoice-well-past-30-days", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
-		_, price := publicSale(t, a, "canceled-bill", 9_990_000, nil)
+		_, price := publicSale(t, a, "canceled-bill", amount("9.99 USD"), nil)
 		bill := billFor(t, a, "canceled-bill", price.ID)
 		a.clock.Advance(pastBothLimits)
 		require.False(t, runPass(t, fleet))
@@ -90,10 +91,11 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 	})
 	t.Run("OR-J08-S75/money-on-a-void-bill-is-refunded", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		passlessFleet(t, a.world)
-		_, price := publicSale(t, a, "late-void-bill", 9_990_000, nil)
+		quietFleet(t, a.world)
+		_, price := publicSale(t, a, "late-void-bill", amount("9.99 USD"), nil)
 		bill := billFor(t, a, "late-void-bill", price.ID)
-		pay := billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}
+		require.NotNil(t, bill.Number)
+		pay := billing.PayParams{ExpectedTotal: decUSD(9_990_000), Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken, pay,
 			map[string]string{"Idempotency-Key": "late-void-payment"})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -106,6 +108,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		voided, err := invoke[*billing.Invoice](t.Context(), a.alphaRemote, "VoidInvoice", bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, voided.Status)
+		require.Equal(t, bill.Number, voided.Number)
 		object := p.core.CheckoutSessions()[0]
 		body := stripeNotice(t, "evt_void_bill_paid_late", "checkout.session.completed", object)
 		status, response := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
@@ -121,13 +124,13 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		retained, err := a.alphaRemote.Invoices().Get(t.Context(), bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, retained.Status)
-		require.Nil(t, retained.Number)
+		require.Equal(t, bill.Number, retained.Number)
 		require.NotNil(t, retained.Payment.PaymentID)
 		require.False(t, entitledTo(t, a.alpha, bill.CustomerID, "library:read"))
 	})
 	t.Run("OR-J08-S89/an-invoice-is-only-a-bill-and-no-purchase-state-is-reachable", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
-		_, price := publicSale(t, a, "only-bills", 9_990_000, nil)
+		_, price := publicSale(t, a, "only-bills", amount("9.99 USD"), nil)
 		bill := billFor(t, a, "only-bill", price.ID)
 		status, raw := a.request(t, http.MethodGet, "/v1/me/invoices/"+bill.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -174,7 +177,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 	t.Run("OR-J08-S74/the-customer-list-omits-an-expired-purchase-the-merchant-list-keeps-it", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
-		_, price := publicSale(t, a, "lapsed-checkout", 9_990_000, nil)
+		_, price := publicSale(t, a, "lapsed-checkout", amount("9.99 USD"), nil)
 		purchase := openPurchase(t, a, price.ID, 1)
 		bill := billFor(t, a, "kept-bill", price.ID)
 		require.Equal(t, []billing.InvoiceID{bill.ID}, myInvoiceList(t, a, ""))

@@ -11,6 +11,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
@@ -89,11 +93,12 @@ func holds(t testing.TB, cond func() bool, d, tick time.Duration, msgAndArgs ...
 	}
 }
 
-// sameMoney asserts an amount: want micros of currency, against got in
-// micros or as the wire's decimal string.
-func sameMoney[C ~string](t testing.TB, currency C, want int64, gotCurrency C, got any, msgAndArgs ...any) {
+// sameMoney asserts an amount: want native units of currency, against got in
+// native units or as a major-unit decimal on the wire.
+func sameMoney[C ~string](t testing.TB, cur C, want int64, gotCurrency C, got any, msgAndArgs ...any) {
 	t.Helper()
-	require.Equal(t, currency, gotCurrency, msgAndArgs...)
+	require.Equal(t, cur, gotCurrency, msgAndArgs...)
+	scale := knownScale(string(cur))
 	var amount int64
 	switch v := got.(type) {
 	case int64:
@@ -103,15 +108,123 @@ func sameMoney[C ~string](t testing.TB, currency C, want int64, gotCurrency C, g
 	case *int64:
 		require.NotNil(t, v, msgAndArgs...)
 		amount = *v
-	case string, json.Number:
+	case catalog.Decimal:
 		var err error
-		amount, err = strconv.ParseInt(fmt.Sprint(v), 10, 64)
+		amount, err = v.ParseInt64(scale)
+		require.NoError(t, err, msgAndArgs...)
+	case *catalog.Decimal:
+		require.NotNil(t, v, msgAndArgs...)
+		var err error
+		amount, err = v.ParseInt64(scale)
+		require.NoError(t, err, msgAndArgs...)
+	case string:
+		var err error
+		amount, err = catalog.Decimal(v).ParseInt64(scale)
+		require.NoError(t, err, msgAndArgs...)
+	case json.Number:
+		var err error
+		amount, err = strconv.ParseInt(string(v), 10, 64)
 		require.NoError(t, err, msgAndArgs...)
 	default:
 		require.Failf(t, "not an amount", "%T %v", got, got)
 	}
 	require.Equal(t, want, amount, msgAndArgs...)
 }
+
+// knownScale returns the decimal scale of a registry currency, or the default
+// fixture scales for CREDITS (2) and GOLD (0).
+func knownScale(code string) int {
+	if u, ok := currency.Lookup(code); ok {
+		return u.Decimals
+	}
+	switch code {
+	case walletUnit:
+		return creditsUnit.Scale
+	case "GOLD":
+		return goldUnit.Scale
+	}
+	return 0
+}
+
+// walletScale returns the scale of a wallet's currency, preferring the wallet's
+// declared unit metadata when present.
+func walletScale(code string, unit *billing.PricingUnit) int {
+	if unit != nil {
+		return unit.Scale
+	}
+	return knownScale(code)
+}
+
+// decScale returns the decimal scale of code for client, looking up merchant
+// units from client when code is not a registry currency.
+func decScale(t testing.TB, client *openrails.Client, code string) int {
+	t.Helper()
+	if u, ok := currency.Lookup(code); ok {
+		return u.Decimals
+	}
+	if client != nil && currency.IsUnitCode(code) {
+		m, err := client.Merchant().Get(t.Context())
+		if err == nil {
+			for _, u := range m.PricingUnits {
+				if string(u.Code) == code {
+					return u.Scale
+				}
+			}
+		}
+	}
+	return knownScale(code)
+}
+
+// decUSD formats USD micros as a canonical major-unit catalog.Decimal.
+func decUSD(micros int64) catalog.Decimal { return catalog.FormatDecimal(micros, 6) }
+
+// decCredits formats walletUnit (CREDITS, scale 2) native units as catalog.Decimal.
+func decCredits(native int64) catalog.Decimal {
+	return catalog.FormatDecimal(native, creditsUnit.Scale)
+}
+
+// decQty formats meter micro-units as a canonical major-unit catalog.Decimal.
+func decQty(micro int64) catalog.Decimal { return catalog.FormatQuantity(micro) }
+
+// decIn formats native units of cur as a canonical major-unit catalog.Decimal.
+func decIn(native int64, cur catalog.Currency) catalog.Decimal {
+	return catalog.FormatDecimal(native, knownScale(string(cur)))
+}
+
+// parseDec parses d at scale decimal places into native int64 units.
+func parseDec(t testing.TB, d catalog.Decimal, scale int) int64 {
+	t.Helper()
+	n, err := d.ParseInt64(scale)
+	require.NoError(t, err, "decimal %q at scale %d", d, scale)
+	return n
+}
+
+// parseUSD parses a USD major-unit catalog.Decimal into micros.
+func parseUSD(t testing.TB, d catalog.Decimal) int64 {
+	t.Helper()
+	return parseDec(t, d, 6)
+}
+
+// parseCredits parses a walletUnit (CREDITS, scale 2) catalog.Decimal into native units.
+func parseCredits(t testing.TB, d catalog.Decimal) int64 {
+	t.Helper()
+	return parseDec(t, d, creditsUnit.Scale)
+}
+
+// parseQty parses a meter major-unit catalog.Decimal into micro-units.
+func parseQty(t testing.TB, d catalog.Decimal) int64 {
+	t.Helper()
+	return parseDec(t, d, catalog.UnitScale)
+}
+
+// metricMoney holds a money cell from metricTable with both its wire decimal
+// string and its exact parsed native int64 value.
+type metricMoney struct {
+	raw    string
+	native int64
+}
+
+func (m metricMoney) String() string { return m.raw }
 
 var timeType = reflect.TypeFor[time.Time]()
 

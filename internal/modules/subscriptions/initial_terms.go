@@ -6,10 +6,40 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
+
+const (
+	ItemMutationAdd    = "add"
+	ItemMutationUpdate = "update"
+)
+
+// SubscriptionItemMutation freezes an immediate mid-cycle subscription item
+// add or update (seat increase or add-on upgrade) on an active engine
+// subscription.
+type SubscriptionItemMutation struct {
+	Action             string                  `json:"action"` // add | update
+	ItemID             uuid.UUID               `json:"item_id"`
+	IsPrimary          bool                    `json:"is_primary,omitempty"`
+	FromPriceID        *uuid.UUID              `json:"from_price_id,omitempty"`
+	FromProductID      *uuid.UUID              `json:"from_product_id,omitempty"`
+	FromQuantity       *int                    `json:"from_quantity,omitempty"`
+	TierGroup          *string                 `json:"tier_group,omitempty"`
+	Subtotal           int64                   `json:"subtotal,string"`
+	TaxAmount          int64                   `json:"tax_amount,omitempty,string"`
+	TaxInclusiveAmount int64                   `json:"tax_inclusive_amount,omitempty,string"`
+	TaxProvider        billing.TaxProvider     `json:"tax_provider,omitempty"`
+	TaxCalculationID   *string                 `json:"tax_calculation_id,omitempty"`
+	TaxAddress         *billing.TaxAddress     `json:"tax_address,omitempty"`
+	TaxExempt          billing.TaxExempt       `json:"tax_exempt,omitempty"`
+	CustomerTaxID      *billing.TaxID          `json:"customer_tax_id,omitempty"`
+	TaxLines           []tax.CalculatedTaxLine `json:"tax_lines,omitempty"`
+	Reason             string                  `json:"reason,omitempty"`
+}
 
 // InitialMembershipTerms is the accepted local membership effect, persisted
 // before provider submission. A schedule-only pending phase confers no new
@@ -53,14 +83,20 @@ type InitialMembershipTerms struct {
 	AcceptedAt      time.Time `json:"accepted_at"`
 	PeriodStart     time.Time `json:"period_start"`
 	PeriodEnd       time.Time `json:"period_end"`
-	// Replaces is set on an engine tier upgrade: accepting this membership
-	// supersedes that one. Amount is then the prorated charge and
-	// RecurringAmount the new price every renewal bills.
+	// Replaces is set on an engine tier upgrade: SubscriptionID is the existing
+	// membership itself (a Successor names the one it would have created),
+	// which mutates in place onto the new price, product, seats, and fresh
+	// period [PeriodStart, PeriodEnd). Amount is the prorated charge (0 when
+	// unused credit equals the new price) and RecurringAmount the new price
+	// every renewal bills.
 	Replaces *ReplacedMembership `json:"replaces,omitempty"`
 	// Adds is set on a seat increase: SubscriptionID is the membership itself,
 	// which keeps its period. Amount is the added seats' prorated charge for
 	// [PeriodStart, PeriodEnd) and RecurringAmount every renewal's.
 	Adds *AddedSeats `json:"adds,omitempty"`
+	// ItemChange is set on an immediate mid-cycle subscription item add or
+	// update on an active engine subscription.
+	ItemChange *SubscriptionItemMutation `json:"item_change,omitempty"`
 }
 
 // AddedSeats freezes the membership a seat increase changes as the customer
@@ -76,6 +112,8 @@ func (t InitialMembershipTerms) Changed() (uuid.UUID, bool) {
 		return t.Replaces.SubscriptionID, true
 	case t.Adds != nil:
 		return t.SubscriptionID, true
+	case t.ItemChange != nil:
+		return t.SubscriptionID, true
 	}
 	return uuid.Nil, false
 }
@@ -89,17 +127,46 @@ type ReplacedMembership struct {
 	Credit         int64     `json:"credit,string"`
 }
 
+// Successor reports an engine upgrade recorded before upgrades kept their
+// membership: it names the successor it would have created, and completes on
+// the membership it replaces.
+func (t InitialMembershipTerms) Successor() bool {
+	return t.Replaces != nil && t.SubscriptionID != t.Replaces.SubscriptionID
+}
+
+// Membership is the subscription a completion creates or changes.
+func (t InitialMembershipTerms) Membership() uuid.UUID {
+	if id, ok := t.Changed(); ok {
+		return id
+	}
+	return t.SubscriptionID
+}
+
+// Validate checks terms accepted now: an upgrade keeps its membership.
 func (t InitialMembershipTerms) Validate() error {
+	if t.Successor() {
+		return errors.New("engine upgrade terms must keep the membership they upgrade")
+	}
+	return t.ValidateRecorded()
+}
+
+// ValidateRecorded checks terms as an operation recorded them, a Successor
+// upgrade included.
+func (t InitialMembershipTerms) ValidateRecorded() error {
 	if t.RecurringIntervalMonths != nil {
-		if t.RecurringIntervalHours != nil || t.CollectionPolicy != models.CollectionPolicyEngine || t.Rail == models.RailSolana || t.CalendarAnchor == nil || t.Replaces != nil || t.Adds != nil {
-			return errors.New("calendar enrollment requires its original engine schedule")
-		}
-		end, err := calendarutil.NextBoundary(*t.CalendarAnchor, t.PeriodStart, *t.RecurringIntervalMonths)
-		if err != nil || !end.Equal(t.PeriodEnd) {
-			return errors.New("calendar enrollment contradicts its original anchor")
-		}
-		if t.CalendarAccessDefault && (t.AccessDurationHours == nil || *t.AccessDurationHours != int(t.PeriodEnd.Sub(t.PeriodStart)/time.Hour)) {
-			return errors.New("calendar enrollment access does not match its accepted period")
+		if t.ItemChange == nil {
+			if t.RecurringIntervalHours != nil || t.CollectionPolicy != models.CollectionPolicyEngine || t.Rail == models.RailSolana || t.CalendarAnchor == nil || t.Adds != nil {
+				return errors.New("calendar enrollment requires its original engine schedule")
+			}
+			end, err := calendarutil.NextBoundary(*t.CalendarAnchor, t.PeriodStart, *t.RecurringIntervalMonths)
+			if err != nil || !end.Equal(t.PeriodEnd) {
+				return errors.New("calendar enrollment contradicts its original anchor")
+			}
+			if t.CalendarAccessDefault && (t.AccessDurationHours == nil || *t.AccessDurationHours != int(t.PeriodEnd.Sub(t.PeriodStart)/time.Hour)) {
+				return errors.New("calendar enrollment access does not match its accepted period")
+			}
+		} else if t.RecurringIntervalHours != nil || *t.RecurringIntervalMonths <= 0 || *t.RecurringIntervalMonths > 1200 {
+			return errors.New("item change calendar cadence is invalid")
 		}
 	} else if t.CalendarAnchor != nil || t.CalendarAccessDefault {
 		return errors.New("calendar anchor requires a calendar cadence")
@@ -108,7 +175,7 @@ func (t InitialMembershipTerms) Validate() error {
 		return errors.New("accepted provider enrollment requires its recurring cadence")
 	}
 	if t.Rail == models.RailSolana {
-		if t.CollectionPolicy != models.CollectionPolicyEngine || t.PaymentMethodID != uuid.Nil || t.AwaitingMethod || t.Replaces != nil || t.Adds != nil || t.RecurringIntervalHours == nil || t.RecurringAmount <= 0 {
+		if t.CollectionPolicy != models.CollectionPolicyEngine || t.PaymentMethodID != uuid.Nil || t.AwaitingMethod || t.Replaces != nil || t.Adds != nil || t.ItemChange != nil || t.RecurringIntervalHours == nil || t.RecurringAmount <= 0 {
 			return errors.New("Solana enrollment requires its paid wallet authorization")
 		}
 		if err := moneyutil.ValidateCurrency(t.Currency); err != nil {
@@ -126,10 +193,11 @@ func (t InitialMembershipTerms) Validate() error {
 	if t.OwnCard && t.PaymentMethodID == uuid.Nil {
 		return errors.New("an own card needs its payment method")
 	}
-	if t.AwaitingMethod && (t.CollectionPolicy != models.CollectionPolicyEngine || t.PaymentMethodID != uuid.Nil || t.Replaces != nil || t.Adds != nil) {
+	if t.AwaitingMethod && (t.CollectionPolicy != models.CollectionPolicyEngine || t.PaymentMethodID != uuid.Nil || t.Replaces != nil || t.Adds != nil || t.ItemChange != nil) {
 		return errors.New("awaiting method requires a paid engine invoice without a saved card")
 	}
-	if !t.CollectionPolicy.Valid() || t.SubscriptionID == uuid.Nil || t.CustomerID == uuid.Nil || t.PSPID == uuid.Nil || t.ProductID == uuid.Nil || t.PriceID == uuid.Nil || t.PaymentMethodID == uuid.Nil && t.CollectionPolicy == models.CollectionPolicyEngine && !t.AwaitingMethod && t.Rail != models.RailSolana || t.AcceptedAt.IsZero() || t.PeriodStart.IsZero() || !t.PeriodEnd.After(t.PeriodStart) || t.Amount < 0 || t.RecurringAmount < 0 {
+	zeroItemChange := t.ItemChange != nil && t.Amount == 0
+	if !t.CollectionPolicy.Valid() || t.SubscriptionID == uuid.Nil || t.CustomerID == uuid.Nil || t.PSPID == uuid.Nil || t.ProductID == uuid.Nil || t.PriceID == uuid.Nil || t.PaymentMethodID == uuid.Nil && t.CollectionPolicy == models.CollectionPolicyEngine && !t.AwaitingMethod && t.Rail != models.RailSolana && !zeroItemChange || t.AcceptedAt.IsZero() || t.PeriodStart.IsZero() || !t.PeriodEnd.After(t.PeriodStart) || t.Amount < 0 || t.RecurringAmount < 0 {
 		return errors.New("initial membership terms are incomplete")
 	}
 	for _, instant := range []time.Time{t.AcceptedAt, t.PeriodStart, t.PeriodEnd} {
@@ -153,13 +221,21 @@ func (t InitialMembershipTerms) Validate() error {
 			return errors.New("seat increase terms name no seats")
 		}
 		added, err := Seats(t.UnitAmount(), *t.Quantity-a.FromQuantity)
-		if t.Replaces != nil || t.CollectionPolicy != models.CollectionPolicyEngine || t.CancelAfterInitial || a.FromQuantity < 1 || a.FromQuantity >= *t.Quantity || err != nil || t.Amount <= 0 || t.Amount > added {
+		if t.Replaces != nil || t.ItemChange != nil || t.CollectionPolicy != models.CollectionPolicyEngine || t.CancelAfterInitial || a.FromQuantity < 1 || a.FromQuantity >= *t.Quantity || err != nil || t.Amount <= 0 || t.Amount > added {
 			return errors.New("seat increase terms contradict the membership they change")
 		}
 	}
 	if r := t.Replaces; r != nil {
-		if t.CollectionPolicy != models.CollectionPolicyEngine || r.SubscriptionID == uuid.Nil || r.SubscriptionID == t.SubscriptionID || r.PriceID == uuid.Nil || r.PriceID == t.PriceID || !r.PeriodEnd.After(t.AcceptedAt) || !r.PeriodEnd.Equal(r.PeriodEnd.Truncate(time.Microsecond)) || t.Amount <= 0 || r.Credit < 0 || t.Amount+r.Credit != t.RecurringAmount {
+		if t.ItemChange != nil || t.CollectionPolicy != models.CollectionPolicyEngine || r.SubscriptionID == uuid.Nil || t.Successor() && t.Amount <= 0 || r.PriceID == uuid.Nil || r.PriceID == t.PriceID || !r.PeriodEnd.After(t.AcceptedAt) || !r.PeriodEnd.Equal(r.PeriodEnd.Truncate(time.Microsecond)) || t.Amount < 0 || r.Credit < 0 || t.Amount+r.Credit != t.RecurringAmount {
 			return errors.New("engine upgrade terms contradict the membership they replace")
+		}
+	}
+	if m := t.ItemChange; m != nil {
+		if t.Replaces != nil || t.Adds != nil || t.CollectionPolicy != models.CollectionPolicyEngine || t.CancelAfterInitial || m.ItemID == uuid.Nil || (m.Action != ItemMutationAdd && m.Action != ItemMutationUpdate) || m.Subtotal < 0 || m.TaxAmount < 0 || m.TaxInclusiveAmount < 0 || t.Amount != m.Subtotal+m.TaxAmount {
+			return errors.New("subscription item change terms are invalid")
+		}
+		if m.Action == ItemMutationUpdate && (m.FromPriceID == nil || *m.FromPriceID == uuid.Nil || m.FromProductID == nil || *m.FromProductID == uuid.Nil) {
+			return errors.New("subscription item update terms require prior item price and product")
 		}
 	}
 	if t.Rail == models.RailSolana {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/hosttools"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
@@ -29,7 +30,7 @@ import (
 // catalogFrom switches the merchant's catalog source as its operator does.
 func catalogFrom(t *testing.T, host *openrails.Client, source billing.CatalogSource) {
 	t.Helper()
-	controls, err := host.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{CatalogSource: catalog.Value(source), Reason: "critical: the catalog comes from the " + string(source)})
+	controls, err := host.Merchant().UpdateControls(t.Context(), ops.UpdateMerchantControlsParams{CatalogSource: catalog.Value(source), Reason: "critical: the catalog comes from the " + string(source)})
 	require.NoError(t, err)
 	require.Equal(t, source, controls.CatalogSource)
 }
@@ -282,7 +283,7 @@ products:
 			"CreateProduct": {billing.CreateProductParams{Key: "console", DisplayName: "Console"}},
 			"UpdateProduct": {gold.ID, billing.UpdateProductParams{DisplayName: catalog.Value("Edited"), ExpectedRevision: &gold.Revision}},
 			"DeleteProduct": {gold.ID, billing.DeleteProductParams{}},
-			"CreatePrice":   {billing.CreatePriceParams{ProductID: gold.ID, Key: "weekly", Currency: "USD", Kind: catalog.PriceFixed, FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5 * usd, BillingIntervalHours: ptr(168)}}},
+			"CreatePrice":   {billing.CreatePriceParams{ProductID: gold.ID, Key: "weekly", Currency: "USD", Kind: catalog.PriceFixed, FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5 * usd), BillingIntervalHours: ptr(168)}}},
 			"UpdatePrice":   {monthly.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)}},
 			"SetMeter":      {"calls", billing.SetMeterParams{EventType: "edited", Aggregation: catalog.AggregationCount}},
 			"SetAllowance":  {"cap", billing.SetAllowanceParams{Meter: "calls", Amount: "100", UsagePeriod: &catalog.UsagePeriod{Interval: "1 month"}}},
@@ -558,7 +559,7 @@ products:
 		require.Empty(t, receipt.Failed)
 		require.Positive(t, iw.stripe.Reads("/v1/prices/price_cli"), "the CLI reads the price's terms from Stripe")
 		price := priceByKey(t, iw.alphaRemote, "cli-plan", "stripe-monthly")
-		require.EqualValues(t, 12_500_000, price.UnitAmount)
+		require.EqualValues(t, 12_500_000, parseUSD(t, price.UnitAmount))
 		require.Equal(t, catalog.Currency("USD"), price.Currency)
 		require.NotNil(t, price.BillingIntervalMonths)
 		require.Equal(t, 1, *price.BillingIntervalMonths)

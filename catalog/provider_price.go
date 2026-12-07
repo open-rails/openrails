@@ -32,7 +32,7 @@ type ApplyProviderPrice struct {
 	RecurringBillingOptionID string `json:"recurring_billing_option_id,omitempty"`
 	// Currency prices an NMI plan, whose amount names none; USD when omitted.
 	Currency             Currency   `json:"currency,omitempty"`
-	UnitAmount           *int64     `json:"unit_amount,omitempty,string"`
+	UnitAmount           *Decimal   `json:"unit_amount,omitempty"`
 	BillingIntervalHours *int       `json:"billing_interval_hours,omitempty"`
 	AccessDurationHours  Field[int] `json:"access_duration_hours,omitzero"`
 	// OneOff is a provider price that does not renew: its billing interval is
@@ -57,32 +57,92 @@ func (p ApplyProviderPrice) DeclaresTerms() bool {
 	return p.UnitAmount != nil || p.BillingIntervalHours != nil
 }
 
+type providerPriceNMI struct {
+	PlanID string `json:"plan_id,omitempty"`
+}
+
+type providerPriceStripe struct {
+	PriceID string `json:"price_id,omitempty"`
+}
+
+type providerPriceCCBill struct {
+	FlexID                   string `json:"flex_id,omitempty"`
+	RecurringBillingOptionID string `json:"recurring_billing_option_id,omitempty"`
+}
+
 // UnmarshalJSON reads a provider price as a document writes it: declared
-// terms' amount written with its currency, readable durations.
+// terms' amount written with its currency, readable durations, and optional
+// per-rail reference blocks (nmi, stripe, ccbill).
 func (p *ApplyProviderPrice) UnmarshalJSON(raw []byte) error {
 	type provider ApplyProviderPrice
 	var decoded struct {
 		provider
-		UnitAmount      Field[int64]  `json:"unit_amount,omitzero"`
-		Amount          *string       `json:"amount,omitempty"`
-		AccessDuration  Field[string] `json:"access_duration,omitempty"`
-		BillingInterval *string       `json:"billing_interval,omitempty"`
+		UnitAmount      json.RawMessage            `json:"unit_amount"`
+		Amount          json.RawMessage            `json:"amount"`
+		AccessDuration  Field[string]              `json:"access_duration,omitempty"`
+		BillingInterval *string                    `json:"billing_interval,omitempty"`
+		NMI             Field[providerPriceNMI]    `json:"nmi,omitzero"`
+		Stripe          Field[providerPriceStripe] `json:"stripe,omitzero"`
+		CCBill          Field[providerPriceCCBill] `json:"ccbill,omitzero"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&decoded); err != nil {
 		return err
 	}
+	blocks := 0
+	for _, block := range []struct {
+		name string
+		set  bool
+		null bool
+	}{
+		{"nmi", decoded.NMI.Set, decoded.NMI.Null},
+		{"stripe", decoded.Stripe.Set, decoded.Stripe.Null},
+		{"ccbill", decoded.CCBill.Set, decoded.CCBill.Null},
+	} {
+		if !block.set {
+			continue
+		}
+		if block.null {
+			return fmt.Errorf("%s block cannot be null", block.name)
+		}
+		blocks++
+	}
+	if blocks > 1 {
+		return fmt.Errorf("provider price can declare at most one rail block (nmi, stripe, or ccbill)")
+	}
+	if blocks == 1 {
+		if decoded.PlanID != "" || decoded.PriceID != "" || decoded.FlexID != "" || decoded.RecurringBillingOptionID != "" {
+			return fmt.Errorf("rail block cannot be combined with top-level provider reference fields")
+		}
+		switch {
+		case decoded.NMI.Set:
+			if strings.TrimSpace(decoded.NMI.Value.PlanID) == "" {
+				return fmt.Errorf("nmi block requires plan_id")
+			}
+			decoded.PlanID = decoded.NMI.Value.PlanID
+		case decoded.Stripe.Set:
+			if strings.TrimSpace(decoded.Stripe.Value.PriceID) == "" {
+				return fmt.Errorf("stripe block requires price_id")
+			}
+			decoded.PriceID = decoded.Stripe.Value.PriceID
+		case decoded.CCBill.Set:
+			if strings.TrimSpace(decoded.CCBill.Value.FlexID) == "" && strings.TrimSpace(decoded.CCBill.Value.RecurringBillingOptionID) == "" {
+				return fmt.Errorf("ccbill block requires flex_id or recurring_billing_option_id")
+			}
+			decoded.FlexID = decoded.CCBill.Value.FlexID
+			decoded.RecurringBillingOptionID = decoded.CCBill.Value.RecurringBillingOptionID
+		}
+	}
 	in := Field[Currency]{}
 	if decoded.Currency != "" {
 		in = Value(decoded.Currency)
 	}
-	if decoded.UnitAmount.Set {
-		_, err := readWritten("unit_amount", "price", json.RawMessage(fmt.Sprintf("%q", fmt.Sprint(decoded.UnitAmount.Value))), &in)
-		return fmt.Errorf("a document writes a provider price's amount, not its unit_amount: %w", err)
+	if len(decoded.UnitAmount) > 0 {
+		return refuseUnitAmount("", "provider price", decoded.UnitAmount, in)
 	}
-	if decoded.Amount != nil {
-		amount, err := readWritten("amount", "price", json.RawMessage(fmt.Sprintf("%q", *decoded.Amount)), &in)
+	if present(decoded.Amount) {
+		amount, err := readWritten("amount", "price", decoded.Amount, &in)
 		if err != nil {
 			return err
 		}
@@ -118,8 +178,8 @@ func (p ApplyProviderPrice) MarshalJSON() ([]byte, error) {
 	type provider ApplyProviderPrice
 	out := struct {
 		provider
-		UnitAmount *int64 `json:"unit_amount,omitempty"`
-		Amount     string `json:"amount,omitempty"`
+		UnitAmount *Decimal `json:"unit_amount,omitempty"`
+		Amount     string   `json:"amount,omitempty"`
 	}{provider: provider(p)}
 	if p.UnitAmount != nil {
 		cur := p.Currency
@@ -161,8 +221,13 @@ func (p ApplyProviderPrice) Validate() error {
 	if (p.UnitAmount != nil) != (p.BillingIntervalHours != nil) || p.UnitAmount != nil && p.Currency == "" {
 		return fmt.Errorf("declared terms take amount and billing_interval together")
 	}
-	if p.UnitAmount != nil && *p.UnitAmount < 0 {
-		return fmt.Errorf("money cannot be negative")
+	if p.UnitAmount != nil {
+		if !p.UnitAmount.Valid() {
+			return fmt.Errorf("invalid unit_amount %q", *p.UnitAmount)
+		}
+		if p.UnitAmount.Sign() < 0 {
+			return fmt.Errorf("money cannot be negative")
+		}
 	}
 	if hours := p.BillingIntervalHours; hours != nil && (*hours <= 0 || *hours > syntax.MaxDurationHours) {
 		return fmt.Errorf("duration must be between 1 and %d hours", syntax.MaxDurationHours)

@@ -21,6 +21,7 @@ package subscriptions
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -65,14 +66,14 @@ var (
 
 	ErrPriceCurrencyMismatch  = apperr.New(http.StatusUnprocessableEntity, billing.CodePriceChangeCurrencyMismatch, "the target price must be in the subscription's currency")
 	ErrPriceTargetArchived    = apperr.New(http.StatusUnprocessableEntity, billing.CodePriceChangeTargetArchived, "the target price is archived")
-	ErrPriceMigrationNotFound = apperr.New(http.StatusNotFound, billing.CodePriceMigrationNotFound, "price migration not found")
+	ErrPriceMigrationNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "price migration not found").WithParam("price_migration")
 	// ErrPriceMigrationInProgress refuses a migration of prices a live one
 	// already moves.
 	ErrPriceMigrationInProgress = apperr.New(http.StatusConflict, billing.CodePriceMigrationInProgress, "a live price migration already moves these prices' subscribers; cancel it first")
 
-	errMigrationPriceNotFound   = apperr.New(http.StatusNotFound, billing.CodePriceNotFound, "price not found")
-	errMigrationProductNotFound = apperr.New(http.StatusNotFound, billing.CodeProductNotFound, "product not found")
-	errMigrationKeyNotFound     = apperr.New(http.StatusNotFound, billing.CodePriceKeyNotFound, "no price holds this key")
+	errMigrationPriceNotFound   = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "price not found").WithParam("price")
+	errMigrationProductNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "product not found").WithParam("product")
+	errMigrationKeyNotFound     = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "no price holds this key").WithParam("price_key")
 )
 
 // DefaultPriceIncreaseNoticeDays is the notice window for a price increase
@@ -87,7 +88,6 @@ const (
 	migrationBlockedRailPushFailed   = "rail_push_failed"
 	migrationBlockedCurrency         = "price_change_currency_mismatch"
 	migrationBlockedTargetArchived   = "price_change_target_archived"
-	migrationBlockedCalendar         = "calendar_change_unsupported"
 	// An NMI amount update cannot change the billing interval.
 	migrationBlockedNMIIntervalMismatch = "nmi_interval_mismatch"
 	// NMI bills whole minor units.
@@ -99,10 +99,11 @@ const (
 	migrationBlockedNMIScheduleMissing = "nmi_schedule_missing"
 )
 
-// MigrationPushes records a move's provider push as a durable operation in
-// the caller's transaction.
+// MigrationPushes records a move's provider push or cancel release as a
+// durable operation in the caller's transaction.
 type MigrationPushes interface {
 	QueuePush(ctx context.Context, d *db.DB, migration uuid.UUID, sub *models.Subscription, target uuid.UUID, at time.Time) error
+	QueueRelease(ctx context.Context, d *db.DB, migration uuid.UUID, sub *models.Subscription, target uuid.UUID, at time.Time) error
 }
 
 // PriceMigrationService creates, previews, reads and cancels price
@@ -190,6 +191,9 @@ func (s *PriceMigrationService) resolve(ctx context.Context, p billing.CreatePri
 		}
 		plan.sources[plan.fromPrice.ID] = plan.fromPrice
 		plan.productID = plan.fromPrice.ProductID
+		if err := s.resolveProducts(ctx, plan); err != nil {
+			return nil, err
+		}
 		return plan, nil
 	}
 	plan.key = strings.TrimSpace(p.PriceKey)
@@ -201,6 +205,9 @@ func (s *PriceMigrationService) resolve(ctx context.Context, p billing.CreatePri
 		return nil, err
 	}
 	plan.productID = plan.product.ID
+	if err := s.resolveProducts(ctx, plan); err != nil {
+		return nil, err
+	}
 	chain, err := s.prices.ListChainByKey(ctx, mid.UUID(), plan.product.ID, plan.key)
 	if err != nil {
 		return nil, err
@@ -217,6 +224,57 @@ func (s *PriceMigrationService) resolve(ctx context.Context, p billing.CreatePri
 		}
 	}
 	return plan, nil
+}
+
+// resolveProducts loads plan's source and target products, enforces that
+// cross-product migrations never involve a credit product, and attaches
+// target.Product so moveOf can guard non-engine moves onto credit products.
+func (s *PriceMigrationService) resolveProducts(ctx context.Context, plan *migrationPlan) error {
+	if plan.target == nil {
+		return nil
+	}
+	products := catalog.NewProductService(s.db)
+	source := plan.product
+	if source == nil {
+		var err error
+		source, err = products.GetByID(ctx, plan.productID)
+		if db.IsNotFound(err) {
+			return errMigrationProductNotFound
+		}
+		if err != nil {
+			return err
+		}
+		plan.product = source
+	}
+	target := source
+	if plan.target.ProductID != source.ID {
+		var err error
+		target, err = products.GetByID(ctx, plan.target.ProductID)
+		if db.IsNotFound(err) {
+			return errMigrationProductNotFound
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := validateMigrationProducts(source, target); err != nil {
+		return err
+	}
+	plan.target.Product = target
+	return nil
+}
+
+// validateMigrationProducts refuses cross-product migrations where either
+// product carries a credit_grant so a renewal cannot silently flip between
+// service credit and access (or across distinct credit products).
+func validateMigrationProducts(source, target *models.Product) error {
+	if source == nil || target == nil || source.ID == target.ID {
+		return nil
+	}
+	if source.CreditGrant != nil || target.CreditGrant != nil {
+		return apperr.Invalidf("credit subscriptions cannot migrate across products; migrate within the same product or cancel and subscribe to the new plan")
+	}
+	return nil
 }
 
 func (s *PriceMigrationService) price(ctx context.Context, id billing.PriceID) (*models.Price, error) {
@@ -311,16 +369,108 @@ func (s *PriceMigrationService) noticeDays(ctx context.Context) (int, error) {
 	return days, nil
 }
 
-// noticeEnds is when the merchant's notice window from at ends, for a
-// migration that raises a source's price unacknowledged; nil otherwise.
-func (p *migrationPlan) noticeEnds(at time.Time, days int) *time.Time {
+// noticeEnds is when the merchant's notice window from at ends, for an
+// unacknowledged migration that raises a source's price or cuts a
+// subscriber's credit; nil otherwise. d reads the product as it stands: a
+// creation's, under its lock.
+func (p *migrationPlan) noticeEnds(ctx context.Context, d *db.DB, merchantID uuid.UUID, at time.Time, days int) (*time.Time, error) {
 	if p.acknowledge || days <= 0 || p.target == nil {
-		return nil
+		return nil, nil
 	}
+	end := at.Add(time.Duration(days) * 24 * time.Hour).UTC()
 	for _, id := range p.sourceIDs() {
 		if priceRises(p.sources[id], p.target) {
-			end := at.Add(time.Duration(days) * 24 * time.Hour).UTC()
-			return &end
+			return &end, nil
+		}
+	}
+	if cut, err := p.creditCut(ctx, d, merchantID); err != nil || !cut {
+		return nil, err
+	}
+	return &end, nil
+}
+
+// creditCut reports whether a renewal at the target, under its product's
+// credit as it stands, promises any subscriber the move takes less than the
+// credit its renewals carry (models.CreditCut). A product with recurring
+// prices never drops its credit, so one without has nothing to cut.
+func (p *migrationPlan) creditCut(ctx context.Context, d *db.DB, merchantID uuid.UUID) (bool, error) {
+	product, err := catalog.NewProductService(d).GetByID(ctx, p.target.ProductID)
+	if err != nil || product.CreditGrant == nil {
+		return false, err
+	}
+	next, err := priceCredit(ctx, d, merchantID, product.CreditGrant, p.target)
+	if err != nil {
+		return false, fmt.Errorf("price migration: target credit: %w", err)
+	}
+	accepted, err := d.Gen(ctx).ListPriceCohortCredits(ctx, gen.ListPriceCohortCreditsParams{MerchantID: merchantID, PriceIds: p.sourceIDs()})
+	if err != nil {
+		return false, err
+	}
+	for _, raw := range accepted {
+		var credit *models.CreditGrantSnapshot
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &credit); err != nil {
+				return false, fmt.Errorf("price migration: accepted credit is unreadable: %w", err)
+			}
+		}
+		if models.CreditCut(credit, next) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// errMigrationCreditCut: a live migration's notice was decided on the credit
+// its target granted then.
+var errMigrationCreditCut = apperr.New(http.StatusConflict, billing.CodeResourceConflict,
+	"a live price migration still moves subscribers onto this product; cancel it before cutting the credit, and migrate again to give the cut its notice")
+
+// RefuseMigrationCreditCut refuses changing product's credit from from to to
+// when a live price migration still moves an engine subscriber onto one of
+// its prices and its target would then promise less (models.CreditCut). It
+// takes the product's row lock a migration's creation takes: d is the edit's
+// transaction.
+func RefuseMigrationCreditCut(ctx context.Context, d *db.DB, product uuid.UUID, from, to *models.CreditGrant) error {
+	// A top-up is never recurring: the price checks refuse it.
+	if from == nil || to != nil && to.FromPayment {
+		return nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	q := d.Gen(ctx)
+	if _, err := q.LockMigrationProduct(ctx, gen.LockMigrationProductParams{MerchantID: mid.UUID(), ID: product}); err != nil {
+		return err
+	}
+	live, err := q.ListLiveProductMigrations(ctx, gen.ListLiveProductMigrationsParams{MerchantID: mid.UUID(), ProductID: product})
+	if err != nil {
+		return err
+	}
+	for _, m := range live {
+		groups, err := q.CountMigrationCohort(ctx, gen.CountMigrationCohortParams{MerchantID: mid.UUID(), ID: m.ID})
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(groups, func(g gen.CountMigrationCohortRow) bool {
+			return g.Subscriptions > 0 && g.CollectionPolicy == string(models.CollectionPolicyEngine) && g.Rail != string(models.RailCCBill) && g.Rail != string(models.RailSolana)
+		}) {
+			continue
+		}
+		target, err := catalog.NewPriceService(d).GetByID(ctx, m.ToPriceID)
+		if err != nil {
+			return err
+		}
+		before, err := priceCredit(ctx, d, mid.UUID(), from, target)
+		if err != nil {
+			return err
+		}
+		after, err := priceCredit(ctx, d, mid.UUID(), to, target)
+		if err != nil {
+			return apperr.Invalidf("credit_grant: %v", err).WithParam("credit_grant")
+		}
+		if models.CreditCut(before, after) {
+			return errMigrationCreditCut
 		}
 	}
 	return nil
@@ -349,10 +499,11 @@ func moveOf(source, target *models.Price, rail models.Rail, policy models.Collec
 	case target.Archived:
 		return moveBlocked, migrationBlockedTargetArchived
 	case policy == models.CollectionPolicyEngine:
-		if source.BillingIntervalMonths != nil || target.BillingIntervalMonths != nil {
-			return moveBlocked, migrationBlockedCalendar
-		}
 		return moveRenewal, ""
+	case target.Product != nil && target.Product.CreditGrant != nil:
+		// Recurring credit lots are delivered only by engine-owned renewals
+		// (never by provider-owned schedules or legacy NMI gateway schedules).
+		return moveBlocked, migrationBlockedRailUserAction
 	case !railRef:
 		return moveBlocked, migrationBlockedRailUserAction
 	case rail == models.RailStripe:
@@ -520,7 +671,9 @@ func (s *PriceMigrationService) Preview(ctx context.Context, p billing.CreatePri
 	if err != nil {
 		return nil, err
 	}
-	out.NoticeEndsAt = plan.noticeEnds(s.now(), days)
+	if out.NoticeEndsAt, err = plan.noticeEnds(ctx, s.db, mid.UUID(), s.now(), days); err != nil {
+		return nil, err
+	}
 	for _, g := range groups {
 		n := int(g.Subscriptions)
 		rail := out.ByRail[g.Rail]
@@ -581,7 +734,8 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 		}
 	}
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.db.NewWithPgxTx(tx).Gen(ctx)
+		d := s.db.NewWithPgxTx(tx)
+		q := d.Gen(ctx)
 		if _, err := q.LockMigrationProduct(ctx, gen.LockMigrationProductParams{MerchantID: mid.UUID(), ID: plan.productID}); err != nil {
 			return err
 		}
@@ -613,8 +767,12 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 			return err
 		}
 		now := s.now()
+		notice, err := plan.noticeEnds(ctx, d, mid.UUID(), now, days)
+		if err != nil {
+			return err
+		}
 		params := gen.CreatePriceMigrationParams{MerchantID: mid.UUID(), ToPriceID: plan.target.ID, UnitMrr: unit, EffectiveAt: plan.effectiveAt,
-			NoticeEndsAt: plan.noticeEnds(now, days), AcknowledgedShortNotice: plan.acknowledge, Now: now}
+			NoticeEndsAt: notice, AcknowledgedShortNotice: plan.acknowledge, Now: now}
 		if plan.fromPrice != nil {
 			params.FromPriceID = &plan.fromPrice.ID
 		} else {
@@ -746,7 +904,7 @@ func (s *PriceMigrationService) notify(ctx context.Context, id billing.PriceMigr
 // price change.
 func notifyMove(ctx context.Context, d *db.DB, migration, subscription, customer uuid.UUID, from, to *models.Price, toProduct *models.Product, effectiveAt, now time.Time) error {
 	effective := effectiveAt.UTC()
-	data := billing.NotificationData{
+	data := models.NotificationData{
 		SubscriptionID: billing.SubscriptionID(subscription), FromPriceID: from.PublicID, ToPriceID: to.PublicID, PriceMigrationID: billing.PriceMigrationID(migration),
 		OldAmount: &from.Amount, NewAmount: &to.Amount, Currency: catalogwire.Currency(to.Currency), EffectiveAt: &effective,
 	}
@@ -860,9 +1018,13 @@ func (s *PriceMigrationService) view(ctx context.Context, m gen.BillingPriceMigr
 	if m.FromPriceKey != nil {
 		out.ProductKey = productKey
 	}
-	target, err := s.prices.GetByID(ctx, m.ToPriceID)
+	targets, err := s.prices.GetWithProductByIDs(ctx, []uuid.UUID{m.ToPriceID})
 	if err != nil {
 		return out, err
+	}
+	target, ok := targets[m.ToPriceID]
+	if !ok {
+		return out, pgx.ErrNoRows
 	}
 	sources, err := s.sources(ctx, m)
 	if err != nil {
@@ -900,10 +1062,12 @@ func (s *PriceMigrationService) view(ctx context.Context, m gen.BillingPriceMigr
 
 // Cancel stops the migration: moves not yet applied or pushed never happen,
 // and its pushes still waiting find it canceled. A renewal already accepted
-// at the target, and an NMI schedule already pushed, stay moved. A Stripe
-// subscription carrying the move as a Stripe schedule is listed in
-// RailReleaseRequired: that schedule is not released here. Canceled counts
-// the moves this call stopped; a second cancel stops none.
+// at the target, and an NMI schedule already pushed, stay moved. A pushed
+// Stripe subscription still on a source price whose schedule carries its
+// move's key has a price_migration_release queued in the cancel's
+// transaction; any other is in RailReleaseRequired, its schedule for the
+// merchant to release. Canceled counts the moves this call stopped; a second
+// cancel stops none.
 func (s *PriceMigrationService) Cancel(ctx context.Context, id billing.PriceMigrationID) (*billing.PriceMigrationCancel, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -912,27 +1076,61 @@ func (s *PriceMigrationService) Cancel(ctx context.Context, id billing.PriceMigr
 	if _, err := s.Get(ctx, id); err != nil {
 		return nil, err
 	}
-	_, err = s.db.Gen(ctx).CancelPriceMigration(ctx, gen.CancelPriceMigrationParams{MerchantID: mid.UUID(), ID: id.UUID(), Now: s.now()})
-	stopped := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	now := s.now()
+	var (
+		stopped             bool
+		queuedReleases      int
+		railReleaseRequired []billing.SubscriptionID
+	)
+	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.db.NewWithPgxTx(tx)
+		m, err := d.Gen(ctx).CancelPriceMigration(ctx, gen.CancelPriceMigrationParams{MerchantID: mid.UUID(), ID: id.UUID(), Now: now})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		stopped = true
+		pushed, err := d.Gen(ctx).ListPushedStripeMigrationMoves(ctx, gen.ListPushedStripeMigrationMovesParams{MerchantID: mid.UUID(), ID: id.UUID()})
+		if err != nil {
+			return err
+		}
+		if len(pushed) == 0 {
+			return nil
+		}
+		subRepo := NewSubscriptionRepo(d)
+		for _, row := range pushed {
+			sub, err := subRepo.GetByID(ctx, row.ID)
+			if err != nil {
+				return err
+			}
+			if row.Tagged && s.pushes != nil && s.canRelease(sub.Rail) {
+				if err := s.pushes.QueueRelease(ctx, d, m.ID, sub, m.ToPriceID, now); err != nil {
+					return err
+				}
+				queuedReleases++
+				continue
+			}
+			railReleaseRequired = append(railReleaseRequired, billing.SubscriptionID(row.ID))
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	migration, err := s.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	out := &billing.PriceMigrationCancel{PriceMigration: *migration, RailReleaseRequired: []billing.SubscriptionID{}}
+	if railReleaseRequired == nil {
+		railReleaseRequired = []billing.SubscriptionID{}
+	}
+	out := &billing.PriceMigrationCancel{PriceMigration: *migration, RailReleaseRequired: railReleaseRequired}
 	if !stopped {
 		return out, nil
 	}
 	out.Canceled = migration.Canceled
-	pushed, err := s.db.Gen(ctx).ListPushedStripeMigrationMoves(ctx, gen.ListPushedStripeMigrationMovesParams{MerchantID: mid.UUID(), ID: id.UUID()})
-	if err != nil {
-		return nil, err
-	}
-	for _, sub := range pushed {
-		out.RailReleaseRequired = append(out.RailReleaseRequired, billing.SubscriptionID(sub))
-	}
-	s.Log.InfoContext(ctx, "price migration canceled", "price_migration_id", id.UUID(), "canceled", out.Canceled, "rail_release_required", len(out.RailReleaseRequired))
+	s.Log.InfoContext(ctx, "price migration canceled", "price_migration_id", id.UUID(), "canceled", out.Canceled, "queued_releases", queuedReleases, "rail_release_required", len(out.RailReleaseRequired))
 	return out, nil
 }

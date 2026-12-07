@@ -26,6 +26,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
@@ -61,9 +62,8 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S24/an-nmi-chargeback-matches-the-one-charge-inside-its-calendar-day", disputeNMISameDay)
 	t.Run("OR-J46-S26/a-reprocessed-nmi-batch-books-an-entry-without-an-id-once", disputeNMIReprocessed)
 	t.Run("OR-J46-S27/a-failed-nmi-chargeback-match-is-retried-and-books-the-entry-once", disputeNMIMatchFails)
-	t.Run("OR-J46-S28/a-chargeback-takes-its-credit-from-credit-bought-with-another-card", disputeOtherCardCredits)
+	t.Run("OR-J46-S28/a-chargeback-withdraws-only-its-packs-rest-and-leaves-credit-bought-with-another-card", disputeOtherCardCredits)
 	t.Run("OR-J46-S29/another-provider-billed-subscription-on-the-card-keeps-its-paid-period", disputeOtherKeepsPaidPeriod)
-	t.Run("OR-J46-S30/a-chargeback-draws-other-grants-soonest-expiry-first-and-stops-at-zero", disputeCreditsOneBalance)
 	t.Run("OR-J46-S31/the-program-ratios-are-read-from-the-records", disputeRatiosFromRecords)
 	t.Run("OR-J46-S32/an-nmi-chargeback-near-several-identical-charges-matches-none-by-nearness", disputeNMINotByNearness)
 }
@@ -172,14 +172,15 @@ func disputeOtherScheduleFinal(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, raw)
 	waitDisputeJobs(t, a)
 	subscriptionState(t, a, charged.ID, "canceled")
-	canceled := subscriptionState(t, a, other.ID, "canceled")
+	canceled := subscriptionState(t, a, other.ID, "active")
+	require.True(t, canceled.CancelAtPeriodEnd, "a period-end cancel keeps the paid period active until period end")
 	require.NotNil(t, canceled.CancelType)
 	require.Equal(t, billing.CancelTypeMerchant, *canceled.CancelType, "the response cancels the other schedule on the card, whose own payment stands")
 
 	got := finalityOf(t, a, other.ID)
-	access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:other"}})
+	access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:other"}})
 	require.NoError(t, err)
-	rows, err := a.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+	rows, err := a.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel' ORDER BY created_at", a.alpha.MerchantID().UUID(), other.ID.UUID())
 	require.NoError(t, err)
 	deletes, err := pgx.CollectRows(rows, pgx.RowTo[string])
@@ -190,7 +191,9 @@ func disputeOtherScheduleFinal(t *testing.T) {
 		Entitled         bool
 		DeleteSuperseded bool
 	}
-	require.Equal(t, outcome{finality: chargebackFinal, Entitled: true}, outcome{finality: got, Entitled: access.Entitlements["nmi:other"], DeleteSuperseded: deletes[len(deletes)-1] == "superseded"},
+	periodEndFinal := chargebackFinal
+	periodEndFinal.Status = billing.SubscriptionActive
+	require.Equal(t, outcome{finality: periodEndFinal, Entitled: true}, outcome{finality: got, Entitled: access.Entitlements["nmi:other"], DeleteSuperseded: deletes[len(deletes)-1] == "superseded"},
 		"a resume must not withdraw the delete that stops NMI charging the disputed card, and the paid period keeps its access (deletes: %v)", deletes)
 }
 
@@ -261,7 +264,7 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	// and sent_attempt that the destructive-action breaker counted it.
 	eventually(t, func() bool {
 		wakeJobs(t, fleet, "openrails.provider_operation")
-		return !c.p.core.ScheduleLive(ann.schedule) && c.count(t, "provider_intents", "subscription_id = $2 AND intent_type = 'provider_cancel' AND status = 'succeeded' AND origin = 'provider' AND strpos(origin_reason, $3) > 0 AND sent_attempt IS NOT NULL",
+		return !c.p.core.ScheduleLive(ann.schedule) && c.count(t, "actions", "subscription_id = $2 AND intent_type = 'provider_cancel' AND status = 'succeeded' AND origin = 'provider' AND strpos(origin_reason, $3) > 0 AND sent_attempt IS NOT NULL",
 			charged.ID.UUID(), cases.Items[0].ID.String()) == 1
 	}, time.Minute, 200*time.Millisecond, "the notice deletes the charged schedule at NMI, disarmed and through the breaker, and the stop names the case")
 	require.False(t, destructiveArmed(t, c.a.world, c.a.alpha.MerchantID()), "nothing armed destructive actions")
@@ -271,17 +274,26 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	require.Equal(t, "active", c.stored(t, extra).Status)
 	require.True(t, c.p.core.ScheduleLive(extra.schedule))
 	armMerchant(t, c.a)
-	stopped := subscriptionState(t, c.a, other.ID, "canceled")
+	var stopped billing.Subscription
+	eventually(t, func() bool {
+		cur, err := c.a.alpha.Subscriptions().Get(t.Context(), other.ID)
+		if err != nil {
+			return false
+		}
+		stopped = *cur
+		return cur.Status == billing.SubscriptionActive && cur.CancelAtPeriodEnd
+	}, 20*time.Second, 50*time.Millisecond, "the other schedule cancels at period end")
 	require.True(t, entitled(t, c.a.alpha, ann.customer, "nmi:extra"), "its own payment was not reversed, so its access stands")
-	before, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:extra"}, At: paidThrough.Add(-time.Minute)})
+	before, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:extra"}, At: paidThrough.Add(-time.Minute)})
 	require.NoError(t, err)
 	require.True(t, before.Entitlements["nmi:extra"], "to the end of its paid period")
 	require.NotNil(t, stopped.CancelType)
 	require.Equal(t, billing.CancelTypeMerchant, *stopped.CancelType, "churn counts no chargeback of it")
 	require.Equal(t, "CHARGEBACK "+cases.Items[0].ID.String()+" on the card", cancelReason(t, c.a.world, c.a.alpha.MerchantID().UUID(), other.ID.UUID()),
 		"staff see why, on the cancel decision")
-	require.NotNil(t, stopped.EndedAt)
-	require.True(t, stopped.EndedAt.Equal(paidThrough), "it ends with its paid period: %s, not %s", paidThrough, *stopped.EndedAt)
+	require.Nil(t, stopped.EndedAt, "ended_at is unset until period end")
+	require.NotNil(t, stopped.CurrentPeriodEndsAt)
+	require.True(t, stopped.CurrentPeriodEndsAt.Equal(paidThrough), "it ends with its paid period: %s, not %s", paidThrough, *stopped.CurrentPeriodEndsAt)
 	require.False(t, stopped.Resumable)
 
 	// NMI's schedule is deleted, so it never renews.
@@ -295,7 +307,10 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND amount > 0", sub.UUID()), "its one sale")
 	}
 	require.False(t, entitled(t, c.a.alpha, ann.customer, "nmi:extra"), "its access ends with its paid period")
-	subscriptionState(t, c.a, other.ID, "canceled")
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	endedOther := subscriptionState(t, c.a, other.ID, "canceled")
+	require.NotNil(t, endedOther.EndedAt)
+	require.True(t, endedOther.EndedAt.Equal(paidThrough), "it ends with its paid period: %s, not %s", paidThrough, *endedOther.EndedAt)
 }
 
 // A Stripe subscription its provider ended for a chargeback, its paid period
@@ -377,7 +392,7 @@ func (m *disputedMembership) reversals(t *testing.T) []billing.Payment {
 
 func (m *disputedMembership) entitled(t *testing.T) bool {
 	t.Helper()
-	access, err := m.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: m.sub.CustomerID, Entitlements: []string{"membership:paid"}})
+	access, err := m.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: m.sub.CustomerID, Entitlements: []string{"membership:paid"}})
 	require.NoError(t, err)
 	return access.Entitlements["membership:paid"]
 }
@@ -418,7 +433,7 @@ func disputeInquiry(t *testing.T) {
 		reversals := m.reversals(t)
 		require.Len(t, reversals, 1, "the escalation books the chargeback once")
 		require.Equal(t, billing.PaymentChargeback, reversals[0].Kind)
-		require.EqualValues(t, -10_000_000, reversals[0].Amount)
+		require.Equal(t, decUSD(-10_000_000), reversals[0].Amount)
 		canceled := subscriptionState(t, m.a, m.sub.ID, "canceled")
 		require.NotNil(t, canceled.CancelType)
 		require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
@@ -544,7 +559,7 @@ func disputeChargeback(t *testing.T) {
 	reversals := m.reversals(t)
 	require.Len(t, reversals, 1, "one reversal however often the chargeback is reported")
 	require.Equal(t, billing.PaymentChargeback, reversals[0].Kind)
-	require.EqualValues(t, -10_000_000, reversals[0].Amount)
+	require.Equal(t, decUSD(-10_000_000), reversals[0].Amount)
 	dispute := disputeOf(t, m.a, m.payment)
 	require.Equal(t, "dp_chargeback", dispute.ProviderRef)
 	require.Equal(t, billing.DisputeChargeback, dispute.Kind)
@@ -576,14 +591,14 @@ func disputePrevented(t *testing.T) {
 		reversals := m.reversals(t)
 		require.Len(t, reversals, 1)
 		require.Equal(t, billing.PaymentRefund, reversals[0].Kind)
-		require.EqualValues(t, -10_000_000, reversals[0].Amount)
+		require.Equal(t, decUSD(-10_000_000), reversals[0].Amount)
 		require.NotNil(t, reversals[0].RefundReason)
 		require.Equal(t, billing.RefundDisputePrevention, *reversals[0].RefundReason)
 		dispute := disputeOf(t, m.a, m.payment)
 		require.Equal(t, billing.DisputePrevented, dispute.Kind)
 		require.Equal(t, billing.DisputeClosed, dispute.Status)
 		require.Nil(t, dispute.ChargebackAt)
-		require.Zero(t, standing(t, m.a, billing.ProgramStripe, m.a.clock.Now()).Count)
+		require.Equal(t, catalog.Decimal("0"), standing(t, m.a, billing.ProgramStripe, m.a.clock.Now()).Count)
 		m.notice(t, "evt_rdr_stale", "charge.dispute.updated", m.dispute("dp_rdr", "warning_needs_response", "inquiry", "subscription_canceled"))
 		dispute = disputeOf(t, m.a, m.payment)
 		require.Equal(t, billing.DisputePrevented, dispute.Kind, "a stale inquiry notice reopens nothing")
@@ -625,8 +640,8 @@ func disputePrevented(t *testing.T) {
 		require.True(t, m.entitled(t))
 		dispute := disputeOf(t, m.a, m.payment)
 		require.Equal(t, billing.DisputePrevented, dispute.Kind)
-		require.Zero(t, standing(t, m.a, billing.ProgramStripe, m.a.clock.Now()).Count)
-		require.Zero(t, standing(t, m.a, billing.ProgramVisaVAMP, m.a.clock.Now()).Count)
+		require.Equal(t, catalog.Decimal("0"), standing(t, m.a, billing.ProgramStripe, m.a.clock.Now()).Count)
+		require.Equal(t, catalog.Decimal("0"), standing(t, m.a, billing.ProgramVisaVAMP, m.a.clock.Now()).Count)
 	})
 }
 
@@ -690,7 +705,7 @@ func disputeCCBill(t *testing.T) {
 	require.Equal(t, billing.DisputeFraud, dispute.Reason)
 	require.NotNil(t, dispute.ReversalPaymentID)
 	require.NotNil(t, dispute.Amount)
-	require.EqualValues(t, 10_000_000, *dispute.Amount)
+	require.Equal(t, decUSD(10_000_000), *dispute.Amount)
 }
 
 func disputeCCBillFallback(t *testing.T) {
@@ -730,7 +745,7 @@ func disputeCCBillFallback(t *testing.T) {
 				require.NotNil(t, dispute.PaymentID)
 				require.Equal(t, payment.ID, *dispute.PaymentID)
 				require.NotNil(t, dispute.ReversalPaymentID)
-				require.EqualValues(t, 10_000_000, read.AmountRefunded)
+				require.Equal(t, decUSD(10_000_000), read.AmountRefunded)
 				require.Len(t, read.Refunds, 1)
 				require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
 				require.Equal(t, *dispute.ReversalPaymentID, read.Refunds[0].ID)
@@ -746,7 +761,7 @@ func disputeCCBillFallback(t *testing.T) {
 				require.Contains(t, *reviews[0].Action, "filed a chargeback")
 				require.Contains(t, *reviews[0].Action, "1 in all")
 				require.Contains(t, *reviews[0].Action, "suspend their account in your application")
-				require.Zero(t, read.AmountRefunded)
+				require.Equal(t, catalog.Decimal("0"), read.AmountRefunded)
 				require.Empty(t, read.Refunds)
 				require.Len(t, findings.Items, 1)
 				unbooked := findings.Items[0]
@@ -811,7 +826,7 @@ func disputeFraudWarning(t *testing.T) {
 		}, 20*time.Second, 50*time.Millisecond, "one refund, settled at the provider")
 		reversals := m.reversals(t)
 		require.Equal(t, billing.PaymentRefund, reversals[0].Kind)
-		require.EqualValues(t, -10_000_000, reversals[0].Amount)
+		require.Equal(t, decUSD(-10_000_000), reversals[0].Amount)
 		require.Equal(t, billing.RefundFraudWarning, *reversals[0].RefundReason)
 		var reasons []string
 		rows, err := m.p.pool.Query(t.Context(), "SELECT object->>'reason' FROM "+pgx.Identifier{m.p.schema, "effects"}.Sanitize()+" WHERE kind = 'refund'")
@@ -826,7 +841,7 @@ func disputeFraudWarning(t *testing.T) {
 		require.Equal(t, billing.DisputeFraudWarning, warning.Kind, "the report is one case of the charge")
 		require.Equal(t, billing.DisputeResponseRefunded, *warning.Response)
 		require.Equal(t, reversals[0].ID, *warning.ReversalPaymentID, "the case names its refund")
-		require.EqualValues(t, 1, standing(t, m.a, billing.ProgramVisaVAMP, m.a.clock.Now()).Count, "Visa counts the report once, refunded or not")
+		require.Equal(t, catalog.Decimal("1"), standing(t, m.a, billing.ProgramVisaVAMP, m.a.clock.Now()).Count, "Visa counts the report once, refunded or not")
 	})
 	t.Run("spent-credits-allow-the-refund", func(t *testing.T) {
 		s := newCreditShop(t)
@@ -854,7 +869,7 @@ func disputeFraudWarning(t *testing.T) {
 			return true
 		}, 20*time.Second, 50*time.Millisecond, "the spent credits do not prevent a settled refund")
 		require.Equal(t, billing.PaymentRefund, refund.Kind)
-		require.EqualValues(t, -amount, refund.Amount)
+		require.Equal(t, decUSD(-amount), refund.Amount)
 		require.Equal(t, billing.RefundFraudWarning, *refund.RefundReason)
 		require.EqualValues(t, 0, creditAdjustmentUnits(t, s.a.world, refund.ID.UUID()))
 	})
@@ -887,7 +902,7 @@ func disputeFraudWarning(t *testing.T) {
 		waitDisputeJobs(t, m.a)
 		require.Empty(t, m.reversals(t))
 		require.True(t, m.entitled(t))
-		require.EqualValues(t, 1, standing(t, m.a, billing.ProgramVisaVAMP, m.a.clock.Now()).Count)
+		require.Equal(t, catalog.Decimal("1"), standing(t, m.a, billing.ProgramVisaVAMP, m.a.clock.Now()).Count)
 	})
 	t.Run("a-held-response-waits-and-wakes", func(t *testing.T) {
 		m := newDisputedMembership(t)
@@ -906,7 +921,7 @@ func disputeFraudWarning(t *testing.T) {
 		require.Empty(t, m.reversals(t), "the refund waits with everything else")
 		require.True(t, m.entitled(t), "access stays while the refund cannot be sent")
 		require.NotContains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
-		changePosture(t, m.a, billing.ProviderWritesFull)
+		changePosture(t, m.a, ops.ProviderWritesFull)
 		eventually(t, func() bool {
 			reversals := m.reversals(t)
 			return len(reversals) == 1 && reversals[0].Status == billing.PaymentSucceeded
@@ -917,7 +932,7 @@ func disputeFraudWarning(t *testing.T) {
 	t.Run("nothing-to-refund-still-ends", func(t *testing.T) {
 		m := newDisputedMembership(t)
 		startFleet(t, m.a.world)
-		_, err := m.a.alpha.Payments().Refund(t.Context(), "efw-prior-refund", m.payment, billing.RefundPaymentParams{Full: true})
+		_, err := m.a.alpha.Payments().Refund(t.Context(), m.payment, billing.RefundPaymentParams{Full: true}, openrails.WithIdempotencyKey("efw-prior-refund"))
 		require.NoError(t, err)
 		m.fraudWarning(t, "evt_efw_refunded", "radar.early_fraud_warning.created", "issfr_refunded", true)
 		waitDisputeJobs(t, m.a)
@@ -945,7 +960,7 @@ func newSales(t *testing.T, configure ...func(*world)) *sales {
 	a, p := newPaymentWorld(t, configure...)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 	require.NoError(t, err)
 	return &sales{a: a, p: p, price: price.ID, charges: map[billing.PaymentID][2]string{}}
 }
@@ -958,7 +973,7 @@ func (s *sales) buy(t *testing.T, key string) billing.Payment {
 // buyAs is one sale to the customer token signs in.
 func (s *sales) buyAs(t *testing.T, token, key string) billing.Payment {
 	t.Helper()
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: s.price}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: s.price}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: s.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := s.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", token, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -1011,7 +1026,7 @@ func disputeMetrics(t *testing.T) {
 	s.dispute(t, paid[1].ID, "evt_metrics_won_created", "charge.dispute.created", "dp_metrics_won", "needs_response", "chargeback", "product_not_received", "13.1")
 	s.dispute(t, paid[1].ID, "evt_metrics_won_closed", "charge.dispute.closed", "dp_metrics_won", "won", "chargeback", "product_not_received", "13.1")
 	s.dispute(t, paid[2].ID, "evt_metrics_inquiry", "charge.dispute.created", "dp_metrics_inquiry", "warning_needs_response", "inquiry", "general", "")
-	_, err := s.a.alpha.Payments().Refund(t.Context(), "metrics-refund", paid[3].ID, billing.RefundPaymentParams{Full: true, RefundReason: billing.RefundDuplicate})
+	_, err := s.a.alpha.Payments().Refund(t.Context(), paid[3].ID, billing.RefundPaymentParams{Full: true, RefundReason: billing.RefundDuplicate}, openrails.WithIdempotencyKey("metrics-refund"))
 	require.NoError(t, err)
 	ch := s.charges[paid[2].ID]
 	body := stripeNotice(t, "evt_metrics_efw", "radar.early_fraud_warning.created", stripemock.Object{"id": "issfr_metrics", "object": "radar.early_fraud_warning",
@@ -1030,8 +1045,6 @@ func disputeMetrics(t *testing.T) {
 	require.Equal(t, map[string]int64{"initial": 3}, by("disputes", "kind", nil), "every disputed charge was a first sale")
 	require.Equal(t, map[string]int64{"recorded": 1}, by("fraud_warnings", "outcome", nil))
 	require.Equal(t, map[string]int64{"duplicate": 1}, by("payments", "refund_reason", map[string][]string{"payment_kind": {"refund"}}))
-	win := only(t, metricTable(t, s.a.alpha, billing.QueryMetricsParams{Measures: []string{"dispute_win_rate"}, Range: window}))
-	require.InDelta(t, 1, fraction(t, win["dispute_win_rate"]), 1e-12, "one won of one decided")
 	rates := metricTable(t, s.a.alpha, billing.QueryMetricsParams{Measures: []string{"chargeback_rate"}, By: []string{"network"}, Range: window})
 	require.Len(t, rates, 1)
 	require.Equal(t, "visa", rates[0]["network"])
@@ -1048,19 +1061,26 @@ func disputeMetrics(t *testing.T) {
 	require.Zero(t, lines["chargeback_rate"], "a chargeback rate is no program's ratio")
 	require.Equal(t, 3, lines["vamp_ratio"], "Visa's warning, and its excessive level before and from 1 April 2026")
 	require.Equal(t, 3, lines["ecm_ratio"], "Mastercard's warning, excessive and high excessive levels")
-	board, err := invoke[*billing.Dashboard](t.Context(), s.a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), s.a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	programs := 0
-	for _, w := range board.Widgets {
+	var chargebackTile *ops.DashboardWidget
+	for i := range board.Widgets {
+		w := &board.Widgets[i]
 		if w.Viz == dashboard.Programs {
 			programs++
 		}
+		if w.ID == "kpi-chargeback-ratio" {
+			chargebackTile = w
+		}
 	}
-	require.Equal(t, 1, programs, "a card merchant's payment health shows the dispute programs")
+	require.NotNil(t, chargebackTile, "a card merchant's payment health keeps the chargeback ratio headline KPI")
+	require.Equal(t, []string{"vamp_ratio"}, chargebackTile.Query.Measures)
+	require.Equal(t, 0, programs, "dispute programs table lives on /payments/health, not default overview")
 	standings, err := invoke[*billing.ListPage[billing.DisputeStanding]](t.Context(), s.a.alpha, "ListDisputePrograms", billing.DisputeProgramListParams{})
 	require.NoError(t, err)
 	require.NotEmpty(t, standings.Items)
-	require.EqualValues(t, 3, standing(t, s.a, billing.ProgramVisaVAMP, s.a.clock.Now()).Count, "two chargebacks and a fraud report")
+	require.Equal(t, catalog.Decimal("3"), standing(t, s.a, billing.ProgramVisaVAMP, s.a.clock.Now()).Count, "two chargebacks and a fraud report")
 }
 
 // thresholdIncident is the open threshold incident of program, if any.
@@ -1120,8 +1140,8 @@ func disputeMonitor(t *testing.T) {
 	require.Equal(t, 1, incidentNoticeJobs(t, fleet, warning.ID), "told once")
 	acquirer := standing(t, s.a, billing.ProgramAcquirer, s.a.clock.Now())
 	require.Equal(t, billing.DisputeLevelWarning, acquirer.Level)
-	require.EqualValues(t, 5, acquirer.Count)
-	require.EqualValues(t, 10, acquirer.Denominator)
+	require.Equal(t, catalog.Decimal("5"), acquirer.Count)
+	require.Equal(t, catalog.Decimal("10"), acquirer.Denominator)
 
 	s.chargeback(t, paid[5].ID, "dp_monitor_5")
 	eventually(t, func() bool {
@@ -1154,12 +1174,12 @@ func disputeMastercardLag(t *testing.T) {
 	recordCases(t, s.a, base.ID, month.AddDate(0, 0, 5), "visa", billing.DisputeChargeback, 4)
 	at := month.AddDate(0, 0, 20)
 	ecp := standing(t, s.a, billing.ProgramMastercardECP, at)
-	require.EqualValues(t, 20, ecp.Count)
-	require.EqualValues(t, 1000, ecp.Denominator, "the previous month's sales")
+	require.Equal(t, catalog.Decimal("20"), ecp.Count)
+	require.Equal(t, catalog.Decimal("1000"), ecp.Denominator, "the previous month's sales")
 	require.InDelta(t, 0.02, ecp.ProjectedRatio, 1e-9)
 	vamp := standing(t, s.a, billing.ProgramVisaVAMP, at)
-	require.EqualValues(t, 4, vamp.Count)
-	require.EqualValues(t, 400, vamp.Denominator, "the month's own sales")
+	require.Equal(t, catalog.Decimal("4"), vamp.Count)
+	require.Equal(t, catalog.Decimal("400"), vamp.Denominator, "the month's own sales")
 }
 
 // recordSales writes n settled card sales of brand on day straight to
@@ -1220,11 +1240,11 @@ func disputeRatiosFromRecords(t *testing.T) {
 	at := month.AddDate(0, 0, 10)
 	vamp := standing(t, s.a, billing.ProgramVisaVAMP, at)
 	require.Equal(t, *base.PSPID, vamp.PSPID)
-	require.EqualValues(t, 3, vamp.Count, "two chargebacks and a fraud warning; an inquiry is none")
-	require.EqualValues(t, 40, vamp.Denominator, "the month's settled Visa sales; a deleted one is none")
+	require.Equal(t, catalog.Decimal("3"), vamp.Count, "two chargebacks and a fraud warning; an inquiry is none")
+	require.Equal(t, catalog.Decimal("40"), vamp.Denominator, "the month's settled Visa sales; a deleted one is none")
 	ecp := standing(t, s.a, billing.ProgramMastercardECP, at)
-	require.EqualValues(t, 3, ecp.Count)
-	require.EqualValues(t, 100, ecp.Denominator, "the month before's Mastercard sales")
+	require.Equal(t, catalog.Decimal("3"), ecp.Count)
+	require.Equal(t, catalog.Decimal("100"), ecp.Denominator, "the month before's Mastercard sales")
 
 	window := &billing.MetricsRange{From: month.Format(time.DateOnly), To: month.AddDate(0, 1, -1).Format(time.DateOnly)}
 	ratios := only(t, metricTable(t, s.a.alpha, billing.QueryMetricsParams{Measures: []string{"vamp_ratio", "ecm_ratio"}, Range: window}))
@@ -1253,10 +1273,10 @@ func disputeProgramDates(t *testing.T) {
 func disputeRefundReasons(t *testing.T) {
 	s := newSales(t)
 	named, plain, dashboard := s.buy(t, "reason-named"), s.buy(t, "reason-plain"), s.buy(t, "reason-dashboard")
-	refund, err := s.a.alpha.Payments().Refund(t.Context(), "reason-named", named.ID, billing.RefundPaymentParams{Full: true, RefundReason: billing.RefundDuplicate, Reason: "charged twice"})
+	refund, err := s.a.alpha.Payments().Refund(t.Context(), named.ID, billing.RefundPaymentParams{Full: true, RefundReason: billing.RefundDuplicate, Reason: "charged twice"}, openrails.WithIdempotencyKey("reason-named"))
 	require.NoError(t, err)
 	require.Equal(t, billing.RefundDuplicate, *refund.RefundReason)
-	refund, err = s.a.alpha.Payments().Refund(t.Context(), "reason-plain", plain.ID, billing.RefundPaymentParams{Full: true})
+	refund, err = s.a.alpha.Payments().Refund(t.Context(), plain.ID, billing.RefundPaymentParams{Full: true}, openrails.WithIdempotencyKey("reason-plain"))
 	require.NoError(t, err)
 	require.Equal(t, billing.RefundRequestedByCustomer, *refund.RefundReason)
 	ch := s.charges[dashboard.ID]
@@ -1269,9 +1289,9 @@ func disputeRefundReasons(t *testing.T) {
 	require.Len(t, read.Refunds, 1)
 	require.Equal(t, billing.RefundFraudulent, *read.Refunds[0].RefundReason)
 	now := s.a.clock.Now()
-	require.Zero(t, standing(t, s.a, billing.ProgramStripe, now).Count)
-	require.Zero(t, standing(t, s.a, billing.ProgramVisaVAMP, now).Count)
-	require.EqualValues(t, 3, standing(t, s.a, billing.ProgramVisaVAMP, now).Denominator, "three settled sales")
+	require.Equal(t, catalog.Decimal("0"), standing(t, s.a, billing.ProgramStripe, now).Count)
+	require.Equal(t, catalog.Decimal("0"), standing(t, s.a, billing.ProgramVisaVAMP, now).Count)
+	require.Equal(t, catalog.Decimal("3"), standing(t, s.a, billing.ProgramVisaVAMP, now).Denominator, "three settled sales")
 }
 
 // A charged-back card is never charged again: the customer's other engine
@@ -1288,9 +1308,9 @@ func disputeBlockedCard(t *testing.T) {
 	subscribe := func(key string, card billing.PaymentMethodID) billing.SubscriptionID {
 		product, err := invoke[*billing.Product](t.Context(), m.a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":paid"}})
 		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), m.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		price, err := invoke[*billing.Price](t.Context(), m.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(5_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(5_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card}}
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(5_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &card}}
 		status, raw := m.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key + "-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		invoice := paidCheckoutInvoice(t, m.a, raw)
@@ -1328,9 +1348,10 @@ func disputeBlockedCard(t *testing.T) {
 	require.Len(t, m.p.effects(t), charges+1, "only card B is charged")
 }
 
-// Credits are one balance: a chargeback of a partly spent pack takes the
-// credit its cash bought from the pack's own grant, then from credit bought
-// with another card. Replaying it takes nothing more.
+// A chargeback of a partly spent pack withdraws only what its own grant still
+// holds: credit bought with another card keeps its units, and the credit
+// already spent is owed by no one, its money the chargeback's contra.
+// Replaying it withdraws nothing more.
 func disputeOtherCardCredits(t *testing.T) {
 	s := newPostingShop(t)
 	a, w := s.a, s.a.world
@@ -1338,9 +1359,9 @@ func disputeOtherCardCredits(t *testing.T) {
 	cardB := saveMethod(t, a, s.p, a.aliceToken, "1111").ID
 	require.NotEqual(t, cardA, cardB)
 
-	buy := func(key string, amount int64, card billing.PaymentMethodID) (billing.PaymentID, billing.WalletGrantID) {
+	buy := func(key string, amount int64, card billing.PaymentMethodID) (billing.PaymentID, billing.CreditGrantID) {
 		price := s.pack(t, key, amount, amount, 365)
-		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(amount),
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(decUSD(amount)),
 			Payment: &billing.PaymentParams{PaymentMethodID: &card}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -1362,78 +1383,37 @@ func disputeOtherCardCredits(t *testing.T) {
 	quietFleet(t, w) // the dispute jobs run on it
 	dispute, reversal := s.chargeback(t, paymentA, "dp_card_a_credits", 1000)
 	waitDisputeJobs(t, a)
-	require.EqualValues(t, 10_000_000, creditAdjustmentUnits(t, w, reversal))
+	require.EqualValues(t, 6_000_000, creditAdjustmentUnits(t, w, reversal), "the 6 A held, of the 10 its cash bought")
 	require.Zero(t, grantUnits(t, w, grantA.UUID()))
-	require.EqualValues(t, 4_000_000, grantUnits(t, w, grantB.UUID()), "B's grant covers the 4 spent from A")
-	require.Equal(t, []int64{-4_000_000}, grantTransactions(t, w, grantB, "refund"), "B's grant gives them; their money is breakage")
-	walletBalance(t, a.alpha, s.customer, 4_000_000, 0, 4_000_000)
+	require.EqualValues(t, 8_000_000, grantUnits(t, w, grantB.UUID()), "B's grant keeps its credit")
+	require.Empty(t, grantTransactions(t, w, grantB, "refund"))
+	walletBalance(t, a.alpha, s.customer, 8_000_000, 0, 8_000_000)
 
 	s.usage(t, 3_000_000, "use-card-b-credits")
 	(&mixedSale{a: a, p: s.p}).notice(t, "evt_card_a_credits_replayed", "charge.dispute.created", dispute)
 	waitDisputeJobs(t, a)
 	applyGrantReversal(t, w, paymentA.UUID(), reversal)
-	require.EqualValues(t, 10_000_000, creditAdjustmentUnits(t, w, reversal))
+	require.EqualValues(t, 6_000_000, creditAdjustmentUnits(t, w, reversal))
 	readA, err := a.alpha.Payments().Get(t.Context(), paymentA)
 	require.NoError(t, err)
 	require.Len(t, readA.Refunds, 1)
 	require.Equal(t, reversal, readA.Refunds[0].ID.UUID())
-	require.EqualValues(t, -10_000_000, readA.Refunds[0].Amount)
+	require.Equal(t, decUSD(-10_000_000), readA.Refunds[0].Amount)
 	readB, err := a.alpha.Payments().Get(t.Context(), paymentB)
 	require.NoError(t, err)
 	require.Empty(t, readB.Refunds)
-	require.EqualValues(t, 1_000_000, grantUnits(t, w, grantB.UUID()))
-	after, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", s.customer, billing.GetWalletParams{Currency: walletUnit})
+	require.EqualValues(t, 5_000_000, grantUnits(t, w, grantB.UUID()))
+	after, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", s.customer, billing.GetCreditBalanceParams{Currency: walletUnit})
 	require.NoError(t, err)
-	require.EqualValues(t, 1_000_000, after.Balance)
-	require.EqualValues(t, 1_000_000, after.AvailableAmount)
-	require.Zero(t, after.PendingAmount)
-	require.Zero(t, owedOf(after))
-	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 18_000_000, billing.WalletTransactionSpend: -7_000_000,
-		billing.WalletTransactionRefund: -10_000_000}, balanceMoves(t, a.alpha, s.customer, walletUnit))
-	require.EqualValues(t, 4_000_000, revenueIn(t, a.alpha, window(w), "USD")["breakage_revenue"], "B's money for the credits it covered")
-	require.EqualValues(t, 1_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)), "B's last credit")
-	booksAudited(t, w)
-}
-
-// A chargeback's shortfall comes out of the customer's other live grants,
-// soonest expiry first, paid or given, credit without expiry last. One the
-// balance cannot cover takes what is left, records it and owes nothing.
-func disputeCreditsOneBalance(t *testing.T) {
-	s := newPostingShop(t)
-	a, w := s.a, s.a.world
-	pack := func(key string, units int64, days int) (billing.PaymentID, billing.WalletGrantID) {
-		return s.buy(t, s.pack(t, key, units, units, days), units, key)
-	}
-	paymentA, grantA := pack("pack-a", 10_000_000, 365)
-	s.usage(t, 7_000_000, "use-pack-a")
-	require.EqualValues(t, 3_000_000, grantUnits(t, w, grantA.UUID()))
-	paymentLate, grantLate := pack("pack-late", 4_000_000, 200)
-	_, grantSoon := pack("pack-soon", 4_000_000, 30)
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 2_000_000, Source: "critical", SourceID: "goodwill"}})
-	require.NoError(t, err)
-	walletBalance(t, a.alpha, s.customer, 13_000_000, 0, 13_000_000)
-
-	quietFleet(t, w) // the dispute jobs run on it
-	_, first := s.chargeback(t, paymentA, "dp_one_balance_a", 1000)
-	waitDisputeJobs(t, a)
-	require.EqualValues(t, 10_000_000, creditAdjustmentUnits(t, w, first))
-	require.Zero(t, grantUnits(t, w, grantA.UUID()))
-	require.Zero(t, grantUnits(t, w, grantSoon.UUID()), "the grant expiring soonest is drawn next")
-	require.EqualValues(t, 1_000_000, grantUnits(t, w, grantLate.UUID()))
-	require.EqualValues(t, 2_000_000, grantUnits(t, w, gift[0].ID.UUID()), "credit without expiry is drawn last")
-	walletBalance(t, a.alpha, s.customer, 3_000_000, 0, 3_000_000)
-
-	_, second := s.chargeback(t, paymentLate, "dp_one_balance_late", 400)
-	waitDisputeJobs(t, a)
-	require.EqualValues(t, 3_000_000, creditAdjustmentUnits(t, w, second), "4 owed back, 3 left to take")
-	require.Zero(t, grantUnits(t, w, grantLate.UUID()))
-	require.Zero(t, grantUnits(t, w, gift[0].ID.UUID()))
-	after, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", s.customer, billing.GetWalletParams{Currency: walletUnit})
-	require.NoError(t, err)
-	require.Zero(t, after.Balance)
-	require.Zero(t, owedOf(after))
-	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 20_000_000, billing.WalletTransactionSpend: -7_000_000,
-		billing.WalletTransactionRefund: -13_000_000}, balanceMoves(t, a.alpha, s.customer, walletUnit))
+	require.Equal(t, decCredits(5_000_000), after.Balance)
+	require.Equal(t, decCredits(5_000_000), after.AvailableAmount)
+	require.Equal(t, catalog.Decimal("0"), after.PendingAmount)
+	require.Zero(t, owedOf(after), "the 4 spent from A are owed by no one")
+	require.Equal(t, map[billing.CreditTransactionType]int64{billing.CreditTransactionDeposit: 18_000_000, billing.CreditTransactionSpend: -7_000_000,
+		billing.CreditTransactionRefund: -6_000_000}, balanceMoves(t, a.alpha, s.customer, walletUnit))
+	require.Equal(t, map[string]int64{"usage_revenue": 7_000_000, "chargebacks": -4_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
+		"the 4 spent from A are the chargeback's contra; nothing is breakage")
+	require.EqualValues(t, 5_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)), "B's 5 left")
 	booksAudited(t, w)
 }
 
@@ -1534,7 +1514,7 @@ func disputeNMIBatch(t *testing.T) {
 	require.Equal(t, billing.NetworkMastercard, unmatched.Network)
 	require.Equal(t, billing.DisputeFraud, unmatched.Reason)
 	subscriptionState(t, a, sub.ID, "canceled")
-	require.EqualValues(t, 1, standing(t, a, billing.ProgramMastercardECP, a.clock.Now()).Count, "the unmatched chargeback counts")
+	require.Equal(t, catalog.Decimal("1"), standing(t, a, billing.ProgramMastercardECP, a.clock.Now()).Count, "the unmatched chargeback counts")
 }
 
 // Program standings are read from the records, so an archive carries no
@@ -1557,8 +1537,12 @@ func disputeStandingsRestore(t *testing.T) {
 		require.NoError(t, err)
 		out := map[billing.DisputeProgram][2]int64{}
 		for _, st := range page.Items {
+			scale := 0
+			if st.Program == billing.ProgramMastercardEFM {
+				scale = 6
+			}
 			f := out[st.Program]
-			out[st.Program] = [2]int64{f[0] + st.Count, f[1] + st.Denominator}
+			out[st.Program] = [2]int64{f[0] + parseDec(t, st.Count, scale), f[1] + parseDec(t, st.Denominator, scale)}
 		}
 		return out
 	}
@@ -1590,16 +1574,16 @@ func setPosture(t *testing.T, a *authorityWorld, mode string) {
 
 // changePosture changes the merchant's writes as an operator does: the change
 // wakes what waits for it.
-func changePosture(t *testing.T, a *authorityWorld, mode billing.ProviderWrites) {
+func changePosture(t *testing.T, a *authorityWorld, mode ops.ProviderWrites) {
 	t.Helper()
-	_, err := invoke[*billing.MerchantControls](t.Context(), a.alpha, "UpdateMerchantControls", billing.UpdateMerchantControlsParams{Writes: catalog.Value(mode), Reason: "critical: the operator changes the writes"})
+	_, err := invoke[*ops.MerchantControls](t.Context(), a.alpha, "UpdateMerchantControls", ops.UpdateMerchantControlsParams{Writes: catalog.Value(mode), Reason: "critical: the operator changes the writes"})
 	require.NoError(t, err)
 }
 
 // armMerchant arms the merchant's destructive actions as an operator does.
 func armMerchant(t *testing.T, a *authorityWorld) {
 	t.Helper()
-	_, err := invoke[*billing.MerchantControls](t.Context(), a.alpha, "UpdateMerchantControls", billing.UpdateMerchantControlsParams{DestructiveArmed: catalog.Value(true), Reason: "critical: the operator arms destructive actions"})
+	_, err := invoke[*ops.MerchantControls](t.Context(), a.alpha, "UpdateMerchantControls", ops.UpdateMerchantControlsParams{DestructiveArmed: catalog.Value(true), Reason: "critical: the operator arms destructive actions"})
 	require.NoError(t, err)
 }
 
@@ -1621,7 +1605,7 @@ func disputeNMIAttach(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)
 	payment := paid.Items[0]
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, input, map[string]string{"Idempotency-Key": "bob-membership"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -1663,7 +1647,7 @@ func disputeNMIAttach(t *testing.T) {
 	require.EqualValues(t, 1, findings.Items[0].OpenItems, "and the same item")
 	access := func(customer billing.CustomerID, want bool) {
 		t.Helper()
-		read, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:engine"}})
+		read, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:engine"}})
 		require.NoError(t, err)
 		require.Equal(t, want, read.Entitlements["nmi:engine"])
 	}
@@ -1672,7 +1656,7 @@ func disputeNMIAttach(t *testing.T) {
 		read, err := a.alpha.Payments().Get(t.Context(), id)
 		require.NoError(t, err)
 		require.Empty(t, read.Refunds)
-		require.Zero(t, read.AmountRefunded)
+		require.Equal(t, catalog.Decimal("0"), read.AmountRefunded)
 		subscriptionState(t, a, subscription, "active")
 		access(customer, true)
 	}
@@ -1713,7 +1697,7 @@ func disputeNMIAttach(t *testing.T) {
 	require.Contains(t, cardStatuses(t, a, sub.CustomerID), "disputed")
 	untouched(otherPayment, otherSubscription, otherCustomer)
 	require.NotContains(t, cardStatuses(t, a, otherCustomer), "disputed")
-	findings, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked, State: billing.IncidentResolved})
+	findings, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked, Status: billing.IncidentResolved})
 	require.NoError(t, err)
 	require.Len(t, findings.Items, 1)
 	require.Equal(t, unbooked.ID, findings.Items[0].ID)
@@ -1741,11 +1725,11 @@ func disputeNMIAttach(t *testing.T) {
 	findings, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 	require.NoError(t, err)
 	require.Empty(t, findings.Items)
-	findings, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked, State: billing.IncidentResolved})
+	findings, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked, Status: billing.IncidentResolved})
 	require.NoError(t, err)
 	require.Len(t, findings.Items, 1)
 	require.Equal(t, unbooked.ID, findings.Items[0].ID)
-	require.Equal(t, billing.IncidentResolved, findings.Items[0].State)
+	require.Equal(t, billing.IncidentResolved, findings.Items[0].Status)
 	untouched(otherPayment, otherSubscription, otherCustomer)
 
 	status, body = nmiSignedDelivery(t, a, map[string]any{"event_id": "partial-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
@@ -1791,9 +1775,9 @@ func disputeNMIClosest(t *testing.T) {
 	a.clock.Advance(2 * 24 * time.Hour)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-other-purchase", DisplayName: "NMI other purchase"})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-other-purchase", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-other-purchase", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 	require.NoError(t, err)
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "alice-other-purchase"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -1817,7 +1801,7 @@ func disputeNMIClosest(t *testing.T) {
 	require.NotNil(t, dispute.ReversalPaymentID)
 	read, err := a.alpha.Payments().Get(t.Context(), payment.ID)
 	require.NoError(t, err)
-	require.EqualValues(t, 10_000_000, read.AmountRefunded)
+	require.Equal(t, decUSD(10_000_000), read.AmountRefunded)
 	require.Len(t, read.Refunds, 1)
 	require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
 	require.Equal(t, *dispute.ReversalPaymentID, read.Refunds[0].ID)
@@ -1827,7 +1811,7 @@ func disputeNMIClosest(t *testing.T) {
 	require.Contains(t, cardStatuses(t, a, sub.CustomerID), "disputed")
 	other, err := a.alpha.Payments().Get(t.Context(), otherPayment)
 	require.NoError(t, err)
-	require.Zero(t, other.AmountRefunded)
+	require.Equal(t, catalog.Decimal("0"), other.AmountRefunded)
 	require.Empty(t, other.Refunds)
 	findings, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 	require.NoError(t, err)
@@ -1853,9 +1837,9 @@ func disputeNMISameDay(t *testing.T) {
 				// One product each: a customer owns a one-off product once.
 				product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-same-day-" + key, DisplayName: "NMI same day " + key})
 				require.NoError(t, err)
-				price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-same-day-" + key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000}})
+				price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-same-day-" + key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(7_000_000)}})
 				require.NoError(t, err)
-				input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(7_000_000)), Reusable: ptr(true),
+				input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(7_000_000)), Reusable: ptr(true),
 					Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 				status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 				require.Equal(t, http.StatusCreated, status, string(raw))
@@ -1867,7 +1851,7 @@ func disputeNMISameDay(t *testing.T) {
 			require.NotEqual(t, payments[0], payments[1])
 			var refundID billing.PaymentID
 			if name == "refunded-duplicate" {
-				refund, err := a.alpha.Payments().Refund(t.Context(), "staff-refund-a", payments[0], billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"})
+				refund, err := a.alpha.Payments().Refund(t.Context(), payments[0], billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"}, openrails.WithIdempotencyKey("staff-refund-a"))
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentSucceeded, refund.Status)
 				refundID = refund.ID
@@ -1889,13 +1873,13 @@ func disputeNMISameDay(t *testing.T) {
 			paymentB, err = a.alpha.Payments().Get(t.Context(), payments[1])
 			require.NoError(t, err)
 			if name == "refunded-duplicate" {
-				require.EqualValues(t, 7_000_000, paymentA.AmountRefunded)
+				require.Equal(t, decUSD(7_000_000), paymentA.AmountRefunded)
 				require.Len(t, paymentA.Refunds, 1)
 				require.Equal(t, refundID, paymentA.Refunds[0].ID)
 				require.Equal(t, billing.PaymentRefund, paymentA.Refunds[0].Kind)
 				require.Equal(t, billing.PaymentSucceeded, paymentA.Refunds[0].Status)
 			} else {
-				require.Zero(t, paymentA.AmountRefunded)
+				require.Equal(t, catalog.Decimal("0"), paymentA.AmountRefunded)
 				require.Empty(t, paymentA.Refunds)
 			}
 			findings, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
@@ -1905,7 +1889,7 @@ func disputeNMISameDay(t *testing.T) {
 			if name != "afternoon" {
 				require.Nil(t, dispute.PaymentID)
 				require.Nil(t, dispute.ReversalPaymentID)
-				require.Zero(t, paymentB.AmountRefunded)
+				require.Equal(t, catalog.Decimal("0"), paymentB.AmountRefunded)
 				require.Empty(t, paymentB.Refunds)
 				require.Len(t, findings.Items, 1)
 				require.Contains(t, *findings.Items[0].Action, "ambiguous")
@@ -1914,7 +1898,7 @@ func disputeNMISameDay(t *testing.T) {
 				require.NotNil(t, dispute.PaymentID)
 				require.Equal(t, payments[1], *dispute.PaymentID)
 				require.NotNil(t, dispute.ReversalPaymentID)
-				require.EqualValues(t, 7_000_000, paymentB.AmountRefunded)
+				require.Equal(t, decUSD(7_000_000), paymentB.AmountRefunded)
 				require.Len(t, paymentB.Refunds, 1)
 				require.Equal(t, billing.PaymentChargeback, paymentB.Refunds[0].Kind)
 				require.Equal(t, *dispute.ReversalPaymentID, paymentB.Refunds[0].ID)
@@ -1937,9 +1921,9 @@ func disputeNMINotByNearness(t *testing.T) {
 			}
 			product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-" + key, DisplayName: "NMI " + key})
 			require.NoError(t, err)
-			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-" + key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
+			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-" + key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(9_990_000)}})
 			require.NoError(t, err)
-			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(true),
+			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(9_990_000)), Reusable: ptr(true),
 				Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 			require.Equal(t, http.StatusCreated, status, string(raw))
@@ -1966,7 +1950,7 @@ func disputeNMINotByNearness(t *testing.T) {
 		for _, payment := range payments {
 			read, err := a.alpha.Payments().Get(t.Context(), payment.ID)
 			require.NoError(t, err)
-			require.Zero(t, read.AmountRefunded)
+			require.Equal(t, catalog.Decimal("0"), read.AmountRefunded)
 			require.Empty(t, read.Refunds)
 		}
 		require.NotContains(t, cardStatuses(t, a, payments[0].CustomerID), "disputed")
@@ -2018,9 +2002,9 @@ func nmiTwoCharges(t *testing.T, configure ...func(*world)) (*authorityWorld, bi
 	a.clock.Advance(2 * 24 * time.Hour)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-reprocessed-purchase", DisplayName: "NMI reprocessed purchase"})
 	require.NoError(t, err)
-	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-reprocessed-purchase", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-reprocessed-purchase", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 	require.NoError(t, err)
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "alice-reprocessed-purchase"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -2067,12 +2051,12 @@ func requireBookedOnce(t *testing.T, a *authorityWorld, payment billing.Payment,
 	require.NotNil(t, booked.ReversalPaymentID)
 	read, err := a.alpha.Payments().Get(t.Context(), payment.ID)
 	require.NoError(t, err)
-	require.EqualValues(t, 10_000_000, read.AmountRefunded)
+	require.Equal(t, decUSD(10_000_000), read.AmountRefunded)
 	require.Len(t, read.Refunds, 1)
 	require.Equal(t, *booked.ReversalPaymentID, read.Refunds[0].ID)
 	other, err := a.alpha.Payments().Get(t.Context(), otherPayment)
 	require.NoError(t, err)
-	require.Zero(t, other.AmountRefunded, "the customer's other charge is not charged back")
+	require.Equal(t, catalog.Decimal("0"), other.AmountRefunded, "the customer's other charge is not charged back")
 	require.Empty(t, other.Refunds)
 	findings, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 	require.NoError(t, err)
@@ -2170,7 +2154,7 @@ func disputeNMIRefunded(t *testing.T) {
 			require.Len(t, paid.Items, 1)
 			payment := paid.Items[0]
 			if refunded {
-				refund, err := a.alpha.Payments().Refund(t.Context(), "staff-refund", payment.ID, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"})
+				refund, err := a.alpha.Payments().Refund(t.Context(), payment.ID, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"}, openrails.WithIdempotencyKey("staff-refund"))
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentSucceeded, refund.Status)
 			}

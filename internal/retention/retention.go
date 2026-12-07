@@ -58,6 +58,11 @@ const (
 	// its read window: a read on a clock behind the cleanup's never finds
 	// the store's total of a period without what posted of it.
 	UsageTotals = UsageReadWindow + UsageTotalsMargin
+	// ChargedUsage keeps what billing judges allowances with overage charge
+	// over (a meter's charged usage in the event store) 180 days past each
+	// bucket's end: a period is read UsageReadWindow, from the windows
+	// holding its start, up to a pricing period earlier.
+	ChargedUsage = UsageReadWindow + MaxPricingPeriod + 7*Day
 	// UsageTotalsMargin is how far a reader's clock may trail the cleanup's.
 	UsageTotalsMargin = 2 * Day
 	// MaxPricingPeriod is the longest a pricing period runs: a month, two when
@@ -77,6 +82,13 @@ const (
 	// holds for its cause 540 days past its last sighting, the longest card
 	// network dispute window; placing it drops it at once.
 	KeptFacts = 540 * Day
+	// WebhookDeliveries keeps outbound webhook delivery records and soft-deleted
+	// webhook endpoint tombstones 90 days.
+	WebhookDeliveries = 90 * Day
+	// CustomerSessions keeps expired browser sessions 24 hours past expires_at
+	// so recently expired tokens still answer credential_expired before storage
+	// is reclaimed.
+	CustomerSessions = Day
 )
 
 // Days is a period as the whole days the sweep statements take.
@@ -95,7 +107,7 @@ func Days(period time.Duration) int32 {
 // nothing paid, can no longer take money: a Stripe Checkout Session closes
 // with its page, and a Solana reference stops being watched. A CCBill
 // FlexForm link never expires, so its collection is kept for a sale on it.
-// provider_intents_abandoned_idx and DeleteAbandonedCollectionsBefore list the
+// payment_collections_abandoned_idx and DeleteAbandonedCollectionsBefore list the
 // same types.
 var AbandonedCollectionTypes = []string{"stripe_checkout", "solana_pay"}
 
@@ -104,7 +116,7 @@ var AbandonedCollectionTypes = []string{"stripe_checkout", "solana_pay"}
 // after ProviderWrites. Every other intent type is the record of money moved
 // or refused, a membership enrolled, a card erased or a checkout origin
 // registered, and is permanent. The cleanup queries name exactly these types
-// and the partial index provider_intents_updated_at_idx covers them
+// and the partial index actions_updated_at_idx covers them
 // (TestOutboxIntentTypesAreOneList); a handler runs each
 // (TestOutboxIntentTypesHaveHandlers in internal/app).
 var OutboxIntentTypes = []string{

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 )
 
@@ -38,7 +39,7 @@ const (
 	// Funnel is the viz of a funnel.
 	Funnel = "funnel"
 	// Programs is the viz of the dispute program standings
-	// (GET /v1/metrics/dispute-programs).
+	// (GET /v1/dispute-programs).
 	Programs = "programs"
 	// Cohort is the viz of a cohort heatmap.
 	Cohort = "cohort"
@@ -56,18 +57,18 @@ func Queryless(viz string) bool { return viz == Heading || viz == Programs }
 
 // Grid is a widget's react-grid-layout position ({i,x,y,w,h} minus the id,
 // which lives on the widget).
-type Grid = billing.DashboardGrid
+type Grid = ops.DashboardGrid
 
 // Widget is one dashboard tile: a metrics query, how to draw it, and where.
-type Widget = billing.DashboardWidget
+type Widget = ops.DashboardWidget
 
 // Dashboard is the GET/PUT payload.
-type Dashboard = billing.Dashboard
+type Dashboard = ops.Dashboard
 
 // MaxWidgets caps a layout; a dashboard is a page, not a database.
 const MaxWidgets = 80
 
-// DecodePut strictly decodes the PUT /v1/merchant/dashboard body
+// DecodePut strictly decodes the PUT /v1/dashboard body
 // {"widgets":[...]}: unknown keys anywhere (incl. inside widget queries) fail
 // loudly with corrective errors, like the metrics endpoint itself.
 func DecodePut(r io.Reader) ([]Widget, *metrics.ValidationError) {
@@ -113,11 +114,19 @@ func valErr(fes ...metrics.FieldError) *metrics.ValidationError {
 // compiler) and returns ALL errors at once, widget-indexed, so one round trip
 // fixes everything.
 func ValidateWidgets(widgets []Widget, zone *time.Location) *metrics.ValidationError {
-	return validateWidgetsAt(widgets, time.Now().UTC(), zone) //openrails:clock standalone default; services pass the time
+	_, verr := validateWidgetsAt(widgets, time.Now().UTC(), zone) //openrails:clock standalone default; services pass the time
+	return verr
 }
 
-func validateWidgetsAt(widgets []Widget, now time.Time, zone *time.Location) *metrics.ValidationError {
+// ValidateWidgetsPlans validates every widget at now in zone and returns all
+// validated metrics plans (from both each widget's Query and Chart).
+func ValidateWidgetsPlans(widgets []Widget, now time.Time, zone *time.Location) ([]*metrics.Plan, *metrics.ValidationError) {
+	return validateWidgetsAt(widgets, now, zone)
+}
+
+func validateWidgetsAt(widgets []Widget, now time.Time, zone *time.Location) ([]*metrics.Plan, *metrics.ValidationError) {
 	var errs []metrics.FieldError
+	var plans []*metrics.Plan
 	if len(widgets) > MaxWidgets {
 		errs = append(errs, metrics.FieldError{Code: "too_many_widgets", Param: "widgets",
 			Message: fmt.Sprintf("%d widgets exceeds the maximum of %d", len(widgets), MaxWidgets)})
@@ -143,7 +152,11 @@ func validateWidgetsAt(widgets []Widget, now time.Time, zone *time.Location) *me
 				Message: "grid needs x>=0, y>=0, w>=1, h>=1"})
 		}
 		if w.Chart != nil {
-			errs = append(errs, validateChart(w, now, zone, at)...)
+			chartPlan, chartErrs := validateChart(w, now, zone, at)
+			errs = append(errs, chartErrs...)
+			if chartPlan != nil {
+				plans = append(plans, chartPlan)
+			}
 		}
 		if Queryless(w.Viz) {
 			if !emptyQuery(w.Query) {
@@ -160,6 +173,7 @@ func validateWidgetsAt(widgets []Widget, now time.Time, zone *time.Location) *me
 			}
 			continue
 		}
+		plans = append(plans, plan)
 		if w.Viz == Funnel && !funnelShaped(plan) {
 			errs = append(errs, metrics.FieldError{Code: "funnel_shape", Param: at("query"),
 				Message: "a funnel draws one count measure by one dimension of ordered values (checkouts by step), with no time grouping"})
@@ -182,14 +196,14 @@ func validateWidgetsAt(widgets []Widget, now time.Time, zone *time.Location) *me
 		}
 	}
 	if len(errs) > 0 {
-		return &metrics.ValidationError{Errors: errs}
+		return nil, &metrics.ValidationError{Errors: errs}
 	}
-	return nil
+	return plans, nil
 }
 
 // validateChart checks a kpi's chart: a label and measures the metrics
 // compiler takes by day over the widget's range.
-func validateChart(w Widget, now time.Time, zone *time.Location, at func(string) string) []metrics.FieldError {
+func validateChart(w Widget, now time.Time, zone *time.Location, at func(string) string) (*metrics.Plan, []metrics.FieldError) {
 	var errs []metrics.FieldError
 	if w.Viz != "kpi" {
 		errs = append(errs, metrics.FieldError{Code: "invalid_widget_chart", Param: at("chart"),
@@ -200,13 +214,14 @@ func validateChart(w Widget, now time.Time, zone *time.Location, at func(string)
 			Message: "a chart says what it draws: its label is required"})
 	}
 	q := metrics.Query{Measures: w.Chart.Measures, Filters: w.Chart.Filters, By: append([]string{"time"}, w.Chart.By...), Grain: "day", Range: w.Query.Range}
-	if _, verr := metrics.ValidateIn(&q, now, zone); verr != nil {
+	plan, verr := metrics.ValidateIn(&q, now, zone)
+	if verr != nil {
 		for _, fe := range verr.Errors {
 			fe.Param = at("chart." + fe.Param)
 			errs = append(errs, fe)
 		}
 	}
-	return errs
+	return plan, errs
 }
 
 // funnelShaped is a query a funnel or a breakdown draws: one measure that is
