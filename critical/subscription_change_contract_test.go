@@ -517,6 +517,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, "active", mandate)
 		rt := internalengine.Graph(a.engine).Runtime
 		require.NoError(t, merchantarchive.Export(t.Context(), rt.DB, a.clock, a.alpha.MerchantID(), io.Discard))
+		setWritePosture(t, a.world, "full", a.alpha.MerchantID())
 		p.core.SetDecline("4242", "")
 		fleet := startFleet(t, a.world)
 		renewedAt(t, a, fleet, sub.ID, *current.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)

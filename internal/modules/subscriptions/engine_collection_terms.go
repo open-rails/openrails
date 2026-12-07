@@ -86,6 +86,9 @@ func DecodeSubscriptionCollectionPayload(in gen.BillingAction) (SubscriptionColl
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
 		return p, err
 	}
+	if p.InvoiceID == uuid.Nil && in.InvoiceID != nil && *in.InvoiceID != uuid.Nil {
+		p.InvoiceID = *in.InvoiceID
+	}
 	if err := p.Renewal.Validate(); err != nil {
 		return p, err
 	}

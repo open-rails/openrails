@@ -88,9 +88,9 @@ func (s *Service) stageHeldProtection(ctx context.Context, dispute gen.BillingDi
 		return fmt.Errorf("load payment for held dispute protection: %w", err)
 	}
 	now := s.now()
-	readOnly := (controls.View{DB: s.DB}).Posture(ctx, dispute.MerchantID).ReadOnly()
+	limited := (controls.View{DB: s.DB}).Posture(ctx, dispute.MerchantID).Limited()
 	if dispute.Kind == string(billing.DisputeFraudWarning) {
-		if !readOnly && dispute.EndedAt == nil && dispute.Response != nil && billing.DisputeResponse(*dispute.Response) == billing.DisputeResponsePending {
+		if !limited && dispute.EndedAt == nil && dispute.Response != nil && billing.DisputeResponse(*dispute.Response) == billing.DisputeResponsePending {
 			refunds, rerr := merchantconfig.FraudWarningRefunds(ctx, s.DB)
 			if rerr != nil {
 				return fmt.Errorf("read fraud warning refund setting: %w", rerr)
@@ -128,7 +128,7 @@ func (s *Service) stageProviderCancels(ctx context.Context, payment *models.Paym
 	if payment == nil {
 		return nil
 	}
-	stops := intents.NewProviderCancelScheduler(s.DB, intents.OriginSystem, cause)
+	stops := intents.NewProviderCancelScheduler(s.DB, intents.OriginProvider, cause)
 	if chargeback != "" {
 		stops = stops.ForChargeback(chargeback)
 	}
@@ -145,6 +145,15 @@ func (s *Service) stageProviderCancels(ctx context.Context, payment *models.Paym
 			return fmt.Errorf("load subscription %s for held cancel staging: %w", id, serr)
 		}
 		if _, ok := intents.ProviderCancelType(sub); ok {
+			if sub.Rail == models.RailNMI {
+				queued, qerr := intents.NMIDeleteQueued(ctx, s.DB, sub)
+				if qerr != nil {
+					return fmt.Errorf("check NMI delete for subscription %s: %w", sub.ID, qerr)
+				}
+				if queued {
+					continue
+				}
+			}
 			if err := stops.StageProviderCancel(ctx, sub, now); err != nil {
 				return fmt.Errorf("stage provider cancel for subscription %s: %w", sub.ID, err)
 			}

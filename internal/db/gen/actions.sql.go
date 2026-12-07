@@ -4350,12 +4350,14 @@ WHERE h.state = 'open'
       WHERE a.merchant_id = h.merchant_id
         AND a.blocked_by = h.id
         AND a.intent_type = 'subscription_end'
+        AND a.payload->>'end_kind' = 'awaiting_method_expired'
         AND a.status = 'pending'
   )
 `
 
 // CROSS-MERCHANT: bumps last_seen_at on open hold.controls/disarmed incidents
-// that hold pending subscription_end actions when the periodic dunning pass runs.
+// that hold pending awaiting_method_expired subscription_end actions when the
+// periodic dunning pass runs (past_due held_outcome cases are not re-taken).
 func (q *Queries) TouchHeldSubscriptionEndIncidents(ctx context.Context, now time.Time) error {
 	_, err := q.db.Exec(ctx, touchHeldSubscriptionEndIncidents, now)
 	return err

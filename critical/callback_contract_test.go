@@ -191,12 +191,13 @@ func TestCallbackContracts(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		a.clock.advanceTo(due.Add(time.Hour))
 		queue := hostFleet(t, a.world)
+		queue.PeriodicJobs().Clear()
 		gate := p.core.Hold(func(r *http.Request) bool {
 			if !strings.HasSuffix(r.URL.Path, "/query.php") {
 				return false
 			}
 			_ = r.ParseForm()
-			return r.Form.Get("report_type") == "transaction"
+			return r.Form.Get("report_type") == "transaction" && r.Form.Get("subscription_id") == *sub.RailSubscriptionID
 		}, nmimock.HoldResponse)
 		defer gate.Release()
 		notice := func(id string) { nmiScheduleNotice(t, a, id, *sub.RailSubscriptionID) }

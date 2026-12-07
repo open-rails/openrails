@@ -49,6 +49,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
 ORDER BY started_at
 LIMIT 1;
 
+-- name: MarkCCBillSignupRead :exec
+-- Records that CCBill's authoritative DataLink NEW signup settled an already-ended
+-- subscription's start so history backfill does not keep walking back past it.
+UPDATE billing.subscriptions
+SET provider_read_at = COALESCE(provider_read_at, sqlc.arg(now)::timestamptz),
+    updated_at = GREATEST(updated_at, sqlc.arg(now)::timestamptz)
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND status = 'canceled'
+  AND provider_read_at IS NULL
+  AND deleted_at IS NULL;
+
 -- name: CCBillHistoryWaitsForStart :one
 -- Whether a subscription of the PSP waits for its start: one no read has
 -- dated bounds no history read.

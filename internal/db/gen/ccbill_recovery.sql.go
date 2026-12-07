@@ -262,6 +262,30 @@ func (q *Queries) ListCCBillUnknownsByKey(ctx context.Context, arg ListCCBillUnk
 	return items, nil
 }
 
+const markCCBillSignupRead = `-- name: MarkCCBillSignupRead :exec
+UPDATE billing.subscriptions
+SET provider_read_at = COALESCE(provider_read_at, $1::timestamptz),
+    updated_at = GREATEST(updated_at, $1::timestamptz)
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND status = 'canceled'
+  AND provider_read_at IS NULL
+  AND deleted_at IS NULL
+`
+
+type MarkCCBillSignupReadParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Records that CCBill's authoritative DataLink NEW signup settled an already-ended
+// subscription's start so history backfill does not keep walking back past it.
+func (q *Queries) MarkCCBillSignupRead(ctx context.Context, arg MarkCCBillSignupReadParams) error {
+	_, err := q.db.Exec(ctx, markCCBillSignupRead, arg.Now, arg.MerchantID, arg.ID)
+	return err
+}
+
 const recoverCCBillEndReason = `-- name: RecoverCCBillEndReason :many
 UPDATE billing.subscriptions
 SET cancel_type = $1::text,

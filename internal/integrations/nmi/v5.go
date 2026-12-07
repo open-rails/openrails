@@ -640,7 +640,7 @@ func (c *NMIClient) ListSubscriptionsPage(ctx context.Context, cursor string, pe
 	}
 	nextCursor := V5Cursor(strings.TrimSpace(string(wire.NextCursor)))
 	if wire.Subscriptions == nil || wire.HasMore == nil || (*wire.HasMore && nextCursor == "") {
-		return page, errors.New("nmi subscription list is incomplete")
+		return page, fmt.Errorf("%w: nmi subscription list is incomplete", ErrSubscriptionPaginationIncomplete)
 	}
 	return SubscriptionPage{Subscriptions: *wire.Subscriptions, NextCursor: nextCursor, HasMore: *wire.HasMore}, nil
 }
@@ -676,6 +676,14 @@ func (c *NMIClient) ListSubscriptionsPageAdaptive(ctx context.Context, cursor st
 	}
 }
 
+// ErrSubscriptionPaginationIncomplete reports that GET /v5/subscriptions
+// returned HTTP 200 with a structurally incomplete pagination sequence
+// (missing next_cursor when has_more=true, repeated cursor, or exceeded page
+// bound). Callers that require an exhaustive roster treat it as a failure;
+// bootstrap per-ID readers can fall back to GetSubscription without treating
+// the gateway as unreachable.
+var ErrSubscriptionPaginationIncomplete = errors.New("nmi subscription pagination incomplete")
+
 // PageSubscriptions streams every page of GET /v5/subscriptions via
 // ListSubscriptionsPageAdaptive. Live-verified pagination contract: next_cursor
 // is a string and empty pages mid-stream are legal; the read stops only on
@@ -710,14 +718,14 @@ func (c *NMIClient) PageSubscriptions(ctx context.Context, fn func([]V5Subscript
 		}
 		next := strings.TrimSpace(string(page.NextCursor))
 		if next == "" {
-			return errors.New("nmi subscription pagination omitted the next cursor")
+			return fmt.Errorf("%w: omitted the next cursor", ErrSubscriptionPaginationIncomplete)
 		}
 		if seen[next] {
-			return fmt.Errorf("nmi subscription pagination repeated cursor %s; refusing incomplete snapshot", next)
+			return fmt.Errorf("%w: repeated cursor %s; refusing incomplete snapshot", ErrSubscriptionPaginationIncomplete, next)
 		}
 		seen[next], cursor = true, next
 	}
-	return fmt.Errorf("nmi subscription pagination exceeded %d pages; refusing incomplete snapshot", maxV5SubscriptionPages)
+	return fmt.Errorf("%w: exceeded %d pages; refusing incomplete snapshot", ErrSubscriptionPaginationIncomplete, maxV5SubscriptionPages)
 }
 
 // ListAllSubscriptions pulls the complete live subscription roster from

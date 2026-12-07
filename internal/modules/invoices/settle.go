@@ -132,7 +132,12 @@ func (s *Service) Paid(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charg
 	if err != nil {
 		return "", err
 	}
-	if charge.Amount != invoice.AmountDue() || !strings.EqualFold(charge.Currency, invoice.Currency) || charge.PaymentID == uuid.Nil {
+	alreadySettled := invoice.Status == string(billing.InvoicePaid) || invoice.Status == string(billing.InvoiceVoid)
+	validAmount := charge.Amount == invoice.AmountDue()
+	if alreadySettled {
+		validAmount = charge.Amount == invoice.Total || charge.Amount == max(invoice.Total-invoice.CreditedAmount, 0)
+	}
+	if !validAmount || !strings.EqualFold(charge.Currency, invoice.Currency) || charge.PaymentID == uuid.Nil {
 		return "", fmt.Errorf("invoice %s charge contradicts its amount due", invoiceID)
 	}
 	return s.settle(ctx, d, invoice, &charge)

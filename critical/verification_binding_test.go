@@ -315,7 +315,10 @@ func TestVerificationBinding(t *testing.T) {
 				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subs.Items[0].CurrentPeriodEndsAt.After(now)
 			}, 2*time.Minute, 50*time.Millisecond, "the archived account's flagged renewals are read with its own credentials")
 		}
-		require.Equal(t, 1, old.RosterTruncations(), "the automatic verifier never reads the owning account's roster")
+		// Bootstrap verification (>100 rows) pages the owning account's roster
+		// and falls back cleanly to per-ID reads on a truncated roster page,
+		// while never reading a sibling account's roster.
+		require.Equal(t, 0, old.RosterTruncations(), "bootstrap verification attempted the owning account's roster and fell back on truncation")
 		require.Equal(t, 1, accounts.cores["nmi-new-key"].RosterTruncations(), "the automatic verifier never reads a sibling account's roster")
 	})
 	t.Run("OR-J34-S30/switch-turned-off-during-a-pull-holds-the-pulls-retractions", func(t *testing.T) {

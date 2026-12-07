@@ -172,7 +172,8 @@ func disputeOtherScheduleFinal(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, raw)
 	waitDisputeJobs(t, a)
 	subscriptionState(t, a, charged.ID, "canceled")
-	canceled := subscriptionState(t, a, other.ID, "canceled")
+	canceled := subscriptionState(t, a, other.ID, "active")
+	require.True(t, canceled.CancelAtPeriodEnd, "a period-end cancel keeps the paid period active until period end")
 	require.NotNil(t, canceled.CancelType)
 	require.Equal(t, billing.CancelTypeMerchant, *canceled.CancelType, "the response cancels the other schedule on the card, whose own payment stands")
 
@@ -190,7 +191,9 @@ func disputeOtherScheduleFinal(t *testing.T) {
 		Entitled         bool
 		DeleteSuperseded bool
 	}
-	require.Equal(t, outcome{finality: chargebackFinal, Entitled: true}, outcome{finality: got, Entitled: access.Entitlements["nmi:other"], DeleteSuperseded: deletes[len(deletes)-1] == "superseded"},
+	periodEndFinal := chargebackFinal
+	periodEndFinal.Status = billing.SubscriptionActive
+	require.Equal(t, outcome{finality: periodEndFinal, Entitled: true}, outcome{finality: got, Entitled: access.Entitlements["nmi:other"], DeleteSuperseded: deletes[len(deletes)-1] == "superseded"},
 		"a resume must not withdraw the delete that stops NMI charging the disputed card, and the paid period keeps its access (deletes: %v)", deletes)
 }
 
@@ -271,7 +274,15 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	require.Equal(t, "active", c.stored(t, extra).Status)
 	require.True(t, c.p.core.ScheduleLive(extra.schedule))
 	armMerchant(t, c.a)
-	stopped := subscriptionState(t, c.a, other.ID, "canceled")
+	var stopped billing.Subscription
+	eventually(t, func() bool {
+		cur, err := c.a.alpha.Subscriptions().Get(t.Context(), other.ID)
+		if err != nil {
+			return false
+		}
+		stopped = *cur
+		return cur.Status == billing.SubscriptionActive && cur.CancelAtPeriodEnd
+	}, 20*time.Second, 50*time.Millisecond, "the other schedule cancels at period end")
 	require.True(t, entitled(t, c.a.alpha, ann.customer, "nmi:extra"), "its own payment was not reversed, so its access stands")
 	before, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:extra"}, At: paidThrough.Add(-time.Minute)})
 	require.NoError(t, err)
@@ -280,8 +291,9 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	require.Equal(t, billing.CancelTypeMerchant, *stopped.CancelType, "churn counts no chargeback of it")
 	require.Equal(t, "CHARGEBACK "+cases.Items[0].ID.String()+" on the card", cancelReason(t, c.a.world, c.a.alpha.MerchantID().UUID(), other.ID.UUID()),
 		"staff see why, on the cancel decision")
-	require.NotNil(t, stopped.EndedAt)
-	require.True(t, stopped.EndedAt.Equal(paidThrough), "it ends with its paid period: %s, not %s", paidThrough, *stopped.EndedAt)
+	require.Nil(t, stopped.EndedAt, "ended_at is unset until period end")
+	require.NotNil(t, stopped.CurrentPeriodEndsAt)
+	require.True(t, stopped.CurrentPeriodEndsAt.Equal(paidThrough), "it ends with its paid period: %s, not %s", paidThrough, *stopped.CurrentPeriodEndsAt)
 	require.False(t, stopped.Resumable)
 
 	// NMI's schedule is deleted, so it never renews.
@@ -295,7 +307,10 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND amount > 0", sub.UUID()), "its one sale")
 	}
 	require.False(t, entitled(t, c.a.alpha, ann.customer, "nmi:extra"), "its access ends with its paid period")
-	subscriptionState(t, c.a, other.ID, "canceled")
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	endedOther := subscriptionState(t, c.a, other.ID, "canceled")
+	require.NotNil(t, endedOther.EndedAt)
+	require.True(t, endedOther.EndedAt.Equal(paidThrough), "it ends with its paid period: %s, not %s", paidThrough, *endedOther.EndedAt)
 }
 
 // A Stripe subscription its provider ended for a chargeback, its paid period

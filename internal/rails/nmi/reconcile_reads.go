@@ -402,10 +402,20 @@ func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now ti
 		var err error
 		subRoster, err = n.subsOnce(ctx)
 		if err != nil {
-			for _, r := range reads {
-				r.out.Err = err
+			if errors.Is(err, nmiint.ErrSubscriptionPaginationIncomplete) && !shouldAbortRead(ctx, err) {
+				// A truncated roster page falls back to per-ID GetSubscription
+				// reads rather than wedging the batch; gateway outages/503s
+				// still abort with ErrProviderUnread.
+				if n.db != nil && n.db.Log != nil {
+					n.db.Log.WarnContext(ctx, "psp reads: NMI bootstrap subscription roster truncated; falling back to per-subscription reads", logx.Err(err))
+				}
+				subRoster = nil
+			} else {
+				for _, r := range reads {
+					r.out.Err = err
+				}
+				return nil, true
 			}
-			return nil, true
 		}
 	}
 	var held []*nmiRead

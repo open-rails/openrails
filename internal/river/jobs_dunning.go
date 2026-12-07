@@ -503,10 +503,12 @@ const (
 // DueStep is the due pass's decision on one due subscription.
 type DueStep struct {
 	Kind DueKind
-	// End is the end a DueEnd step applies; Held is why it waits, empty when
-	// it applies, and HeldBy the merchant's control that holds it (its writes
-	// below full, its destructive actions disarmed).
+	// End is the end a DueEnd step applies; DueAt is when it became due (zero
+	// when immediate); Held is why it waits, empty when it applies, and HeldBy
+	// the merchant's control that holds it (its writes below full, its
+	// destructive actions disarmed).
 	End    subscriptions.DueEnd
+	DueAt  time.Time
 	Held   string
 	HeldBy string
 	// Reason says why a DueSkip step leaves the row; Info marks one the pass
@@ -528,8 +530,12 @@ type DueStep struct {
 // subscription_end action whose runner enforces ReadOnly, Limited and
 // DestructiveArmed.
 func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subscription, limited bool, now time.Time) (DueStep, error) {
-	end := func(e subscriptions.DueEnd) DueStep {
-		return DueStep{Kind: DueEnd, End: e}
+	end := func(e subscriptions.DueEnd, dueAt *time.Time) DueStep {
+		step := DueStep{Kind: DueEnd, End: e}
+		if dueAt != nil {
+			step.DueAt = dueAt.UTC()
+		}
+		return step
 	}
 	c, hasCase, err := subscriptions.CaseFor(ctx, d, sub)
 	if err != nil {
@@ -540,12 +546,12 @@ func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subsc
 		case collection.WaitAdvice:
 			// The network's advice allowed no retry before the next renewal:
 			// the case ends there.
-			return end(subscriptions.EndAdviceDeferred), nil
+			return end(subscriptions.EndAdviceDeferred, c.EndsAt), nil
 		case collection.WaitPaymentMethod:
 			// The wait for a new card outlived its dunning window.
-			return end(subscriptions.EndAwaitingMethod), nil
+			return end(subscriptions.EndAwaitingMethod, c.EndsAt), nil
 		case collection.WaitHeld:
-			return end(subscriptions.EndHeldOutcome), nil
+			return end(subscriptions.EndHeldOutcome, c.EndsAt), nil
 		case collection.WaitProvider:
 			// NMI's own next charge was due and no read said renewed or
 			// canceled: ask it.
@@ -563,7 +569,7 @@ func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subsc
 			return DueStep{}, err
 		}
 		if spent, err := c.Spent(policy); err == nil && spent {
-			return end(subscriptions.EndPolicySpent), nil
+			return end(subscriptions.EndPolicySpent, c.NextAttemptAt), nil
 		}
 	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {
@@ -651,7 +657,7 @@ func (w *DunningWorker) processSubscription(
 	}
 	switch step.Kind {
 	case DueEnd:
-		return w.stageSubscriptionEnd(ctx, sub, step.End)
+		return w.stageSubscriptionEnd(ctx, sub, step.End, step.DueAt)
 	case DueAskPastGrace:
 		if readOnly {
 			return dunningOutcomeRefused, nil
@@ -704,12 +710,16 @@ func (w *DunningWorker) processSubscription(
 // billing.actions. The action runner enforces ReadOnly, Limited and
 // DestructiveArmed, and re-verifies relevance under the subscription lock
 // right before execution.
-func (w *DunningWorker) stageSubscriptionEnd(ctx context.Context, sub *models.Subscription, e subscriptions.DueEnd) (dunningOutcome, error) {
+func (w *DunningWorker) stageSubscriptionEnd(ctx context.Context, sub *models.Subscription, e subscriptions.DueEnd, dueAt time.Time) (dunningOutcome, error) {
 	endKind, reason := intents.DueEndMeta(e)
 	var periodEnd *time.Time
 	if sub.CurrentPeriodEndsAt != nil {
 		t := sub.CurrentPeriodEndsAt.UTC()
 		periodEnd = &t
+	}
+	nextAttemptAt := w.now()
+	if !dueAt.IsZero() && dueAt.Before(nextAttemptAt) {
+		nextAttemptAt = dueAt.UTC()
 	}
 	custID := sub.CustomerID
 	row, err := intents.NewStore(w.DB).Enqueue(ctx, intents.EnqueueParams{
@@ -726,7 +736,7 @@ func (w *DunningWorker) stageSubscriptionEnd(ctx context.Context, sub *models.Su
 			DueEnd:         e,
 		},
 		IdempotencyKey: intents.SubscriptionEndKey(sub.ID, periodEnd, endKind),
-		NextAttemptAt:  w.now(),
+		NextAttemptAt:  nextAttemptAt,
 		Origin:         intents.OriginSystem,
 		OriginReason:   reason,
 	})
@@ -734,11 +744,13 @@ func (w *DunningWorker) stageSubscriptionEnd(ctx context.Context, sub *models.Su
 		return dunningOutcomeFailed, err
 	}
 	if row.BlockedBy != nil {
-		_ = w.DB.Gen(ctx).TouchOpenIncidentLastSeen(ctx, gen.TouchOpenIncidentLastSeenParams{
-			MerchantID: sub.MerchantID,
-			ID:         *row.BlockedBy,
-			Now:        w.now(),
-		})
+		if e == subscriptions.EndAwaitingMethod {
+			_ = w.DB.Gen(ctx).TouchOpenIncidentLastSeen(ctx, gen.TouchOpenIncidentLastSeenParams{
+				MerchantID: sub.MerchantID,
+				ID:         *row.BlockedBy,
+				Now:        w.now(),
+			})
+		}
 	} else if w.Intents != nil && row.Status == intents.StatusPending {
 		// Local action: run gates synchronously so held/disarmed ends park on
 		// hold.controls immediately and armed ends complete within the pass.

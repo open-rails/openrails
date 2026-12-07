@@ -122,14 +122,21 @@ func RecordEnded(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription
 
 // endedKey names one ending of s, so a subscription reactivated and ended
 // again is told again: its cancel decision's instant, else (an import that
-// recorded none) its end's.
+// recorded none) its end's, qualified by cancel type and period end so a
+// second ending at the same instant is still distinct.
 func endedKey(s *gen.BillingSubscription) string {
 	key := "subscription.ended:" + s.ID.String()
 	switch {
 	case s.CanceledAt != nil:
-		return key + ":" + s.CanceledAt.UTC().Format(time.RFC3339Nano)
+		key += ":" + s.CanceledAt.UTC().Format(time.RFC3339Nano)
 	case s.EndedAt != nil:
-		return key + ":" + s.EndedAt.UTC().Format(time.RFC3339Nano)
+		key += ":" + s.EndedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if s.CancelType != nil && *s.CancelType != "" {
+		key += ":" + *s.CancelType
+	}
+	if s.CurrentPeriodEndsAt != nil {
+		key += ":" + s.CurrentPeriodEndsAt.UTC().Format(time.RFC3339Nano)
 	}
 	return key
 }

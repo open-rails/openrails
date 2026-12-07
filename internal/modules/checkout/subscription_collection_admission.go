@@ -75,8 +75,9 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 	}
 	admittedAt = admittedAt.UTC().Truncate(time.Microsecond)
 	repo := subscriptions.NewSubscriptionRepo(s.deps.db)
+	var observed *models.Subscription
 	for attempt := range 2 {
-		observed, err := repo.GetByID(ctx, subscriptionID)
+		observed, err = repo.GetByID(ctx, subscriptionID)
 		if err != nil {
 			return accepted, replayed, err
 		}

@@ -1154,6 +1154,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 		book := func(w *world) map[string]map[string]any {
 			return map[string]map[string]any{
 				"pull":         archivedRow(t, w, merchant, "actions", "id = $2", pull),
+				"collection":   archivedRow(t, w, merchant, "payment_collections", "id = $2", pull),
 				"next pull":    archivedRow(t, w, merchant, "actions", "intent_type = 'solana_pull' AND status = 'pending'"),
 				"bill":         archivedRow(t, w, merchant, "invoices", "source_kind = 'solana_pull' AND source_key = $2", pull),
 				"subscription": archivedRow(t, w, merchant, "subscriptions", "id = $2", sub.ID.UUID()),
@@ -1165,13 +1166,13 @@ func TestBillingArchiveMoves(t *testing.T) {
 		require.Contains(t, renewed["pull"]["payload"], "agreement")
 		require.Contains(t, evidence, "solana_receipt")
 		require.NotEmpty(t, evidence["execution"])
-		require.Equal(t, renewed["bill"]["id"], renewed["pull"]["invoice_id"])
-		require.Equal(t, evidence["transaction_id"], renewed["pull"]["transaction_id"])
+		require.Equal(t, renewed["bill"]["id"], renewed["collection"]["invoice_id"])
+		require.Equal(t, evidence["transaction_id"], renewed["collection"]["transaction_id"])
 		chain, ok := renewed["subscription"]["rail_state"].(map[string]any)
 		require.True(t, ok, "the subscription carries its chain state: %v", renewed["subscription"])
 		require.Equal(t, s.payer.PublicKey().String(), chain["subscriber_wallet"])
 		require.Contains(t, chain, "plan_created_at")
-		require.NotEmpty(t, renewed["pull"]["payment_id"])
+		require.NotEmpty(t, renewed["collection"]["payment_id"])
 
 		// The merchant exports its book and restores it: the pull, its bill
 		// and the subscription come through exactly.
