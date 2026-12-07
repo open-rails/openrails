@@ -38636,7 +38636,8 @@
           "kind": {
             "type": "string",
             "enum": [
-              "http"
+              "http",
+              "sphere"
             ]
           },
           "environment": {
@@ -40910,7 +40911,8 @@
           "kind": {
             "type": "string",
             "enum": [
-              "http"
+              "http",
+              "sphere"
             ]
           },
           "environment": {

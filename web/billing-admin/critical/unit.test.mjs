@@ -2989,6 +2989,18 @@ describe("billing-admin unit checks (browser-free)", () => {
               archived: false,
               revision: 2,
             },
+            {
+              key: "sphere-global",
+              kind: "sphere",
+              environment: "live",
+              settings: {
+                default_product_id: "prod_saas_default",
+              },
+              credentials: { api_key: { configured: true, required: true } },
+              active: false,
+              archived: false,
+              revision: 1,
+            },
           ],
           has_more: false,
         })
@@ -2997,6 +3009,9 @@ describe("billing-admin unit checks (browser-free)", () => {
     assert.ok(loadedHtml.includes("External provider"))
     assert.ok(loadedHtml.includes("anrok-prod"))
     assert.ok(loadedHtml.includes("https://tax-bridge.example.com"))
+    assert.ok(loadedHtml.includes("sphere-global"))
+    assert.ok(loadedHtml.includes("Sphere"))
+    assert.ok(loadedHtml.includes("prod_saas_default"))
     assert.equal(loadedHtml.includes("Manual rates"), false)
     assert.equal(loadedHtml.includes("Manual tax rates"), false)
   })

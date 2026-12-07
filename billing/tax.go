@@ -129,6 +129,9 @@ const (
 	// TaxProviderHTTP delegates Calculate, Commit, and Reverse to a
 	// merchant-configured external HTTPS tax service.
 	TaxProviderHTTP TaxProviderKind = "http"
+	// TaxProviderSphere delegates Calculate, Commit, and Reverse to Sphere's
+	// Tax Calculation and Transaction v1 APIs.
+	TaxProviderSphere TaxProviderKind = "sphere"
 )
 
 // TaxProviderConfig is one merchant-declared external tax provider account

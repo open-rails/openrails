@@ -1069,6 +1069,7 @@ pkg openrails/billing, const TaxModeNone TaxMode = "none"
 pkg openrails/billing, const TaxProviderExternal TaxProvider = "external"
 pkg openrails/billing, const TaxProviderHTTP TaxProviderKind = "http"
 pkg openrails/billing, const TaxProviderNone TaxProvider = "none"
+pkg openrails/billing, const TaxProviderSphere TaxProviderKind = "sphere"
 pkg openrails/billing, const TaxTypeGST TaxType = "gst"
 pkg openrails/billing, const TaxTypeHST TaxType = "hst"
 pkg openrails/billing, const TaxTypeOther TaxType = "other"
@@ -6117,6 +6118,7 @@ pkg openrails/embedded, type ProviderEndpoints struct, CCBillDataLinkURL string
 pkg openrails/embedded, type ProviderEndpoints struct, CCBillWebhookSources []string
 pkg openrails/embedded, type ProviderEndpoints struct, NMIGatewayURL string
 pkg openrails/embedded, type ProviderEndpoints struct, SolanaRPCURL string
+pkg openrails/embedded, type ProviderEndpoints struct, SphereAPIURL string
 pkg openrails/embedded, type ProviderEndpoints struct, StripeAPIURL string
 pkg openrails/embedded, type Route struct
 pkg openrails/embedded, type Route struct, Handler http.Handler

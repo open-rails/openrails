@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,6 +177,19 @@ func TestClientTimeoutClassification(t *testing.T) {
 func TestSanitizeTokenStripsControlCharsAndDoJSONRejectsHostHijack(t *testing.T) {
 	require.Equal(t, "bad_input", sanitizeToken("bad_\r\n\tinput\x00", 64))
 	require.Equal(t, "", sanitizeToken("Bearer \x07sk_secret", 64))
+	require.Equal(t, "", sanitizeToken("missing X-API-KEY header", 64))
+	require.Equal(t, "", sanitizeToken("invalid api-key provided", 64))
+	// Secret check must run BEFORE truncation so long messages with trailing credential markers are scrubbed.
+	require.Equal(t, "", sanitizeToken("error prefix "+strings.Repeat("a", 100)+" x-api-key leaked", 32))
+	// UTF-8 rune-safe truncation never splits multi-byte runes.
+	trunc := sanitizeToken("héllo€world", 8)
+	require.LessOrEqual(t, len(trunc), 8)
+	require.Equal(t, "héllo", trunc)
+
+	// Non-127.0.0.1 loopback literals (e.g. 127.0.0.2) match ValidateLoopbackGatewayURL.
+	u, err := ValidateBaseURL("http://127.0.0.2:18080/v1", allowLoopbackPolicy(), true)
+	require.NoError(t, err)
+	require.Equal(t, "http://127.0.0.2:18080/v1", u.String())
 
 	client, err := NewClient(Config{
 		Provider:              "http",

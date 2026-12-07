@@ -3429,7 +3429,7 @@ export type SetSubscriptionPaymentMethodParams = {
 
 export type SetTaxProviderParams = {
   expected_revision?: number
-  kind?: "http"
+  kind?: "http" | "sphere"
   environment?: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
   settings?: Record<string, unknown>
   credentials?: Record<string, string>
@@ -3918,7 +3918,7 @@ export type TaxLine = {
 
 export type TaxProviderConfig = {
   key: string
-  kind: "http"
+  kind: "http" | "sphere"
   environment: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
   settings: Record<string, unknown> | null
   credentials: Record<string, PSPCredential> | null
