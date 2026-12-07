@@ -390,10 +390,19 @@ func TestKnownThroughMetrics(t *testing.T) {
 		// it reads through the known-through, as the figure does, never the
 		// renewal nmi's gap may hide others beside.
 		var series int64
+		var sawKnownBucket bool
 		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "year", Range: window}) {
+			bucket, err := time.Parse(time.RFC3339, row["time"].(string))
+			require.NoError(t, err)
+			if !bucket.Before(nmi.asOf) {
+				require.Nil(t, row["cash"], "a bucket starting at or after the known-through is unknown")
+				continue
+			}
 			require.NotNil(t, row["cash"], "the bucket of the known-through is known through it")
+			sawKnownBucket = true
 			series += whole(t, row["cash"])
 		}
+		require.True(t, sawKnownBucket, "the year bucket holding nmi's known-through is present")
 		require.Equal(t, figure, series, "the chart and the figure agree")
 		require.True(t, live.dues[0].After(nmi.asOf), "live renewed after nmi's known-through")
 
