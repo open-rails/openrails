@@ -1968,4 +1968,21 @@ export const billingAdminMessages = {
   "Built-in (Stripe)": "Built-in (Stripe)",
   "Hosted vault": "Hosted vault",
   "Load card vault stats": "Load card vault stats",
+  "PSP added": "PSP added",
+  "Set up webhooks": "Set up webhooks",
+  "PSP ": "PSP ",
+  " was created. Add this webhook URL in your provider's dashboard, then save the signing secret below — or skip for now and finish later from Edit.":
+    " was created. Add this webhook URL in your provider's dashboard, then save the signing secret below — or skip for now and finish later from Edit.",
+  " was created. Set your webhook token below and configure this webhook URL in CCBill Admin — or skip for now and finish later from Edit.":
+    " was created. Set your webhook token below and configure this webhook URL in CCBill Admin — or skip for now and finish later from Edit.",
+  " was created. If you manage this endpoint manually in Stripe, copy the URL below and save its signing secret — or finish later from Edit.":
+    " was created. If you manage this endpoint manually in Stripe, copy the URL below and save its signing secret — or finish later from Edit.",
+  " was created. Configure this webhook URL in your provider's dashboard, or finish later from Edit.":
+    " was created. Configure this webhook URL in your provider's dashboard, or finish later from Edit.",
+  "Skip for now": "Skip for now",
+  Done: "Done",
+  "Save webhook secret": "Save webhook secret",
+  "Webhook secret saved": "Webhook secret saved",
+  "Save webhook token": "Save webhook token",
+  "Webhook token saved": "Webhook token saved",
 } as const
