@@ -398,7 +398,7 @@ func compileUnconfirmed(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (st
   FROM hist h WHERE h.status = 'unverified' AND h.a <= ` + asOf + `
 ), ev AS (
   SELECT l.currency, width_bucket(v.at, ` + e + `::timestamptz[]) AS k, sum(v.amount) AS amount
-  FROM u JOIN mrr_ln l ON l.subscription_id = u.subscription_id
+  FROM u JOIN mrr_ln l ON l.merchant_id = @m AND l.subscription_id = u.subscription_id
     AND l.occurred_at < ` + last + ` AND l.occurred_at <= ` + asOf + lines + `
   CROSS JOIN LATERAL (VALUES (greatest(u.a, l.occurred_at), l.delta), (u.b, -l.delta)) v(at, amount)
   WHERE greatest(u.a, l.occurred_at) < u.b AND v.at <> 'infinity'

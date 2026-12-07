@@ -195,7 +195,7 @@ const (
 
 	mrrM2SQL = `SELECT m.*, (m.mrr_before + m.delta > 0)::int - (m.mrr_before > 0)::int AS logo_delta FROM mrr_m1 m`
 
-	mrrM3SQL = `SELECT m.*, sum(m.logo_delta) OVER (PARTITION BY m.customer_id ORDER BY m.occurred_at, m.id ROWS UNBOUNDED PRECEDING) AS active
+	mrrM3SQL = `SELECT m.*, sum(m.logo_delta) OVER (PARTITION BY m.customer_id ORDER BY m.occurred_at, m.id, m.currency ROWS UNBOUNDED PRECEDING) AS active
   FROM mrr_m2 m`
 
 	mrrMvSQL = `SELECT m.merchant_id, m.id, m.customer_id, m.currency, m.occurred_at, m.delta, m.mrr_before, m.mrr_before + m.delta AS mrr_after, m.logo_delta,
