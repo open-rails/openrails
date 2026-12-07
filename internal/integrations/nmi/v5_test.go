@@ -376,3 +376,111 @@ func TestNMIXMLParsesHTMLEntitiesAcrossAllParsers(t *testing.T) {
 		require.ErrorAs(t, err, &syntaxErr)
 	})
 }
+
+func TestProbeSubscriptionStateRejectsMalformed200(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		wantState  SubscriptionProbeState
+		wantErr    bool
+		wantGetErr bool
+	}{
+		{
+			name:      "200_active_is_live",
+			status:    http.StatusOK,
+			body:      `{"id":"sub_123","delayed_condition":"active"}`,
+			wantState: SubscriptionStateLive,
+		},
+		{
+			name:      "200_inactive_is_tombstone",
+			status:    http.StatusOK,
+			body:      `{"id":"sub_123","delayed_condition":"inactive"}`,
+			wantState: SubscriptionStateTombstone,
+		},
+		{
+			name:      "404_E_RESOURCE_NOT_FOUND_is_not_found",
+			status:    http.StatusNotFound,
+			body:      `{"error_code":"E_RESOURCE_NOT_FOUND","message":"missing"}`,
+			wantState: SubscriptionStateNotFound,
+		},
+		{
+			name:      "404_E_NOT_FOUND_is_not_found",
+			status:    http.StatusNotFound,
+			body:      `{"error_code":"E_NOT_FOUND","message":"missing"}`,
+			wantState: SubscriptionStateNotFound,
+		},
+		{
+			name:       "200_empty_body_is_error_never_not_found",
+			status:     http.StatusOK,
+			body:       ``,
+			wantState:  SubscriptionStateUnknown,
+			wantErr:    true,
+			wantGetErr: true,
+		},
+		{
+			name:       "200_empty_json_object_is_error_never_not_found",
+			status:     http.StatusOK,
+			body:       `{}`,
+			wantState:  SubscriptionStateUnknown,
+			wantErr:    true,
+			wantGetErr: true,
+		},
+		{
+			name:       "200_inactive_missing_id_is_error_never_not_found",
+			status:     http.StatusOK,
+			body:       `{"delayed_condition":"inactive"}`,
+			wantState:  SubscriptionStateUnknown,
+			wantErr:    true,
+			wantGetErr: true,
+		},
+		{
+			name:       "200_mismatched_id_is_error_in_probe",
+			status:     http.StatusOK,
+			body:       `{"id":"sub_other","delayed_condition":"active"}`,
+			wantState:  SubscriptionStateUnknown,
+			wantErr:    true,
+			wantGetErr: false,
+		},
+		{
+			name:       "404_route_not_found_is_error_never_not_found",
+			status:     http.StatusNotFound,
+			body:       `{"error_code":"E_ROUTE_NOT_FOUND"}`,
+			wantState:  SubscriptionStateUnknown,
+			wantErr:    true,
+			wantGetErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := nmimock.NewUnstarted(nmimock.Options{})
+			gateway.Intercept(func(r *http.Request) bool {
+				return strings.HasPrefix(r.URL.Path, "/api/v5/")
+			}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: tc.status,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+					Request:    r,
+				}, nil
+			})
+			client := testBulkClient(t, gateway)
+
+			_, state, err := client.ProbeSubscriptionState(t.Context(), "sub_123")
+			require.Equal(t, tc.wantState, state)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+
+			_, _, getErr := client.GetSubscription(t.Context(), "sub_123")
+			if tc.wantGetErr {
+				require.Error(t, getErr)
+			} else {
+				require.NoError(t, getErr)
+			}
+		})
+	}
+}

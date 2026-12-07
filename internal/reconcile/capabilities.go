@@ -153,6 +153,59 @@ type VaultHydrationProvider interface {
 	StepVaultHydration(ctx context.Context, req VaultHydrationRequest) (VaultHydrationResult, error)
 }
 
+// ResidualSweepRequest carries the armed pull clients, pagination cursor, and
+// pre-verified readiness/breaker state for one bounded Phase 3 post-history
+// residual sweep step on a PSP.
+type ResidualSweepRequest struct {
+	Armed             MerchantPullClients
+	DB                *db.DB
+	MerchantID        uuid.UUID
+	PSPID             uuid.UUID
+	AfterID           uuid.UUID
+	Advisory          bool
+	ReadinessVerified bool
+	BreakerVerified   bool
+	PSPActive         bool
+	Now               time.Time
+}
+
+// ResidualSweepResult summarizes one bounded Phase 3 post-history residual
+// sweep step, including per-guard refusal counts and circuit-breaker / readiness
+// status.
+type ResidualSweepResult struct {
+	LastID                uuid.UUID
+	HasMore               bool
+	Batches               int
+	Probed                int
+	FoundLive             int
+	FoundTombstone        int
+	NotFound              int
+	SoftDeleted           int
+	SoftDeletedIDs        []uuid.UUID
+	WouldSoftDelete       int
+	SkippedGuard1         int
+	SkippedGuard2         int
+	SkippedGuard3         int
+	SkippedGuard4         int
+	SkippedGuard5         int
+	SkippedGuard6         int
+	ProbeErrors           int
+	NotReady              bool
+	NotReadyReason        string
+	NotReadyRetryable     bool
+	CircuitBreakerTripped bool
+	CircuitBreakerReason  string
+}
+
+// ResidualSweepProvider probes unread legacy-imported canceled subscriptions
+// with zero recorded billing evidence after Phase 2b history completes,
+// hydrating real schedules and evaluating the 6-point certainty guard on
+// definitive provider 404 responses.
+type ResidualSweepProvider interface {
+	rails.Rail
+	StepResidualSweep(ctx context.Context, req ResidualSweepRequest) (ResidualSweepResult, error)
+}
+
 // TransactionsReadRequest carries the armed pull clients and collaborators for
 // reading a PSP's newly changed transactions forward from its watermark.
 type TransactionsReadRequest struct {

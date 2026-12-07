@@ -907,26 +907,76 @@ func (c *NMIClient) ListAllSubscriptions(ctx context.Context) ([]V5Subscription,
 	return out, nil
 }
 
+// SubscriptionProbeState is the explicit tri-state classification returned by
+// ProbeSubscriptionState so callers never conflate a malformed HTTP 200 body
+// with a definitive NMI 404 absence.
+type SubscriptionProbeState uint8
+
+const (
+	SubscriptionStateUnknown SubscriptionProbeState = iota
+	SubscriptionStateLive
+	SubscriptionStateTombstone
+	SubscriptionStateNotFound
+)
+
+// ProbeSubscriptionState fetches one subscription by id and classifies it as
+// Live (200 active), Tombstone (200 delayed_condition=inactive), or NotFound
+// (HTTP 404 with NMI error_code E_RESOURCE_NOT_FOUND / E_NOT_FOUND). Any HTTP
+// 200 with a missing/empty or mismatched id, non-missing 404, 401/403, 429, or
+// 5xx returns a non-nil error and SubscriptionStateUnknown.
+func (c *NMIClient) ProbeSubscriptionState(ctx context.Context, subscriptionID string) (V5Subscription, SubscriptionProbeState, error) {
+	var sub V5Subscription
+	if err := c.checkConfiguration(); err != nil {
+		return sub, SubscriptionStateUnknown, err
+	}
+	subscriptionID = strings.TrimSpace(subscriptionID)
+	if subscriptionID == "" {
+		return sub, SubscriptionStateUnknown, errors.New("subscriptionID is required")
+	}
+	err := c.sendV5Request(ctx, http.MethodGet, "/subscriptions/"+url.PathEscape(subscriptionID), nil, &sub)
+	if errors.Is(err, ErrV5Missing) {
+		return V5Subscription{}, SubscriptionStateNotFound, nil
+	}
+	if err != nil {
+		return sub, SubscriptionStateUnknown, err
+	}
+	gotID := strings.TrimSpace(sub.ID)
+	if gotID == "" {
+		return V5Subscription{}, SubscriptionStateUnknown, fmt.Errorf("nmi subscription probe returned empty id for %q", subscriptionID)
+	}
+	if gotID != subscriptionID {
+		return V5Subscription{}, SubscriptionStateUnknown, fmt.Errorf("nmi subscription probe returned %q for %q", gotID, subscriptionID)
+	}
+	if sub.canceledAtNMI() {
+		return sub, SubscriptionStateTombstone, nil
+	}
+	return sub, SubscriptionStateLive, nil
+}
+
 // GetSubscription fetches one subscription by id. found=false only when NMI
 // holds no live one: E_NOT_FOUND (ErrV5Missing, sub left empty: NMI never
 // held it under this key) or a deletion tombstone (200 with
 // delayed_condition=inactive, live-verified; sub is the tombstone). Only the
-// tombstone is evidence it ended. Any other 404, such as E_ROUTE_NOT_FOUND,
-// is an error.
+// tombstone is evidence it ended. Any HTTP 200 with an empty id or any other
+// 404, such as E_ROUTE_NOT_FOUND, is an error.
 func (c *NMIClient) GetSubscription(ctx context.Context, subscriptionID string) (V5Subscription, bool, error) {
 	var sub V5Subscription
 	if err := c.checkConfiguration(); err != nil {
 		return sub, false, err
 	}
-	if strings.TrimSpace(subscriptionID) == "" {
+	subscriptionID = strings.TrimSpace(subscriptionID)
+	if subscriptionID == "" {
 		return sub, false, errors.New("subscriptionID is required")
 	}
-	err := c.sendV5Request(ctx, http.MethodGet, "/subscriptions/"+url.PathEscape(strings.TrimSpace(subscriptionID)), nil, &sub)
+	err := c.sendV5Request(ctx, http.MethodGet, "/subscriptions/"+url.PathEscape(subscriptionID), nil, &sub)
 	if errors.Is(err, ErrV5Missing) {
 		return sub, false, nil
 	}
 	if err != nil {
 		return sub, false, err
+	}
+	if strings.TrimSpace(sub.ID) == "" {
+		return V5Subscription{}, false, fmt.Errorf("nmi subscription read returned empty id for %q", subscriptionID)
 	}
 	return sub, !sub.canceledAtNMI(), nil
 }

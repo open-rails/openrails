@@ -83,7 +83,10 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 		if err := v.finishHistoryStep(ctx, mid, psp, provider, now, wait); err != nil {
 			return err
 		}
-		return v.maybeQueueVaultHydration(ctx, mid, psp, provider, now, wait)
+		if err := v.maybeQueueVaultHydration(ctx, mid, psp, provider, now, wait); err != nil {
+			return err
+		}
+		return v.maybeQueueResidualSweep(ctx, mid, psp, provider, now, wait)
 	})
 	return historyReadOutcome(wait, err, v.Clock.Now())
 }
@@ -154,6 +157,54 @@ func (v *Verifier) maybeQueueVaultHydration(ctx context.Context, mid billing.Mer
 			MerchantID: mid.UUID(),
 			PspID:      psp,
 			State:      jobargs.VaultHydrationQueued,
+		})
+		return err
+	})
+}
+
+// maybeQueueResidualSweep queues the Phase 3 post-history residual sweep once
+// Phase 2b finishes cleanly (wait == 0 and durable readiness marks hold) and
+// atomically stamps ResidualSweepQueued on the history_rows watermark row.
+func (v *Verifier) maybeQueueResidualSweep(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, provider Provider, now time.Time, wait time.Duration) error {
+	if wait != 0 {
+		return nil
+	}
+	if _, ok := rails.As[ResidualSweepProvider](v.Builder.Rails, models.Rail(provider)); !ok {
+		return nil
+	}
+	if v.pspArchived(ctx, mid, psp) {
+		return nil
+	}
+	ready, _, _, err := checkResidualSweepReadiness(ctx, v.DB.Gen(ctx), mid.UUID(), psp, now)
+	if err != nil || !ready {
+		return err
+	}
+	return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := v.DB.NewWithPgxTx(tx)
+		txq := txdb.Gen(ctx)
+		state, err := txq.LockPSPResidualSweepState(ctx, gen.LockPSPResidualSweepStateParams{
+			MerchantID: mid.UUID(),
+			PspID:      psp,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if state != nil && *state >= jobargs.ResidualSweepQueued {
+			return nil
+		}
+		if err := queuePSPResidualSweep(ctx, txdb, mid.UUID(), psp); err != nil {
+			if errors.Is(err, db.ErrNoRiverProducer) {
+				return nil
+			}
+			return fmt.Errorf("queue post-history residual sweep: %w", err)
+		}
+		_, err = txq.SetPSPResidualSweepState(ctx, gen.SetPSPResidualSweepStateParams{
+			MerchantID: mid.UUID(),
+			PspID:      psp,
+			State:      jobargs.ResidualSweepQueued,
 		})
 		return err
 	})

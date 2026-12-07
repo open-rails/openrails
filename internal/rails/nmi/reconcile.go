@@ -118,6 +118,16 @@ func (r *Rail) StepVaultHydration(ctx context.Context, req reconcile.VaultHydrat
 	return StepVaultHydration(ctx, req.DB, client, req.MerchantID, req.PSPID, req.Cursor, req.Advisory, req.Now)
 }
 
+// StepResidualSweep executes one bounded Phase 3 post-history residual sweep
+// step for an NMI PSP after Phase 2b transaction history completes.
+func (r *Rail) StepResidualSweep(ctx context.Context, req reconcile.ResidualSweepRequest) (reconcile.ResidualSweepResult, error) {
+	client, _ := nmiReader(req.Armed)
+	if client == nil {
+		return reconcile.ResidualSweepResult{}, nil
+	}
+	return StepResidualSweep(ctx, req.DB, client, req)
+}
+
 // ReadNewTransactions reads NMI's transactions changed since the PSP's daily mark.
 func (r *Rail) ReadNewTransactions(ctx context.Context, req reconcile.TransactionsReadRequest) error {
 	client, _ := nmiReader(req.Armed)
@@ -190,6 +200,7 @@ var (
 	_ reconcile.ReaderProvider         = (*Rail)(nil)
 	_ reconcile.HistoryProvider        = (*Rail)(nil)
 	_ reconcile.VaultHydrationProvider = (*Rail)(nil)
+	_ reconcile.ResidualSweepProvider  = (*Rail)(nil)
 	_ reconcile.TransactionsProvider   = (*Rail)(nil)
 	_ reconcile.TransactionPlacer      = (*Rail)(nil)
 	_ reconcile.ChargeReader           = (*Rail)(nil)

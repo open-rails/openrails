@@ -44,6 +44,23 @@ const (
 	VaultHydrationDone   int32 = 2
 )
 
+// KindPSPResidualSweep runs the Phase 3 post-history residual sweep for one
+// PSP after Phase 2b transaction history reaches completion, probing unread
+// legacy-imported canceled subscriptions with zero billing evidence and safely
+// soft-deleting provably non-existent stubs under the 6-point certainty guard.
+const KindPSPResidualSweep = "openrails.psp_residual_sweep"
+
+// MaxResidualSweepBatches caps cumulative continuation batches so a stuck or
+// looping sweep cannot create an infinite job chain.
+const MaxResidualSweepBatches = 10_000
+
+// Residual sweep state constants stored on the PSP's history_rows watermark row
+// (billing.psp_refresh_watermarks.rows_read where event_domain = 'history_rows').
+const (
+	ResidualSweepQueued int32 = 1
+	ResidualSweepDone   int32 = 2
+)
+
 // KindCCBillHistory reads a CCBill PSP's DataLink history back for what its
 // subscriptions did not record.
 const KindCCBillHistory = "openrails.ccbill_history"
@@ -110,6 +127,44 @@ func IncompleteVaultHydration(ctx context.Context, q *gen.Queries, merchantID, p
 		return false, err
 	}
 	return state != nil && *state == VaultHydrationQueued, nil
+}
+
+// PSPResidualSweepArgs names one PSP and optional subscription-ID cursor for a
+// bounded Phase 3 post-history residual sweep step. BatchesRead and
+// IncompletePass are excluded from uniqueness so continuations coalesce
+// cleanly by (merchant_id, psp_id, after_id) while enforcing
+// MaxResidualSweepBatches and preventing premature completion marks when an
+// earlier batch had probe errors or Guard 6 refusals.
+type PSPResidualSweepArgs struct {
+	MerchantID     uuid.UUID `json:"merchant_id" river:"unique"`
+	PSPID          uuid.UUID `json:"psp_id" river:"unique"`
+	AfterID        uuid.UUID `json:"after_id,omitzero" river:"unique"`
+	BatchesRead    int       `json:"batches_read,omitempty"`
+	IncompletePass bool      `json:"incomplete_pass,omitempty"`
+}
+
+func (PSPResidualSweepArgs) Kind() string { return KindPSPResidualSweep }
+
+// InsertOpts: one job per (merchant, psp, after_id) on the billing queue.
+func (PSPResidualSweepArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: Queue, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
+}
+
+// IncompleteResidualSweep reports whether a PSP had a Phase 3 post-history
+// residual sweep queued (state = ResidualSweepQueued) that has not yet
+// completed (state = ResidualSweepDone), so unarchiving resumes the sweep.
+func IncompleteResidualSweep(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID) (bool, error) {
+	state, err := q.GetPSPResidualSweepState(ctx, gen.GetPSPResidualSweepStateParams{
+		MerchantID: merchantID,
+		PspID:      psp,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return state != nil && *state == ResidualSweepQueued, nil
 }
 
 // CCBillHistoryArgs names the PSP; one is outstanding per PSP.
