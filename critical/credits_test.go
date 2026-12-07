@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/stretchr/testify/require"
 )
 
@@ -70,6 +71,9 @@ func TestCredits(t *testing.T) {
 	})
 	t.Run("OR-J22-S12/a-staff-member-grants-a-full-batch-once-a-minute", func(t *testing.T) {
 		a := newAuthorityWorld(t)
+		// Windows are minute-aligned: count them on the world's clock, which
+		// stands still.
+		internalengine.Graph(a.engine).Runtime.AbuseState.SetClock(a.clock.Now)
 		staff := a.remote(t, a.alpha.MerchantID(), a.aliceToken)
 		batch := func(source string, n int) []billing.CreateCreditGrantParams {
 			items := make([]billing.CreateCreditGrantParams, n)
