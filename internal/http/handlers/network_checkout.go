@@ -364,7 +364,7 @@ func PrepareNetworkCheckout(r *httprequest.Request) {
 			strings.TrimSpace(body.ShippingOptionID) != "" || strings.TrimSpace(body.ShippingOptionCode) != "" ||
 			(shipAddr != nil && (needsShip || !body.AddressID.IsZero()))
 		if shouldUpdate {
-			updated, err := r.State.Checkouts.UpdateSession(mctx, checkout.UpdateSessionInput{
+			if _, err := r.State.Checkouts.UpdateSession(mctx, checkout.UpdateSessionInput{
 				ID:                 sessionID,
 				CustomerScope:      scopeCustomer,
 				AllowUnbound:       scopeCustomer == uuid.Nil,
@@ -372,11 +372,9 @@ func PrepareNetworkCheckout(r *httprequest.Request) {
 				BillingAddress:     body.BillingAddress,
 				ShippingOptionID:   body.ShippingOptionID,
 				ShippingOptionCode: body.ShippingOptionCode,
-			})
-			if err != nil {
+			}); err != nil {
 				return err
 			}
-			session = updated
 		}
 		var actor billingservice.InvoiceActor
 		if existingLink != nil {
