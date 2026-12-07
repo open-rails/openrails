@@ -550,8 +550,19 @@ func (q *Queries) SetPSPCredentialFingerprint(ctx context.Context, arg SetPSPCre
 }
 
 const setPSPCredentialsValidated = `-- name: SetPSPCredentialsValidated :exec
-UPDATE billing.psps SET credentials_validated_at = $1::timestamptz, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND superseded_at IS NULL
+WITH validated AS (
+    UPDATE billing.psps
+    SET credentials_validated_at = $1::timestamptz, updated_at = now()
+    WHERE merchant_id = $2::uuid AND id = $3::uuid AND superseded_at IS NULL
+    RETURNING merchant_id, id
+)
+UPDATE billing.psp_sync_state s
+SET failing_since = NULL, failed_at = NULL, failure = NULL, updated_at = now()
+FROM validated v
+WHERE s.merchant_id = v.merchant_id
+  AND s.psp_id = v.id
+  AND $1::timestamptz IS NOT NULL
+  AND s.failure IN ('not_configured', 'credentials_refused')
 `
 
 type SetPSPCredentialsValidatedParams struct {
@@ -560,7 +571,10 @@ type SetPSPCredentialsValidatedParams struct {
 	ID          uuid.UUID
 }
 
-// When the provider last accepted the PSP's credentials.
+// When the provider last accepted the PSP's credentials. Validating live
+// credentials also clears any stale credential-related failure on
+// psp_sync_state so Connections stops reporting missing or refused credentials
+// immediately while leaving stale_since, read_at, and caught_up_at untouched.
 func (q *Queries) SetPSPCredentialsValidated(ctx context.Context, arg SetPSPCredentialsValidatedParams) error {
 	_, err := q.db.Exec(ctx, setPSPCredentialsValidated, arg.ValidatedAt, arg.MerchantID, arg.ID)
 	return err

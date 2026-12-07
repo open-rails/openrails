@@ -150,6 +150,32 @@ func RecordPSPRead(ctx context.Context, database *db.DB, mid, psp uuid.UUID, at 
 	})
 }
 
+// RecordPSPReadProgress records that a preparatory provider read of psp
+// succeeded at `at`: it clears any recorded failure, resolves an open
+// psp.unavailable incident, and advances read_at when no stale episode is
+// open. Unlike RecordPSPRead, it does not enqueue a CatchUp job while
+// preparatory reads are still draining (ReadQueued enqueues CatchUp once the
+// drain completes), and it never sets caught_up_at or clears stale_since.
+// Merchant-scoped.
+func RecordPSPReadProgress(ctx context.Context, database *db.DB, mid, psp uuid.UUID, at time.Time) error {
+	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := database.NewWithPgxTx(tx).Gen(ctx)
+		if _, err := q.RecordPSPReadSucceeded(ctx, gen.RecordPSPReadSucceededParams{MerchantID: mid, PspID: psp, ReadAt: at.UTC()}); err != nil {
+			return err
+		}
+		_, err := incidents.Resolve(ctx, q, mid, incidents.PSPUnavailable, &psp, "")
+		return err
+	})
+}
+
+// recordPSPReadProgress records preparatory read progress; a failure to record
+// is logged, never the read's.
+func recordPSPReadProgress(ctx context.Context, database *db.DB, mid, psp uuid.UUID, at time.Time) {
+	if err := RecordPSPReadProgress(ctx, database, mid, psp, at); err != nil {
+		database.Log.WarnContext(ctx, "known-through: could not record the PSP read progress", logx.Err(err), "psp_id", psp)
+	}
+}
+
 // recordPSPReads records a read of each PSP the subscriptions belong to; a
 // failure to record is logged, never the read's.
 func recordPSPReads(ctx context.Context, database *db.DB, mid uuid.UUID, psp uuid.UUID, at time.Time, readErr error) {
