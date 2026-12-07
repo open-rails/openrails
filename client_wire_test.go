@@ -456,6 +456,14 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.TaxProviders().Set(ctx, "primary", billing.SetTaxProviderParams{Kind: billing.TaxProviderHTTP, Environment: billing.EnvironmentLive, Active: new(true)})
 			return err
 		}},
+		{"GET /v1/shipping-providers", "/v1/shipping-providers", "", nil, func(c *Client) error {
+			_, err := c.ShippingProviders().List(ctx)
+			return err
+		}},
+		{"PUT /v1/shipping-providers/{key}", "/v1/shipping-providers/primary", "", billing.SetShippingProviderParams{Kind: billing.ShippingProviderKind("custom"), Environment: billing.EnvironmentLive, Active: new(true)}, func(c *Client) error {
+			_, err := c.ShippingProviders().Set(ctx, "primary", billing.SetShippingProviderParams{Kind: billing.ShippingProviderKind("custom"), Environment: billing.EnvironmentLive, Active: new(true)})
+			return err
+		}},
 		{"POST /v1/shipping-rates", "/v1/shipping-rates", "", billing.CreateShippingRateParams{Code: "standard", DisplayName: "US Standard", Currency: "USD", Country: "US", BaseAmount: "5.99"}, func(c *Client) error {
 			_, err := c.ShippingRates().Create(ctx, billing.CreateShippingRateParams{Code: "standard", DisplayName: "US Standard", Currency: "USD", Country: "US", BaseAmount: "5.99"})
 			return err

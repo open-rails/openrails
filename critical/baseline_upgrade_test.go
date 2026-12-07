@@ -24,10 +24,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Both baselines are v0.290.0's and never change: every later build migrates
+// Both baselines are v0.293.0's and never change: every later build migrates
 // a database they built in place.
 func TestBaselineUpgrade(t *testing.T) {
-	t.Run("OR-J04-S138/a-database-and-event-store-the-baselines-built-holding-failed-usage-upgrade-in-place-to-a-fresh-builds-schema", func(t *testing.T) {
+	t.Run("OR-J04-S138/a-database-and-event-store-the-baselines-built-upgrade-in-place-to-a-fresh-builds-schema", func(t *testing.T) {
 		w := newWorld(t)
 		ctx := t.Context()
 		conn := w.deps.ClickHouse
@@ -48,18 +48,15 @@ func TestBaselineUpgrade(t *testing.T) {
 		require.NoError(t, migrate.Apply(ctx, w.pool, migrate.Options{Schema: old, Chain: baseline(postgresmigrations.FS, "0001_schema.up.sql"), Logger: slog.New(slog.DiscardHandler)}))
 		require.NoError(t, eventstore.Migrate(ctx, conn, old, eventstore.Options{Chain: baseline(eventstore.Chain(), "0001_usage.sql")}))
 
-		// What v0.290.0 kept of failed usage: a failed event beside a
-		// succeeded one, both with the invoker's type, and the units of grace
-		// and cutoff windows beside an allowance's.
+		// Seed live baseline data in both PostgreSQL and ClickHouse so in-place
+		// startup proves it preserves data across any subsequent migrations.
 		merchant, customer := uuid.NewString(), uuid.NewString()
-		for _, event := range []struct{ outcome, id string }{{"failed", "failed"}, {"succeeded", "kept"}} {
-			require.NoError(t, conn.Exec(ctx, "INSERT INTO `"+old+"`.usage_events (merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, id, occurred_at, admitted_at, period_starts_at) "+
-				"VALUES (toUUID(?), generateUUIDv4(), toUUID(?), 'USD', 'chat', 'host', 'host', ?, 'api', ?, now64(6), now64(6), now64(6))", merchant, customer, event.outcome, event.id))
-		}
-		for _, key := range []string{"grace:USD:1000000:86400:0", "cutoff:USD:86400:host", "allowance:daily"} {
-			require.NoError(t, conn.Exec(ctx, "INSERT INTO `"+old+"`.limit_usage (ingest_window, merchant_id, customer_id, limit_key, window_starts_at, window_ends_at, units) "+
-				"VALUES (0, toUUID(?), toUUID(?), ?, now64(6), now64(6) + toIntervalDay(1), 5)", merchant, customer, key))
-		}
+		_, err := w.pool.Exec(ctx, "INSERT INTO "+pgx.Identifier{old, "merchants"}.Sanitize()+" (id, slug, status) VALUES ($1, $2, 'active')", merchant, "base-"+merchant[:8])
+		require.NoError(t, err)
+		require.NoError(t, conn.Exec(ctx, "INSERT INTO `"+old+"`.usage_events (merchant_id, event_id, customer_id, currency, event_type, invoker, outcome, source, id, occurred_at, admitted_at, period_starts_at) "+
+			"VALUES (toUUID(?), generateUUIDv4(), toUUID(?), 'USD', 'chat', 'host', 'succeeded', 'api', 'kept', now64(6), now64(6), now64(6))", merchant, customer))
+		require.NoError(t, conn.Exec(ctx, "INSERT INTO `"+old+"`.limit_usage (ingest_window, merchant_id, customer_id, limit_key, window_starts_at, window_ends_at, units) "+
+			"VALUES (0, toUUID(?), toUUID(?), 'allowance:daily', now64(6), now64(6) + toIntervalDay(1), 5)", merchant, customer))
 
 		cfg := w.cfg
 		cfg.Database.Schema, cfg.ClickHouse.Database = old, old
@@ -80,9 +77,7 @@ func TestBaselineUpgrade(t *testing.T) {
 			require.NoError(t, conn.QueryRow(ctx, "SELECT count() FROM `"+old+"`."+table+" WHERE "+where).Scan(&n))
 			return n
 		}
-		require.Zero(t, count("usage_events", "id = 'failed'"), "failed events go before outcome loses their value")
 		require.EqualValues(t, 1, count("usage_events", "id = 'kept'"))
-		require.Zero(t, count("limit_usage", "startsWith(limit_key, 'grace:') OR startsWith(limit_key, 'cutoff:')"), "no TTL rule would drop them")
 		require.EqualValues(t, 1, count("limit_usage", "limit_key = 'allowance:daily'"))
 	})
 }

@@ -19,9 +19,9 @@ through `host-four`; these are placeholders, not customer or repository names.
   (controlplane, operator, hostconfig, …). It may
   import the root's `internal/` packages; the root never imports it. In the repo it builds
   against the root's source (`replace … => ../`).
-- `web/` is the browser code, in the root module: `web/billing-ui` (the buyer npm library
-  `@openrails/billing-ui`), `web/billing-admin` (the staff admin npm library
-  `@openrails/billing-admin`), and the payment page `web/pay` and admin console `web/console`,
+- `web/` is the browser code, in the root module: `web/billing-ui` (the npm library
+  `@openrails/billing-ui`, including the `./admin` staff administration entry),
+  and the payment page `web/pay` and admin console `web/console`,
   which each `go:embed` their own `dist/` (only `dist/.gitkeep` is committed).
 - `examples/`, `critical/` (the end-to-end suite, test files only, so its
   dependencies stay out of the library's) and `tools/` (the repository's tooling: `lint`, `contracts`,
@@ -218,7 +218,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 - SQL is authored in `billing` (`sqlschema.Authored`) and runs there verbatim; any
   other schema is reached by one token-aware rewriter (`internal/sqlschema`) that moves
   schema references only.
-- Two hand-written baselines, `internal/migrate/postgres/0001_schema.up.sql` (tables in foreign-key order, each followed by its constraints, indexes and triggers) and the event store's `internal/eventstore/migrations/0001_usage.sql`, are v0.290.0's and never change (owner, 2026-12-05); nor does any migration a release shipped (`contracts released`).
+- Two hand-written baselines, `internal/migrate/postgres/0001_schema.up.sql` (tables in foreign-key order, each followed by its constraints, indexes and triggers) and the event store's `internal/eventstore/migrations/0001_usage.sql`, are v0.293.0's and never change (owner, 2026-12-07); nor does any migration a release shipped (`contracts released`).
 - Databases are no longer rebuilt: every schema change is a new numbered migration, applied in place to tables holding data. PostgreSQL's is `NNNN_<what>.up.sql`, listed in `sqlc.yaml`, its name ending `_contract.up.sql` when it removes what the previous release uses; the event store's is `NNNN_<what>.sql`, each statement safe to run again. A migration converts the rows its change affects; Go still carries no shim or reader of an old shape.
 - `api/schema.txt` and `api/clickhouse.txt` come from CI's regenerated-contracts patch, never by hand. CI's `contracts upgrade` proves that the databases the latest release's migrations built, migrated by the branch's, equal a fresh build (pg_dump; the event store's ledger and table definitions); OR-J04-S138 upgrades the baselines holding data.
 - The database holds data and its invariants only: tables, CHECKs, foreign and tenant keys,

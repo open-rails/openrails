@@ -58,7 +58,18 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 	}
 	var charges []RemoteTransaction
 	for _, t := range txns {
-		if t.TransactionID != "" && !t.OccurredAt.IsZero() && chargeAttempt(t.Type) && (!hasPeriodEnd || !t.OccurredAt.Before(cutoff)) {
+		if t.TransactionID == "" || t.OccurredAt.IsZero() || !chargeAttempt(t.Type) {
+			continue
+		}
+		if hasPeriodEnd {
+			if !t.OccurredAt.Before(cutoff) {
+				charges = append(charges, t)
+			}
+		} else if !t.Success {
+			// For unverified subscriptions with no known period end yet (Phase 1
+			// deferred bootstrap), only record declined attempts so Phase 2a
+			// hot-window settlement can detect unpaid renewals without turning
+			// initial or historical approved charges into synthetic rebill attempts.
 			charges = append(charges, t)
 		}
 	}

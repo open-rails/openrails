@@ -1,10 +1,9 @@
 # @openrails/billing-ui
 
-OpenRails billing in the browser: purchase and the customer's account billing,
-inside your app. Card data is tokenized in the PSP's
-own fields (Collect.js, Stripe Elements) and never enters your app. Staff
-administration ships separately in [`@openrails/billing-admin`](../billing-admin/README.md).
-How it fits an integration: the [client guide](https://github.com/open-rails/openrails/blob/master/docs/client.md#invoices-and-checkout).
+OpenRails billing in the browser: purchase, customer account billing, and
+staff administration (`@openrails/billing-ui/admin`), inside your app. Card
+data is tokenized in the PSP's own fields (Collect.js, Stripe Elements) and
+never enters your app. How it fits an integration: the [client guide](https://github.com/open-rails/openrails/blob/master/docs/client.md#invoices-and-checkout).
 
 | Import | Contents |
 |---|---|
@@ -13,10 +12,15 @@ How it fits an integration: the [client guide](https://github.com/open-rails/ope
 | `@openrails/billing-ui/wire` | generated wire types, error codes and currency scales |
 | `@openrails/billing-ui` | the provider, styled purchase and account components, i18n |
 | `@openrails/billing-ui/locales/*` | `en de es ja ko zh` |
+| `@openrails/billing-ui/admin` | `AdminConsole`, `AdminShell`, `BillingAdmin`, `BillingAdminProvider`, `BillingAdminPages`, `BillingNotifications`, `BillingCustomerSummary`, `useHistoryNavigation`, and helpers |
+| `@openrails/billing-ui/admin/styles.css` | scoped admin stylesheet (`.orba`) |
 
 Each OpenRails release `vX.Y.Z` publishes `@openrails/billing-ui@X.Y.Z` with
 provenance; pin the exact version: `pnpm add @openrails/billing-ui@X.Y.Z`.
-Supports React 18 and 19 (`>=18 <20`).
+Supports React 18 and 19 (`>=18 <20`); the `./admin` subpath additionally
+requires `@tanstack/react-query` (`>=5 <6`, optional peer dependency).
+Customer-only imports tree-shake out `./admin` and its charting/table
+dependencies completely.
 
 ## The client
 
@@ -134,12 +138,104 @@ const [left, setLeft] = useState<string | null>(null)
 
 ## Staff administration
 
-Staff administration (`AdminConsole`, `AdminShell`, `BillingAdmin`, `BillingCustomerSummary`, and their helpers) ships in its own package, [`@openrails/billing-admin`](../billing-admin/README.md), so buyer installs of `@openrails/billing-ui` carry no admin or charting dependencies.
+Staff administration (`AdminConsole`, `AdminShell`, `BillingAdmin`, `BillingCustomerSummary`, and their helpers) ships under the tree-shakeable `@openrails/billing-ui/admin` subpath export with its isolated `.orba` stylesheet at `@openrails/billing-ui/admin/styles.css`. Requires `@tanstack/react-query` (`>=5 <6`).
+
+### Quick drop-in (`<BillingAdmin />`)
+
+Mount `<BillingAdmin />` directly at your billing route. By default (`navigationChrome="bar"`), it renders a compact built-in billing navigation bar (permission-filtered section links, active-section sub-navigation, and the `<BillingNotifications />` incident bell) above the active billing page:
+
+```tsx
+import { BillingAdmin } from "@openrails/billing-ui/admin"
+import "@openrails/billing-ui/admin/styles.css"
+
+<BillingAdmin
+  baseUrl="/billing/v1"
+  auth={auth}
+  basePath="/admin/billing"
+  navigation={{ pathname, search, navigate }}
+  appearance={{ theme: "inherit" }}
+/>
+```
+
+Pass `navigationChrome="none"` if you want `<BillingAdmin />` to render `<BillingAdminPages />` content-only.
+
+### Unified multi-domain host shell
+
+When composing billing alongside other admin domains (such as ContentKit or AuthKit) in `<AdminShell>` or your own custom sidebar, lift `<BillingAdminProvider>` above your shell so navigation and notifications live in the host shell while `<BillingAdminPages />` stays strictly content-only:
+
+```tsx
+import {
+  AdminShell,
+  BillingAdminPages,
+  BillingAdminProvider,
+  BillingNotifications,
+  useBillingNav,
+  type BillingAdminNavigation,
+} from "@openrails/billing-ui/admin"
+import "@openrails/billing-ui/admin/styles.css"
+
+function HostShell({ navigation }: { navigation: BillingAdminNavigation }) {
+  const billing = useBillingNav()
+  const sections = billing
+    ? [
+        { label: "Billing", items: billing.items },
+        { label: "Settings", items: [billing.settings] },
+      ]
+    : []
+  return (
+    <AdminShell
+      navigation={navigation}
+      sections={sections}
+      loading={!billing}
+      actions={<BillingNotifications />}
+    >
+      <BillingAdminPages />
+    </AdminShell>
+  )
+}
+
+<BillingAdminProvider
+  baseUrl="/billing/v1"
+  auth={auth}
+  basePath="/admin/billing"
+  navigation={navigation}
+  appearance={{ theme: "inherit" }}
+>
+  <HostShell navigation={navigation} />
+</BillingAdminProvider>
+```
+
+`billingNav(access, basePath)` returns the same permission-filtered item list for custom shells rendered outside `<BillingAdminProvider>`.
+
+### `AdminConsole`
+
+`AdminConsole` composes `AdminShell` and billing administration without coupling to any specific auth library. Pass your authenticated `auth` transport, optional `session` / `account` / `renderSignIn` controls, and an optional `accounts` section (for example AuthKit's `<AuthAdmin>` or your own user directory):
+
+```tsx
+import { AdminConsole } from "@openrails/billing-ui/admin"
+import "@openrails/billing-ui/admin/styles.css"
+
+<AdminConsole
+  billingBaseUrl="/billing/v1"
+  auth={{ authFetch }}
+  merchant={merchant}
+  basePath="/admin"
+  session={{ status: session.status }}
+  account={{ name: user.email, onSignOut: signOut }}
+  renderSignIn={() => <YourSignIn />}
+/>
+```
+
+- `auth` supplies `authFetch` (and `resourceFetch` with `exchange`); components store no tokens. Each page shows only to whoever holds its permission (`GET /v1/access`); the API enforces every request.
+- `merchant` fixes the merchant; `AdminShell`'s `merchants` and `onMerchantChange` switch it. `settingsTabs`, `customerPanels`, and `userHref` add your content.
+- Keep each prop the same object while it holds (memoize `navigation` and callbacks): a new reference re-renders every billing page.
+- `useBillingAdminAccess` reads the staff member's access for your navigation; pass what it read as `access` so the console opens without reading it again.
+- `BillingCustomerSummary` previews a customer's billing on your page; `billingConfirmWarnings` and `loadBillingConfirmWarnings` word a ban or deletion warning (neither cancels subscriptions).
 
 ## Developing
 
-`pnpm critical:build` builds the package and checks the browser driver types;
-`pnpm critical:static` runs type, lint and packed-artifact checks;
+`pnpm critical:build` builds the package (buyer + `./admin`) and checks the browser driver types;
+`pnpm critical:static` runs type, lint, packed-artifact, bundle-isolation, and admin unit checks;
 `pnpm contract:check` fails when the generated wire types under
 `src/client/generated` are stale (`pnpm contract` regenerates them with
 OpenRails' contracts). Browser behaviour runs in OpenRails' critical suite.
@@ -147,4 +243,4 @@ OpenRails' contracts). Browser behaviour runs in OpenRails' critical suite.
 
 ## License
 
-MIT; see [LICENSE](LICENSE). Only the browser UI packages (`@openrails/billing-ui` and `@openrails/billing-admin`) are MIT: the rest of the OpenRails repository is under the Elastic License 2.0 (ELv2).
+MIT; see [LICENSE](LICENSE). Only the browser UI package (`@openrails/billing-ui`) is MIT: the rest of the OpenRails repository is under the Elastic License 2.0 (ELv2).

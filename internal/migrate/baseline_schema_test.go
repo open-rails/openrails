@@ -1,0 +1,254 @@
+package migrate
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+
+	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
+	"github.com/open-rails/openrails/internal/sqlschema"
+)
+
+func TestBaselineSchemaRewrite(t *testing.T) {
+	raw, err := fs.ReadFile(postgresmigrations.FS, "0001_schema.up.sql")
+	require.NoError(t, err)
+
+	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
+	require.NoError(t, err)
+
+	for _, want := range []string{
+		"CREATE SCHEMA IF NOT EXISTS tenant_billing;",
+		"CREATE TABLE tenant_billing.invoice_counters",
+		"CREATE FUNCTION tenant_billing.subscription_is_live_engine",
+		"CREATE TABLE tenant_billing.subscription_items",
+		"CREATE FUNCTION tenant_billing.guard_finalized_invoice_facts()",
+		"SET search_path TO 'pg_catalog', 'tenant_billing', 'pg_temp'",
+		"CREATE TABLE tenant_billing.actions",
+		"CREATE TABLE tenant_billing.payment_collections",
+		"CREATE TABLE tenant_billing.credit_notes",
+		"CREATE TABLE tenant_billing.shipping_rates",
+		"CREATE TABLE tenant_billing.customer_addresses",
+		"CREATE TABLE tenant_billing.mrr_recompute_queue",
+		"CREATE TABLE tenant_billing.mrr_item_intervals",
+		"CREATE TABLE tenant_billing.mrr_movements",
+		"CREATE TABLE tenant_billing.mrr_movement_lines",
+		"CREATE TABLE tenant_billing.mrr_cancel_episodes",
+		"CREATE TABLE tenant_billing.mrr_risk_cases",
+		"CREATE TABLE tenant_billing.mrr_rollup_hourly",
+		"CREATE TABLE tenant_billing.mrr_checkpoint_daily",
+		"CREATE TABLE tenant_billing.mrr_checkpoint_watermark",
+		"CREATE TABLE tenant_billing.mrr_cohort_monthly",
+		"CREATE TABLE tenant_billing.mrr_retention_monthly",
+		"COMMENT ON INDEX tenant_billing.customers_created_at_id_idx",
+		"COMMENT ON INDEX tenant_billing.payment_attempts_merchant_renewal_due_at_idx",
+		"COMMENT ON INDEX tenant_billing.subscription_changes_renewal_missed_due_idx",
+		"COMMENT ON INDEX tenant_billing.subscription_changes_unverified_status_idx",
+		"COMMENT ON INDEX tenant_billing.payments_psp_occurred_at_idx",
+		"COMMENT ON INDEX tenant_billing.payments_overpayment_of_idx",
+		"COMMENT ON INDEX tenant_billing.payments_reverses_payment_id_idx",
+		"COMMENT ON INDEX tenant_billing.payments_dispute_reversal_receivable_change_at_idx",
+		"COMMENT ON INDEX tenant_billing.invoices_usage_voided_at_idx",
+		"COMMENT ON INDEX tenant_billing.mrr_log_imported_level_subscription_idx",
+		"COMMENT ON INDEX tenant_billing.import_records_psp_read_idx",
+		"COMMENT ON INDEX tenant_billing.import_records_import_customer_idx",
+		"COMMENT ON INDEX tenant_billing.import_records_customer_id_idx",
+		"COMMENT ON INDEX tenant_billing.import_records_manual_customer_id_idx",
+		"COMMENT ON INDEX tenant_billing.import_records_unmatched_idx",
+		"COMMENT ON INDEX tenant_billing.import_records_manual_price_id_idx",
+		"COMMENT ON INDEX tenant_billing.actions_merchant_created_at_id_idx",
+		"COMMENT ON INDEX tenant_billing.discount_redemptions_checkout_session_idx",
+		"COMMENT ON INDEX tenant_billing.psp_reads_psp_id_idx",
+		"COMMENT ON INDEX tenant_billing.psp_reads_unblocked_due_idx",
+		"COMMENT ON INDEX tenant_billing.psp_reads_preparatory_due_idx",
+		"COMMENT ON INDEX tenant_billing.notifier_contacts_user_name_idx",
+	} {
+		require.Contains(t, relocated, want)
+	}
+
+	// Strip SQL line comments and single-quoted literals so only executable
+	// identifiers are checked for surviving billing.* references.
+	stripped := stripSQLCommentsAndStrings(relocated)
+	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+}
+
+func stripSQLCommentsAndStrings(sql string) string {
+	var out strings.Builder
+	out.Grow(len(sql))
+	for i := 0; i < len(sql); i++ {
+		switch {
+		case sql[i] == '\'':
+			for i++; i < len(sql); i++ {
+				if sql[i] == '\'' {
+					if i+1 < len(sql) && sql[i+1] == '\'' {
+						i++
+						continue
+					}
+					break
+				}
+			}
+			out.WriteByte(' ')
+		case strings.HasPrefix(sql[i:], "--"):
+			if j := strings.IndexByte(sql[i:], '\n'); j >= 0 {
+				i += j
+				out.WriteByte('\n')
+			} else {
+				return out.String()
+			}
+		default:
+			out.WriteByte(sql[i])
+		}
+	}
+	return out.String()
+}
+
+func TestBaselineSchemaConstraints(t *testing.T) {
+	adminDSN := strings.TrimSpace(os.Getenv("OPENRAILS_E2E_DSN"))
+	if adminDSN == "" {
+		adminDSN = strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	}
+	if adminDSN == "" {
+		t.Skip("OPENRAILS_E2E_DSN and OPENRAILS_CRITICAL_DSN are not set")
+	}
+
+	ctx := t.Context()
+	adminConn, err := pgx.Connect(ctx, adminDSN)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = adminConn.Close(context.Background()) })
+
+	dbName := "openrails_base0001_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	quotedDB := pgx.Identifier{dbName}.Sanitize()
+	_, err = adminConn.Exec(ctx, "CREATE DATABASE "+quotedDB)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := adminConn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+quotedDB+" WITH (FORCE)")
+		require.NoError(t, err)
+	})
+
+	targetURL, err := url.Parse(adminDSN)
+	require.NoError(t, err)
+	targetURL.Path = "/" + dbName
+
+	pool, err := pgxpool.New(ctx, targetURL.String())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	require.NoError(t, Apply(ctx, pool, Options{Logger: logger}))
+	require.NoError(t, Apply(ctx, pool, Options{Schema: "alt_billing", Logger: logger}))
+
+	// Retired objects must not exist in the v0.293.0 baseline.
+	for _, rel := range []string{
+		"billing.webhook_deliveries",
+		"billing.webhook_endpoints",
+		"billing.tax_rates",
+		"billing.failed_usage_totals",
+		"billing.tier_changes",
+		"billing.provider_intents",
+		"billing.invoice_number_seq",
+	} {
+		var reg *string
+		require.NoError(t, pool.QueryRow(ctx, "SELECT to_regclass($1)::text", rel).Scan(&reg))
+		require.Nil(t, reg, "%s must not exist in baseline", rel)
+	}
+
+	// Retired tax_rate_id columns must not exist on tax line tables.
+	for _, tbl := range []string{"checkout_session_tax_lines", "invoice_tax_lines"} {
+		var cnt int
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT count(*) FROM information_schema.columns
+			 WHERE table_schema = 'billing' AND table_name = $1 AND column_name = 'tax_rate_id'`, tbl,
+		).Scan(&cnt))
+		require.Equal(t, 0, cnt, "tax_rate_id must not exist on billing.%s", tbl)
+	}
+
+	merchantID := uuid.New()
+	_, err = pool.Exec(ctx,
+		"INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')",
+		merchantID, "base-"+merchantID.String()[:8],
+	)
+	require.NoError(t, err)
+
+	customerID := uuid.New()
+	_, err = pool.Exec(ctx,
+		"INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)",
+		merchantID, customerID,
+	)
+	require.NoError(t, err)
+
+	// Retired audit object types are rejected (23514); active ones succeed.
+	var pgErr *pgconn.PgError
+	for _, retired := range []string{"webhook_endpoint", "tax_rate"} {
+		_, err = pool.Exec(ctx,
+			`INSERT INTO billing.merchant_config_changes
+				(merchant_id, actor, source, object_type, object_id, action, changes)
+			VALUES ($1, 'staff:operator', 'api', $2, 'obj_1', 'create', '{"version":1,"fields":{}}'::jsonb)`,
+			merchantID, retired,
+		)
+		require.Error(t, err)
+		require.True(t, errors.As(err, &pgErr))
+		require.Equal(t, "23514", pgErr.Code)
+	}
+	for _, allowed := range []string{"merchant", "tax_provider", "shipping_rate"} {
+		_, err = pool.Exec(ctx,
+			`INSERT INTO billing.merchant_config_changes
+				(merchant_id, actor, source, object_type, object_id, action, changes)
+			VALUES ($1, 'staff:operator', 'api', $2, 'obj_ok', 'create', '{"version":1,"fields":{}}'::jsonb)`,
+			merchantID, allowed,
+		)
+		require.NoError(t, err)
+	}
+
+	// tax_provider = 'manual' is rejected on invoices (23514).
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.invoices
+			(merchant_id, id, customer_id, origin, status, payment_status, currency,
+			 subtotal, discount_amount, shipping_amount, shipping_provider,
+			 tax_amount, tax_inclusive_amount, tax_provider, tax_exempt, total, number, finalized_at, collection_method)
+		VALUES ($1, $2, $3, 'merchant', 'open', 'requires_payment_method', 'USD',
+		        10000000, 0, 0, 'none', 0, 0, 'manual', 'none', 10000000, 1, now(), 'send_invoice')`,
+		merchantID, uuid.New(), customerID,
+	)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
+
+	// Finalized invoice tax snapshot columns are immutable via guard_finalized_invoice_facts (23514).
+	extInvID := uuid.New()
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.invoices
+			(merchant_id, id, customer_id, origin, status, payment_status, currency,
+			 subtotal, discount_amount, shipping_amount, shipping_provider,
+			 tax_amount, tax_inclusive_amount, tax_provider, tax_provider_key, tax_behavior, tax_valuation,
+			 tax_exempt, total, number, finalized_at, collection_method)
+		VALUES ($1, $2, $3, 'merchant', 'open', 'requires_payment_method', 'SOL',
+		        100000000, 0, 0, 'none', 0, 8000000, 'external', 'primary-tax', 'inclusive',
+		        '{"source_currency":"SOL","target_currency":"USD","rate":"180.50","source":"pyth"}'::jsonb,
+		        'none', 100000000, 2, now(), 'send_invoice')`,
+		merchantID, extInvID, customerID,
+	)
+	require.NoError(t, err)
+
+	for _, colUpdate := range []string{
+		"tax_provider_key = 'other-tax'",
+		"tax_behavior = 'exclusive'",
+		"tax_valuation = '{\"source_currency\":\"SOL\",\"target_currency\":\"USD\",\"rate\":\"200.00\",\"source\":\"pyth\"}'::jsonb",
+	} {
+		_, err = pool.Exec(ctx, "UPDATE billing.invoices SET "+colUpdate+" WHERE merchant_id = $1 AND id = $2", merchantID, extInvID)
+		require.Error(t, err, "mutating %s on finalized invoice must fail", colUpdate)
+		require.True(t, errors.As(err, &pgErr))
+		require.Equal(t, "23514", pgErr.Code)
+	}
+}

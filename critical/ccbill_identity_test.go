@@ -390,6 +390,51 @@ func TestCCBillIdentity(t *testing.T) {
 		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"), "a move back opens the first product again")
 		require.False(t, entitledTo(t, a.alpha, bob, "ccbill:plus"))
 	})
+	t.Run("OR-J38-S165/an-upgrade-billed-in-another-currency-than-its-price-is-not-booked-and-raises-an-incident", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		price := ccbillMemberPrice(t, a.alpha)
+		bob := customerOf(a.bob)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(bob, price, "223344556677889900", "0812233445566778802", now.Add(5*24*time.Hour)))
+		before := onlySubscription(t, a.alpha, bob)
+		upper, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-plus", DisplayName: "CCBill plus", Entitlements: []string{"ccbill:plus"}})
+		require.NoError(t, err)
+		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: upper.ID, Key: "ccbill-plus-monthly", PSP: "ccbill", FlexID: "critical-plus-flex",
+			Currency: "USD", UnitAmount: ptr(decUSD(20_000_000)), BillingIntervalHours: ptr(720)})
+		require.NoError(t, err)
+
+		const transaction = "0812233445566778812"
+		next := a.clock.Now().UTC().Add(720 * time.Hour)
+		// 20.00 EUR against a 20.00 USD price: the number matches, the money does not.
+		status, body := ccbillNotice(t, a, "UpgradeSuccess", map[string]any{"originalSubscriptionId": "0223344556677889900", "subscriptionId": "0667788990011223344",
+			"transactionId": transaction, "flexId": "critical-plus-flex", "billedInitialPrice": "20.00", "billedRecurringPrice": "20.00", "recurringPeriod": "30",
+			"billedCurrencyCode": "978", "nextRenewalDate": next.Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
+		require.NotEqual(t, http.StatusOK, status, body)
+		require.NotContains(t, ccbillPayments(t, a.world, bob), ccbill.TransactionID(transaction), "no payment is booked")
+		same(t, before, onlySubscription(t, a.alpha, bob))
+		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
+		require.False(t, entitledTo(t, a.alpha, bob, "ccbill:plus"))
+		unbooked := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen)
+		require.Len(t, unbooked, 1)
+		require.Equal(t, "amount_mismatch", unbooked[0].Evidence["operation"])
+		require.Equal(t, ccbill.TransactionID(transaction), unbooked[0].Evidence["transaction_id"])
+
+		// A yen amount with cents does not parse in yen; the currency still decides.
+		const yen = "0812233445566778813"
+		status, body = ccbillNotice(t, a, "UpgradeSuccess", map[string]any{"originalSubscriptionId": "0223344556677889900", "subscriptionId": "0667788990011223345",
+			"transactionId": yen, "flexId": "critical-plus-flex", "billedInitialPrice": "20.50", "billedRecurringPrice": "20.50", "recurringPeriod": "30",
+			"billedCurrencyCode": "392", "nextRenewalDate": next.Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
+		require.NotEqual(t, http.StatusOK, status, body)
+		require.NotContains(t, ccbillPayments(t, a.world, bob), ccbill.TransactionID(yen))
+		same(t, before, onlySubscription(t, a.alpha, bob))
+		var raised []any
+		for _, inc := range incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen) {
+			if inc.Evidence["operation"] == "amount_mismatch" {
+				raised = append(raised, inc.Evidence["transaction_id"])
+			}
+		}
+		require.Contains(t, raised, any(ccbill.TransactionID(yen)))
+	})
 	t.Run("OR-J38-S82/a-postback-names-its-customer-by-a-username-many-others-contain", func(t *testing.T) {
 		a := ccbillWebhookWorld(t)
 		name := "member" + uuid.NewString()[:8]

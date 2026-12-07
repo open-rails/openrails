@@ -151,7 +151,7 @@ and closes none.
 | `DeploymentNotifications` | Where the deployment's own incidents, and merchants' incidents only it can fix, are told: the inbox producer and its operators' user IDs ([customer notices](#customer-notices)). |
 | `Meter` | An OpenTelemetry `metric.MeterProvider` for the deployment's operator: `openrails.signals`, each counted signal's occurrences by `signal`, and `openrails.incidents.open`, open incidents by `type` and `severity` ([signals](architecture/incidents.md#signals-and-rules)). No instrument names a merchant, PSP or customer. Nil reports nothing. |
 | `TaxCalculator` | Optional `billing.TaxCalculator` fallback for merchants configured with `tax.mode: "external"` (for example, wrapping Anrok, Sphere, Numeral, or Avalara AvaTax) when no per-merchant Vault `tax_providers/<key>` entry is configured. OpenRails calls `Calculate` synchronously during preview/checkout/invoice/renewal pricing with a bounded timeout and `fallback_on_error` policy, and invokes `Commit` and `Reverse` asynchronously through durable River jobs after invoice finalization, credit notes, voids, and settled refunds. Nil is valid when using `tax.mode: "none"` or per-merchant Vault-backed `tax_providers`. |
-| `ShippingCalculator` | Optional `billing.ShippingCalculator` for merchants configured with `shipping.mode: "external"`. |
+| `ShippingCalculator` | Optional `billing.ShippingCalculator` fallback for merchants configured with `shipping.mode: "external"` when no per-merchant Vault `shipping_providers/<key>` entry is configured (otherwise falls through to `ShippingSettings.Webhook` when configured). |
 | `Network` | `embedded.NetworkDeps` (`Auth`, `Vault`, `Terms`) for opt-in deployment-global customer profiles when `Config.Network.Enabled` is `true` (`Auth` is required when enabled; ignored when disabled). |
 | `CheckoutAssets` | The built payment page (`web/pay`) as an `fs.FS`. |
 | `StripeTransport`, `NMITransport`, `BasisTheoryTransport`, `FXTransport`, `Clock` | Test seams; refused beside a live PSP. |
@@ -243,7 +243,7 @@ With `DatabaseConfig.SkipMigrations`, `New` applies nothing: it checks that ever
   migrations alone), so rolling upgrades work in both directions within v1.
 - Released migrations never change: a database that applied a migration whose
   file differs from the build's by even a byte is refused, and nothing is applied.
-- Only OpenRails' objects may live in its schemas. From v0.290.0 a release migrates a database and event store an earlier one built in place; one built before v0.290.0 is refused: rebuild it (drop, migrate fresh, import its data again). Before v1 a migration may remove what the previous release used (its name ends `_contract.up.sql`), so that release's replicas can fail until they are replaced.
+- Only OpenRails' objects may live in its schemas. From v0.293.0 a release migrates a database and event store an earlier one built in place; one built before v0.293.0 is refused: rebuild it (drop, migrate fresh, import its data again). Before v1 a migration may remove what the previous release used (its name ends `_contract.up.sql`), so that release's replicas can fail until they are replaced.
 - 0.290 counts usage quantities in micro-units, and its schema change is in comments only, so the migration accepts a database an earlier build wrote in whole units and reads it a million times too small: rebuild the `billing` schema and the ClickHouse database together before upgrading ([standalone](standalone.md#upgrades-and-migrations)).
 
 ## River

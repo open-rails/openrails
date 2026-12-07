@@ -21,6 +21,7 @@ pkg openrails, method (*Client) Invoices() Invoices
 pkg openrails, method (*Client) Merchant() Merchant
 pkg openrails, method (*Client) MerchantID() billing.MerchantID
 pkg openrails, method (*Client) Payments() Payments
+pkg openrails, method (*Client) ShippingProviders() ShippingProviders
 pkg openrails, method (*Client) ShippingRates() ShippingRates
 pkg openrails, method (*Client) Subscriptions() Subscriptions
 pkg openrails, method (*Client) TaxProviders() TaxProviders
@@ -121,6 +122,8 @@ pkg openrails, method (Payments) Create(context.Context, billing.RecordExternalP
 pkg openrails, method (Payments) Get(context.Context, billing.PaymentID) (*billing.Payment, error)
 pkg openrails, method (Payments) List(context.Context, billing.PaymentListParams) iter.Seq2[billing.Payment, error]
 pkg openrails, method (Payments) Refund(context.Context, billing.PaymentID, billing.RefundPaymentParams, ...CallOption) (*billing.Payment, error)
+pkg openrails, method (ShippingProviders) List(context.Context) ([]billing.ShippingProviderConfig, error)
+pkg openrails, method (ShippingProviders) Set(context.Context, string, billing.SetShippingProviderParams) (*billing.ShippingProviderConfig, error)
 pkg openrails, method (ShippingRates) Create(context.Context, billing.CreateShippingRateParams) (*billing.ShippingRate, error)
 pkg openrails, method (ShippingRates) Get(context.Context, billing.ShippingRateID) (*billing.ShippingRate, error)
 pkg openrails, method (ShippingRates) List(context.Context, billing.ShippingRateListParams) iter.Seq2[billing.ShippingRate, error]
@@ -192,6 +195,7 @@ pkg openrails, type RemoteOptions struct, HTTPClient *http.Client
 pkg openrails, type RemoteOptions struct, Logger *slog.Logger
 pkg openrails, type RemoteOptions struct, ReadCache billing.ReadCache
 pkg openrails, type RemoteOptions struct, Timeout time.Duration
+pkg openrails, type ShippingProviders struct
 pkg openrails, type ShippingRates struct
 pkg openrails, type Subscriptions struct
 pkg openrails, type TaxProviders struct
@@ -755,6 +759,7 @@ pkg openrails/billing, const LogObjectMeter LogObjectType = "meter"
 pkg openrails/billing, const LogObjectPSP LogObjectType = "psp"
 pkg openrails/billing, const LogObjectPrice LogObjectType = "price"
 pkg openrails/billing, const LogObjectProduct LogObjectType = "product"
+pkg openrails/billing, const LogObjectShippingProvider LogObjectType = "shipping_provider"
 pkg openrails/billing, const LogObjectShippingRate LogObjectType = "shipping_rate"
 pkg openrails/billing, const LogObjectTaxProvider LogObjectType = "tax_provider"
 pkg openrails/billing, const LogSourceAPI LogSource = "api"
@@ -1034,6 +1039,7 @@ pkg openrails/billing, const ShippingFallbackManual ShippingFallback = "manual"
 pkg openrails/billing, const ShippingModeExternal ShippingMode = "external"
 pkg openrails/billing, const ShippingModeManual ShippingMode = "manual"
 pkg openrails/billing, const ShippingModeNone ShippingMode = "none"
+pkg openrails/billing, const ShippingProviderEasyPost ShippingProviderKind = "easypost"
 pkg openrails/billing, const ShippingProviderExternal ShippingProvider = "external"
 pkg openrails/billing, const ShippingProviderManual ShippingProvider = "manual"
 pkg openrails/billing, const ShippingProviderNone ShippingProvider = "none"
@@ -3289,6 +3295,7 @@ pkg openrails/billing, type MerchantDocument struct, EventNotices *EventNoticesC
 pkg openrails/billing, type MerchantDocument struct, Messages *MessageSettings `yaml:"messages,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, Notifications *NotificationsConfig `yaml:"notifications,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, PSPs PSPs `yaml:"psps,omitempty"`
+pkg openrails/billing, type MerchantDocument struct, ShippingProviders ShippingProviders `yaml:"shipping_providers,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, Slug string `yaml:"slug,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, SourceDigest string `yaml:"-"`
 pkg openrails/billing, type MerchantDocument struct, TaxProviders TaxProviders `yaml:"tax_providers,omitempty"`
@@ -4604,6 +4611,14 @@ pkg openrails/billing, type SetMeterParams struct, EventType string `json:"event
 pkg openrails/billing, type SetMeterParams struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 pkg openrails/billing, type SetMeterParams struct, Unit string `json:"unit,omitempty"`
 pkg openrails/billing, type SetMeterParams struct, ValueProperty string `json:"value_property,omitempty"`
+pkg openrails/billing, type SetShippingProviderParams struct
+pkg openrails/billing, type SetShippingProviderParams struct, Active *bool `json:"active,omitempty"`
+pkg openrails/billing, type SetShippingProviderParams struct, Archived *bool `json:"archived,omitempty"`
+pkg openrails/billing, type SetShippingProviderParams struct, Credentials map[string]string `json:"credentials,omitempty"`
+pkg openrails/billing, type SetShippingProviderParams struct, Environment Environment `json:"environment"`
+pkg openrails/billing, type SetShippingProviderParams struct, ExpectedRevision int64 `json:"expected_revision"`
+pkg openrails/billing, type SetShippingProviderParams struct, Kind ShippingProviderKind `json:"kind"`
+pkg openrails/billing, type SetShippingProviderParams struct, Settings map[string]any `json:"settings,omitempty"`
 pkg openrails/billing, type SetSubscriptionPaymentMethodParams struct
 pkg openrails/billing, type SetSubscriptionPaymentMethodParams struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
 pkg openrails/billing, type SetTaxProviderParams struct
@@ -4650,6 +4665,24 @@ pkg openrails/billing, type ShippingDefaultSelection string
 pkg openrails/billing, type ShippingFallback string
 pkg openrails/billing, type ShippingMode string
 pkg openrails/billing, type ShippingProvider string
+pkg openrails/billing, type ShippingProviderConfig struct
+pkg openrails/billing, type ShippingProviderConfig struct, Active bool `json:"active"`
+pkg openrails/billing, type ShippingProviderConfig struct, Archived bool `json:"archived"`
+pkg openrails/billing, type ShippingProviderConfig struct, Credentials map[string]PSPCredential `json:"credentials"`
+pkg openrails/billing, type ShippingProviderConfig struct, Environment Environment `json:"environment"`
+pkg openrails/billing, type ShippingProviderConfig struct, Key string `json:"key"`
+pkg openrails/billing, type ShippingProviderConfig struct, Kind ShippingProviderKind `json:"kind"`
+pkg openrails/billing, type ShippingProviderConfig struct, Revision int64 `json:"revision"`
+pkg openrails/billing, type ShippingProviderConfig struct, Settings map[string]any `json:"settings"`
+pkg openrails/billing, type ShippingProviderDeclaration struct
+pkg openrails/billing, type ShippingProviderDeclaration struct, Active bool `yaml:"active,omitempty"`
+pkg openrails/billing, type ShippingProviderDeclaration struct, Archived bool `yaml:"archived,omitempty"`
+pkg openrails/billing, type ShippingProviderDeclaration struct, Environment Environment `yaml:"environment,omitempty"`
+pkg openrails/billing, type ShippingProviderDeclaration struct, Kind ShippingProviderKind `yaml:"kind"`
+pkg openrails/billing, type ShippingProviderDeclaration struct, Secrets map[string]string `yaml:"secrets,omitempty"`
+pkg openrails/billing, type ShippingProviderDeclaration struct, Settings map[string]any `yaml:"settings,omitempty"`
+pkg openrails/billing, type ShippingProviderKind string
+pkg openrails/billing, type ShippingProviders map[string]ShippingProviderDeclaration
 pkg openrails/billing, type ShippingQuoteLine struct
 pkg openrails/billing, type ShippingQuoteLine struct, Amount catalog.Decimal `json:"amount"`
 pkg openrails/billing, type ShippingQuoteLine struct, Description string `json:"description"`
@@ -5360,6 +5393,7 @@ pkg openrails/billing, type UpdatePSPParams struct
 pkg openrails/billing, type UpdatePSPParams struct, AllowLast bool `json:"allow_last"`
 pkg openrails/billing, type UpdatePSPParams struct, Archived *bool `json:"archived,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, CardVault *string `json:"card_vault,omitempty"`
+pkg openrails/billing, type UpdatePSPParams struct, ClearCredentials []string `json:"clear_credentials,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, Credentials map[string]string `json:"credentials"`
 pkg openrails/billing, type UpdatePSPParams struct, ExpectedRevision *int64 `json:"expected_revision"`
 pkg openrails/billing, type UpdatePSPParams struct, PublishableKey *string `json:"publishable_key,omitempty"`
@@ -6122,6 +6156,7 @@ pkg openrails/embedded, type ProviderEndpoints struct, AnrokAPIURL string
 pkg openrails/embedded, type ProviderEndpoints struct, AvalaraAPIURL string
 pkg openrails/embedded, type ProviderEndpoints struct, CCBillDataLinkURL string
 pkg openrails/embedded, type ProviderEndpoints struct, CCBillWebhookSources []string
+pkg openrails/embedded, type ProviderEndpoints struct, EasyPostAPIURL string
 pkg openrails/embedded, type ProviderEndpoints struct, NMIGatewayURL string
 pkg openrails/embedded, type ProviderEndpoints struct, NumeralAPIURL string
 pkg openrails/embedded, type ProviderEndpoints struct, SolanaRPCURL string

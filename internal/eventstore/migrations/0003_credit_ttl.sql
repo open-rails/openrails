@@ -1,8 +1,0 @@
--- A credit allowance's stamps (limit_key credit:<key>) go 40 days after
--- their window ends: the posting due at that end issues the window's grant.
--- Existing parts take the rule as they merge.
-ALTER TABLE {database}.limit_usage MODIFY TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 40 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'allowance:'),
-    toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 180 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'charge:'),
-    toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 40 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'credit:'),
-    toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 2 DAY DELETE WHERE ingest_window != 0
-SETTINGS materialize_ttl_after_modify = 0;

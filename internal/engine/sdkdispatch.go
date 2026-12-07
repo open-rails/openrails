@@ -986,6 +986,18 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		return s.SetTaxProvider(ctx, req.Args[0], p)
 	},
 
+	// External shipping providers
+	"GET /v1/shipping-providers": func(ctx context.Context, _ *SDKTransport, s *service.Service, _ sdktransport.Request) (any, error) {
+		return s.ListShippingProviders(ctx)
+	},
+	"PUT /v1/shipping-providers/{key}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.SetShippingProviderParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.SetShippingProvider(ctx, req.Args[0], p)
+	},
+
 	// Shipping rates
 	"POST /v1/shipping-rates": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateShippingRateParams](req.In)

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { Link } from "react-router-dom"
 import type { AuthClient } from "@openrails/auth-ui/client"
-import type { BillingAdminMerchant } from "@openrails/billing-admin"
+import type { BillingAdminMerchant } from "@openrails/billing-ui/admin"
 import type { BootstrapConfig } from "../config"
 
 type TelemetryTab = "deployment" | "merchant"

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
@@ -638,7 +639,11 @@ func clampedSnapshotBuckets(edges []time.Time, asOf time.Time) (buckets []time.T
 				buckets = append(buckets, b)
 			}
 		}
-		edgeKeys[i] = int32(len(buckets))
+		key, err := safecast.Convert[int32](len(buckets))
+		if err != nil {
+			return nil, nil, false
+		}
+		edgeKeys[i] = key
 	}
 	return buckets, edgeKeys, len(buckets) > 0
 }

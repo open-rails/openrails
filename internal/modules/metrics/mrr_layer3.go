@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
@@ -127,7 +128,11 @@ func compileMRRRollup(plan *Plan, merchantID uuid.UUID, leaves []*Measure) ([]st
 				uniqH = append(uniqH, h)
 			}
 		}
-		edgeHK[i] = int32(len(uniqH))
+		hk, err := safecast.Convert[int32](len(uniqH))
+		if err != nil {
+			return nil, false, nil
+		}
+		edgeHK[i] = hk
 	}
 
 	// Product and PSP slices with a sub-hour residual edge fall back to Layer-2.

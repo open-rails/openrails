@@ -58,6 +58,9 @@ func documentNames(set merchantdocs.Set) []string {
 	for _, key := range set.TaxProviderKeys() {
 		names = append(names, merchantdocs.TaxProviderDoc(key))
 	}
+	for _, key := range set.ShippingProviderKeys() {
+		names = append(names, merchantdocs.ShippingProviderDoc(key))
+	}
 	sort.Strings(names)
 	return names
 }

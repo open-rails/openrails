@@ -296,90 +296,81 @@ func TestKeepEventsSynchronizesBothTablesTTL(t *testing.T) {
 	})
 }
 
-func TestMigration0005CreatesUsageEventsByID(t *testing.T) {
+func TestBaselineCreatesUsageEventsByID(t *testing.T) {
 	migrations, err := Migrations()
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(migrations), 5)
-	m := migrations[4]
-	require.Equal(t, uint32(5), m.Version)
-	require.Equal(t, "0005_usage_events_by_id.sql", m.Name)
-	require.Len(t, m.Statements, 3)
+	require.NotEmpty(t, migrations)
+	m := migrations[0]
+	require.Equal(t, uint32(1), m.Version)
+	require.Equal(t, "0001_usage.sql", m.Name)
 
-	createStmt, mvStmt, backfillStmt := m.Statements[0], m.Statements[1], m.Statements[2]
-	require.Contains(t, createStmt, "CREATE TABLE IF NOT EXISTS {database}.usage_events_by_id")
+	var createStmt, mvStmt string
+	for _, stmt := range m.Statements {
+		switch {
+		case strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS {database}.usage_events_by_id"):
+			createStmt = stmt
+		case strings.Contains(stmt, "CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_events_by_id_mv TO {database}.usage_events_by_id"):
+			mvStmt = stmt
+		}
+	}
+	require.NotEmpty(t, createStmt)
 	require.Contains(t, createStmt, "ENGINE = MergeTree")
 	require.Contains(t, createStmt, "ORDER BY (merchant_id, event_id)")
-	require.Contains(t, createStmt, "TTL toDateTime(ingested_at) + INTERVAL 7 DAY")
+	require.Contains(t, createStmt, "TTL toDateTime(ingested_at) + INTERVAL 30 DAY")
 	require.Contains(t, createStmt, "index_granularity = 256")
 	require.NotContains(t, strings.ToUpper(createStmt), "PROJECTION")
 
-	require.Contains(t, mvStmt, "CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_events_by_id_mv TO {database}.usage_events_by_id")
+	require.NotEmpty(t, mvStmt)
 	require.Contains(t, mvStmt, "WHERE erased = 0")
-
-	require.Contains(t, backfillStmt, "INSERT INTO {database}.usage_events_by_id")
-	// Backfill must NOT filter erased = 0 so previously erased events whose
-	// original row already merged away in ReplacingMergeTree remain indexed.
-	require.NotContains(t, backfillStmt, "erased = 0")
 	require.Contains(t, usageTables, "usage_events_by_id")
 }
 
-func TestMigrate0005RaisesTTLBeforeBackfill(t *testing.T) {
+func TestMigrateRaisesUsageEventsByIDTTLBeforeMV(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
-	migrations, err := Migrations()
-	require.NoError(t, err)
-	// Pretend 0001..0004 are already applied so migrate runs only 0005.
-	var appliedRows []func(dest ...any) error
-	for _, m := range migrations[:4] {
-		m := m
-		appliedRows = append(appliedRows, func(dest ...any) error {
-			*(dest[0].(*uint32)) = m.Version
-			*(dest[1].(*string)) = m.Checksum
-			return nil
-		})
-	}
 	conn := &execRecordingConn{
 		recordingConn: recordingConn{
 			results: [][]func(dest ...any) error{
-				appliedRows,
+				nil,
 				{
-					// keepEvents sees both tables already at 30 days.
+					// keepEvents sees all three tables already at 45 days.
 					func(dest ...any) error {
 						*(dest[0].(*string)) = "usage_events"
-						*(dest[1].(*string)) = "ReplacingMergeTree(version) TTL toDateTime(ingested_at) + toIntervalDay(30) SETTINGS ttl_only_drop_parts = 1"
+						*(dest[1].(*string)) = "ReplacingMergeTree(version) TTL toDateTime(ingested_at) + toIntervalDay(45) SETTINGS ttl_only_drop_parts = 1"
 						return nil
 					},
 					func(dest ...any) error {
 						*(dest[0].(*string)) = "usage_events_by_id"
-						*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(30) SETTINGS ttl_only_drop_parts = 1"
+						*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(45) SETTINGS ttl_only_drop_parts = 1"
+						return nil
+					},
+					func(dest ...any) error {
+						*(dest[0].(*string)) = "raw_usage_events"
+						*(dest[1].(*string)) = "ReplacingMergeTree(version) TTL toDateTime(ingested_at) + toIntervalDay(45)"
 						return nil
 					},
 				},
 			},
 		},
 	}
-	s := &Store{conn: conn, database: "billing", eventsKept: 30}
+	s := &Store{conn: conn, database: "billing", eventsKept: 45}
 	require.NoError(t, s.migrate(t.Context(), logger, Chain()))
 
 	idxCreate := -1
 	idxAlter := -1
 	idxMV := -1
-	idxBackfill := -1
 	for i, stmt := range conn.execs {
 		switch {
 		case strings.HasPrefix(stmt, "CREATE TABLE IF NOT EXISTS `billing`.usage_events_by_id"):
 			idxCreate = i
-		case stmt == "ALTER TABLE `billing`.usage_events_by_id MODIFY TTL toDateTime(ingested_at) + INTERVAL 30 DAY":
+		case stmt == "ALTER TABLE `billing`.usage_events_by_id MODIFY TTL toDateTime(ingested_at) + INTERVAL 45 DAY":
 			if idxAlter < 0 {
 				idxAlter = i
 			}
 		case strings.HasPrefix(stmt, "CREATE MATERIALIZED VIEW IF NOT EXISTS `billing`.usage_events_by_id_mv"):
 			idxMV = i
-		case strings.HasPrefix(stmt, "INSERT INTO `billing`.usage_events_by_id"):
-			idxBackfill = i
 		}
 	}
 	require.GreaterOrEqual(t, idxCreate, 0, "expected CREATE TABLE for usage_events_by_id")
 	require.Greater(t, idxAlter, idxCreate, "expected ALTER TABLE MODIFY TTL after CREATE TABLE")
 	require.Greater(t, idxMV, idxAlter, "expected CREATE MATERIALIZED VIEW after ALTER TABLE MODIFY TTL")
-	require.Greater(t, idxBackfill, idxMV, "expected INSERT backfill after ALTER TABLE MODIFY TTL and MV")
 }

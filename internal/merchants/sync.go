@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/shippingproviders"
 	"github.com/open-rails/openrails/internal/taxproviders"
 )
 
@@ -79,6 +80,21 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 					continue
 				}
 				activeTaxKey = key
+			}
+		}
+		var activeShippingKey string
+		for _, key := range set.ShippingProviderKeys() {
+			sp := set.ShippingProviders[key].Value
+			if err := validateShippingProviderDocument(key, sp); err != nil {
+				reject(merchantdocs.ShippingProviderDoc(key), err.Error())
+				continue
+			}
+			if sp.Active && !sp.Archived {
+				if activeShippingKey != "" {
+					reject(merchantdocs.ShippingProviderDoc(key), fmt.Sprintf("shipping provider %q is already active; only one shipping provider may be active at a time", activeShippingKey))
+					continue
+				}
+				activeShippingKey = key
 			}
 		}
 		if err := s.syncPlatformCustody(ctx, q, id, set, reject); err != nil {
@@ -146,6 +162,9 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 				}); err != nil {
 					return err
 				}
+			}
+			if err := s.reconcileWebhookEndpointBinding(ctx, q, id, row, p); err != nil {
+				return err
 			}
 			if err := s.fingerprint(ctx, tx, id, row, p, previous); err != nil {
 				return err
@@ -382,6 +401,9 @@ func isDocument(name string) bool {
 	if _, ok := merchantdocs.ParseTaxProviderDoc(name); ok {
 		return true
 	}
+	if _, ok := merchantdocs.ParseShippingProviderDoc(name); ok {
+		return true
+	}
 	psp, custodian := merchantdocs.ParseDoc(name)
 	return name == merchantdocs.MerchantDoc || name == merchantdocs.MessagesDoc || psp != "" || custodian != ""
 }
@@ -395,6 +417,14 @@ func keepServed(previous, set merchantdocs.Set) merchantdocs.Set {
 				set.TaxProviders[tpKey] = doc
 			} else {
 				delete(set.TaxProviders, tpKey)
+			}
+			continue
+		}
+		if spKey, ok := merchantdocs.ParseShippingProviderDoc(path); ok {
+			if doc, ok := previous.ShippingProviders[spKey]; ok {
+				set.ShippingProviders[spKey] = doc
+			} else {
+				delete(set.ShippingProviders, spKey)
 			}
 			continue
 		}
@@ -476,6 +506,11 @@ func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.Merchan
 		if err != nil {
 			return err
 		}
+		if row.Live {
+			if err := q.EnqueueTestPSPMRRRecompute(ctx, gen.EnqueueTestPSPMRRRecomputeParams{MerchantID: id.UUID(), PspID: row.ID}); err != nil {
+				return err
+			}
+		}
 		return q.EnsurePSPVault(ctx, gen.EnsurePSPVaultParams{MerchantID: id.UUID(), PspID: row.ID})
 	})
 	var pgErr *pgconn.PgError
@@ -508,6 +543,56 @@ func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.Merchan
 		return gen.BillingPsp{}, "", err
 	}
 	return row, "", nil
+}
+
+// reconcileWebhookEndpointBinding clears billing.psps.webhook_endpoint_id
+// inside SyncConfig's transaction (before followStripeWebhooks queues managed
+// webhook reconciliation) whenever a rail's primary webhook secret is absent
+// from the current document. Non-empty secret rotations are unbound on the
+// write path (RecordConfigWrite / afterWrite) so another replica reloading a
+// managed StripeWebhookPublication from a stale cached document never wipes
+// the published webhook_endpoint_id.
+func (s *Service) reconcileWebhookEndpointBinding(ctx context.Context, q *gen.Queries, id billing.MerchantID, row gen.BillingPsp, p merchantdocs.PSP) error {
+	if row.WebhookEndpointID == nil {
+		return nil
+	}
+	webhookKey, _ := webhookSecretKey(p.Rail)
+	if webhookKey == "" {
+		return nil
+	}
+	if strings.TrimSpace(p.Secrets[webhookKey]) != "" {
+		return nil
+	}
+	return q.SetPSPWebhookEndpoint(ctx, gen.SetPSPWebhookEndpointParams{MerchantID: id.UUID(), ID: row.ID})
+}
+
+// unbindRotatedWebhookEndpoint clears billing.psps.webhook_endpoint_id when an
+// operator/API PutPSP replaces a rail's primary webhook signing secret. It runs
+// inside RecordConfigWrite (before Reload/SyncConfig/followStripeWebhooks) using
+// the fresh pre-write document from Vault rather than a replica's local cache.
+func unbindRotatedWebhookEndpoint(ctx context.Context, q *gen.Queries, id billing.MerchantID, before merchantdocs.Set, next merchantdocs.PSP) error {
+	webhookKey, _ := webhookSecretKey(next.Rail)
+	if webhookKey == "" {
+		return nil
+	}
+	cur := strings.TrimSpace(next.Secrets[webhookKey])
+	want := docIdentity(next)
+	rotated := false
+	for _, prevDoc := range before.PSPs {
+		if docIdentity(prevDoc.Value) == want {
+			if prev := strings.TrimSpace(prevDoc.Value.Secrets[webhookKey]); prev != "" && prev != cur {
+				rotated = true
+			}
+			break
+		}
+	}
+	if !rotated {
+		return nil
+	}
+	return q.SetPSPWebhookEndpoint(ctx, gen.SetPSPWebhookEndpointParams{
+		MerchantID: id.UUID(),
+		ID:         PspID(next.Rail, next.Environment, next.AccountID),
+	})
 }
 
 // fingerprint keeps the PSP's account-credential fingerprint current: none
@@ -569,6 +654,13 @@ func validatePSPDocument(key string, p merchantdocs.PSP, set merchantdocs.Set) e
 			}
 		}
 	}
+	if rail == string(models.RailCCBill) {
+		dlUser := strings.TrimSpace(p.Secrets["datalink_username"])
+		dlPass := strings.TrimSpace(p.Secrets["datalink_password"])
+		if (dlUser == "") != (dlPass == "") {
+			return fmt.Errorf("datalink_username and datalink_password must be set together")
+		}
+	}
 	if custodian != "" && custodian != config.PlatformCustodianKey {
 		held, ok := set.Custodians[custodian]
 		if !ok {
@@ -615,6 +707,27 @@ func validateTaxProviderDocument(key string, tp merchantdocs.TaxProvider) error 
 	}
 	if desc, ok := taxproviders.GetDescriptor(kind); ok && desc.ValidateSecrets != nil {
 		if err := desc.ValidateSecrets(tp.Environment, tp.Secrets); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateShippingProviderDocument(key string, sp merchantdocs.ShippingProvider) error {
+	kind := shippingproviders.Normalize(sp.Kind)
+	if err := shippingproviders.ValidateEntry(shippingproviders.Entry{
+		Key:         key,
+		Kind:        kind,
+		Environment: sp.Environment,
+		Settings:    sp.Settings,
+		SecretKeys:  slices.Sorted(maps.Keys(sp.Secrets)),
+		Active:      sp.Active,
+		Archived:    sp.Archived,
+	}); err != nil {
+		return err
+	}
+	if desc, ok := shippingproviders.GetDescriptor(kind); ok && desc.ValidateSecrets != nil {
+		if err := desc.ValidateSecrets(sp.Environment, sp.Secrets); err != nil {
 			return err
 		}
 	}

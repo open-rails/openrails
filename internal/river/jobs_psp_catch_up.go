@@ -14,8 +14,10 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // staleRetryAfter is how long a stale PSP rests after a failed read before
@@ -54,6 +56,16 @@ func (w *PSPCatchUpWorker) Work(ctx context.Context, job *river.Job[reconcile.Ca
 		return river.JobSnooze(pspReadLockContentionSnooze)
 	}
 	defer release()
+	if cooling, err := pspUnreachableCooldown(workCtx, w.Verifier, mid, psp); err != nil {
+		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
+			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp catch-up: advisory lock session lost; aborting run",
+				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
+			return cause
+		}
+		return err
+	} else if cooling {
+		return nil
+	}
 	err = w.Verifier.CatchUp(workCtx, mid, psp)
 	if err != nil {
 		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
@@ -69,6 +81,30 @@ func (w *PSPCatchUpWorker) Work(ctx context.Context, job *river.Job[reconcile.Ca
 		return river.JobSnooze(max(time.Until(until), time.Second))
 	}
 	return err
+}
+
+// pspUnreachableCooldown reports whether psp already recorded a transient
+// unreachable failure within staleRetryAfter (e.g. a concurrent psp_reads run
+// just failed while this catch-up job was queued or waiting on the lock), so
+// catch-up respects staleRetryAfter instead of immediately re-probing a down PSP.
+func pspUnreachableCooldown(ctx context.Context, v *reconcile.Verifier, mid billing.MerchantID, psp uuid.UUID) (bool, error) {
+	if v == nil || v.DB == nil {
+		return false, nil
+	}
+	now := timeutil.FirstClock(v.Clock).Now()
+	var cooling bool
+	err := v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
+		_, rows, err := reconcile.PSPFreshness(ctx, v.DB.Gen(ctx), mid.UUID(), &psp, now)
+		if err != nil || len(rows) != 1 {
+			return err
+		}
+		row := rows[0]
+		cooling = row.StaleSince != nil &&
+			row.Failure != nil && *row.Failure == string(reconcile.PSPUnreachable) &&
+			row.FailedAt != nil && row.FailedAt.After(now.Add(-staleRetryAfter))
+		return nil
+	})
+	return cooling, err
 }
 
 // queueCatchUps queues the catch-up of each stale, non-archived PSP that has

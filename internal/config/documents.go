@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shippingproviders"
 	"github.com/open-rails/openrails/internal/taxproviders"
 )
 
@@ -138,12 +139,15 @@ func init() {
 	yaml.RegisterCustomUnmarshaler(decodePSPs)
 	yaml.RegisterCustomUnmarshaler(decodeCustodians)
 	yaml.RegisterCustomUnmarshaler(decodeTaxProviders)
+	yaml.RegisterCustomUnmarshaler(decodeShippingProviders)
 	yaml.RegisterCustomUnmarshaler(decodePSPConfig)
 	yaml.RegisterCustomUnmarshaler(decodeCustodianConfig)
 	yaml.RegisterCustomUnmarshaler(decodeTaxProviderConfig)
+	yaml.RegisterCustomUnmarshaler(decodeShippingProviderConfig)
 	yaml.RegisterCustomMarshaler(encodePSPConfig)
 	yaml.RegisterCustomMarshaler(encodeCustodianConfig)
 	yaml.RegisterCustomMarshaler(encodeTaxProviderConfig)
+	yaml.RegisterCustomMarshaler(encodeShippingProviderConfig)
 }
 
 // decodePSPs reads each PSP's flat document, naming the PSP a refusal is
@@ -455,6 +459,146 @@ func encodeTaxProviderConfig(t billing.TaxProviderDeclaration) ([]byte, error) {
 		Archived:    t.Archived,
 		Settings:    t.Settings,
 		Secrets:     t.Secrets,
+	}.Fields(), "kind", "environment", "active", "archived"))
+}
+
+// ShippingProviderDocument is an external shipping provider as its flat
+// document spells it.
+type ShippingProviderDocument struct {
+	Kind        string
+	Environment string
+	Active      bool
+	Archived    bool
+	Settings    map[string]any
+	Secrets     map[string]string
+}
+
+// ShippingProviderDocumentFields are the fields a shipping provider document of
+// kind takes.
+func ShippingProviderDocumentFields(kind string) []string {
+	out := []string{"kind", "environment", "active", "archived"}
+	if d, ok := shippingproviders.GetDescriptor(kind); ok {
+		out = append(out, d.SettingNames()...)
+	}
+	return append(out, "secrets")
+}
+
+// DecodeShippingProviderDocument reads a flat shipping provider document,
+// refusing any field its kind does not take.
+func DecodeShippingProviderDocument(fields map[string]any) (ShippingProviderDocument, error) {
+	var d ShippingProviderDocument
+	kind, err := documentString(fields, "kind")
+	if err != nil {
+		return d, err
+	}
+	desc, err := shippingproviders.RequireDescriptor(kind)
+	if err != nil {
+		return d, err
+	}
+	d.Kind = desc.Kind
+	var unknown []string
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		value := fields[key]
+		_, setting := desc.Setting(key)
+		switch {
+		case key == "kind":
+		case key == "environment":
+			d.Environment, err = documentString(fields, key)
+		case key == "active":
+			d.Active, err = documentBool(key, value)
+		case key == "archived":
+			d.Archived, err = documentBool(key, value)
+		case key == "secrets":
+			d.Secrets, err = documentSecrets(value)
+		case setting && key == strings.ToLower(key):
+			if d.Settings == nil {
+				d.Settings = map[string]any{}
+			}
+			d.Settings[key] = value
+		default:
+			unknown = append(unknown, strconv.Quote(key))
+		}
+		if err != nil {
+			return d, err
+		}
+	}
+	if len(unknown) > 0 {
+		return d, fmt.Errorf("a %s shipping provider has no %s (%s takes %s)", d.Kind, strings.Join(unknown, ", "), d.Kind, strings.Join(ShippingProviderDocumentFields(d.Kind), ", "))
+	}
+	return d, nil
+}
+
+// Fields is the flat shipping provider document's fields.
+func (d ShippingProviderDocument) Fields() map[string]any {
+	out := map[string]any{"kind": d.Kind}
+	maps.Copy(out, d.Settings)
+	if d.Environment != "" {
+		out["environment"] = d.Environment
+	}
+	if d.Active {
+		out["active"] = true
+	}
+	if d.Archived {
+		out["archived"] = true
+	}
+	if len(d.Secrets) > 0 {
+		out["secrets"] = d.Secrets
+	}
+	return out
+}
+
+func decodeShippingProviders(sp *billing.ShippingProviders, raw []byte) error {
+	var docs map[string]map[string]any
+	if err := yaml.Unmarshal(raw, &docs); err != nil {
+		return err
+	}
+	out := make(billing.ShippingProviders, len(docs))
+	for _, key := range slices.Sorted(maps.Keys(docs)) {
+		d, err := DecodeShippingProviderDocument(docs[key])
+		if err != nil {
+			return fmt.Errorf("shipping_providers.%s: %w", key, err)
+		}
+		out[key] = billing.ShippingProviderDeclaration{
+			Kind:        billing.ShippingProviderKind(d.Kind),
+			Environment: billing.Environment(d.Environment),
+			Active:      d.Active,
+			Archived:    d.Archived,
+			Settings:    d.Settings,
+			Secrets:     d.Secrets,
+		}
+	}
+	*sp = out
+	return nil
+}
+
+func decodeShippingProviderConfig(s *billing.ShippingProviderDeclaration, raw []byte) error {
+	var fields map[string]any
+	if err := yaml.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	d, err := DecodeShippingProviderDocument(fields)
+	if err != nil {
+		return err
+	}
+	*s = billing.ShippingProviderDeclaration{
+		Kind:        billing.ShippingProviderKind(d.Kind),
+		Environment: billing.Environment(d.Environment),
+		Active:      d.Active,
+		Archived:    d.Archived,
+		Settings:    d.Settings,
+		Secrets:     d.Secrets,
+	}
+	return nil
+}
+
+func encodeShippingProviderConfig(s billing.ShippingProviderDeclaration) ([]byte, error) {
+	return yaml.Marshal(orderedFields(ShippingProviderDocument{
+		Kind:        string(s.Kind),
+		Environment: string(s.Environment),
+		Active:      s.Active,
+		Archived:    s.Archived,
+		Settings:    s.Settings,
+		Secrets:     s.Secrets,
 	}.Fields(), "kind", "environment", "active", "archived"))
 }
 

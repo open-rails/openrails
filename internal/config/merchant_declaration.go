@@ -276,6 +276,9 @@ func ConfigurationFields(m billing.MerchantDocument) []string {
 	if len(m.TaxProviders) > 0 {
 		out = append(out, "tax_providers")
 	}
+	if len(m.ShippingProviders) > 0 {
+		out = append(out, "shipping_providers")
+	}
 	settings := reflect.ValueOf(m.MerchantSettings)
 	for i := range settings.NumField() {
 		if !settings.Field(i).IsZero() {

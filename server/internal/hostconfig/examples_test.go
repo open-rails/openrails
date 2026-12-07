@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/embedded"
 	internalconfig "github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
+	"github.com/open-rails/openrails/internal/shippingproviders"
 	"github.com/open-rails/openrails/internal/taxproviders"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 	"gopkg.in/yaml.v3"
@@ -258,11 +259,12 @@ type yamlWriter struct {
 }
 
 var (
-	pspsType         = reflect.TypeFor[billing.PSPs]()
-	custodiansType   = reflect.TypeFor[billing.CardVaults]()
-	taxProvidersType = reflect.TypeFor[billing.TaxProviders]()
-	decimalType      = reflect.TypeFor[catalog.Decimal]()
-	textUnmarshal    = reflect.TypeFor[encoding.TextUnmarshaler]()
+	pspsType              = reflect.TypeFor[billing.PSPs]()
+	custodiansType        = reflect.TypeFor[billing.CardVaults]()
+	taxProvidersType      = reflect.TypeFor[billing.TaxProviders]()
+	shippingProvidersType = reflect.TypeFor[billing.ShippingProviders]()
+	decimalType           = reflect.TypeFor[catalog.Decimal]()
+	textUnmarshal         = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
 
 // key is a field's document key: its yaml tag, else its json tag.
@@ -370,6 +372,13 @@ func (w *yamlWriter) value(name, doc string, t reflect.Type, depth int, seen map
 	case t == taxProvidersType:
 		w.line(depth, name+":", doc)
 		w.taxProviders(depth + 1)
+	case t == shippingProvidersType:
+		if len(shippingproviders.AllDescriptors()) == 0 {
+			w.line(depth, name+": {}", doc)
+		} else {
+			w.line(depth, name+":", doc)
+			w.shippingProviders(depth + 1)
+		}
 	case scalar(t):
 		w.line(depth, name+": "+zero(t), doc)
 	case t.Kind() == reflect.Struct:
@@ -534,6 +543,50 @@ func (w *yamlWriter) taxProviders(depth int) {
 					case taxproviders.ValueBool:
 						value = "false"
 					case taxproviders.ValueInt:
+						value = "0"
+					}
+					note := ""
+					if s.Required {
+						note = "Required."
+					}
+					w.line(depth+1, s.Name+": "+value, note)
+				}
+			case "secrets":
+				w.line(depth+1, "secrets:", doc)
+				for _, s := range desc.Secrets {
+					note := ""
+					if s.Required {
+						note = "Required."
+					}
+					w.line(depth+2, s.Name+": \"\"", note)
+				}
+			default:
+				w.line(depth+1, name+": "+zero(f.Type), doc)
+			}
+		}
+	}
+}
+
+// shippingProviders writes one flat shipping provider document of each
+// registered kind, keyed by the kind, matching config.DecodeShippingProviderDocument.
+func (w *yamlWriter) shippingProviders(depth int) {
+	t := reflect.TypeFor[billing.ShippingProviderDeclaration]()
+	for _, desc := range shippingproviders.AllDescriptors() {
+		w.line(depth, desc.Kind+":", "")
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			name, _ := key(f)
+			doc := w.d.of(t, f.Name)
+			switch name {
+			case "kind":
+				w.line(depth+1, "kind: "+desc.Kind, doc)
+			case "settings":
+				for _, s := range desc.Settings {
+					value := `""`
+					switch s.Kind {
+					case shippingproviders.ValueBool:
+						value = "false"
+					case shippingproviders.ValueInt:
 						value = "0"
 					}
 					note := ""

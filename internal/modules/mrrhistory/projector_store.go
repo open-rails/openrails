@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -826,9 +827,13 @@ func readWatermarkStatus(ctx context.Context, pool TxPool, merchantID uuid.UUID,
 	if wm.BackfilledAt == nil {
 		return ProjectionStatus{}, nil
 	}
+	cap32, err := safecast.Convert[int32](capLimit)
+	if err != nil {
+		return ProjectionStatus{}, fmt.Errorf("mrr status: cap limit out of range: %w", err)
+	}
 	pending, err := q.CountMRRRecomputeQueueCustomers(ctx, gen.CountMRRRecomputeQueueCustomersParams{
 		MerchantID: merchantID,
-		Cap:        int32(capLimit),
+		Cap:        cap32,
 	})
 	if err != nil {
 		return ProjectionStatus{}, fmt.Errorf("mrr status: count queue: %w", err)

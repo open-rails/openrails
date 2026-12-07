@@ -199,22 +199,20 @@ func TestAllowanceUsageForViewReadsLimitTail(t *testing.T) {
 	require.NotContains(t, conn.queries[1], "usage_events")
 }
 
-func TestMigration0004CreatesViewTailTablesAndViews(t *testing.T) {
+func TestBaselineCreatesViewTailTablesAndViews(t *testing.T) {
 	migrations, err := Migrations()
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(migrations), 4)
-	m := migrations[3]
-	require.Equal(t, uint32(4), m.Version)
-	require.Equal(t, "0004_usage_view_tail.sql", m.Name)
+	require.NotEmpty(t, migrations)
+	m := migrations[0]
+	require.Equal(t, uint32(1), m.Version)
+	require.Equal(t, "0001_usage.sql", m.Name)
 
 	joined := strings.Join(m.Statements, "\n;\n")
-	require.Contains(t, joined, "ALTER TABLE {database}.usage_events ADD COLUMN IF NOT EXISTS erased UInt8 DEFAULT 0")
+	require.Contains(t, joined, "erased UInt8 DEFAULT 0")
 	require.Contains(t, joined, "CREATE TABLE IF NOT EXISTS {database}.usage_periods_tail")
 	require.Contains(t, joined, "INTERVAL 7 DAY DELETE")
 	require.Contains(t, joined, "CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_periods_tail_mv TO {database}.usage_periods_tail")
 	require.Contains(t, joined, "WHERE outcome != 'refused' AND erased = 0")
 	require.Contains(t, joined, "CREATE TABLE IF NOT EXISTS {database}.limit_usage_tail")
 	require.Contains(t, joined, "CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.limit_usage_tail_mv TO {database}.limit_usage_tail")
-	require.Contains(t, joined, "INSERT INTO {database}.usage_periods_tail")
-	require.Contains(t, joined, "INSERT INTO {database}.limit_usage_tail")
 }

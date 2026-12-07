@@ -674,60 +674,79 @@ func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now ti
 	results := make([]subFetchResult, len(toFetch))
 	var abortErr error
 	if len(toFetch) > 0 {
-		fetchCtx, cancelFetch := context.WithCancel(ctx)
-		defer cancelFetch()
-		jobs := make(chan int, len(toFetch))
-		for j := range toFetch {
-			jobs <- j
+		// Preserve live-before-ended ordering (OR-J60-S26): fetch non-canceled
+		// schedules to completion before starting canceled schedule probes,
+		// keeping up to maxConcurrentScheduleReads concurrency within each wave.
+		var liveWave, canceledWave []int
+		for j, readIdx := range toFetch {
+			if reads[readIdx].sub.Status == models.StatusCanceled {
+				canceledWave = append(canceledWave, j)
+			} else {
+				liveWave = append(liveWave, j)
+			}
 		}
-		close(jobs)
+		markOutage := len(toFetch) > 1
 		var (
 			mu        sync.Mutex
-			wg        sync.WaitGroup
 			callCount int
 		)
-		workers := min(maxConcurrentScheduleReads, len(toFetch))
-		for range workers {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for j := range jobs {
-					if fetchCtx.Err() != nil {
-						return
-					}
-					r := reads[toFetch[j]]
-					rec, found, err := n.client.GetSubscription(fetchCtx, r.schedule())
-					mu.Lock()
-					if err != nil {
-						if abortErr != nil && fetchCtx.Err() != nil && ctx.Err() == nil {
-							mu.Unlock()
+		runWave := func(wave []int) {
+			if len(wave) == 0 || abortErr != nil || ctx.Err() != nil {
+				return
+			}
+			fetchCtx, cancelFetch := context.WithCancel(ctx)
+			defer cancelFetch()
+			jobs := make(chan int, len(wave))
+			for _, j := range wave {
+				jobs <- j
+			}
+			close(jobs)
+			var wg sync.WaitGroup
+			workers := min(maxConcurrentScheduleReads, len(wave))
+			for range workers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for j := range jobs {
+						if fetchCtx.Err() != nil {
 							return
 						}
-						callCount++
-						wrapped := fmt.Errorf("nmi schedule read: %w", err)
-						if shouldAbortScheduleRead(ctx, err) {
-							if abortErr == nil {
-								if _, isBackoff := reconcile.BackoffUntil(err); !isBackoff && ctx.Err() == nil {
-									abortErr = markProviderUnread(ctx, wrapped)
-								} else {
-									abortErr = wrapped
-								}
+						r := reads[toFetch[j]]
+						rec, found, err := n.client.GetSubscription(fetchCtx, r.schedule())
+						mu.Lock()
+						if err != nil {
+							if abortErr != nil && fetchCtx.Err() != nil && ctx.Err() == nil {
+								mu.Unlock()
+								return
 							}
-							results[j] = subFetchResult{err: abortErr}
-							cancelFetch()
-							mu.Unlock()
-							return
+							callCount++
+							wrapped := fmt.Errorf("nmi schedule read: %w", err)
+							if shouldAbortScheduleRead(ctx, err) {
+								if abortErr == nil {
+									if _, isBackoff := reconcile.BackoffUntil(err); !isBackoff && ctx.Err() == nil && (markOutage || errors.Is(err, nmiint.ErrCredentialsRejected)) {
+										abortErr = markProviderUnread(ctx, wrapped)
+									} else {
+										abortErr = wrapped
+									}
+								}
+								results[j] = subFetchResult{err: abortErr}
+								cancelFetch()
+								mu.Unlock()
+								return
+							}
+							results[j] = subFetchResult{err: wrapped}
+						} else {
+							callCount++
+							results[j] = subFetchResult{rec: rec, found: found}
 						}
-						results[j] = subFetchResult{err: wrapped}
-					} else {
-						callCount++
-						results[j] = subFetchResult{rec: rec, found: found}
+						mu.Unlock()
 					}
-					mu.Unlock()
-				}
-			}()
+				}()
+			}
+			wg.Wait()
 		}
-		wg.Wait()
+		runWave(liveWave)
+		runWave(canceledWave)
 		counts.records += callCount
 	}
 
