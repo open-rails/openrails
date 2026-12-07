@@ -143,6 +143,7 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 		return err
 	}
 	var rows []logRow
+	var deletedCustomers []uuid.UUID
 	for i := range subs {
 		s := &subs[i]
 		primaryItem, ok := primaryItemBySub[s.ID]
@@ -165,6 +166,9 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 		})
 		if err != nil {
 			return fmt.Errorf("delete %s's history: %w", s.ID, err)
+		}
+		if len(deleted) > 0 {
+			deletedCustomers = append(deletedCustomers, s.CustomerID)
 		}
 		// An entry its history said was a return stays one: the payments
 		// that showed it may since have been pruned.
@@ -237,7 +241,30 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 	if err := q.NameRestatedSubscription(ctx, ""); err != nil {
 		return err
 	}
-	return appendRows(ctx, q, merchant, rows)
+	if err := appendRows(ctx, q, merchant, rows); err != nil {
+		return err
+	}
+	if len(deletedCustomers) > 0 {
+		written := make(map[uuid.UUID]struct{}, len(rows))
+		for i := range rows {
+			written[rows[i].CustomerID] = struct{}{}
+		}
+		var extra []uuid.UUID
+		for _, cid := range deletedCustomers {
+			if _, ok := written[cid]; !ok {
+				extra = append(extra, cid)
+			}
+		}
+		if len(extra) > 0 {
+			if err := q.EnqueueMRRRecompute(ctx, gen.EnqueueMRRRecomputeParams{
+				MerchantID:  merchant,
+				CustomerIds: sortedUnique(extra),
+			}); err != nil {
+				return fmt.Errorf("mrr: enqueue restate recompute: %w", err)
+			}
+		}
+	}
+	return nil
 }
 
 // entry is a history's level entering a product in a currency at an instant.

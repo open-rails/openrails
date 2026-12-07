@@ -1102,6 +1102,71 @@ type BillingMerchantDocumentSequence struct {
 	NextNumber int64
 }
 
+// Persisted subscription cancel episodes projected deterministically from billing.mrr_log.
+type BillingMrrCancelEpisode struct {
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	SubscriptionID uuid.UUID
+	CustomerID     uuid.UUID
+	CancelType     string
+	DecidedAt      time.Time
+	EndsAt         time.Time
+	StatedAt       time.Time
+	ReversedAt     *time.Time
+	HasItems       bool
+}
+
+// Cumulative MRR and subscriber snapshots at 00:00 UTC of day_utc (sum of mrr_rollup_hourly strictly before day_utc 00:00 UTC).
+type BillingMrrCheckpointDaily struct {
+	MerchantID    uuid.UUID
+	Currency      string
+	ProductID     uuid.UUID
+	PspID         uuid.UUID
+	DayUtc        pgtype.Date
+	Mrr           int64
+	Logos         int64
+	CustomerLogos int64
+}
+
+// Per-merchant MRR projector watermark tracking backfill status, dirty checkpoint start date, queue progress, and max projected mrr_log occurred_at.
+type BillingMrrCheckpointWatermark struct {
+	MerchantID         uuid.UUID
+	DirtyFrom          pgtype.Date
+	CheckpointThrough  pgtype.Date
+	ProjectedThroughID int64
+	MaxLogOccurredAt   *time.Time
+	BackfillCursor     *uuid.UUID
+	BackfilledAt       *time.Time
+	UpdatedAt          time.Time
+}
+
+// UTC monthly cohort retention deltas keyed by (merchant_id, currency, product_id, cohort_month, activity_month); all-zero UUID product_id denotes all products.
+type BillingMrrCohortMonthly struct {
+	MerchantID    uuid.UUID
+	Currency      string
+	ProductID     uuid.UUID
+	CohortMonth   pgtype.Date
+	ActivityMonth pgtype.Date
+	CohortMembers int64
+	MrrDelta      int64
+	LogoDelta     int64
+}
+
+// Non-overlapping half-open [valid_from, valid_to) intervals during which a subscription item contributes positive MRR (valid_to is infinity when open, or a future cancel ends_at).
+type BillingMrrItemInterval struct {
+	MerchantID         uuid.UUID
+	SubscriptionID     uuid.UUID
+	SubscriptionItemID uuid.UUID
+	CustomerID         uuid.UUID
+	ValidFrom          time.Time
+	ValidTo            time.Time
+	Currency           string
+	ProductID          uuid.UUID
+	PriceID            uuid.UUID
+	Mrr                int64
+	RiskReason         *string
+}
+
 // Each subscription's monthly recurring revenue (MRR) facts as they change: its level, its cancel decisions and the reason its MRR is at risk. Movements, churn, cancellations and at-risk MRR are computed from it when read. Retention: permanent, never pruned.
 type BillingMrrLog struct {
 	MerchantID     uuid.UUID
@@ -1140,6 +1205,119 @@ type BillingMrrLog struct {
 	RiskReason *string
 	// The subscription item whose MRR level changed (NOT NULL when kind = level; NULL for subscription-scoped cancel and risk facts).
 	SubscriptionItemID *uuid.UUID
+}
+
+// Persisted customer-level MRR movements projected deterministically from billing.mrr_log.
+type BillingMrrMovement struct {
+	MerchantID        uuid.UUID
+	ID                uuid.UUID
+	CustomerID        uuid.UUID
+	Currency          string
+	OccurredAt        time.Time
+	Delta             int64
+	MrrBefore         int64
+	MrrAfter          int64
+	LogoDelta         int32
+	CustomerLogoDelta int32
+	CohortAt          time.Time
+	RunStartedAt      *time.Time
+	Cause             string
+	Kind              string
+	Voluntary         *bool
+	Scheduled         bool
+}
+
+// Persisted subscription-item MRR movement lines projected deterministically from billing.mrr_log.
+type BillingMrrMovementLine struct {
+	MerchantID         uuid.UUID
+	ID                 uuid.UUID
+	MovementID         *uuid.UUID
+	SubscriptionID     uuid.UUID
+	SubscriptionItemID uuid.UUID
+	CustomerID         uuid.UUID
+	PspID              uuid.UUID
+	Currency           string
+	ProductID          uuid.UUID
+	ProductGroup       string
+	PriceID            uuid.UUID
+	PlanKey            string
+	OccurredAt         time.Time
+	MrrBefore          int64
+	MrrAfter           int64
+	Delta              int64
+	SubscriberDelta    int32
+	SubRunStartedAt    *time.Time
+	Cause              string
+	Imported           bool
+	Returned           bool
+	Scheduled          bool
+}
+
+// Append-only queue of customers whose mrr_log rows changed and need Layer-2/Layer-3 MRR recomputation.
+type BillingMrrRecomputeQueue struct {
+	ID         int64
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	QueuedAt   time.Time
+}
+
+// UTC monthly opening-base retention and churn deltas (NRR/GRR/subscriber churn) keyed by (merchant_id, currency, product_id, month_utc); all-zero UUID product_id denotes all products.
+type BillingMrrRetentionMonthly struct {
+	MerchantID         uuid.UUID
+	Currency           string
+	ProductID          uuid.UUID
+	MonthUtc           pgtype.Date
+	BaseMrrDrop        int64
+	BaseMrrLost        int64
+	BaseMrrCorrected   int64
+	BasePruned         int64
+	ChurnedVoluntary   int64
+	ChurnedInvoluntary int64
+	ChurnedChargeback  int64
+	ChurnedUnknown     int64
+}
+
+// Persisted at-risk MRR episodes per subscription and currency projected deterministically from billing.mrr_log.
+type BillingMrrRiskCase struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	CustomerID     uuid.UUID
+	Currency       string
+	CaseNo         int32
+	OpenedAt       time.Time
+	EntryReason    *string
+	ClosedAt       *time.Time
+	Outcome        *string
+	MrrAtExit      *int64
+	Voluntary      *bool
+	ProductID      *uuid.UUID
+}
+
+// UTC 1-hour additive MRR deltas keyed by (merchant_id, currency, product_id, psp_id, bucket_at); all-zero UUID sentinel denotes all products or all PSPs.
+type BillingMrrRollupHourly struct {
+	MerchantID            uuid.UUID
+	Currency              string
+	ProductID             uuid.UUID
+	PspID                 uuid.UUID
+	BucketAt              time.Time
+	MrrDelta              int64
+	LogoDelta             int64
+	CustomerLogoDelta     int64
+	NewMrr                int64
+	ExpansionMrr          int64
+	ContractionMrr        int64
+	ChurnMrr              int64
+	ReactivationMrr       int64
+	CorrectionMrr         int64
+	NewLogos              int64
+	ReactivationLogos     int64
+	ChurnLogos            int64
+	CorrectionLogos       int64
+	VoluntaryChurnLogos   int64
+	InvoluntaryChurnLogos int64
+	ChargebackChurnLogos  int64
+	UnknownChurnLogos     int64
+	ScheduledChurnMrr     int64
 }
 
 // A merchant's notice destination that failed its last call, until a call at its configuration succeeds, which deletes the row: one notice at a time calls it, and the notice whose call failed lets another take the next. A configuration change deletes the rows of the endpoints it changed.

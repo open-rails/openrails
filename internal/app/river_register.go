@@ -145,6 +145,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.UsageRollupWorker{DB: r.DB}); err != nil {
 		return fmt.Errorf("add usage rollup worker: %w", err)
 	}
+	if err := addWorker(workers, &riverjobs.MRRProjectorWorker{DB: r.DB}); err != nil {
+		return fmt.Errorf("add mrr projector worker: %w", err)
+	}
 	if err := addWorker(workers, &riverjobs.UsageRatingWorker{
 		DB:     r.DB,
 		Ledger: r.LedgerService,

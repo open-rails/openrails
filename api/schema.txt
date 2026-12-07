@@ -23,6 +23,7 @@ migration 0019_usage_rating.up.sql sha256:617029ec5083cb41e2b011e1d71e9dadde2dff
 migration 0020_subscription_items.up.sql sha256:4758e8b3ba73cbff1e0dea5c3ab1df468259e5395573de959fe00bcad79defe3
 migration 0021_retire_rebills_held.up.sql sha256:61a5566e44e810ac445dbb3f44a49047e8accd36a61d956c793fd1ac9210b2e5
 migration 0022_sql_query_plan_indexes.up.sql sha256:9ffe33bfd57b3c446f12d33cf4abb6892f437683f0be81da417f9151d02beced
+migration 0023_mrr_derived_and_rollups.up.sql sha256:85a49c2b91f2917041ef0b83dcd8df7c6b704f1fb19f33b3d66c55dbe52cfcf8
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1651,6 +1652,91 @@ table billing.merchants
   index CREATE UNIQUE INDEX merchants_slug_key ON billing.merchants USING btree (slug) WHERE (deleted_at IS NULL)
   trigger CREATE TRIGGER immutable_merchant_group_binding BEFORE UPDATE OF permission_group_id ON billing.merchants FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_group_binding()
 
+table billing.mrr_cancel_episodes
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL
+  column subscription_id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column cancel_type text NOT NULL
+  column decided_at timestamp with time zone NOT NULL
+  column ends_at timestamp with time zone NOT NULL
+  column stated_at timestamp with time zone NOT NULL
+  column reversed_at timestamp with time zone
+  column has_items boolean NOT NULL
+  constraint mrr_cancel_episodes_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_cancel_episodes_pkey PRIMARY KEY (merchant_id, id)
+  index CREATE INDEX mrr_cancel_episodes_customer_idx ON billing.mrr_cancel_episodes USING btree (merchant_id, customer_id)
+  index CREATE INDEX mrr_cancel_episodes_decided_idx ON billing.mrr_cancel_episodes USING btree (merchant_id, decided_at, id)
+  index CREATE UNIQUE INDEX mrr_cancel_episodes_pkey ON billing.mrr_cancel_episodes USING btree (merchant_id, id)
+  index CREATE INDEX mrr_cancel_episodes_sub_idx ON billing.mrr_cancel_episodes USING btree (merchant_id, subscription_id, decided_at)
+
+table billing.mrr_checkpoint_daily
+  column merchant_id uuid NOT NULL
+  column currency text NOT NULL
+  column product_id uuid NOT NULL
+  column psp_id uuid NOT NULL
+  column day_utc date NOT NULL
+  column mrr bigint NOT NULL DEFAULT 0
+  column logos bigint NOT NULL DEFAULT 0
+  column customer_logos bigint NOT NULL DEFAULT 0
+  constraint mrr_checkpoint_daily_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_checkpoint_daily_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_checkpoint_daily_pkey PRIMARY KEY (merchant_id, currency, product_id, psp_id, day_utc)
+  index CREATE UNIQUE INDEX mrr_checkpoint_daily_pkey ON billing.mrr_checkpoint_daily USING btree (merchant_id, currency, product_id, psp_id, day_utc)
+  index CREATE INDEX mrr_checkpoint_daily_scope_day_idx ON billing.mrr_checkpoint_daily USING btree (merchant_id, product_id, psp_id, day_utc DESC)
+
+table billing.mrr_checkpoint_watermark
+  column merchant_id uuid NOT NULL
+  column dirty_from date
+  column checkpoint_through date
+  column projected_through_id bigint NOT NULL DEFAULT 0
+  column max_log_occurred_at timestamp with time zone
+  column backfill_cursor uuid
+  column backfilled_at timestamp with time zone
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint mrr_checkpoint_watermark_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_checkpoint_watermark_pkey PRIMARY KEY (merchant_id)
+  index CREATE UNIQUE INDEX mrr_checkpoint_watermark_pkey ON billing.mrr_checkpoint_watermark USING btree (merchant_id)
+
+table billing.mrr_cohort_monthly
+  column merchant_id uuid NOT NULL
+  column currency text NOT NULL
+  column product_id uuid NOT NULL
+  column cohort_month date NOT NULL
+  column activity_month date NOT NULL
+  column cohort_members bigint NOT NULL DEFAULT 0
+  column mrr_delta bigint NOT NULL DEFAULT 0
+  column logo_delta bigint NOT NULL DEFAULT 0
+  constraint mrr_cohort_monthly_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_cohort_monthly_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_cohort_monthly_order_check CHECK ((activity_month >= cohort_month))
+  constraint mrr_cohort_monthly_pkey PRIMARY KEY (merchant_id, currency, product_id, cohort_month, activity_month)
+  index CREATE UNIQUE INDEX mrr_cohort_monthly_pkey ON billing.mrr_cohort_monthly USING btree (merchant_id, currency, product_id, cohort_month, activity_month)
+  index CREATE INDEX mrr_cohort_monthly_scope_cohort_idx ON billing.mrr_cohort_monthly USING btree (merchant_id, product_id, cohort_month, activity_month)
+
+table billing.mrr_item_intervals
+  column merchant_id uuid NOT NULL
+  column subscription_id uuid NOT NULL
+  column subscription_item_id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column valid_from timestamp with time zone NOT NULL
+  column valid_to timestamp with time zone NOT NULL
+  column currency text NOT NULL
+  column product_id uuid NOT NULL
+  column price_id uuid NOT NULL
+  column mrr bigint NOT NULL
+  column risk_reason text
+  constraint mrr_item_intervals_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_item_intervals_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_item_intervals_mrr_check CHECK (((mrr > 0) AND (mrr <= '1000000000000000'::bigint)))
+  constraint mrr_item_intervals_pkey PRIMARY KEY (merchant_id, subscription_id, subscription_item_id, valid_from)
+  constraint mrr_item_intervals_range_check CHECK ((valid_to > valid_from))
+  constraint mrr_item_intervals_risk_reason_check CHECK ((risk_reason = ANY (ARRAY['past_due'::text, 'needs_payment_method'::text, 'unverified'::text])))
+  index CREATE INDEX mrr_item_intervals_customer_idx ON billing.mrr_item_intervals USING btree (merchant_id, customer_id)
+  index CREATE INDEX mrr_item_intervals_open_idx ON billing.mrr_item_intervals USING btree (merchant_id, customer_id, subscription_id) WHERE (valid_to = 'infinity'::timestamp with time zone)
+  index CREATE UNIQUE INDEX mrr_item_intervals_pkey ON billing.mrr_item_intervals USING btree (merchant_id, subscription_id, subscription_item_id, valid_from)
+  index CREATE INDEX mrr_item_intervals_temporal_idx ON billing.mrr_item_intervals USING btree (merchant_id, valid_to, valid_from)
+
 table billing.mrr_log
   column merchant_id uuid NOT NULL
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1698,11 +1784,161 @@ table billing.mrr_log
   constraint mrr_log_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, customer_id, id) ON DELETE RESTRICT
   constraint mrr_log_subscription_item_id_fkey FOREIGN KEY (merchant_id, subscription_id, subscription_item_id) REFERENCES billing.subscription_items(merchant_id, subscription_id, id) ON DELETE RESTRICT
   index CREATE INDEX mrr_log_customer_id_idx ON billing.mrr_log USING btree (merchant_id, customer_id, occurred_at) INCLUDE (subscription_id, mrr) WHERE (kind = 'level'::text)
+  index CREATE INDEX mrr_log_customer_projector_idx ON billing.mrr_log USING btree (merchant_id, customer_id, occurred_at, id)
   index CREATE INDEX mrr_log_imported_level_subscription_idx ON billing.mrr_log USING btree (merchant_id, subscription_id) WHERE ((kind = 'level'::text) AND (imported IS TRUE))
   index CREATE UNIQUE INDEX mrr_log_pkey ON billing.mrr_log USING btree (merchant_id, id)
   index CREATE INDEX mrr_log_subscription_id_idx ON billing.mrr_log USING btree (merchant_id, subscription_id, occurred_at, id) INCLUDE (subscription_item_id, customer_id, kind, change_id, currency, product_id, price_id, mrr_before, mrr, cause, imported, returned, action, cancel_type, decided_at, ends_at, risk_reason)
   trigger CREATE TRIGGER immutable_mrr_log BEFORE DELETE OR UPDATE ON billing.mrr_log FOR EACH ROW EXECUTE FUNCTION billing.guard_mrr_log()
   trigger CREATE TRIGGER immutable_mrr_log_truncate BEFORE TRUNCATE ON billing.mrr_log FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+
+table billing.mrr_movement_lines
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL
+  column movement_id uuid
+  column subscription_id uuid NOT NULL
+  column subscription_item_id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column psp_id uuid NOT NULL
+  column currency text NOT NULL
+  column product_id uuid NOT NULL
+  column product_group text NOT NULL
+  column price_id uuid NOT NULL
+  column plan_key text NOT NULL
+  column occurred_at timestamp with time zone NOT NULL
+  column mrr_before bigint NOT NULL
+  column mrr_after bigint NOT NULL
+  column delta bigint NOT NULL
+  column subscriber_delta integer NOT NULL
+  column sub_run_started_at timestamp with time zone
+  column cause text NOT NULL
+  column imported boolean NOT NULL
+  column returned boolean NOT NULL
+  column scheduled boolean NOT NULL
+  constraint mrr_movement_lines_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_movement_lines_delta_check CHECK ((delta <> 0))
+  constraint mrr_movement_lines_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_movement_lines_mrr_after_check CHECK ((mrr_after >= 0))
+  constraint mrr_movement_lines_mrr_before_check CHECK ((mrr_before >= 0))
+  constraint mrr_movement_lines_pkey PRIMARY KEY (merchant_id, id, subscription_item_id)
+  constraint mrr_movement_lines_subscriber_delta_check CHECK ((subscriber_delta = ANY (ARRAY['-1'::integer, 0, 1])))
+  index CREATE INDEX mrr_movement_lines_customer_idx ON billing.mrr_movement_lines USING btree (merchant_id, customer_id, occurred_at, id)
+  index CREATE INDEX mrr_movement_lines_movement_idx ON billing.mrr_movement_lines USING btree (merchant_id, movement_id) WHERE (movement_id IS NOT NULL)
+  index CREATE INDEX mrr_movement_lines_occurred_idx ON billing.mrr_movement_lines USING btree (merchant_id, occurred_at, id)
+  index CREATE UNIQUE INDEX mrr_movement_lines_pkey ON billing.mrr_movement_lines USING btree (merchant_id, id, subscription_item_id)
+  index CREATE INDEX mrr_movement_lines_product_idx ON billing.mrr_movement_lines USING btree (merchant_id, product_id, occurred_at)
+
+table billing.mrr_movements
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column currency text NOT NULL
+  column occurred_at timestamp with time zone NOT NULL
+  column delta bigint NOT NULL
+  column mrr_before bigint NOT NULL
+  column mrr_after bigint NOT NULL
+  column logo_delta integer NOT NULL
+  column customer_logo_delta integer NOT NULL
+  column cohort_at timestamp with time zone NOT NULL
+  column run_started_at timestamp with time zone
+  column cause text NOT NULL
+  column kind text NOT NULL
+  column voluntary boolean
+  column scheduled boolean NOT NULL
+  constraint mrr_movements_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_movements_customer_logo_delta_check CHECK ((customer_logo_delta = ANY (ARRAY['-1'::integer, 0, 1])))
+  constraint mrr_movements_delta_check CHECK ((delta <> 0))
+  constraint mrr_movements_kind_check CHECK ((kind = ANY (ARRAY['new'::text, 'expansion'::text, 'contraction'::text, 'churn'::text, 'reactivation'::text, 'correction'::text])))
+  constraint mrr_movements_logo_delta_check CHECK ((logo_delta = ANY (ARRAY['-1'::integer, 0, 1])))
+  constraint mrr_movements_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_movements_mrr_after_check CHECK ((mrr_after >= 0))
+  constraint mrr_movements_mrr_before_check CHECK ((mrr_before >= 0))
+  constraint mrr_movements_pkey PRIMARY KEY (merchant_id, id, currency)
+  index CREATE INDEX mrr_movements_cohort_idx ON billing.mrr_movements USING btree (merchant_id, cohort_at, occurred_at)
+  index CREATE INDEX mrr_movements_customer_idx ON billing.mrr_movements USING btree (merchant_id, customer_id, occurred_at, id)
+  index CREATE INDEX mrr_movements_occurred_idx ON billing.mrr_movements USING btree (merchant_id, occurred_at, id)
+  index CREATE UNIQUE INDEX mrr_movements_pkey ON billing.mrr_movements USING btree (merchant_id, id, currency)
+
+table billing.mrr_recompute_queue
+  column id bigint NOT NULL DEFAULT nextval('billing.mrr_recompute_queue_id_seq'::regclass)
+  column merchant_id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column queued_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint mrr_recompute_queue_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_recompute_queue_pkey PRIMARY KEY (id)
+  index CREATE INDEX mrr_recompute_queue_merchant_customer_idx ON billing.mrr_recompute_queue USING btree (merchant_id, customer_id, id)
+  index CREATE INDEX mrr_recompute_queue_merchant_id_idx ON billing.mrr_recompute_queue USING btree (merchant_id, id)
+  index CREATE UNIQUE INDEX mrr_recompute_queue_pkey ON billing.mrr_recompute_queue USING btree (id)
+
+table billing.mrr_retention_monthly
+  column merchant_id uuid NOT NULL
+  column currency text NOT NULL
+  column product_id uuid NOT NULL
+  column month_utc date NOT NULL
+  column base_mrr_drop bigint NOT NULL DEFAULT 0
+  column base_mrr_lost bigint NOT NULL DEFAULT 0
+  column base_mrr_corrected bigint NOT NULL DEFAULT 0
+  column base_pruned bigint NOT NULL DEFAULT 0
+  column churned_voluntary bigint NOT NULL DEFAULT 0
+  column churned_involuntary bigint NOT NULL DEFAULT 0
+  column churned_chargeback bigint NOT NULL DEFAULT 0
+  column churned_unknown bigint NOT NULL DEFAULT 0
+  constraint mrr_retention_monthly_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_retention_monthly_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_retention_monthly_pkey PRIMARY KEY (merchant_id, currency, product_id, month_utc)
+  index CREATE UNIQUE INDEX mrr_retention_monthly_pkey ON billing.mrr_retention_monthly USING btree (merchant_id, currency, product_id, month_utc)
+  index CREATE INDEX mrr_retention_monthly_scope_month_idx ON billing.mrr_retention_monthly USING btree (merchant_id, product_id, month_utc)
+
+table billing.mrr_risk_cases
+  column merchant_id uuid NOT NULL
+  column subscription_id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column currency text NOT NULL
+  column case_no integer NOT NULL
+  column opened_at timestamp with time zone NOT NULL
+  column entry_reason text
+  column closed_at timestamp with time zone
+  column outcome text
+  column mrr_at_exit bigint
+  column voluntary boolean
+  column product_id uuid
+  constraint mrr_risk_cases_case_no_check CHECK ((case_no >= 1))
+  constraint mrr_risk_cases_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_risk_cases_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_risk_cases_outcome_check CHECK ((outcome = ANY (ARRAY['recovered'::text, 'churned'::text, 'superseded'::text])))
+  constraint mrr_risk_cases_pkey PRIMARY KEY (merchant_id, subscription_id, currency, case_no)
+  index CREATE INDEX mrr_risk_cases_closed_idx ON billing.mrr_risk_cases USING btree (merchant_id, closed_at) WHERE (closed_at IS NOT NULL)
+  index CREATE INDEX mrr_risk_cases_customer_idx ON billing.mrr_risk_cases USING btree (merchant_id, customer_id)
+  index CREATE UNIQUE INDEX mrr_risk_cases_pkey ON billing.mrr_risk_cases USING btree (merchant_id, subscription_id, currency, case_no)
+
+table billing.mrr_rollup_hourly
+  column merchant_id uuid NOT NULL
+  column currency text NOT NULL
+  column product_id uuid NOT NULL
+  column psp_id uuid NOT NULL
+  column bucket_at timestamp with time zone NOT NULL
+  column mrr_delta bigint NOT NULL DEFAULT 0
+  column logo_delta bigint NOT NULL DEFAULT 0
+  column customer_logo_delta bigint NOT NULL DEFAULT 0
+  column new_mrr bigint NOT NULL DEFAULT 0
+  column expansion_mrr bigint NOT NULL DEFAULT 0
+  column contraction_mrr bigint NOT NULL DEFAULT 0
+  column churn_mrr bigint NOT NULL DEFAULT 0
+  column reactivation_mrr bigint NOT NULL DEFAULT 0
+  column correction_mrr bigint NOT NULL DEFAULT 0
+  column new_logos bigint NOT NULL DEFAULT 0
+  column reactivation_logos bigint NOT NULL DEFAULT 0
+  column churn_logos bigint NOT NULL DEFAULT 0
+  column correction_logos bigint NOT NULL DEFAULT 0
+  column voluntary_churn_logos bigint NOT NULL DEFAULT 0
+  column involuntary_churn_logos bigint NOT NULL DEFAULT 0
+  column chargeback_churn_logos bigint NOT NULL DEFAULT 0
+  column unknown_churn_logos bigint NOT NULL DEFAULT 0
+  column scheduled_churn_mrr bigint NOT NULL DEFAULT 0
+  constraint mrr_rollup_hourly_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_rollup_hourly_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_rollup_hourly_pkey PRIMARY KEY (merchant_id, currency, product_id, psp_id, bucket_at)
+  index CREATE UNIQUE INDEX mrr_rollup_hourly_pkey ON billing.mrr_rollup_hourly USING btree (merchant_id, currency, product_id, psp_id, bucket_at)
+  index CREATE INDEX mrr_rollup_hourly_scope_bucket_idx ON billing.mrr_rollup_hourly USING btree (merchant_id, product_id, psp_id, bucket_at)
 
 table billing.notice_circuits
   column merchant_id uuid NOT NULL
@@ -3718,4 +3954,7 @@ function billing.sync_subscription_items_live_engine()
   $function$
 
 sequence billing.destructive_actions_admission_sequence_seq
+  bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807
+
+sequence billing.mrr_recompute_queue_id_seq
   bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807

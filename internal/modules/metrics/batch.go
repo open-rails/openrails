@@ -463,26 +463,57 @@ func (s *Service) runMRRGroup(ctx context.Context, mid uuid.UUID, schema string,
 	}
 	defer finishDeliver()
 
+	anyProjected := slices.ContainsFunc(runJobs, func(j *batchJob) bool { return canUseProjection(j.plan) })
+	catchUpReady := anyProjected && s.catchUpMRR(ctx, mid, g.asOf)
+
 	stopIdx := -1
 	var stopErr error
 	sent := 0
-	txErr := s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		sess := newMRRSession(tx, mid, g.asOf, del, hasDel, reg, true)
-		for i, j := range runJobs {
-			if err := ctx.Err(); err != nil {
-				stopIdx, stopErr = i, err
-				return err
+	var txErr error
+	usedSnapshot := false
+	if catchUpReady {
+		txErr = s.readSnapshotTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			consistent, chkErr := mrrhistory.IsProjectedSnapshotConsistent(ctx, tx, mid, g.asOf)
+			if chkErr != nil || !consistent {
+				return errProjectionStale
 			}
-			res, err := s.executeInSession(ctx, sess, j.plan)
-			if err != nil {
-				stopIdx, stopErr = i, err
-				return errMRRBatchAbort
+			usedSnapshot = true
+			sess := newMRRSession(tx, mid, g.asOf, del, hasDel, reg, true, true, false)
+			for i, j := range runJobs {
+				if err := ctx.Err(); err != nil {
+					stopIdx, stopErr = i, err
+					return err
+				}
+				res, err := s.executeInSession(ctx, sess, j.plan)
+				if err != nil {
+					stopIdx, stopErr = i, err
+					return errMRRBatchAbort
+				}
+				ready <- readyJob{job: j, res: res, k: runKs[i]}
+				sent = i + 1
 			}
-			ready <- readyJob{job: j, res: res, k: runKs[i]}
-			sent = i + 1
-		}
-		return sess.drop(ctx)
-	})
+			return nil
+		})
+	}
+	if !usedSnapshot {
+		txErr = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			sess := newMRRSession(tx, mid, g.asOf, del, hasDel, reg, true, false, true)
+			for i, j := range runJobs {
+				if err := ctx.Err(); err != nil {
+					stopIdx, stopErr = i, err
+					return err
+				}
+				res, err := s.executeInSession(ctx, sess, j.plan)
+				if err != nil {
+					stopIdx, stopErr = i, err
+					return errMRRBatchAbort
+				}
+				ready <- readyJob{job: j, res: res, k: runKs[i]}
+				sent = i + 1
+			}
+			return sess.drop(ctx)
+		})
+	}
 	finishDeliver()
 
 	tempUnavailable := errors.Is(stopErr, mrrhistory.ErrTempTableUnavailable) || errors.Is(txErr, mrrhistory.ErrTempTableUnavailable)
@@ -606,23 +637,50 @@ func (s *Service) runMRRGroup(ctx context.Context, mid uuid.UUID, schema string,
 				entry cutEntry
 				res   *Result
 			}
+			anyCutProjected := slices.ContainsFunc(cg.entries, func(e cutEntry) bool { return canUseProjection(e.plan) })
+			cutCatchUpReady := anyCutProjected && s.catchUpMRR(ctx, mid, cg.asOf)
 			var computed []computedCut
 			var cutErr error
-			_ = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				sess := newMRRSession(tx, mid, cg.asOf, delCut, hasDelCut, reg, true)
-				for _, e := range cg.entries {
-					if ctx.Err() != nil {
-						return ctx.Err()
+			usedCutSnapshot := false
+			if cutCatchUpReady {
+				_ = s.readSnapshotTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					consistent, chkErr := mrrhistory.IsProjectedSnapshotConsistent(ctx, tx, mid, cg.asOf)
+					if chkErr != nil || !consistent {
+						return errProjectionStale
 					}
-					res, err := s.executeInSession(ctx, sess, e.plan)
-					if err != nil {
-						cutErr = err
-						return errMRRBatchAbort
+					usedCutSnapshot = true
+					sess := newMRRSession(tx, mid, cg.asOf, delCut, hasDelCut, reg, true, true, false)
+					for _, e := range cg.entries {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						res, err := s.executeInSession(ctx, sess, e.plan)
+						if err != nil {
+							cutErr = err
+							return errMRRBatchAbort
+						}
+						computed = append(computed, computedCut{entry: e, res: res})
 					}
-					computed = append(computed, computedCut{entry: e, res: res})
-				}
-				return sess.drop(ctx)
-			})
+					return nil
+				})
+			}
+			if !usedCutSnapshot {
+				_ = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					sess := newMRRSession(tx, mid, cg.asOf, delCut, hasDelCut, reg, true, false, true)
+					for _, e := range cg.entries {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						res, err := s.executeInSession(ctx, sess, e.plan)
+						if err != nil {
+							cutErr = err
+							return errMRRBatchAbort
+						}
+						computed = append(computed, computedCut{entry: e, res: res})
+					}
+					return sess.drop(ctx)
+				})
+			}
 			if errors.Is(cutErr, mrrhistory.ErrTempTableUnavailable) {
 				tempUnavailable = true
 			}

@@ -82,6 +82,10 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 // burns are the usage the depletion measure reads, del the customers
 // delinquent at the plan's instant that at-risk MRR and members read.
 func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) ([]stmt, error) {
+	return compileRawWithProjection(plan, merchantID, burns, del, false)
+}
+
+func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet, projected bool) ([]stmt, error) {
 	// Group leaf components by family, preserving first-seen order. Snapshot
 	// leaves with different edge semantics (period-start components like churn's
 	// denominator) get their own statement.
@@ -116,12 +120,27 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 		spec := families[fam]
 		var st stmt
 		var err error
+		usedLayer3 := false
 		switch spec.Kind {
 		case "flow":
 			if k.prior {
 				st, err = compilePriorFlow(plan, merchantID, fam, spec, leaves)
-			} else if fam == FamMRRFlows && byProducts(plan) {
-				st, err = compileLineFlow(plan, merchantID, fam, spec, leaves)
+			} else if fam == FamMRRFlows {
+				if projected {
+					if rst, ok, rerr := compileMRRFlowsRollup(plan, merchantID, leaves); rerr != nil {
+						err = rerr
+					} else if ok {
+						st = rst
+						usedLayer3 = true
+					}
+				}
+				if !usedLayer3 && err == nil {
+					if byProducts(plan) {
+						st, err = compileLineFlow(plan, merchantID, fam, spec, leaves)
+					} else {
+						st, err = compileFlow(plan, merchantID, fam, spec, leaves)
+					}
+				}
 			} else {
 				st, err = compileFlow(plan, merchantID, fam, spec, leaves)
 			}
@@ -138,6 +157,20 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 			}
 			st, err = compileFlow(plan, merchantID, fam, spec, leaves)
 		case "mrr":
+			if projected {
+				mrr, ok, merr := compileMRRRollup(plan, merchantID, leaves)
+				if merr != nil {
+					return nil, merr
+				}
+				if ok {
+					for i := range mrr {
+						mrr[i].atEnd = plan.HasTime && !k.periodStart
+						mrr[i].usesLog = false
+					}
+					stmts = append(stmts, mrr...)
+					continue
+				}
+			}
 			mrr, merr := compileMRR(plan, merchantID, leaves)
 			if merr != nil {
 				return nil, merr
@@ -149,7 +182,17 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 			stmts = append(stmts, mrr...)
 			continue
 		case "mrr_base":
-			st, err = compileMRRBase(plan, merchantID, leaves)
+			if projected {
+				if rst, ok, rerr := compileMRRBaseRollup(plan, merchantID, leaves); rerr != nil {
+					err = rerr
+				} else if ok {
+					st = rst
+					usedLayer3 = true
+				}
+			}
+			if !usedLayer3 && err == nil {
+				st, err = compileMRRBase(plan, merchantID, leaves)
+			}
 		case "expansion":
 			st, err = compileExpansion(plan, merchantID, leaves)
 		case "plan_moves":
@@ -159,7 +202,17 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 		case "scheduled":
 			st, err = compileScheduled(plan, merchantID, leaves)
 		case "cohort":
-			st, err = compileCohort(plan, merchantID, leaves)
+			if projected {
+				if rst, ok, rerr := compileCohortRollup(plan, merchantID, leaves); rerr != nil {
+					err = rerr
+				} else if ok {
+					st = rst
+					usedLayer3 = true
+				}
+			}
+			if !usedLayer3 && err == nil {
+				st, err = compileCohort(plan, merchantID, leaves)
+			}
 		case "trailing":
 			st, err = compileTrailing(plan, merchantID, leaves, k.prior)
 		case "committed":
@@ -185,7 +238,7 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 			return nil, err
 		}
 		st.atEnd = plan.HasTime && !k.periodStart && edgeKinds[spec.Kind]
-		if logFamilies[fam] {
+		if logFamilies[fam] && !usedLayer3 {
 			st.usesLog = true
 		}
 		stmts = append(stmts, st)
@@ -198,6 +251,37 @@ var logFamilies = map[Family]bool{
 	FamMRR: true, FamMRRFlows: true, FamMRRBase: true, FamExpansion: true, FamPlanMoves: true, FamEntries: true,
 	FamMRRTrailing: true, FamScheduled: true, FamCommitted: true, FamUnconfirmed: true, FamCohort: true, FamCancellations: true,
 	FamRisk: true, FamRiskMoves: true, FamRenewalsDue: true, FamForecast: true,
+}
+
+// projectedFamilies are the MRR families served from persisted Layer-3 rollups
+// or Layer-2 tables when a merchant's projection is caught up. Non-projected
+// families (FamRisk, FamRiskMoves, FamScheduled, FamRenewalsDue, FamForecast)
+// need live mrr_rk/mrr_now state and skip projection checks completely.
+var projectedFamilies = map[Family]bool{
+	FamMRR: true, FamMRRFlows: true, FamMRRBase: true, FamExpansion: true, FamPlanMoves: true, FamEntries: true,
+	FamMRRTrailing: true, FamCommitted: true, FamUnconfirmed: true, FamCohort: true, FamCancellations: true,
+}
+
+// canUseProjection reports whether plan references at least one MRR family
+// backed by persisted Layer-2/Layer-3 tables.
+func canUseProjection(plan *Plan) bool {
+	for _, m := range plan.Measures {
+		for _, leaf := range m.components() {
+			if projectedFamilies[leaf.Family] {
+				return true
+			}
+		}
+		if plan.Compare != "" && !plan.HasTime && m.Change != "" {
+			if c := measureByName[m.Change]; c != nil {
+				for _, leaf := range c.components() {
+					if projectedFamilies[leaf.Family] {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // onLog is st after the CTEs reading the merchant's MRR log by asOf: one
