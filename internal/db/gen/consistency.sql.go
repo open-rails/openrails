@@ -191,48 +191,72 @@ func (q *Queries) ConDuplicateOwnershipGrants(ctx context.Context, arg ConDuplic
 
 const conDuplicateSubscriptions = `-- name: ConDuplicateSubscriptions :many
 WITH scope AS (
-    SELECT c.id AS customer_id FROM billing.customers c
-    WHERE c.merchant_id = $1::uuid
-      AND ($3::uuid IS NULL OR c.id = $3::uuid)
+    SELECT $2::uuid AS customer_id
+    WHERE $2::uuid IS NOT NULL
     UNION
     SELECT o.customer_id FROM billing.notifier_contacts me
     JOIN billing.notifier_contacts o ON o.merchant_id = me.merchant_id AND lower(o.email) = lower(me.email)
-    WHERE me.merchant_id = $1::uuid AND me.customer_id = $3::uuid AND me.email IS NOT NULL
-), live AS (
+    WHERE me.merchant_id = $1::uuid AND me.customer_id = $2::uuid AND me.email IS NOT NULL
+), live AS MATERIALIZED (
     SELECT s.id, s.customer_id, s.product_id, s.tier_group, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
            CASE WHEN s.terms_price_id = s.price_id THEN s.terms_amount END AS provider_amount, CASE WHEN s.terms_price_id = s.price_id THEN s.terms_currency END AS provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.email), '') AS email,
-           COALESCE((SELECT p.entitlements FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id), '{}')::text[] AS entitlements
+           COALESCE(p.entitlements, '{}')::text[] AS entitlements
     FROM billing.subscriptions s
-    JOIN scope ON scope.customer_id = s.customer_id
+    LEFT JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
     LEFT JOIN billing.notifier_contacts cc ON cc.merchant_id = s.merchant_id AND cc.customer_id = s.customer_id
     WHERE s.merchant_id = $1::uuid AND s.deleted_at IS NULL
       AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.canceled_at IS NULL
+      AND ($2::uuid IS NULL OR s.customer_id IN (SELECT customer_id FROM scope))
       AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
                       AND r.reasons && '{import,resolve_schedule,roster}')
+), multi_cust AS MATERIALIZED (
+    SELECT x.id, x.customer_id, x.product_id, x.tier_group, x.entitlements
+    FROM (SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.entitlements,
+                 count(*) OVER (PARTITION BY l.customer_id) AS cnt
+          FROM live l) x
+    WHERE x.cnt > 1
+), multi_email AS MATERIALIZED (
+    SELECT x.id, x.email, x.product_id, x.tier_group, x.entitlements
+    FROM (SELECT l.id, l.email, l.product_id, l.tier_group, l.entitlements,
+                 count(*) OVER (PARTITION BY l.email) AS cnt
+          FROM live l
+          WHERE l.email <> '') x
+    WHERE x.cnt > 1
+), dup_ids AS (
+    SELECT l.id
+    FROM multi_cust l
+    JOIN multi_cust o ON o.customer_id = l.customer_id AND o.id <> l.id
+    WHERE o.product_id = l.product_id OR o.tier_group = l.tier_group OR o.entitlements && l.entitlements
+    UNION
+    SELECT l.id
+    FROM multi_email l
+    JOIN multi_email o ON o.email = l.email AND o.id <> l.id
+    WHERE o.product_id = l.product_id OR o.tier_group = l.tier_group OR o.entitlements && l.entitlements
+), matched AS (
+    SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.psp_id, l.rail, l.rail_subscription_id, l.status, l.price_id,
+           l.provider_amount, l.provider_currency, l.started_at, l.email, l.entitlements, p.key AS product_key
+    FROM live l
+    JOIN dup_ids d ON d.id = l.id
+    JOIN billing.products p ON p.merchant_id = $1::uuid AND p.id = l.product_id
+    ORDER BY l.started_at, l.id
+    LIMIT $3::int
 )
-SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.psp_id, l.rail, l.rail_subscription_id, l.status, l.price_id,
-       l.provider_amount, l.provider_currency, l.started_at::timestamptz AS started_at, l.email, l.entitlements, p.key AS product_key,
+SELECT m.id, m.customer_id, m.product_id, m.tier_group, m.psp_id, m.rail, m.rail_subscription_id, m.status, m.price_id,
+       m.provider_amount, m.provider_currency, m.started_at::timestamptz AS started_at, m.email, m.entitlements, m.product_key,
        COALESCE(lc.last_charge_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS last_charge_at
-FROM live l
-JOIN billing.products p ON p.merchant_id = $1::uuid AND p.id = l.product_id
+FROM matched m
 LEFT JOIN LATERAL (
-    SELECT pay.occurred_at AS last_charge_at FROM billing.payments pay
-    WHERE pay.merchant_id = $1::uuid AND pay.subscription_id = l.id AND pay.amount > 0
+    SELECT max(pay.occurred_at) AS last_charge_at FROM billing.payments pay
+    WHERE pay.merchant_id = $1::uuid AND pay.subscription_id = m.id AND pay.amount > 0
       AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL
-    ORDER BY pay.occurred_at DESC LIMIT 1
 ) lc ON true
-WHERE EXISTS (
-    SELECT 1 FROM live o
-    WHERE o.id <> l.id AND (o.customer_id = l.customer_id OR (l.email <> '' AND o.email = l.email))
-      AND (o.product_id = l.product_id OR o.tier_group = l.tier_group OR o.entitlements && l.entitlements))
-ORDER BY l.started_at, l.id
-LIMIT $2::int
+ORDER BY m.started_at, m.id
 `
 
 type ConDuplicateSubscriptionsParams struct {
 	MerchantID uuid.UUID
-	RowLimit   int32
 	CustomerID *uuid.UUID
+	RowLimit   int32
 }
 
 type ConDuplicateSubscriptionsRow struct {
@@ -265,7 +289,7 @@ type ConDuplicateSubscriptionsRow struct {
 // Earliest begun first; a subscription never charged has the zero instant as
 // its last charge.
 func (q *Queries) ConDuplicateSubscriptions(ctx context.Context, arg ConDuplicateSubscriptionsParams) ([]ConDuplicateSubscriptionsRow, error) {
-	rows, err := q.db.Query(ctx, conDuplicateSubscriptions, arg.MerchantID, arg.RowLimit, arg.CustomerID)
+	rows, err := q.db.Query(ctx, conDuplicateSubscriptions, arg.MerchantID, arg.CustomerID, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}

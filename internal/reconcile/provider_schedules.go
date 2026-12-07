@@ -139,14 +139,14 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 	causes := scheduleCauses{}
 	now := w.now()
 	failed := failures.New("schedules")
-	for after := ""; ; {
-		page, err := q.ListUnresolvedScheduleSubscriptions(ctx, gen.ListUnresolvedScheduleSubscriptionsParams{MerchantID: mid.UUID(), After: after, PspID: psp, RowLimit: unresolvedSchedulePage})
+	for after := uuid.Nil; ; {
+		page, err := q.ListUnresolvedScheduleSubscriptions(ctx, gen.ListUnresolvedScheduleSubscriptionsParams{MerchantID: mid.UUID(), AfterID: after, PspID: psp, RowLimit: unresolvedSchedulePage})
 		if err != nil {
 			return res, fmt.Errorf("list unresolved schedules: %w", err)
 		}
 		var accepted []acceptedSchedule
 		for _, row := range page {
-			after = row.Key
+			after = row.SubscriptionID
 			sub, err := repo.GetByID(ctx, row.SubscriptionID)
 			if err != nil {
 				return res, fmt.Errorf("load %s: %w", billing.SubscriptionID(row.SubscriptionID), err)

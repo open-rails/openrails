@@ -38,7 +38,8 @@ const getDashboardProfile = `-- name: GetDashboardProfile :one
 SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_id = $1::uuid)::boolean AS has_subscriptions,
     EXISTS (SELECT 1 FROM billing.payments WHERE payments.merchant_id = $1::uuid AND payments.rail IN ('nmi', 'ccbill', 'stripe'))::boolean AS has_card_payments,
     (EXISTS (SELECT 1 FROM billing.usage_accounts WHERE usage_accounts.merchant_id = $1::uuid AND usage_accounts.post_due_at IS NOT NULL)
-     OR EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = $1::uuid AND invoices.origin = 'usage'))::boolean AS has_usage,
+     OR EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = $1::uuid AND invoices.origin = 'usage' AND invoices.reopens_payment_id IS NULL)
+     OR EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = $1::uuid AND invoices.origin = 'usage' AND invoices.reopens_payment_id IS NOT NULL))::boolean AS has_usage,
     EXISTS (SELECT 1 FROM billing.wallet_grants WHERE wallet_grants.merchant_id = $1::uuid AND funding_source IN ('purchase', 'recurring'))::boolean AS has_credits,
     EXISTS (SELECT 1 FROM billing.checkout_sessions WHERE checkout_sessions.merchant_id = $1::uuid AND status <> 'draft')::boolean AS has_checkouts,
     ((SELECT count(DISTINCT (p.product_id, r.key)) FROM billing.prices p

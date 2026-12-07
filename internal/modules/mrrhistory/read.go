@@ -686,6 +686,18 @@ func CaseSQL(from, where, at string) string {
 // without a pending change (merchant_id, subscription_id, subscription_item_id,
 // customer_id, currency, product_id, effective_at, amount).
 func ScheduledItemChangesSQL(nowItems, merchant string) string {
+	return ScheduledItemChangesForSQL(nowItems, merchant, "")
+}
+
+// ScheduledItemChangesForSQL is ScheduledItemChangesSQL scoped to subIDs (a
+// uuid[] SQL expression) when non-empty, avoiding merchant-wide scans of
+// pending items and live price migrations on paged reads.
+func ScheduledItemChangesForSQL(nowItems, merchant, subIDs string) string {
+	itemScope, subScope := "", ""
+	if subIDs != "" {
+		itemScope = " AND i.subscription_id = ANY(" + subIDs + ")"
+		subScope = " AND s.id = ANY(" + subIDs + ")"
+	}
 	return `(SELECT x.merchant_id, x.subscription_id, x.subscription_item_id, x.customer_id, x.currency, x.product_id, x.effective_at, x.target - x.mrr AS amount
   FROM (SELECT ni.merchant_id, ni.subscription_id, ni.subscription_item_id, ni.customer_id, ni.currency, ni.product_id, ni.mrr,
                greatest(s.current_period_ends_at, i.pending_effective_at) AS effective_at,
@@ -696,18 +708,20 @@ func ScheduledItemChangesSQL(nowItems, merchant string) string {
         JOIN ` + nowItems + ` ni ON ni.subscription_id = i.subscription_id AND ni.subscription_item_id = i.id
         LEFT JOIN billing.prices p ON p.merchant_id = i.merchant_id AND p.id = COALESCE(i.pending_price_id, i.price_id)
         LEFT JOIN LATERAL ` + PriceCycleSQL("p") + ` cy ON p.id IS NOT NULL
-        WHERE i.merchant_id = ` + merchant + ` AND i.removed_at IS NULL AND i.pending_effective_at IS NOT NULL
+        WHERE i.merchant_id = ` + merchant + itemScope + ` AND i.removed_at IS NULL AND i.pending_effective_at IS NOT NULL
           AND ni.mrr > 0 AND ni.ends_at IS NULL AND (i.pending_remove OR p.currency = ni.currency)
         UNION ALL
         SELECT ni.merchant_id, ni.subscription_id, ni.subscription_item_id, ni.customer_id, ni.currency, ni.product_id, ni.mrr,
-               greatest(s.current_period_ends_at, mv.effective_at) AS effective_at,
-               least(mv.unit_mrr::numeric * mv.quantity, 1000000000000000)::bigint AS target
-        FROM ` + MigrationMovesSQL(merchant) + ` mv
-        JOIN billing.subscriptions s ON s.merchant_id = ` + merchant + ` AND s.id = mv.subscription_id
+               greatest(s.current_period_ends_at, greatest(g.effective_at, g.notice_ends_at)) AS effective_at,
+               least(g.unit_mrr::numeric * (CASE WHEN tp.quantity IS NULL THEN 1 ELSE greatest(COALESCE(s.quantity, (tp.quantity->>'min')::integer), 1) END), 1000000000000000)::bigint AS target
+        FROM billing.price_migrations g
+        JOIN billing.prices sp ON sp.merchant_id = g.merchant_id
+        JOIN billing.prices tp ON tp.merchant_id = g.merchant_id AND tp.id = g.to_price_id
+        JOIN billing.subscriptions s ON s.merchant_id = sp.merchant_id AND s.price_id = sp.id
         JOIN billing.subscription_items i ON i.merchant_id = s.merchant_id AND i.subscription_id = s.id AND i.is_primary AND i.removed_at IS NULL AND i.pending_effective_at IS NULL
         JOIN ` + nowItems + ` ni ON ni.subscription_id = i.subscription_id AND ni.subscription_item_id = i.id
-        JOIN billing.prices p ON p.merchant_id = ` + merchant + ` AND p.id = mv.price_id
-        WHERE ni.mrr > 0 AND ni.ends_at IS NULL AND p.currency = ni.currency) x
+        WHERE g.merchant_id = ` + merchant + subScope + ` AND ` + migrationMovePending + `
+          AND ni.mrr > 0 AND ni.ends_at IS NULL AND tp.currency = ni.currency) x
   WHERE x.target <> x.mrr)`
 }
 
@@ -715,11 +729,17 @@ func ScheduledItemChangesSQL(nowItems, merchant string) string {
 // aggregated over all live items of nowItems (NowItemsSQL's rows)
 // (subscription_id, customer_id, currency, product_id, effective_at, amount).
 func ScheduledChangesSQL(nowItems, merchant string) string {
+	return ScheduledChangesForSQL(nowItems, merchant, "")
+}
+
+// ScheduledChangesForSQL is ScheduledChangesSQL scoped to subIDs (a uuid[] SQL
+// expression) when non-empty.
+func ScheduledChangesForSQL(nowItems, merchant, subIDs string) string {
 	return `(SELECT c.subscription_id, c.customer_id, c.currency,
        (array_agg(c.product_id ORDER BY abs(c.amount) DESC, c.subscription_item_id))[1] AS product_id,
        min(c.effective_at) AS effective_at,
        sum(c.amount)::bigint AS amount
-  FROM ` + ScheduledItemChangesSQL(nowItems, merchant) + ` c
+  FROM ` + ScheduledItemChangesForSQL(nowItems, merchant, subIDs) + ` c
   GROUP BY c.subscription_id, c.customer_id, c.currency
   HAVING sum(c.amount) <> 0)`
 }

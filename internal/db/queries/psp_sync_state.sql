@@ -140,21 +140,32 @@ RETURNING *;
 -- awaiting it, and, while it is stale, its active ones whose renewal came due,
 -- at their level (neither has a cancel open).
 -- name: ListPSPAwaiting :many
-SELECT s.psp_id, m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS mrr
-FROM billing.subscriptions s
-JOIN (SELECT x.subscription_id,
-             (array_agg(x.currency ORDER BY (x.mrr > 0) DESC, x.subscription_item_id))[1] AS currency,
-             sum(x.mrr)::bigint AS mrr
-      FROM (SELECT DISTINCT ON (l.subscription_id, l.subscription_item_id) l.subscription_id, l.subscription_item_id, l.currency, l.mrr
-            FROM billing.mrr_log l WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.kind = 'level'
-            ORDER BY l.subscription_id, l.subscription_item_id, l.occurred_at DESC, l.id DESC) x
-      GROUP BY x.subscription_id) m ON m.subscription_id = s.id
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND m.mrr > 0
-  AND ((s.status = 'unverified' AND s.unverified_reason = 'awaiting_provider')
-       OR (s.status = 'active' AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
-           AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)))
-GROUP BY s.psp_id, m.currency
-ORDER BY s.psp_id, m.currency;
+WITH awaiting AS MATERIALIZED (
+    SELECT s.id, s.psp_id
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine'
+      AND ((s.status = 'unverified' AND s.unverified_reason = 'awaiting_provider')
+           OR (s.status = 'active' AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
+               AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)))
+), levels AS (
+    SELECT DISTINCT ON (l.subscription_id, l.subscription_item_id)
+           a.psp_id, l.subscription_id, l.subscription_item_id, l.currency, l.mrr
+    FROM awaiting a
+    JOIN billing.mrr_log l
+      ON l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.subscription_id = a.id AND l.kind = 'level'
+    ORDER BY l.subscription_id, l.subscription_item_id, l.occurred_at DESC, l.id DESC
+), sub_mrr AS (
+    SELECT lv.psp_id,
+           (array_agg(lv.currency ORDER BY (lv.mrr > 0) DESC, lv.subscription_item_id))[1] AS currency,
+           sum(lv.mrr)::bigint AS mrr
+    FROM levels lv
+    GROUP BY lv.psp_id, lv.subscription_id
+    HAVING sum(lv.mrr) > 0
+)
+SELECT sm.psp_id, sm.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(sm.mrr), 0)::bigint AS mrr
+FROM sub_mrr sm
+GROUP BY sm.psp_id, sm.currency
+ORDER BY sm.psp_id, sm.currency;
 
 -- What OpenRails knows of a PSP's record: complete through now with no stale
 -- episode, else through its latest evidence, when it has any.

@@ -1010,7 +1010,7 @@ func (q *Queries) ListUnresolvedReceipts(ctx context.Context, arg ListUnresolved
 }
 
 const listUnresolvedScheduleSubscriptions = `-- name: ListUnresolvedScheduleSubscriptions :many
-SELECT COALESCE(f.incident_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS incident_id, ('subscription:' || s.id::text)::text AS key, s.id AS subscription_id
+SELECT COALESCE(f.incident_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS incident_id, s.id AS subscription_id
 FROM billing.subscriptions s
 LEFT JOIN LATERAL (SELECT i.incident_id FROM billing.incident_items i JOIN billing.incidents n ON n.id = i.incident_id
     WHERE i.merchant_id = s.merchant_id AND i.type = 'subscription.terms' AND i.key = 'subscription:' || s.id::text
@@ -1019,33 +1019,32 @@ WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.deleted_at IS NULL
   AND s.rail IN ('nmi', 'ccbill') AND s.collection_policy <> 'engine' AND s.price_id IS NOT NULL AND s.rail_subscription_id IS NOT NULL
   AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
   AND s.terms_source IS NULL
-  AND 'subscription:' || s.id::text > $3::text
-ORDER BY 2
+  AND s.id > $3::uuid
+ORDER BY s.id
 LIMIT $4::int
 `
 
 type ListUnresolvedScheduleSubscriptionsParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
-	After      string
+	AfterID    uuid.UUID
 	RowLimit   int32
 }
 
 type ListUnresolvedScheduleSubscriptionsRow struct {
 	IncidentID     uuid.UUID
-	Key            string
 	SubscriptionID uuid.UUID
 }
 
 // The PSP's live provider schedules with no accepted terms: each landed
 // without them (an import, an adoption) or whose terms a read did not prove
 // (its incident while the subscription is an open item of an unproven
-// subscription.terms incident, else the nil id); keyset paged by key.
+// subscription.terms incident, else the nil id); keyset paged by id.
 func (q *Queries) ListUnresolvedScheduleSubscriptions(ctx context.Context, arg ListUnresolvedScheduleSubscriptionsParams) ([]ListUnresolvedScheduleSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listUnresolvedScheduleSubscriptions,
 		arg.MerchantID,
 		arg.PspID,
-		arg.After,
+		arg.AfterID,
 		arg.RowLimit,
 	)
 	if err != nil {
@@ -1055,7 +1054,7 @@ func (q *Queries) ListUnresolvedScheduleSubscriptions(ctx context.Context, arg L
 	var items []ListUnresolvedScheduleSubscriptionsRow
 	for rows.Next() {
 		var i ListUnresolvedScheduleSubscriptionsRow
-		if err := rows.Scan(&i.IncidentID, &i.Key, &i.SubscriptionID); err != nil {
+		if err := rows.Scan(&i.IncidentID, &i.SubscriptionID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
