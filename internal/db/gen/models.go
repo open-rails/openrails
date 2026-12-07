@@ -2061,7 +2061,7 @@ type BillingSubscriptionChange struct {
 	Decision   *string
 	FromStatus *string
 	ToStatus   *string
-	// The subscription's cancel_type at transition time (meaningful for to_status=canceled).
+	// The subscription's cancel_type at transition time (meaningful for to_status=canceled); on a move to unverified by a held provider cancel notice (decision notice_disputed), the kind that notice stated, with its reason in reason, kept for the end the provider's read confirms.
 	CancelType              *string
 	FromCurrentPeriodEndsAt *time.Time
 	ToCurrentPeriodEndsAt   *time.Time

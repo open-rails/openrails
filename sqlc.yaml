@@ -31,6 +31,7 @@ sql:
       - "internal/migrate/postgres/0026_shipping_rates_and_calculator.up.sql"
       - "internal/migrate/postgres/0027_checkout_shipping_and_prelogin.up.sql"
       - "internal/migrate/postgres/0028_merchant_customer_account_mode.up.sql"
+      - "internal/migrate/postgres/0029_subscription_change_reactivation.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

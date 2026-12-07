@@ -117,14 +117,14 @@ INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, occurred_at, decision, from_status, to_status, cancel_type,
      from_current_period_ends_at, to_current_period_ends_at, from_payment_method_id, to_payment_method_id,
      from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id,
-     from_price_id, to_price_id, price_migration_id)
+     from_price_id, to_price_id, price_migration_id, reason)
 VALUES ($1::uuid, $2::uuid, $3::text, $4::timestamptz,
         $5::text, $6::text, $7::text, $8::text,
         $9::timestamptz, $10::timestamptz,
         $11::uuid, $12::uuid,
         $13::timestamptz, $14::timestamptz,
         $15::text, $16::text, $17::text, $18::uuid,
-        $19::uuid, $20::uuid, $21::uuid)
+        $19::uuid, $20::uuid, $21::uuid, $22::text)
 `
 
 type InsertSubscriptionChangeParams struct {
@@ -149,6 +149,7 @@ type InsertSubscriptionChangeParams struct {
 	FromPriceID             *uuid.UUID
 	ToPriceID               *uuid.UUID
 	PriceMigrationID        *uuid.UUID
+	Reason                  *string
 }
 
 func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscriptionChangeParams) error {
@@ -174,8 +175,36 @@ func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscr
 		arg.FromPriceID,
 		arg.ToPriceID,
 		arg.PriceMigrationID,
+		arg.Reason,
 	)
 	return err
+}
+
+const latestStatusChange = `-- name: LatestStatusChange :one
+SELECT decision, cancel_type, reason FROM billing.subscription_changes
+WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid AND kind = 'status'
+ORDER BY occurred_at DESC, id DESC
+LIMIT 1
+`
+
+type LatestStatusChangeParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+type LatestStatusChangeRow struct {
+	Decision   *string
+	CancelType *string
+	Reason     *string
+}
+
+// The subscription's latest status change: its decision, and the cancel kind
+// and reason a held provider notice stated on it.
+func (q *Queries) LatestStatusChange(ctx context.Context, arg LatestStatusChangeParams) (LatestStatusChangeRow, error) {
+	row := q.db.QueryRow(ctx, latestStatusChange, arg.MerchantID, arg.SubscriptionID)
+	var i LatestStatusChangeRow
+	err := row.Scan(&i.Decision, &i.CancelType, &i.Reason)
+	return i, err
 }
 
 const listPendingImportEnds = `-- name: ListPendingImportEnds :many
@@ -390,6 +419,35 @@ func (q *Queries) ReleaseInactiveDefaults(ctx context.Context, arg ReleaseInacti
 		return nil, err
 	}
 	return items, nil
+}
+
+const subscriptionDecidedAfter = `-- name: SubscriptionDecidedAfter :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscription_changes
+    WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+      AND decision = ANY($3::text[]) AND occurred_at > $4::timestamptz
+)
+`
+
+type SubscriptionDecidedAfterParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	Decisions      []string
+	After          time.Time
+}
+
+// Whether the subscription's change log holds a change of one of decisions
+// recorded after after.
+func (q *Queries) SubscriptionDecidedAfter(ctx context.Context, arg SubscriptionDecidedAfterParams) (bool, error) {
+	row := q.db.QueryRow(ctx, subscriptionDecidedAfter,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.Decisions,
+		arg.After,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const trackSubscriptionUnverified = `-- name: TrackSubscriptionUnverified :execrows

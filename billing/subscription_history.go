@@ -105,7 +105,9 @@ type SubscriptionHistoryAttribution struct {
 // read's). Kind price_migration_blocked is a price migration's move that
 // cannot be made: PriceMigrationID names it, From.PriceID is the price kept
 // and Decision why. Kind pending_change sets (To.PriceID) or clears the
-// scheduled change, Decision scheduled, canceled or applied. A null card selection means following the default; default_card
+// scheduled change, Decision scheduled, canceled or applied. Kind
+// reactivation is a provider reactivating a subscription OpenRails held live,
+// Decision its notice. A null card selection means following the default; default_card
 // describes that default's change, not confirmation that an external schedule
 // has applied it.
 type SubscriptionHistoryChange struct {

@@ -29,6 +29,7 @@ migration 0025_drop_webhook_endpoints_contract.up.sql sha256:08d53d7d9dd145916c0
 migration 0026_shipping_rates_and_calculator.up.sql sha256:d2dc9e5ad1f4dd93f0e92e990f7d1d900b508b231d97724b9c989ecd3ad2d13e
 migration 0027_checkout_shipping_and_prelogin.up.sql sha256:9ed7850402e63288bae9301db5e5398b60d2eb2fae63b3a6ed87046e9cd6d82a
 migration 0028_merchant_customer_account_mode.up.sql sha256:2e4a25723ec2cffac1ad978c393c7fdbbbfada57ad98bc053fac963d80014e70
+migration 0029_subscription_change_reactivation.up.sql sha256:e6489eb71ce4acfe391adf82868eab981f050d9a222ef4d05e0fde84ed42b7e6
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2872,12 +2873,13 @@ table billing.subscription_changes
   constraint subscription_changes_from_price_id_fkey FOREIGN KEY (merchant_id, from_price_id) REFERENCES billing.prices(merchant_id, id) ON DELETE RESTRICT
   constraint subscription_changes_from_status_check CHECK ((from_status = ANY (ARRAY['pending'::text, 'active'::text, 'past_due'::text, 'awaiting_method'::text, 'canceled'::text, 'unverified'::text])))
   constraint subscription_changes_item_kind_check CHECK (((kind <> ALL (ARRAY['item_added'::text, 'item_updated'::text, 'item_removed'::text])) OR (subscription_item_id IS NOT NULL)))
-  constraint subscription_changes_kind_check CHECK ((kind = ANY (ARRAY['status'::text, 'card_selection'::text, 'default_card'::text, 'access'::text, 'price'::text, 'renewal_missed'::text, 'terms'::text, 'price_migration_blocked'::text, 'pending_change'::text, 'item_added'::text, 'item_updated'::text, 'item_removed'::text])))
+  constraint subscription_changes_kind_check CHECK ((kind = ANY (ARRAY['status'::text, 'card_selection'::text, 'default_card'::text, 'access'::text, 'price'::text, 'renewal_missed'::text, 'terms'::text, 'price_migration_blocked'::text, 'pending_change'::text, 'item_added'::text, 'item_updated'::text, 'item_removed'::text, 'reactivation'::text])))
   constraint subscription_changes_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint subscription_changes_pkey PRIMARY KEY (merchant_id, id)
   constraint subscription_changes_price_check CHECK (( CASE WHEN (kind = ANY (ARRAY['price'::text, 'item_added'::text])) THEN (to_price_id IS NOT NULL) WHEN (kind = 'item_updated'::text) THEN true WHEN (kind = 'pending_change'::text) THEN (((subscription_item_id IS NULL) AND ((to_due_at IS NOT NULL) = (to_price_id IS NOT NULL))) OR ((subscription_item_id IS NOT NULL) AND ((to_price_id IS NULL) OR (to_due_at IS NOT NULL)))) ELSE (to_price_id IS NULL) END AND ((price_migration_id IS NULL) OR (kind = ANY (ARRAY['price'::text, 'price_migration_blocked'::text])))))
   constraint subscription_changes_price_migration_blocked_check CHECK (((kind <> 'price_migration_blocked'::text) OR ((price_migration_id IS NOT NULL) AND (from_price_id IS NOT NULL) AND (decision = ANY (ARRAY['rail_requires_user_action'::text, 'target_price_missing_rail_config'::text, 'rail_push_failed'::text, 'price_change_currency_mismatch'::text, 'price_change_target_archived'::text, 'calendar_change_unsupported'::text, 'nmi_interval_mismatch'::text, 'nmi_amount_not_cent_representable'::text, 'nmi_named_plan'::text, 'nmi_plan_payments_unknown'::text, 'nmi_schedule_missing'::text])))))
   constraint subscription_changes_price_migration_id_fkey FOREIGN KEY (merchant_id, price_migration_id) REFERENCES billing.price_migrations(merchant_id, id) ON DELETE RESTRICT
+  constraint subscription_changes_reactivation_check CHECK (((kind <> 'reactivation'::text) OR (decision IS NOT NULL)))
   constraint subscription_changes_real_transition_check CHECK (((kind <> 'status'::text) OR (from_status IS DISTINCT FROM to_status) OR (from_current_period_ends_at IS DISTINCT FROM to_current_period_ends_at) OR (decision = ANY (ARRAY['cancel'::text, 'resume'::text, 'reinstate'::text])) OR (cancel_type IS NOT NULL)))
   constraint subscription_changes_reason_check CHECK ((reason <> ''::text))
   constraint subscription_changes_renewal_missed_check CHECK (((kind <> 'renewal_missed'::text) OR ((from_current_period_ends_at IS NOT NULL) AND (decision = ANY (ARRAY['provider_skipped'::text, 'provider_stalled'::text, 'provider_reversed'::text, 'provider_unrecorded'::text, 'schedule_gone'::text])))))
