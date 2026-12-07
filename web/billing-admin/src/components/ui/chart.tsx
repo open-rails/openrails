@@ -276,9 +276,11 @@ function ChartLegendContent({
   payload,
   verticalAlign = "bottom",
   nameKey,
+  swatchFillOpacity,
 }: React.ComponentProps<"div"> & {
   hideIcon?: boolean
   nameKey?: string
+  swatchFillOpacity?: number
 } & RechartsPrimitive.DefaultLegendContentProps) {
   const { config } = useChart()
 
@@ -309,8 +311,24 @@ function ChartLegendContent({
             >
               {itemConfig?.icon && !hideIcon ? (
                 <itemConfig.icon />
+              ) : swatchFillOpacity !== undefined ? (
+                <span
+                  aria-hidden
+                  data-legend-swatch="area"
+                  className="relative h-2.5 w-2.5 shrink-0 overflow-hidden rounded-[2px] border-[1.5px] border-solid"
+                  style={{ borderColor: item.color }}
+                >
+                  <span
+                    className="absolute inset-0"
+                    style={{
+                      backgroundColor: item.color,
+                      opacity: swatchFillOpacity,
+                    }}
+                  />
+                </span>
               ) : (
                 <div
+                  data-legend-swatch="solid"
                   className="h-2 w-2 shrink-0 rounded-[2px]"
                   style={{
                     backgroundColor: item.color,

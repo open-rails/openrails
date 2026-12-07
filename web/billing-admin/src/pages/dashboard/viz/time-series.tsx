@@ -53,6 +53,11 @@ import {
 
 type NetSeries = PivotSeries & { parts: PivotSeries[] }
 
+// Shared fill opacity for stacked area bands, legend swatches, and tooltip
+// swatches so every band (including Unknown grey) visually matches its key in
+// both light and dark modes.
+export const AREA_FILL_OPACITY = 0.55
+
 function buildThresholds(
   data: Pivoted["data"],
   series: PivotSeries[],
@@ -387,17 +392,26 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
       />
     </>
   )
+  const areaSwatchOpacity = viz === "area" ? AREA_FILL_OPACITY : undefined
   const tooltip = (
     <ChartTooltip
       content={
-        <MetricTooltip series={nets.length ? [...series, ...nets] : series} />
+        <MetricTooltip
+          series={nets.length ? [...series, ...nets] : series}
+          swatchFillOpacity={areaSwatchOpacity}
+        />
       }
     />
   )
   const legend =
     series.length > 1 || series.some((s) => s.dimensions.length > 0) ? (
       <ChartLegend
-        content={<ChartLegendContent className="flex-wrap gap-x-4 gap-y-1" />}
+        content={
+          <ChartLegendContent
+            className="flex-wrap gap-x-4 gap-y-1"
+            swatchFillOpacity={areaSwatchOpacity}
+          />
+        }
       />
     ) : null
 
@@ -439,8 +453,9 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               type="monotone"
               stackId={stackOf(s)}
               stroke={seriesColor(s, i)}
+              strokeWidth={1.5}
               fill={seriesColor(s, i)}
-              fillOpacity={0.35}
+              fillOpacity={AREA_FILL_OPACITY}
               isAnimationActive={entering}
               onAnimationEnd={entered}
             />
