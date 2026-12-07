@@ -245,11 +245,16 @@ func usesEventStore(plan *Plan) bool {
 
 // needsDelinquent reports whether plan reads the delinquency set.
 func needsDelinquent(plan *Plan) bool {
+	byState := byDim(plan, "member_state")
 	for _, m := range plan.Measures {
 		for _, leaf := range m.components() {
 			switch families[leaf.Family].Kind {
-			case "risk", "members", "member_moves":
+			case "risk":
 				return true
+			case "members", "member_moves":
+				if byState {
+					return true
+				}
 			}
 		}
 	}

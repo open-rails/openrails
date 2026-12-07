@@ -63,3 +63,17 @@ func TestDerivedUsesSinglePassCancelEpisodes(t *testing.T) {
 	require.Contains(t, sql, "any_value(c.cancel_type)")
 	require.NotContains(t, sql, "array_agg(c.cancel_type")
 }
+
+func TestNowSQLScopesToLevelSubscriptions(t *testing.T) {
+	nowSQL := NowSQL("mrr_rows", "true", "$2::timestamptz")
+	require.Contains(t, nowSQL, "WITH now_subs AS MATERIALIZED (")
+	require.Contains(t, nowSQL, "r.kind = 'level'")
+	require.Contains(t, nowSQL, "JOIN now_subs ON now_subs.subscription_id = r.subscription_id")
+	require.Contains(t, nowSQL, "GROUP BY y.subscription_id, y.merchant_id, y.customer_id")
+
+	itemsSQL := NowItemsSQL("mrr_rows", "true", "$2::timestamptz")
+	require.Contains(t, itemsSQL, "WITH now_subs AS MATERIALIZED (")
+	require.Contains(t, itemsSQL, "JOIN now_subs ON now_subs.subscription_id = r.subscription_id")
+	require.Contains(t, itemsSQL, "OVER (PARTITION BY y.subscription_id)")
+	require.Contains(t, itemsSQL, "WHERE y.kind = 'level'")
+}
