@@ -7,7 +7,14 @@ import {
   useState,
   type ReactNode,
 } from "react"
-import { Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom"
+import {
+  Link,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useParams,
+} from "react-router-dom"
 import { AuthUiProvider } from "@openrails/auth-ui/provider"
 import { useGroupAdminAccess } from "@openrails/auth-ui/admin"
 import {
@@ -19,6 +26,7 @@ import {
   useBillingNav,
   type AdminAccess,
   type AdminNavSection,
+  type AdminShellDeploymentScope,
   type AdminShellProps,
   type BillingAdminMerchant,
 } from "@openrails/billing-admin"
@@ -26,9 +34,22 @@ import type { AuthClient } from "@openrails/auth-ui/client"
 import { useIdentity } from "./lib/identity"
 import { useMerchantDirectory } from "./lib/directory"
 import { NewMerchantPage } from "./pages/new-merchant"
+import { DeploymentMerchantsPage } from "./pages/deployment-merchants"
 import { useOwnAccounts } from "./lib/own-accounts"
 import { takeMerchantFromHash } from "./lib/merchant"
 import { Redirect } from "./lib/redirect"
+import {
+  buildDeploymentSections,
+  buildMerchantSections,
+  canAccessDeploymentConfig,
+  canUseDeploymentScope,
+  defaultDeploymentPath,
+  deploymentOperatorsGate,
+  isDeploymentLandingPending,
+  isDeploymentPath,
+  resolveActiveScope,
+  type ConsoleScope,
+} from "./lib/scope"
 import {
   BILLING_APPEARANCE,
   ConsoleFrame,
@@ -36,11 +57,11 @@ import {
   PageLoading,
   useShellNavigation,
 } from "./frame"
-import type { BootstrapConfig } from "./config"
+import type { BootstrapConfig, DeploymentConfigAccess } from "./config"
 
 const requestedMerchant = takeMerchantFromHash()
 
-// AuthKit's pages load when opened: the billing pages need none of them.
+// AuthKit's pages and deployment views load when opened.
 const AccessPage = lazy(() =>
   import("./pages/access").then((m) => ({ default: m.AccessPage }))
 )
@@ -54,9 +75,20 @@ const OperatorTelemetryPage = lazy(() =>
     default: m.OperatorTelemetryPage,
   }))
 )
+const DeploymentSettingsPage = lazy(() =>
+  import("./pages/deployment-settings").then((m) => ({
+    default: m.DeploymentSettingsPage,
+  }))
+)
 const AccountPage = lazy(() =>
   import("./pages/account").then((m) => ({ default: m.AccountPage }))
 )
+
+function readSavedScope(subject: string): ConsoleScope {
+  if (requestedMerchant) return "merchant"
+  const saved = sessionStorage.getItem(`openrails.console.scope.${subject}`)
+  return saved === "deployment" ? "deployment" : "merchant"
+}
 
 export function MerchantWorkspace({
   config,
@@ -67,6 +99,7 @@ export function MerchantWorkspace({
   auth: AuthClient
   subject: string
 }) {
+  const location = useLocation()
   const directory = useMerchantDirectory(auth, subject)
   const [selected, setSelected] = useState(
     () =>
@@ -74,28 +107,58 @@ export function MerchantWorkspace({
       sessionStorage.getItem(`openrails.console.merchant.${subject}`) ??
       ""
   )
-  const merchants = directory.data?.merchants
-  const merchant =
-    merchants?.find((item) => item.id === selected) ?? merchants?.[0]
-  const selectMerchant = useCallback(
-    (id: string) => {
-      sessionStorage.setItem(`openrails.console.merchant.${subject}`, id)
-      setSelected(id)
+  const [preferredScope, setPreferredScope] = useState<ConsoleScope>(() =>
+    readSavedScope(subject)
+  )
+  const selectScope = useCallback(
+    (next: ConsoleScope) => {
+      sessionStorage.setItem(`openrails.console.scope.${subject}`, next)
+      setPreferredScope(next)
     },
     [subject]
   )
-  // Read once per merchant: the read that chose the Billing tab opens it.
+  const selectMerchant = useCallback(
+    (id: string) => {
+      sessionStorage.setItem(`openrails.console.merchant.${subject}`, id)
+      sessionStorage.setItem(`openrails.console.scope.${subject}`, "merchant")
+      setSelected(id)
+      setPreferredScope("merchant")
+    },
+    [subject]
+  )
+
+  const merchants = directory.data?.merchants
+  const merchant =
+    merchants?.find((item) => item.id === selected) ?? merchants?.[0]
+  const root = directory.data?.root ?? false
+  const deploymentConfig = directory.data?.deploymentConfig ?? "none"
+  const hasDeploymentScope = canUseDeploymentScope(root, deploymentConfig)
+  const activeScope = directory.data
+    ? resolveActiveScope({
+        pathname: location.pathname,
+        preferred: preferredScope,
+        hasDeploymentScope,
+        merchantCount: directory.data.merchants.length,
+      })
+    : "merchant"
+  const deploymentMode = activeScope === "deployment"
+
+  // Read once per merchant when in merchant scope; skipped in Deployment scope
+  // and on 0-merchant deployments.
   const billingAccess = useBillingAdminAccess({
     baseUrl: config.api_base_url,
     auth,
-    merchant,
+    merchant: deploymentMode ? undefined : merchant,
     exchange: config.exchange ?? undefined,
+    enabled: !!directory.data && !deploymentMode && !!merchant,
   })
-  // Until the directory first answers the frame shows: it decides the group
+
+  // Until the directory first answers the frame shows: it decides the scope
   // whose access the tabs read.
   if (!directory.data) return <ConsoleLoading />
   const data = billingAccess.data
   const billing =
+    !deploymentMode &&
     !!data &&
     (data.admin === "read" ||
       data.admin === "update" ||
@@ -111,7 +174,7 @@ export function MerchantWorkspace({
       {directory.data.error.message}{" "}
       <button onClick={directory.retry}>Try again</button>
     </div>
-  ) : billingAccess.error ? (
+  ) : !deploymentMode && billingAccess.error ? (
     <div role="alert" className="console-empty">
       {billingAccess.error.message}{" "}
       <button onClick={billingAccess.refetch}>Try again</button>
@@ -123,7 +186,11 @@ export function MerchantWorkspace({
       auth={auth}
       merchant={merchant}
       merchants={directory.data.merchants}
-      root={directory.data.root}
+      root={root}
+      deploymentConfig={deploymentConfig}
+      deploymentMode={deploymentMode}
+      hasDeploymentScope={hasDeploymentScope}
+      selectScope={selectScope}
       selectMerchant={selectMerchant}
       merchantCreated={(created) => {
         selectMerchant(created.id)
@@ -131,7 +198,9 @@ export function MerchantWorkspace({
       }}
       billing={billing}
       billingAccess={data}
-      loading={directory.pending || billingAccess.isPending}
+      loading={
+        directory.pending || (!deploymentMode && billingAccess.isPending)
+      }
       alert={alert}
     />
   )
@@ -143,6 +212,10 @@ interface WorkspaceProps {
   merchant?: BillingAdminMerchant
   merchants: BillingAdminMerchant[]
   root: boolean
+  deploymentConfig: DeploymentConfigAccess
+  deploymentMode: boolean
+  hasDeploymentScope: boolean
+  selectScope(scope: ConsoleScope): void
   selectMerchant(id: string): void
   merchantCreated(merchant: BillingAdminMerchant): void
   billing: boolean
@@ -157,6 +230,10 @@ function Workspace({
   merchant,
   merchants,
   root,
+  deploymentConfig,
+  deploymentMode,
+  hasDeploymentScope,
+  selectScope,
   selectMerchant,
   merchantCreated,
   billing,
@@ -165,8 +242,9 @@ function Workspace({
   alert,
 }: WorkspaceProps) {
   const identity = useIdentity()
-  // The Team is the merchant's; the server's own people are under Server.
-  const group = merchant?.id ?? "root"
+  const location = useLocation()
+  const navigate = useNavigate()
+  const group = !deploymentMode && merchant ? merchant.id : "root"
   const access = useGroupAdminAccess({
     auth,
     baseUrl: config.auth_base_url,
@@ -174,18 +252,62 @@ function Workspace({
   })
   const navigation = useShellNavigation()
   const [theme, setTheme] = useState<"light" | "dark">("light")
-  const onMerchantChange = useCallback(
-    (item: BillingAdminMerchant) => selectMerchant(item.id),
-    [selectMerchant]
-  )
-  const hasAccess = !!merchant && !!access?.any
   // Operators manage operators where the server runs its own accounts.
   const ownAccounts = useOwnAccounts()
   const operators = root && ownAccounts.team
-  const initial = billing ? "/billing" : hasAccess ? "/access" : "/account"
+  const operatorsGate = deploymentOperatorsGate({
+    root,
+    ownAccountsLoading: ownAccounts.loading,
+    ownAccountsTeam: ownAccounts.team,
+  })
+  const deploymentLandingPending = isDeploymentLandingPending({
+    root,
+    ownAccountsLoading: ownAccounts.loading,
+    deploymentConfig,
+  })
+  const canReadDeploymentConfig = canAccessDeploymentConfig(deploymentConfig)
+  const deploymentLanding = defaultDeploymentPath({
+    root,
+    operators,
+    deploymentConfig,
+  })
+
+  const onMerchantChange = useCallback(
+    (item: BillingAdminMerchant) => {
+      selectMerchant(item.id)
+      if (isDeploymentPath(location.pathname)) {
+        void navigate("/")
+      }
+    },
+    [location.pathname, navigate, selectMerchant]
+  )
+  const onSelectDeployment = useCallback(() => {
+    selectScope("deployment")
+    void navigate(deploymentLanding)
+  }, [deploymentLanding, navigate, selectScope])
+
+  const hasAccess = !deploymentMode && !!merchant && !!access?.any
+  const initial = deploymentMode
+    ? deploymentLanding
+    : billing
+      ? "/billing"
+      : hasAccess
+        ? "/access"
+        : hasDeploymentScope
+          ? deploymentLanding
+          : "/account"
   const user = identity.user
+  const deploymentScope: AdminShellDeploymentScope | undefined =
+    hasDeploymentScope
+      ? {
+          active: deploymentMode,
+          onSelect: onSelectDeployment,
+        }
+      : undefined
+
   const shell = {
     navigation,
+    deployment: deploymentScope,
     merchants,
     merchant,
     onMerchantChange,
@@ -199,7 +321,8 @@ function Workspace({
     onThemeChange: setTheme,
     appearance: BILLING_APPEARANCE,
   }
-  // The merchant's people and keys. A person holds one preset role.
+
+  // Strictly merchant-scoped Team navigation (zero Deployment / Server clutter).
   const teamSection: AdminNavSection = {
     label: "Team",
     items: hasAccess
@@ -216,20 +339,18 @@ function Workspace({
         ].filter((item) => item !== null)
       : [],
   }
-  // What runs the server itself, for its operators alone: its own people,
-  // operator telemetry, and adding a merchant.
-  const serverSection: AdminNavSection = {
-    label: "Server",
-    items: root
-      ? [
-          ...(operators
-            ? [{ title: "Server operators", href: "/admin/server/operators" }]
-            : []),
-          { title: "Operator telemetry", href: "/admin/server/telemetry" },
-          { title: "Add a merchant", href: "/admin/merchants/new" },
-        ]
-      : [],
-  }
+
+  // Strictly deployment-wide navigation when Deployment is selected top-left.
+  const deploymentSections = useMemo(
+    () =>
+      buildDeploymentSections({
+        root,
+        operators,
+        deploymentConfig,
+      }),
+    [root, operators, deploymentConfig]
+  )
+
   const authUiAppearance = useMemo(() => ({ theme }), [theme])
   const pages = (
     <AuthUiProvider appearance={authUiAppearance}>
@@ -239,12 +360,104 @@ function Workspace({
           <Route
             index
             element={
-              loading || access?.status === "loading" ? (
+              loading ||
+              (!deploymentMode && access?.status === "loading") ||
+              (deploymentMode && deploymentLandingPending) ? (
                 <PageLoading />
               ) : (
                 <Redirect to={initial} />
               )
             }
+          />
+          <Route
+            path="deployment"
+            element={
+              deploymentLandingPending ? (
+                <PageLoading />
+              ) : hasDeploymentScope ? (
+                <Redirect to={deploymentLanding} />
+              ) : (
+                <Redirect to="/" />
+              )
+            }
+          />
+          <Route
+            path="deployment/settings"
+            element={
+              canReadDeploymentConfig ? (
+                <DeploymentSettingsPage
+                  auth={auth}
+                  apiBaseUrl={config.api_base_url}
+                  access={deploymentConfig}
+                />
+              ) : (
+                <p className="console-empty">
+                  Only deployment operators with deployment configuration access
+                  can view deployment settings.
+                </p>
+              )
+            }
+          />
+          <Route
+            path="deployment/operators/*"
+            element={
+              operatorsGate === "loading" ? (
+                <PageLoading />
+              ) : operatorsGate === "allow" ? (
+                <ServerOperatorsPage
+                  auth={auth}
+                  baseUrl={config.auth_base_url}
+                  navigation={navigation}
+                />
+              ) : (
+                <p className="console-empty">
+                  Only this deployment's operators see its operators.
+                </p>
+              )
+            }
+          />
+          <Route
+            path="deployment/merchants"
+            element={
+              <DeploymentMerchantsPage
+                merchants={merchants}
+                root={root}
+                onOpenMerchant={selectMerchant}
+              />
+            }
+          />
+          <Route
+            path="deployment/merchants/new"
+            element={<Redirect to="/merchants/new" />}
+          />
+          <Route
+            path="deployment/telemetry"
+            element={
+              loading ? (
+                <PageLoading />
+              ) : root ? (
+                <OperatorTelemetryPage
+                  auth={auth}
+                  config={config}
+                  merchant={merchant}
+                  onSelectMerchant={selectMerchant}
+                />
+              ) : (
+                <p className="console-empty">
+                  Only this deployment's operators see operator telemetry.
+                </p>
+              )
+            }
+          />
+          {/* Backwards-compatible redirects from legacy Server/Operators paths. */}
+          <Route path="operators/*" element={<DeploymentOperatorsRedirect />} />
+          <Route
+            path="server/operators/*"
+            element={<DeploymentOperatorsRedirect />}
+          />
+          <Route
+            path="server/telemetry"
+            element={<DeploymentTelemetryRedirect />}
           />
           <Route
             path="billing/*"
@@ -274,41 +487,6 @@ function Workspace({
                 />
               ) : (
                 <p className="console-empty">Choose a merchant first.</p>
-              )
-            }
-          />
-          <Route
-            path="server/operators/*"
-            element={
-              operators ? (
-                <ServerOperatorsPage
-                  auth={auth}
-                  baseUrl={config.auth_base_url}
-                  navigation={navigation}
-                />
-              ) : (
-                <p className="console-empty">
-                  Only this server's operators see its operators.
-                </p>
-              )
-            }
-          />
-          <Route
-            path="server/telemetry"
-            element={
-              loading ? (
-                <PageLoading />
-              ) : root ? (
-                <OperatorTelemetryPage
-                  auth={auth}
-                  config={config}
-                  merchant={merchant}
-                  onSelectMerchant={selectMerchant}
-                />
-              ) : (
-                <p className="console-empty">
-                  Only this server's operators see operator telemetry.
-                </p>
               )
             }
           />
@@ -369,7 +547,7 @@ function Workspace({
   )
   return (
     <ConsoleFrame theme={theme}>
-      {billing && merchant && !loading ? (
+      {!deploymentMode && billing && merchant && !loading ? (
         <BillingAdminProvider
           baseUrl={config.api_base_url}
           auth={auth}
@@ -380,7 +558,7 @@ function Workspace({
           access={billingAccess}
           appearance={BILLING_APPEARANCE}
         >
-          <BillingShell {...shell} team={teamSection} server={serverSection}>
+          <BillingShell {...shell} team={teamSection}>
             {pages}
           </BillingShell>
         </BillingAdminProvider>
@@ -388,13 +566,31 @@ function Workspace({
         <AdminShell
           {...shell}
           loading={loading}
-          sections={loading ? [] : sections(teamSection, serverSection)}
+          sections={
+            loading
+              ? []
+              : deploymentMode
+                ? deploymentSections
+                : buildMerchantSections(teamSection)
+          }
         >
           {pages}
         </AdminShell>
       )}
     </ConsoleFrame>
   )
+}
+
+function DeploymentOperatorsRedirect() {
+  const { "*": rest } = useParams()
+  const location = useLocation()
+  const suffix = rest ? `/${rest}` : ""
+  return <Redirect to={`/deployment/operators${suffix}${location.search}`} />
+}
+
+function DeploymentTelemetryRedirect() {
+  const location = useLocation()
+  return <Redirect to={`/deployment/telemetry${location.search}`} />
 }
 
 // MerchantBillingRedirect switches to the target merchant and opens its
@@ -416,36 +612,19 @@ function MerchantBillingRedirect({
   return <PageLoading />
 }
 
-// sections is the sidebar: Billing's pages, the merchant's Team and
-// Settings, then the Server's own pages.
-function sections(
-  team: AdminNavSection,
-  server: AdminNavSection,
-  billing?: ReturnType<typeof useBillingNav>
-): AdminNavSection[] {
-  return [
-    ...(billing ? [{ label: "Billing", items: billing.items }] : []),
-    ...(team.items.length ? [team] : []),
-    ...(billing ? [{ label: "Settings", items: [billing.settings] }] : []),
-    ...(server.items.length ? [server] : []),
-  ]
-}
-
-// BillingShell is the shell with billing's pages and bell.
+// BillingShell is the merchant shell with billing's pages, team, and bell.
 function BillingShell({
   team,
-  server,
   ...shell
 }: Omit<AdminShellProps, "sections"> & {
   team: AdminNavSection
-  server: AdminNavSection
 }) {
   const billing = useBillingNav()
   return (
     <AdminShell
       {...shell}
       loading={!billing}
-      sections={billing ? sections(team, server, billing) : []}
+      sections={billing ? buildMerchantSections(team, billing) : []}
       actions={<BillingNotifications />}
     />
   )

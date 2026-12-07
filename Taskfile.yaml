@@ -305,7 +305,7 @@ tasks:
       - test -f web/pay/dist/index.html
 
   check:browser:
-    desc: The browser build, billing-ui and billing-admin static checks and wire contract, the console's lint and the example frontends' typecheck against the built billing-ui
+    desc: The browser build, billing-ui and billing-admin static checks and wire contract, the console's lint and unit tests, and the example frontends' typecheck against the built billing-ui
     cmds:
       - task: check:browser-build
       - pnpm --dir web/billing-ui critical:static
@@ -313,6 +313,7 @@ tasks:
       - pnpm --dir web/billing-ui contract:check
       - git diff --exit-code -- web/console/dist/.gitkeep web/pay/dist/.gitkeep
       - pnpm --dir web/console lint
+      - pnpm --dir web/console test
       - for: [embedded, hosted, standalone]
         cmd: |
           pnpm --dir examples/{{.ITEM}}/web install --frozen-lockfile --ignore-scripts

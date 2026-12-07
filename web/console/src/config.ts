@@ -11,8 +11,11 @@ export interface BootstrapConfig {
   } | null
 }
 
+export type DeploymentConfigAccess = "none" | "read" | "update"
+
 export interface MerchantPage {
   data: BillingAdminMerchant[]
   next_cursor: string | null
   root: boolean
+  deployment_config?: DeploymentConfigAccess
 }
