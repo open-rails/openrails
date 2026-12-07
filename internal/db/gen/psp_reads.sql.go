@@ -135,6 +135,31 @@ func (q *Queries) GetPSPRosterMark(ctx context.Context, arg GetPSPRosterMarkPara
 	return watermark_at, err
 }
 
+const hasPendingImportPSPReads = `-- name: HasPendingImportPSPReads :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.psp_reads
+    WHERE merchant_id = $1::uuid
+      AND psp_id = $2::uuid
+      AND reasons && '{import,resolve_schedule}'::text[]
+)::boolean AS pending
+`
+
+type HasPendingImportPSPReadsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Whether any Phase 1 import or schedule-resolution read is still pending for
+// this PSP. Phase 3 residual sweep waits for Phase 1 import reads to drain,
+// without blocking on single-row 'requested' reads that Phase 3 itself queues
+// when a probed schedule turns out to be live at the provider.
+func (q *Queries) HasPendingImportPSPReads(ctx context.Context, arg HasPendingImportPSPReadsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasPendingImportPSPReads, arg.MerchantID, arg.PspID)
+	var pending bool
+	err := row.Scan(&pending)
+	return pending, err
+}
+
 const listDuePSPReadAccounts = `-- name: ListDuePSPReadAccounts :many
 SELECT r.merchant_id, r.psp_id
 FROM billing.psp_reads r

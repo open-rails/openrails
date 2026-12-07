@@ -722,3 +722,167 @@ SELECT EXISTS (
             AND (p.payload->>'period_end')::timestamptz = s.current_period_ends_at
       )
 )::boolean AS due;
+
+-- name: GetPSPImportedMatchStats :one
+-- Summarizes how many legacy book-imported subscriptions on a PSP matched
+-- either a provider schedule read or any recorded payment/attempt/invoice,
+-- plus live-row match counts, for the wrong-key / mismatched-account circuit
+-- breaker before Phase 3 residual sweep executes.
+WITH imported AS (
+    SELECT s.id, s.status, s.provider_read_at,
+        (
+            s.provider_read_at IS NOT NULL
+            OR EXISTS (SELECT 1 FROM billing.payments p WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id AND p.deleted_at IS NULL)
+            OR EXISTS (SELECT 1 FROM billing.payment_attempts pa WHERE pa.merchant_id = s.merchant_id AND pa.subscription_id = s.id)
+            OR EXISTS (SELECT 1 FROM billing.invoices inv WHERE inv.merchant_id = s.merchant_id AND inv.subscription_id = s.id AND inv.origin = 'subscription')
+        ) AS matched
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND s.psp_id = sqlc.arg(psp_id)::uuid
+      AND s.rail = sqlc.arg(rail)::text
+      AND s.deleted_at IS NULL
+      AND s.checkout_session_id IS NULL
+      AND EXISTS (
+          SELECT 1
+          FROM billing.import_records ir
+          JOIN billing.imports imp
+            ON imp.merchant_id = ir.merchant_id AND imp.id = ir.import_id
+          WHERE ir.merchant_id = s.merchant_id
+            AND ir.kind = 'subscription'
+            AND ir.object_id = s.id
+            AND imp.kind = 'book'
+      )
+)
+SELECT
+    count(*)::bigint AS total_imported,
+    count(*) FILTER (WHERE matched)::bigint AS matched_imported,
+    count(*) FILTER (WHERE status <> 'canceled')::bigint AS total_live_imported,
+    count(*) FILTER (WHERE status <> 'canceled' AND NOT matched)::bigint AS unmatched_live_imported
+FROM imported;
+
+-- name: ListResidualSweepCandidates :many
+-- Legacy book-imported canceled NMI subscriptions on psp_id that were never
+-- read from NMI and carry zero recorded billing evidence after Phase 2b
+-- history completes, paginated deterministically by subscription id.
+SELECT s.id, s.rail_subscription_id::text AS rail_subscription_id
+FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.psp_id = sqlc.arg(psp_id)::uuid
+  AND s.rail = 'nmi'
+  AND s.status = 'canceled'
+  AND s.provider_read_at IS NULL
+  AND s.deleted_at IS NULL
+  AND s.checkout_session_id IS NULL
+  AND s.rail_subscription_id IS NOT NULL
+  AND (s.ended_at IS NULL OR s.ended_at <= sqlc.arg(now)::timestamptz)
+  AND (s.current_period_ends_at IS NULL OR s.current_period_ends_at <= sqlc.arg(now)::timestamptz)
+  AND s.id > sqlc.arg(after_id)::uuid
+  AND EXISTS (
+      SELECT 1
+      FROM billing.import_records ir
+      JOIN billing.imports imp
+        ON imp.merchant_id = ir.merchant_id AND imp.id = ir.import_id
+      WHERE ir.merchant_id = s.merchant_id
+        AND ir.kind = 'subscription'
+        AND ir.object_id = s.id
+        AND imp.kind = 'book'
+  )
+  AND NOT EXISTS (SELECT 1 FROM billing.payments p WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.invoices inv WHERE inv.merchant_id = s.merchant_id AND inv.subscription_id = s.id AND inv.origin = 'subscription')
+  AND NOT EXISTS (SELECT 1 FROM billing.invoice_lines il WHERE il.merchant_id = s.merchant_id AND il.subscription_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts pa WHERE pa.merchant_id = s.merchant_id AND pa.subscription_id = s.id)
+ORDER BY s.id
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: LockSubscriptionForResidualSweep :one
+-- Locks one subscription row FOR UPDATE inside MerchantTx before evaluating
+-- the 6-point certainty guards for auto-soft-delete.
+SELECT *
+FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+FOR UPDATE;
+
+-- name: InspectResidualSweepGuards :one
+-- Atomically evaluates legacy-import provenance, zero billing/money evidence,
+-- and zero active entitlements/obligations for a locked subscription inside
+-- MerchantTx.
+SELECT
+    EXISTS (
+        SELECT 1
+        FROM billing.import_records ir
+        JOIN billing.imports imp
+          ON imp.merchant_id = ir.merchant_id AND imp.id = ir.import_id
+        WHERE ir.merchant_id = sqlc.arg(merchant_id)::uuid
+          AND ir.kind = 'subscription'
+          AND ir.object_id = sqlc.arg(subscription_id)::uuid
+          AND imp.kind = 'book'
+    )::boolean AS from_legacy_import,
+    (
+        EXISTS (SELECT 1 FROM billing.payments p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.subscription_id = sqlc.arg(subscription_id)::uuid)
+        OR EXISTS (SELECT 1 FROM billing.invoices inv WHERE inv.merchant_id = sqlc.arg(merchant_id)::uuid AND inv.subscription_id = sqlc.arg(subscription_id)::uuid AND inv.origin = 'subscription')
+        OR EXISTS (SELECT 1 FROM billing.invoice_lines il WHERE il.merchant_id = sqlc.arg(merchant_id)::uuid AND il.subscription_id = sqlc.arg(subscription_id)::uuid)
+        OR EXISTS (SELECT 1 FROM billing.payment_attempts pa WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.subscription_id = sqlc.arg(subscription_id)::uuid)
+        OR EXISTS (
+            SELECT 1 FROM billing.credit_notes cn
+            JOIN billing.invoices inv ON inv.merchant_id = cn.merchant_id AND inv.id = cn.invoice_id
+            WHERE cn.merchant_id = sqlc.arg(merchant_id)::uuid
+              AND inv.subscription_id = sqlc.arg(subscription_id)::uuid
+              AND inv.origin = 'subscription'
+        )
+        OR EXISTS (
+            SELECT 1 FROM billing.disputes d
+            JOIN billing.payments p ON p.merchant_id = d.merchant_id AND p.id = d.payment_id
+            WHERE d.merchant_id = sqlc.arg(merchant_id)::uuid AND p.subscription_id = sqlc.arg(subscription_id)::uuid
+        )
+        OR EXISTS (SELECT 1 FROM billing.actions a WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.subscription_id = sqlc.arg(subscription_id)::uuid)
+        OR EXISTS (
+            SELECT 1 FROM billing.mandates m
+            WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid
+              AND m.customer_id = sqlc.arg(customer_id)::uuid
+              AND m.subscription_id = sqlc.arg(subscription_id)::uuid
+        )
+        OR EXISTS (SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = sqlc.arg(merchant_id)::uuid AND dr.subscription_id = sqlc.arg(subscription_id)::uuid)
+    )::boolean AS has_billing_evidence,
+    (
+        EXISTS (
+            SELECT 1 FROM billing.product_access pa
+            WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+              AND pa.source_type IN ('subscription', 'grace', 'grant', 'purchase')
+              AND pa.source_id = sqlc.arg(subscription_id)::uuid::text
+              AND pa.deleted_at IS NULL
+              AND pa.revoked_at IS NULL
+              AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz)
+        )
+        OR EXISTS (
+            SELECT 1 FROM billing.subscription_items si
+            WHERE si.merchant_id = sqlc.arg(merchant_id)::uuid
+              AND si.subscription_id = sqlc.arg(subscription_id)::uuid
+              AND si.removed_at IS NULL
+              AND (NOT si.is_primary OR si.pending_effective_at IS NOT NULL)
+        )
+        OR EXISTS (
+            SELECT 1 FROM billing.subscription_discounts sd
+            WHERE sd.merchant_id = sqlc.arg(merchant_id)::uuid
+              AND sd.subscription_id = sqlc.arg(subscription_id)::uuid
+        )
+    )::boolean AS has_active_obligations;
+
+-- name: SoftDeleteBogusImportedSubscription :many
+-- Soft-deletes a provably bogus legacy-imported canceled NMI stub under lock,
+-- returning the updated row for subscriptionlog.Write.
+UPDATE billing.subscriptions
+SET deleted_at = sqlc.arg(now)::timestamptz,
+    updated_at = GREATEST(updated_at, sqlc.arg(now)::timestamptz),
+    row_version = row_version + 1
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND rail = 'nmi'
+  AND status = 'canceled'
+  AND provider_read_at IS NULL
+  AND deleted_at IS NULL
+  AND checkout_session_id IS NULL
+  AND (ended_at IS NULL OR ended_at <= sqlc.arg(now)::timestamptz)
+  AND (current_period_ends_at IS NULL OR current_period_ends_at <= sqlc.arg(now)::timestamptz)
+RETURNING *;

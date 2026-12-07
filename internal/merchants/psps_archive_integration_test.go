@@ -742,6 +742,16 @@ func TestUpdatePSPUnarchiveResumesIncompleteVaultHydration(t *testing.T) {
 			}); err != nil {
 				return err
 			}
+			if err := q.UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{
+				MerchantID: alpha.UUID(), PspID: tc.pid, EventDomain: "history_rows", WatermarkAt: markAt,
+			}); err != nil {
+				return err
+			}
+			if _, err := q.SetPSPResidualSweepState(ctx, gen.SetPSPResidualSweepStateParams{
+				MerchantID: alpha.UUID(), PspID: tc.pid, State: tc.state,
+			}); err != nil {
+				return err
+			}
 		}
 		return nil
 	}))
@@ -771,18 +781,27 @@ func TestUpdatePSPUnarchiveResumesIncompleteVaultHydration(t *testing.T) {
 	require.NoError(t, err)
 
 	var resumedQueued, resumedDone bool
+	var resumedResidualQueued, resumedResidualDone bool
 	for _, j := range spyJobs.snapshot() {
-		a, ok := j.(jobargs.PSPVaultHydrationArgs)
-		if !ok {
-			continue
-		}
-		if a.PSPID == queuedPSP.ID.UUID() {
-			resumedQueued = true
-		}
-		if a.PSPID == donePSP.ID.UUID() {
-			resumedDone = true
+		switch a := j.(type) {
+		case jobargs.PSPVaultHydrationArgs:
+			if a.PSPID == queuedPSP.ID.UUID() {
+				resumedQueued = true
+			}
+			if a.PSPID == donePSP.ID.UUID() {
+				resumedDone = true
+			}
+		case jobargs.PSPResidualSweepArgs:
+			if a.PSPID == queuedPSP.ID.UUID() {
+				resumedResidualQueued = true
+			}
+			if a.PSPID == donePSP.ID.UUID() {
+				resumedResidualDone = true
+			}
 		}
 	}
 	require.True(t, resumedQueued, "unarchiving NMI PSP with incomplete vault hydration must enqueue PSPVaultHydrationArgs")
 	require.False(t, resumedDone, "unarchiving NMI PSP with completed vault hydration must NOT re-enqueue PSPVaultHydrationArgs")
+	require.True(t, resumedResidualQueued, "unarchiving NMI PSP with incomplete residual sweep must enqueue PSPResidualSweepArgs")
+	require.False(t, resumedResidualDone, "unarchiving NMI PSP with completed residual sweep must NOT re-enqueue PSPResidualSweepArgs")
 }

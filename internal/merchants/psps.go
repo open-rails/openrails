@@ -756,6 +756,15 @@ func (s *Service) enqueueRestoreCatchUp(ctx context.Context, id billing.Merchant
 					return err
 				}
 			}
+			incompleteResidual, err := jobargs.IncompleteResidualSweep(ctx, q, id.UUID(), scope.ID)
+			if err != nil {
+				return err
+			}
+			if incompleteResidual {
+				if _, err := txdb.InsertRiverJobTx(ctx, tx, jobargs.PSPResidualSweepArgs{MerchantID: id.UUID(), PSPID: scope.ID}, nil); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+					return err
+				}
+			}
 		case models.RailCCBill:
 			incomplete, err := jobargs.IncompleteHistoryMark(ctx, q, id.UUID(), scope.ID)
 			if err != nil {

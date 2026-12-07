@@ -70,6 +70,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
 ORDER BY due_at
 LIMIT 1;
 
+-- name: HasPendingImportPSPReads :one
+-- Whether any Phase 1 import or schedule-resolution read is still pending for
+-- this PSP. Phase 3 residual sweep waits for Phase 1 import reads to drain,
+-- without blocking on single-row 'requested' reads that Phase 3 itself queues
+-- when a probed schedule turns out to be live at the provider.
+SELECT EXISTS (
+    SELECT 1 FROM billing.psp_reads
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+      AND psp_id = sqlc.arg(psp_id)::uuid
+      AND reasons && '{import,resolve_schedule}'::text[]
+)::boolean AS pending;
+
 -- name: BlockPSPReads :execrows
 -- The PSP's queued reads wait on a holding incident: none is read, and nothing
 -- polls them, until it closes (ReleaseHeldReads).

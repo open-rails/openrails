@@ -694,6 +694,69 @@ func (q *Queries) GetLifecycleSubscriptionByCustomerAndProduct(ctx context.Conte
 	return i, err
 }
 
+const getPSPImportedMatchStats = `-- name: GetPSPImportedMatchStats :one
+WITH imported AS (
+    SELECT s.id, s.status, s.provider_read_at,
+        (
+            s.provider_read_at IS NOT NULL
+            OR EXISTS (SELECT 1 FROM billing.payments p WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id AND p.deleted_at IS NULL)
+            OR EXISTS (SELECT 1 FROM billing.payment_attempts pa WHERE pa.merchant_id = s.merchant_id AND pa.subscription_id = s.id)
+            OR EXISTS (SELECT 1 FROM billing.invoices inv WHERE inv.merchant_id = s.merchant_id AND inv.subscription_id = s.id AND inv.origin = 'subscription')
+        ) AS matched
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = $1::uuid
+      AND s.psp_id = $2::uuid
+      AND s.rail = $3::text
+      AND s.deleted_at IS NULL
+      AND s.checkout_session_id IS NULL
+      AND EXISTS (
+          SELECT 1
+          FROM billing.import_records ir
+          JOIN billing.imports imp
+            ON imp.merchant_id = ir.merchant_id AND imp.id = ir.import_id
+          WHERE ir.merchant_id = s.merchant_id
+            AND ir.kind = 'subscription'
+            AND ir.object_id = s.id
+            AND imp.kind = 'book'
+      )
+)
+SELECT
+    count(*)::bigint AS total_imported,
+    count(*) FILTER (WHERE matched)::bigint AS matched_imported,
+    count(*) FILTER (WHERE status <> 'canceled')::bigint AS total_live_imported,
+    count(*) FILTER (WHERE status <> 'canceled' AND NOT matched)::bigint AS unmatched_live_imported
+FROM imported
+`
+
+type GetPSPImportedMatchStatsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Rail       string
+}
+
+type GetPSPImportedMatchStatsRow struct {
+	TotalImported         int64
+	MatchedImported       int64
+	TotalLiveImported     int64
+	UnmatchedLiveImported int64
+}
+
+// Summarizes how many legacy book-imported subscriptions on a PSP matched
+// either a provider schedule read or any recorded payment/attempt/invoice,
+// plus live-row match counts, for the wrong-key / mismatched-account circuit
+// breaker before Phase 3 residual sweep executes.
+func (q *Queries) GetPSPImportedMatchStats(ctx context.Context, arg GetPSPImportedMatchStatsParams) (GetPSPImportedMatchStatsRow, error) {
+	row := q.db.QueryRow(ctx, getPSPImportedMatchStats, arg.MerchantID, arg.PspID, arg.Rail)
+	var i GetPSPImportedMatchStatsRow
+	err := row.Scan(
+		&i.TotalImported,
+		&i.MatchedImported,
+		&i.TotalLiveImported,
+		&i.UnmatchedLiveImported,
+	)
+	return i, err
+}
+
 const getSubscriptionByID = `-- name: GetSubscriptionByID :one
 SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions WHERE subscriptions.merchant_id = $2::uuid AND id = $1
   AND deleted_at IS NULL
@@ -1064,6 +1127,97 @@ func (q *Queries) GetSubscriptionByProviderOrderRef(ctx context.Context, arg Get
 		&i.CalendarAnchorAt,
 		&i.CancelAtPeriodEnd,
 	)
+	return i, err
+}
+
+const inspectResidualSweepGuards = `-- name: InspectResidualSweepGuards :one
+SELECT
+    EXISTS (
+        SELECT 1
+        FROM billing.import_records ir
+        JOIN billing.imports imp
+          ON imp.merchant_id = ir.merchant_id AND imp.id = ir.import_id
+        WHERE ir.merchant_id = $1::uuid
+          AND ir.kind = 'subscription'
+          AND ir.object_id = $2::uuid
+          AND imp.kind = 'book'
+    )::boolean AS from_legacy_import,
+    (
+        EXISTS (SELECT 1 FROM billing.payments p WHERE p.merchant_id = $1::uuid AND p.subscription_id = $2::uuid)
+        OR EXISTS (SELECT 1 FROM billing.invoices inv WHERE inv.merchant_id = $1::uuid AND inv.subscription_id = $2::uuid AND inv.origin = 'subscription')
+        OR EXISTS (SELECT 1 FROM billing.invoice_lines il WHERE il.merchant_id = $1::uuid AND il.subscription_id = $2::uuid)
+        OR EXISTS (SELECT 1 FROM billing.payment_attempts pa WHERE pa.merchant_id = $1::uuid AND pa.subscription_id = $2::uuid)
+        OR EXISTS (
+            SELECT 1 FROM billing.credit_notes cn
+            JOIN billing.invoices inv ON inv.merchant_id = cn.merchant_id AND inv.id = cn.invoice_id
+            WHERE cn.merchant_id = $1::uuid
+              AND inv.subscription_id = $2::uuid
+              AND inv.origin = 'subscription'
+        )
+        OR EXISTS (
+            SELECT 1 FROM billing.disputes d
+            JOIN billing.payments p ON p.merchant_id = d.merchant_id AND p.id = d.payment_id
+            WHERE d.merchant_id = $1::uuid AND p.subscription_id = $2::uuid
+        )
+        OR EXISTS (SELECT 1 FROM billing.actions a WHERE a.merchant_id = $1::uuid AND a.subscription_id = $2::uuid)
+        OR EXISTS (
+            SELECT 1 FROM billing.mandates m
+            WHERE m.merchant_id = $1::uuid
+              AND m.customer_id = $3::uuid
+              AND m.subscription_id = $2::uuid
+        )
+        OR EXISTS (SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = $1::uuid AND dr.subscription_id = $2::uuid)
+    )::boolean AS has_billing_evidence,
+    (
+        EXISTS (
+            SELECT 1 FROM billing.product_access pa
+            WHERE pa.merchant_id = $1::uuid
+              AND pa.source_type IN ('subscription', 'grace', 'grant', 'purchase')
+              AND pa.source_id = $2::uuid::text
+              AND pa.deleted_at IS NULL
+              AND pa.revoked_at IS NULL
+              AND (pa.ends_at IS NULL OR pa.ends_at > $4::timestamptz)
+        )
+        OR EXISTS (
+            SELECT 1 FROM billing.subscription_items si
+            WHERE si.merchant_id = $1::uuid
+              AND si.subscription_id = $2::uuid
+              AND si.removed_at IS NULL
+              AND (NOT si.is_primary OR si.pending_effective_at IS NOT NULL)
+        )
+        OR EXISTS (
+            SELECT 1 FROM billing.subscription_discounts sd
+            WHERE sd.merchant_id = $1::uuid
+              AND sd.subscription_id = $2::uuid
+        )
+    )::boolean AS has_active_obligations
+`
+
+type InspectResidualSweepGuardsParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	CustomerID     uuid.UUID
+	Now            time.Time
+}
+
+type InspectResidualSweepGuardsRow struct {
+	FromLegacyImport     bool
+	HasBillingEvidence   bool
+	HasActiveObligations bool
+}
+
+// Atomically evaluates legacy-import provenance, zero billing/money evidence,
+// and zero active entitlements/obligations for a locked subscription inside
+// MerchantTx.
+func (q *Queries) InspectResidualSweepGuards(ctx context.Context, arg InspectResidualSweepGuardsParams) (InspectResidualSweepGuardsRow, error) {
+	row := q.db.QueryRow(ctx, inspectResidualSweepGuards,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.CustomerID,
+		arg.Now,
+	)
+	var i InspectResidualSweepGuardsRow
+	err := row.Scan(&i.FromLegacyImport, &i.HasBillingEvidence, &i.HasActiveObligations)
 	return i, err
 }
 
@@ -1716,6 +1870,80 @@ func (q *Queries) ListLiveSubscriptionsOnMethod(ctx context.Context, arg ListLiv
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listResidualSweepCandidates = `-- name: ListResidualSweepCandidates :many
+SELECT s.id, s.rail_subscription_id::text AS rail_subscription_id
+FROM billing.subscriptions s
+WHERE s.merchant_id = $1::uuid
+  AND s.psp_id = $2::uuid
+  AND s.rail = 'nmi'
+  AND s.status = 'canceled'
+  AND s.provider_read_at IS NULL
+  AND s.deleted_at IS NULL
+  AND s.checkout_session_id IS NULL
+  AND s.rail_subscription_id IS NOT NULL
+  AND (s.ended_at IS NULL OR s.ended_at <= $3::timestamptz)
+  AND (s.current_period_ends_at IS NULL OR s.current_period_ends_at <= $3::timestamptz)
+  AND s.id > $4::uuid
+  AND EXISTS (
+      SELECT 1
+      FROM billing.import_records ir
+      JOIN billing.imports imp
+        ON imp.merchant_id = ir.merchant_id AND imp.id = ir.import_id
+      WHERE ir.merchant_id = s.merchant_id
+        AND ir.kind = 'subscription'
+        AND ir.object_id = s.id
+        AND imp.kind = 'book'
+  )
+  AND NOT EXISTS (SELECT 1 FROM billing.payments p WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.invoices inv WHERE inv.merchant_id = s.merchant_id AND inv.subscription_id = s.id AND inv.origin = 'subscription')
+  AND NOT EXISTS (SELECT 1 FROM billing.invoice_lines il WHERE il.merchant_id = s.merchant_id AND il.subscription_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts pa WHERE pa.merchant_id = s.merchant_id AND pa.subscription_id = s.id)
+ORDER BY s.id
+LIMIT $5::int
+`
+
+type ListResidualSweepCandidatesParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Now        time.Time
+	AfterID    uuid.UUID
+	RowLimit   int32
+}
+
+type ListResidualSweepCandidatesRow struct {
+	ID                 uuid.UUID
+	RailSubscriptionID string
+}
+
+// Legacy book-imported canceled NMI subscriptions on psp_id that were never
+// read from NMI and carry zero recorded billing evidence after Phase 2b
+// history completes, paginated deterministically by subscription id.
+func (q *Queries) ListResidualSweepCandidates(ctx context.Context, arg ListResidualSweepCandidatesParams) ([]ListResidualSweepCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, listResidualSweepCandidates,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Now,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListResidualSweepCandidatesRow
+	for rows.Next() {
+		var i ListResidualSweepCandidatesRow
+		if err := rows.Scan(&i.ID, &i.RailSubscriptionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2812,6 +3040,79 @@ func (q *Queries) ListUnlinkedLivePSPSubscriptions(ctx context.Context, arg List
 	return items, nil
 }
 
+const lockSubscriptionForResidualSweep = `-- name: LockSubscriptionForResidualSweep :one
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
+FROM billing.subscriptions
+WHERE merchant_id = $1::uuid
+  AND id = $2::uuid
+FOR UPDATE
+`
+
+type LockSubscriptionForResidualSweepParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Locks one subscription row FOR UPDATE inside MerchantTx before evaluating
+// the 6-point certainty guards for auto-soft-delete.
+func (q *Queries) LockSubscriptionForResidualSweep(ctx context.Context, arg LockSubscriptionForResidualSweepParams) (BillingSubscription, error) {
+	row := q.db.QueryRow(ctx, lockSubscriptionForResidualSweep, arg.MerchantID, arg.ID)
+	var i BillingSubscription
+	err := row.Scan(
+		&i.ID,
+		&i.PriceID,
+		&i.ProductID,
+		&i.Status,
+		&i.Rail,
+		&i.CollectionPolicy,
+		&i.CardSubscription,
+		&i.RailSubscriptionID,
+		&i.PaymentMethodID,
+		&i.CurrentPeriodStartsAt,
+		&i.CurrentPeriodEndsAt,
+		&i.StartedAt,
+		&i.EndedAt,
+		&i.CanceledAt,
+		&i.CancelType,
+		&i.ProviderOrderRef,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TierGroup,
+		&i.DeletionScheduledAt,
+		&i.MerchantID,
+		&i.CustomerID,
+		&i.PspID,
+		&i.DeletedAt,
+		&i.RowVersion,
+		&i.AccessDurationHoursSnapshot,
+		&i.Quantity,
+		&i.ProviderAccessDefaultSnapshot,
+		&i.RailSubscriptionKey,
+		&i.CheckoutSessionID,
+		&i.UnverifiedReason,
+		&i.ProviderEndedAt,
+		&i.ProviderReadAt,
+		&i.TermsSource,
+		&i.TermsPriceID,
+		&i.TermsAmount,
+		&i.TermsCurrency,
+		&i.TermsCadenceHours,
+		&i.TermsCadenceMonths,
+		&i.TermsAnchorAt,
+		&i.TermsDueAt,
+		&i.RailState,
+		&i.PendingFromPriceID,
+		&i.PendingPriceID,
+		&i.PendingQuantity,
+		&i.PendingEffectiveAt,
+		&i.PendingAt,
+		&i.TierChangeReceipt,
+		&i.CalendarAnchorAt,
+		&i.CancelAtPeriodEnd,
+	)
+	return i, err
+}
+
 const markProviderStopPending = `-- name: MarkProviderStopPending :many
 UPDATE billing.subscriptions
 SET deletion_scheduled_at = $1::timestamptz, row_version = row_version + 1, updated_at = $1::timestamptz
@@ -3324,6 +3625,109 @@ func (q *Queries) SetSubscriptionTierChangeReceipt(ctx context.Context, arg SetS
 		arg.Now,
 		arg.MerchantID,
 		arg.ID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.CardSubscription,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.ProviderOrderRef,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.RowVersion,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.CheckoutSessionID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.ProviderReadAt,
+			&i.TermsSource,
+			&i.TermsPriceID,
+			&i.TermsAmount,
+			&i.TermsCurrency,
+			&i.TermsCadenceHours,
+			&i.TermsCadenceMonths,
+			&i.TermsAnchorAt,
+			&i.TermsDueAt,
+			&i.RailState,
+			&i.PendingFromPriceID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
+			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const softDeleteBogusImportedSubscription = `-- name: SoftDeleteBogusImportedSubscription :many
+UPDATE billing.subscriptions
+SET deleted_at = $1::timestamptz,
+    updated_at = GREATEST(updated_at, $1::timestamptz),
+    row_version = row_version + 1
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND psp_id = $4::uuid
+  AND rail = 'nmi'
+  AND status = 'canceled'
+  AND provider_read_at IS NULL
+  AND deleted_at IS NULL
+  AND checkout_session_id IS NULL
+  AND (ended_at IS NULL OR ended_at <= $1::timestamptz)
+  AND (current_period_ends_at IS NULL OR current_period_ends_at <= $1::timestamptz)
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
+`
+
+type SoftDeleteBogusImportedSubscriptionParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Soft-deletes a provably bogus legacy-imported canceled NMI stub under lock,
+// returning the updated row for subscriptionlog.Write.
+func (q *Queries) SoftDeleteBogusImportedSubscription(ctx context.Context, arg SoftDeleteBogusImportedSubscriptionParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, softDeleteBogusImportedSubscription,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+		arg.PspID,
 	)
 	if err != nil {
 		return nil, err

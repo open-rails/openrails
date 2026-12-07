@@ -213,6 +213,11 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.PSPVaultHydrationWorker{Verifier: r.Verifier, Rails: r.Rails}); err != nil {
 		return fmt.Errorf("add psp vault hydration worker: %w", err)
 	}
+	// Phase 3 post-history residual sweep: probes unread legacy-imported
+	// canceled subscriptions with zero billing evidence after history completes.
+	if err := addWorker(workers, &riverjobs.PSPResidualSweepWorker{Verifier: r.Verifier, Rails: r.Rails}); err != nil {
+		return fmt.Errorf("add psp residual sweep worker: %w", err)
+	}
 	// One PSP's queued subscription reads, in its rail's batches.
 	if err := addWorker(workers, &riverjobs.PSPReadsWorker{Verifier: r.Verifier, Rails: r.Rails}); err != nil {
 		return fmt.Errorf("add psp reads worker: %w", err)

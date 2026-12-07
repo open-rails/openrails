@@ -12,6 +12,27 @@ import (
 	"github.com/google/uuid"
 )
 
+const getPSPResidualSweepState = `-- name: GetPSPResidualSweepState :one
+SELECT rows_read FROM billing.psp_refresh_watermarks
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+  AND event_domain = 'history_rows'
+`
+
+type GetPSPResidualSweepStateParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Phase 3 post-history residual sweep state stored on the PSP's history_rows
+// watermark row: NULL = not yet queued, 1 = queued/in-progress, 2 = completed.
+func (q *Queries) GetPSPResidualSweepState(ctx context.Context, arg GetPSPResidualSweepStateParams) (*int32, error) {
+	row := q.db.QueryRow(ctx, getPSPResidualSweepState, arg.MerchantID, arg.PspID)
+	var rows_read *int32
+	err := row.Scan(&rows_read)
+	return rows_read, err
+}
+
 const getPSPTransactionsMark = `-- name: GetPSPTransactionsMark :one
 SELECT watermark_at, rows_read FROM billing.psp_refresh_watermarks
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain = 'transactions'
@@ -100,6 +121,28 @@ func (q *Queries) ListReadableSubscriptions(ctx context.Context, arg ListReadabl
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockPSPResidualSweepState = `-- name: LockPSPResidualSweepState :one
+SELECT rows_read FROM billing.psp_refresh_watermarks
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+  AND event_domain = 'history_rows'
+FOR UPDATE
+`
+
+type LockPSPResidualSweepStateParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Locks the PSP's history_rows watermark row so residual sweep enqueue and
+// state transition execute atomically in one transaction.
+func (q *Queries) LockPSPResidualSweepState(ctx context.Context, arg LockPSPResidualSweepStateParams) (*int32, error) {
+	row := q.db.QueryRow(ctx, lockPSPResidualSweepState, arg.MerchantID, arg.PspID)
+	var rows_read *int32
+	err := row.Scan(&rows_read)
+	return rows_read, err
 }
 
 const lockPSPVaultHydrationState = `-- name: LockPSPVaultHydrationState :one
@@ -200,6 +243,32 @@ func (q *Queries) ProviderReadProgress(ctx context.Context, arg ProviderReadProg
 		return nil, err
 	}
 	return items, nil
+}
+
+const setPSPResidualSweepState = `-- name: SetPSPResidualSweepState :execrows
+UPDATE billing.psp_refresh_watermarks
+SET rows_read = $1::int, updated_at = now()
+WHERE merchant_id = $2::uuid
+  AND psp_id = $3::uuid
+  AND event_domain = 'history_rows'
+  AND (rows_read IS NULL OR rows_read < $1::int)
+`
+
+type SetPSPResidualSweepStateParams struct {
+	State      int32
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Monotonically advances the Phase 3 residual sweep state (1 = queued,
+// 2 = completed) on the PSP's history_rows watermark row without altering
+// watermark_at.
+func (q *Queries) SetPSPResidualSweepState(ctx context.Context, arg SetPSPResidualSweepStateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setPSPResidualSweepState, arg.State, arg.MerchantID, arg.PspID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setPSPVaultHydrationState = `-- name: SetPSPVaultHydrationState :execrows

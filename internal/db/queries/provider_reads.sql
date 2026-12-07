@@ -86,3 +86,31 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND event_domain = 'history'
   AND (rows_read IS NULL OR rows_read < sqlc.arg(state)::int);
+
+-- name: GetPSPResidualSweepState :one
+-- Phase 3 post-history residual sweep state stored on the PSP's history_rows
+-- watermark row: NULL = not yet queued, 1 = queued/in-progress, 2 = completed.
+SELECT rows_read FROM billing.psp_refresh_watermarks
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND event_domain = 'history_rows';
+
+-- name: LockPSPResidualSweepState :one
+-- Locks the PSP's history_rows watermark row so residual sweep enqueue and
+-- state transition execute atomically in one transaction.
+SELECT rows_read FROM billing.psp_refresh_watermarks
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND event_domain = 'history_rows'
+FOR UPDATE;
+
+-- name: SetPSPResidualSweepState :execrows
+-- Monotonically advances the Phase 3 residual sweep state (1 = queued,
+-- 2 = completed) on the PSP's history_rows watermark row without altering
+-- watermark_at.
+UPDATE billing.psp_refresh_watermarks
+SET rows_read = sqlc.arg(state)::int, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND event_domain = 'history_rows'
+  AND (rows_read IS NULL OR rows_read < sqlc.arg(state)::int);
