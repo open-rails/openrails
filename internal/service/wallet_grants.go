@@ -155,13 +155,28 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		return nil, err
 	}
 	out := make([]billing.CreditGrant, len(trxs))
+	if len(trxs) == 0 {
+		return out, nil
+	}
+	ids := make([]billing.CreditGrantID, len(trxs))
 	for i, trx := range trxs {
-		grant, err := s.ledgerService().GetWalletGrant(ctx, trx.ID)
-		if err != nil {
-			return nil, err
+		ids[i] = billing.CreditGrantID(trx.ID)
+	}
+	page, err := s.ledgerService().ListWalletGrants(ctx, billing.CreditGrantListParams{IDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[billing.CreditGrantID]billing.CreditGrant, len(page.Items))
+	for _, grant := range page.Items {
+		byID[grant.ID] = grant
+	}
+	for i, trx := range trxs {
+		grant, ok := byID[billing.CreditGrantID(trx.ID)]
+		if !ok {
+			return nil, ledger.ErrWalletGrantNotFound
 		}
 		grant.Replayed = trx.Replayed
-		out[i] = *grant
+		out[i] = grant
 	}
 	return out, nil
 }
