@@ -567,13 +567,19 @@ func (t *TempTables) ensureOne(ctx context.Context, name string) error {
 	return nil
 }
 
-// NowSQL is each subscription's aggregated facts at at, from the mrr_log rows
-// of from (aliased r) where where holds: (merchant_id, subscription_id,
-// customer_id, currency, product_id, price_id, level: sum of live item levels,
-// mrr: what it adds at at, ends_at: its MRR's end still ahead, cancel_type,
-// risk_reason and risk_at, its latest reason and when it was recorded).
+// NowSQL is each subscription's aggregated facts at at, for subscriptions that
+// have a level fact in from (aliased r) where where holds: (merchant_id,
+// subscription_id, customer_id, currency, product_id, price_id, level: sum of
+// live item levels, mrr: what it adds at at, ends_at: its MRR's end still
+// ahead, cancel_type, risk_reason and risk_at, its latest reason and when it
+// was recorded).
 func NowSQL(from, where, at string) string {
-	return `(SELECT n.merchant_id, n.subscription_id, n.customer_id, n.currency, n.product_id, n.price_id, COALESCE(n.level, 0)::bigint AS level,
+	return `(WITH now_subs AS MATERIALIZED (
+    SELECT DISTINCT r.subscription_id
+    FROM ` + from + ` r
+    WHERE ` + where + ` AND r.kind = 'level' AND r.occurred_at <= ` + at + `
+  )
+  SELECT n.merchant_id, n.subscription_id, n.customer_id, n.currency, n.product_id, n.price_id, COALESCE(n.level, 0)::bigint AS level,
        CASE WHEN n.ends_at <= ` + at + ` THEN 0::bigint ELSE COALESCE(n.level, 0)::bigint END AS mrr,
        CASE WHEN n.ends_at > ` + at + ` THEN n.ends_at END AS ends_at, n.cancel_type, n.risk_reason, n.risk_at
   FROM (SELECT y.merchant_id, y.subscription_id, y.customer_id,
@@ -588,9 +594,10 @@ func NowSQL(from, where, at string) string {
         FROM (SELECT DISTINCT ON (r.subscription_id, r.kind, r.subscription_item_id) r.merchant_id, r.subscription_id, r.subscription_item_id, r.customer_id, r.kind, r.occurred_at, r.currency,
                      r.product_id, r.price_id, r.mrr, r.action, r.cancel_type, r.decided_at, r.ends_at, r.risk_reason
               FROM ` + from + ` r
+              JOIN now_subs ON now_subs.subscription_id = r.subscription_id
               WHERE ` + where + ` AND r.occurred_at <= ` + at + `
               ORDER BY r.subscription_id, r.kind, r.subscription_item_id, r.occurred_at DESC, r.id DESC) y
-        GROUP BY y.merchant_id, y.subscription_id, y.customer_id) n)`
+        GROUP BY y.subscription_id, y.merchant_id, y.customer_id) n)`
 }
 
 // NowItemsSQL is each subscription item's facts at at, joined with its
@@ -598,30 +605,28 @@ func NowSQL(from, where, at string) string {
 // subscription_item_id, customer_id, currency, product_id, price_id, level,
 // mrr, ends_at, cancel_type, risk_reason, risk_at).
 func NowItemsSQL(from, where, at string) string {
-	return `(SELECT n.merchant_id, n.subscription_id, n.subscription_item_id, n.customer_id, n.currency, n.product_id, n.price_id,
-       COALESCE(n.level, 0)::bigint AS level,
-       CASE WHEN n.ends_at <= ` + at + ` THEN 0::bigint ELSE COALESCE(n.level, 0)::bigint END AS mrr,
-       CASE WHEN n.ends_at > ` + at + ` THEN n.ends_at END AS ends_at, n.cancel_type, n.risk_reason, n.risk_at
-  FROM (SELECT l.merchant_id, l.subscription_id, l.subscription_item_id, l.customer_id,
-               l.currency, l.product_id, l.price_id, l.mrr AS level,
-               c.ends_at, c.cancel_type, rk.risk_reason, rk.risk_at
-        FROM (SELECT DISTINCT ON (r.subscription_id, r.subscription_item_id) r.merchant_id, r.subscription_id, r.subscription_item_id, r.customer_id,
-                     r.currency, r.product_id, r.price_id, r.mrr
+	return `(WITH now_subs AS MATERIALIZED (
+    SELECT DISTINCT r.subscription_id
+    FROM ` + from + ` r
+    WHERE ` + where + ` AND r.kind = 'level' AND r.occurred_at <= ` + at + `
+  )
+  SELECT y.merchant_id, y.subscription_id, y.subscription_item_id, y.customer_id, y.currency, y.product_id, y.price_id,
+       COALESCE(y.mrr, 0)::bigint AS level,
+       CASE WHEN y.s_ends_at <= ` + at + ` THEN 0::bigint ELSE COALESCE(y.mrr, 0)::bigint END AS mrr,
+       CASE WHEN y.s_ends_at > ` + at + ` THEN y.s_ends_at END AS ends_at,
+       y.s_cancel_type AS cancel_type, y.s_risk_reason AS risk_reason, y.s_risk_at AS risk_at
+  FROM (SELECT y.*,
+               max(` + endOfRow("y") + `) FILTER (WHERE y.kind = 'cancel' AND y.action <> 'reversed') OVER (PARTITION BY y.subscription_id) AS s_ends_at,
+               max(y.cancel_type) FILTER (WHERE y.kind = 'cancel' AND y.action <> 'reversed') OVER (PARTITION BY y.subscription_id) AS s_cancel_type,
+               max(y.risk_reason) FILTER (WHERE y.kind = 'risk') OVER (PARTITION BY y.subscription_id) AS s_risk_reason,
+               max(y.occurred_at) FILTER (WHERE y.kind = 'risk') OVER (PARTITION BY y.subscription_id) AS s_risk_at
+        FROM (SELECT DISTINCT ON (r.subscription_id, r.kind, r.subscription_item_id) r.merchant_id, r.subscription_id, r.subscription_item_id, r.customer_id, r.kind, r.occurred_at, r.currency,
+                     r.product_id, r.price_id, r.mrr, r.action, r.cancel_type, r.decided_at, r.ends_at, r.risk_reason
               FROM ` + from + ` r
-              WHERE ` + where + ` AND r.kind = 'level' AND r.occurred_at <= ` + at + `
-              ORDER BY r.subscription_id, r.subscription_item_id, r.occurred_at DESC, r.id DESC) l
-        LEFT JOIN (SELECT DISTINCT ON (r.subscription_id) r.subscription_id,
-                          CASE WHEN r.action <> 'reversed' THEN ` + endOfRow("r") + ` END AS ends_at,
-                          CASE WHEN r.action <> 'reversed' THEN r.cancel_type END AS cancel_type
-                   FROM ` + from + ` r
-                   WHERE ` + where + ` AND r.kind = 'cancel' AND r.occurred_at <= ` + at + `
-                   ORDER BY r.subscription_id, r.occurred_at DESC, r.id DESC) c
-          ON c.subscription_id = l.subscription_id
-        LEFT JOIN (SELECT DISTINCT ON (r.subscription_id) r.subscription_id, r.risk_reason, r.occurred_at AS risk_at
-                   FROM ` + from + ` r
-                   WHERE ` + where + ` AND r.kind = 'risk' AND r.occurred_at <= ` + at + `
-                   ORDER BY r.subscription_id, r.occurred_at DESC, r.id DESC) rk
-          ON rk.subscription_id = l.subscription_id) n)`
+              JOIN now_subs ON now_subs.subscription_id = r.subscription_id
+              WHERE ` + where + ` AND r.occurred_at <= ` + at + `
+              ORDER BY r.subscription_id, r.kind, r.subscription_item_id, r.occurred_at DESC, r.id DESC) y) y
+  WHERE y.kind = 'level')`
 }
 
 // RiskNowSQL is what is at risk now, from state: each subscription of now
