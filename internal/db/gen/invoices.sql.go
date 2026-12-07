@@ -26,7 +26,7 @@ WHERE merchant_id = $3::uuid
   AND status = 'open'
   AND payment_status = 'requires_payment_method'
   AND COALESCE(amount_paid, 0) + credited_amount + $1::bigint <= total
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider
 `
 
 type ApplyCreditNoteToInvoiceParams struct {
@@ -115,6 +115,11 @@ func (q *Queries) ApplyCreditNoteToInvoice(ctx context.Context, arg ApplyCreditN
 		&i.TaxAddress,
 		&i.TaxExempt,
 		&i.CustomerTaxID,
+		&i.ShippingAddress,
+		&i.BillingAddress,
+		&i.ShippingOption,
+		&i.ShippingAmount,
+		&i.ShippingProvider,
 	)
 	return i, err
 }
@@ -474,7 +479,7 @@ WHERE merchant_id = $4::uuid
   AND id = $5::uuid
   AND origin = 'merchant'
   AND status = 'draft'
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider
 `
 
 type FinalizeDraftInvoiceParams struct {
@@ -565,12 +570,17 @@ func (q *Queries) FinalizeDraftInvoice(ctx context.Context, arg FinalizeDraftInv
 		&i.TaxAddress,
 		&i.TaxExempt,
 		&i.CustomerTaxID,
+		&i.ShippingAddress,
+		&i.BillingAddress,
+		&i.ShippingOption,
+		&i.ShippingAmount,
+		&i.ShippingProvider,
 	)
 	return i, err
 }
 
 const getAcceptedUpgradeInvoiceBySourceKey = `-- name: GetAcceptedUpgradeInvoiceBySourceKey :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider FROM billing.invoices
 WHERE merchant_id = $1::uuid
   AND origin = 'subscription'
   AND subscription_bill_kind = 'adjustment'
@@ -659,6 +669,11 @@ func (q *Queries) GetAcceptedUpgradeInvoiceBySourceKey(ctx context.Context, arg 
 		&i.TaxAddress,
 		&i.TaxExempt,
 		&i.CustomerTaxID,
+		&i.ShippingAddress,
+		&i.BillingAddress,
+		&i.ShippingOption,
+		&i.ShippingAmount,
+		&i.ShippingProvider,
 	)
 	return i, err
 }
@@ -716,7 +731,7 @@ func (q *Queries) GetCheckoutCustomer(ctx context.Context, arg GetCheckoutCustom
 }
 
 const getInvoice = `-- name: GetInvoice :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider FROM billing.invoices
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -797,12 +812,17 @@ func (q *Queries) GetInvoice(ctx context.Context, arg GetInvoiceParams) (Billing
 		&i.TaxAddress,
 		&i.TaxExempt,
 		&i.CustomerTaxID,
+		&i.ShippingAddress,
+		&i.BillingAddress,
+		&i.ShippingOption,
+		&i.ShippingAmount,
+		&i.ShippingProvider,
 	)
 	return i, err
 }
 
 const getInvoiceByIdempotencyKey = `-- name: GetInvoiceByIdempotencyKey :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider FROM billing.invoices
 WHERE merchant_id = $1::uuid AND idempotency_key = $2::text
 `
 
@@ -885,6 +905,11 @@ func (q *Queries) GetInvoiceByIdempotencyKey(ctx context.Context, arg GetInvoice
 		&i.TaxAddress,
 		&i.TaxExempt,
 		&i.CustomerTaxID,
+		&i.ShippingAddress,
+		&i.BillingAddress,
+		&i.ShippingOption,
+		&i.ShippingAmount,
+		&i.ShippingProvider,
 	)
 	return i, err
 }
@@ -1002,7 +1027,7 @@ func (q *Queries) GetInvoiceLineBySubscription(ctx context.Context, arg GetInvoi
 }
 
 const getOpenRenewalInvoice = `-- name: GetOpenRenewalInvoice :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider FROM billing.invoices
 WHERE merchant_id = $1::uuid AND origin = 'subscription' AND collection_owner = 'engine' AND subscription_bill_kind = 'renewal'
   AND subscription_id = $2::uuid AND status = 'open'
 ORDER BY period_starts_at DESC
@@ -1087,12 +1112,17 @@ func (q *Queries) GetOpenRenewalInvoice(ctx context.Context, arg GetOpenRenewalI
 		&i.TaxAddress,
 		&i.TaxExempt,
 		&i.CustomerTaxID,
+		&i.ShippingAddress,
+		&i.BillingAddress,
+		&i.ShippingOption,
+		&i.ShippingAmount,
+		&i.ShippingProvider,
 	)
 	return i, err
 }
 
 const getRenewalInvoice = `-- name: GetRenewalInvoice :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider FROM billing.invoices
 WHERE merchant_id = $1::uuid AND origin = 'subscription' AND collection_owner = 'engine' AND subscription_bill_kind = 'renewal'
   AND subscription_id = $2::uuid AND period_starts_at = $3::timestamptz
 `
@@ -1175,6 +1205,11 @@ func (q *Queries) GetRenewalInvoice(ctx context.Context, arg GetRenewalInvoicePa
 		&i.TaxAddress,
 		&i.TaxExempt,
 		&i.CustomerTaxID,
+		&i.ShippingAddress,
+		&i.BillingAddress,
+		&i.ShippingOption,
+		&i.ShippingAmount,
+		&i.ShippingProvider,
 	)
 	return i, err
 }
@@ -1380,7 +1415,7 @@ func (q *Queries) ListInvoiceLines(ctx context.Context, arg ListInvoiceLinesPara
 }
 
 const listInvoicesByIDs = `-- name: ListInvoicesByIDs :many
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider FROM billing.invoices
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
   AND (NOT $3::boolean OR NOT (origin = 'merchant' AND status = 'draft'))
 ORDER BY created_at DESC, id DESC
@@ -1471,6 +1506,11 @@ func (q *Queries) ListInvoicesByIDs(ctx context.Context, arg ListInvoicesByIDsPa
 			&i.TaxAddress,
 			&i.TaxExempt,
 			&i.CustomerTaxID,
+			&i.ShippingAddress,
+			&i.BillingAddress,
+			&i.ShippingOption,
+			&i.ShippingAmount,
+			&i.ShippingProvider,
 		); err != nil {
 			return nil, err
 		}
@@ -1483,7 +1523,7 @@ func (q *Queries) ListInvoicesByIDs(ctx context.Context, arg ListInvoicesByIDsPa
 }
 
 const listInvoicesPage = `-- name: ListInvoicesPage :many
-SELECT o.merchant_id, o.id, o.customer_id, o.origin, o.status, o.currency, o.total, o.number, o.idempotency_key, o.request_digest, o.payment_method_id, o.psp_id, o.collection_id, o.payment_id, o.reopens_payment_id, o.last_payment_error, o.completed_at, o.created_at, o.updated_at, o.payment_status, o.pay_url_secret_hash, o.pay_url_expires_at, o.success_url, o.cancel_url, o.saved_payment_methods, o.subscription_id, o.period_starts_at, o.period_ends_at, o.due_at, o.voided_at, o.amount_paid, o.uncollectible_at, o.collection_method, o.po_number, o.memo, o.tax, o.billing_contacts, o.next_collection_attempt_at, o.dunning_declines, o.dunning_transient_declines, o.dunning_declined_at, o.dunning_advised_at, o.dunning_wait, o.dunning_ends_at, o.dunning_resumed_at, o.collection_owner, o.subscription_bill_kind, o.embedded, o.checkout_session_id, o.source_kind, o.source_key, o.subtotal, o.discount_amount, o.discount_id, o.discount_code_id, o.discount_snapshot, o.finalized_at, o.metadata, o.credited_amount, o.tax_amount, o.tax_inclusive_amount, o.tax_provider, o.tax_calculation_id, o.external_tax_transaction_id, o.external_tax_void_reversal_id, o.tax_address, o.tax_exempt, o.customer_tax_id FROM billing.invoices o
+SELECT o.merchant_id, o.id, o.customer_id, o.origin, o.status, o.currency, o.total, o.number, o.idempotency_key, o.request_digest, o.payment_method_id, o.psp_id, o.collection_id, o.payment_id, o.reopens_payment_id, o.last_payment_error, o.completed_at, o.created_at, o.updated_at, o.payment_status, o.pay_url_secret_hash, o.pay_url_expires_at, o.success_url, o.cancel_url, o.saved_payment_methods, o.subscription_id, o.period_starts_at, o.period_ends_at, o.due_at, o.voided_at, o.amount_paid, o.uncollectible_at, o.collection_method, o.po_number, o.memo, o.tax, o.billing_contacts, o.next_collection_attempt_at, o.dunning_declines, o.dunning_transient_declines, o.dunning_declined_at, o.dunning_advised_at, o.dunning_wait, o.dunning_ends_at, o.dunning_resumed_at, o.collection_owner, o.subscription_bill_kind, o.embedded, o.checkout_session_id, o.source_kind, o.source_key, o.subtotal, o.discount_amount, o.discount_id, o.discount_code_id, o.discount_snapshot, o.finalized_at, o.metadata, o.credited_amount, o.tax_amount, o.tax_inclusive_amount, o.tax_provider, o.tax_calculation_id, o.external_tax_transaction_id, o.external_tax_void_reversal_id, o.tax_address, o.tax_exempt, o.customer_tax_id, o.shipping_address, o.billing_address, o.shipping_option, o.shipping_amount, o.shipping_provider FROM billing.invoices o
 WHERE o.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR o.customer_id = $2::uuid)
   AND ($3::text IS NULL OR o.status = $3::text)
@@ -1606,6 +1646,11 @@ func (q *Queries) ListInvoicesPage(ctx context.Context, arg ListInvoicesPagePara
 			&i.TaxAddress,
 			&i.TaxExempt,
 			&i.CustomerTaxID,
+			&i.ShippingAddress,
+			&i.BillingAddress,
+			&i.ShippingOption,
+			&i.ShippingAmount,
+			&i.ShippingProvider,
 		); err != nil {
 			return nil, err
 		}
@@ -1717,7 +1762,7 @@ func (q *Queries) ListOwnershipHolders(ctx context.Context, arg ListOwnershipHol
 }
 
 const lockInvoice = `-- name: LockInvoice :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id FROM billing.invoices
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider FROM billing.invoices
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR NO KEY UPDATE
 `
@@ -1801,6 +1846,11 @@ func (q *Queries) LockInvoice(ctx context.Context, arg LockInvoiceParams) (Billi
 		&i.TaxAddress,
 		&i.TaxExempt,
 		&i.CustomerTaxID,
+		&i.ShippingAddress,
+		&i.BillingAddress,
+		&i.ShippingOption,
+		&i.ShippingAmount,
+		&i.ShippingProvider,
 	)
 	return i, err
 }

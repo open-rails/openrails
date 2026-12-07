@@ -53,6 +53,7 @@ type payable struct {
 	currency, publicID, items string
 	total                     int64
 	discountAmount            int64
+	shippingAmount            int64
 	taxAmount                 int64
 	creditedAmount            int64
 	recurring                 bool
@@ -63,7 +64,7 @@ type payable struct {
 func invoicePayable(invoice *invoices.Invoice) payable {
 	return payable{
 		id: invoice.ID, customer: invoice.CustomerID, currency: invoice.Currency, total: invoice.AmountDue(),
-		discountAmount: invoice.DiscountAmount, taxAmount: invoice.TaxAmount, creditedAmount: invoice.CreditedAmount,
+		discountAmount: invoice.DiscountAmount, shippingAmount: invoice.ShippingAmount, taxAmount: invoice.TaxAmount, creditedAmount: invoice.CreditedAmount,
 		publicID: billing.InvoiceID(invoice.ID).String(), items: invoice.Items(), invoice: invoice, recurring: invoice.HasRecurring(),
 	}
 }
@@ -76,8 +77,8 @@ func checkoutPayable(session *Session) payable {
 		recurring = recurring || line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil
 	}
 	return payable{
-		id: session.ID, customer: session.CustomerID, currency: models.DerefStr(session.Currency), total: models.DerefInt64(session.Total),
-		discountAmount: models.DerefInt64(session.DiscountAmount), taxAmount: models.DerefInt64(session.TaxAmount),
+		id: session.ID, customer: sessionCustomerUUID(session.BillingCheckoutSession), currency: models.DerefStr(session.Currency), total: models.DerefInt64(session.Total),
+		discountAmount: models.DerefInt64(session.DiscountAmount), shippingAmount: session.ShippingAmount, taxAmount: models.DerefInt64(session.TaxAmount),
 		publicID: billing.CheckoutSessionID(session.ID).String(), items: strings.Join(items, ", "), session: session, recurring: recurring,
 	}
 }
@@ -138,7 +139,7 @@ func (s *Collector) payHosted(ctx context.Context, in InvoicePayInput, target pa
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	options = FilterDiscountedOptions(options, target.discountAmount > 0 || target.taxAmount > 0 || target.creditedAmount > 0, in.Prices)
+	options = FilterDiscountedOptions(options, target.discountAmount > 0 || target.shippingAmount > 0 || target.taxAmount > 0 || target.creditedAmount > 0, in.Prices)
 	option, err := HostedOption(options, in.Hosted.PSPID)
 	if err != nil {
 		return InvoiceCharge{}, err
@@ -274,7 +275,7 @@ func (s *Collector) lockPayable(ctx context.Context, d *db.DB, merchantID uuid.U
 		if err != nil {
 			return p, err
 		}
-		if current.CustomerID != target.customer || models.DerefInt64(current.Total) != target.total || models.DerefStr(current.Currency) != target.currency ||
+		if sessionCustomerUUID(current) != target.customer || models.DerefInt64(current.Total) != target.total || models.DerefStr(current.Currency) != target.currency ||
 			current.Status != string(billing.CheckoutSessionOpen) || !current.ExpiresAt.After(now) {
 			return p, ErrNotPayable
 		}
@@ -596,7 +597,7 @@ func (s *Collector) checkoutAttempt(ctx context.Context, session *Session) (*gen
 	if err != nil {
 		return nil, err
 	}
-	if attempt.CheckoutSessionID == nil || *attempt.CheckoutSessionID != session.ID || customerOf(attempt) != session.CustomerID {
+	if attempt.CheckoutSessionID == nil || *attempt.CheckoutSessionID != session.ID || customerOf(attempt) != sessionCustomerUUID(session.BillingCheckoutSession) {
 		return nil, ErrCollectionConflict
 	}
 	return &attempt, nil

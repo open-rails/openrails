@@ -551,7 +551,7 @@ func (s *Service) openInvoiceOptions(ctx context.Context, invoice *invoices.Invo
 		if ferr != nil {
 			return nil, ferr
 		}
-		return s.invoiceOptions(ctx, invoice.CustomerID, actor, quote.prices, quote.products, failed, invoice.DiscountAmount > 0 || invoice.TaxAmount > 0 || invoice.CreditedAmount > 0)
+		return s.invoiceOptions(ctx, invoice.CustomerID, actor, quote.prices, quote.products, failed, invoice.DiscountAmount > 0 || invoice.ShippingAmount > 0 || invoice.TaxAmount > 0 || invoice.CreditedAmount > 0)
 	}
 	if err != nil || len(options) == 0 {
 		return options, err

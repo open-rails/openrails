@@ -27,6 +27,7 @@ migration 0023_mrr_derived_and_rollups.up.sql sha256:85a49c2b91f2917041ef0b83dcd
 migration 0024_customer_addresses.up.sql sha256:b985ed079081940dc8e5a3a4c597897892c2819d930694e56a47654e2a1a05e0
 migration 0025_drop_webhook_endpoints_contract.up.sql sha256:08d53d7d9dd145916c0c6c79875dc2e8a324511d85c26cd61f8ed913960472f7
 migration 0026_shipping_rates_and_calculator.up.sql sha256:d2dc9e5ad1f4dd93f0e92e990f7d1d900b508b231d97724b9c989ecd3ad2d13e
+migration 0027_checkout_shipping_and_prelogin.up.sql sha256:9ed7850402e63288bae9301db5e5398b60d2eb2fae63b3a6ed87046e9cd6d82a
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -388,7 +389,7 @@ table billing.checkout_session_tax_lines
 table billing.checkout_sessions
   column merchant_id uuid NOT NULL
   column id uuid NOT NULL DEFAULT uuidv7()
-  column customer_id uuid NOT NULL
+  column customer_id uuid
   column origin text NOT NULL
   column status text NOT NULL
   column currency text
@@ -441,6 +442,15 @@ table billing.checkout_sessions
   column tax_address jsonb
   column tax_exempt text
   column customer_tax_id jsonb
+  column collect_shipping boolean NOT NULL DEFAULT false
+  column shipping_address jsonb
+  column billing_address jsonb
+  column shipping_options jsonb
+  column shipping_option jsonb
+  column shipping_amount bigint NOT NULL DEFAULT 0
+  column shipping_provider text NOT NULL DEFAULT 'none'::text
+  column shipping_quote_id text
+  column shipping_quote_expires_at timestamp with time zone
   constraint checkout_sessions_attribution_affiliate_check CHECK ((attribution_affiliate <> ''::text))
   constraint checkout_sessions_attribution_campaign_check CHECK ((attribution_campaign <> ''::text))
   constraint checkout_sessions_attribution_content_check CHECK ((attribution_content <> ''::text))
@@ -448,18 +458,20 @@ table billing.checkout_sessions
   constraint checkout_sessions_attribution_referrer_check CHECK ((attribution_referrer <> ''::text))
   constraint checkout_sessions_attribution_source_check CHECK ((attribution_source <> ''::text))
   constraint checkout_sessions_attribution_term_check CHECK ((attribution_term <> ''::text))
+  constraint checkout_sessions_billing_address_check CHECK (((billing_address IS NULL) OR (jsonb_typeof(billing_address) = 'object'::text)))
   constraint checkout_sessions_billing_country_check CHECK ((billing_country ~ '^[A-Z]{2}$'::text))
   constraint checkout_sessions_cancel_url_check CHECK ((cancel_url <> ''::text))
   constraint checkout_sessions_collection_id_fkey FOREIGN KEY (merchant_id, collection_id) REFERENCES billing.payment_collections(merchant_id, id) ON DELETE SET NULL (collection_id) DEFERRABLE INITIALLY DEFERRED
   constraint checkout_sessions_complete_check CHECK ((((status = 'complete'::text) = (invoice_id IS NOT NULL)) AND ((status = 'complete'::text) = (completed_at IS NOT NULL))))
   constraint checkout_sessions_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint checkout_sessions_customer_id_check CHECK (((customer_id IS NOT NULL) OR ((origin = 'merchant'::text) AND (status = ANY (ARRAY['open'::text, 'expired'::text])) AND (payment_status = 'requires_payment_method'::text) AND (collection_id IS NULL) AND (payment_id IS NULL) AND (payment_method_id IS NULL) AND (invoice_id IS NULL))))
   constraint checkout_sessions_customer_tax_id_check CHECK (((customer_tax_id IS NULL) OR (jsonb_typeof(customer_tax_id) = 'object'::text)))
   constraint checkout_sessions_customer_type_check CHECK ((customer_type = ANY (ARRAY['new'::text, 'returning'::text, 'reactivated'::text])))
   constraint checkout_sessions_discount_amount_check CHECK ((discount_amount >= 0))
   constraint checkout_sessions_discount_check CHECK ((((discount_amount IS NULL) OR (discount_amount = 0) OR (discount_id IS NOT NULL)) AND ((discount_code_id IS NULL) OR (discount_id IS NOT NULL))))
   constraint checkout_sessions_discount_code_fkey FOREIGN KEY (merchant_id, discount_id, discount_code_id) REFERENCES billing.discount_codes(merchant_id, discount_id, id) ON DELETE RESTRICT
   constraint checkout_sessions_discount_fkey FOREIGN KEY (merchant_id, discount_id) REFERENCES billing.discounts(merchant_id, id) ON DELETE RESTRICT
-  constraint checkout_sessions_draft_check CHECK ((((status = 'draft'::text) = (draft_lines IS NOT NULL)) AND ((status = 'draft'::text) = (currency IS NULL)) AND ((status = 'draft'::text) = (subtotal IS NULL)) AND ((status = 'draft'::text) = (discount_amount IS NULL)) AND ((status = 'draft'::text) = (tax_amount IS NULL)) AND ((status = 'draft'::text) = (tax_inclusive_amount IS NULL)) AND ((status = 'draft'::text) = (tax_provider IS NULL)) AND ((status = 'draft'::text) = (tax_exempt IS NULL)) AND ((status = 'draft'::text) = (total IS NULL)) AND ((status = 'draft'::text) OR ((total = ((subtotal - discount_amount) + tax_amount)) AND (draft_discount_code IS NULL))) AND ((status <> 'draft'::text) OR ((origin = 'customer'::text) AND (idempotency_key IS NULL) AND (lines_digest IS NULL) AND (collection_id IS NULL) AND (payment_id IS NULL) AND (pay_url_secret_hash IS NULL) AND (purchase_number IS NULL) AND (discount_id IS NULL) AND (discount_code_id IS NULL) AND (tax_calculation_id IS NULL) AND (customer_tax_id IS NULL)))))
+  constraint checkout_sessions_draft_check CHECK ((((status = 'draft'::text) = (draft_lines IS NOT NULL)) AND ((status = 'draft'::text) = (currency IS NULL)) AND ((status = 'draft'::text) = (subtotal IS NULL)) AND ((status = 'draft'::text) = (discount_amount IS NULL)) AND ((status = 'draft'::text) = (tax_amount IS NULL)) AND ((status = 'draft'::text) = (tax_inclusive_amount IS NULL)) AND ((status = 'draft'::text) = (tax_provider IS NULL)) AND ((status = 'draft'::text) = (tax_exempt IS NULL)) AND ((status = 'draft'::text) = (total IS NULL)) AND ((status = 'draft'::text) OR ((total = (((subtotal - discount_amount) + shipping_amount) + tax_amount)) AND (draft_discount_code IS NULL))) AND ((status <> 'draft'::text) OR ((origin = 'customer'::text) AND (idempotency_key IS NULL) AND (lines_digest IS NULL) AND (collection_id IS NULL) AND (payment_id IS NULL) AND (pay_url_secret_hash IS NULL) AND (purchase_number IS NULL) AND (discount_id IS NULL) AND (discount_code_id IS NULL) AND (tax_calculation_id IS NULL) AND (customer_tax_id IS NULL) AND (shipping_amount = 0) AND (shipping_provider = 'none'::text)))))
   constraint checkout_sessions_draft_discount_code_check CHECK (((draft_discount_code IS NULL) OR (((octet_length(draft_discount_code) >= 1) AND (octet_length(draft_discount_code) <= 64)) AND (draft_discount_code ~ '^[A-Za-z0-9_-]+$'::text))))
   constraint checkout_sessions_draft_lines_check CHECK (((jsonb_typeof(draft_lines) = 'array'::text) AND (jsonb_array_length(draft_lines) <= 100)))
   constraint checkout_sessions_expired_check CHECK (((status <> 'expired'::text) OR (expired_at IS NOT NULL)))
@@ -483,6 +495,12 @@ table billing.checkout_sessions
   constraint checkout_sessions_purchase_number_check CHECK ((purchase_number > 0))
   constraint checkout_sessions_request_check CHECK (((idempotency_key IS NOT NULL) = (request_digest IS NOT NULL)))
   constraint checkout_sessions_revision_check CHECK ((revision >= 0))
+  constraint checkout_sessions_shipping_address_check CHECK (((shipping_address IS NULL) OR (jsonb_typeof(shipping_address) = 'object'::text)))
+  constraint checkout_sessions_shipping_amount_check CHECK ((shipping_amount >= 0))
+  constraint checkout_sessions_shipping_option_check CHECK (((shipping_option IS NULL) OR (jsonb_typeof(shipping_option) = 'object'::text)))
+  constraint checkout_sessions_shipping_options_check CHECK (((shipping_options IS NULL) OR (jsonb_typeof(shipping_options) = 'array'::text)))
+  constraint checkout_sessions_shipping_provider_check CHECK ((shipping_provider = ANY (ARRAY['none'::text, 'manual'::text, 'external'::text])))
+  constraint checkout_sessions_shipping_quote_id_check CHECK (((shipping_quote_id IS NULL) OR (shipping_quote_id <> ''::text)))
   constraint checkout_sessions_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'open'::text, 'complete'::text, 'expired'::text])))
   constraint checkout_sessions_subtotal_check CHECK ((subtotal >= 0))
   constraint checkout_sessions_success_url_check CHECK ((success_url <> ''::text))
@@ -1452,8 +1470,14 @@ table billing.invoices
   column tax_address jsonb
   column tax_exempt text NOT NULL DEFAULT 'none'::text
   column customer_tax_id jsonb
+  column shipping_address jsonb
+  column billing_address jsonb
+  column shipping_option jsonb
+  column shipping_amount bigint NOT NULL DEFAULT 0
+  column shipping_provider text NOT NULL DEFAULT 'none'::text
+  constraint invoices_billing_address_check CHECK (((billing_address IS NULL) OR (jsonb_typeof(billing_address) = 'object'::text)))
   constraint invoices_billing_contacts_check CHECK ((jsonb_typeof(billing_contacts) = 'array'::text))
-  constraint invoices_breakdown_check CHECK ((((subtotal >= 0) OR (origin = 'usage'::text)) AND (total = ((subtotal - discount_amount) + tax_amount))))
+  constraint invoices_breakdown_check CHECK ((((subtotal >= 0) OR (origin = 'usage'::text)) AND (total = (((subtotal - discount_amount) + shipping_amount) + tax_amount))))
   constraint invoices_cancel_url_check CHECK ((cancel_url <> ''::text))
   constraint invoices_checkout_session_check CHECK (((checkout_session_id IS NULL) OR (origin = ANY (ARRAY['checkout'::text, 'subscription'::text]))))
   constraint invoices_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED
@@ -1491,6 +1515,10 @@ table billing.invoices
   constraint invoices_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id)
   constraint invoices_reopens_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, reopens_payment_id) REFERENCES billing.payments(merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED
   constraint invoices_request_digest_check CHECK ((((idempotency_key IS NULL) = (request_digest IS NULL)) AND ((request_digest IS NULL) OR (octet_length(request_digest) = 32))))
+  constraint invoices_shipping_address_check CHECK (((shipping_address IS NULL) OR (jsonb_typeof(shipping_address) = 'object'::text)))
+  constraint invoices_shipping_amount_check CHECK ((shipping_amount >= 0))
+  constraint invoices_shipping_option_check CHECK (((shipping_option IS NULL) OR (jsonb_typeof(shipping_option) = 'object'::text)))
+  constraint invoices_shipping_provider_check CHECK ((shipping_provider = ANY (ARRAY['none'::text, 'manual'::text, 'external'::text])))
   constraint invoices_source_check CHECK ((((source_kind IS NULL) = (source_key IS NULL)) AND ((source_kind IS NULL) OR (psp_id IS NOT NULL)) AND ((octet_length(source_kind) >= 1) AND (octet_length(source_kind) <= 128)) AND ((octet_length(source_key) >= 1) AND (octet_length(source_key) <= 512))))
   constraint invoices_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'open'::text, 'paid'::text, 'void'::text, 'uncollectible'::text])))
   constraint invoices_subscription_bill_kind_check CHECK (((subscription_bill_kind = ANY (ARRAY['initial'::text, 'renewal'::text, 'adjustment'::text])) AND ((subscription_bill_kind IS NULL) OR (origin = 'subscription'::text))))
@@ -3622,6 +3650,9 @@ function billing.guard_finalized_invoice_facts()
              OR NEW.finalized_at IS DISTINCT FROM OLD.finalized_at
              OR NEW.currency IS DISTINCT FROM OLD.currency
              OR NEW.discount_amount IS DISTINCT FROM OLD.discount_amount
+             OR NEW.shipping_amount IS DISTINCT FROM OLD.shipping_amount
+             OR NEW.shipping_provider IS DISTINCT FROM OLD.shipping_provider
+             OR NEW.shipping_option IS DISTINCT FROM OLD.shipping_option
              OR NEW.tax_amount IS DISTINCT FROM OLD.tax_amount
              OR NEW.tax_inclusive_amount IS DISTINCT FROM OLD.tax_inclusive_amount
              OR NEW.tax_provider IS DISTINCT FROM OLD.tax_provider

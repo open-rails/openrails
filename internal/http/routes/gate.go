@@ -675,6 +675,27 @@ func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Mid
 				refuseCode(r, route, a, billing.CodeInvokerScopedPrincipal, "")
 				return
 			}
+			if e.payURL {
+				// A pay URL acts as its payable's customer. Pre-login merchant
+				// checkout sessions have no customer yet (c.Subject == "") and
+				// may still be read or updated with shipping details via their
+				// PayURL capability until a customer is bound before payment.
+				var id billing.CustomerID
+				if c.Subject != "" {
+					parsed, err := billing.ParseCustomerID(c.Subject)
+					if err != nil || parsed.IsZero() || parsed.String() != c.Subject {
+						refuseCode(r, route, a, billing.CodeAuthenticationRequired, "the Verified's Identity names a customer that is not a canonical UUID")
+						return
+					}
+					id = parsed
+				} else if route.PayURL != PayURLCheckoutSession {
+					refuseCode(r, route, a, billing.CodeAuthenticationRequired, "a customer must be bound before accessing this resource")
+					return
+				}
+				bindCustomer(r, c, id, target)
+				next(r)
+				return
+			}
 			id, err := billing.ParseCustomerID(c.Subject)
 			if err != nil || id.IsZero() || id.String() != c.Subject {
 				refuseCode(r, route, a, billing.CodeAuthenticationRequired, "the Verified's Identity names a customer that is not a canonical UUID")
@@ -686,13 +707,6 @@ func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Mid
 					refuse(r, route, a, stepRecentSignIn, err)
 					return
 				}
-			}
-			if e.payURL {
-				// A pay URL acts as its invoice's customer, whose row the
-				// invoice holds, whatever its issuer: nothing to admit.
-				bindCustomer(r, c, id, target)
-				next(r)
-				return
 			}
 			who, err := customerIssuer(r.Request.Context(), a, v, c)
 			switch {

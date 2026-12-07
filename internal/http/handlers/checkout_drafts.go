@@ -98,6 +98,23 @@ func DeleteMyDraftTaxAddress(r *httprequest.Request) {
 	writeDraft(r, draft, err)
 }
 
+// UpdateMyDraftCheckoutSession handles PATCH /v1/me/checkout-sessions/draft.
+func UpdateMyDraftCheckoutSession(r *httprequest.Request) {
+	var body billing.UpdateCheckoutSessionParams
+	if !r.BindJSON(&body) {
+		return
+	}
+	if refuseCardNumber(r, body) {
+		return
+	}
+	actor, svc := invoiceActor(r, false), invoiceService(r)
+	if actor == nil || svc == nil {
+		return
+	}
+	draft, err := svc.UpdateDraftShipping(r.Request.Context(), *actor, body)
+	writeDraft(r, draft, err)
+}
+
 func writeDraft(r *httprequest.Request, draft *billing.CheckoutSession, err error) {
 	if err != nil {
 		writeRefusal(r, err, "invoice request failed")

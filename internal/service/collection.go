@@ -98,7 +98,7 @@ func (s *Service) GetCheckoutSessionCollection(ctx context.Context, actor *Invoi
 	if err != nil {
 		return nil, err
 	}
-	if op.CustomerID != session.CustomerID || op.CheckoutSessionID == nil || *op.CheckoutSessionID != session.ID {
+	if session.CustomerID == nil || op.CustomerID != *session.CustomerID || op.CheckoutSessionID == nil || *op.CheckoutSessionID != session.ID {
 		return nil, checkout.ErrNotFound
 	}
 	return collectionReceipt(ctx, s.rt.DB.Gen(ctx), op)

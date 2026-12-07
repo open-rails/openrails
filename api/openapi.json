@@ -1918,6 +1918,11 @@
           "resource_not_found",
           "revision_mismatch",
           "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
           "tax_address_required",
           "tax_calculation_failed",
           "total_changed"
@@ -2065,6 +2070,57 @@
         ],
         "x-openrails-error-sets": [
           "tier:customer"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "customer"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCheckoutSessionParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
         ]
       },
       "delete": {
@@ -2369,6 +2425,11 @@
           "quantity_not_allowed",
           "resource_not_found",
           "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
           "tax_address_required",
           "tax_calculation_failed"
         ],
@@ -2420,6 +2481,72 @@
         ],
         "x-openrails-error-sets": [
           "tier:customer"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCheckoutSessionParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "already_owned",
+          "checkout_session_not_payable",
+          "entitlement_required",
+          "invalid_param",
+          "line_unavailable",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
         ]
       }
     },
@@ -2556,6 +2683,11 @@
           "resource_conflict",
           "resource_not_found",
           "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
           "total_changed"
         ],
         "x-openrails-error-sets": [
@@ -2634,6 +2766,11 @@
           "resource_conflict",
           "resource_not_found",
           "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
           "total_changed"
         ],
         "x-openrails-error-sets": [
@@ -2964,6 +3101,11 @@
           "resource_conflict",
           "resource_not_found",
           "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
           "tax_address_required",
           "tax_calculation_failed",
           "total_changed"
@@ -3157,6 +3299,11 @@
           "quantity_not_allowed",
           "resource_not_found",
           "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
           "tax_address_required",
           "tax_calculation_failed"
         ],
@@ -3299,6 +3446,87 @@
       }
     },
     "/v1/checkout-sessions/{id}": {
+      "patch": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "UpdateCheckoutSession",
+        "description": "UpdateCheckoutSession binds a customer to a pre-login checkout session or updates its shipping and billing details.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMerchantCheckoutSessionParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:checkout-sessions:manage",
+          "root": "root:checkout-sessions:manage"
+        },
+        "x-openrails-errors": [
+          "already_owned",
+          "checkout_session_not_payable",
+          "entitlement_required",
+          "invalid_param",
+          "line_unavailable",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request"
+        ]
+      },
       "get": {
         "tags": [
           "admin"
@@ -22820,6 +23048,43 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "collect_shipping": {
+            "type": "boolean"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShippingQuotedOption"
+            }
+          },
+          "shipping_option": {
+            "$ref": "#/components/schemas/ShippingSnapshot"
+          },
+          "shipping_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "shipping_provider": {
+            "type": "string",
+            "enum": [
+              "external",
+              "manual",
+              "none"
+            ]
+          },
+          "shipping_quote_id": {
+            "type": "string"
+          },
+          "shipping_quote_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
           "tax_amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
@@ -22962,7 +23227,6 @@
         },
         "required": [
           "id",
-          "customer_id",
           "origin",
           "status",
           "revision",
@@ -23181,6 +23445,24 @@
           },
           "tax_address": {
             "$ref": "#/components/schemas/TaxAddress"
+          },
+          "collect_shipping": {
+            "type": "boolean"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_address_id": {
+            "type": "string"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
           },
           "expected_total": {
             "type": "string",
@@ -23591,6 +23873,24 @@
           },
           "tax_address": {
             "$ref": "#/components/schemas/TaxAddress"
+          },
+          "collect_shipping": {
+            "type": "boolean"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_address_id": {
+            "type": "string"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
           },
           "expected_total": {
             "type": "string",
@@ -26053,6 +26353,32 @@
         "required": [
           "deleted"
         ]
+      },
+      "DeliveryEstimate": {
+        "type": "object",
+        "properties": {
+          "handling_days_min": {
+            "type": "integer"
+          },
+          "handling_days_max": {
+            "type": "integer"
+          },
+          "transit_days_min": {
+            "type": "integer"
+          },
+          "transit_days_max": {
+            "type": "integer"
+          },
+          "estimated_delivery_min": {
+            "type": "string"
+          },
+          "estimated_delivery_max": {
+            "type": "string"
+          },
+          "guaranteed": {
+            "type": "boolean"
+          }
+        }
       },
       "DeploymentConfigAudit": {
         "type": "object",
@@ -28941,6 +29267,27 @@
           "discount_amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option": {
+            "$ref": "#/components/schemas/ShippingSnapshot"
+          },
+          "shipping_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "shipping_provider": {
+            "type": "string",
+            "enum": [
+              "external",
+              "manual",
+              "none"
+            ]
           },
           "tax_amount": {
             "type": "string",
@@ -34166,6 +34513,40 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "collect_shipping": {
+            "type": "boolean"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShippingQuotedOption"
+            }
+          },
+          "shipping_option": {
+            "$ref": "#/components/schemas/ShippingSnapshot"
+          },
+          "shipping_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "shipping_provider": {
+            "type": "string",
+            "enum": [
+              "external",
+              "manual",
+              "none"
+            ]
+          },
+          "shipping_quote_id": {
+            "type": "string"
+          },
+          "shipping_quote_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
           "tax_amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
@@ -34342,6 +34723,21 @@
           },
           "tax_address": {
             "$ref": "#/components/schemas/TaxAddress"
+          },
+          "collect_shipping": {
+            "type": "boolean"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_address_id": {
+            "type": "string"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
           }
         }
       },
@@ -34373,6 +34769,21 @@
           },
           "tax_address": {
             "$ref": "#/components/schemas/TaxAddress"
+          },
+          "collect_shipping": {
+            "type": "boolean"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_address_id": {
+            "type": "string"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
           }
         }
       },
@@ -37050,6 +37461,45 @@
           "country"
         ]
       },
+      "ShippingQuotedOption": {
+        "type": "object",
+        "properties": {
+          "option_id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "carrier": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "delivery_estimate": {
+            "$ref": "#/components/schemas/DeliveryEstimate"
+          },
+          "provider_ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "option_id",
+          "code",
+          "display_name",
+          "amount"
+        ]
+      },
       "ShippingRate": {
         "type": "object",
         "properties": {
@@ -37256,6 +37706,67 @@
             "$ref": "#/components/schemas/ShippingWebhookConfig"
           }
         }
+      },
+      "ShippingSnapshot": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "external",
+              "manual",
+              "none"
+            ]
+          },
+          "quote_id": {
+            "type": "string"
+          },
+          "shipping_rate_id": {
+            "type": "string"
+          },
+          "option_id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "carrier": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "original_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "free_shipping": {
+            "type": "boolean"
+          },
+          "delivery_estimate": {
+            "$ref": "#/components/schemas/DeliveryEstimate"
+          },
+          "provider_ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "option_id",
+          "code",
+          "display_name",
+          "amount"
+        ]
       },
       "ShippingSpec": {
         "type": "object",
@@ -39204,6 +39715,26 @@
           "currency"
         ]
       },
+      "UpdateCheckoutSessionParams": {
+        "type": "object",
+        "properties": {
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_address_id": {
+            "type": "string"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
+          }
+        }
+      },
       "UpdateCustomerAddressParams": {
         "type": "object",
         "properties": {
@@ -39431,6 +39962,29 @@
             "additionalProperties": {
               "type": "string"
             }
+          }
+        }
+      },
+      "UpdateMerchantCheckoutSessionParams": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_address_id": {
+            "type": "string"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
           }
         }
       },

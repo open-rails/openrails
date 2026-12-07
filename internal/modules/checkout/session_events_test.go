@@ -224,7 +224,7 @@ func TestSessionEventsEmitEnrichedPayload(t *testing.T) {
 	createdRow := gen.BillingCheckoutSession{
 		MerchantID:          mid,
 		ID:                  sid,
-		CustomerID:          cid,
+		CustomerID:          &cid,
 		Currency:            &usd,
 		Total:               &total,
 		IpCountry:           &ipCountry,
@@ -244,7 +244,7 @@ func TestSessionEventsEmitEnrichedPayload(t *testing.T) {
 	expiredRow := gen.BillingCheckoutSession{
 		MerchantID: mid,
 		ID:         sid,
-		CustomerID: cid,
+		CustomerID: &cid,
 		Currency:   &usd,
 		Total:      &total,
 		OpenedAt:   &openedAt,

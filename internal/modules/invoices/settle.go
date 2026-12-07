@@ -347,7 +347,7 @@ func (s *Service) StillBuyable(ctx context.Context, q *gen.Queries, invoice *Inv
 
 // CheckoutStillBuyable is StillBuyable for a checkout's frozen lines.
 func (s *Service) CheckoutStillBuyable(ctx context.Context, q *gen.Queries, session gen.BillingCheckoutSession, checkoutLines []gen.BillingCheckoutSessionLine, at time.Time) error {
-	return s.stillBuyable(ctx, q, session.MerchantID, session.CustomerID, session.ID, true, CheckoutLines(checkoutLines), at)
+	return s.stillBuyable(ctx, q, session.MerchantID, uuidOf(session.CustomerID), session.ID, true, CheckoutLines(checkoutLines), at)
 }
 
 func (s *Service) stillBuyable(ctx context.Context, q *gen.Queries, merchantID, customerID, payable uuid.UUID, sale bool, lines []gen.BillingInvoiceLine, at time.Time) error {

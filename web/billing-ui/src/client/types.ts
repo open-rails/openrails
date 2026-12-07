@@ -392,6 +392,89 @@ export type InvoiceLine = z.infer<typeof invoiceLineSchema>
  * its payment's (`requires_payment_method | requires_action | processing |
  * succeeded`).
  */
+export const shippingAddressSchema = z.object({
+  recipient_name: z.string().optional(),
+  line1: z.string(),
+  line2: z.string().optional(),
+  city: z.string(),
+  state: z.string().optional(),
+  postal_code: z.string().optional(),
+  country: z.string(),
+  phone: z.string().optional(),
+})
+export type ShippingAddress = z.infer<typeof shippingAddressSchema>
+
+export const deliveryEstimateSchema = z.object({
+  handling_days_min: z.number().int().optional(),
+  handling_days_max: z.number().int().optional(),
+  transit_days_min: z.number().int().optional(),
+  transit_days_max: z.number().int().optional(),
+  estimated_delivery_min: z.string().optional(),
+  estimated_delivery_max: z.string().optional(),
+  guaranteed: z.boolean().optional(),
+})
+export type DeliveryEstimate = z.infer<typeof deliveryEstimateSchema>
+
+export const shippingQuotedOptionSchema = z.object({
+  option_id: z.string(),
+  code: z.string(),
+  display_name: z.string(),
+  description: z.string().optional(),
+  carrier: z.string().optional(),
+  service: z.string().optional(),
+  amount,
+  delivery_estimate: deliveryEstimateSchema.nullish(),
+  provider_ref: z.string().optional(),
+})
+export type ShippingQuotedOption = z.infer<typeof shippingQuotedOptionSchema>
+
+export const shippingSnapshotSchema = z.object({
+  provider: z.enum(["none", "manual", "external"]),
+  quote_id: z.string().nullish(),
+  shipping_rate_id: z.string().nullish(),
+  option_id: z.string(),
+  code: z.string(),
+  display_name: z.string(),
+  description: z.string().nullish(),
+  carrier: z.string().nullish(),
+  service: z.string().nullish(),
+  amount,
+  original_amount: amount.nullish(),
+  free_shipping: z.boolean().optional(),
+  delivery_estimate: deliveryEstimateSchema.nullish(),
+  provider_ref: z.string().nullish(),
+})
+export type ShippingSnapshot = z.infer<typeof shippingSnapshotSchema>
+
+export const postalAddressSchema = z.object({
+  line1: z.string(),
+  line2: z.string().optional(),
+  city: z.string().optional(),
+  state: z.string().optional(),
+  postal_code: z.string().optional(),
+  country: z.string(),
+})
+export type PostalAddress = z.infer<typeof postalAddressSchema>
+
+export const customerAddressSchema = z.object({
+  id: z.string(),
+  customer_id: z.string(),
+  label: z.string().nullish(),
+  recipient_name: z.string(),
+  phone: z.string().nullish(),
+  address: postalAddressSchema,
+  default: z.boolean(),
+  created_at: time,
+  updated_at: time,
+})
+export type CustomerAddress = z.infer<typeof customerAddressSchema>
+
+export const customerAddressListSchema = z.object({
+  items: z.array(customerAddressSchema).nullish().transform((v) => v ?? []),
+  default_address_id: z.string().nullish(),
+})
+export type CustomerAddressList = z.infer<typeof customerAddressListSchema>
+
 export const invoiceSchema = z.object({
   id: z.string(),
   checkout_session_id: z.string().nullish(),
@@ -407,6 +490,14 @@ export const invoiceSchema = z.object({
   status: z.string(),
   number: z.number().int().nullish(),
   currency: z.string(),
+  subtotal: amount.optional(),
+  discount_amount: amount.optional(),
+  shipping_address: shippingAddressSchema.nullish(),
+  billing_address: shippingAddressSchema.nullish(),
+  shipping_option: shippingSnapshotSchema.nullish(),
+  shipping_amount: amount.optional(),
+  shipping_provider: z.enum(["none", "manual", "external"]).optional(),
+  tax_amount: amount.optional(),
   total: amount,
   lines: z.array(invoiceLineSchema),
   payment: z.object({
@@ -510,8 +601,15 @@ export type LineRefusal = z.infer<typeof lineRefusalSchema>
 
 export const checkoutSessionSchema = invoiceSchema.pick({
   id: true,
-  customer_id: true,
   currency: true,
+  subtotal: true,
+  discount_amount: true,
+  shipping_address: true,
+  billing_address: true,
+  shipping_option: true,
+  shipping_amount: true,
+  shipping_provider: true,
+  tax_amount: true,
   total: true,
   payment: true,
   payment_options: true,
@@ -523,9 +621,14 @@ export const checkoutSessionSchema = invoiceSchema.pick({
   created_at: true,
   completed_at: true,
 }).extend({
+  customer_id: z.string().nullish(),
   origin: z.enum(["customer", "merchant"]),
   status: z.enum(["draft", "open", "complete", "expired"]),
   revision: z.number().int().nonnegative(),
+  collect_shipping: z.boolean().optional(),
+  shipping_options: z.array(shippingQuotedOptionSchema).optional(),
+  shipping_quote_id: z.string().nullish(),
+  shipping_quote_expires_at: time.nullish(),
   invoice_id: z.string().nullable(),
   expires_at: time,
   expired_at: time.nullish(),

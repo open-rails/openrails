@@ -453,7 +453,7 @@ func (s *Collector) payCardWithGuard(ctx context.Context, in InvoicePayInput, ta
 // bill. The attempt remains attached to the session when settlement issues
 // the invoice.
 func (s *Collector) PayCheckout(ctx context.Context, session *Session, in InvoicePayInput) (InvoiceCharge, error) {
-	if session == nil || in.User == nil || in.User.ID != session.CustomerID.String() || in.Key == "" {
+	if session == nil || session.CustomerID == nil || in.User == nil || in.User.ID != session.CustomerID.String() || in.Key == "" {
 		return InvoiceCharge{}, ErrCollectionValidation
 	}
 	target := checkoutPayable(session)

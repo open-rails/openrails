@@ -287,6 +287,10 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Checkouts().Expire(ctx, session)
 			return err
 		}},
+		{"PATCH /v1/checkout-sessions/{id}", "/v1/checkout-sessions/" + session.String(), "", billing.UpdateMerchantCheckoutSessionParams{CustomerID: customer}, func(c *Client) error {
+			_, err := c.Checkouts().Update(ctx, session, billing.UpdateMerchantCheckoutSessionParams{CustomerID: customer})
+			return err
+		}},
 		{"GET /v1/invoices", "/v1/invoices", "", billing.InvoiceListParams{CustomerID: customer}, func(c *Client) error {
 			return drain(c.Invoices().List(ctx, billing.InvoiceListParams{CustomerID: customer}))
 		}},

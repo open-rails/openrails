@@ -1,6 +1,10 @@
 package billing
 
-import "github.com/open-rails/openrails/catalog"
+import (
+	"time"
+
+	"github.com/open-rails/openrails/catalog"
+)
 
 // The types a checkout session and an invoice share: the lines to price, how
 // to pay, the payment's state and the options that can take it.
@@ -23,24 +27,37 @@ type LineParams struct {
 // PreviewParams prices lines for one customer, as a merchant's checkout
 // session or invoice would freeze them.
 type PreviewParams struct {
-	CustomerID   CustomerID   `json:"customer_id"`
-	Lines        []LineParams `json:"lines"`
-	DiscountCode string       `json:"discount_code,omitempty"`
-	TaxAddress   *TaxAddress  `json:"tax_address,omitempty"`
+	CustomerID         CustomerID       `json:"customer_id,omitzero"`
+	Lines              []LineParams     `json:"lines"`
+	DiscountCode       string           `json:"discount_code,omitempty"`
+	TaxAddress         *TaxAddress      `json:"tax_address,omitempty"`
+	CollectShipping    bool             `json:"collect_shipping,omitempty"`
+	ShippingAddress    *ShippingAddress `json:"shipping_address,omitempty"`
+	ShippingAddressID  AddressID        `json:"shipping_address_id,omitzero"`
+	ShippingOptionID   string           `json:"shipping_option_id,omitempty"`
+	ShippingOptionCode string           `json:"shipping_option_code,omitempty"`
 }
 
 // Preview prices lines as a checkout session or invoice would freeze them.
 type Preview struct {
-	Currency           catalog.Currency  `json:"currency"`
-	Subtotal           catalog.Decimal   `json:"subtotal"`
-	DiscountAmount     catalog.Decimal   `json:"discount_amount"`
-	TaxAmount          catalog.Decimal   `json:"tax_amount"`
-	TaxInclusiveAmount catalog.Decimal   `json:"tax_inclusive_amount"`
-	Total              catalog.Decimal   `json:"total"`
-	Discount           *DiscountSnapshot `json:"discount"`
-	TaxLines           []TaxLine         `json:"tax_lines"`
-	Lines              []PreviewLine     `json:"lines"`
-	PaymentOptions     []PaymentOption   `json:"payment_options"`
+	Currency               catalog.Currency       `json:"currency"`
+	Subtotal               catalog.Decimal        `json:"subtotal"`
+	DiscountAmount         catalog.Decimal        `json:"discount_amount"`
+	CollectShipping        bool                   `json:"collect_shipping,omitempty"`
+	ShippingAddress        *ShippingAddress       `json:"shipping_address,omitempty"`
+	ShippingOptions        []ShippingQuotedOption `json:"shipping_options,omitempty"`
+	ShippingOption         *ShippingSnapshot      `json:"shipping_option,omitempty"`
+	ShippingAmount         catalog.Decimal        `json:"shipping_amount,omitempty"`
+	ShippingProvider       ShippingProvider       `json:"shipping_provider,omitempty"`
+	ShippingQuoteID        *string                `json:"shipping_quote_id,omitempty"`
+	ShippingQuoteExpiresAt *time.Time             `json:"shipping_quote_expires_at,omitempty"`
+	TaxAmount              catalog.Decimal        `json:"tax_amount"`
+	TaxInclusiveAmount     catalog.Decimal        `json:"tax_inclusive_amount"`
+	Total                  catalog.Decimal        `json:"total"`
+	Discount               *DiscountSnapshot      `json:"discount"`
+	TaxLines               []TaxLine              `json:"tax_lines"`
+	Lines                  []PreviewLine          `json:"lines"`
+	PaymentOptions         []PaymentOption        `json:"payment_options"`
 }
 
 // PreviewLine is one priced line, or why it cannot be bought.

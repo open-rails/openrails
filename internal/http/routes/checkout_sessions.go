@@ -8,7 +8,14 @@ import (
 var (
 	checkoutReadErrors     = codes("resource_not_found", "service_unavailable")
 	checkoutExpireErrors   = codes("checkout_session_not_expirable", "resource_not_found", "service_unavailable")
-	checkoutPayErrors      = codes(append(append([]billing.ErrorCode{}, invoicePayErrors...), "checkout_session_not_payable")...)
+	checkoutShippingErrors = []billing.ErrorCode{
+		billing.CodeShippingAddressRequired,
+		billing.CodeShippingOptionRequired,
+		billing.CodeShippingOptionUnavailable,
+		billing.CodeShippingNotConfigured,
+		billing.CodeShippingCalculationFailed,
+	}
+	checkoutPayErrors      = codes(append(append(append([]billing.ErrorCode{}, invoicePayErrors...), checkoutShippingErrors...), "checkout_session_not_payable")...)
 	checkoutDiscountErrors = []billing.ErrorCode{
 		billing.CodeDiscountInvalid,
 		billing.CodeDiscountExpired,
@@ -19,11 +26,13 @@ var (
 		billing.CodeTaxAddressRequired,
 		billing.CodeTaxCalculationFailed,
 	}
-	checkoutPreviewErrors        = codes(append(append(append([]billing.ErrorCode{}, invoiceLineErrors...), checkoutDiscountErrors...), append(checkoutTaxErrors, billing.CodeResourceNotFound)...)...)
-	checkoutCreateErrors         = codes(append(append(append([]billing.ErrorCode{}, invoiceCreateErrors...), checkoutDiscountErrors...), append(checkoutTaxErrors, "checkout_session_not_draft", "revision_mismatch", billing.CodeResourceNotFound)...)...)
-	merchantCheckoutCreateErrors = codes(append(append(append([]billing.ErrorCode{}, invoiceCreateErrors...), checkoutDiscountErrors...), append(checkoutTaxErrors, billing.CodeResourceNotFound)...)...)
+	checkoutPreviewErrors        = codes(append(append(append(append([]billing.ErrorCode{}, invoiceLineErrors...), checkoutDiscountErrors...), checkoutTaxErrors...), append(checkoutShippingErrors, billing.CodeResourceNotFound)...)...)
+	checkoutCreateErrors         = codes(append(append(append(append([]billing.ErrorCode{}, invoiceCreateErrors...), checkoutDiscountErrors...), checkoutTaxErrors...), append(checkoutShippingErrors, "checkout_session_not_draft", "revision_mismatch", billing.CodeResourceNotFound)...)...)
+	merchantCheckoutCreateErrors = codes(append(append(append(append([]billing.ErrorCode{}, invoiceCreateErrors...), checkoutDiscountErrors...), checkoutTaxErrors...), append(checkoutShippingErrors, billing.CodeResourceNotFound)...)...)
+	checkoutUpdateErrors         = codes(append(append([]billing.ErrorCode{billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeResourceConflict, billing.CodeCheckoutSessionNotPayable, billing.CodeAlreadyOwned, billing.CodeEntitlementRequired, billing.CodeLineUnavailable, billing.CodeServiceUnavailable}, checkoutTaxErrors...), checkoutShippingErrors...)...)
 	draftDiscountErrors          = codes(append([]billing.ErrorCode{billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeServiceUnavailable}, checkoutDiscountErrors...)...)
 	draftTaxAddressErrors        = codes(append([]billing.ErrorCode{billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeServiceUnavailable}, checkoutTaxErrors...)...)
+	draftShippingErrors          = codes(append(append([]billing.ErrorCode{billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeServiceUnavailable}, checkoutTaxErrors...), checkoutShippingErrors...)...)
 )
 
 // checkoutSessionRoutes include the customer's draft: their cart, kept across
@@ -35,6 +44,8 @@ var checkoutSessionRoutes = []Route{
 		Errors: checkoutCreateErrors, Handler: h(handlers.CreateMyCheckoutSession)},
 	{Method: GET, Path: "/v1/me/checkout-sessions/draft", Group: Customer, Auth: AuthCustomer,
 		Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: checkoutReadErrors, Handler: h(handlers.GetMyDraftCheckoutSession)},
+	{Method: PATCH, Path: "/v1/me/checkout-sessions/draft", Group: Customer, Auth: AuthCustomer,
+		Request: billing.UpdateCheckoutSessionParams{}, Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: draftShippingErrors, Handler: h(handlers.UpdateMyDraftCheckoutSession)},
 	{Method: PUT, Path: "/v1/me/checkout-sessions/draft/lines/{price_id}", Group: Customer, Auth: AuthCustomer,
 		Request: billing.SetDraftLineParams{}, Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.SetMyDraftLine)},
 	{Method: DELETE, Path: "/v1/me/checkout-sessions/draft", Group: Customer, Auth: AuthCustomer,
@@ -54,6 +65,8 @@ var checkoutSessionRoutes = []Route{
 		Handler: h(handlers.ListMyCheckoutSessions)},
 	{Method: GET, Path: "/v1/me/checkout-sessions/{id}", Group: Customer, Auth: AuthCustomer, PayURL: PayURLCheckoutSession,
 		Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: checkoutReadErrors, Handler: h(handlers.GetMyCheckoutSession)},
+	{Method: PATCH, Path: "/v1/me/checkout-sessions/{id}", Group: Customer, Auth: AuthCustomer, PayURL: PayURLCheckoutSession,
+		Request: billing.UpdateCheckoutSessionParams{}, Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: checkoutUpdateErrors, Handler: h(handlers.UpdateMyCheckoutSession)},
 	{Method: GET, Path: "/v1/me/checkout-sessions/{id}/payment-intent", Group: Customer, Auth: AuthCustomer,
 		Query: billing.GetPaymentIntentParams{}, Responses: []Reply{{200, billing.PaymentIntent{}}}, Errors: codes("idempotency_key_required", "invalid_param", "invalid_query", "resource_not_found", "service_unavailable"),
 		Handler: h(handlers.GetMyCheckoutCollection)},
@@ -87,6 +100,9 @@ var checkoutSessionRoutes = []Route{
 	{Method: POST, Path: "/v1/checkout-sessions/{id}/expire", Group: App, Auth: AuthApplication, Permission: needCheckoutSessions,
 		Name: "ExpireCheckoutSession", Doc: "ExpireCheckoutSession abandons an open purchase.",
 		Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: checkoutExpireErrors, Handler: h(handlers.ExpireMerchantCheckoutSession)},
+	{Method: PATCH, Path: "/v1/checkout-sessions/{id}", Group: App, Auth: AuthApplication, Permission: needCheckoutSessions,
+		Name: "UpdateCheckoutSession", Doc: "UpdateCheckoutSession binds a customer to a pre-login checkout session or updates its shipping and billing details.",
+		Request: billing.UpdateMerchantCheckoutSessionParams{}, Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: checkoutUpdateErrors, Handler: h(handlers.UpdateMerchantCheckoutSession)},
 	{Method: GET, Path: "/v1/checkout-sessions", Group: Admin, Auth: AuthMerchant, Level: LevelRead,
 		Name: "ListCheckoutSessions", Doc: "ListCheckoutSessions pages the merchant's purchases, newest first.",
 		Query: billing.CheckoutSessionListParams{}, Responses: []Reply{{200, billing.ListPage[billing.CheckoutSession]{}}}, Errors: codes("invalid_param", "invalid_cursor", "invalid_query", "service_unavailable"),

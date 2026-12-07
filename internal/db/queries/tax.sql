@@ -62,6 +62,11 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND checkout_session_id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY checkout_session_id, "position";
 
+-- name: DeleteCheckoutSessionTaxLines :exec
+DELETE FROM billing.checkout_session_tax_lines
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid;
+
 -- name: CopyCheckoutInvoiceTaxLines :exec
 INSERT INTO billing.invoice_tax_lines (
     merchant_id, invoice_id, "position", invoice_line_id, tax_rate_id,

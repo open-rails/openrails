@@ -152,6 +152,9 @@ func (w *TaxCommitWorker) Work(ctx context.Context, job *river.Job[jobargs.TaxCo
 		TaxLines:           wireLines,
 		CommittedAt:        committedAt,
 	}
+	if inv.ShippingAmount > 0 {
+		req.ShippingAmount = money.Amount(inv.ShippingAmount, inv.Currency)
+	}
 	if inv.TaxCalculationID != nil {
 		req.CalculationID = *inv.TaxCalculationID
 	}

@@ -137,5 +137,5 @@ func (s *Service) QuoteStillBuyable(ctx context.Context, q *gen.Queries, merchan
 // CheckoutEntitled refuses a checkout whose products require entitlements the
 // customer no longer holds.
 func (s *Service) CheckoutEntitled(ctx context.Context, q *gen.Queries, session gen.BillingCheckoutSession, lines []gen.BillingCheckoutSessionLine, at time.Time) error {
-	return entitled(ctx, q, session.MerchantID, session.CustomerID, CheckoutLines(lines), at)
+	return entitled(ctx, q, session.MerchantID, uuidOf(session.CustomerID), CheckoutLines(lines), at)
 }

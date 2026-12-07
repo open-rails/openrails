@@ -41,6 +41,12 @@ func (g Checkouts) Expire(ctx context.Context, id billing.CheckoutSessionID) (*b
 	return call[*billing.CheckoutSession](ctx, g.c, "POST /v1/checkout-sessions/{id}/expire", []string{id.String()}, "", nil)
 }
 
+// Update binds a customer onto an open pre-login checkout session and/or
+// updates its shipping and billing details.
+func (g Checkouts) Update(ctx context.Context, id billing.CheckoutSessionID, params billing.UpdateMerchantCheckoutSessionParams) (*billing.CheckoutSession, error) {
+	return call[*billing.CheckoutSession](ctx, g.c, "PATCH /v1/checkout-sessions/{id}", []string{id.String()}, "", params)
+}
+
 // Invoices is the merchant's invoices.
 type Invoices struct{ c *Client }
 
