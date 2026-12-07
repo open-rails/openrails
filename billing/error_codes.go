@@ -66,6 +66,7 @@ const (
 	CodeCheckoutSessionNotPayable   ErrorCode = "checkout_session_not_payable"
 	CodeCheckoutSessionNotExpirable ErrorCode = "checkout_session_not_expirable"
 	CodeCheckoutSessionNotDraft     ErrorCode = "checkout_session_not_draft"
+	CodeCheckoutSessionNotEditable  ErrorCode = "checkout_session_not_editable"
 	CodeInvoiceActionNotAllowed     ErrorCode = "invoice_action_not_allowed"
 	CodePaymentOptionUnavailable    ErrorCode = "payment_option_unavailable"
 	// Payments recorded outside OpenRails.
@@ -88,6 +89,13 @@ const (
 	// Customer saved addresses.
 	CodeAddressNotFound      ErrorCode = "address_not_found"
 	CodeAddressLimitExceeded ErrorCode = "address_limit_exceeded"
+	// Shipping calculation and manual shipping rates.
+	CodeShippingAddressRequired   ErrorCode = "shipping_address_required"
+	CodeShippingOptionRequired    ErrorCode = "shipping_option_required"
+	CodeShippingOptionUnavailable ErrorCode = "shipping_option_unavailable"
+	CodeShippingNotConfigured     ErrorCode = "shipping_not_configured"
+	CodeShippingCalculationFailed ErrorCode = "shipping_calculation_failed"
+	CodeShippingRateConflict      ErrorCode = "shipping_rate_conflict"
 )
 
 // Refusals of buying a product again while a canceled subscription to it is
@@ -445,6 +453,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeCheckoutSessionNotPayable, 409, invalid, "The checkout is complete or expired, or a draft, which is paid once frozen."},
 	{CodeCheckoutSessionNotExpirable, 409, invalid, "The checkout is complete or a draft (deleted, not expired), or its payment is processing."},
 	{CodeCheckoutSessionNotDraft, 409, invalid, "The checkout session is no longer a draft: it froze when its customer started to pay."},
+	{CodeCheckoutSessionNotEditable, 409, invalid, "The checkout session can no longer be edited in its current state."},
 	{CodeInvoiceActionNotAllowed, 409, invalid, "The invoice's origin or status does not allow this action."},
 	{CodePaymentOptionUnavailable, 422, invalid, "No PSP that can take the invoice's lines accepts this payment."},
 	{CodeInvoiceHasRecurringLine, 409, invalid, "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid."},
@@ -583,6 +592,14 @@ var errorCodes = []ErrorCodeInfo{
 	// Customer saved addresses.
 	{CodeAddressNotFound, 404, invalid, "No saved address with that id exists for this customer."},
 	{CodeAddressLimitExceeded, 409, invalid, "The customer has reached the maximum number of saved addresses."},
+
+	// Shipping calculation and manual shipping rates.
+	{CodeShippingAddressRequired, 400, invalid, "A shipping address is required before calculating shipping for physical items."},
+	{CodeShippingOptionRequired, 400, invalid, "A shipping option must be selected before freezing or paying for physical items."},
+	{CodeShippingOptionUnavailable, 422, invalid, "No matching shipping option is available for this destination or selection."},
+	{CodeShippingNotConfigured, 400, invalid, "The merchant's shipping mode is none, so products requiring shipping cannot be priced."},
+	{CodeShippingCalculationFailed, 503, fault, "External shipping calculation failed and the merchant's shipping fallback policy is fail_closed."},
+	{CodeShippingRateConflict, 409, invalid, "An active manual shipping rate already exists for this code, shipping profile, currency, country, state, and postal code prefix."},
 
 	// Customer links (openrails.app).
 }

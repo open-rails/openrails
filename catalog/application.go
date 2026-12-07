@@ -160,8 +160,13 @@ type ApplyProduct struct {
 	TierRank    Field[int]    `json:"tier_rank,omitzero"`
 	Archived    Field[bool]   `json:"archived,omitzero"`
 	// Ownership declares the product's rule; null derives it.
-	Ownership    Field[Ownership] `json:"ownership,omitzero"`
-	Entitlements Field[[]string]  `json:"entitlements,omitzero"`
+	Ownership Field[Ownership] `json:"ownership,omitzero"`
+	// ShippingProfile marks a shippable product and selects manual shipping rates;
+	// null or omitted marks a digital/non-shippable product.
+	ShippingProfile Field[string] `json:"shipping_profile,omitzero"`
+	// ShippingSpec carries optional physical package dimensions and mass.
+	ShippingSpec Field[ShippingSpec] `json:"shipping_spec,omitzero"`
+	Entitlements Field[[]string]     `json:"entitlements,omitzero"`
 	// RequiredEntitlements are the keys a customer must already hold to
 	// buy the product.
 	RequiredEntitlements Field[[]string]        `json:"required_entitlements,omitzero"`
@@ -239,6 +244,17 @@ func (a Application) Validate() error {
 		}
 		if err := p.Ownership.Value.Validate(); err != nil {
 			return fmt.Errorf("product %q: %w", key, err)
+		}
+		if p.ShippingProfile.Set && !p.ShippingProfile.Null {
+			prof := strings.TrimSpace(p.ShippingProfile.Value)
+			if len(prof) > 64 {
+				return fmt.Errorf("product %q: shipping_profile exceeds 64 bytes", key)
+			}
+		}
+		if p.ShippingSpec.Set && !p.ShippingSpec.Null {
+			if err := p.ShippingSpec.Value.Validate(); err != nil {
+				return fmt.Errorf("product %q: %w", key, err)
+			}
 		}
 		if p.Entitlements.Set && (p.Entitlements.Null || p.Entitlements.Value == nil) {
 			return fmt.Errorf("product %q: entitlements must be a string list, not null; use [] for none", key)

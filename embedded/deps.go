@@ -133,6 +133,12 @@ type Deps struct {
 	// so Vault deployment configuration cannot override them.
 	DeploymentConfigPins map[string]string
 
+	// ShippingCalculator is the host-supplied external shipping-cost and
+	// delivery-time engine invoked when a merchant configures
+	// shipping.mode = "external". Nil falls back to ShippingSettings.Webhook
+	// when configured, or disables external shipping calculation otherwise.
+	ShippingCalculator billing.ShippingCalculator
+
 	// Test seams, refused beside a live PSP. StripeTransport and
 	// NMITransport replace the provider wires; FXTransport replaces the FX
 	// source's, which each process reads its rates from into memory; Clock
@@ -274,6 +280,7 @@ func engineDeps(deps Deps) engine.Deps {
 			Meter:                deps.Meter,
 			TaxCalculator:        deps.TaxCalculator,
 			DeploymentConfigPins: config.ParsePins(deps.DeploymentConfigPins),
+			ShippingCalculator:   deps.ShippingCalculator,
 		},
 		CheckoutAssets: deps.CheckoutAssets,
 	}

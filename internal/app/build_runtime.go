@@ -323,16 +323,18 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		SolanaPriceProvider: solanaPriceProvider,
 		FXProvider:          fxRates,
 
-		CardAbuseGuard:    cardAbuseGuard,
-		AbuseState:        abuseState,
-		Admission:         admission,
-		UsageSyncGate:     usageSyncGate,
-		CaptchaStore:      captchaStore,
-		CardFailureLedger: cardFailureLedger,
-		MoneyCharger:      moneyCharger,
-		TaxCalculator:     opts.TaxCalculator,
+		CardAbuseGuard:     cardAbuseGuard,
+		AbuseState:         abuseState,
+		Admission:          admission,
+		UsageSyncGate:      usageSyncGate,
+		CaptchaStore:       captchaStore,
+		CardFailureLedger:  cardFailureLedger,
+		MoneyCharger:       moneyCharger,
+		TaxCalculator:      opts.TaxCalculator,
+		ShippingCalculator: opts.ShippingCalculator,
 	}
 	database.SetTaxCalculator(opts.TaxCalculator)
+	database.SetShippingCalculator(opts.ShippingCalculator)
 	// Arm the late-bound resolvers built above: they close over
 	// runtimeRef, so every post-boot Merchants bind is visible immediately.
 	runtimeRef = runtime

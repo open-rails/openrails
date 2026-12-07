@@ -448,13 +448,24 @@ func (s *Service) writeCatalogProduct(ctx context.Context, p *billing.Product, k
 	if decl.TierGroup.Value != "" {
 		tierGroup = &decl.TierGroup.Value
 	}
+	var shipProfile *string
+	if decl.ShippingProfile.Set && !decl.ShippingProfile.Null && strings.TrimSpace(decl.ShippingProfile.Value) != "" {
+		v := strings.TrimSpace(decl.ShippingProfile.Value)
+		shipProfile = &v
+	}
+	var shipSpec *catalogwire.ShippingSpec
+	if decl.ShippingSpec.Set && !decl.ShippingSpec.Null {
+		v := decl.ShippingSpec.Value
+		shipSpec = &v
+	}
 	if p == nil {
 		p, err = s.CreateProduct(ctx, billing.CreateProductParams{Key: key, DisplayName: decl.DisplayName.Value, Description: decl.Description.Value, Archived: decl.Archived.Value,
-			TierGroup: tierGroup, TierRank: decl.TierRank.Value, Ownership: decl.Ownership.Value, Entitlements: entitlements, RequiredEntitlements: required, CreditGrant: credit})
+			TierGroup: tierGroup, TierRank: decl.TierRank.Value, Ownership: decl.Ownership.Value, ShippingProfile: shipProfile, ShippingSpec: shipSpec, Entitlements: entitlements, RequiredEntitlements: required, CreditGrant: credit})
 	} else {
 		req := UpdateProductRequest{SkipRailSync: true, DeferCreditPriceValidation: true,
 			DisplayName: &decl.DisplayName.Value, Description: &decl.Description.Value, TierRank: &decl.TierRank.Value, Archived: &decl.Archived.Value,
-			SetOwnership: true, Ownership: decl.Ownership.Value, SetEntitlements: true, Entitlements: entitlements,
+			SetOwnership: true, Ownership: decl.Ownership.Value, SetShippingProfile: true, ShippingProfile: shipProfile, SetShippingSpec: true, ShippingSpec: shipSpec,
+			SetEntitlements: true, Entitlements: entitlements,
 			SetRequiredEntitlements: true, RequiredEntitlements: required, SetCreditGrant: true, CreditGrant: credit, SetTierGroup: true, TierGroup: tierGroup}
 		if productApplicationChanges(p, req) {
 			p, err = s.patchProduct(ctx, p.ID, req)
@@ -479,7 +490,7 @@ func declaredOwnership(p *billing.Product) catalogwire.Ownership {
 }
 
 func productApplicationChanges(p *billing.Product, r UpdateProductRequest) bool {
-	return r.SetCreditGrant && !reflect.DeepEqual(r.CreditGrant, p.CreditGrant) || r.DisplayName != nil && *r.DisplayName != p.DisplayName || r.Description != nil && *r.Description != p.Description || r.TierRank != nil && *r.TierRank != p.TierRank || r.SetOwnership && r.Ownership != declaredOwnership(p) || r.Archived != nil && *r.Archived != p.Archived || r.SetTierGroup && !reflect.DeepEqual(r.TierGroup, p.TierGroup) || r.SetEntitlements && !slices.Equal(r.Entitlements, p.Entitlements) || r.SetRequiredEntitlements && !slices.Equal(r.RequiredEntitlements, p.RequiredEntitlements)
+	return r.SetCreditGrant && !reflect.DeepEqual(r.CreditGrant, p.CreditGrant) || r.DisplayName != nil && *r.DisplayName != p.DisplayName || r.Description != nil && *r.Description != p.Description || r.TierRank != nil && *r.TierRank != p.TierRank || r.SetOwnership && r.Ownership != declaredOwnership(p) || r.SetShippingProfile && !reflect.DeepEqual(r.ShippingProfile, p.ShippingProfile) || r.SetShippingSpec && !reflect.DeepEqual(r.ShippingSpec, p.ShippingSpec) || r.Archived != nil && *r.Archived != p.Archived || r.SetTierGroup && !reflect.DeepEqual(r.TierGroup, p.TierGroup) || r.SetEntitlements && !slices.Equal(r.Entitlements, p.Entitlements) || r.SetRequiredEntitlements && !slices.Equal(r.RequiredEntitlements, p.RequiredEntitlements)
 }
 
 func (s *Service) applyCatalogPrices(ctx context.Context, product *billing.Product, declarations map[string]catalogwire.ApplyPrice, receipt *billing.CatalogApplicationReceipt) error {

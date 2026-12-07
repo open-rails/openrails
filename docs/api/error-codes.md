@@ -37,6 +37,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `catalog_managed_by_file` | 409 | `invalid_request_error` | The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard. |
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
 | `checkout_session_not_draft` | 409 | `invalid_request_error` | The checkout session is no longer a draft: it froze when its customer started to pay. |
+| `checkout_session_not_editable` | 409 | `invalid_request_error` | The checkout session can no longer be edited in its current state. |
 | `checkout_session_not_expirable` | 409 | `invalid_request_error` | The checkout is complete or a draft (deleted, not expired), or its payment is processing. |
 | `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired, or a draft, which is paid once frozen. |
 | `config_field_locked` | 409 | `invalid_request_error` | One or more requested deployment configuration fields are locked by a higher-precedence source (config file, secret file, or environment variable); metadata.locked_fields lists them. |
@@ -165,6 +166,12 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `scheduled_change_exists` | 409 | `invalid_request_error` | The subscription already has a scheduled change. |
 | `service_credential_customer_scope_denied` | 403 | `authorization_error` | The service credential may not act for this customer. |
 | `service_unavailable` | 503 | `api_error` | A dependency is temporarily unavailable; retry. |
+| `shipping_address_required` | 400 | `invalid_request_error` | A shipping address is required before calculating shipping for physical items. |
+| `shipping_calculation_failed` | 503 | `api_error` | External shipping calculation failed and the merchant's shipping fallback policy is fail_closed. |
+| `shipping_not_configured` | 400 | `invalid_request_error` | The merchant's shipping mode is none, so products requiring shipping cannot be priced. |
+| `shipping_option_required` | 400 | `invalid_request_error` | A shipping option must be selected before freezing or paying for physical items. |
+| `shipping_option_unavailable` | 422 | `invalid_request_error` | No matching shipping option is available for this destination or selection. |
+| `shipping_rate_conflict` | 409 | `invalid_request_error` | An active manual shipping rate already exists for this code, shipping profile, currency, country, state, and postal code prefix. |
 | `solana_rpc_unavailable` | 502 | `api_error` | The Solana RPC endpoints did not answer; retry. |
 | `solana_transaction_refused` | 400 | `invalid_request_error` | The wallet transaction could not be prepared or confirmed; the message says why. |
 | `step_up_required` | 401 | `authentication_error` | The operation needs a recent sign-in (RFC 9470: WWW-Authenticate insufficient_user_authentication with max_age); metadata carries the provider's challenge. |

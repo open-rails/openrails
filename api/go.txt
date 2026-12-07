@@ -21,6 +21,7 @@ pkg openrails, method (*Client) Invoices() Invoices
 pkg openrails, method (*Client) Merchant() Merchant
 pkg openrails, method (*Client) MerchantID() billing.MerchantID
 pkg openrails, method (*Client) Payments() Payments
+pkg openrails, method (*Client) ShippingRates() ShippingRates
 pkg openrails, method (*Client) Subscriptions() Subscriptions
 pkg openrails, method (*Client) TaxRates() TaxRates
 pkg openrails, method (*Client) Uncached() *Client
@@ -119,6 +120,10 @@ pkg openrails, method (Payments) Create(context.Context, billing.RecordExternalP
 pkg openrails, method (Payments) Get(context.Context, billing.PaymentID) (*billing.Payment, error)
 pkg openrails, method (Payments) List(context.Context, billing.PaymentListParams) iter.Seq2[billing.Payment, error]
 pkg openrails, method (Payments) Refund(context.Context, billing.PaymentID, billing.RefundPaymentParams, ...CallOption) (*billing.Payment, error)
+pkg openrails, method (ShippingRates) Create(context.Context, billing.CreateShippingRateParams) (*billing.ShippingRate, error)
+pkg openrails, method (ShippingRates) Get(context.Context, billing.ShippingRateID) (*billing.ShippingRate, error)
+pkg openrails, method (ShippingRates) List(context.Context, billing.ShippingRateListParams) iter.Seq2[billing.ShippingRate, error]
+pkg openrails, method (ShippingRates) Update(context.Context, billing.ShippingRateID, billing.UpdateShippingRateParams) (*billing.ShippingRate, error)
 pkg openrails, method (Subscriptions) Cancel(context.Context, billing.SubscriptionID, billing.CancelSubscriptionParams) (*billing.Subscription, error)
 pkg openrails, method (Subscriptions) CreateItem(context.Context, billing.SubscriptionID, billing.AddSubscriptionItemParams, ...CallOption) (*billing.SubscriptionItemChange, error)
 pkg openrails, method (Subscriptions) DeleteItem(context.Context, billing.SubscriptionID, billing.SubscriptionItemID, billing.RemoveSubscriptionItemParams, ...CallOption) (*billing.SubscriptionItemChange, error)
@@ -188,6 +193,7 @@ pkg openrails, type RemoteOptions struct, HTTPClient *http.Client
 pkg openrails, type RemoteOptions struct, Logger *slog.Logger
 pkg openrails, type RemoteOptions struct, ReadCache billing.ReadCache
 pkg openrails, type RemoteOptions struct, Timeout time.Duration
+pkg openrails, type ShippingRates struct
 pkg openrails, type Subscriptions struct
 pkg openrails, type TaxRates struct
 pkg openrails, type Ticket struct
@@ -289,6 +295,7 @@ pkg openrails/billing, const CodeCatalogManagedByDashboard ErrorCode = "catalog_
 pkg openrails/billing, const CodeCatalogManagedByFile ErrorCode = "catalog_managed_by_file"
 pkg openrails/billing, const CodeCatalogRevisionConflict ErrorCode = "catalog_revision_conflict"
 pkg openrails/billing, const CodeCheckoutSessionNotDraft ErrorCode = "checkout_session_not_draft"
+pkg openrails/billing, const CodeCheckoutSessionNotEditable ErrorCode = "checkout_session_not_editable"
 pkg openrails/billing, const CodeCheckoutSessionNotExpirable ErrorCode = "checkout_session_not_expirable"
 pkg openrails/billing, const CodeCheckoutSessionNotPayable ErrorCode = "checkout_session_not_payable"
 pkg openrails/billing, const CodeConfigFieldLocked ErrorCode = "config_field_locked"
@@ -416,6 +423,12 @@ pkg openrails/billing, const CodeRouteNotFound ErrorCode = "route_not_found"
 pkg openrails/billing, const CodeScheduledChangeExists ErrorCode = "scheduled_change_exists"
 pkg openrails/billing, const CodeServiceCredentialCustomerScopeDenied ErrorCode = "service_credential_customer_scope_denied"
 pkg openrails/billing, const CodeServiceUnavailable ErrorCode = "service_unavailable"
+pkg openrails/billing, const CodeShippingAddressRequired ErrorCode = "shipping_address_required"
+pkg openrails/billing, const CodeShippingCalculationFailed ErrorCode = "shipping_calculation_failed"
+pkg openrails/billing, const CodeShippingNotConfigured ErrorCode = "shipping_not_configured"
+pkg openrails/billing, const CodeShippingOptionRequired ErrorCode = "shipping_option_required"
+pkg openrails/billing, const CodeShippingOptionUnavailable ErrorCode = "shipping_option_unavailable"
+pkg openrails/billing, const CodeShippingRateConflict ErrorCode = "shipping_rate_conflict"
 pkg openrails/billing, const CodeSolanaRPCUnavailable ErrorCode = "solana_rpc_unavailable"
 pkg openrails/billing, const CodeSolanaTransactionRefused ErrorCode = "solana_transaction_refused"
 pkg openrails/billing, const CodeStepUpRequired ErrorCode = "step_up_required"
@@ -619,6 +632,8 @@ pkg openrails/billing, const ErrorTypeRateLimit ErrorType = "rate_limit_error"
 pkg openrails/billing, const EventLogUpdated EventNoticeType = "event_log.updated"
 pkg openrails/billing, const FraudWarningRecord FraudWarningRefund = "record"
 pkg openrails/billing, const FraudWarningRefundCharge FraudWarningRefund = "refund"
+pkg openrails/billing, const FreeShippingBasisPostDiscount FreeShippingBasis = "post_discount"
+pkg openrails/billing, const FreeShippingBasisPreDiscount FreeShippingBasis = "pre_discount"
 pkg openrails/billing, const GrantReasonComp GrantReason = "comp"
 pkg openrails/billing, const GrantReasonImport GrantReason = "import"
 pkg openrails/billing, const GrantReasonMigration GrantReason = "migration"
@@ -730,6 +745,7 @@ pkg openrails/billing, const LogObjectMeter LogObjectType = "meter"
 pkg openrails/billing, const LogObjectPSP LogObjectType = "psp"
 pkg openrails/billing, const LogObjectPrice LogObjectType = "price"
 pkg openrails/billing, const LogObjectProduct LogObjectType = "product"
+pkg openrails/billing, const LogObjectShippingRate LogObjectType = "shipping_rate"
 pkg openrails/billing, const LogObjectTaxRate LogObjectType = "tax_rate"
 pkg openrails/billing, const LogSourceAPI LogSource = "api"
 pkg openrails/billing, const LogSourceCLI LogSource = "cli"
@@ -1000,6 +1016,17 @@ pkg openrails/billing, const ScopeMerchant untyped string = "openrails:merchant"
 pkg openrails/billing, const ScopeSelf untyped string = "openrails:self"
 pkg openrails/billing, const SharedCardMatchCardDetails SharedCardMatch = "card_details"
 pkg openrails/billing, const SharedCardMatchFingerprint SharedCardMatch = "fingerprint"
+pkg openrails/billing, const ShippingDefaultCheapest ShippingDefaultSelection = "cheapest"
+pkg openrails/billing, const ShippingDefaultFirst ShippingDefaultSelection = "first"
+pkg openrails/billing, const ShippingDefaultNone ShippingDefaultSelection = "none"
+pkg openrails/billing, const ShippingFallbackFailClosed ShippingFallback = "fail_closed"
+pkg openrails/billing, const ShippingFallbackManual ShippingFallback = "manual"
+pkg openrails/billing, const ShippingModeExternal ShippingMode = "external"
+pkg openrails/billing, const ShippingModeManual ShippingMode = "manual"
+pkg openrails/billing, const ShippingModeNone ShippingMode = "none"
+pkg openrails/billing, const ShippingProviderExternal ShippingProvider = "external"
+pkg openrails/billing, const ShippingProviderManual ShippingProvider = "manual"
+pkg openrails/billing, const ShippingProviderNone ShippingProvider = "none"
 pkg openrails/billing, const SubscriptionActive SubscriptionStatus = "active"
 pkg openrails/billing, const SubscriptionAwaitingMethod SubscriptionStatus = "awaiting_method"
 pkg openrails/billing, const SubscriptionCanceled SubscriptionStatus = "canceled"
@@ -1124,6 +1151,7 @@ pkg openrails/billing, func ParseProviderOperationID(string) (ProviderOperationI
 pkg openrails/billing, func ParseRenewalID(string) (RenewalID, error)
 pkg openrails/billing, func ParseReservationID(string) (ReservationID, error)
 pkg openrails/billing, func ParseRunID(string) (RunID, error)
+pkg openrails/billing, func ParseShippingRateID(string) (ShippingRateID, error)
 pkg openrails/billing, func ParseSubscriptionDiscountID(string) (SubscriptionDiscountID, error)
 pkg openrails/billing, func ParseSubscriptionID(string) (SubscriptionID, error)
 pkg openrails/billing, func ParseSubscriptionItemID(string) (SubscriptionItemID, error)
@@ -1187,6 +1215,7 @@ pkg openrails/billing, method (*RawUsageEvent) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*RenewalID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*ReservationID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*RunID) UnmarshalText([]byte) error
+pkg openrails/billing, method (*ShippingRateID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*StatusError) Error() string
 pkg openrails/billing, method (*StatusError) Is(error) bool
 pkg openrails/billing, method (*SubscriptionDiscountID) UnmarshalText([]byte) error
@@ -1263,6 +1292,7 @@ pkg openrails/billing, method (EntitlementGrantID) IsZero() bool
 pkg openrails/billing, method (EntitlementGrantID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (EntitlementGrantID) String() string
 pkg openrails/billing, method (EntitlementGrantID) UUID() uuid.UUID
+pkg openrails/billing, method (FreeShippingBasis) Valid() bool
 pkg openrails/billing, method (GateSessionID) IsZero() bool
 pkg openrails/billing, method (GateSessionID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (GateSessionID) String() string
@@ -1376,6 +1406,14 @@ pkg openrails/billing, method (RunID) IsZero() bool
 pkg openrails/billing, method (RunID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (RunID) String() string
 pkg openrails/billing, method (RunID) UUID() uuid.UUID
+pkg openrails/billing, method (ShippingDefaultSelection) Valid() bool
+pkg openrails/billing, method (ShippingFallback) Valid() bool
+pkg openrails/billing, method (ShippingMode) Valid() bool
+pkg openrails/billing, method (ShippingProvider) Valid() bool
+pkg openrails/billing, method (ShippingRateID) IsZero() bool
+pkg openrails/billing, method (ShippingRateID) MarshalText() ([]byte, error)
+pkg openrails/billing, method (ShippingRateID) String() string
+pkg openrails/billing, method (ShippingRateID) UUID() uuid.UUID
 pkg openrails/billing, method (SubscriptionDiscountID) IsZero() bool
 pkg openrails/billing, method (SubscriptionDiscountID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (SubscriptionDiscountID) String() string
@@ -1930,6 +1968,8 @@ pkg openrails/billing, type CreateProductParams struct, Entitlements []string `j
 pkg openrails/billing, type CreateProductParams struct, Key string `json:"key"`
 pkg openrails/billing, type CreateProductParams struct, Ownership catalog.Ownership `json:"ownership,omitempty"`
 pkg openrails/billing, type CreateProductParams struct, RequiredEntitlements []string `json:"required_entitlements,omitempty"`
+pkg openrails/billing, type CreateProductParams struct, ShippingProfile *string `json:"shipping_profile,omitempty"`
+pkg openrails/billing, type CreateProductParams struct, ShippingSpec *catalog.ShippingSpec `json:"shipping_spec,omitempty"`
 pkg openrails/billing, type CreateProductParams struct, TaxCode *string `json:"tax_code,omitempty"`
 pkg openrails/billing, type CreateProductParams struct, TierGroup *string `json:"tier_group,omitempty"`
 pkg openrails/billing, type CreateProductParams struct, TierRank int `json:"tier_rank,omitempty"`
@@ -1954,6 +1994,23 @@ pkg openrails/billing, type CreateProviderReadParams struct, From *time.Time `js
 pkg openrails/billing, type CreateProviderReadParams struct, PSP PSPID `json:"psp"`
 pkg openrails/billing, type CreateProviderReadParams struct, Subscriptions []SubscriptionID `json:"subscriptions,omitempty"`
 pkg openrails/billing, type CreateProviderReadParams struct, To *time.Time `json:"to,omitempty"`
+pkg openrails/billing, type CreateShippingRateParams struct
+pkg openrails/billing, type CreateShippingRateParams struct, Active *bool `json:"active,omitempty"`
+pkg openrails/billing, type CreateShippingRateParams struct, BaseAmount catalog.Decimal `json:"base_amount"`
+pkg openrails/billing, type CreateShippingRateParams struct, Code string `json:"code"`
+pkg openrails/billing, type CreateShippingRateParams struct, Country string `json:"country"`
+pkg openrails/billing, type CreateShippingRateParams struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type CreateShippingRateParams struct, Description *string `json:"description,omitempty"`
+pkg openrails/billing, type CreateShippingRateParams struct, DisplayName string `json:"display_name"`
+pkg openrails/billing, type CreateShippingRateParams struct, FreeThresholdAmount *catalog.Decimal `json:"free_threshold_amount,omitempty"`
+pkg openrails/billing, type CreateShippingRateParams struct, HandlingDaysMax *int `json:"handling_days_max,omitempty"`
+pkg openrails/billing, type CreateShippingRateParams struct, HandlingDaysMin *int `json:"handling_days_min,omitempty"`
+pkg openrails/billing, type CreateShippingRateParams struct, PerExtraUnitAmount catalog.Decimal `json:"per_extra_unit_amount,omitempty"`
+pkg openrails/billing, type CreateShippingRateParams struct, PostalCodePrefix *string `json:"postal_code_prefix,omitempty"`
+pkg openrails/billing, type CreateShippingRateParams struct, ShippingProfile *string `json:"shipping_profile,omitempty"`
+pkg openrails/billing, type CreateShippingRateParams struct, State *string `json:"state,omitempty"`
+pkg openrails/billing, type CreateShippingRateParams struct, TransitDaysMax *int `json:"transit_days_max,omitempty"`
+pkg openrails/billing, type CreateShippingRateParams struct, TransitDaysMin *int `json:"transit_days_min,omitempty"`
 pkg openrails/billing, type CreateTaxRateParams struct
 pkg openrails/billing, type CreateTaxRateParams struct, Active *bool `json:"active,omitempty"`
 pkg openrails/billing, type CreateTaxRateParams struct, Country string `json:"country"`
@@ -2339,6 +2396,14 @@ pkg openrails/billing, type DelinquencyHostEvent struct, OverdueAmount catalog.D
 pkg openrails/billing, type DelinquencyHostEvent struct, OverdueInvoices int64 `json:"overdue_invoices"`
 pkg openrails/billing, type DelinquencyHostEvent struct, OverdueStartedAt *time.Time `json:"overdue_started_at,omitempty"`
 pkg openrails/billing, type DelinquencyHostEvent struct, ToState string `json:"to_state"`
+pkg openrails/billing, type DeliveryEstimate struct
+pkg openrails/billing, type DeliveryEstimate struct, EstimatedDeliveryMax *string `json:"estimated_delivery_max,omitempty"`
+pkg openrails/billing, type DeliveryEstimate struct, EstimatedDeliveryMin *string `json:"estimated_delivery_min,omitempty"`
+pkg openrails/billing, type DeliveryEstimate struct, Guaranteed bool `json:"guaranteed,omitempty"`
+pkg openrails/billing, type DeliveryEstimate struct, HandlingDaysMax *int `json:"handling_days_max,omitempty"`
+pkg openrails/billing, type DeliveryEstimate struct, HandlingDaysMin *int `json:"handling_days_min,omitempty"`
+pkg openrails/billing, type DeliveryEstimate struct, TransitDaysMax *int `json:"transit_days_max,omitempty"`
+pkg openrails/billing, type DeliveryEstimate struct, TransitDaysMin *int `json:"transit_days_min,omitempty"`
 pkg openrails/billing, type DenyCode string
 pkg openrails/billing, type DeploymentConfigAudit struct
 pkg openrails/billing, type DeploymentConfigAudit struct, Actor string `json:"actor,omitempty"`
@@ -2777,6 +2842,7 @@ pkg openrails/billing, type FleetWeeklyVolume struct, Payments int64 `json:"paym
 pkg openrails/billing, type FleetWeeklyVolume struct, SettledAmount catalog.Decimal `json:"settled_amount"`
 pkg openrails/billing, type FleetWeeklyVolume struct, WeekStart time.Time `json:"week_start"`
 pkg openrails/billing, type FraudWarningRefund string
+pkg openrails/billing, type FreeShippingBasis string
 pkg openrails/billing, type GateSession struct
 pkg openrails/billing, type GateSession struct, ExpiresAt time.Time `json:"expires_at"`
 pkg openrails/billing, type GateSession struct, ID GateSessionID `json:"id"`
@@ -3228,6 +3294,7 @@ pkg openrails/billing, type MerchantSettings struct, Profile *MerchantProfile `j
 pkg openrails/billing, type MerchantSettings struct, ProviderRefundAccess *ProviderRefundAccess `json:"provider_refund_access,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, RepriceNoticeWindowDays *int `json:"reprice_notice_window_days,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, ResumedAttemptsPerDay *int `json:"resumed_attempts_per_day,omitempty"`
+pkg openrails/billing, type MerchantSettings struct, Shipping *ShippingSettings `json:"shipping,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, Tax *TaxSettings `json:"tax,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, UsageBilling *UsageBillingSettings `json:"usage_billing,omitempty"`
 pkg openrails/billing, type MerchantStatus string
@@ -4106,6 +4173,8 @@ pkg openrails/billing, type Product struct, Ownership *catalog.Ownership `json:"
 pkg openrails/billing, type Product struct, Prices []Price `json:"prices"`
 pkg openrails/billing, type Product struct, RequiredEntitlements []string `json:"required_entitlements"`
 pkg openrails/billing, type Product struct, Revision int64 `json:"revision"`
+pkg openrails/billing, type Product struct, ShippingProfile *string `json:"shipping_profile"`
+pkg openrails/billing, type Product struct, ShippingSpec *catalog.ShippingSpec `json:"shipping_spec,omitempty"`
 pkg openrails/billing, type Product struct, TaxCode *string `json:"tax_code"`
 pkg openrails/billing, type Product struct, TierGroup *string `json:"tier_group"`
 pkg openrails/billing, type Product struct, TierRank int `json:"tier_rank"`
@@ -4487,6 +4556,114 @@ pkg openrails/billing, type SharedCardSubscription struct, ProductID ProductID `
 pkg openrails/billing, type SharedCardSubscription struct, ProductName string `json:"product_name"`
 pkg openrails/billing, type SharedCardSubscription struct, StartedAt *time.Time `json:"started_at"`
 pkg openrails/billing, type SharedCardSubscription struct, Status SubscriptionStatus `json:"status"`
+pkg openrails/billing, type ShippingAddress struct
+pkg openrails/billing, type ShippingAddress struct, City string `json:"city" yaml:"city"`
+pkg openrails/billing, type ShippingAddress struct, Country string `json:"country" yaml:"country"`
+pkg openrails/billing, type ShippingAddress struct, Line1 string `json:"line1" yaml:"line1"`
+pkg openrails/billing, type ShippingAddress struct, Line2 string `json:"line2,omitempty" yaml:"line2,omitempty"`
+pkg openrails/billing, type ShippingAddress struct, Phone string `json:"phone,omitempty" yaml:"phone,omitempty"`
+pkg openrails/billing, type ShippingAddress struct, PostalCode string `json:"postal_code,omitempty" yaml:"postal_code,omitempty"`
+pkg openrails/billing, type ShippingAddress struct, RecipientName string `json:"recipient_name,omitempty" yaml:"recipient_name,omitempty"`
+pkg openrails/billing, type ShippingAddress struct, State string `json:"state,omitempty" yaml:"state,omitempty"`
+pkg openrails/billing, type ShippingCalculator interface
+pkg openrails/billing, type ShippingCalculator interface, Quote(context.Context, ShippingQuoteRequest) (ShippingQuoteResult, error)
+pkg openrails/billing, type ShippingDefaultSelection string
+pkg openrails/billing, type ShippingFallback string
+pkg openrails/billing, type ShippingMode string
+pkg openrails/billing, type ShippingProvider string
+pkg openrails/billing, type ShippingQuoteLine struct
+pkg openrails/billing, type ShippingQuoteLine struct, Amount catalog.Decimal `json:"amount"`
+pkg openrails/billing, type ShippingQuoteLine struct, Description string `json:"description"`
+pkg openrails/billing, type ShippingQuoteLine struct, DiscountAmount catalog.Decimal `json:"discount_amount"`
+pkg openrails/billing, type ShippingQuoteLine struct, Position int `json:"position"`
+pkg openrails/billing, type ShippingQuoteLine struct, PriceID PriceID `json:"price_id"`
+pkg openrails/billing, type ShippingQuoteLine struct, ProductID ProductID `json:"product_id"`
+pkg openrails/billing, type ShippingQuoteLine struct, Quantity int `json:"quantity"`
+pkg openrails/billing, type ShippingQuoteLine struct, ShippingProfile string `json:"shipping_profile"`
+pkg openrails/billing, type ShippingQuoteLine struct, ShippingSpec *catalog.ShippingSpec `json:"shipping_spec,omitempty"`
+pkg openrails/billing, type ShippingQuoteRequest struct
+pkg openrails/billing, type ShippingQuoteRequest struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type ShippingQuoteRequest struct, CustomerID *CustomerID `json:"customer_id,omitempty"`
+pkg openrails/billing, type ShippingQuoteRequest struct, Destination ShippingAddress `json:"destination"`
+pkg openrails/billing, type ShippingQuoteRequest struct, DiscountAmount catalog.Decimal `json:"discount_amount"`
+pkg openrails/billing, type ShippingQuoteRequest struct, FreeShippingBasis FreeShippingBasis `json:"free_shipping_basis"`
+pkg openrails/billing, type ShippingQuoteRequest struct, Lines []ShippingQuoteLine `json:"lines"`
+pkg openrails/billing, type ShippingQuoteRequest struct, MerchantID MerchantID `json:"merchant_id"`
+pkg openrails/billing, type ShippingQuoteRequest struct, Origin *ShippingAddress `json:"origin,omitempty"`
+pkg openrails/billing, type ShippingQuoteRequest struct, Subtotal catalog.Decimal `json:"subtotal"`
+pkg openrails/billing, type ShippingQuoteResult struct
+pkg openrails/billing, type ShippingQuoteResult struct, ExpiresAt *time.Time `json:"expires_at,omitempty"`
+pkg openrails/billing, type ShippingQuoteResult struct, Options []ShippingQuotedOption `json:"options"`
+pkg openrails/billing, type ShippingQuoteResult struct, QuoteID string `json:"quote_id,omitempty"`
+pkg openrails/billing, type ShippingQuotedOption struct
+pkg openrails/billing, type ShippingQuotedOption struct, Amount catalog.Decimal `json:"amount"`
+pkg openrails/billing, type ShippingQuotedOption struct, Carrier string `json:"carrier,omitempty"`
+pkg openrails/billing, type ShippingQuotedOption struct, Code string `json:"code"`
+pkg openrails/billing, type ShippingQuotedOption struct, DeliveryEstimate *DeliveryEstimate `json:"delivery_estimate,omitempty"`
+pkg openrails/billing, type ShippingQuotedOption struct, Description string `json:"description,omitempty"`
+pkg openrails/billing, type ShippingQuotedOption struct, DisplayName string `json:"display_name"`
+pkg openrails/billing, type ShippingQuotedOption struct, OptionID string `json:"option_id"`
+pkg openrails/billing, type ShippingQuotedOption struct, ProviderRef string `json:"provider_ref,omitempty"`
+pkg openrails/billing, type ShippingQuotedOption struct, Service string `json:"service,omitempty"`
+pkg openrails/billing, type ShippingRate struct
+pkg openrails/billing, type ShippingRate struct, Active bool `json:"active"`
+pkg openrails/billing, type ShippingRate struct, BaseAmount catalog.Decimal `json:"base_amount"`
+pkg openrails/billing, type ShippingRate struct, Code string `json:"code"`
+pkg openrails/billing, type ShippingRate struct, Country string `json:"country"`
+pkg openrails/billing, type ShippingRate struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type ShippingRate struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type ShippingRate struct, Description *string `json:"description"`
+pkg openrails/billing, type ShippingRate struct, DisplayName string `json:"display_name"`
+pkg openrails/billing, type ShippingRate struct, FreeThresholdAmount *catalog.Decimal `json:"free_threshold_amount"`
+pkg openrails/billing, type ShippingRate struct, HandlingDaysMax *int `json:"handling_days_max"`
+pkg openrails/billing, type ShippingRate struct, HandlingDaysMin *int `json:"handling_days_min"`
+pkg openrails/billing, type ShippingRate struct, ID ShippingRateID `json:"id"`
+pkg openrails/billing, type ShippingRate struct, PerExtraUnitAmount catalog.Decimal `json:"per_extra_unit_amount"`
+pkg openrails/billing, type ShippingRate struct, PostalCodePrefix *string `json:"postal_code_prefix"`
+pkg openrails/billing, type ShippingRate struct, ShippingProfile *string `json:"shipping_profile"`
+pkg openrails/billing, type ShippingRate struct, State *string `json:"state"`
+pkg openrails/billing, type ShippingRate struct, TransitDaysMax *int `json:"transit_days_max"`
+pkg openrails/billing, type ShippingRate struct, TransitDaysMin *int `json:"transit_days_min"`
+pkg openrails/billing, type ShippingRate struct, UpdatedAt time.Time `json:"updated_at"`
+pkg openrails/billing, type ShippingRateID [16]byte
+pkg openrails/billing, type ShippingRateListParams struct
+pkg openrails/billing, type ShippingRateListParams struct, Active *bool `form:"active"`
+pkg openrails/billing, type ShippingRateListParams struct, Code string `form:"code"`
+pkg openrails/billing, type ShippingRateListParams struct, Country string `form:"country"`
+pkg openrails/billing, type ShippingRateListParams struct, Currency catalog.Currency `form:"currency"`
+pkg openrails/billing, type ShippingRateListParams struct, ShippingProfile string `form:"shipping_profile"`
+pkg openrails/billing, type ShippingRateListParams struct, embedded PageRequest
+pkg openrails/billing, type ShippingSettings struct
+pkg openrails/billing, type ShippingSettings struct, DefaultHandlingDaysMax *int `json:"default_handling_days_max,omitempty" yaml:"default_handling_days_max,omitempty"`
+pkg openrails/billing, type ShippingSettings struct, DefaultHandlingDaysMin *int `json:"default_handling_days_min,omitempty" yaml:"default_handling_days_min,omitempty"`
+pkg openrails/billing, type ShippingSettings struct, DefaultSelection ShippingDefaultSelection `json:"default_selection,omitempty" yaml:"default_selection,omitempty"`
+pkg openrails/billing, type ShippingSettings struct, FallbackOnError ShippingFallback `json:"fallback_on_error,omitempty" yaml:"fallback_on_error,omitempty"`
+pkg openrails/billing, type ShippingSettings struct, FreeShippingBasis FreeShippingBasis `json:"free_shipping_basis,omitempty" yaml:"free_shipping_basis,omitempty"`
+pkg openrails/billing, type ShippingSettings struct, Mode ShippingMode `json:"mode,omitempty" yaml:"mode,omitempty"`
+pkg openrails/billing, type ShippingSettings struct, OriginAddress *ShippingAddress `json:"origin_address,omitempty" yaml:"origin_address,omitempty"`
+pkg openrails/billing, type ShippingSettings struct, QuoteTTLSeconds int `json:"quote_ttl_seconds,omitempty" yaml:"quote_ttl_seconds,omitempty"`
+pkg openrails/billing, type ShippingSettings struct, TaxCode string `json:"tax_code,omitempty" yaml:"tax_code,omitempty"`
+pkg openrails/billing, type ShippingSettings struct, Taxable bool `json:"taxable,omitempty" yaml:"taxable,omitempty"`
+pkg openrails/billing, type ShippingSettings struct, Webhook *ShippingWebhookConfig `json:"webhook,omitempty" yaml:"webhook,omitempty"`
+pkg openrails/billing, type ShippingSnapshot struct
+pkg openrails/billing, type ShippingSnapshot struct, Amount catalog.Decimal `json:"amount"`
+pkg openrails/billing, type ShippingSnapshot struct, Carrier *string `json:"carrier,omitempty"`
+pkg openrails/billing, type ShippingSnapshot struct, Code string `json:"code"`
+pkg openrails/billing, type ShippingSnapshot struct, DeliveryEstimate *DeliveryEstimate `json:"delivery_estimate,omitempty"`
+pkg openrails/billing, type ShippingSnapshot struct, Description *string `json:"description,omitempty"`
+pkg openrails/billing, type ShippingSnapshot struct, DisplayName string `json:"display_name"`
+pkg openrails/billing, type ShippingSnapshot struct, FreeShipping bool `json:"free_shipping,omitempty"`
+pkg openrails/billing, type ShippingSnapshot struct, OptionID string `json:"option_id"`
+pkg openrails/billing, type ShippingSnapshot struct, OriginalAmount *catalog.Decimal `json:"original_amount,omitempty"`
+pkg openrails/billing, type ShippingSnapshot struct, Provider ShippingProvider `json:"provider"`
+pkg openrails/billing, type ShippingSnapshot struct, ProviderRef *string `json:"provider_ref,omitempty"`
+pkg openrails/billing, type ShippingSnapshot struct, QuoteID *string `json:"quote_id,omitempty"`
+pkg openrails/billing, type ShippingSnapshot struct, Service *string `json:"service,omitempty"`
+pkg openrails/billing, type ShippingSnapshot struct, ShippingRateID *ShippingRateID `json:"shipping_rate_id,omitempty"`
+pkg openrails/billing, type ShippingWebhookConfig struct
+pkg openrails/billing, type ShippingWebhookConfig struct, SigningSecret string `json:"signing_secret,omitempty" yaml:"signing_secret,omitempty"`
+pkg openrails/billing, type ShippingWebhookConfig struct, TimeoutSeconds int `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
+pkg openrails/billing, type ShippingWebhookConfig struct, URL string `json:"url" yaml:"url"`
 pkg openrails/billing, type SnoozeIncidentParams struct
 pkg openrails/billing, type SnoozeIncidentParams struct, Until *time.Time `json:"until"`
 pkg openrails/billing, type SolanaConfig struct
@@ -5046,9 +5223,15 @@ pkg openrails/billing, type UpdateProductParams struct, Entitlements catalog.Fie
 pkg openrails/billing, type UpdateProductParams struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 pkg openrails/billing, type UpdateProductParams struct, Ownership catalog.Field[catalog.Ownership] `json:"ownership,omitzero"`
 pkg openrails/billing, type UpdateProductParams struct, RequiredEntitlements catalog.Field[[]string] `json:"required_entitlements,omitzero"`
+pkg openrails/billing, type UpdateProductParams struct, ShippingProfile catalog.Field[string] `json:"shipping_profile,omitzero"`
+pkg openrails/billing, type UpdateProductParams struct, ShippingSpec catalog.Field[catalog.ShippingSpec] `json:"shipping_spec,omitzero"`
 pkg openrails/billing, type UpdateProductParams struct, TaxCode catalog.Field[string] `json:"tax_code,omitzero"`
 pkg openrails/billing, type UpdateProductParams struct, TierGroup catalog.Field[string] `json:"tier_group,omitzero"`
 pkg openrails/billing, type UpdateProductParams struct, TierRank catalog.Field[int] `json:"tier_rank,omitzero"`
+pkg openrails/billing, type UpdateShippingRateParams struct
+pkg openrails/billing, type UpdateShippingRateParams struct, Active *bool `json:"active,omitempty"`
+pkg openrails/billing, type UpdateShippingRateParams struct, Description catalog.Field[string] `json:"description,omitzero"`
+pkg openrails/billing, type UpdateShippingRateParams struct, DisplayName *string `json:"display_name,omitempty"`
 pkg openrails/billing, type UpdateSubscriptionItemParams struct
 pkg openrails/billing, type UpdateSubscriptionItemParams struct, CancelScheduledChange bool `json:"cancel_scheduled_change,omitempty"`
 pkg openrails/billing, type UpdateSubscriptionItemParams struct, Effective string `json:"effective,omitempty"`
@@ -5418,6 +5601,7 @@ pkg openrails/catalog, const MaxApplicationBytes untyped int = 1048576
 pkg openrails/catalog, const MaxApplicationItems untyped int = 2000
 pkg openrails/catalog, const MaxEntitlementReplacements untyped int = 100
 pkg openrails/catalog, const MaxQuantity untyped int = 10000
+pkg openrails/catalog, const MaxShippingMeasure untyped int = 100000000
 pkg openrails/catalog, const MaxUsagePeriodMonths untyped int = 12
 pkg openrails/catalog, const MaxUsagePeriodSeconds untyped int = 31622400
 pkg openrails/catalog, const ModelDynamic Model = "dynamic"
@@ -5503,6 +5687,7 @@ pkg openrails/catalog, method (Overrun) Validate() error
 pkg openrails/catalog, method (Ownership) Validate() error
 pkg openrails/catalog, method (Quantity) Allows(int) bool
 pkg openrails/catalog, method (Quantity) Validate() error
+pkg openrails/catalog, method (ShippingSpec) Validate() error
 pkg openrails/catalog, method (UsagePeriod) BillingPeriod() bool
 pkg openrails/catalog, method (UsagePeriod) Months() int
 pkg openrails/catalog, method (UsagePeriod) Normalized() (UsagePeriod, error)
@@ -5567,6 +5752,8 @@ pkg openrails/catalog, type ApplyProduct struct, Ownership Field[Ownership] `jso
 pkg openrails/catalog, type ApplyProduct struct, Prices map[string]ApplyPrice `json:"prices,omitempty"`
 pkg openrails/catalog, type ApplyProduct struct, ProviderPrices map[string]ApplyProviderPrice `json:"provider_prices,omitempty"`
 pkg openrails/catalog, type ApplyProduct struct, RequiredEntitlements Field[[]string] `json:"required_entitlements,omitzero"`
+pkg openrails/catalog, type ApplyProduct struct, ShippingProfile Field[string] `json:"shipping_profile,omitzero"`
+pkg openrails/catalog, type ApplyProduct struct, ShippingSpec Field[ShippingSpec] `json:"shipping_spec,omitzero"`
 pkg openrails/catalog, type ApplyProduct struct, TierGroup Field[string] `json:"tier_group,omitzero"`
 pkg openrails/catalog, type ApplyProduct struct, TierRank Field[int] `json:"tier_rank,omitzero"`
 pkg openrails/catalog, type ApplyProviderPrice struct
@@ -5644,6 +5831,12 @@ pkg openrails/catalog, type RateTier struct, UnitAmount Decimal `json:"unit_amou
 pkg openrails/catalog, type RateTier struct, UpTo *Decimal `json:"up_to"`
 pkg openrails/catalog, type Round string
 pkg openrails/catalog, type SellVia string
+pkg openrails/catalog, type ShippingSpec struct
+pkg openrails/catalog, type ShippingSpec struct, HeightMM *int `json:"height_mm,omitempty" yaml:"height_mm,omitempty"`
+pkg openrails/catalog, type ShippingSpec struct, LengthMM *int `json:"length_mm,omitempty" yaml:"length_mm,omitempty"`
+pkg openrails/catalog, type ShippingSpec struct, RequiresSignature bool `json:"requires_signature,omitempty" yaml:"requires_signature,omitempty"`
+pkg openrails/catalog, type ShippingSpec struct, WeightGrams *int `json:"weight_grams,omitempty" yaml:"weight_grams,omitempty"`
+pkg openrails/catalog, type ShippingSpec struct, WidthMM *int `json:"width_mm,omitempty" yaml:"width_mm,omitempty"`
 pkg openrails/catalog, type Spends string
 pkg openrails/catalog, type TierMode string
 pkg openrails/catalog, type TieredPrice struct
@@ -5731,6 +5924,7 @@ pkg openrails/embedded, type Deps struct, Postgres *pgxpool.Pool
 pkg openrails/embedded, type Deps struct, PostgresSession *pgxpool.Config
 pkg openrails/embedded, type Deps struct, ProviderEndpoints ProviderEndpoints
 pkg openrails/embedded, type Deps struct, Redis redis.UniversalClient
+pkg openrails/embedded, type Deps struct, ShippingCalculator billing.ShippingCalculator
 pkg openrails/embedded, type Deps struct, StripeTransport http.RoundTripper
 pkg openrails/embedded, type Deps struct, TaxCalculator billing.TaxCalculator
 pkg openrails/embedded, type Deps struct, UserInfo userinfo.Lookup

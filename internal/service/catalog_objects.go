@@ -208,6 +208,14 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 				return nil, err
 			}
 		}
+		shipSpec := json.RawMessage("null")
+		if len(p.ShippingSpec) > 0 && string(p.ShippingSpec) != "null" {
+			var spec catalogwire.ShippingSpec
+			if err := json.Unmarshal(p.ShippingSpec, &spec); err != nil {
+				return nil, fmt.Errorf("product %q shipping_spec: %w", p.Key, err)
+			}
+			shipSpec = catalogJSON(spec)
+		}
 		state[productObject(p.Key)] = &catalogObjectState{revision: p.Revision, productID: p.ID, fields: map[string]json.RawMessage{
 			"display_name":          catalogJSON(p.DisplayName),
 			"description":           catalogJSON(p.Description),
@@ -215,6 +223,8 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 			"tier_rank":             catalogJSON(int(p.TierRank)),
 			"archived":              catalogJSON(p.Archived),
 			"ownership":             catalogOptionalText(p.Ownership),
+			"shipping_profile":      catalogOptionalText(p.ShippingProfile),
+			"shipping_spec":         shipSpec,
 			"entitlements":          catalogJSON(append([]string{}, entitlements...)),
 			"credit_grant":          credit,
 			"required_entitlements": catalogJSON(append([]string{}, p.RequiredEntitlements...)),
@@ -378,6 +388,11 @@ func documentProductFields(key string, d catalogwire.ApplyProduct, units currenc
 		}
 	}
 	ownership := string(d.Ownership.Value)
+	var shipProfile *string
+	if d.ShippingProfile.Set && !d.ShippingProfile.Null {
+		v := strings.TrimSpace(d.ShippingProfile.Value)
+		shipProfile = &v
+	}
 	return map[string]json.RawMessage{
 		"display_name":          catalogJSON(d.DisplayName.Value),
 		"description":           catalogJSON(d.Description.Value),
@@ -385,6 +400,8 @@ func documentProductFields(key string, d catalogwire.ApplyProduct, units currenc
 		"tier_rank":             catalogJSON(d.TierRank.Value),
 		"archived":              catalogJSON(d.Archived.Value),
 		"ownership":             catalogOptionalText(&ownership),
+		"shipping_profile":      catalogOptionalText(shipProfile),
+		"shipping_spec":         optionalField(d.ShippingSpec),
 		"entitlements":          catalogJSON(entitlements),
 		"required_entitlements": catalogJSON(append([]string{}, required...)),
 		"credit_grant":          credit,

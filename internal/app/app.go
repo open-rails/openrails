@@ -62,6 +62,8 @@ type BootstrapOptions struct {
 	Email message.Sender
 	// TaxCalculator is the host's external tax engine (Deps.TaxCalculator).
 	TaxCalculator billing.TaxCalculator
+	// ShippingCalculator is the host's external shipping engine (Deps.ShippingCalculator).
+	ShippingCalculator billing.ShippingCalculator
 	// UserInfo is the host's directory (Deps.UserInfo); nil keeps a copy.
 	UserInfo userinfo.Lookup
 	// Contacts is where the built-in notifier reaches customers

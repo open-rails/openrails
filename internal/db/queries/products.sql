@@ -3,7 +3,7 @@
 -- name: CreateProduct :execrows
 INSERT INTO billing.products (
     id, merchant_id, key, display_name, description, credit_grant,
-    tier_group, tier_rank, ownership, tax_code, required_entitlements, entitlements, archived, created_at, updated_at
+    tier_group, tier_rank, ownership, tax_code, shipping_profile, shipping_spec, required_entitlements, entitlements, archived, created_at, updated_at
 ) VALUES (
     $1,
     sqlc.arg(merchant_id)::uuid,
@@ -12,6 +12,8 @@ INSERT INTO billing.products (
     COALESCE(NULLIF(sqlc.arg(tier_rank)::int, 0), 0),
     sqlc.narg(ownership)::text,
     sqlc.narg(tax_code)::text,
+    sqlc.narg(shipping_profile)::text,
+    sqlc.narg(shipping_spec)::jsonb,
     sqlc.arg(required_entitlements)::text[],
     sqlc.arg(entitlements)::text[],
     sqlc.arg(archived)::boolean,
@@ -61,6 +63,8 @@ UPDATE billing.products SET
     tier_rank = COALESCE(sqlc.narg(tier_rank)::int, tier_rank),
     ownership = CASE WHEN sqlc.arg(set_ownership)::boolean THEN sqlc.narg(ownership)::text ELSE ownership END,
     tax_code = CASE WHEN sqlc.arg(set_tax_code)::boolean THEN NULLIF(sqlc.narg(tax_code)::text, '') ELSE tax_code END,
+    shipping_profile = CASE WHEN sqlc.arg(set_shipping_profile)::boolean THEN NULLIF(sqlc.narg(shipping_profile)::text, '') ELSE shipping_profile END,
+    shipping_spec = CASE WHEN sqlc.arg(set_shipping_spec)::boolean THEN sqlc.narg(shipping_spec)::jsonb ELSE shipping_spec END,
     required_entitlements = CASE WHEN sqlc.arg(set_required_entitlements)::boolean THEN sqlc.arg(required_entitlements)::text[] ELSE required_entitlements END,
     entitlements = CASE WHEN sqlc.arg(set_entitlements)::boolean THEN sqlc.arg(entitlements)::text[] ELSE entitlements END,
     archived = COALESCE(sqlc.narg(archived)::boolean, archived),
@@ -74,6 +78,8 @@ WHERE products.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::
     OR tier_rank IS DISTINCT FROM COALESCE(sqlc.narg(tier_rank)::int, tier_rank)
     OR (sqlc.arg(set_ownership)::boolean AND ownership IS DISTINCT FROM sqlc.narg(ownership)::text)
     OR (sqlc.arg(set_tax_code)::boolean AND tax_code IS DISTINCT FROM NULLIF(sqlc.narg(tax_code)::text, ''))
+    OR (sqlc.arg(set_shipping_profile)::boolean AND shipping_profile IS DISTINCT FROM NULLIF(sqlc.narg(shipping_profile)::text, ''))
+    OR (sqlc.arg(set_shipping_spec)::boolean AND shipping_spec IS DISTINCT FROM sqlc.narg(shipping_spec)::jsonb)
     OR (sqlc.arg(set_required_entitlements)::boolean AND required_entitlements IS DISTINCT FROM sqlc.arg(required_entitlements)::text[])
     OR (sqlc.arg(set_entitlements)::boolean AND entitlements IS DISTINCT FROM sqlc.arg(entitlements)::text[])
     OR archived IS DISTINCT FROM COALESCE(sqlc.narg(archived)::boolean, archived))
@@ -90,6 +96,8 @@ UPDATE billing.products SET
     tier_rank = sqlc.arg(tier_rank)::int,
     ownership = sqlc.narg(ownership)::text,
     tax_code = sqlc.narg(tax_code)::text,
+    shipping_profile = sqlc.narg(shipping_profile)::text,
+    shipping_spec = sqlc.narg(shipping_spec)::jsonb,
     required_entitlements = sqlc.arg(required_entitlements)::text[],
     entitlements = sqlc.arg(entitlements)::text[],
     archived = sqlc.arg(archived)::boolean,

@@ -94,6 +94,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 	discount := billing.DiscountID(uuid.New())
 	discountCode := billing.DiscountCodeID(uuid.New())
 	taxRate := billing.TaxRateID(uuid.New())
+	shippingRate := billing.ShippingRateID(uuid.New())
 	backfill := billing.UsageBackfillID(uuid.New())
 	price, _ := billing.ParsePriceID("pro:monthly:v1")
 	rev := int64(3)
@@ -457,6 +458,21 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 		}},
 		{"PATCH /v1/tax-rates/{id}", "/v1/tax-rates/" + taxRate.String(), "", billing.UpdateTaxRateParams{Active: new(false)}, func(c *Client) error {
 			_, err := c.TaxRates().Update(ctx, taxRate, billing.UpdateTaxRateParams{Active: new(false)})
+			return err
+		}},
+		{"POST /v1/shipping-rates", "/v1/shipping-rates", "", billing.CreateShippingRateParams{Code: "standard", DisplayName: "US Standard", Currency: "USD", Country: "US", BaseAmount: "5.99"}, func(c *Client) error {
+			_, err := c.ShippingRates().Create(ctx, billing.CreateShippingRateParams{Code: "standard", DisplayName: "US Standard", Currency: "USD", Country: "US", BaseAmount: "5.99"})
+			return err
+		}},
+		{"GET /v1/shipping-rates", "/v1/shipping-rates", "", billing.ShippingRateListParams{Country: "US", Currency: "USD", Active: new(true)}, func(c *Client) error {
+			return drain(c.ShippingRates().List(ctx, billing.ShippingRateListParams{Country: "US", Currency: "USD", Active: new(true)}))
+		}},
+		{"GET /v1/shipping-rates/{id}", "/v1/shipping-rates/" + shippingRate.String(), "", nil, func(c *Client) error {
+			_, err := c.ShippingRates().Get(ctx, shippingRate)
+			return err
+		}},
+		{"PATCH /v1/shipping-rates/{id}", "/v1/shipping-rates/" + shippingRate.String(), "", billing.UpdateShippingRateParams{Active: new(false)}, func(c *Client) error {
+			_, err := c.ShippingRates().Update(ctx, shippingRate, billing.UpdateShippingRateParams{Active: new(false)})
 			return err
 		}},
 		{"GET /v1/events", "/v1/events", "", billing.EventListParams{Cursor: "c", Limit: 10}, func(c *Client) error {

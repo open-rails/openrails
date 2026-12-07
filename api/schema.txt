@@ -26,6 +26,7 @@ migration 0022_sql_query_plan_indexes.up.sql sha256:9ffe33bfd57b3c446f12d33cf4ab
 migration 0023_mrr_derived_and_rollups.up.sql sha256:85a49c2b91f2917041ef0b83dcd8df7c6b704f1fb19f33b3d66c55dbe52cfcf8
 migration 0024_customer_addresses.up.sql sha256:b985ed079081940dc8e5a3a4c597897892c2819d930694e56a47654e2a1a05e0
 migration 0025_drop_webhook_endpoints_contract.up.sql sha256:08d53d7d9dd145916c0c6c79875dc2e8a324511d85c26cd61f8ed913960472f7
+migration 0026_shipping_rates_and_calculator.up.sql sha256:d2dc9e5ad1f4dd93f0e92e990f7d1d900b508b231d97724b9c989ecd3ad2d13e
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1626,7 +1627,7 @@ table billing.merchant_config_changes
   constraint merchant_config_changes_changes_check CHECK (((jsonb_typeof(changes) = 'object'::text) AND (jsonb_typeof((changes -> 'version'::text)) = 'number'::text) AND (octet_length((changes)::text) <= 262144)))
   constraint merchant_config_changes_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint merchant_config_changes_object_id_check CHECK (((octet_length(object_id) >= 1) AND (octet_length(object_id) <= 512)))
-  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text, 'discount'::text, 'discount_code'::text, 'tax_rate'::text]))) NOT VALID
+  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text, 'discount'::text, 'discount_code'::text, 'tax_rate'::text, 'shipping_rate'::text]))) NOT VALID
   constraint merchant_config_changes_pkey PRIMARY KEY (merchant_id, id)
   constraint merchant_config_changes_reason_check CHECK (((octet_length(reason) >= 1) AND (octet_length(reason) <= 1024)))
   constraint merchant_config_changes_request_id_check CHECK (((octet_length(request_id) >= 1) AND (octet_length(request_id) <= 128)))
@@ -2498,6 +2499,8 @@ table billing.products
   column required_entitlements text[] COLLATE "C" NOT NULL DEFAULT '{}'::text[]
   column entitlements text[] COLLATE "C" NOT NULL DEFAULT '{}'::text[]
   column tax_code text
+  column shipping_profile text
+  column shipping_spec jsonb
   constraint products_credit_grant_check CHECK (((credit_grant IS NULL) OR ((jsonb_typeof(credit_grant) = 'object'::text) AND COALESCE(((credit_grant ->> 'currency'::text) ~ '^[A-Z0-9]{3,12}$'::text), false) AND COALESCE(((((credit_grant ->> 'expires_after_days'::text))::integer >= 1) AND (((credit_grant ->> 'expires_after_days'::text))::integer <= 36500)), false) AND ((COALESCE((((credit_grant ->> 'amount'::text))::bigint > 0), false) AND (NOT COALESCE(((credit_grant ->> 'from_payment'::text))::boolean, false))) OR ((NOT (credit_grant ? 'amount'::text)) AND COALESCE(((credit_grant ->> 'from_payment'::text))::boolean, false))))))
   constraint products_deleted_archived_check CHECK (((deleted_at IS NULL) OR archived))
   constraint products_entitlements_check CHECK (((cardinality(entitlements) <= 10000) AND billing.entitlement_keys_valid(entitlements)))
@@ -2507,6 +2510,8 @@ table billing.products
   constraint products_pkey PRIMARY KEY (merchant_id, id)
   constraint products_required_entitlements_check CHECK (((cardinality(required_entitlements) <= 100) AND (array_position(required_entitlements, NULL::text) IS NULL)))
   constraint products_revision_check CHECK ((revision >= 1))
+  constraint products_shipping_profile_check CHECK (((shipping_profile IS NULL) OR ((btrim(shipping_profile) = shipping_profile) AND ((octet_length(shipping_profile) >= 1) AND (octet_length(shipping_profile) <= 64)))))
+  constraint products_shipping_spec_check CHECK (((shipping_spec IS NULL) OR (jsonb_typeof(shipping_spec) = 'object'::text)))
   constraint products_tax_code_check CHECK (((btrim(tax_code) = tax_code) AND ((octet_length(tax_code) >= 1) AND (octet_length(tax_code) <= 64))))
   constraint products_tier_group_check CHECK (((char_length(tier_group) >= 1) AND (char_length(tier_group) <= 100)))
   index CREATE INDEX products_created_at_id_idx ON billing.products USING btree (merchant_id, created_at DESC, id DESC)
@@ -2725,6 +2730,53 @@ table billing.running_charges
   index CREATE UNIQUE INDEX running_charges_reference_key ON billing.running_charges USING btree (merchant_id, reference)
   index CREATE INDEX running_charges_unposted_idx ON billing.running_charges USING btree (merchant_id, customer_id, currency) WHERE (stopped_at IS DISTINCT FROM posted_through_at)
   trigger CREATE TRIGGER immutable_running_charge_facts BEFORE DELETE OR UPDATE ON billing.running_charges FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('stopped_at', 'posted_through_at', 'posted_amount', 'updated_at')
+
+table billing.shipping_rates
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column code text NOT NULL
+  column display_name text NOT NULL
+  column description text
+  column shipping_profile text
+  column currency text NOT NULL
+  column country text NOT NULL
+  column state text
+  column postal_code_prefix text
+  column base_amount bigint NOT NULL
+  column per_extra_unit_amount bigint NOT NULL DEFAULT 0
+  column free_threshold_amount bigint
+  column handling_days_min integer
+  column handling_days_max integer
+  column transit_days_min integer
+  column transit_days_max integer
+  column active boolean NOT NULL DEFAULT true
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint shipping_rates_base_amount_check CHECK ((base_amount >= 0))
+  constraint shipping_rates_check CHECK (((handling_days_min IS NULL) OR (handling_days_max IS NULL) OR (handling_days_min <= handling_days_max)))
+  constraint shipping_rates_check1 CHECK (((transit_days_min IS NULL) OR (transit_days_max IS NULL) OR (transit_days_min <= transit_days_max)))
+  constraint shipping_rates_code_check CHECK (((btrim(code) = code) AND ((octet_length(code) >= 1) AND (octet_length(code) <= 64))))
+  constraint shipping_rates_country_check CHECK (((country = '*'::text) OR (country ~ '^[A-Z]{2}$'::text)))
+  constraint shipping_rates_currency_check CHECK ((currency ~ '^[A-Z]{3}$'::text))
+  constraint shipping_rates_description_check CHECK (((description IS NULL) OR ((btrim(description) = description) AND ((octet_length(description) >= 1) AND (octet_length(description) <= 240)))))
+  constraint shipping_rates_display_name_check CHECK (((btrim(display_name) = display_name) AND ((octet_length(display_name) >= 1) AND (octet_length(display_name) <= 120))))
+  constraint shipping_rates_free_threshold_amount_check CHECK (((free_threshold_amount IS NULL) OR (free_threshold_amount >= 0)))
+  constraint shipping_rates_handling_days_max_check CHECK (((handling_days_max IS NULL) OR (handling_days_max >= 0)))
+  constraint shipping_rates_handling_days_min_check CHECK (((handling_days_min IS NULL) OR (handling_days_min >= 0)))
+  constraint shipping_rates_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint shipping_rates_per_extra_unit_amount_check CHECK ((per_extra_unit_amount >= 0))
+  constraint shipping_rates_pkey PRIMARY KEY (merchant_id, id)
+  constraint shipping_rates_postal_code_prefix_check CHECK (((postal_code_prefix IS NULL) OR ((btrim(postal_code_prefix) = postal_code_prefix) AND ((octet_length(postal_code_prefix) >= 1) AND (octet_length(postal_code_prefix) <= 24)))))
+  constraint shipping_rates_shipping_profile_check CHECK (((shipping_profile IS NULL) OR ((btrim(shipping_profile) = shipping_profile) AND ((octet_length(shipping_profile) >= 1) AND (octet_length(shipping_profile) <= 64)))))
+  constraint shipping_rates_state_check CHECK (((state IS NULL) OR ((btrim(state) = state) AND ((octet_length(state) >= 1) AND (octet_length(state) <= 64)))))
+  constraint shipping_rates_transit_days_max_check CHECK (((transit_days_max IS NULL) OR (transit_days_max >= 0)))
+  constraint shipping_rates_transit_days_min_check CHECK (((transit_days_min IS NULL) OR (transit_days_min >= 0)))
+  index CREATE UNIQUE INDEX shipping_rates_active_scope_key ON billing.shipping_rates USING btree (merchant_id, code, shipping_profile, currency, country, state, postal_code_prefix) NULLS NOT DISTINCT WHERE active
+  index CREATE INDEX shipping_rates_created_idx ON billing.shipping_rates USING btree (merchant_id, created_at DESC, id DESC)
+  index CREATE INDEX shipping_rates_lookup_idx ON billing.shipping_rates USING btree (merchant_id, currency, country, state) WHERE active
+  index CREATE UNIQUE INDEX shipping_rates_pkey ON billing.shipping_rates USING btree (merchant_id, id)
+  trigger CREATE TRIGGER immutable_shipping_rates BEFORE DELETE OR UPDATE ON billing.shipping_rates FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('display_name', 'description', 'active', 'updated_at')
+  trigger CREATE TRIGGER immutable_shipping_rates_truncate BEFORE TRUNCATE ON billing.shipping_rates FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
 table billing.signal_counts
   column merchant_id uuid

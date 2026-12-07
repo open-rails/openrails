@@ -2,7 +2,7 @@
 -- Catalog objects as one state, read under the catalog lock before and after
 -- a catalog write: every product with its keys and revision.
 SELECT id, key, display_name, COALESCE(description, '')::text AS description,
-       entitlements, credit_grant, tier_group, tier_rank, ownership, required_entitlements, archived, revision
+       entitlements, credit_grant, tier_group, tier_rank, ownership, shipping_profile, shipping_spec, required_entitlements, archived, revision
 FROM billing.products
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND deleted_at IS NULL
 ORDER BY key;
