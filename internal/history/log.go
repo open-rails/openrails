@@ -116,6 +116,16 @@ func ProvenanceAt(ctx context.Context, at time.Time) Provenance {
 		}
 		return p
 	}
+	if rootCaller, ok := billingauth.RootFromContext(ctx); ok {
+		p.Actor, p.Source = Staff(billingauth.InvokerKey(rootCaller.Identity)), billing.LogSourceAPI
+		if rootCaller.Credential.Kind == billingauth.CredentialSession {
+			p.Source = billing.LogSourceConsole
+		}
+		if source, ok := ctx.Value(sourceKey{}).(billing.LogSource); ok {
+			p.Source = source
+		}
+		return p
+	}
 	if who, ok := billingauth.IdentityFromContext(ctx); ok {
 		p.Actor, p.Source = Customer(billingauth.InvokerKey(who)), billing.LogSourceCustomer
 		return p

@@ -100,7 +100,7 @@ func CancelSubscription(r *httprequest.Request) {
 	// prepare leaves the subscription as it was.
 	var next *billing.NextAction
 	if req.RevokeOnChain {
-		if r.State.SolanaPrepareCancelService == nil {
+		if r.State.SolanaPrepareCancelService == nil || !r.State.SolanaRebillingArmed() {
 			r.ErrorCode(billing.CodeServiceUnavailable, "Solana recurring billing is not configured")
 			return
 		}

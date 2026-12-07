@@ -16,13 +16,37 @@ import (
 // platform vault; no merchant custodian takes it.
 const PlatformCustodianKey = models.CustodianPlatform
 
+// ValidCardVaultTenantID reports whether tenantID is a safe single path segment
+// for Vault/custodian partitioning (non-empty, not "." or "..", and free of
+// path separators, query/fragment/escape characters, control runes, or spaces).
+func ValidCardVaultTenantID(tenantID string) bool {
+	if tenantID == "" || tenantID == "." || tenantID == ".." || strings.Contains(tenantID, "..") {
+		return false
+	}
+	return !strings.ContainsFunc(tenantID, func(r rune) bool {
+		return r == '/' || r == '\\' || r == '?' || r == '#' || r == '%' || unicode.IsSpace(r) || unicode.IsControl(r)
+	})
+}
+
+// ValidVaultPath reports whether p (already trimmed of leading/trailing '/') is
+// a clean, relative Vault mount or prefix path without ".", "..", backslashes,
+// URL metacharacters, control characters, or whitespace.
+func ValidVaultPath(p string) bool {
+	if p == "" || p == "." || p == ".." || path.Clean(p) != p || strings.Contains(p, "..") {
+		return false
+	}
+	return !strings.ContainsFunc(p, func(r rune) bool {
+		return r == '\\' || r == '?' || r == '#' || r == '%' || unicode.IsSpace(r) || unicode.IsControl(r)
+	})
+}
+
 func validateCardVault(cfg *billing.Config) error {
 	if cfg == nil || cfg.CardVault == (billing.CardVaultConfig{}) {
 		return nil
 	}
 	v := cfg.CardVault
-	if v.TenantID == "" || strings.ContainsFunc(v.TenantID, func(r rune) bool { return r == '/' || unicode.IsSpace(r) }) {
-		return fmt.Errorf("card_vault.tenant_id %q: must be the vendor's tenant id, without spaces or /", v.TenantID)
+	if !ValidCardVaultTenantID(v.TenantID) {
+		return fmt.Errorf("card_vault.tenant_id %q: must be the vendor's tenant id, a single safe path segment without spaces, /, \\, ?, #, %%, or ..", v.TenantID)
 	}
 	mount, err := CardVaultKVMount(cfg)
 	if err != nil {
@@ -42,7 +66,7 @@ func CardVaultKVMount(cfg *billing.Config) (string, error) {
 	}
 	if raw := cfg.CardVault.KVMount; raw != "" {
 		mount := strings.Trim(strings.TrimSpace(raw), "/")
-		if mount == "" || path.Clean(mount) != mount || strings.Contains(mount, "..") || strings.ContainsFunc(mount, unicode.IsSpace) {
+		if !ValidVaultPath(mount) {
 			return "", fmt.Errorf("card_vault.kv_mount %q must be a plain Vault path", raw)
 		}
 		return mount, nil

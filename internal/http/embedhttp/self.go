@@ -25,24 +25,20 @@ func wrapCustomerRoutes(logger *slog.Logger, rt *app.Runtime, mux *router.Table,
 	// OpenRails-native rate-limiting + captcha, matching the base NewRoutes
 	// chain. IP-keyed: the delegated principal is pinned per-route inside the mux,
 	// after this outer chain — exactly like the standalone self surface.
-	var rateLimits billing.RateLimitsConfig
-	var captchaCfg billing.CaptchaAccount
 	var resolver *iputil.TrustedProxies
 	var store *captcha.ChallengeStore
 	var state *abusestate.Store
+	var cfgFn func() *billing.Config
 	if rt != nil {
 		store = rt.CaptchaStore
 		state = rt.AbuseState
 		resolver = rt.TrustedProxies
-		if rt.Config != nil {
-			rateLimits = rt.Config.RateLimits
-			captchaCfg = rt.Config.Captcha
-		}
+		cfgFn = rt.EffectiveConfig
 	}
 	for i := range mux.Entries {
 		mux.Entries[i].Browser = true
 	}
-	limiter := middleware.RateLimitHTTP(logger, rateLimits, captchaCfg, state, store, resolver)
+	limiter := middleware.RateLimitHTTPDynamic(logger, cfgFn, state, store, resolver)
 	mux.Wrap(func(entry router.Entry) http.Handler {
 		return middleware.ChainHTTP(entry.Handler,
 			middleware.WithRoutePath(entry.Path),

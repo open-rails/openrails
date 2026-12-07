@@ -39,6 +39,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `checkout_session_not_draft` | 409 | `invalid_request_error` | The checkout session is no longer a draft: it froze when its customer started to pay. |
 | `checkout_session_not_expirable` | 409 | `invalid_request_error` | The checkout is complete or a draft (deleted, not expired), or its payment is processing. |
 | `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired, or a draft, which is paid once frozen. |
+| `config_field_locked` | 409 | `invalid_request_error` | One or more requested deployment configuration fields are locked by a higher-precedence source (config file, secret file, or environment variable); metadata.locked_fields lists them. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
 | `credit_note_exceeds_invoice` | 409 | `invalid_request_error` | The credit note total or line amount exceeds the remaining creditable or refundable balance on the invoice. |
@@ -55,6 +56,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `database_busy` | 503 | `api_error` | No database connection is available; retry shortly. |
 | `default_payment_method_invalid` | 400 | `invalid_request_error` | The card cannot be the customer's default. |
 | `default_payment_method_required` | 400 | `invalid_request_error` | The customer has no default card. |
+| `deployment_config_read_only` | 405 | `invalid_request_error` | Deployment configuration is read-only because Vault KV v2 is not configured for this deployment. |
 | `direct_card_not_enabled` | 403 | `invalid_request_error` | Direct card pass-through is disabled; configure pci_compliance: saq_d on the deployment or tokenize the card in the browser. |
 | `discount_code_already_exists` | 409 | `invalid_request_error` | A promo code with that case-insensitive code already exists for this merchant. |
 | `discount_exhausted` | 409 | `invalid_request_error` | The discount or promo code has reached its redemption limit. |

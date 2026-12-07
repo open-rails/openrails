@@ -79,7 +79,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 		return nil, false, false, err
 	}
 	defer release()
-	if p.Payment != nil && p.Payment.Card != nil && (s.rt == nil || !config.DirectCardEnabled(s.rt.Config)) {
+	if p.Payment != nil && p.Payment.Card != nil && (s.rt == nil || !config.DirectCardEnabled(s.rt.EffectiveConfig())) {
 		return nil, false, false, payments.ErrDirectCardNotEnabled
 	}
 	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
@@ -458,7 +458,7 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 		return nil, false, err
 	}
 	defer release()
-	if p.Payment.Card != nil && (s.rt == nil || !config.DirectCardEnabled(s.rt.Config)) {
+	if p.Payment.Card != nil && (s.rt == nil || !config.DirectCardEnabled(s.rt.EffectiveConfig())) {
 		return nil, false, payments.ErrDirectCardNotEnabled
 	}
 	session, err := s.rt.Checkouts.Get(ctx, id, actor.Customer.UUID())

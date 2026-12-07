@@ -51,11 +51,14 @@ var (
 		return out
 	}()
 
-	// Bounded platform-operator roles for the cross-merchant directory.
-	// The root owner holds root:* and covers both.
+	// Bounded platform-operator roles for the cross-merchant directory and
+	// deployment runtime configuration. The root owner holds root:* and covers all.
 	RootMerchantDirectoryViewer = Roles.Root.Role("merchant-directory-viewer", declared(billing.RootMerchantsRead))
 	RootMerchantDirectoryAdmin  = Roles.Root.Role("merchant-directory-admin",
 		declared(billing.RootMerchantsRead), declared(billing.RootMerchantsCreate), declared(billing.RootMerchantsDelete), declared(billing.RootMerchantsRestore))
+	RootDeploymentConfigViewer = Roles.Root.Role("deployment-config-viewer", declared(billing.RootDeploymentConfigRead))
+	RootDeploymentConfigAdmin  = Roles.Root.Role("deployment-config-admin",
+		declared(billing.RootDeploymentConfigRead), declared(billing.RootDeploymentConfigManage))
 )
 
 // catalogPerms registers every OpenRails permission, each on its persona:

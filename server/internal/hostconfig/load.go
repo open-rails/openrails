@@ -170,9 +170,24 @@ func Load(configPath string) (*Config, error) {
 	if configPath == "" {
 		configPath = strings.TrimSpace(os.Getenv("OPENRAILS_CONFIG"))
 	}
+	rawPins := map[string]config.LockSource{}
+	recordRawPin := func(rawKey string, src config.LockSource) {
+		key := strings.ToLower(strings.TrimSpace(rawKey))
+		if key == "" {
+			return
+		}
+		if prev, exists := rawPins[key]; !exists || config.LockPrecedence(src) >= config.LockPrecedence(prev) {
+			rawPins[key] = src
+		}
+	}
 	required := configPath != ""
-	if err := loadConfigIfExists(k, cmp.Or(configPath, "config.yaml"), required); err != nil {
+	fileK := koanf.New(".")
+	if err := loadConfigIfExists(fileK, cmp.Or(configPath, "config.yaml"), required); err != nil {
 		return nil, err
+	}
+	recordKoanfPins(recordRawPin, "", fileK.Raw(), config.LockSourceConfigFile)
+	if err := k.Merge(fileK); err != nil {
+		return nil, fmt.Errorf("merging config file: %w", err)
 	}
 
 	var fileOnly []string
@@ -226,6 +241,7 @@ func Load(configPath string) (*Config, error) {
 		for name, value := range secretFiles {
 			if key, v := envCallbackWithValue(name, value); key != "" {
 				vals[key] = v
+				recordRawPin(key, config.LockSourceSecretFile)
 			}
 		}
 		if err := k.Load(confmap.Provider(vals, "."), nil); err != nil {
@@ -233,7 +249,14 @@ func Load(configPath string) (*Config, error) {
 		}
 	}
 
-	if err := k.Load(env.ProviderWithValue("", ".", envCallbackWithValue), nil); err != nil {
+	envCallback := func(key string, value string) (string, interface{}) {
+		mapped, v := envCallbackWithValue(key, value)
+		if mapped != "" {
+			recordRawPin(mapped, config.LockSourceEnv)
+		}
+		return mapped, v
+	}
+	if err := k.Load(env.ProviderWithValue("", ".", envCallback), nil); err != nil {
 		return nil, fmt.Errorf("loading environment variables: %w", err)
 	}
 	if len(fileOnly) > 0 {
@@ -265,7 +288,8 @@ func Load(configPath string) (*Config, error) {
 		unused = append(unused, meta.Unused)
 	}
 	var refused []string
-	for _, key := range unknownKeys(unused...) {
+	unknown := unknownKeys(unused...)
+	for _, key := range unknown {
 		parent, name := "", key
 		if i := strings.LastIndex(key, "."); i >= 0 {
 			parent, name = key[:i], key[i+1:]
@@ -291,6 +315,17 @@ func Load(configPath string) (*Config, error) {
 	if cfg.ClickHouse != nil && k.Exists("clickhouse.url") {
 		cfg.ClickHouse.Default = false
 	}
+	pinned := map[string]config.LockSource{}
+	for rawKey, src := range rawPins {
+		if isUnknownKey(rawKey, unknown) {
+			continue
+		}
+		config.RecordPin(pinned, rawKey, src)
+	}
+	if len(pinned) > 0 {
+		cfg.Pinned = pinned
+		cfg.Server.DeploymentConfigPins = config.PinsToStrings(pinned)
+	}
 	if err := cfg.finish(secretsDir); err != nil {
 		return nil, err
 	}
@@ -298,6 +333,32 @@ func Load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("config validation failed: %w", err)
 	}
 	return cfg, nil
+}
+
+func isUnknownKey(key string, unknown []string) bool {
+	for _, u := range unknown {
+		u = strings.ToLower(u)
+		if key == u || strings.HasPrefix(key, u+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// recordKoanfPins walks a decoded YAML map tree and records leaf/explicit keys
+// declared in the file, including empty maps or slices.
+func recordKoanfPins(record func(string, config.LockSource), prefix string, raw map[string]any, src config.LockSource) {
+	for k, v := range raw {
+		full := k
+		if prefix != "" {
+			full = prefix + "." + k
+		}
+		if sub, ok := v.(map[string]any); ok && len(sub) > 0 {
+			recordKoanfPins(record, full, sub, src)
+			continue
+		}
+		record(full, src)
+	}
 }
 
 // GuardedSections are the sections a typo must not silently weaken: a key

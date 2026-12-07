@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
@@ -41,7 +42,7 @@ func (e *Engine) serveCheckout(cfg billing.Config, declarations []billing.Mercha
 		e.checkoutOrigin = origin
 		return
 	}
-	limiter := middleware.RateLimitHTTP(e.Log, rt.Config.RateLimits, rt.Config.Captcha, rt.AbuseState, rt.CaptchaStore, rt.TrustedProxies)
+	limiter := middleware.RateLimitHTTPDynamic(e.Log, rt.EffectiveConfig, rt.AbuseState, rt.CaptchaStore, rt.TrustedProxies)
 	if e.checkoutOrigin, e.checkout, err = newPaymentPage(rt, origin, assets, nil, limiter); err != nil {
 		rt.Refuse("checkout_assets", fmt.Errorf("%w; no payment page is served and invoices get no pay URL", err))
 	}
@@ -60,10 +61,6 @@ func newPaymentPage(rt *app.Runtime, origin string, assets fs.FS, issuers []stri
 	}
 	mux := &router.Table{Log: rt.Log}
 	httproutes.RegisterPaymentPageRoutes(router.NewMux(mux, "", rt), rt, httproutes.Options{Capabilities: &billing.Capabilities{RouteGroups: map[string]bool{}, Features: map[string]bool{}}})
-	captcha := ""
-	if config.CaptchaEnabled(rt.Config.Captcha) {
-		captcha = config.CaptchaProvider(rt.Config.Captcha)
-	}
 	store := paymentpage.NewStore(rt.DB)
 	var settings db.MerchantConfig
 	if rt.Merchants != nil {
@@ -74,12 +71,36 @@ func newPaymentPage(rt *app.Runtime, origin string, assets fs.FS, issuers []stri
 	mux.Handle("GET "+paymentpage.ApplePayDomainAssociationPath, paymentpage.ApplePayDomainAssociation())
 	handler := middleware.ChainHTTP(mux.Handler(),
 		middleware.RecoverHTTP(rt.Log), middleware.RequestLogHTTP(rt.Log, rt.TrustedProxies),
-		paymentpage.HeadersHTTP(paymentpage.ContentSecurityPolicyWith(rt.Custodians, captcha, issuers...), store.Framing(settings)),
+		paymentpage.HeadersHTTPDynamic(dynamicPaymentPagePolicy(rt, issuers), store.Framing(settings)),
 		middleware.RequestLimitsHTTP(middleware.DefaultMaxBodyBytes), billingauth.ExplicitCredentials,
 		paymentpage.ResolveHTTP(rt.Log, store, rt.Clock.Now), limiter,
 	)
 	rt.SetCheckoutOrigin(origin)
 	return origin, handler, nil
+}
+
+func dynamicPaymentPagePolicy(rt *app.Runtime, issuers []string) func() paymentpage.Policy {
+	var (
+		mu    sync.RWMutex
+		cache = map[string]paymentpage.Policy{}
+	)
+	return func() paymentpage.Policy {
+		captcha := ""
+		if eff := rt.EffectiveConfig(); eff != nil && config.CaptchaEnabled(eff.Captcha) {
+			captcha = config.CaptchaProvider(eff.Captcha)
+		}
+		mu.RLock()
+		policy, ok := cache[captcha]
+		mu.RUnlock()
+		if ok {
+			return policy
+		}
+		policy = paymentpage.ContentSecurityPolicyWith(rt.Custodians, captcha, issuers...)
+		mu.Lock()
+		cache[captcha] = policy
+		mu.Unlock()
+		return policy
+	}
 }
 
 // CheckoutPage is the payment page's origin and handler: serve the handler

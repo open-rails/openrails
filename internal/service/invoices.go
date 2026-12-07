@@ -232,7 +232,7 @@ func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing
 	if err != nil {
 		return InvoiceAnswer{}, err
 	}
-	if params.Payment.Card != nil && (s.rt == nil || !config.DirectCardEnabled(s.rt.Config)) {
+	if params.Payment.Card != nil && (s.rt == nil || !config.DirectCardEnabled(s.rt.EffectiveConfig())) {
 		return InvoiceAnswer{}, payments.ErrDirectCardNotEnabled
 	}
 	pay, err := readInvoicePayment(&params.Payment, params.Reusable, params.KeepDefault)

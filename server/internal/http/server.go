@@ -73,6 +73,7 @@ type Server struct {
 	// auth is AuthKit's Authenticator: who every request is.
 	auth         billingauth.Authenticator
 	controlPlane *controlplane.ControlPlane
+	consoleDir   consoleDirectory
 	// resource is Dependencies'.
 	resource     string
 	captchaStore *captcha.ChallengeStore
@@ -234,7 +235,7 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 		return nil, err
 	}
 
-	s.sharedRateLimit = middleware.RateLimitHTTP(logger, s.cfg.RateLimits, s.cfg.Captcha, s.abuseState(), s.captchaStore, s.trustedProxies())
+	s.sharedRateLimit = middleware.RateLimitHTTPDynamic(logger, s.effectiveConfig, s.abuseState(), s.captchaStore, s.trustedProxies())
 	if err := s.buildPaymentPage(deps.CheckoutOrigin, deps.CheckoutHandler); err != nil {
 		return nil, err
 	}
@@ -253,6 +254,20 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 	})
 
 	return s, nil
+}
+
+// effectiveConfig returns the live deployment configuration, falling back to
+// s.cfg for unit tests constructing &Server{} without a Runtime.
+func (s *Server) effectiveConfig() *billing.Config {
+	if s == nil {
+		return nil
+	}
+	if s.runtime != nil {
+		if eff := s.runtime.EffectiveConfig(); eff != nil {
+			return eff
+		}
+	}
+	return s.cfg
 }
 
 // abuseState is the runtime's abuse state, nil-safe like trustedProxies.
@@ -281,7 +296,7 @@ func (s *Server) wrapPublicHandler(mux http.Handler) http.Handler {
 func (s *Server) wrapHandler(next http.Handler, browser func(*http.Request) bool) http.Handler {
 	limiter := s.sharedRateLimit
 	if limiter == nil {
-		limiter = middleware.RateLimitHTTP(s.Log, s.cfg.RateLimits, s.cfg.Captcha, s.abuseState(), s.captchaStore, s.trustedProxies())
+		limiter = middleware.RateLimitHTTPDynamic(s.Log, s.effectiveConfig, s.abuseState(), s.captchaStore, s.trustedProxies())
 	}
 	return middleware.ChainHTTP(next,
 		middleware.RecoverHTTP(s.Log),

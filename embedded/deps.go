@@ -128,6 +128,11 @@ type Deps struct {
 	// calculation (fail_closed merchants return tax_calculation_failed).
 	TaxCalculator billing.TaxCalculator
 
+	// DeploymentConfigPins records runtime deployment config keys pinned by
+	// higher-precedence sources ("config_file", "secret_file", "env", "code")
+	// so Vault deployment configuration cannot override them.
+	DeploymentConfigPins map[string]string
+
 	// Test seams, refused beside a live PSP. StripeTransport and
 	// NMITransport replace the provider wires; FXTransport replaces the FX
 	// source's, which each process reads its rates from into memory; Clock
@@ -268,6 +273,7 @@ func engineDeps(deps Deps) engine.Deps {
 			Email:                deps.Email,
 			Meter:                deps.Meter,
 			TaxCalculator:        deps.TaxCalculator,
+			DeploymentConfigPins: config.ParsePins(deps.DeploymentConfigPins),
 		},
 		CheckoutAssets: deps.CheckoutAssets,
 	}

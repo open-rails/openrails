@@ -32,6 +32,8 @@ type Connection struct {
 	KV *vault.KVv2Adapter
 	// PlatformKV holds platform card credentials independently of merchant configuration.
 	PlatformKV *vault.KVv2Adapter
+	// Transit is the concrete Transit adapter when Vault is configured.
+	Transit *vault.TransitAdapter
 	// SolanaTransit signs for a vault_transit Solana cranker; nil without
 	// Vault.
 	SolanaTransit solanaint.TransitClient
@@ -40,7 +42,9 @@ type Connection struct {
 	// configuration's source.
 	Err error
 
-	stop context.CancelFunc
+	client *vaultapi.Client
+	login  *vault.FirstLogin
+	stop   context.CancelFunc
 }
 
 // Open binds client to the mounts cfg names. A mount named without a client,
@@ -56,7 +60,7 @@ func Open(ctx context.Context, logger *slog.Logger, cfg *billing.Config, client 
 		return &Connection{}, nil
 	}
 	vc := cfg.WithDefaults().Vault
-	conn := &Connection{Err: config.ValidateVault(vc)}
+	conn := &Connection{Err: config.ValidateVault(vc), client: client}
 	if client == nil {
 		conn.Err = ErrNoClient
 	}
@@ -64,12 +68,15 @@ func Open(ctx context.Context, logger *slog.Logger, cfg *billing.Config, client 
 		logger.ErrorContext(ctx, "vault: configuration refused; Vault-backed merchant configuration and signing are unavailable", logx.Err(conn.Err))
 	}
 	login := vault.AwaitFirstLogin(client, firstLoginWait)
+	conn.login = login
 	if conn.Err == nil && mount != "" {
 		verify, stop := context.WithCancel(context.WithoutCancel(ctx))
 		conn.stop = stop
 		go verifyCapabilities(verify, logger, client, login, mount, vc.ScopePrefix)
 	}
-	conn.SolanaTransit = vault.NewTransitAdapter(client, vc.TransitMount).Refuse(conn.Err).AwaitLogin(login)
+	transit := vault.NewTransitAdapter(client, vc.TransitMount).Refuse(conn.Err).AwaitLogin(login)
+	conn.Transit = transit
+	conn.SolanaTransit = transit
 	if mount != "" {
 		conn.KV = vault.NewKVv2Adapter(client, mount).Refuse(conn.Err).AwaitLogin(login)
 	}
@@ -77,6 +84,21 @@ func Open(ctx context.Context, logger *slog.Logger, cfg *billing.Config, client 
 		conn.PlatformKV = vault.NewKVv2Adapter(client, platformMount).Refuse(conn.Err).AwaitLogin(login)
 	}
 	return conn, nil
+}
+
+// KVAdapter returns a KV v2 adapter for mount over this connection's Vault
+// client and login gate, or nil when no client or mount is available.
+func (c *Connection) KVAdapter(mount string) *vault.KVv2Adapter {
+	if c == nil || c.client == nil || mount == "" {
+		return nil
+	}
+	if c.KV != nil && c.KV.Mount() == mount {
+		return c.KV
+	}
+	if c.PlatformKV != nil && c.PlatformKV.Mount() == mount {
+		return c.PlatformKV
+	}
+	return vault.NewKVv2Adapter(c.client, mount).Refuse(c.Err).AwaitLogin(c.login)
 }
 
 // Close stops the capability check. The host's client stays open.

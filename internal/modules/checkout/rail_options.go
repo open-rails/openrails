@@ -113,7 +113,7 @@ func (s *Collector) railSkipReason(price *models.Price, product *models.Product,
 			}
 		}
 		if subscription {
-			if s.deps.solanaPrepareSubscribe == nil || s.deps.solanaEnroll == nil {
+			if !s.deps.solanaRecurringArmed() {
 				return models.PSPRoutingSkipServiceUnavailable
 			}
 			// The subscriber signs into the price's published on-chain plan.

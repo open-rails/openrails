@@ -117,18 +117,19 @@ redis:
 #   from: "Billing <support@example.com>"
 
 # Policy (rate_limits) is set here only, never in the environment. Shown
-# are the defaults.
+# are the defaults. Uncommenting a bucket pins it in config_file and locks it
+# against live Vault edits.
 
 # Requests per minute per client, by bucket; 0 leaves a bucket unlimited.
-rate_limits:
-  purchase:
-    requests_per_minute: 10   # buying: checkout and paying an invoice
-  payment:
-    requests_per_minute: 40   # a customer's payment-method routes
-  subscribe:
-    requests_per_minute: 20   # a customer's subscription changes
-  webhook:
-    requests_per_minute: 1200 # provider callbacks
+# rate_limits:
+#   purchase:
+#     requests_per_minute: 10   # buying: checkout and paying an invoice
+#   payment:
+#     requests_per_minute: 40   # a customer's payment-method routes
+#   subscribe:
+#     requests_per_minute: 20   # a customer's subscription changes
+#   webhook:
+#     requests_per_minute: 1200 # provider callbacks
 
 # Customers' own card removals and cancellations, and staff destructive
 # actions, have fixed limits (docs/standalone.md#abuse-limits and
@@ -146,10 +147,11 @@ rate_limits:
 # trusted_proxies:
 #   - 10.0.0.0/8
 
-captcha:
-  provider: turnstile   # turnstile | recaptcha-v3 | hcaptcha
-  site_key: ""
-  secret_key: ""
+# Uncomment to pin captcha settings in config.yaml (otherwise editable in Vault).
+# captcha:
+#   provider: turnstile   # turnstile | recaptcha-v3 | hcaptcha
+#   site_key: ""
+#   secret_key: ""
 
 
 # Every route group is served. Each route checks its permission, the
@@ -173,10 +175,10 @@ admin_console:
 # it by Host.
 # checkout_origin: https://pay.example.com
 
-# Deployment-level PCI compliance level:
+# Deployment-level PCI compliance level (default: saq_a; uncomment to pin in config.yaml):
 # - saq_a (default): keeps OpenRails out of raw-PAN scope; browsers tokenize
 #   directly with the gateway or custodian, and raw card input is refused with
 #   403 direct_card_not_enabled.
 # - saq_d: enables ephemeral direct-card pass-through on supported non-custodial
 #   card gateways (NMI). Raw PAN and CVV are never persisted or logged.
-pci_compliance: saq_a
+# pci_compliance: saq_a

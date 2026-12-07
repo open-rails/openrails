@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -86,11 +87,24 @@ func GetCustomerConfig(r *httprequest.Request) {
 // PublicConfigDocument is GET /v1/config on a mount reporting capabilities:
 // the configuration every merchant of the deployment shares.
 func PublicConfigDocument(rt *app.Runtime, capabilities billing.Capabilities) billing.PublicConfig {
-	doc := billing.PublicConfig{Capabilities: capabilities, Currencies: catalog.Currencies(), Rails: merchants.RailDefinitions(), Usage: rt != nil && rt.EventStore != nil}
-	if rt != nil && rt.Config != nil {
-		doc.PublicURL = sanitizePublicURL(rt.Config.PublicURL)
-		if config.CaptchaEnabled(rt.Config.Captcha) {
-			cfg := rt.Config.Captcha
+	caps := billing.Capabilities{
+		RouteGroups: maps.Clone(capabilities.RouteGroups),
+		Features:    maps.Clone(capabilities.Features),
+	}
+	if rt != nil {
+		if caps.Features == nil {
+			caps.Features = map[string]bool{}
+		}
+		caps.Features["solana_rebilling"] = rt.SolanaRebillingArmed()
+		if caps.RouteGroups["merchant_config"] {
+			caps.Features["deployment_config_edits"] = rt.DeploymentConfigManageable()
+		}
+	}
+	doc := billing.PublicConfig{Capabilities: caps, Currencies: catalog.Currencies(), Rails: merchants.RailDefinitions(), Usage: rt != nil && rt.EventStore != nil}
+	if eff := rt.EffectiveConfig(); eff != nil {
+		doc.PublicURL = sanitizePublicURL(eff.PublicURL)
+		if config.CaptchaEnabled(eff.Captcha) {
+			cfg := eff.Captcha
 			doc.Captcha = &billing.CaptchaConfig{
 				Provider: config.CaptchaProvider(cfg), SiteKey: strings.TrimSpace(cfg.SiteKey), ScriptURL: config.CaptchaScriptURL(cfg),
 				Action: config.CaptchaAction, TokenHeader: captcha.TokenHeader,

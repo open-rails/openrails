@@ -48,7 +48,7 @@ func (s *Collector) startSolanaSubscribe(ctx context.Context, target payable, at
 	if err := s.solanaSignerAvailable(ctx); err != nil {
 		return err
 	}
-	if s.deps.solanaPrepareSubscribe == nil || s.deps.solanaEnroll == nil {
+	if !s.deps.solanaRecurringArmed() {
 		return fmt.Errorf("%w: %v", ErrCollectionValidation, recurring.ErrNoCranker)
 	}
 	var quantity *int32

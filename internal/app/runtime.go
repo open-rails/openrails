@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/captcha"
+	"github.com/open-rails/openrails/internal/deploymentdocs"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -210,6 +211,10 @@ type Runtime struct {
 	// MerchantConfig is every merchant's configuration, from a file or
 	// Vault, cached in memory.
 	MerchantConfig *merchantdocs.Cache
+	// DeploymentConfig is the deployment's runtime configuration, from Vault
+	// KV v2 merged under config/env pins, hot-reloaded across replicas.
+	DeploymentConfig       *deploymentdocs.Cache
+	deploymentConfigListen sync.Once
 	// hostDeps are the dependencies the host supervises (ReportDependency).
 	hostDepsMu sync.Mutex
 	hostDeps   []hostDependency
@@ -451,6 +456,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 	}
 	if r.MerchantConfig != nil {
 		defer r.MerchantConfig.Close()
+	}
+	if r.DeploymentConfig != nil {
+		defer r.DeploymentConfig.Close()
 	}
 
 	if r.Verifier != nil {

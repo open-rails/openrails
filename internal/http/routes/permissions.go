@@ -64,6 +64,9 @@ var (
 	needPendingActionsRead = Pair{billing.MerchantPendingActionsRead, billing.RootPendingActionsRead}
 	needPendingActions     = Pair{billing.MerchantPendingActionsManage, billing.RootPendingActionsManage}
 
+	needDeploymentConfigRead   = Pair{Root: billing.RootDeploymentConfigRead}
+	needDeploymentConfigManage = Pair{Root: billing.RootDeploymentConfigManage}
+
 	needEntitlements     = Pair{billing.MerchantEntitlementsRead, billing.RootEntitlementsRead}
 	needCatalogRead      = Pair{billing.MerchantCatalogRead, billing.RootCatalogRead}
 	needUsageRead        = Pair{billing.MerchantUsageRead, billing.RootUsageRead}

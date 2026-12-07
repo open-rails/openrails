@@ -291,6 +291,7 @@ pkg openrails/billing, const CodeCatalogRevisionConflict ErrorCode = "catalog_re
 pkg openrails/billing, const CodeCheckoutSessionNotDraft ErrorCode = "checkout_session_not_draft"
 pkg openrails/billing, const CodeCheckoutSessionNotExpirable ErrorCode = "checkout_session_not_expirable"
 pkg openrails/billing, const CodeCheckoutSessionNotPayable ErrorCode = "checkout_session_not_payable"
+pkg openrails/billing, const CodeConfigFieldLocked ErrorCode = "config_field_locked"
 pkg openrails/billing, const CodeCredentialExpired ErrorCode = "credential_expired"
 pkg openrails/billing, const CodeCredentialRevoked ErrorCode = "credential_revoked"
 pkg openrails/billing, const CodeCreditNoteExceedsInvoice ErrorCode = "credit_note_exceeds_invoice"
@@ -306,6 +307,7 @@ pkg openrails/billing, const CodeDashboardInvalid ErrorCode = "dashboard_invalid
 pkg openrails/billing, const CodeDatabaseBusy ErrorCode = "database_busy"
 pkg openrails/billing, const CodeDefaultPaymentMethodInvalid ErrorCode = "default_payment_method_invalid"
 pkg openrails/billing, const CodeDefaultPaymentMethodRequired ErrorCode = "default_payment_method_required"
+pkg openrails/billing, const CodeDeploymentConfigReadOnly ErrorCode = "deployment_config_read_only"
 pkg openrails/billing, const CodeDirectCardNotEnabled ErrorCode = "direct_card_not_enabled"
 pkg openrails/billing, const CodeDiscountCodeAlreadyExists ErrorCode = "discount_code_already_exists"
 pkg openrails/billing, const CodeDiscountExhausted ErrorCode = "discount_exhausted"
@@ -974,6 +976,8 @@ pkg openrails/billing, const RootConfigManage Permission = "root:config:manage"
 pkg openrails/billing, const RootConfigRead Permission = "root:config:read"
 pkg openrails/billing, const RootCustomerManage Permission = "root:customer:manage"
 pkg openrails/billing, const RootCustomerRead Permission = "root:customer:read"
+pkg openrails/billing, const RootDeploymentConfigManage Permission = "root:deployment-config:manage"
+pkg openrails/billing, const RootDeploymentConfigRead Permission = "root:deployment-config:read"
 pkg openrails/billing, const RootEntitlementsRead Permission = "root:entitlements:read"
 pkg openrails/billing, const RootEventsRead Permission = "root:events:read"
 pkg openrails/billing, const RootInvoicesManage Permission = "root:invoices:manage"
@@ -1570,6 +1574,10 @@ pkg openrails/billing, type CaptchaConfig struct, Provider string `json:"provide
 pkg openrails/billing, type CaptchaConfig struct, ScriptURL string `json:"script_url"`
 pkg openrails/billing, type CaptchaConfig struct, SiteKey string `json:"site_key"`
 pkg openrails/billing, type CaptchaConfig struct, TokenHeader string `json:"token_header"`
+pkg openrails/billing, type CaptchaPatch struct
+pkg openrails/billing, type CaptchaPatch struct, Provider *string `json:"provider,omitempty"`
+pkg openrails/billing, type CaptchaPatch struct, SecretKey *string `json:"secret_key,omitempty"`
+pkg openrails/billing, type CaptchaPatch struct, SiteKey *string `json:"site_key,omitempty"`
 pkg openrails/billing, type CaptureUsage struct
 pkg openrails/billing, type CaptureUsage struct, EventType string `json:"event_type"`
 pkg openrails/billing, type CaptureUsage struct, ID string `json:"id,omitempty"`
@@ -1608,6 +1616,9 @@ pkg openrails/billing, type CardVaultDeclaration struct, Kind CardVaultKind `yam
 pkg openrails/billing, type CardVaultDeclaration struct, Secrets map[string]string `yaml:"secrets,omitempty"`
 pkg openrails/billing, type CardVaultDeclaration struct, Settings map[string]any `yaml:"settings,omitempty"`
 pkg openrails/billing, type CardVaultKind string
+pkg openrails/billing, type CardVaultPatch struct
+pkg openrails/billing, type CardVaultPatch struct, KVMount *string `json:"kv_mount,omitempty"`
+pkg openrails/billing, type CardVaultPatch struct, TenantID *string `json:"tenant_id,omitempty"`
 pkg openrails/billing, type CardVaults map[string]CardVaultDeclaration
 pkg openrails/billing, type CatalogApplicationReceipt struct
 pkg openrails/billing, type CatalogApplicationReceipt struct, ApplicationID string `json:"application_id"`
@@ -2329,6 +2340,44 @@ pkg openrails/billing, type DelinquencyHostEvent struct, OverdueInvoices int64 `
 pkg openrails/billing, type DelinquencyHostEvent struct, OverdueStartedAt *time.Time `json:"overdue_started_at,omitempty"`
 pkg openrails/billing, type DelinquencyHostEvent struct, ToState string `json:"to_state"`
 pkg openrails/billing, type DenyCode string
+pkg openrails/billing, type DeploymentConfigAudit struct
+pkg openrails/billing, type DeploymentConfigAudit struct, Actor string `json:"actor,omitempty"`
+pkg openrails/billing, type DeploymentConfigAudit struct, ActorLabel string `json:"actor_label,omitempty"`
+pkg openrails/billing, type DeploymentConfigAudit struct, Reason string `json:"reason,omitempty"`
+pkg openrails/billing, type DeploymentConfigAudit struct, RequestID string `json:"request_id,omitempty"`
+pkg openrails/billing, type DeploymentConfigAudit struct, Source string `json:"source,omitempty"`
+pkg openrails/billing, type DeploymentConfigExportParams struct
+pkg openrails/billing, type DeploymentConfigExportParams struct, Clean bool `form:"clean"`
+pkg openrails/billing, type DeploymentConfigFieldChange struct
+pkg openrails/billing, type DeploymentConfigFieldChange struct, After any `json:"after,omitempty"`
+pkg openrails/billing, type DeploymentConfigFieldChange struct, Before any `json:"before,omitempty"`
+pkg openrails/billing, type DeploymentConfigFieldChange struct, Field string `json:"field"`
+pkg openrails/billing, type DeploymentConfigFieldChange struct, Status string `json:"status,omitempty"`
+pkg openrails/billing, type DeploymentConfigHistoryPage struct
+pkg openrails/billing, type DeploymentConfigHistoryPage struct, MetadataDegraded bool `json:"metadata_degraded,omitempty"`
+pkg openrails/billing, type DeploymentConfigHistoryPage struct, Revisions []DeploymentConfigRevision `json:"revisions"`
+pkg openrails/billing, type DeploymentConfigHistoryParams struct
+pkg openrails/billing, type DeploymentConfigHistoryParams struct, Limit int `form:"limit"`
+pkg openrails/billing, type DeploymentConfigLock struct
+pkg openrails/billing, type DeploymentConfigLock struct, Hint string `json:"hint,omitempty"`
+pkg openrails/billing, type DeploymentConfigLock struct, Source string `json:"source"`
+pkg openrails/billing, type DeploymentConfigRevision struct
+pkg openrails/billing, type DeploymentConfigRevision struct, Audit *DeploymentConfigAudit `json:"audit,omitempty"`
+pkg openrails/billing, type DeploymentConfigRevision struct, Changes []DeploymentConfigFieldChange `json:"changes,omitempty"`
+pkg openrails/billing, type DeploymentConfigRevision struct, CreatedAt *time.Time `json:"created_at,omitempty"`
+pkg openrails/billing, type DeploymentConfigRevision struct, Deleted bool `json:"deleted,omitempty"`
+pkg openrails/billing, type DeploymentConfigRevision struct, Destroyed bool `json:"destroyed,omitempty"`
+pkg openrails/billing, type DeploymentConfigRevision struct, Revision int64 `json:"revision"`
+pkg openrails/billing, type DeploymentConfigurationState struct
+pkg openrails/billing, type DeploymentConfigurationState struct, Audit *DeploymentConfigAudit `json:"audit,omitempty"`
+pkg openrails/billing, type DeploymentConfigurationState struct, Degraded map[string]string `json:"degraded,omitempty"`
+pkg openrails/billing, type DeploymentConfigurationState struct, Effective EffectiveDeploymentConfig `json:"effective"`
+pkg openrails/billing, type DeploymentConfigurationState struct, Locks map[string]DeploymentConfigLock `json:"locks"`
+pkg openrails/billing, type DeploymentConfigurationState struct, Revision int64 `json:"revision"`
+pkg openrails/billing, type DeploymentConfigurationState struct, UpdatedAt *time.Time `json:"updated_at,omitempty"`
+pkg openrails/billing, type DeploymentConfigurationState struct, VaultPath string `json:"vault_path,omitempty"`
+pkg openrails/billing, type DeploymentConfigurationState struct, VaultShadowed map[string]bool `json:"vault_shadowed,omitempty"`
+pkg openrails/billing, type DeploymentConfigurationState struct, Writable bool `json:"writable"`
 pkg openrails/billing, type DeploymentDegradedMerchant struct
 pkg openrails/billing, type DeploymentDegradedMerchant struct, Attempts int64 `json:"attempts"`
 pkg openrails/billing, type DeploymentDegradedMerchant struct, ErrorRate float64 `json:"error_rate"`
@@ -2540,10 +2589,44 @@ pkg openrails/billing, type DunningPolicy struct, TransientRetryMinutes *[]int `
 pkg openrails/billing, type DunningTier struct
 pkg openrails/billing, type DunningTier struct, MaxCycleHours int `json:"max_cycle_hours,omitempty"`
 pkg openrails/billing, type DunningTier struct, RetryAfterHours []int `json:"retry_after_hours,omitempty"`
+pkg openrails/billing, type EffectiveCaptcha struct
+pkg openrails/billing, type EffectiveCaptcha struct, Enabled bool `json:"enabled"`
+pkg openrails/billing, type EffectiveCaptcha struct, Provider string `json:"provider"`
+pkg openrails/billing, type EffectiveCaptcha struct, SecretKeySet bool `json:"secret_key_set"`
+pkg openrails/billing, type EffectiveCaptcha struct, SiteKey string `json:"site_key"`
+pkg openrails/billing, type EffectiveCardVault struct
+pkg openrails/billing, type EffectiveCardVault struct, KVMount string `json:"kv_mount"`
+pkg openrails/billing, type EffectiveCardVault struct, TenantID string `json:"tenant_id"`
+pkg openrails/billing, type EffectiveDeploymentConfig struct
+pkg openrails/billing, type EffectiveDeploymentConfig struct, Captcha EffectiveCaptcha `json:"captcha"`
+pkg openrails/billing, type EffectiveDeploymentConfig struct, CardVault EffectiveCardVault `json:"card_vault"`
+pkg openrails/billing, type EffectiveDeploymentConfig struct, HyperSwitch EffectiveHyperSwitch `json:"hyperswitch"`
+pkg openrails/billing, type EffectiveDeploymentConfig struct, PCICompliance PCICompliance `json:"pci_compliance"`
+pkg openrails/billing, type EffectiveDeploymentConfig struct, RateLimits EffectiveRateLimits `json:"rate_limits"`
+pkg openrails/billing, type EffectiveDeploymentConfig struct, Solana EffectiveSolana `json:"solana"`
+pkg openrails/billing, type EffectiveDeploymentConfig struct, SolanaRebillingArmed bool `json:"solana_rebilling_armed"`
+pkg openrails/billing, type EffectiveDeploymentConfig struct, VaultTransitAvailable bool `json:"vault_transit_available"`
+pkg openrails/billing, type EffectiveHyperSwitch struct
+pkg openrails/billing, type EffectiveHyperSwitch struct, APIBaseURL string `json:"api_base_url"`
+pkg openrails/billing, type EffectiveHyperSwitch struct, SDKURL string `json:"sdk_url"`
 pkg openrails/billing, type EffectiveLowBalanceLine struct
 pkg openrails/billing, type EffectiveLowBalanceLine struct, Amount catalog.Decimal `json:"amount"`
 pkg openrails/billing, type EffectiveLowBalanceLine struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type EffectiveLowBalanceLine struct, Source LowBalanceLineSource `json:"source"`
+pkg openrails/billing, type EffectiveRateLimit struct
+pkg openrails/billing, type EffectiveRateLimit struct, RequestsPerMinute int `json:"requests_per_minute"`
+pkg openrails/billing, type EffectiveRateLimits struct
+pkg openrails/billing, type EffectiveRateLimits struct, Payment EffectiveRateLimit `json:"payment"`
+pkg openrails/billing, type EffectiveRateLimits struct, Purchase EffectiveRateLimit `json:"purchase"`
+pkg openrails/billing, type EffectiveRateLimits struct, Subscribe EffectiveRateLimit `json:"subscribe"`
+pkg openrails/billing, type EffectiveRateLimits struct, Webhook EffectiveRateLimit `json:"webhook"`
+pkg openrails/billing, type EffectiveSolana struct
+pkg openrails/billing, type EffectiveSolana struct, Crankers []EffectiveSolanaCranker `json:"crankers"`
+pkg openrails/billing, type EffectiveSolanaCranker struct
+pkg openrails/billing, type EffectiveSolanaCranker struct, Key string `json:"key,omitempty"`
+pkg openrails/billing, type EffectiveSolanaCranker struct, Mode string `json:"mode"`
+pkg openrails/billing, type EffectiveSolanaCranker struct, PrivateKeySet bool `json:"private_key_set,omitempty"`
+pkg openrails/billing, type EffectiveSolanaCranker struct, PublicKey string `json:"public_key,omitempty"`
 pkg openrails/billing, type EnsureCustomersParams struct
 pkg openrails/billing, type EnsureCustomersParams struct, CustomerIDs []CustomerID `json:"customer_ids"`
 pkg openrails/billing, type EnsureCustomersResult struct
@@ -2698,6 +2781,10 @@ pkg openrails/billing, type GateSession struct
 pkg openrails/billing, type GateSession struct, ExpiresAt time.Time `json:"expires_at"`
 pkg openrails/billing, type GateSession struct, ID GateSessionID `json:"id"`
 pkg openrails/billing, type GateSessionID [16]byte
+pkg openrails/billing, type GenerateSolanaCrankerParams struct
+pkg openrails/billing, type GenerateSolanaCrankerParams struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
+pkg openrails/billing, type GenerateSolanaCrankerParams struct, KeyName string `json:"key_name,omitempty"`
+pkg openrails/billing, type GenerateSolanaCrankerParams struct, Reason string `json:"reason,omitempty"`
 pkg openrails/billing, type GetAccessTenureParams struct
 pkg openrails/billing, type GetAccessTenureParams struct, At time.Time `form:"at"`
 pkg openrails/billing, type GetAccessTenureParams struct, Entitlements []string `form:"entitlement,comma"`
@@ -2730,6 +2817,9 @@ pkg openrails/billing, type HostEventType string
 pkg openrails/billing, type HyperSwitchConfig struct
 pkg openrails/billing, type HyperSwitchConfig struct, APIBaseURL string `yaml:"api_base_url"`
 pkg openrails/billing, type HyperSwitchConfig struct, SDKURL string `yaml:"sdk_url"`
+pkg openrails/billing, type HyperSwitchPatch struct
+pkg openrails/billing, type HyperSwitchPatch struct, APIBaseURL *string `json:"api_base_url,omitempty"`
+pkg openrails/billing, type HyperSwitchPatch struct, SDKURL *string `json:"sdk_url,omitempty"`
 pkg openrails/billing, type ImportReason string
 pkg openrails/billing, type Incident struct
 pkg openrails/billing, type Incident struct, AcknowledgedAt *time.Time `json:"acknowledged_at"`
@@ -4192,6 +4282,11 @@ pkg openrails/billing, type RateLimitsConfig struct, Payment *RateLimit `yaml:"p
 pkg openrails/billing, type RateLimitsConfig struct, Purchase *RateLimit `yaml:"purchase"`
 pkg openrails/billing, type RateLimitsConfig struct, Subscribe *RateLimit `yaml:"subscribe"`
 pkg openrails/billing, type RateLimitsConfig struct, Webhook *RateLimit `yaml:"webhook"`
+pkg openrails/billing, type RateLimitsPatch struct
+pkg openrails/billing, type RateLimitsPatch struct, Payment *EffectiveRateLimit `json:"payment,omitempty"`
+pkg openrails/billing, type RateLimitsPatch struct, Purchase *EffectiveRateLimit `json:"purchase,omitempty"`
+pkg openrails/billing, type RateLimitsPatch struct, Subscribe *EffectiveRateLimit `json:"subscribe,omitempty"`
+pkg openrails/billing, type RateLimitsPatch struct, Webhook *EffectiveRateLimit `json:"webhook,omitempty"`
 pkg openrails/billing, type RawUsageEvent struct
 pkg openrails/billing, type RawUsageEvent struct, Amount *catalog.Decimal `json:"amount,omitempty"`
 pkg openrails/billing, type RawUsageEvent struct, Currency catalog.Currency `json:"currency,omitempty"`
@@ -4400,6 +4495,13 @@ pkg openrails/billing, type SolanaCrankerConfig struct
 pkg openrails/billing, type SolanaCrankerConfig struct, Key string `yaml:"key"`
 pkg openrails/billing, type SolanaCrankerConfig struct, Mode string `yaml:"mode"`
 pkg openrails/billing, type SolanaCrankerConfig struct, PrivateKey string `yaml:"private_key"`
+pkg openrails/billing, type SolanaCrankerInput struct
+pkg openrails/billing, type SolanaCrankerInput struct, Key string `json:"key,omitempty"`
+pkg openrails/billing, type SolanaCrankerInput struct, Mode string `json:"mode"`
+pkg openrails/billing, type SolanaCrankerInput struct, PrivateKey string `json:"private_key,omitempty"`
+pkg openrails/billing, type SolanaCrankerInput struct, PublicKey string `json:"public_key,omitempty"`
+pkg openrails/billing, type SolanaPatch struct
+pkg openrails/billing, type SolanaPatch struct, Crankers *[]SolanaCrankerInput `json:"crankers,omitempty"`
 pkg openrails/billing, type SolanaPaymentConfig struct
 pkg openrails/billing, type SolanaPaymentConfig struct, Chain string `json:"chain"`
 pkg openrails/billing, type SolanaPaymentConfig struct, Network string `json:"network"`
@@ -4883,6 +4985,16 @@ pkg openrails/billing, type UpdateCustomerParams struct, TaxExempt *TaxExempt `j
 pkg openrails/billing, type UpdateCustomerParams struct, TaxID catalog.Field[TaxID] `json:"tax_id,omitzero"`
 pkg openrails/billing, type UpdateCustomerParams struct, UsageBilling []UsageBillingAccountUpdate `json:"usage_billing,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, UsageSuspended *bool `json:"usage_suspended,omitempty"`
+pkg openrails/billing, type UpdateDeploymentConfigurationParams struct
+pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, AttestSAQD bool `json:"attest_saq_d,omitempty"`
+pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, Captcha *CaptchaPatch `json:"captcha,omitempty"`
+pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, CardVault *CardVaultPatch `json:"card_vault,omitempty"`
+pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
+pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, HyperSwitch *HyperSwitchPatch `json:"hyperswitch,omitempty"`
+pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, PCICompliance *PCICompliance `json:"pci_compliance,omitempty"`
+pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, RateLimits *RateLimitsPatch `json:"rate_limits,omitempty"`
+pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, Reason string `json:"reason,omitempty"`
+pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, Solana *SolanaPatch `json:"solana,omitempty"`
 pkg openrails/billing, type UpdateDiscountCodeParams struct
 pkg openrails/billing, type UpdateDiscountCodeParams struct, ExpiresAt *time.Time `json:"expires_at,omitempty"`
 pkg openrails/billing, type UpdateDiscountCodeParams struct, MaxRedemptions *int `json:"max_redemptions,omitempty"`
@@ -5607,6 +5719,7 @@ pkg openrails/embedded, type Deps struct, CheckoutAssets fs.FS
 pkg openrails/embedded, type Deps struct, ClickHouse driver.Conn
 pkg openrails/embedded, type Deps struct, Clock clockwork.Clock
 pkg openrails/embedded, type Deps struct, Contacts message.Contacts
+pkg openrails/embedded, type Deps struct, DeploymentConfigPins map[string]string
 pkg openrails/embedded, type Deps struct, DeploymentNotifications *DeploymentNotifications
 pkg openrails/embedded, type Deps struct, Email message.Sender
 pkg openrails/embedded, type Deps struct, FXTransport http.RoundTripper
@@ -5869,6 +5982,7 @@ pkg openrails/server, type AdminConsole struct, Disabled bool `yaml:"disabled"`
 pkg openrails/server, type Config struct
 pkg openrails/server, type Config struct, AdminConsole AdminConsole `yaml:"admin_console"`
 pkg openrails/server, type Config struct, AuthKit func(*authkit.Config) `yaml:"-"`
+pkg openrails/server, type Config struct, DeploymentConfigPins map[string]string `yaml:"-"`
 pkg openrails/server, type Config struct, Engine embedded.Config `yaml:",inline"`
 pkg openrails/server, type Config struct, Host string `yaml:"host"`
 pkg openrails/server, type Config struct, MerchantCreation *MerchantCreationConfig `yaml:"-"`

@@ -120,7 +120,7 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 	if p.DirectCard {
 		directCard = cardguard.CardFrom(ctx)
 		defer directCard.Zero()
-		if !config.DirectCardEnabled(h.Collector.deps.config) {
+		if !config.DirectCardEnabled(h.Collector.deps.effectiveConfig()) {
 			return h.complete(ctx, in, nil, intents.TerminalWithEvidence(payments.ErrDirectCardNotEnabled.Error(), map[string]any{"not_executed": true}))
 		}
 		if directCard == nil {

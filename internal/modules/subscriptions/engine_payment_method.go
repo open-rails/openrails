@@ -274,8 +274,8 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 	var binding custodians.FrozenBinding
 	if payments.RequiresCustodianBinding(configuration.Custodians(), method.Custodian) {
 		var deploymentURL string
-		if s.Config != nil {
-			deploymentURL = s.Config.HyperSwitch.APIBaseURL
+		if cfg := s.effectiveConfig(); cfg != nil {
+			deploymentURL = cfg.HyperSwitch.APIBaseURL
 		}
 		frozen, err := payments.FreezeCustodianBinding(ctx, configuration.Custodians(), q, configuration, method, sub.PspID, deploymentURL)
 		if err != nil {

@@ -75,6 +75,7 @@ type CardAbuseGuard struct {
 	state      *abusestate.Store
 	challenges *captcha.ChallengeStore
 	cfg        CardAbuseConfig
+	enabledFn  func() bool
 	Log        *slog.Logger
 }
 
@@ -84,8 +85,22 @@ func NewCardAbuseGuard(logger *slog.Logger, state *abusestate.Store, challenges 
 	return &CardAbuseGuard{state: state, challenges: challenges, cfg: cfg, Log: logger}
 }
 
+// SetEnabled installs a live predicate gating the guard (for example, checking
+// whether deployment captcha is currently enabled).
+func (g *CardAbuseGuard) SetEnabled(fn func() bool) {
+	if g != nil {
+		g.enabledFn = fn
+	}
+}
+
 func (g *CardAbuseGuard) enabled() bool {
-	return g != nil && g.state != nil && g.challenges != nil
+	if g == nil || g.state == nil || g.challenges == nil {
+		return false
+	}
+	if g.enabledFn != nil {
+		return g.enabledFn()
+	}
+	return true
 }
 
 // countFailure counts one failure in key's window of unit and returns the

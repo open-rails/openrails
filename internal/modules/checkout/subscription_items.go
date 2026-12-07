@@ -644,8 +644,8 @@ func (s *Collector) enqueuePaidItemMutation(ctx context.Context, req Subscriptio
 			return err
 		}
 		var deploymentURL string
-		if s.deps.config != nil {
-			deploymentURL = s.deps.config.HyperSwitch.APIBaseURL
+		if cfg := s.deps.effectiveConfig(); cfg != nil {
+			deploymentURL = cfg.HyperSwitch.APIBaseURL
 		}
 		binding, err := payments.FreezeCustodianBinding(ctx, s.deps.custodians, d.Gen(ctx), payments.CustodyOf(d), method, terms.PSPID, deploymentURL)
 		if err != nil {

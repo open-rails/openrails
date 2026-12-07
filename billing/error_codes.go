@@ -308,6 +308,8 @@ const (
 	CodePSPClaimRequiresProof    ErrorCode = "psp_claim_requires_proof"
 	CodeInvalidPSPReference      ErrorCode = "invalid_psp_reference"
 	CodeMerchantConfigReadOnly   ErrorCode = "merchant_config_read_only"
+	CodeConfigFieldLocked        ErrorCode = "config_field_locked"
+	CodeDeploymentConfigReadOnly ErrorCode = "deployment_config_read_only"
 	CodePlatformVaultUnavailable ErrorCode = "platform_vault_unavailable"
 	CodePlatformVaultMixedClass  ErrorCode = "platform_vault_mixed_class"
 	CodeWebhookAccountMismatch   ErrorCode = "webhook_account_mismatch"
@@ -543,6 +545,8 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePSPProbeLimited, 429, limit, "The provider refused this login twice within the hour, or it is being checked, and it locks out repeated failed logins; Retry-After says when it may be checked again."},
 	{CodeInvalidPSPReference, 400, invalid, "The PSP reference is invalid."},
 	{CodeMerchantConfigReadOnly, 409, invalid, "The merchant's configuration is read from a file; change the file."},
+	{CodeConfigFieldLocked, 409, invalid, "One or more requested deployment configuration fields are locked by a higher-precedence source (config file, secret file, or environment variable); metadata.locked_fields lists them."},
+	{CodeDeploymentConfigReadOnly, 405, invalid, "Deployment configuration is read-only because Vault KV v2 is not configured for this deployment."},
 	{CodePlatformVaultUnavailable, 409, invalid, "The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared card vault."},
 	{CodePlatformVaultMixedClass, 409, invalid, "PSPs storing cards in the hosted vault mix live and test; the merchant's hosted vault holds one money class."},
 	{CodeWebhookAccountMismatch, 400, invalid, "The webhook's account does not match its payload."},

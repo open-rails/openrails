@@ -101,13 +101,15 @@ func (s *Assembler) NewRoutes(opts Options) *router.Table {
 
 	// Nothing here knows a request's merchant: each route's gate binds it
 	// from the credential, and limits ahead of the gate key on the address.
-	var rateLimits billing.RateLimitsConfig
-	var captchaCfg billing.CaptchaAccount
 	var resolver *iputil.TrustedProxies
 	var state *abusestate.Store
-	if s.Cfg != nil {
-		rateLimits = s.Cfg.RateLimits
-		captchaCfg = s.Cfg.Captcha
+	cfgFn := func() *billing.Config {
+		if s.Runtime != nil {
+			if eff := s.Runtime.EffectiveConfig(); eff != nil {
+				return eff
+			}
+		}
+		return s.Cfg
 	}
 	if s.Runtime != nil {
 		resolver = s.Runtime.TrustedProxies
@@ -117,7 +119,7 @@ func (s *Assembler) NewRoutes(opts Options) *router.Table {
 		entry := &mux.Entries[i]
 		entry.Browser = browserRoutes[entry.Method+" "+entry.Path]
 	}
-	limiter := middleware.RateLimitHTTP(s.Log, rateLimits, captchaCfg, state, s.CaptchaStore, resolver)
+	limiter := middleware.RateLimitHTTPDynamic(s.Log, cfgFn, state, s.CaptchaStore, resolver)
 	mux.Wrap(func(entry router.Entry) http.Handler { return s.chain(entry, limiter) })
 	return mux
 }

@@ -69,7 +69,8 @@ func (s *Service) join(ctx context.Context, id billing.MerchantID, set merchantd
 			scope.Settings, scope.Archived, scope.Revision, scope.secrets = doc.Value.Settings, doc.Value.Archived, doc.Revision, doc.Value.Secrets
 			custodianIDs[strings.ToLower(scope.Key)] = row.ID
 		}
-		if desc, ok := custodians.DescriptorOf(row.Kind); ok && desc.Hosted && scope.Key == config.PlatformCustodianKey && s.platformVault != nil && scope.AccountID == config.PlatformCustodianAccountID(s.platformVault, id.UUID()) {
+		pv, _ := s.currentPlatformVault()
+		if desc, ok := custodians.DescriptorOf(row.Kind); ok && desc.Hosted && scope.Key == config.PlatformCustodianKey && pv != nil && scope.AccountID == config.PlatformCustodianAccountID(pv, id.UUID()) {
 			scope.Archived = false
 			custodianIDs[config.PlatformCustodianKey] = row.ID
 		}

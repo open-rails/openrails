@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -35,7 +36,7 @@ import (
 // Vault when a KV mount is named, else from files) and the merchants service
 // over it, and binds the settings reader every database handle reads through.
 // Login and loads run later: nothing here waits on Vault.
-func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Client, custodianTransports custodians.Transports) error {
+func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Client, custodianTransports custodians.Transports, deploymentPins map[string]config.LockSource) error {
 	conn, err := vaultconn.Open(ctx, r.Log, r.Config, borrowed)
 	if err != nil {
 		return err
@@ -56,6 +57,8 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 		return err
 	}
 	svc.WithPlatformVaultStore(conn.PlatformKV)
+	svc.WithDirectCard(func() bool { return config.DirectCardEnabled(r.EffectiveConfig()) })
+	svc.WithEffectiveConfig(r.EffectiveConfig)
 	svc.WithCustodianTransports(custodianTransports)
 	// The merchant purge answers to the merchant's destructive arming, which
 	// holds a mass cancellation, and queues its Vault cleanup with itself.
@@ -80,6 +83,7 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 	cache.SetAnnounce(merchantdocs.Announcer(r.DB))
 	r.DB.SetMerchantConfig(svc)
 	r.ArmMerchantsService(svc)
+	r.wireDeploymentConfig(ctx, deploymentPins)
 	r.ArmSolanaRecurringServices(conn.SolanaTransit)
 	return nil
 }
@@ -180,6 +184,7 @@ func (r *Runtime) readyMerchantConfig(ctx context.Context) error {
 			r.MerchantConfig.Listen(ctx, r.DB, r.DB.DataPool().Schema())
 		})
 	}
+	r.readyDeploymentConfig(ctx)
 	return nil
 }
 

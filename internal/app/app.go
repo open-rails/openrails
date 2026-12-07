@@ -83,6 +83,9 @@ type BootstrapOptions struct {
 	// Meter reports signals and open incidents (Deps.Meter); nil reports
 	// nothing.
 	Meter metric.MeterProvider
+	// DeploymentConfigPins records runtime deployment config keys pinned by
+	// config.yaml, mounted secret files, environment variables, or code.
+	DeploymentConfigPins map[string]config.LockSource
 }
 
 // BootstrapWithOptions initialises core services with optional overrides.

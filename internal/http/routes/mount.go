@@ -155,9 +155,20 @@ func (e *Env) enabled(f Feature) bool {
 }
 
 // mounts reports whether the assembly mounts a selected route: its feature
-// is configured and its handler supplied.
+// is configured, its handler is supplied, and for root-only routes its
+// authenticator's permission catalog (when declared) knows the root permission.
 func (e *Env) mounts(route Route) bool {
-	return e.enabled(route.When) && e.Guarded(route) != nil
+	if !e.enabled(route.When) || e.Guarded(route) == nil {
+		return false
+	}
+	if route.Auth == AuthRoot && e.Auth != nil {
+		if catalog, ok := e.Auth.(auth.PermissionCatalog); ok {
+			if pair := route.Needs(); pair.Root != "" && !catalog.KnownPermission(string(pair.Root)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // mount registers the selected catalog routes on rr, which is rooted at base.

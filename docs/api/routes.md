@@ -2,9 +2,9 @@
 
 # Routes
 
-Every route of the HTTP API (259), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (264), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
-**Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
+**Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant and never bound to a merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
 **Permission** is, for a staff or programmatic route, what its caller holds (`billing.Permissions`): the `merchant:` name in the scope of the merchant the request acts on, or the `root:` name in the Auth's root scope.
 
@@ -259,6 +259,11 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | POST | `/v1/psp-imports/{id}/link` | merchant | `merchant:config:manage`<br>`root:config:manage` | `LinkPSPImportParams` | 202 `PSPImport` |  |
 | POST | `/v1/psp-imports/{id}/apply` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 202 `PSPImport` | person |
 | GET | `/v1/provider-catalog` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<ProviderCatalogPrice>` |  |
+| GET | `/v1/deployment/configuration` | root | `root:deployment-config:read` | — | 200 `DeploymentConfigurationState` |  |
+| PATCH | `/v1/deployment/configuration` | root | `root:deployment-config:manage` | `UpdateDeploymentConfigurationParams` | 200 `DeploymentConfigurationState` | person; limit `deployment_config`; error `metadata.locked_fields` `Record<string, DeploymentConfigLock>`; error `metadata.revision` `number` |
+| POST | `/v1/deployment/configuration/solana-cranker/generate` | root | `root:deployment-config:manage` | `GenerateSolanaCrankerParams` | 200 `DeploymentConfigurationState` | person; limit `deployment_config`; error `metadata.locked_fields` `Record<string, DeploymentConfigLock>`; error `metadata.revision` `number` |
+| GET | `/v1/deployment/configuration/history` | root | `root:deployment-config:read` | — | 200 `DeploymentConfigHistoryPage` |  |
+| GET | `/v1/deployment/configuration/export` | root | `root:deployment-config:read` | — | 200 `text/yaml` |  |
 | PUT | `/v1/dashboard` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetDashboardParams` | 200 `Dashboard` |  |
 | GET | `/v1/incidents` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Incident>` |  |
 | GET | `/v1/incidents/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `Incident` |  |

@@ -1,0 +1,53 @@
+package middleware
+
+import (
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/abusestate"
+	"github.com/open-rails/openrails/internal/captcha"
+)
+
+func TestRateLimitHTTPDynamicHotReload(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	state := abusestate.New(logger, nil)
+	challenges := captcha.NewChallengeStore(logger, state)
+
+	var cfgPtr atomic.Pointer[billing.Config]
+	initial := billing.DefaultConfig()
+	initial.RateLimits.Purchase = &billing.RateLimit{RequestsPerMinute: 1}
+	cfgPtr.Store(&initial)
+
+	mw := RateLimitHTTPDynamic(logger, cfgPtr.Load, state, challenges, nil)
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	send := func() int {
+		req := httptest.NewRequest(http.MethodPost, "/v1/me/checkout-sessions/pay", nil)
+		req.RemoteAddr = "203.0.113.10:12345"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if code := send(); code != http.StatusOK {
+		t.Fatalf("first request = %d, want 200", code)
+	}
+	if code := send(); code != http.StatusTooManyRequests {
+		t.Fatalf("second request at limit 1 = %d, want 429", code)
+	}
+
+	// Hot-reload rate_limits.purchase to 5 without rebuilding middleware!
+	updated := billing.DefaultConfig()
+	updated.RateLimits.Purchase = &billing.RateLimit{RequestsPerMinute: 5}
+	cfgPtr.Store(&updated)
+
+	if code := send(); code != http.StatusOK {
+		t.Fatalf("request after hot-reload to limit 5 = %d, want 200", code)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -73,9 +74,12 @@ type Service struct {
 	// config is the merchants' configuration: their documents in a file or
 	// Vault.
 	config *merchantdocs.Cache
-	// fakeProviders are the fake providers wired beside this deployment's
-	// PSPs: with any, a live PSP is refused.
-	fakeProviders []string
+	// fakeProviders are the static fake providers wired beside this deployment's
+	// PSPs (e.g. test transports); bootFakeProviders caches config.FakeProviders
+	// from boot when effectiveConfigFn is unset.
+	fakeProviders     []string
+	bootFakeProviders []string
+	effectiveConfigFn func() *billing.Config
 	// rails is the runtime-wired rail capability registry; nil falls back to
 	// rails.DefaultStatic() for static descriptor capabilities.
 	rails *rails.Registry
@@ -93,13 +97,64 @@ type Service struct {
 	// credential; nil compares declared credentials in memory instead.
 	fingerprints *CredentialFingerprinter
 	// platformVault is the operator's card vault; nil refuses platform
-	// card custody.
+	// card custody. platformMu guards dynamic updates to platformVault and platformKV.
+	platformMu     sync.RWMutex
 	platformVault  *billing.CardVaultConfig
 	platformKV     *vault.KVv2Adapter
 	platformPrefix string
-	// directCard is true when deployment pci_compliance is saq_d.
-	directCard bool
-	Log        *slog.Logger
+	// directCard is true when deployment pci_compliance is saq_d; directCardFn,
+	// when set, reads live deployment configuration.
+	directCard   bool
+	directCardFn func() bool
+	Log          *slog.Logger
+}
+
+// WithDirectCard installs a live reader for deployment pci_compliance: saq_d.
+func (s *Service) WithDirectCard(fn func() bool) *Service {
+	if s != nil {
+		s.directCardFn = fn
+	}
+	return s
+}
+
+func (s *Service) isDirectCardEnabled() bool {
+	if s == nil {
+		return false
+	}
+	if s.directCardFn != nil {
+		return s.directCardFn()
+	}
+	return s.directCard
+}
+
+// UpdatePlatformVault swaps the operator's hosted card vault configuration and
+// Vault KV adapter live after a deployment configuration reload.
+func (s *Service) UpdatePlatformVault(cfg *billing.CardVaultConfig, kv *vault.KVv2Adapter) {
+	if s == nil {
+		return
+	}
+	s.platformMu.Lock()
+	if cfg != nil && *cfg != (billing.CardVaultConfig{}) {
+		v := *cfg
+		s.platformVault = &v
+	} else {
+		s.platformVault = nil
+	}
+	s.platformKV = kv
+	s.platformMu.Unlock()
+}
+
+func (s *Service) currentPlatformVault() (*billing.CardVaultConfig, *vault.KVv2Adapter) {
+	if s == nil {
+		return nil, nil
+	}
+	s.platformMu.RLock()
+	defer s.platformMu.RUnlock()
+	if s.platformVault == nil {
+		return nil, s.platformKV
+	}
+	v := *s.platformVault
+	return &v, s.platformKV
 }
 
 // WithDestructivePolicy wires the destructive-action gate the merchant purge
@@ -128,7 +183,7 @@ func NewService(logger *slog.Logger, pool *db.Pool, configuration *merchantdocs.
 		return nil, err
 	}
 	service.config = configuration
-	service.fakeProviders = config.FakeProviders(cfg)
+	service.bootFakeProviders = config.FakeProviders(cfg)
 	if v := cfg.CardVault; v != (billing.CardVaultConfig{}) {
 		service.platformVault = &v
 	}
