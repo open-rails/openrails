@@ -4,16 +4,35 @@
 -- database clock that stamps a record's updated_at), and the subscriptions
 -- whose reads are queued. A verification keeps its own pace and is no
 -- catch-up.
+WITH import_progress AS (
+    SELECT r.psp_id,
+        count(DISTINCT r.object_id) FILTER (WHERE r.state IN ('awaiting_schedule', 'awaiting_read'))::bigint AS waiting,
+        count(DISTINCT r.object_id) FILTER (WHERE r.state IN ('read', 'unresolved'))::bigint AS done,
+        count(DISTINCT r.object_id) FILTER (WHERE r.state IN ('read', 'unresolved') AND r.updated_at >= now() - interval '1 hour')::bigint AS done_recently
+    FROM billing.import_records r
+    WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND r.psp_id = ANY(sqlc.arg(psp_ids)::uuid[])
+      AND r.kind = 'subscription'
+      AND r.state IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved')
+    GROUP BY r.psp_id
+),
+queued_reads AS (
+    SELECT q.psp_id,
+        count(*)::bigint AS queued
+    FROM billing.psp_reads q
+    WHERE q.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND q.psp_id = ANY(sqlc.arg(psp_ids)::uuid[])
+      AND q.reasons <> '{unverified}'
+    GROUP BY q.psp_id
+)
 SELECT p.id AS psp_id,
-    (SELECT count(DISTINCT r.object_id) FROM billing.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
-        AND r.kind = 'subscription' AND r.state IN ('awaiting_schedule', 'awaiting_read'))::bigint AS waiting,
-    (SELECT count(DISTINCT r.object_id) FROM billing.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
-        AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved'))::bigint AS done,
-    (SELECT count(DISTINCT r.object_id) FROM billing.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
-        AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved') AND r.updated_at >= now() - interval '1 hour')::bigint AS done_recently,
-    (SELECT count(*) FROM billing.psp_reads q WHERE q.merchant_id = p.merchant_id AND q.psp_id = p.id
-        AND q.reasons <> '{unverified}')::bigint AS queued
+    COALESCE(ip.waiting, 0)::bigint AS waiting,
+    COALESCE(ip.done, 0)::bigint AS done,
+    COALESCE(ip.done_recently, 0)::bigint AS done_recently,
+    COALESCE(qr.queued, 0)::bigint AS queued
 FROM billing.psps p
+LEFT JOIN import_progress ip ON ip.psp_id = p.id
+LEFT JOIN queued_reads qr ON qr.psp_id = p.id
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = ANY(sqlc.arg(psp_ids)::uuid[])
 ORDER BY p.id;
 

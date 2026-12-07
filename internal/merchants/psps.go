@@ -118,7 +118,7 @@ func (s *Service) ListPSPs(ctx context.Context, id billing.MerchantID, params bi
 			}
 		}
 		slices.SortFunc(selected, newestFirst)
-		return s.pspPage(ctx, id, billing.ListPage[PSPScope]{Items: selected})
+		return s.pspPage(ctx, id, j, billing.ListPage[PSPScope]{Items: selected})
 	}
 	limit, err := pagination.Limit(params.PageRequest)
 	if err != nil {
@@ -148,7 +148,7 @@ func (s *Service) ListPSPs(ctx context.Context, id billing.MerchantID, params bi
 	if fetch := int(pagination.Fetch(limit)); len(selected) > fetch {
 		selected = selected[:fetch]
 	}
-	return s.pspPage(ctx, id, pagination.Cut(selected, limit, func(p PSPScope) any {
+	return s.pspPage(ctx, id, j, pagination.Cut(selected, limit, func(p PSPScope) any {
 		return pagination.TimeID{At: p.CreatedAt, ID: p.ID}
 	}))
 }
@@ -161,16 +161,12 @@ func newestFirst(a, b PSPScope) int {
 }
 
 // pspPage answers a page of PSPs with their open obligations.
-func (s *Service) pspPage(ctx context.Context, id billing.MerchantID, page billing.ListPage[PSPScope]) (billing.ListPage[billing.PSP], error) {
+func (s *Service) pspPage(ctx context.Context, id billing.MerchantID, j joined, page billing.ListPage[PSPScope]) (billing.ListPage[billing.PSP], error) {
 	ids := make([]uuid.UUID, 0, len(page.Items))
 	for _, p := range page.Items {
 		ids = append(ids, p.ID)
 	}
 	obligations, err := s.pspOpenObligations(ctx, id, ids)
-	if err != nil {
-		return billing.ListPage[billing.PSP]{}, err
-	}
-	j, err := s.load(ctx, id)
 	if err != nil {
 		return billing.ListPage[billing.PSP]{}, err
 	}
@@ -188,14 +184,15 @@ func (s *Service) GetPSP(ctx context.Context, id billing.MerchantID, pspID billi
 	if pspID.IsZero() {
 		return billing.PSP{}, ErrPSPNotFound
 	}
-	scope, ok, err := s.PSPScopeByID(ctx, id, pspID.UUID())
+	j, err := s.load(ctx, id)
 	if err != nil {
 		return billing.PSP{}, err
 	}
+	scope, ok := j.byID(pspID.UUID())
 	if !ok {
 		return billing.PSP{}, ErrPSPNotFound
 	}
-	return s.pspWithObligations(ctx, id, scope)
+	return s.pspWithObligations(ctx, id, j, scope)
 }
 
 // CreatePSP arms a new PSP in the merchant's configuration. Its credentials
@@ -379,7 +376,7 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 				if _, err := s.config.PutPSP(ctx, id, scope.Key, next, cas); err != nil {
 					return billing.PSP{}, err
 				}
-				return s.pspWithObligations(ctx, id, scope)
+				return s.pspWithObligations(ctx, id, j, scope)
 			}
 			if len(j.live(scope.Rail)) <= 1 && !req.AllowLast {
 				return billing.PSP{}, &LastActivePSPError{PSP: billing.PSPID(scope.ID)}
@@ -581,7 +578,7 @@ func (s *Service) applyCredentials(p *merchantdocs.PSP, credentials map[string]s
 
 // afterWrite records what a write proved and answers the PSP as written.
 func (s *Service) afterWrite(ctx context.Context, id billing.MerchantID, key string, probed, rotatedWebhook bool) (billing.PSP, error) {
-	scope, err := s.pspScopeByKeyAny(ctx, id, key)
+	scope, j, err := s.pspScopeByKeyAny(ctx, id, key)
 	if err != nil {
 		return billing.PSP{}, err
 	}
@@ -606,7 +603,7 @@ func (s *Service) afterWrite(ctx context.Context, id billing.MerchantID, key str
 			return billing.PSP{}, err
 		}
 	}
-	return s.pspWithObligations(ctx, id, scope)
+	return s.pspWithObligations(ctx, id, j, scope)
 }
 
 // pspRowByID reads one PSP identity row.
@@ -624,30 +621,30 @@ func (s *Service) pspRowByID(ctx context.Context, id billing.MerchantID, pspID u
 }
 
 func (s *Service) pspByKey(ctx context.Context, id billing.MerchantID, key string) (billing.PSP, error) {
-	scope, err := s.pspScopeByKeyAny(ctx, id, key)
+	scope, j, err := s.pspScopeByKeyAny(ctx, id, key)
 	if err != nil {
 		return billing.PSP{}, err
 	}
-	return s.pspWithObligations(ctx, id, scope)
+	return s.pspWithObligations(ctx, id, j, scope)
 }
 
 // pspScopeByKeyAny is the PSP its document's key currently names, archived or
 // not.
-func (s *Service) pspScopeByKeyAny(ctx context.Context, id billing.MerchantID, key string) (PSPScope, error) {
+func (s *Service) pspScopeByKeyAny(ctx context.Context, id billing.MerchantID, key string) (PSPScope, joined, error) {
 	j, err := s.load(ctx, id)
 	if err != nil {
-		return PSPScope{}, err
+		return PSPScope{}, joined{}, err
 	}
 	held, ok := j.set.PSPs[strings.ToLower(key)]
 	if !ok {
-		return PSPScope{}, ErrPSPNotFound
+		return PSPScope{}, joined{}, ErrPSPNotFound
 	}
 	for _, p := range j.psps {
 		if strings.EqualFold(p.Key, key) && p.Revision == held.Revision && p.Revision != 0 {
-			return p, nil
+			return p, j, nil
 		}
 	}
-	return PSPScope{}, ErrPSPNotFound
+	return PSPScope{}, joined{}, ErrPSPNotFound
 }
 
 // MerchantDocumentRefused refuses an edit of the merchant document while its
@@ -795,8 +792,8 @@ func mergeSettings(stored map[string]any, write map[string]any) map[string]any {
 	return out
 }
 
-func (s *Service) pspWithObligations(ctx context.Context, id billing.MerchantID, scope PSPScope) (billing.PSP, error) {
-	page, err := s.pspPage(ctx, id, billing.ListPage[PSPScope]{Items: []PSPScope{scope}})
+func (s *Service) pspWithObligations(ctx context.Context, id billing.MerchantID, j joined, scope PSPScope) (billing.PSP, error) {
+	page, err := s.pspPage(ctx, id, j, billing.ListPage[PSPScope]{Items: []PSPScope{scope}})
 	if err != nil {
 		return billing.PSP{}, err
 	}

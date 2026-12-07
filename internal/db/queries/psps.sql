@@ -116,9 +116,23 @@ FROM billing.psps psp
 WHERE psp.merchant_id = sqlc.arg(merchant_id)::uuid AND psp.id = ANY(sqlc.arg(psp_ids)::uuid[]);
 
 -- name: SetPSPCredentialsValidated :exec
--- When the provider last accepted the PSP's credentials.
-UPDATE billing.psps SET credentials_validated_at = sqlc.narg(validated_at)::timestamptz, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND superseded_at IS NULL;
+-- When the provider last accepted the PSP's credentials. Validating live
+-- credentials also clears any stale credential-related failure on
+-- psp_sync_state so Connections stops reporting missing or refused credentials
+-- immediately while leaving stale_since, read_at, and caught_up_at untouched.
+WITH validated AS (
+    UPDATE billing.psps
+    SET credentials_validated_at = sqlc.narg(validated_at)::timestamptz, updated_at = now()
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND superseded_at IS NULL
+    RETURNING merchant_id, id
+)
+UPDATE billing.psp_sync_state s
+SET failing_since = NULL, failed_at = NULL, failure = NULL, updated_at = now()
+FROM validated v
+WHERE s.merchant_id = v.merchant_id
+  AND s.psp_id = v.id
+  AND sqlc.narg(validated_at)::timestamptz IS NOT NULL
+  AND s.failure IN ('not_configured', 'credentials_refused');
 
 -- name: SetPSPWebhookEndpoint :exec
 -- The provider webhook endpoint OpenRails manages for the PSP.

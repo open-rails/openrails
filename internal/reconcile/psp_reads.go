@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -758,6 +759,9 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	if mode == readVerify {
 		recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, nil)
 	}
+	if mode == readFull && batchProviderSettled(subs, settled, resolved, charges) > 0 {
+		recordPSPReadProgress(ctx, v.DB, mid.UUID(), psp, now)
+	}
 	return roster, nil
 }
 
@@ -1036,4 +1040,23 @@ func batchBackoffError(errs []error, onCredentialsRefused func(error)) error {
 		}
 	}
 	return nil
+}
+
+// batchProviderSettled counts subscriptions in a batch that were actually
+// answered and settled from the provider (excluding rows that were only
+// dropped because the local subscription was already gone, and charge
+// resolutions that had no valid provider charge ID to query).
+func batchProviderSettled(subs []*models.Subscription, settled map[uuid.UUID]bool, resolved []uuid.UUID, charges map[uuid.UUID]string) int {
+	n := 0
+	for _, id := range resolved {
+		if c := strings.TrimSpace(charges[id]); c != "" && !strings.Contains(c, ",") {
+			n++
+		}
+	}
+	for _, sub := range subs {
+		if settled[sub.ID] {
+			n++
+		}
+	}
+	return n
 }
