@@ -232,6 +232,21 @@ tax_providers:
       api_key: ""
 # ShippingProviders is the operator-declared external shipping provider catalog, keyed by shipping provider key (for example "primary-shipping").
 shipping_providers:
+  easypost:
+    # Kind is the registered external shipping provider driver.
+    kind: easypost
+    # Environment is the provider's money class: live (the default) or test.
+    environment: ""
+    # Active selects this provider for new shipping quotes when shipping.mode is external.
+    active: false
+    # Archived stops new shipping quotes on this key while retaining the configuration record in Vault.
+    archived: false
+    carrier_accounts: ""
+    base_url: ""
+    # Secrets are the kind's write-only credential slots (for example api_key).
+    secrets:
+      # Required.
+      api_key: ""
   shippo:
     # Kind is the registered external shipping provider driver.
     kind: shippo

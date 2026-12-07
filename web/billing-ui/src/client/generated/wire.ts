@@ -3425,7 +3425,7 @@ export type SetMeterParams = {
 
 export type SetShippingProviderParams = {
   expected_revision?: number
-  kind?: string
+  kind?: "easypost"
   environment?: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
   settings?: Record<string, unknown>
   credentials?: Record<string, string>
@@ -3483,7 +3483,7 @@ export type ShippingAddress = {
 
 export type ShippingProviderConfig = {
   key: string
-  kind: string
+  kind: "easypost"
   environment: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
   settings: Record<string, unknown> | null
   credentials: Record<string, PSPCredential> | null

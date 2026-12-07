@@ -1039,6 +1039,7 @@ pkg openrails/billing, const ShippingFallbackManual ShippingFallback = "manual"
 pkg openrails/billing, const ShippingModeExternal ShippingMode = "external"
 pkg openrails/billing, const ShippingModeManual ShippingMode = "manual"
 pkg openrails/billing, const ShippingModeNone ShippingMode = "none"
+pkg openrails/billing, const ShippingProviderEasyPost ShippingProviderKind = "easypost"
 pkg openrails/billing, const ShippingProviderExternal ShippingProvider = "external"
 pkg openrails/billing, const ShippingProviderManual ShippingProvider = "manual"
 pkg openrails/billing, const ShippingProviderNone ShippingProvider = "none"
@@ -6155,6 +6156,7 @@ pkg openrails/embedded, type ProviderEndpoints struct, AnrokAPIURL string
 pkg openrails/embedded, type ProviderEndpoints struct, AvalaraAPIURL string
 pkg openrails/embedded, type ProviderEndpoints struct, CCBillDataLinkURL string
 pkg openrails/embedded, type ProviderEndpoints struct, CCBillWebhookSources []string
+pkg openrails/embedded, type ProviderEndpoints struct, EasyPostAPIURL string
 pkg openrails/embedded, type ProviderEndpoints struct, NMIGatewayURL string
 pkg openrails/embedded, type ProviderEndpoints struct, NumeralAPIURL string
 pkg openrails/embedded, type ProviderEndpoints struct, SolanaRPCURL string
