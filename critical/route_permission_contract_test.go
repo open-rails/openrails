@@ -241,6 +241,7 @@ func TestRoutePermissions(t *testing.T) {
 		require.ElementsMatch(t, []string{
 			"PUT /v1/card-vaults/{key}",
 			"PUT /v1/tax-providers/{key}",
+			"PUT /v1/shipping-providers/{key}",
 			"POST /v1/psps",
 			"PATCH /v1/psps/{id}",
 			"PATCH /v1/configuration",

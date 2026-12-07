@@ -5824,6 +5824,152 @@
         ]
       }
     },
+    "/v1/shipping-providers": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListShippingProviders",
+        "description": "ListShippingProviders lists the merchant's Vault-backed external shipping provider configurations without secret values.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ShippingProviderConfig"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/shipping-providers/{key}": {
+      "put": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "SetShippingProvider",
+        "description": "SetShippingProvider creates or updates one merchant external shipping provider in Vault at its explicit CAS revision. Credentials are write-only and never returned.",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetShippingProviderParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShippingProviderConfig"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-mounted-when": "merchant_config_edits",
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_conflict",
+          "revision_mismatch",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/shipping-rates": {
       "post": {
         "tags": [
@@ -17680,6 +17826,7 @@
                 "price",
                 "product",
                 "psp",
+                "shipping_provider",
                 "shipping_rate",
                 "tax_provider"
               ]
@@ -31042,6 +31189,7 @@
               "price",
               "product",
               "psp",
+              "shipping_provider",
               "shipping_rate",
               "tax_provider"
             ]
@@ -38612,6 +38760,44 @@
           }
         }
       },
+      "SetShippingProviderParams": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "devnet",
+              "live",
+              "mainnet",
+              "sandbox",
+              "test",
+              "testnet"
+            ]
+          },
+          "settings": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "credentials": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "archived": {
+            "type": "boolean"
+          }
+        }
+      },
       "SetSubscriptionPaymentMethodParams": {
         "type": "object",
         "properties": {
@@ -38829,6 +39015,71 @@
           "line1",
           "city",
           "country"
+        ]
+      },
+      "ShippingProviderConfig": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "devnet",
+              "live",
+              "mainnet",
+              "sandbox",
+              "test",
+              "testnet"
+            ]
+          },
+          "settings": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credentials": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/PSPCredential"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "environment",
+          "settings",
+          "credentials",
+          "active",
+          "archived",
+          "revision"
         ]
       },
       "ShippingQuotedOption": {

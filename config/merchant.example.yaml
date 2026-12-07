@@ -230,6 +230,8 @@ tax_providers:
     secrets:
       # Required.
       api_key: ""
+# ShippingProviders is the operator-declared external shipping provider catalog, keyed by shipping provider key (for example "primary-shipping").
+shipping_providers: {}
 # UsageBilling is automatic usage billing on credit, per currency.
 usage_billing:
   # BillingDay is the day of the month usage is invoiced.

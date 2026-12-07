@@ -77,6 +77,19 @@ func dumpDeclaration(set merchantdocs.Set, slug string) billing.MerchantDocument
 			Settings:    maps.Clone(tp.Settings),
 		}
 	}
+	for _, key := range set.ShippingProviderKeys() {
+		sp := set.ShippingProviders[key].Value
+		if out.ShippingProviders == nil {
+			out.ShippingProviders = map[string]billing.ShippingProviderDeclaration{}
+		}
+		out.ShippingProviders[key] = billing.ShippingProviderDeclaration{
+			Kind:        billing.ShippingProviderKind(sp.Kind),
+			Environment: billing.Environment(sp.Environment),
+			Active:      sp.Active,
+			Archived:    sp.Archived,
+			Settings:    maps.Clone(sp.Settings),
+		}
+	}
 	for _, key := range set.PSPKeys() {
 		p := set.PSPs[key].Value
 		if out.PSPs == nil {

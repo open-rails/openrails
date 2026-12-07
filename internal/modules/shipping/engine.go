@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shippingproviders"
 )
 
 const (
@@ -234,9 +235,10 @@ func InputFingerprint(settings billing.ShippingSettings, in Input) string {
 }
 
 // PrecomputeExternalShipping evaluates an external ShippingCalculator (or
-// ShippingSettings.Webhook when external is nil) outside any Postgres
-// transaction. When settings.Mode is not "external", no shippable lines exist,
-// or destination is nil (with AllowMissingAddress), it returns (nil, nil).
+// ShippingSettings.Webhook when external is nil or returns
+// shippingproviders.ErrNoProvider) outside any Postgres transaction. When
+// settings.Mode is not "external", no shippable lines exist, or destination is
+// nil (with AllowMissingAddress), it returns (nil, nil).
 func PrecomputeExternalShipping(ctx context.Context, log *slog.Logger, settings billing.ShippingSettings, external billing.ShippingCalculator, in Input) (*Precomputed, error) {
 	shippable := shippableLines(in.Lines)
 	if len(shippable) == 0 {
@@ -268,21 +270,8 @@ func PrecomputeExternalShipping(ctx context.Context, log *slog.Logger, settings 
 	}
 	loc := loadLocation(in.Timezone)
 
-	calc := external
-	if calc == nil && settings.Webhook != nil && strings.TrimSpace(settings.Webhook.URL) != "" {
-		wh, err := NewWebhookCalculator(*settings.Webhook, WithWebhookClock(func() time.Time { return now }))
-		if err != nil {
-			if fallbackManual {
-				if log != nil {
-					log.WarnContext(ctx, "shipping webhook configuration invalid; falling back to manual shipping rates", "error", err, "merchant_id", in.MerchantID)
-				}
-				return &Precomputed{Fingerprint: fp, FallbackToManual: true}, nil
-			}
-			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeShippingCalculationFailed, "External shipping webhook configuration is invalid.")
-		}
-		calc = wh
-	}
-	if calc == nil {
+	hasWebhook := settings.Webhook != nil && strings.TrimSpace(settings.Webhook.URL) != ""
+	if external == nil && !hasWebhook {
 		if fallbackManual {
 			if log != nil {
 				log.WarnContext(ctx, "external shipping calculator not configured; falling back to manual shipping rates", "merchant_id", in.MerchantID)
@@ -297,24 +286,56 @@ func PrecomputeExternalShipping(ctx context.Context, log *slog.Logger, settings 
 		return nil, err
 	}
 
-	timeout := ExternalQuoteTimeout
-	if external == nil && settings.Webhook != nil && settings.Webhook.TimeoutSeconds > 0 {
-		t := settings.Webhook.TimeoutSeconds
-		if t < MinWebhookTimeoutSeconds {
-			t = MinWebhookTimeoutSeconds
-		} else if t > MaxWebhookTimeoutSeconds {
-			t = MaxWebhookTimeoutSeconds
+	var res billing.ShippingQuoteResult
+	var quoteErr error
+	useWebhook := external == nil
+	if !useWebhook {
+		callCtx, cancel := context.WithTimeout(ctx, ExternalQuoteTimeout)
+		res, quoteErr = external.Quote(callCtx, req)
+		cancel()
+		if errors.Is(quoteErr, shippingproviders.ErrNoProvider) {
+			useWebhook = true
+			quoteErr = nil
 		}
-		timeout = time.Duration(t) * time.Second
 	}
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	res, err := calc.Quote(callCtx, req)
-	if err != nil {
+	if useWebhook {
+		if !hasWebhook {
+			if fallbackManual {
+				if log != nil {
+					log.WarnContext(ctx, "external shipping calculator not configured; falling back to manual shipping rates", "merchant_id", in.MerchantID)
+				}
+				return &Precomputed{Fingerprint: fp, FallbackToManual: true}, nil
+			}
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeShippingCalculationFailed, "External shipping calculator is not configured.")
+		}
+		wh, err := NewWebhookCalculator(*settings.Webhook, WithWebhookClock(func() time.Time { return now }))
+		if err != nil {
+			if fallbackManual {
+				if log != nil {
+					log.WarnContext(ctx, "shipping webhook configuration invalid; falling back to manual shipping rates", "error", err, "merchant_id", in.MerchantID)
+				}
+				return &Precomputed{Fingerprint: fp, FallbackToManual: true}, nil
+			}
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeShippingCalculationFailed, "External shipping webhook configuration is invalid.")
+		}
+		timeout := ExternalQuoteTimeout
+		if settings.Webhook.TimeoutSeconds > 0 {
+			t := settings.Webhook.TimeoutSeconds
+			if t < MinWebhookTimeoutSeconds {
+				t = MinWebhookTimeoutSeconds
+			} else if t > MaxWebhookTimeoutSeconds {
+				t = MaxWebhookTimeoutSeconds
+			}
+			timeout = time.Duration(t) * time.Second
+		}
+		callCtx, cancel := context.WithTimeout(ctx, timeout)
+		res, quoteErr = wh.Quote(callCtx, req)
+		cancel()
+	}
+	if quoteErr != nil {
 		if fallbackManual {
 			if log != nil {
-				log.WarnContext(ctx, "external shipping calculation failed; falling back to manual shipping rates", "error", err, "merchant_id", in.MerchantID)
+				log.WarnContext(ctx, "external shipping calculation failed; falling back to manual shipping rates", "error", quoteErr, "merchant_id", in.MerchantID)
 			}
 			return &Precomputed{Fingerprint: fp, FallbackToManual: true}, nil
 		}

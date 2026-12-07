@@ -20,9 +20,11 @@ const (
 	// table by profile and destination specificity (postal prefix > state >
 	// country > "*").
 	ShippingModeManual ShippingMode = "manual"
-	// ShippingModeExternal delegates shipping quoting to the host-provided
-	// ShippingCalculator wired on embedded.Deps.ShippingCalculator or, when
-	// nil, to the merchant's configured ShippingSettings.Webhook endpoint.
+	// ShippingModeExternal delegates shipping quoting to the merchant's
+	// configured external shipping provider in Vault (shipping_providers/<key>),
+	// falling back to the host-provided ShippingCalculator wired on
+	// embedded.Deps.ShippingCalculator or, when nil, to the merchant's
+	// configured ShippingSettings.Webhook endpoint.
 	ShippingModeExternal ShippingMode = "external"
 )
 
@@ -98,6 +100,40 @@ const (
 // Valid reports whether p is a recognized shipping provider.
 func (p ShippingProvider) Valid() bool {
 	return p == ShippingProviderNone || p == ShippingProviderManual || p == ShippingProviderExternal
+}
+
+// ShippingProviderKind identifies a registered external shipping provider driver.
+type ShippingProviderKind string
+
+// ShippingProviderConfig is one merchant-declared external shipping provider
+// account stored in Vault under shipping_providers/<key>. Credentials report
+// presence only; secret values are write-only and never returned.
+type ShippingProviderConfig struct {
+	Key         string                   `json:"key"`
+	Kind        ShippingProviderKind     `json:"kind"`
+	Environment Environment              `json:"environment"`
+	Settings    map[string]any           `json:"settings"`
+	Credentials map[string]PSPCredential `json:"credentials"`
+	Active      bool                     `json:"active"`
+	Archived    bool                     `json:"archived"`
+	Revision    int64                    `json:"revision"`
+}
+
+// SetShippingProviderParams creates or updates one merchant-owned external
+// shipping provider document in Vault at its explicit revision.
+// ExpectedRevision is 0 for a new key; edits name the revision read. Kind and
+// environment are immutable once created. Omitted settings and credentials
+// retain their stored values; supplied credential values are written and never
+// returned. Archiving disables new quotes on this key while retaining the
+// historical configuration record in Vault.
+type SetShippingProviderParams struct {
+	ExpectedRevision int64                `json:"expected_revision"`
+	Kind             ShippingProviderKind `json:"kind"`
+	Environment      Environment          `json:"environment"`
+	Settings         map[string]any       `json:"settings,omitempty"`
+	Credentials      map[string]string    `json:"credentials,omitempty"`
+	Active           *bool                `json:"active,omitempty"`
+	Archived         *bool                `json:"archived,omitempty"`
 }
 
 // ShippingAddress is a physical origin or destination address used for

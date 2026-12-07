@@ -154,6 +154,26 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 		}
 		set.TaxProviders[key] = Doc[TaxProvider]{Value: tp, Revision: doc.Version, UpdatedAt: doc.Updated}
 	}
+	keys, err = v.keys(ctx, base+shippingProviderDir)
+	if err != nil {
+		return Set{}, err
+	}
+	for _, key := range keys {
+		doc, err := v.kv.ReadDocument(ctx, base+shippingProviderDir+key)
+		if err != nil {
+			return Set{}, unavailable(err)
+		}
+		if !doc.Found {
+			continue
+		}
+		var sp ShippingProvider
+		if err := set.decode(shippingProviderDir+key, documentWalker, doc.Data, &sp); err != nil {
+			set.Rejected[shippingProviderDir+key] = err.Error()
+			set.RefusedRevisions[shippingProviderDir+key] = doc.Version
+			continue
+		}
+		set.ShippingProviders[key] = Doc[ShippingProvider]{Value: sp, Revision: doc.Version, UpdatedAt: doc.Updated}
+	}
 	if len(set.Rejected) == 0 {
 		set.Rejected, set.RefusedRevisions = nil, nil
 	}
@@ -216,6 +236,14 @@ func (v *VaultSource) PutTaxProvider(ctx context.Context, id billing.MerchantID,
 	return Doc[TaxProvider]{Value: doc, Revision: written.Version, UpdatedAt: written.Updated}, err
 }
 
+func (v *VaultSource) PutShippingProvider(ctx context.Context, id billing.MerchantID, key string, doc ShippingProvider, cas int64) (Doc[ShippingProvider], error) {
+	if !KeyShape.MatchString(key) {
+		return Doc[ShippingProvider]{}, fmt.Errorf("merchantdocs: invalid shipping provider key %q", key)
+	}
+	written, err := v.put(ctx, v.MerchantPath(id)+"/"+shippingProviderDir+key, doc, cas)
+	return Doc[ShippingProvider]{Value: doc, Revision: written.Version, UpdatedAt: written.Updated}, err
+}
+
 func (v *VaultSource) put(ctx context.Context, rel string, doc any, cas int64) (vault.Document, error) {
 	var data []byte
 	var err error
@@ -242,7 +270,7 @@ func (v *VaultSource) Delete(ctx context.Context, id billing.MerchantID) error {
 	base := v.MerchantPath(id) + "/"
 	// Include "webhook_endpoints/" to sweep any legacy pre-0025 outbound webhook
 	// signing secrets on merchant purge; ListDocuments returns (nil, nil) when absent.
-	for _, dir := range []string{pspDir, custodianDir, taxProviderDir, "webhook_endpoints/"} {
+	for _, dir := range []string{pspDir, custodianDir, taxProviderDir, shippingProviderDir, "webhook_endpoints/"} {
 		names, err := v.kv.ListDocuments(ctx, base+dir)
 		if err != nil {
 			return unavailable(err)
@@ -320,7 +348,8 @@ var (
 	}
 )
 
-// flatDocument are the keys a PSP, custodian, or tax provider document takes.
+// flatDocument are the keys a PSP, custodian, tax provider, or shipping
+// provider document takes.
 func flatDocument(t reflect.Type, object map[string]any) ([]string, bool) {
 	switch t {
 	case reflect.TypeFor[PSP]():
@@ -329,6 +358,8 @@ func flatDocument(t reflect.Type, object map[string]any) ([]string, bool) {
 		return config.CustodianKeys(object)
 	case reflect.TypeFor[TaxProvider]():
 		return config.TaxProviderKeys(object)
+	case reflect.TypeFor[ShippingProvider]():
+		return config.ShippingProviderKeys(object)
 	}
 	return nil, false
 }
