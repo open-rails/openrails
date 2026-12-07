@@ -3434,6 +3434,7 @@ pkg openrails/billing, type PSPFreshness struct, Cause PSPStaleCause `json:"caus
 pkg openrails/billing, type PSPFreshness struct, Current bool `json:"current"`
 pkg openrails/billing, type PSPFreshness struct, FailingSince *time.Time `json:"failing_since"`
 pkg openrails/billing, type PSPFreshness struct, HasData bool `json:"has_data"`
+pkg openrails/billing, type PSPFreshness struct, HistoryKnownFrom *time.Time `json:"history_known_from,omitempty"`
 pkg openrails/billing, type PSPFreshness struct, KnownThrough *time.Time `json:"known_through"`
 pkg openrails/billing, type PSPFreshness struct, LastReadAt *time.Time `json:"last_read_at"`
 pkg openrails/billing, type PSPFreshness struct, Severity PSPStaleSeverity `json:"severity"`

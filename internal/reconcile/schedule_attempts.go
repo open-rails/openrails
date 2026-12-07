@@ -3,6 +3,9 @@ package reconcile
 import (
 	"context"
 	"sort"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -30,11 +33,20 @@ func RecordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 
 func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction) error {
 	owner := payments.OwnerOf(sub.CollectionPolicy)
-	if (owner != payments.OwnerNMISchedule && owner != payments.OwnerProvider) || sub.CurrentPeriodEndsAt == nil {
+	if owner != payments.OwnerNMISchedule && owner != payments.OwnerProvider {
 		return nil
 	}
-	due := sub.CurrentPeriodEndsAt.UTC()
-	anchor, steps := due, 0
+	hasPeriodEnd := sub.CurrentPeriodEndsAt != nil
+	if !hasPeriodEnd && sub.Status != models.StatusUnverified {
+		return nil
+	}
+	var due, anchor, cutoff time.Time
+	steps := 0
+	if hasPeriodEnd {
+		due = sub.CurrentPeriodEndsAt.UTC()
+		anchor = due
+		cutoff = due.Add(-AlignmentSlack(sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt))
+	}
 	hours, months := 0, 0
 	if p := sub.Price; p != nil {
 		switch {
@@ -44,11 +56,32 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 			hours = *p.BillingIntervalHours
 		}
 	}
-	cutoff := due.Add(-AlignmentSlack(sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt))
 	var charges []RemoteTransaction
 	for _, t := range txns {
-		if t.TransactionID != "" && chargeAttempt(t.Type) && !t.OccurredAt.Before(cutoff) {
+		if t.TransactionID != "" && !t.OccurredAt.IsZero() && chargeAttempt(t.Type) && (!hasPeriodEnd || !t.OccurredAt.Before(cutoff)) {
 			charges = append(charges, t)
+		}
+	}
+	if len(charges) == 0 {
+		return nil
+	}
+	var termAnchor time.Time
+	termHours, termMonths := hours, months
+	if !hasPeriodEnd {
+		if sub.ProviderTerms != nil && (sub.ProviderTerms.Hours > 0 || sub.ProviderTerms.Months > 0) {
+			termHours, termMonths = sub.ProviderTerms.Hours, sub.ProviderTerms.Months
+		}
+		if termHours > 0 || termMonths > 0 {
+			termsRows, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{
+				MerchantID:      sub.MerchantID,
+				SubscriptionIds: []uuid.UUID{sub.ID},
+			})
+			if err != nil {
+				return err
+			}
+			if len(termsRows) > 0 && !termsRows[0].FromDueAt.IsZero() {
+				termAnchor = termsRows[0].FromDueAt.UTC()
+			}
 		}
 	}
 	sort.SliceStable(charges, func(i, j int) bool { return charges[i].OccurredAt.Before(charges[j].OccurredAt) })
@@ -79,6 +112,12 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 		renewal, placed := due, t.PlacedInvoice != nil && t.ObservedBill != nil
 		if placed {
 			renewal = t.ObservedBill.PeriodStart.UTC()
+		} else if !hasPeriodEnd {
+			if !termAnchor.IsZero() {
+				renewal = cycleDueForAttempt(termAnchor, t.OccurredAt.UTC(), termHours, termMonths)
+			} else {
+				renewal = t.OccurredAt.UTC()
+			}
 		}
 		a := payments.Attempt{
 			MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(sub.Rail),
@@ -94,7 +133,7 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 			return err
 		}
 		switch {
-		case !t.Success:
+		case !t.Success || !hasPeriodEnd:
 		case placed:
 			anchor, steps = t.ObservedBill.PeriodEnd.UTC(), 0
 			due = anchor
@@ -106,4 +145,27 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 		}
 	}
 	return nil
+}
+
+// cycleDueForAttempt maps an attempt timestamp onto the billing cycle due date
+// anchored at anchor with step (hours, months) so multiple retries within the
+// same renewal cycle share one renewal_due_at instead of fragmenting.
+func cycleDueForAttempt(anchor, at time.Time, hours, months int) time.Time {
+	prev := addCycle(anchor, -1, hours, months)
+	slack := AlignmentSlack(&prev, &anchor)
+	step := 0
+	cand := anchor
+	for step > -240 && cand.After(at.Add(slack)) {
+		step--
+		cand = addCycle(anchor, step, hours, months)
+	}
+	for step < 240 {
+		next := addCycle(anchor, step+1, hours, months)
+		if next.Add(-slack).After(at) {
+			break
+		}
+		step++
+		cand = next
+	}
+	return cand
 }

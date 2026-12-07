@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/embedded"
+	"github.com/open-rails/openrails/internal/db/gen"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -266,10 +267,29 @@ func settleImport(t *testing.T, w *world) {
 	require.NoError(t, err)
 	for _, psp := range psps.Items {
 		// Read until its queue drains (a roster gap it lands is read next);
-		// then the catch-up its job queues ends the book's stale episode.
+		// then Phase 2a hot-window history settles any Phase 1 deferred rows
+		// and CatchUp ends any remaining stale episode. When Phase 1 deferred
+		// transactions, remaining '{unverified}' rows intentionally wait on
+		// Phase 2a history (wait > 0 while preparatory reads are drained).
 		wait := drainReads(t, verifier, mid, psp.ID.UUID())
-		// A disarmed PSP runs no catch-up.
-		if wait == nil && psp.Armed {
+		preparatoryPending := false
+		if wait != nil && psp.Armed {
+			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+				_, err := rt.DB.Gen(ctx).NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp.ID.UUID()})
+				if err == nil {
+					preparatoryPending = true
+					return nil
+				}
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil
+				}
+				return err
+			}))
+		}
+		// A disarmed PSP (or one whose preparatory reads failed) runs no catch-up.
+		if psp.Armed && (wait == nil || !preparatoryPending) {
+			_, err := verifier.ReadHistory(t.Context(), mid, psp.ID.UUID())
+			require.NoError(t, err)
 			require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
 		}
 	}

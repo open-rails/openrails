@@ -874,8 +874,12 @@ func TestStreamBootstrapPagesIncrementallyAndSkipsBulkCustomers(t *testing.T) {
 		return nil, nil
 	}
 
+	// Owner decision (2026-12-06): Phase 1 StreamBootstrap skips inline
+	// readCards (/v5/customers/{id}) and HistoryFloor readTransactions
+	// (query.php) so the live roster pass completes in pure /v5/subscriptions
+	// pagination while Phase 2a psp_history populates transactions in bulk.
 	var pageSizes []int
-	handled, err := reader.StreamBootstrap(t.Context(), func(railKeys []string, pageReader reconcile.PSPReader) error {
+	streamRes, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{DeferTransactions: true}, func(railKeys []string, pageReader reconcile.PSPReader) error {
 		pageSizes = append(pageSizes, len(railKeys))
 		batch := make([]*models.Subscription, 0, len(railKeys))
 		for _, k := range railKeys {
@@ -889,14 +893,17 @@ func TestStreamBootstrapPagesIncrementallyAndSkipsBulkCustomers(t *testing.T) {
 			require.NotNil(t, r)
 			require.NoError(t, r.Err)
 			require.Equal(t, reconcile.SubscriptionStatusActive, r.Terms.Status)
-			require.NotNil(t, r.Billed, "Phase 1 must fetch billed card for unlinked live sub")
-			require.Len(t, r.Snapshot.Transactions, 1)
+			require.True(t, r.TransactionsDeferred, "Phase 1 must defer HistoryFloor transaction reads to psp_history")
+			require.Nil(t, r.Billed, "Phase 1 must skip inline GetCustomer card hydration")
+			require.Empty(t, r.Snapshot.Transactions, "Phase 1 must skip per-subscription query.php pulls")
+			require.False(t, r.Snapshot.Capabilities.Transactions)
 		}
 		settledTotal.Add(int32(len(batch)))
 		return nil
 	})
 	require.NoError(t, err)
-	require.True(t, handled)
+	require.True(t, streamRes.Handled)
+	require.True(t, streamRes.DeferredTransactions)
 	require.Equal(t, []int{50, 50, 20}, pageSizes)
 	require.Equal(t, 50, settledBeforePage2, "page 1 rows must settle before page 2 starts")
 	require.Equal(t, int32(120), settledTotal.Load())
@@ -905,23 +912,99 @@ func TestStreamBootstrapPagesIncrementallyAndSkipsBulkCustomers(t *testing.T) {
 	require.Equal(t, 3, reads["v5:subscriptions"], "120 live schedules paged once (50/50/20)")
 	require.Zero(t, reads["v5:subscriptions/{id}"], "zero per-subscription GETs during Phase 1")
 	require.Zero(t, reads["v5:customers"], "Phase 1 must never trigger bulk /v5/customers dump")
-	require.Equal(t, 119, reads["v5:customers/{id}"], "119 unique vaults fetched once each; shared vault deduplicated across pages")
+	require.Zero(t, reads["v5:customers/{id}"], "Phase 1 must skip inline per-vault GetCustomer calls")
+	require.Empty(t, gateway.Searches(), "Phase 1 must issue zero query.php transaction searches")
 
 	// Complete live roster is now cached after has_more=false.
 	cached, ok := rosters.cachedSubs(mid, psp, now)
 	require.True(t, ok)
 	require.Len(t, cached, 120)
 
-	// Second StreamBootstrap call on warm cache returns (false, nil) with 0 HTTP calls.
+	// Second StreamBootstrap call on warm cache returns Handled=false with 0 HTTP calls.
 	beforeSecond := gateway.Reads()
 	reader2 := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
-	handled2, err := reader2.StreamBootstrap(t.Context(), func([]string, reconcile.PSPReader) error {
+	streamRes2, err := reader2.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{DeferTransactions: true}, func([]string, reconcile.PSPReader) error {
 		t.Fatal("onPage must not be called when subscription roster cache is warm")
 		return nil
 	})
 	require.NoError(t, err)
-	require.False(t, handled2)
+	require.False(t, streamRes2.Handled)
+	require.True(t, streamRes2.DeferredTransactions)
+	require.True(t, reader2.streamCards, "warm cache after streaming must keep streamCards enabled for mismatch probing")
 	require.Equal(t, beforeSecond, gateway.Reads(), "warm cache must issue zero HTTP requests")
+}
+
+func TestStreamBootstrapNonDeferredAndPausedSchedule(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-20 * 24 * time.Hour).Truncate(24 * time.Hour)
+	nextBill := now.Add(10 * 24 * time.Hour).Truncate(24 * time.Hour)
+
+	t.Run("non_deferred_reads_transactions_and_cards", func(t *testing.T) {
+		gateway := nmimock.New(nmimock.Options{Clock: func() time.Time { return now }})
+		t.Cleanup(gateway.Close)
+		gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+		vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: nextBill})
+		gateway.AddScheduleSale(sched, start)
+
+		mid, psp, subID := uuid.New(), uuid.New(), uuid.New()
+		sub := &models.Subscription{ID: subID, MerchantID: mid, PspID: psp, RailSubscriptionID: sched, Status: models.StatusUnverified}
+		rosters := &vaultRosters{}
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+		reader.vaultLookup = func(context.Context, []*models.Subscription) (map[uuid.UUID]string, error) {
+			return map[uuid.UUID]string{subID: vault}, nil
+		}
+		reader.methodsLookup = func(context.Context, *models.Subscription, string) ([]gen.BillingPaymentMethod, error) {
+			return []gen.BillingPaymentMethod{{ID: uuid.New(), RailCustomerRef: &vault}}, nil
+		}
+
+		res, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{DeferTransactions: false}, func(railKeys []string, pageReader reconcile.PSPReader) error {
+			require.Equal(t, []string{sched}, railKeys)
+			got := pageReader.Read(t.Context(), []*models.Subscription{sub}, now)
+			require.NoError(t, got[subID].Err)
+			require.False(t, got[subID].TransactionsDeferred, "non-deferred streaming must not defer transactions")
+			require.NotEmpty(t, got[subID].Snapshot.Transactions, "non-deferred streaming must pull schedule transactions")
+			require.NotEmpty(t, got[subID].Cards, "non-deferred streaming must read card metadata")
+			return nil
+		})
+		require.NoError(t, err)
+		require.True(t, res.Handled)
+		require.False(t, res.DeferredTransactions)
+		require.NotEmpty(t, gateway.Searches(), "non-deferred streaming must query transactions")
+	})
+
+	t.Run("paused_schedule_never_sets_transactions_deferred", func(t *testing.T) {
+		gateway := nmimock.New(nmimock.Options{Clock: func() time.Time { return now }})
+		t.Cleanup(gateway.Close)
+		gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+		vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		activeSched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: nextBill})
+		pausedSched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: nextBill, Paused: true})
+
+		mid, psp := uuid.New(), uuid.New()
+		activeSub := &models.Subscription{ID: uuid.New(), MerchantID: mid, PspID: psp, RailSubscriptionID: activeSched, Status: models.StatusUnverified}
+		pausedSub := &models.Subscription{ID: uuid.New(), MerchantID: mid, PspID: psp, RailSubscriptionID: pausedSched, Status: models.StatusUnverified}
+		rosters := &vaultRosters{}
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+		reader.vaultLookup = func(context.Context, []*models.Subscription) (map[uuid.UUID]string, error) {
+			return map[uuid.UUID]string{activeSub.ID: vault, pausedSub.ID: vault}, nil
+		}
+
+		res, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{DeferTransactions: true}, func(_ []string, pageReader reconcile.PSPReader) error {
+			got := pageReader.Read(t.Context(), []*models.Subscription{activeSub, pausedSub}, now)
+			require.NoError(t, got[activeSub.ID].Err)
+			require.True(t, got[activeSub.ID].TransactionsDeferred, "active non-paused schedule defers transactions")
+			require.NoError(t, got[pausedSub.ID].Err)
+			require.True(t, got[pausedSub.ID].Terms.Paused)
+			require.False(t, got[pausedSub.ID].TransactionsDeferred, "paused NMI schedule must never set TransactionsDeferred")
+			return nil
+		})
+		require.NoError(t, err)
+		require.True(t, res.Handled)
+		require.True(t, res.DeferredTransactions)
+	})
 }
 
 func TestStreamBootstrapNeverCachesPartialRosterOnErrors(t *testing.T) {
@@ -949,12 +1032,12 @@ func TestStreamBootstrapNeverCachesPartialRosterOnErrors(t *testing.T) {
 		client := newMockNMIClient(t, gateway)
 		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
 
-		handled, err := reader.StreamBootstrap(ctx, func([]string, reconcile.PSPReader) error {
+		res, err := reader.StreamBootstrap(ctx, reconcile.StreamingBootstrapOptions{}, func([]string, reconcile.PSPReader) error {
 			pages++
 			cancel()
 			return nil
 		})
-		require.False(t, handled)
+		require.False(t, res.Handled)
 		require.ErrorIs(t, err, context.Canceled)
 		require.NotErrorIs(t, err, reconcile.ErrProviderUnread)
 		require.Equal(t, 1, pages)
@@ -985,11 +1068,11 @@ func TestStreamBootstrapNeverCachesPartialRosterOnErrors(t *testing.T) {
 		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
 
 		var pages int
-		handled, err := reader.StreamBootstrap(t.Context(), func([]string, reconcile.PSPReader) error {
+		res, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{}, func([]string, reconcile.PSPReader) error {
 			pages++
 			return nil
 		})
-		require.False(t, handled)
+		require.False(t, res.Handled)
 		require.Error(t, err)
 		_, hasBackoff := reconcile.BackoffUntil(err)
 		require.True(t, hasBackoff, "429 must return Backoff, got %v", err)
@@ -1022,11 +1105,11 @@ func TestStreamBootstrapNeverCachesPartialRosterOnErrors(t *testing.T) {
 		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
 
 		var pages int
-		handled, err := reader.StreamBootstrap(t.Context(), func([]string, reconcile.PSPReader) error {
+		res, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{}, func([]string, reconcile.PSPReader) error {
 			pages++
 			return nil
 		})
-		require.False(t, handled)
+		require.False(t, res.Handled)
 		require.ErrorIs(t, err, reconcile.ErrProviderUnread)
 		require.Equal(t, 1, pages)
 		_, cached := rosters.cachedSubs(mid, psp, now)
@@ -1034,11 +1117,11 @@ func TestStreamBootstrapNeverCachesPartialRosterOnErrors(t *testing.T) {
 		require.ErrorIs(t, reader.subsErr, reconcile.ErrProviderUnread)
 
 		// Second call reuses cached subsErr without hitting NMI again.
-		handled2, err2 := reader.StreamBootstrap(t.Context(), func([]string, reconcile.PSPReader) error {
+		res2, err2 := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{}, func([]string, reconcile.PSPReader) error {
 			t.Fatal("must not call onPage after cached subsErr")
 			return nil
 		})
-		require.False(t, handled2)
+		require.False(t, res2.Handled)
 		require.ErrorIs(t, err2, reconcile.ErrProviderUnread)
 		require.Equal(t, int32(2), subHits.Load())
 	})
@@ -1066,12 +1149,12 @@ func TestStreamBootstrapNeverCachesPartialRosterOnErrors(t *testing.T) {
 		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
 
 		var pages int
-		handled, err := reader.StreamBootstrap(t.Context(), func([]string, reconcile.PSPReader) error {
+		res, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{}, func([]string, reconcile.PSPReader) error {
 			pages++
 			return nil
 		})
 		require.NoError(t, err)
-		require.False(t, handled)
+		require.False(t, res.Handled)
 		require.Equal(t, 1, pages, "page 1 processed before page 2 truncation")
 		require.True(t, reader.subsFallback, "must record subsFallback so Phase 2 does not re-hit /v5/subscriptions")
 		_, cached := rosters.cachedSubs(mid, psp, now)
@@ -1094,10 +1177,10 @@ func TestStreamBootstrapNeverCachesPartialRosterOnErrors(t *testing.T) {
 		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
 
 		localErr := errors.New("local postgres timeout")
-		handled, err := reader.StreamBootstrap(t.Context(), func([]string, reconcile.PSPReader) error {
+		res, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{}, func([]string, reconcile.PSPReader) error {
 			return localErr
 		})
-		require.False(t, handled)
+		require.False(t, res.Handled)
 		require.ErrorIs(t, err, localErr)
 		require.NotErrorIs(t, err, reconcile.ErrProviderUnread, "local callback errors must never be misclassified as provider outages")
 		_, cached := rosters.cachedSubs(mid, psp, now)

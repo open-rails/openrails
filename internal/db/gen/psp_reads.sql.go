@@ -355,7 +355,7 @@ func (q *Queries) ListRosterGaps(ctx context.Context, arg ListRosterGapsParams) 
 }
 
 const listSubscriptionRails = `-- name: ListSubscriptionRails :many
-SELECT id, rail, rail_subscription_id
+SELECT id, rail, status, rail_subscription_id, started_at, ended_at, price_id
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY id
@@ -369,10 +369,14 @@ type ListSubscriptionRailsParams struct {
 type ListSubscriptionRailsRow struct {
 	ID                 uuid.UUID
 	Rail               string
+	Status             string
 	RailSubscriptionID *string
+	StartedAt          *time.Time
+	EndedAt            *time.Time
+	PriceID            *uuid.UUID
 }
 
-// The named subscriptions' rails and provider ids.
+// The named subscriptions' rails, statuses, provider ids, and completeness fields.
 func (q *Queries) ListSubscriptionRails(ctx context.Context, arg ListSubscriptionRailsParams) ([]ListSubscriptionRailsRow, error) {
 	rows, err := q.db.Query(ctx, listSubscriptionRails, arg.MerchantID, arg.Ids)
 	if err != nil {
@@ -382,7 +386,15 @@ func (q *Queries) ListSubscriptionRails(ctx context.Context, arg ListSubscriptio
 	var items []ListSubscriptionRailsRow
 	for rows.Next() {
 		var i ListSubscriptionRailsRow
-		if err := rows.Scan(&i.ID, &i.Rail, &i.RailSubscriptionID); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Rail,
+			&i.Status,
+			&i.RailSubscriptionID,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.PriceID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

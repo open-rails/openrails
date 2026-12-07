@@ -73,6 +73,70 @@ func (q *Queries) GetPSPKnownThrough(ctx context.Context, arg GetPSPKnownThrough
 	return i, err
 }
 
+const hasHotWindowUnsettledSubscriptions = `-- name: HasHotWindowUnsettledSubscriptions :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscriptions s
+    WHERE s.merchant_id = $1::uuid
+      AND s.psp_id = $2::uuid
+      AND s.deleted_at IS NULL
+      AND s.collection_policy <> 'engine'
+      AND s.rail_subscription_id IS NOT NULL
+      AND s.status = 'unverified'
+      AND s.unverified_reason = 'awaiting_provider'
+      AND s.provider_read_at IS NOT NULL
+)::boolean
+`
+
+type HasHotWindowUnsettledSubscriptionsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Whether any live imported subscription verified during Phase 1 streaming
+// bootstrap still awaits hot-window history settlement.
+func (q *Queries) HasHotWindowUnsettledSubscriptions(ctx context.Context, arg HasHotWindowUnsettledSubscriptionsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasHotWindowUnsettledSubscriptions, arg.MerchantID, arg.PspID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const hasUnreadLiveSubscriptions = `-- name: HasUnreadLiveSubscriptions :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscriptions s
+    WHERE s.merchant_id = $1::uuid
+      AND s.psp_id = $2::uuid
+      AND s.deleted_at IS NULL
+      AND s.collection_policy <> 'engine'
+      AND s.rail_subscription_id IS NOT NULL
+      AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+      AND s.provider_read_at IS NULL
+      AND s.unverified_reason IS DISTINCT FROM 'unconfirmed'
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.import_records r
+          WHERE r.merchant_id = s.merchant_id
+            AND r.kind = 'subscription'
+            AND r.object_id = s.id
+            AND r.state = 'unresolved'
+      )
+)::boolean
+`
+
+type HasUnreadLiveSubscriptionsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Whether any live provider-run subscription with a provider handle on the PSP
+// still awaits its initial provider read (excluding rows already marked
+// unconfirmed or unresolved after a provider read such as E_RESOURCE_NOT_FOUND).
+func (q *Queries) HasUnreadLiveSubscriptions(ctx context.Context, arg HasUnreadLiveSubscriptionsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasUnreadLiveSubscriptions, arg.MerchantID, arg.PspID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listCatchUpSubscriptions = `-- name: ListCatchUpSubscriptions :many
 SELECT s.id, s.current_period_ends_at
 FROM billing.subscriptions s
@@ -127,6 +191,97 @@ func (q *Queries) ListCatchUpSubscriptions(ctx context.Context, arg ListCatchUpS
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHotWindowUnsettledByIDs = `-- name: ListHotWindowUnsettledByIDs :many
+SELECT s.id
+FROM billing.subscriptions s
+WHERE s.merchant_id = $1::uuid
+  AND s.psp_id = $2::uuid
+  AND s.id = ANY($3::uuid[])
+  AND s.deleted_at IS NULL
+  AND s.status = 'unverified'
+  AND s.unverified_reason = 'awaiting_provider'
+  AND s.provider_read_at IS NOT NULL
+`
+
+type ListHotWindowUnsettledByIDsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// Subset of ids still awaiting Phase 2a hot-window history settlement
+// (provider_read_at IS NOT NULL, status='unverified', unverified_reason='awaiting_provider').
+func (q *Queries) ListHotWindowUnsettledByIDs(ctx context.Context, arg ListHotWindowUnsettledByIDsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listHotWindowUnsettledByIDs, arg.MerchantID, arg.PspID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHotWindowUnsettledSubscriptions = `-- name: ListHotWindowUnsettledSubscriptions :many
+SELECT s.id
+FROM billing.subscriptions s
+WHERE s.merchant_id = $1::uuid
+  AND s.psp_id = $2::uuid
+  AND s.deleted_at IS NULL
+  AND s.collection_policy <> 'engine'
+  AND s.rail_subscription_id IS NOT NULL
+  AND s.status = 'unverified'
+  AND s.unverified_reason = 'awaiting_provider'
+  AND s.provider_read_at IS NOT NULL
+  AND s.id > $3::uuid
+ORDER BY s.id
+LIMIT $4::int
+`
+
+type ListHotWindowUnsettledSubscriptionsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	AfterID    uuid.UUID
+	RowLimit   int32
+}
+
+// Live imported subscriptions whose schedule was verified live during Phase 1
+// streaming bootstrap (provider_read_at IS NOT NULL) with transaction reads
+// deferred to the hot-window history scan.
+func (q *Queries) ListHotWindowUnsettledSubscriptions(ctx context.Context, arg ListHotWindowUnsettledSubscriptionsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listHotWindowUnsettledSubscriptions,
+		arg.MerchantID,
+		arg.PspID,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -259,6 +414,7 @@ const listPSPFreshness = `-- name: ListPSPFreshness :many
 SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
        f.read_at, f.failing_since, f.failed_at, f.failure, f.stale_since, f.notified_at, f.caught_up_at, f.catch_up,
        f.last_webhook_at, f.last_pull_at,
+       h.watermark_at AS history_known_from,
        EXISTS (SELECT 1 FROM billing.subscriptions s
                 WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
                   AND s.collection_policy <> 'engine' AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified'))::boolean AS live_subscriptions,
@@ -269,6 +425,7 @@ SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
         OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL))::boolean AS has_data
 FROM billing.psps p
 LEFT JOIN billing.psp_sync_state f ON f.merchant_id = p.merchant_id AND f.psp_id = p.id
+LEFT JOIN billing.psp_refresh_watermarks h ON h.merchant_id = p.merchant_id AND h.psp_id = p.id AND h.event_domain = 'history'
 WHERE p.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR p.id = $2::uuid)
 ORDER BY p.created_at, p.id
@@ -294,6 +451,7 @@ type ListPSPFreshnessRow struct {
 	CatchUp           []byte
 	LastWebhookAt     *time.Time
 	LastPullAt        *time.Time
+	HistoryKnownFrom  *time.Time
 	LiveSubscriptions bool
 	WebhooksSilent    bool
 	HasData           bool
@@ -326,6 +484,7 @@ func (q *Queries) ListPSPFreshness(ctx context.Context, arg ListPSPFreshnessPara
 			&i.CatchUp,
 			&i.LastWebhookAt,
 			&i.LastPullAt,
+			&i.HistoryKnownFrom,
 			&i.LiveSubscriptions,
 			&i.WebhooksSilent,
 			&i.HasData,

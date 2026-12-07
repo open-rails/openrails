@@ -312,6 +312,108 @@ func (q *Queries) FillImportedCancels(ctx context.Context, arg FillImportedCance
 	return items, nil
 }
 
+const fillImportedPrices = `-- name: FillImportedPrices :many
+UPDATE billing.subscriptions s
+SET price_id = r.price_id,
+    access_duration_hours_snapshot = r.access_duration_hours_snapshot,
+    provider_access_default_snapshot = r.provider_access_default_snapshot,
+    row_version = s.row_version + 1,
+    updated_at = $1::timestamptz
+FROM jsonb_to_recordset($3::jsonb) AS r(
+    id uuid,
+    price_id uuid,
+    product_id uuid,
+    access_duration_hours_snapshot int,
+    provider_access_default_snapshot boolean
+)
+WHERE s.merchant_id = $2::uuid
+  AND s.id = r.id
+  AND s.price_id IS NULL
+  AND s.product_id = r.product_id
+  AND s.deleted_at IS NULL
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end
+`
+
+type FillImportedPricesParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	Rows       []byte
+}
+
+// A book's price for imported subscriptions whose price was not yet recorded,
+// matching the subscription's product so a book never changes what product a
+// subscription grants and never overwrites a price a provider read recorded.
+func (q *Queries) FillImportedPrices(ctx context.Context, arg FillImportedPricesParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, fillImportedPrices, arg.Now, arg.MerchantID, arg.Rows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.CardSubscription,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.ProviderOrderRef,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.RowVersion,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.CheckoutSessionID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.ProviderReadAt,
+			&i.TermsSource,
+			&i.TermsPriceID,
+			&i.TermsAmount,
+			&i.TermsCurrency,
+			&i.TermsCadenceHours,
+			&i.TermsCadenceMonths,
+			&i.TermsAnchorAt,
+			&i.TermsDueAt,
+			&i.RailState,
+			&i.PendingFromPriceID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
+			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const fillImportedStarts = `-- name: FillImportedStarts :many
 UPDATE billing.subscriptions s
 SET started_at = r.started_at, row_version = s.row_version + 1, updated_at = $1::timestamptz
@@ -511,14 +613,34 @@ INSERT INTO billing.product_access (
     r.starts_at, r.ends_at, r.ends_at, false,
     GREATEST($2::timestamptz, r.ends_at), GREATEST($2::timestamptz, r.ends_at)
 FROM (
-    SELECT DISTINCT ON (raw.subscription_id, raw.starts_at)
-        raw.subscription_id, raw.customer_id, raw.product_id, raw.starts_at, raw.ends_at
-    FROM jsonb_to_recordset($3::jsonb) AS raw(
-        subscription_id uuid, customer_id uuid, product_id uuid, starts_at timestamptz, ends_at timestamptz
-    )
-    WHERE raw.starts_at < raw.ends_at
-      AND raw.ends_at <= $2::timestamptz
-    ORDER BY raw.subscription_id, raw.starts_at, raw.ends_at DESC
+    SELECT DISTINCT ON (clamped.subscription_id, clamped.starts_at)
+        clamped.subscription_id, clamped.customer_id, clamped.product_id, clamped.starts_at, clamped.ends_at
+    FROM (
+        SELECT
+            raw.subscription_id,
+            raw.customer_id,
+            raw.product_id,
+            raw.starts_at,
+            LEAST(
+                raw.ends_at,
+                COALESCE(
+                    (SELECT min(pa.starts_at)
+                     FROM billing.product_access pa
+                     WHERE pa.merchant_id = $1::uuid
+                       AND pa.source_type = 'subscription'
+                       AND pa.source_id = raw.subscription_id::text
+                       AND pa.deleted_at IS NULL),
+                    raw.ends_at
+                )
+            ) AS ends_at
+        FROM jsonb_to_recordset($3::jsonb) AS raw(
+            subscription_id uuid, customer_id uuid, product_id uuid, starts_at timestamptz, ends_at timestamptz
+        )
+        WHERE raw.starts_at < raw.ends_at
+          AND raw.ends_at <= $2::timestamptz
+    ) AS clamped
+    WHERE clamped.starts_at < clamped.ends_at
+    ORDER BY clamped.subscription_id, clamped.starts_at, clamped.ends_at DESC
 ) AS r
 WHERE NOT EXISTS (
     SELECT 1 FROM billing.product_access existing
@@ -542,8 +664,12 @@ type LandImportedAccessHistoryParams struct {
 // Closed historical access windows declared by a book for its subscriptions.
 // Stored as non-provisional grace rows so they never collide with live
 // subscription periods on product_access_once_key and never enter provisional
-// book-access settlement. Idempotent on re-import; never reinstates a revoked
-// or removed window and never grants live or future access.
+// book-access settlement. Strictly clamped before the earliest provider-verified
+// source_type = 'subscription' access window on each subscription so historical
+// legacy periods land cleanly even after provider_read_at is set without ever
+// overwriting or overlapping provider-verified windows. Idempotent on re-import;
+// never reinstates a revoked or removed window and never grants live or future
+// access.
 func (q *Queries) LandImportedAccessHistory(ctx context.Context, arg LandImportedAccessHistoryParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, landImportedAccessHistory, arg.MerchantID, arg.Now, arg.Rows)
 	if err != nil {
@@ -699,7 +825,7 @@ func (q *Queries) ListImportsOfSubscriptions(ctx context.Context, arg ListImport
 }
 
 const lockImportSubscriptions = `-- name: LockImportSubscriptions :many
-SELECT id, status, provider_read_at, started_at, ended_at FROM billing.subscriptions
+SELECT id, status, provider_read_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY id
 FOR NO KEY UPDATE
@@ -716,6 +842,8 @@ type LockImportSubscriptionsRow struct {
 	ProviderReadAt *time.Time
 	StartedAt      *time.Time
 	EndedAt        *time.Time
+	PriceID        *uuid.UUID
+	ProductID      uuid.UUID
 }
 
 // The subscriptions a book changes, locked in id order: a read of their
@@ -735,6 +863,8 @@ func (q *Queries) LockImportSubscriptions(ctx context.Context, arg LockImportSub
 			&i.ProviderReadAt,
 			&i.StartedAt,
 			&i.EndedAt,
+			&i.PriceID,
+			&i.ProductID,
 		); err != nil {
 			return nil, err
 		}

@@ -12,8 +12,10 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // catchUpPage is how many subscriptions a catch-up reads at a time.
@@ -94,6 +96,23 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 				})
 			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("catch-up PSP %s: %w", psp, err)
+			}
+		}
+		// During an initial import whose Phase 1 streaming deferred transaction
+		// reads to bulk history scans, let Phase 2a's hot-window history settle
+		// those live subscriptions and close the stale episode instead of
+		// firing thousands of per-subscription Verify calls here.
+		if isInitialImportStaleEpisode(rows[0]) && !historyCrossedHotWindow(rows[0], now) {
+			if _, ok := rails.As[HistoryProvider](v.Builder.Rails, models.Rail(provider)); ok {
+				hasDeferred, err := v.DB.Gen(ctx).HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp})
+				if err != nil {
+					return fmt.Errorf("catch-up PSP %s: %w", psp, err)
+				}
+				if hasDeferred {
+					return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+						return queuePSPHistory(ctx, v.DB.NewWithPgxTx(tx), mid.UUID(), psp)
+					})
+				}
 			}
 		}
 		episode := *rows[0].StaleSince

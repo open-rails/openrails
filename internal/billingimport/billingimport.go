@@ -198,8 +198,11 @@ type landing struct {
 	// reads are the subscriptions whose provider a read should settle.
 	reads []uuid.UUID
 	// mrrIDs are the unread, priced, dated subscriptions touched by this book
-	// whose imported MRR history should be restated.
+	// whose imported MRR history should be restated at the book's as_of.
 	mrrIDs []uuid.UUID
+	// mrrNowIDs are already provider-read subscriptions whose missing price was
+	// filled by this book; their MRR history is restated at l.now.
+	mrrNowIDs []uuid.UUID
 	// unresolved is why a read could not settle a held row, by source id.
 	unresolved map[string]string
 	// conflicts are the rows the book ends while a read holds them live,
@@ -242,6 +245,11 @@ func (l *landing) land(ctx context.Context) error {
 		}
 		if err := mrrhistory.Restate(ctx, l.q, l.merchant, l.mrrIDs, restateAt); err != nil {
 			return fmt.Errorf("restate the book's MRR history: %w", err)
+		}
+	}
+	if len(l.mrrNowIDs) > 0 {
+		if err := mrrhistory.Restate(ctx, l.q, l.merchant, l.mrrNowIDs, l.now); err != nil {
+			return fmt.Errorf("restate the book's provider-read MRR history: %w", err)
 		}
 	}
 	if err := l.grants(ctx); err != nil {
