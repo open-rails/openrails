@@ -24,6 +24,7 @@ migration 0020_subscription_items.up.sql sha256:4758e8b3ba73cbff1e0dea5c3ab1df46
 migration 0021_retire_rebills_held.up.sql sha256:61a5566e44e810ac445dbb3f44a49047e8accd36a61d956c793fd1ac9210b2e5
 migration 0022_sql_query_plan_indexes.up.sql sha256:9ffe33bfd57b3c446f12d33cf4abb6892f437683f0be81da417f9151d02beced
 migration 0023_mrr_derived_and_rollups.up.sql sha256:85a49c2b91f2917041ef0b83dcd8df7c6b704f1fb19f33b3d66c55dbe52cfcf8
+migration 0024_customer_addresses.up.sql sha256:b985ed079081940dc8e5a3a4c597897892c2819d930694e56a47654e2a1a05e0
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -636,6 +637,28 @@ table billing.custodians
   index CREATE UNIQUE INDEX custodians_pkey ON billing.custodians USING btree (merchant_id, id)
   index CREATE UNIQUE INDEX custodians_psp_id_key ON billing.custodians USING btree (merchant_id, psp_id)
 
+table billing.customer_addresses
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column customer_id uuid NOT NULL
+  column label text
+  column recipient_name text NOT NULL
+  column phone text
+  column address jsonb NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint customer_addresses_address_check CHECK (((jsonb_typeof(address) = 'object'::text) AND ((address - ARRAY['line1'::text, 'line2'::text, 'city'::text, 'state'::text, 'postal_code'::text, 'country'::text]) = '{}'::jsonb) AND (NOT jsonb_path_exists(address, 'strict $.*?(@.type() != "string" || @ == "")'::jsonpath)) AND (address ? 'line1'::text) AND (btrim((address ->> 'line1'::text)) = (address ->> 'line1'::text)) AND ((octet_length((address ->> 'line1'::text)) >= 1) AND (octet_length((address ->> 'line1'::text)) <= 256)) AND (address ? 'country'::text) AND ((address ->> 'country'::text) ~ '^[A-Z]{2}$'::text)))
+  constraint customer_addresses_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE CASCADE
+  constraint customer_addresses_label_check CHECK (((label IS NULL) OR ((label = btrim(label)) AND ((octet_length(label) >= 1) AND (octet_length(label) <= 80)))))
+  constraint customer_addresses_merchant_id_customer_id_id_key UNIQUE (merchant_id, customer_id, id)
+  constraint customer_addresses_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint customer_addresses_phone_check CHECK (((phone IS NULL) OR ((phone = btrim(phone)) AND ((octet_length(phone) >= 1) AND (octet_length(phone) <= 32)))))
+  constraint customer_addresses_pkey PRIMARY KEY (merchant_id, id)
+  constraint customer_addresses_recipient_name_check CHECK (((recipient_name = btrim(recipient_name)) AND ((octet_length(recipient_name) >= 1) AND (octet_length(recipient_name) <= 200))))
+  index CREATE INDEX customer_addresses_customer_created_idx ON billing.customer_addresses USING btree (merchant_id, customer_id, created_at, id)
+  index CREATE UNIQUE INDEX customer_addresses_merchant_id_customer_id_id_key ON billing.customer_addresses USING btree (merchant_id, customer_id, id)
+  index CREATE UNIQUE INDEX customer_addresses_pkey ON billing.customer_addresses USING btree (merchant_id, id)
+
 table billing.customer_limits
   column merchant_id uuid NOT NULL
   column customer_id uuid NOT NULL
@@ -695,6 +718,8 @@ table billing.customers
   column tax_id_type text
   column tax_id_value text
   column tax_exempt text NOT NULL DEFAULT 'none'::text
+  column default_address_id uuid
+  constraint customers_id_default_address_id_fkey FOREIGN KEY (merchant_id, id, default_address_id) REFERENCES billing.customer_addresses(merchant_id, customer_id, id) ON DELETE SET NULL (default_address_id) DEFERRABLE INITIALLY DEFERRED
   constraint customers_id_default_payment_method_id_fkey FOREIGN KEY (merchant_id, id, default_payment_method_id) REFERENCES billing.payment_methods(merchant_id, customer_id, id) ON DELETE SET NULL (default_payment_method_id) DEFERRABLE INITIALLY DEFERRED
   constraint customers_invoice_collection_method_check CHECK ((invoice_collection_method = ANY (ARRAY['charge_automatically'::text, 'send_invoice'::text])))
   constraint customers_invoice_memo_check CHECK ((invoice_memo <> ''::text))

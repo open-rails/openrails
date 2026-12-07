@@ -52,7 +52,7 @@ func (p party) add(kind string, values ...string) {
 // the collection segment before it.
 var pathKinds = map[string]string{
 	"{customer_id}": "CustomerID", "{price_id}": "PriceID", "{currency}": "currency", "{action}": "action",
-	"{item_id}": "SubscriptionItemID", "{delivery_id}": "WebhookDeliveryID",
+	"{item_id}": "SubscriptionItemID", "{delivery_id}": "WebhookDeliveryID", "{address_id}": "AddressID",
 }
 
 var collectionKinds = map[string]string{
@@ -63,7 +63,7 @@ var collectionKinds = map[string]string{
 	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "incidents": "IncidentID",
 	"mandates": "MandateID", "meters": "meter", "allowances": "allowance", "card-vaults": "card_vault", "usage-sessions": "reference",
 	"webhook-endpoints": "WebhookEndpointID", "tax-rates": "TaxRateID", "discounts": "DiscountID", "discount-codes": "DiscountCodeID",
-	"customer-sessions": "CustomerSessionID", "backfills": "UsageBackfillID", "events": "usage-event",
+	"customer-sessions": "CustomerSessionID", "backfills": "UsageBackfillID", "events": "usage-event", "addresses": "AddressID",
 }
 
 // filterKinds are the query parameters that take a name, not a typed id.
@@ -81,7 +81,7 @@ var idTypes = func() map[string]reflect.Type {
 		billing.MandateID{}, billing.PaymentAttemptID{}, billing.PSPID{}, billing.InvoiceID{}, billing.CheckoutSessionID{}, billing.ReservationID{},
 		billing.CreditGrantID{}, billing.CreditNoteID{}, billing.DisputeID{}, billing.IncidentID{}, billing.PriceMigrationID{},
 		billing.EntitlementGrantID{}, billing.ProviderOperationID{}, billing.PSPImportID{}, billing.GateSessionID{}, billing.WebhookEndpointID{},
-		billing.WebhookDeliveryID{}, billing.TaxRateID{}, billing.DiscountID{}, billing.DiscountCodeID{}, billing.CustomerSessionID{}, billing.UsageBackfillID{}} {
+		billing.WebhookDeliveryID{}, billing.TaxRateID{}, billing.DiscountID{}, billing.DiscountCodeID{}, billing.CustomerSessionID{}, billing.UsageBackfillID{}, billing.AddressID{}} {
 		t := reflect.TypeOf(id)
 		out[t.Name()] = t
 	}
@@ -547,6 +547,13 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	cs, err := a.alpha.Customers().CreateSession(ctx, billing.CreateCustomerSessionParams{CustomerID: alice})
 	require.NoError(t, err)
 	p.add("CustomerSessionID", cs.ID.String())
+	addr, err := a.alpha.Customers().CreateAddress(ctx, alice, billing.CreateCustomerAddressParams{
+		Label:         ptr("Home"),
+		RecipientName: "Alice Isolation",
+		Address:       billing.PostalAddress{Line1: "123 Main St", City: "Austin", State: "TX", PostalCode: "78701", Country: "US"},
+	})
+	require.NoError(t, err)
+	p.add("AddressID", addr.ID.String())
 	_, err = a.alpha.Checkouts().Create(ctx, billing.CreateCheckoutSessionParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: extra.ID}}}, openrails.WithIdempotencyKey("isolation-open"))
 	require.NoError(t, err)
 
@@ -618,7 +625,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	p.add("RenewalID", billing.NewRenewalID(m.sub.ID, *m.sub.CurrentPeriodEndsAt).String())
 	p.add("product-key", "membership", "isolation-extra")
 	p.add("price-key", "membership-day", "isolation-extra")
-	for _, kind := range []string{"InvoiceID", "CheckoutSessionID", "PaymentMethodID", "PaymentAttemptID", "PSPID", "ProductID", "PriceID", "CreditGrantID", "CreditNoteID", "TaxRateID", "DiscountID", "DiscountCodeID", "CustomerSessionID", "SubscriptionItemID", "UsageBackfillID"} {
+	for _, kind := range []string{"InvoiceID", "CheckoutSessionID", "PaymentMethodID", "PaymentAttemptID", "PSPID", "ProductID", "PriceID", "CreditGrantID", "CreditNoteID", "TaxRateID", "DiscountID", "DiscountCodeID", "CustomerSessionID", "SubscriptionItemID", "UsageBackfillID", "AddressID"} {
 		require.NotEmpty(t, p[kind], "alpha has a %s", kind)
 	}
 	require.Len(t, p["InvoiceID"], 2, "the membership's paid invoice and an open one")
@@ -668,6 +675,14 @@ func TestIsolationSweeps(t *testing.T) {
 		draft := setDraftLine(t, a, a.aliceToken, extra.ID, nil)
 		status, raw = a.request(t, http.MethodPut, "/v1/me/low-balance-lines/"+walletUnit, a.aliceToken, billing.SetLowBalanceLineParams{Amount: ptr(decCredits(5_000_000))})
 		require.Equal(t, http.StatusOK, status, string(raw))
+		status, raw = a.request(t, http.MethodPost, "/v1/me/addresses", a.aliceToken, billing.CreateCustomerAddressParams{
+			Label:         ptr("Home"),
+			RecipientName: "Alice Self",
+			Address:       billing.PostalAddress{Line1: "456 Oak Ave", City: "Austin", State: "TX", PostalCode: "78701", Country: "US"},
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var aliceAddr billing.CustomerAddress
+		require.NoError(t, json.Unmarshal(raw, &aliceAddr))
 
 		mine := party{}
 		mine.add("CustomerID", alice.String())
@@ -680,10 +695,11 @@ func TestIsolationSweeps(t *testing.T) {
 		mine.add("PaymentMethodID", listIDs(t, a, a.aliceToken, "/v1/me/payment-methods")...)
 		mine.add("MandateID", listIDs(t, a, a.aliceToken, "/v1/me/mandates")...)
 		mine.add("PaymentID", listIDs(t, a, a.aliceToken, "/v1/me/payments")...)
+		mine.add("AddressID", aliceAddr.ID.String())
 		mine.add("transaction", p.effects(t)[0].ID)
 		require.Len(t, mine["InvoiceID"], 2, "the membership's paid invoice and an open one")
 		require.Len(t, mine["CheckoutSessionID"], 3, "the membership's completed checkout, an open one and her draft")
-		for _, kind := range []string{"PaymentMethodID", "MandateID", "PaymentID"} {
+		for _, kind := range []string{"PaymentMethodID", "MandateID", "PaymentID", "AddressID"} {
 			require.NotEmpty(t, mine[kind], "alice has a %s", kind)
 		}
 
@@ -774,6 +790,21 @@ func TestIsolationSweeps(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, granted, check.Entitlements["isolation-pass:owned"])
 		}
+		// Saved addresses: alpha's saved address and default pointer never leak into beta.
+		alphaAddr, err := w.alpha.Customers().CreateAddress(ctx, customer, billing.CreateCustomerAddressParams{
+			Label:         ptr("Alpha Home"),
+			RecipientName: "Shared Customer",
+			Address:       billing.PostalAddress{Line1: "100 Alpha Way", Country: "US"},
+		})
+		require.NoError(t, err)
+		betaList := make([]billing.CustomerAddress, 0)
+		for addr, err := range w.beta.Customers().ListAddresses(ctx, customer) {
+			require.NoError(t, err)
+			betaList = append(betaList, addr)
+		}
+		require.Empty(t, betaList, "beta sees none of alpha's saved addresses")
+		_, err = w.beta.Customers().GetAddress(ctx, customer, alphaAddr.ID)
+		require.ErrorIs(t, err, billing.ErrNotFound, "beta cannot read alpha's address by id")
 	})
 }
 

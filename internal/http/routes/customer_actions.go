@@ -30,6 +30,12 @@ var mappedCustomerOperations = []struct {
 	{"POST /v1/me/invoices/{id}/confirm", true},
 	{"GET /v1/me/mandates", false},
 	{"POST /v1/me/mandates/{id}/revoke", true},
+	{"GET /v1/me/addresses", false},
+	{"POST /v1/me/addresses", true},
+	{"GET /v1/me/addresses/{id}", false},
+	{"PATCH /v1/me/addresses/{id}", true},
+	{"DELETE /v1/me/addresses/{id}", true},
+	{"POST /v1/me/addresses/{id}/default", true},
 }
 
 func mappedCustomerOperation(key string) (sensitive, allowed bool) {

@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (256), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (268), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -80,6 +80,12 @@ A customer acting on its own account.
 | DELETE | `/v1/me/subscriptions/{id}/items/{item_id}` | customer | — | — | 200 `SubscriptionItemChange` | `Idempotency-Key` |
 | GET | `/v1/me/access-tenure` | customer | — | — | 200 `AccessTenure` |  |
 | GET | `/v1/me/entitlements` | customer | — | — | 200 `ListPage<CustomerEntitlement>` |  |
+| GET | `/v1/me/addresses` | customer | — | — | 200 `CustomerAddressList` |  |
+| POST | `/v1/me/addresses` | customer | — | `CreateCustomerAddressParams` | 201 `CustomerAddress` |  |
+| GET | `/v1/me/addresses/{id}` | customer | — | — | 200 `CustomerAddress` |  |
+| PATCH | `/v1/me/addresses/{id}` | customer | — | `UpdateCustomerAddressParams` | 200 `CustomerAddress` |  |
+| DELETE | `/v1/me/addresses/{id}` | customer | — | — | 200 `DeleteResult` |  |
+| POST | `/v1/me/addresses/{id}/default` | customer | — | — | 200 `CustomerAddress` |  |
 | GET | `/v1/me` | customer | — | — | 200 `CustomerAccount` |  |
 | PUT | `/v1/me/low-balance-lines/{currency}` | customer | — | `SetLowBalanceLineParams` | 200 `EffectiveLowBalanceLine` |  |
 | GET | `/v1/me/credit-transactions` | customer | — | — | 200 `ListPage<CreditTransaction>` |  |
@@ -142,6 +148,12 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | POST | `/v1/customers/batch` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `EnsureCustomersParams` | 200 `EnsureCustomersResult` |  |
 | DELETE | `/v1/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
 | GET | `/v1/shared-cards` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<SharedCard>` |  |
+| GET | `/v1/customers/{customer_id}/addresses` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CustomerAddressList` |  |
+| POST | `/v1/customers/{customer_id}/addresses` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerAddressParams` | 201 `CustomerAddress` |  |
+| GET | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CustomerAddress` |  |
+| PATCH | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `UpdateCustomerAddressParams` | 200 `CustomerAddress` |  |
+| DELETE | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
+| POST | `/v1/customers/{customer_id}/addresses/{address_id}/default` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `CustomerAddress` |  |
 | POST | `/v1/customer-sessions` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerSessionParams` | 201 `CustomerSession` |  |
 | DELETE | `/v1/customer-sessions/{id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
 | POST | `/v1/credit-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCreditGrantParams` | 201 `CreditGrant`<br>200 `CreditGrant` | limit `grant` |

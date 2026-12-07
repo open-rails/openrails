@@ -85,6 +85,9 @@ const (
 	CodeTaxAddressRequired   ErrorCode = "tax_address_required"
 	CodeTaxCalculationFailed ErrorCode = "tax_calculation_failed"
 	CodeTaxRateConflict      ErrorCode = "tax_rate_conflict"
+	// Customer saved addresses.
+	CodeAddressNotFound      ErrorCode = "address_not_found"
+	CodeAddressLimitExceeded ErrorCode = "address_limit_exceeded"
 )
 
 // Refusals of buying a product again while a canceled subscription to it is
@@ -576,6 +579,10 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeTaxAddressRequired, 400, invalid, "A tax address is required by the merchant's tax settings before pricing or freezing this checkout."},
 	{CodeTaxCalculationFailed, 503, fault, "External tax calculation failed and the merchant's tax fallback policy is fail_closed."},
 	{CodeTaxRateConflict, 409, invalid, "An active manual tax rate already exists for this country, state, postal code prefix, and tax type."},
+
+	// Customer saved addresses.
+	{CodeAddressNotFound, 404, invalid, "No saved address with that id exists for this customer."},
+	{CodeAddressLimitExceeded, 409, invalid, "The customer has reached the maximum number of saved addresses."},
 
 	// Customer links (openrails.app).
 }

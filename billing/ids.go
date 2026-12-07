@@ -51,6 +51,8 @@ type (
 	// TaxRateID names one manual tax rate; InvoiceTaxLineID one immutable invoice tax line.
 	TaxRateID        uuid.UUID
 	InvoiceTaxLineID uuid.UUID
+	// AddressID names one saved customer postal/shipping address.
+	AddressID uuid.UUID
 )
 
 const (
@@ -75,6 +77,7 @@ const (
 	creditNoteLineIDPrefix       = "cnl_"
 	taxRateIDPrefix              = "txr_"
 	invoiceTaxLineIDPrefix       = "itl_"
+	addressIDPrefix              = "adr_"
 )
 
 // MerchantID is the merchant's own UUID (billing.merchants.id, never an
@@ -178,6 +181,10 @@ func ParseInvoiceTaxLineID(s string) (InvoiceTaxLineID, error) {
 	u, err := parsePrefixedID("invoice tax line", invoiceTaxLineIDPrefix, s)
 	return InvoiceTaxLineID(u), err
 }
+func ParseAddressID(s string) (AddressID, error) {
+	u, err := parsePrefixedID("address", addressIDPrefix, s)
+	return AddressID(u), err
+}
 
 // ParseCustomerID reads the plain UUID spelling of a customer id.
 func ParseCustomerID(s string) (CustomerID, error) {
@@ -206,6 +213,7 @@ func (id CreditNoteID) UUID() uuid.UUID           { return uuid.UUID(id) }
 func (id CreditNoteLineID) UUID() uuid.UUID       { return uuid.UUID(id) }
 func (id TaxRateID) UUID() uuid.UUID              { return uuid.UUID(id) }
 func (id InvoiceTaxLineID) UUID() uuid.UUID       { return uuid.UUID(id) }
+func (id AddressID) UUID() uuid.UUID              { return uuid.UUID(id) }
 
 func (id CustomerID) IsZero() bool             { return uuid.UUID(id) == uuid.Nil }
 func (id ProductID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
@@ -228,6 +236,7 @@ func (id CreditNoteID) IsZero() bool           { return uuid.UUID(id) == uuid.Ni
 func (id CreditNoteLineID) IsZero() bool       { return uuid.UUID(id) == uuid.Nil }
 func (id TaxRateID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
 func (id InvoiceTaxLineID) IsZero() bool       { return uuid.UUID(id) == uuid.Nil }
+func (id AddressID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
 
 // String is the wire spelling; the zero id is "".
 func (id CustomerID) String() string { return formatPrefixedID("", uuid.UUID(id)) }
@@ -279,6 +288,9 @@ func (id TaxRateID) String() string {
 func (id InvoiceTaxLineID) String() string {
 	return formatPrefixedID(invoiceTaxLineIDPrefix, uuid.UUID(id))
 }
+func (id AddressID) String() string {
+	return formatPrefixedID(addressIDPrefix, uuid.UUID(id))
+}
 
 func (id CustomerID) MarshalText() ([]byte, error)             { return []byte(id.String()), nil }
 func (id ProductID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
@@ -301,6 +313,7 @@ func (id CreditNoteID) MarshalText() ([]byte, error)           { return []byte(i
 func (id CreditNoteLineID) MarshalText() ([]byte, error)       { return []byte(id.String()), nil }
 func (id TaxRateID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
 func (id InvoiceTaxLineID) MarshalText() ([]byte, error)       { return []byte(id.String()), nil }
+func (id AddressID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
 
 func (id *CustomerID) UnmarshalText(text []byte) error {
 	parsed, err := ParseCustomerID(string(text))
@@ -405,6 +418,11 @@ func (id *TaxRateID) UnmarshalText(text []byte) error {
 }
 func (id *InvoiceTaxLineID) UnmarshalText(text []byte) error {
 	parsed, err := ParseInvoiceTaxLineID(string(text))
+	*id = parsed
+	return err
+}
+func (id *AddressID) UnmarshalText(text []byte) error {
+	parsed, err := ParseAddressID(string(text))
 	*id = parsed
 	return err
 }

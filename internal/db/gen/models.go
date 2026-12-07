@@ -455,6 +455,25 @@ type BillingCustomer struct {
 	TaxIDValue *string
 	// Customer tax exemption posture: none (standard taxation), exempt (0 tax), or reverse (reverse-charge 0 tax).
 	TaxExempt string
+	// Customer's default saved address in billing.customer_addresses; cleared on address delete or customer erasure.
+	DefaultAddressID *uuid.UUID
+}
+
+// Merchant-scoped saved postal/shipping addresses for a customer; deleted on customer erasure.
+type BillingCustomerAddress struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	// Optional short label chosen by the customer or merchant (e.g. Home, Office).
+	Label *string
+	// Full name of the recipient at this address.
+	RecipientName string
+	// Optional contact phone number for delivery or billing inquiries.
+	Phone *string
+	// Structured postal address JSON object (line1, optional line2, city, state, postal_code, ISO 3166-1 alpha-2 country); non-empty strings only.
+	Address   []byte
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // A customer's own amount on one of the merchant's limits (merchant configuration limits), in native units of the limit's form: micro-units of its meter's unit, or its currency's. A limit the merchant no longer declares holds nothing back.
