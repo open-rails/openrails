@@ -1,5 +1,5 @@
 import { AdminMessage, useAdminUI } from "#orba/ui-context"
-import { useAdminServices } from "#orba/context"
+import { useAdminContext, useAdminServices } from "#orba/context"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   Alert01Icon,
@@ -25,8 +25,11 @@ const BELL_ITEMS = 10
 
 /** The incidents bell, for the host shell's top bar. */
 export function BillingNotifications() {
+  const { activeMerchant } = useAdminContext()
   const merchantConfig = useMerchantConfig()
-  return merchantConfig ? <NotificationBell /> : null
+  return merchantConfig ? (
+    <NotificationBell key={activeMerchant.id || activeMerchant.slug} />
+  ) : null
 }
 
 // The bell is the open incidents that need a person, neither acknowledged nor
@@ -56,13 +59,22 @@ export function NotificationBell() {
       }),
     [queryClient, queryKeys]
   )
-  // The page it mounted on read it already.
+  const rereadRef = React.useRef(reread)
+  React.useEffect(() => {
+    rereadRef.current = reread
+  }, [reread])
+  // The page it mounted on read it already. Defer navigation refreshes briefly
+  // so the target page's own requests win the initial paint/network slot and
+  // rapid multi-click navigation coalesces into one background refresh.
   const read = React.useRef(pathname)
   React.useEffect(() => {
     if (read.current === pathname) return
-    read.current = pathname
-    reread()
-  }, [pathname, reread])
+    const timer = window.setTimeout(() => {
+      read.current = pathname
+      rereadRef.current()
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [pathname])
   const items = incidents.slice(0, BELL_ITEMS)
   if (!merchantConfig) return null
 

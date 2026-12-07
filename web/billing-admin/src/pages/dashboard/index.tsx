@@ -50,18 +50,24 @@ import { PaymentSetup } from "./payment-setup"
 const COLS = 12
 const ROW_HEIGHT = 56
 
-// useMeasuredWidth tracks the live content width of the grid container; the
-// ResizeObserver fires on observe and on every resize, so the grid rescales
-// with the container instead of trusting a one-shot measurement.
+const useIsomorphicLayoutEffect =
+  typeof window === "undefined" ? React.useEffect : React.useLayoutEffect
+
+// useMeasuredWidth tracks the live content width of the grid container;
+// measuring synchronously in useLayoutEffect before paint eliminates the
+// blank initial frame, and ResizeObserver rescales on subsequent resizes.
 function useMeasuredWidth() {
   // Callback ref: the grid container mounts after loading returns early, so
   // a one-shot ref effect would observe null and never re-attach.
   const [el, setEl] = React.useState<HTMLDivElement | null>(null)
   const [width, setWidth] = React.useState(0)
-  React.useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!el) return
+    const measured = Math.round(el.getBoundingClientRect().width)
+    if (measured > 0) setWidth((prev) => (prev === measured ? prev : measured))
     const observer = new ResizeObserver((entries) => {
-      setWidth(Math.round(entries[0].contentRect.width))
+      const next = Math.round(entries[0].contentRect.width)
+      setWidth((prev) => (prev === next ? prev : next))
     })
     observer.observe(el)
     return () => observer.disconnect()

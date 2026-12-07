@@ -108,6 +108,46 @@ before(async () => {
         configureServer(viteServer) {
           viteServer.middlewares.use(async (req, res, next) => {
             const url = req.url ?? ""
+            if (url === "/__perf-harness") {
+              const perfHtml = `<!doctype html>
+<html>
+  <head><meta charset="utf-8" /></head>
+  <body>
+    <div id="root" style="width: 1200px"></div>
+    <script type="module">
+      import React from "react"
+      import { createRoot } from "react-dom/client"
+      import { flushSync } from "react-dom"
+      import { QueryClient } from "@tanstack/react-query"
+      import { AdminRouter, Link } from "/src/router.tsx"
+      import { BillingAdminProvider, PageBoundary } from "/src/billing-admin.tsx"
+      import { DashboardPage } from "/src/pages/dashboard/index.tsx"
+      import { useAdminServices } from "/src/context.tsx"
+
+      window.__PERF_MODS__ = {
+        React,
+        createRoot,
+        flushSync,
+        QueryClient,
+        AdminRouter,
+        Link,
+        BillingAdminProvider,
+        PageBoundary,
+        DashboardPage,
+        useAdminServices,
+      }
+    </script>
+  </body>
+</html>`
+              const transformed = await viteServer.transformIndexHtml(
+                url,
+                perfHtml
+              )
+              res.statusCode = 200
+              res.setHeader("Content-Type", "text/html; charset=utf-8")
+              res.end(transformed)
+              return
+            }
             if (
               url === "/admin" ||
               url.startsWith("/admin/") ||
@@ -805,6 +845,467 @@ describe("billing-admin audit browser component regressions", () => {
         )
         .waitFor()
       assert.equal(await page.getByText("Not sent to provider").count(), 0)
+    } finally {
+      await context.close()
+    }
+  })
+
+  it("invokes chunk preloader on Link hover and focus, resets PageBoundary on pathname change without remounting healthy children, and renders Dashboard synchronously on mount when cached", async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+    })
+    const page = await context.newPage()
+    try {
+      await page.goto(`${baseUrl}/__perf-harness`, {
+        waitUntil: "domcontentloaded",
+      })
+      await page.waitForFunction(() => Boolean(window.__PERF_MODS__))
+
+      // 1. Hover/focus preloading on Link invokes the chunk preloader cleanly.
+      await page.evaluate(() => {
+        const { React, createRoot, flushSync, AdminRouter, Link } =
+          window.__PERF_MODS__
+
+        window.__PRELOADED__ = []
+        const root = createRoot(document.getElementById("root"))
+        window.__TEST_ROOT__ = root
+        flushSync(() => {
+          root.render(
+            React.createElement(
+              AdminRouter,
+              {
+                basePath: "/admin/billing",
+                navigation: {
+                  pathname: "/admin/billing",
+                  search: "",
+                  navigate: () => {},
+                },
+                onPreload: (pathname) => window.__PRELOADED__.push(pathname),
+              },
+              React.createElement(
+                "nav",
+                null,
+                React.createElement(
+                  Link,
+                  { to: "/customers?status=active" },
+                  "Customers"
+                ),
+                React.createElement(Link, { to: "/payments" }, "Payments"),
+                React.createElement(
+                  Link,
+                  { to: "https://external.example/docs" },
+                  "Docs"
+                )
+              )
+            )
+          )
+        })
+      })
+
+      await page.getByRole("link", { name: "Customers" }).hover()
+      await page.getByRole("link", { name: "Payments" }).focus()
+      await page.getByRole("link", { name: "Docs" }).hover()
+      const preloaded = await page.evaluate(() => window.__PRELOADED__)
+      assert.deepEqual(preloaded, ["/customers", "/payments"])
+
+      // 2. PageBoundary resets error state on pathname change without remounting
+      //    healthy sibling children across normal route changes.
+      const boundaryResult = await page.evaluate(() => {
+        const { React, flushSync, AdminRouter, PageBoundary } =
+          window.__PERF_MODS__
+
+        let healthyMounts = 0
+        function HealthySibling({ label }) {
+          React.useEffect(() => {
+            healthyMounts += 1
+          }, [])
+          return React.createElement("div", { "data-healthy": label }, label)
+        }
+        function MaybeThrow({ broken }) {
+          if (broken) throw new Error("boom on broken route")
+          return React.createElement("div", { "data-ok": "true" }, "OK")
+        }
+
+        const origConsoleError = console.error
+        console.error = () => {}
+        try {
+          const root = window.__TEST_ROOT__
+          const renderBoundary = (pathname, broken) => {
+            flushSync(() => {
+              root.render(
+                React.createElement(
+                  AdminRouter,
+                  {
+                    basePath: "/admin/billing",
+                    navigation: {
+                      pathname: "/admin/billing" + pathname,
+                      search: "",
+                      navigate: () => {},
+                    },
+                  },
+                  React.createElement(
+                    PageBoundary,
+                    { pathname },
+                    React.createElement(HealthySibling, { label: pathname }),
+                    React.createElement(MaybeThrow, { broken })
+                  )
+                )
+              )
+            })
+          }
+
+          renderBoundary("/customers", false)
+          const mountsAfterFirst = healthyMounts
+          renderBoundary("/subscriptions", false)
+          const mountsAfterHealthyNav = healthyMounts
+
+          renderBoundary("/broken", true)
+          const alertText =
+            document.querySelector('[role="alert"]')?.textContent ?? ""
+
+          renderBoundary("/recovered", false)
+          const recoveredText =
+            document.querySelector('[data-ok="true"]')?.textContent ?? ""
+          const alertAfterRecovery = document.querySelector('[role="alert"]')
+
+          return {
+            mountsAfterFirst,
+            mountsAfterHealthyNav,
+            alertText,
+            recoveredText,
+            hasAlertAfterRecovery: Boolean(alertAfterRecovery),
+          }
+        } finally {
+          console.error = origConsoleError
+        }
+      })
+
+      assert.equal(boundaryResult.mountsAfterFirst, 1)
+      assert.equal(
+        boundaryResult.mountsAfterHealthyNav,
+        1,
+        "PageBoundary must not remount healthy children when pathname changes"
+      )
+      assert.ok(
+        boundaryResult.alertText.includes("This page failed to load."),
+        "PageBoundary must catch render errors"
+      )
+      assert.equal(boundaryResult.recoveredText, "OK")
+      assert.equal(
+        boundaryResult.hasAlertAfterRecovery,
+        false,
+        "PageBoundary must clear error state when pathname changes"
+      )
+
+      // 3. Dashboard renders synchronously on mount when data is cached even
+      //    before any async ResizeObserver callback fires (zero blank frame).
+      const dashboardSync = await page.evaluate(() => {
+        const {
+          React,
+          flushSync,
+          QueryClient,
+          BillingAdminProvider,
+          DashboardPage,
+          useAdminServices,
+        } = window.__PERF_MODS__
+
+        const OriginalResizeObserver = window.ResizeObserver
+        window.ResizeObserver = class NoopResizeObserver {
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        }
+
+        try {
+          const queryClient = new QueryClient({
+            defaultOptions: {
+              queries: { retry: false, staleTime: 60_000, gcTime: 60_000 },
+            },
+          })
+          // Pre-seed dashboard layout and schema in TanStack Query cache so the
+          // component mounts with cached data on the very first render.
+          const cachedDashboard = {
+            is_default: true,
+            profile: {
+              subscriptions: true,
+              card_payments: true,
+              usage: false,
+              credits: false,
+            },
+            widgets: [
+              {
+                id: "heading-overview",
+                title: "Members and revenue",
+                viz: "heading",
+                query: {
+                  measures: ["cash"],
+                  by: [],
+                  grain: "auto",
+                  range: { last: "30d" },
+                },
+                grid: { x: 0, y: 0, w: 12, h: 1 },
+                fixed_range: false,
+              },
+            ],
+          }
+          const origFetch = window.fetch
+          window.fetch = async () =>
+            new Response(JSON.stringify({ data: [], next_cursor: "" }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+
+          const auth = {
+            authFetch: (input, init) => window.fetch(input, init),
+          }
+          const access = {
+            scope_id: "m_1",
+            admin: "update",
+            catalog: "update",
+            merchant_config: "update",
+            pending_actions: "update",
+            deployment_incidents: "none",
+            metrics: true,
+          }
+          const root = window.__TEST_ROOT__
+
+          // Seed the exact namespaced dashboard & schema query keys, then mount
+          // DashboardPage synchronously and check for immediate widget paint.
+          function SeedAndMount() {
+            const { adminQueries } = useAdminServices()
+            const [ready, setReady] = React.useState(false)
+            React.useLayoutEffect(() => {
+              queryClient.setQueryData(
+                adminQueries.dashboard().queryKey,
+                cachedDashboard
+              )
+              queryClient.setQueryData(adminQueries.metricsSchema().queryKey, {
+                measures: [],
+                dimensions: [],
+              })
+              queryClient.setQueryData(adminQueries.psps().queryKey, {
+                data: [
+                  {
+                    id: "psp_1",
+                    key: "stripe",
+                    rail: "stripe",
+                    environment: "live",
+                    active: true,
+                    archived: false,
+                    takes_new_payments: true,
+                  },
+                ],
+                next_cursor: "",
+              })
+              setReady(true)
+            }, [adminQueries])
+            return ready ? React.createElement(DashboardPage) : null
+          }
+
+          flushSync(() => {
+            root.render(
+              React.createElement(
+                BillingAdminProvider,
+                {
+                  baseUrl: window.location.origin + "/v1",
+                  auth,
+                  merchant: { id: "m_1", slug: "acme", display_name: "Acme" },
+                  basePath: "/admin/billing",
+                  navigation: {
+                    pathname: "/admin/billing",
+                    search: "",
+                    navigate: () => {},
+                  },
+                  access,
+                  queryClient,
+                },
+                React.createElement(SeedAndMount)
+              )
+            )
+          })
+
+          const headingRendered = Boolean(
+            document.querySelector('[data-widget="heading-overview"]')
+          )
+          const containerWidth = Math.round(
+            document
+              .querySelector(".min-h-0.w-full")
+              ?.getBoundingClientRect().width ?? 0
+          )
+          queryClient.clear()
+          window.fetch = origFetch
+          return { headingRendered, containerWidth }
+        } finally {
+          window.ResizeObserver = OriginalResizeObserver
+        }
+      })
+
+      assert.ok(
+        dashboardSync.containerWidth > 0,
+        "test container must have non-zero width"
+      )
+      assert.equal(
+        dashboardSync.headingRendered,
+        true,
+        "Dashboard must render widgets synchronously on mount via useLayoutEffect without waiting for ResizeObserver"
+      )
+    } finally {
+      await context.close()
+    }
+  })
+
+  it("preloads sidebar route chunks on hover in AdminShell and refreshes NotificationBell in the background on navigation without flashing Loading", async () => {
+    let bellReads = 0
+    const { context, page } = await openHarness("/admin/billing/customers", {
+      handlers: {
+        "GET /incidents": async (route, _req, url) => {
+          if (
+            url.searchParams.get("needs_person") === "true" &&
+            url.searchParams.get("acknowledged") === "false"
+          ) {
+            bellReads += 1
+            await route.fulfill({
+              json: {
+                data: [
+                  {
+                    id: "inc_1",
+                    label: "Webhook failing",
+                    severity: "high",
+                    open_items: 1,
+                    opened_at: "2026-06-01T10:00:00Z",
+                    action: "Check endpoint",
+                  },
+                ],
+                next_cursor: "",
+              },
+            })
+            return
+          }
+          await route.fulfill({ json: { data: [], next_cursor: "" } })
+        },
+      },
+    })
+    try {
+      const bell = page.getByRole("button", { name: "Notifications" })
+      await bell.getByText("1").waitFor()
+      const readsBeforeNav = bellReads
+      assert.ok(readsBeforeNav >= 1)
+
+      const requestedChunks = []
+      page.on("request", (req) => {
+        if (req.url().includes("/src/pages/")) requestedChunks.push(req.url())
+      })
+
+      // Hovering a sidebar link not in idle warm-up preloads its page module
+      // before clicking.
+      await page
+        .getByRole("link", { name: "Provider imports", exact: true })
+        .hover()
+      await page.waitForTimeout(150)
+      assert.ok(
+        requestedChunks.some((u) => u.includes("/src/pages/imports")),
+        `expected hover to preload imports chunk, saw: ${requestedChunks.join(", ")}`
+      )
+
+      // Navigating triggers background bell refresh while keeping cached badge visible.
+      await page.getByRole("link", { name: "Settings", exact: true }).click()
+      await page.waitForURL(/\/admin\/billing\/settings$/)
+      assert.equal((await bell.textContent())?.trim(), "1")
+      await page.waitForTimeout(300)
+      assert.ok(
+        bellReads > readsBeforeNav,
+        "expected NotificationBell to refresh in background after navigation"
+      )
+    } finally {
+      await context.close()
+    }
+  })
+
+  it("resets detail page local state on entity-to-entity navigation while keeping it mounted across query-string changes", async () => {
+    const makeIncident = (id, label) => ({
+      id,
+      kind: "webhook_refused",
+      label,
+      severity: "high",
+      status: "open",
+      needs_person: true,
+      open_items: 1,
+      items_dropped: 0,
+      opened_at: "2026-06-01T10:00:00Z",
+      last_seen_at: "2026-06-01T10:05:00Z",
+      fix: "Check webhook configuration",
+      actions: [],
+    })
+
+    const { context, page } = await openHarness(
+      "/admin/billing/ops/incidents/inc_1",
+      {
+        handlers: {
+          "GET /incidents/inc_1": async (route) => {
+            await route.fulfill({ json: makeIncident("inc_1", "Incident One") })
+          },
+          "GET /incidents/inc_2": async (route) => {
+            await route.fulfill({ json: makeIncident("inc_2", "Incident Two") })
+          },
+          "GET /incidents/inc_1/items": async (route) => {
+            await route.fulfill({ json: { data: [], next_cursor: "" } })
+          },
+          "GET /incidents/inc_2/items": async (route) => {
+            await route.fulfill({ json: { data: [], next_cursor: "" } })
+          },
+        },
+      }
+    )
+
+    try {
+      await page.getByRole("heading", { level: 1, name: "Incident One" }).waitFor()
+      await page
+        .getByTestId("incident-controls")
+        .getByRole("button", { name: "Resolve" })
+        .click()
+      const dialog = page.getByRole("dialog")
+      await dialog.waitFor()
+      await dialog.getByRole("textbox").fill("Draft note for inc_1")
+
+      // Changing only query params keeps the current page mounted with its local state.
+      await page.evaluate(() => {
+        window.history.pushState(
+          null,
+          "",
+          "/admin/billing/ops/incidents/inc_1?view=all"
+        )
+        window.dispatchEvent(new PopStateEvent("popstate"))
+      })
+      await page.waitForFunction(
+        () => new URL(window.location.href).searchParams.get("view") === "all"
+      )
+      assert.equal(await dialog.count(), 1)
+      assert.equal(
+        await dialog.getByRole("textbox").inputValue(),
+        "Draft note for inc_1"
+      )
+
+      // Navigating to another entity on the same detail route resets local component state.
+      await page.evaluate(() => {
+        window.history.pushState(null, "", "/admin/billing/ops/incidents/inc_2")
+        window.dispatchEvent(new PopStateEvent("popstate"))
+      })
+      await page.getByRole("heading", { level: 1, name: "Incident Two" }).waitFor()
+      assert.equal(
+        await page.getByRole("dialog").count(),
+        0,
+        "Resolve dialog must close when navigating from inc_1 to inc_2"
+      )
+      await page
+        .getByTestId("incident-controls")
+        .getByRole("button", { name: "Resolve" })
+        .click()
+      await dialog.waitFor()
+      assert.equal(
+        await dialog.getByRole("textbox").inputValue(),
+        "",
+        "Resolve form state must reset cleanly for inc_2"
+      )
     } finally {
       await context.close()
     }

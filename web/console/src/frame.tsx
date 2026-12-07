@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { useMemo, type ReactNode } from "react"
+import { startTransition, useMemo, type ReactNode } from "react"
 import { useLocation, useNavigate } from "react-router-dom"
 import {
   AdminShell,
@@ -23,8 +23,10 @@ export function useShellNavigation(): BillingAdminNavigation {
       search: location.search,
       navigate(to: string, options?: { replace?: boolean }) {
         const path = to.slice("/admin".length) || "/"
-        if (options?.replace) redirect(path)
-        else void navigate(path)
+        startTransition(() => {
+          if (options?.replace) redirect(path)
+          else void navigate(path)
+        })
       },
     }),
     [location.pathname, location.search, navigate, redirect]

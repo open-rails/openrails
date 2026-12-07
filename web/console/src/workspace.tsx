@@ -1,4 +1,12 @@
-import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react"
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react"
 import { Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom"
 import { AuthUiProvider } from "@openrails/auth-ui/provider"
 import { useGroupAdminAccess } from "@openrails/auth-ui/admin"
@@ -222,8 +230,9 @@ function Workspace({
         ]
       : [],
   }
+  const authUiAppearance = useMemo(() => ({ theme }), [theme])
   const pages = (
-    <AuthUiProvider appearance={{ theme }}>
+    <AuthUiProvider appearance={authUiAppearance}>
       {alert}
       <Suspense fallback={<PageLoading />}>
         <Routes>

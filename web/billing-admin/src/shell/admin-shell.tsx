@@ -1,6 +1,9 @@
 import {
   forwardRef,
+  startTransition,
+  useContext,
   useState,
+  type ComponentProps,
   type CSSProperties,
   type MouseEvent,
   type ReactNode,
@@ -13,6 +16,8 @@ import {
 } from "@hugeicons/core-free-icons"
 
 import { appearanceStyle, type BillingAppearance } from "@openrails/billing-ui/react"
+import { AdminContext } from "../context"
+import { preloadAdminPage, toAdminRelativePath } from "../routes"
 import { AdminMessage, PortalContext, useAdminUI } from "../ui-context"
 import { useAdminTheme } from "../theme"
 import type { BillingAdminMerchant, BillingAdminNavigation } from "../types"
@@ -219,21 +224,51 @@ function activeHref(sections: AdminNavSection[], pathname: string) {
 
 const ShellLink = forwardRef<
   HTMLAnchorElement,
-  {
+  Omit<ComponentProps<"a">, "href"> & {
     href: string
     navigation: BillingAdminNavigation
-    children: ReactNode
-    className?: string
   }
->(function ShellLink({ href, navigation, children, ...props }, ref) {
+>(function ShellLink(
+  { href, navigation, onClick, onMouseEnter, onFocus, children, ...props },
+  ref
+) {
+  const admin = useContext(AdminContext)
+  const preload = () => {
+    if (!admin) return
+    const target = toAdminRelativePath(href, admin.basePath)
+    if (target) preloadAdminPage(target)
+  }
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0)
+    onClick?.(event)
+    if (
+      event.defaultPrevented ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button !== 0
+    )
       return
     event.preventDefault()
-    navigation.navigate(href)
+    startTransition(() => {
+      navigation.navigate(href)
+    })
   }
   return (
-    <a ref={ref} href={href} onClick={open} {...props}>
+    <a
+      ref={ref}
+      href={href}
+      {...props}
+      onClick={open}
+      onMouseEnter={(event) => {
+        onMouseEnter?.(event)
+        preload()
+      }}
+      onFocus={(event) => {
+        onFocus?.(event)
+        preload()
+      }}
+    >
       {children}
     </a>
   )

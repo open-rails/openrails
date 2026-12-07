@@ -1,11 +1,11 @@
 import {
   createContext,
+  startTransition,
   useCallback,
   useContext,
   useEffect,
   useMemo,
   useState,
-  useSyncExternalStore,
   type ComponentProps,
   type ReactNode,
 } from "react"
@@ -17,27 +17,43 @@ interface RouterValue {
   location: Location
   href(to: string): string
   navigate(to: string | number, options?: NavigateOptions): void
+  preload(to: string): void
   // leave opens the host's page at href, outside basePath.
   leave(href: string): void
   params: Record<string, string>
 }
 const Context = createContext<RouterValue | null>(null)
-const subscribe = (notify: () => void) => {
-  window.addEventListener("popstate", notify)
-  return () => window.removeEventListener("popstate", notify)
-}
-const snapshot = () => window.location.pathname + window.location.search
+const snapshot = () =>
+  typeof window === "undefined"
+    ? "/"
+    : window.location.pathname + window.location.search
 
 export function AdminRouter({
   basePath = "/",
   navigation,
+  onPreload,
   children,
 }: {
   basePath?: string
   navigation?: BillingAdminNavigation
+  onPreload?: (pathname: string) => void
   children: ReactNode
 }) {
-  const current = useSyncExternalStore(subscribe, snapshot, () => basePath)
+  const [current, setCurrent] = useState(() =>
+    typeof window === "undefined" ? basePath : snapshot()
+  )
+  useEffect(() => {
+    if (navigation) return
+    const sync = () => {
+      const next = snapshot()
+      startTransition(() => {
+        setCurrent((prev) => (prev === next ? prev : next))
+      })
+    }
+    sync()
+    window.addEventListener("popstate", sync)
+    return () => window.removeEventListener("popstate", sync)
+  }, [navigation])
   const base = basePath.replace(/\/$/, "")
   const fallback = new URL(current, "http://billing.local")
   const pathname = navigation?.pathname ?? fallback.pathname
@@ -58,6 +74,14 @@ export function AdminRouter({
     },
     [base, relative, search]
   )
+  const preload = useCallback(
+    (to: string) => {
+      if (!onPreload || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(to)) return
+      const resolved = new URL(to, "http://billing.local" + relative + search)
+      onPreload(resolved.pathname)
+    },
+    [onPreload, relative, search]
+  )
   const navigate = useCallback(
     (to: string | number, options: NavigateOptions = {}) => {
       if (typeof to === "number") {
@@ -69,16 +93,19 @@ export function AdminRouter({
         window.location.assign(target)
         return
       }
-      setLast({ target, state: options.state })
-      if (navigation) navigation.navigate(target, { replace: options.replace })
-      else {
-        window.history[options.replace ? "replaceState" : "pushState"](
-          options.state ?? null,
-          "",
-          target
-        )
-        window.dispatchEvent(new PopStateEvent("popstate"))
-      }
+      startTransition(() => {
+        setLast({ target, state: options.state })
+        if (navigation)
+          navigation.navigate(target, { replace: options.replace })
+        else {
+          window.history[options.replace ? "replaceState" : "pushState"](
+            options.state ?? null,
+            "",
+            target
+          )
+          window.dispatchEvent(new PopStateEvent("popstate"))
+        }
+      })
     },
     [href, navigation]
   )
@@ -89,17 +116,20 @@ export function AdminRouter({
         search,
         state:
           (last?.target === pathname + search ? last.state : undefined) ??
-          (!navigation ? window.history.state : null),
+          (!navigation && typeof window !== "undefined"
+            ? window.history.state
+            : null),
       },
       href,
       navigate,
+      preload,
       leave: (target: string) =>
         navigation
-          ? navigation.navigate(target)
+          ? startTransition(() => navigation.navigate(target))
           : window.location.assign(target),
       params: {},
     }),
-    [relative, pathname, search, href, navigate, navigation, last]
+    [relative, pathname, search, href, navigate, preload, navigation, last]
   )
   return <Context.Provider value={value}>{children}</Context.Provider>
 }
@@ -133,13 +163,23 @@ export function useSearchParams() {
 export function Link({
   to,
   onClick,
+  onMouseEnter,
+  onFocus,
   ...props
 }: Omit<ComponentProps<"a">, "href"> & { to: string }) {
-  const { href, navigate } = useRouter()
+  const { href, navigate, preload } = useRouter()
   return (
     <a
       {...props}
       href={href(to)}
+      onMouseEnter={(event) => {
+        onMouseEnter?.(event)
+        preload(to)
+      }}
+      onFocus={(event) => {
+        onFocus?.(event)
+        preload(to)
+      }}
       onClick={(event) => {
         onClick?.(event)
         if (

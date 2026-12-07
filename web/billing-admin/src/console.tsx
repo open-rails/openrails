@@ -1,7 +1,8 @@
 import {
+  startTransition,
   useEffect,
   useMemo,
-  useSyncExternalStore,
+  useState,
   type ReactNode,
 } from "react"
 import type { QueryClient } from "@tanstack/react-query"
@@ -38,11 +39,6 @@ import type {
   BillingAdminSettingsTab,
 } from "./types"
 
-const subscribeHistory = (notify: () => void) => {
-  window.addEventListener("popstate", notify)
-  return () => window.removeEventListener("popstate", notify)
-}
-
 const getHistoryLocation = () =>
   typeof window === "undefined"
     ? "/"
@@ -54,11 +50,18 @@ const getHistoryLocation = () =>
  * `AdminConsole` when `navigation` is omitted).
  */
 export function useHistoryNavigation(): BillingAdminNavigation {
-  const location = useSyncExternalStore(
-    subscribeHistory,
-    getHistoryLocation,
-    () => "/"
-  )
+  const [location, setLocation] = useState(getHistoryLocation)
+  useEffect(() => {
+    const sync = () => {
+      const next = getHistoryLocation()
+      startTransition(() => {
+        setLocation((prev) => (prev === next ? prev : next))
+      })
+    }
+    sync()
+    window.addEventListener("popstate", sync)
+    return () => window.removeEventListener("popstate", sync)
+  }, [])
   return useMemo<BillingAdminNavigation>(() => {
     const origin =
       typeof window === "undefined" ? "http://localhost" : window.location.origin

@@ -49,6 +49,11 @@ export async function collectPages<T>(
 
 // BELL_PAGE is how many incidents the bell reads.
 const BELL_PAGE = 100
+// Slow-changing reference and configuration data: mutations invalidate these
+// query keys explicitly, so longer staleTime avoids redundant refetches on
+// every route transition.
+const CATALOG_STALE_MS = 2 * 60_000
+const CONFIG_STALE_MS = 5 * 60_000
 
 type MerchantRoot = readonly string[]
 
@@ -420,6 +425,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
               listProducts(PAGE_MAX, cursor, undefined, signal),
             signal
           ),
+        staleTime: CATALOG_STALE_MS,
         meta: queryErrorMeta(options.errorAction),
       }),
     prices: (
@@ -456,12 +462,14 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
               listPrices(PAGE_MAX, cursor, options.productId, signal),
             signal
           ),
+        staleTime: CATALOG_STALE_MS,
         meta: queryErrorMeta(options.errorAction),
       }),
     units: () =>
       queryOptions({
         queryKey: [...queryKeys.catalog(), "units"],
         queryFn: ({ signal }) => listUnits(signal).then((page) => page.data),
+        staleTime: CATALOG_STALE_MS,
         meta: { errorAction: "Load the merchant's units" },
       }),
     catalogDocument: () =>
@@ -534,6 +542,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
             (cursor, signal) => listUsageMeters(PAGE_MAX, cursor, signal),
             signal
           ),
+        staleTime: CATALOG_STALE_MS,
         meta: { errorAction: "Load usage meters" },
       }),
     usageMeter: (key: string) =>
@@ -622,12 +631,14 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
       queryOptions({
         queryKey: queryKeys.settings(),
         queryFn: ({ signal }) => getMerchantConfiguration(signal),
+        staleTime: CONFIG_STALE_MS,
         meta: queryErrorMeta(errorAction),
       }),
     merchantControls: () =>
       queryOptions({
         queryKey: [...queryKeys.settings(), "controls"],
         queryFn: ({ signal }) => getMerchantControls(signal),
+        staleTime: CONFIG_STALE_MS,
         meta: { errorAction: "Load the merchant's controls" },
       }),
     connections: () =>
@@ -641,12 +652,14 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
       queryOptions({
         queryKey: [...queryKeys.settings(), "psps"],
         queryFn: ({ signal }) => listPSPs(signal),
+        staleTime: CONFIG_STALE_MS,
         meta: { errorAction: "Load PSPs" },
       }),
     cardVaults: () =>
       queryOptions({
         queryKey: [...queryKeys.settings(), "card-vaults"],
         queryFn: ({ signal }) => listCardVaults(signal),
+        staleTime: CONFIG_STALE_MS,
         meta: { errorAction: "Load card vaults" },
       }),
     rails: () =>
@@ -674,6 +687,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
       queryOptions({
         queryKey: queryKeys.dashboard(),
         queryFn: ({ signal }) => getDashboard(signal),
+        staleTime: CONFIG_STALE_MS,
         meta: { errorAction: "Load dashboard" },
       }),
     // The registry changes only with a deployment.
@@ -716,6 +730,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
       queryOptions({
         queryKey: [...queryKeys.dashboard(), "dispute-programs", at ?? "now"],
         queryFn: ({ signal }) => listDisputePrograms(at, signal),
+        staleTime: CATALOG_STALE_MS,
         meta: { errorAction: "Load dispute programs" },
       }),
     // The bell is the open incidents that need a person, neither
@@ -732,6 +747,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
             signal
           ),
         enabled,
+        staleTime: 60_000,
         retry: false,
       }),
     discounts: (
