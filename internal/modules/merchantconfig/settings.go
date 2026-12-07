@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -244,6 +245,79 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 				cfg.Tax.DefaultTaxCode = *code
 			}
 		}
+	}
+	cfg.Shipping = shipping.DefaultSettings()
+	if in.Shipping != nil {
+		mode := billing.ShippingMode(strings.ToLower(strings.TrimSpace(string(in.Shipping.Mode))))
+		if mode != "" {
+			if !mode.Valid() {
+				return Settings{}, fmt.Errorf("shipping.mode must be %q, %q, or %q", billing.ShippingModeNone, billing.ShippingModeManual, billing.ShippingModeExternal)
+			}
+			cfg.Shipping.Mode = mode
+		}
+		fallback := billing.ShippingFallback(strings.ToLower(strings.TrimSpace(string(in.Shipping.FallbackOnError))))
+		if fallback != "" {
+			if !fallback.Valid() {
+				return Settings{}, fmt.Errorf("shipping.fallback_on_error must be %q or %q", billing.ShippingFallbackFailClosed, billing.ShippingFallbackManual)
+			}
+			cfg.Shipping.FallbackOnError = fallback
+		}
+		basis := billing.FreeShippingBasis(strings.ToLower(strings.TrimSpace(string(in.Shipping.FreeShippingBasis))))
+		if basis != "" {
+			if !basis.Valid() {
+				return Settings{}, fmt.Errorf("shipping.free_shipping_basis must be %q or %q", billing.FreeShippingBasisPostDiscount, billing.FreeShippingBasisPreDiscount)
+			}
+			cfg.Shipping.FreeShippingBasis = basis
+		}
+		defSel := billing.ShippingDefaultSelection(strings.ToLower(strings.TrimSpace(string(in.Shipping.DefaultSelection))))
+		if defSel != "" {
+			if !defSel.Valid() {
+				return Settings{}, fmt.Errorf("shipping.default_selection must be %q, %q, or %q", billing.ShippingDefaultCheapest, billing.ShippingDefaultFirst, billing.ShippingDefaultNone)
+			}
+			cfg.Shipping.DefaultSelection = defSel
+		}
+		cfg.Shipping.Taxable = in.Shipping.Taxable
+		if in.Shipping.TaxCode != "" {
+			code, err := tax.NormalizeTaxCode(&in.Shipping.TaxCode, "shipping.tax_code")
+			if err != nil {
+				return Settings{}, err
+			}
+			if code != nil {
+				cfg.Shipping.TaxCode = *code
+			}
+		}
+		if in.Shipping.QuoteTTLSeconds != 0 {
+			if in.Shipping.QuoteTTLSeconds < shipping.MinQuoteTTLSeconds || in.Shipping.QuoteTTLSeconds > shipping.MaxQuoteTTLSeconds {
+				return Settings{}, fmt.Errorf("shipping.quote_ttl_seconds must be between %d and %d", shipping.MinQuoteTTLSeconds, shipping.MaxQuoteTTLSeconds)
+			}
+			cfg.Shipping.QuoteTTLSeconds = in.Shipping.QuoteTTLSeconds
+		}
+		if err := shipping.ValidateDayRange(in.Shipping.DefaultHandlingDaysMin, in.Shipping.DefaultHandlingDaysMax, "shipping.default_handling_days_min", "shipping.default_handling_days_max"); err != nil {
+			return Settings{}, err
+		}
+		cfg.Shipping.DefaultHandlingDaysMin = in.Shipping.DefaultHandlingDaysMin
+		cfg.Shipping.DefaultHandlingDaysMax = in.Shipping.DefaultHandlingDaysMax
+		if in.Shipping.OriginAddress != nil {
+			origin, err := shipping.NormalizeAddress(in.Shipping.OriginAddress, "shipping.origin_address")
+			if err != nil {
+				return Settings{}, err
+			}
+			cfg.Shipping.OriginAddress = origin
+		}
+		if in.Shipping.Webhook != nil {
+			wh, err := shipping.ValidateWebhookConfig(in.Shipping.Webhook, "shipping.webhook")
+			if err != nil {
+				return Settings{}, err
+			}
+			cfg.Shipping.Webhook = wh
+		}
+	}
+	cfg.CustomerAccountMode = billing.CustomerAccountModeIsolated
+	if mode := billing.CustomerAccountMode(strings.ToLower(strings.TrimSpace(string(in.CustomerAccountMode)))); mode != "" {
+		if !mode.Valid() {
+			return Settings{}, fmt.Errorf("customer_account_mode must be %q or %q", billing.CustomerAccountModeIsolated, billing.CustomerAccountModeShared)
+		}
+		cfg.CustomerAccountMode = mode
 	}
 	return out, nil
 }

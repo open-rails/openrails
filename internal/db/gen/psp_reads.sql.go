@@ -181,7 +181,11 @@ JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subsc
 WHERE r.merchant_id = $1::uuid AND r.psp_id = $2::uuid AND r.due_at <= $3::timestamptz
   AND r.blocked_by IS NULL
 ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL),
-    ('unverified' = ANY(r.reasons) AND r.attempts = 0 AND NOT r.reasons && '{import,resolve_schedule,roster}') DESC, r.due_at, r.subscription_id
+    ('unverified' = ANY(r.reasons) AND r.attempts = 0 AND NOT r.reasons && '{import,resolve_schedule,roster}') DESC,
+    CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN COALESCE(s.ended_at, s.canceled_at) END DESC NULLS LAST,
+    r.due_at,
+    CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN r.subscription_id END DESC NULLS LAST,
+    r.subscription_id
 LIMIT $4::int
 `
 
@@ -201,9 +205,10 @@ type ListDuePSPReadsRow struct {
 
 // The PSP's subscriptions due by now and blocked by nothing: one read answers
 // every reason, imported says an import queued it, and preparatory that it
-// waits for more than its verification (a full read). A subscription not
-// ended reads before an ended one, a verification never read before an
-// import's, then oldest due first, so what is live is known first.
+// waits for more than its verification (a full read). Live subscriptions read
+// before ended ones (a verification never read before an import's, then oldest
+// due first), and ended subscriptions drain newest-ended first (undated last)
+// so recent cancellations settle ahead of older historical backfill.
 func (q *Queries) ListDuePSPReads(ctx context.Context, arg ListDuePSPReadsParams) ([]ListDuePSPReadsRow, error) {
 	rows, err := q.db.Query(ctx, listDuePSPReads,
 		arg.MerchantID,
@@ -218,6 +223,71 @@ func (q *Queries) ListDuePSPReads(ctx context.Context, arg ListDuePSPReadsParams
 	var items []ListDuePSPReadsRow
 	for rows.Next() {
 		var i ListDuePSPReadsRow
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.Attempts,
+			&i.Imported,
+			&i.Preparatory,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDuePSPReadsByRailRefs = `-- name: ListDuePSPReadsByRailRefs :many
+SELECT r.subscription_id, r.attempts,
+    (r.reasons && '{import,resolve_schedule}')::boolean AS imported,
+    (r.reasons <> '{unverified}')::boolean AS preparatory
+FROM billing.subscriptions s
+JOIN billing.psp_reads r ON r.merchant_id = s.merchant_id AND r.subscription_id = s.id
+WHERE s.merchant_id = $1::uuid
+  AND s.psp_id = $2::uuid
+  AND s.rail_subscription_key = ANY($3::text[])
+  AND s.rail_subscription_key IS NOT NULL
+  AND s.deleted_at IS NULL
+  AND r.psp_id = $2::uuid
+  AND r.due_at <= $4::timestamptz
+  AND r.blocked_by IS NULL
+  AND r.reasons <> '{unverified}'
+ORDER BY r.due_at, r.subscription_id
+`
+
+type ListDuePSPReadsByRailRefsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	RailKeys   []string
+	Now        time.Time
+}
+
+type ListDuePSPReadsByRailRefsRow struct {
+	SubscriptionID uuid.UUID
+	Attempts       int32
+	Imported       bool
+	Preparatory    bool
+}
+
+// The PSP's due, unblocked preparatory reads matching the given provider
+// subscription keys (hitting subscriptions_psp_id_rail_subscription_key_key).
+// Used by streaming bootstrap readers to settle live subscriptions page-by-page.
+func (q *Queries) ListDuePSPReadsByRailRefs(ctx context.Context, arg ListDuePSPReadsByRailRefsParams) ([]ListDuePSPReadsByRailRefsRow, error) {
+	rows, err := q.db.Query(ctx, listDuePSPReadsByRailRefs,
+		arg.MerchantID,
+		arg.PspID,
+		arg.RailKeys,
+		arg.Now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDuePSPReadsByRailRefsRow
+	for rows.Next() {
+		var i ListDuePSPReadsByRailRefsRow
 		if err := rows.Scan(
 			&i.SubscriptionID,
 			&i.Attempts,
@@ -285,7 +355,7 @@ func (q *Queries) ListRosterGaps(ctx context.Context, arg ListRosterGapsParams) 
 }
 
 const listSubscriptionRails = `-- name: ListSubscriptionRails :many
-SELECT id, rail, rail_subscription_id
+SELECT id, rail, status, rail_subscription_id, started_at, ended_at, price_id
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY id
@@ -299,10 +369,14 @@ type ListSubscriptionRailsParams struct {
 type ListSubscriptionRailsRow struct {
 	ID                 uuid.UUID
 	Rail               string
+	Status             string
 	RailSubscriptionID *string
+	StartedAt          *time.Time
+	EndedAt            *time.Time
+	PriceID            *uuid.UUID
 }
 
-// The named subscriptions' rails and provider ids.
+// The named subscriptions' rails, statuses, provider ids, and completeness fields.
 func (q *Queries) ListSubscriptionRails(ctx context.Context, arg ListSubscriptionRailsParams) ([]ListSubscriptionRailsRow, error) {
 	rows, err := q.db.Query(ctx, listSubscriptionRails, arg.MerchantID, arg.Ids)
 	if err != nil {
@@ -312,7 +386,15 @@ func (q *Queries) ListSubscriptionRails(ctx context.Context, arg ListSubscriptio
 	var items []ListSubscriptionRailsRow
 	for rows.Next() {
 		var i ListSubscriptionRailsRow
-		if err := rows.Scan(&i.ID, &i.Rail, &i.RailSubscriptionID); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Rail,
+			&i.Status,
+			&i.RailSubscriptionID,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.PriceID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

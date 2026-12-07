@@ -1,0 +1,588 @@
+//go:build integration
+
+package reconcile
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jonboulle/clockwork"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/migrate"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
+)
+
+type defaultTestMerchantConfig struct{}
+
+func (defaultTestMerchantConfig) MerchantSettings(context.Context, billing.MerchantID) (string, billing.MerchantSettings, error) {
+	return "test-merchant", billing.MerchantSettings{}, nil
+}
+func (defaultTestMerchantConfig) MerchantMessages(context.Context, billing.MerchantID) (billing.MessageSettings, error) {
+	return billing.MessageSettings{}, nil
+}
+func (defaultTestMerchantConfig) StoredCurrencies(context.Context, billing.MerchantID) ([]billing.PricingUnit, error) {
+	return nil, nil
+}
+func (defaultTestMerchantConfig) MerchantNotifications(context.Context, billing.MerchantID) (*billing.NotificationsConfig, error) {
+	return nil, nil
+}
+func (defaultTestMerchantConfig) MerchantEventNotices(context.Context, billing.MerchantID) (*billing.EventNoticesConfig, error) {
+	return nil, nil
+}
+func (defaultTestMerchantConfig) LoadMerchantConfig(context.Context, billing.MerchantID) error {
+	return nil
+}
+
+func testReconcilePostgresWithRiver(t *testing.T, prefix string) (*db.DB, string) {
+	t.Helper()
+	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	if dsn == "" {
+		t.Skip("OPENRAILS_CRITICAL_DSN is not set")
+	}
+	ctx := t.Context()
+	rawPool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(rawPool.Close)
+
+	schema := prefix + "_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:20]
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, RiverSchema: schema, Logger: logger}))
+	t.Cleanup(func() {
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
+	})
+
+	database, err := db.NewWithPGXPool(logger, rawPool, schema)
+	require.NoError(t, err)
+	require.NoError(t, database.BindInsertOnlyRiver(ctx, schema))
+	database.SetMerchantConfig(defaultTestMerchantConfig{})
+	return database, schema
+}
+
+func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
+	database, schema := testReconcilePostgresWithRiver(t, "reconcile_hotwin")
+	ctx := t.Context()
+	now := time.Date(2026, 12, 6, 16, 0, 0, 0, time.UTC)
+	bookAsOf := now.Add(-2 * time.Hour)
+
+	mid := billing.MerchantID(uuid.New())
+	pspID := uuid.New()
+	prodID := uuid.New()
+	priceMonthlyID := uuid.New()
+	priceAnnualID := uuid.New()
+
+	custPaid := uuid.New()
+	custDeclined := uuid.New()
+	custOverdueDeclined := uuid.New()
+	custAnnual := uuid.New()
+	custUncharged := uuid.New()
+	custUnheld := uuid.New()
+
+	subPaid := uuid.New()
+	subDeclined := uuid.New()
+	subOverdueDeclined := uuid.New()
+	subAnnual := uuid.New()
+	subUncharged := uuid.New()
+	subUnheld := uuid.New()
+
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "hot-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+
+	mctx := merchant.WithID(ctx, mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
+		_, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{
+			ID: pspID, MerchantID: mid.UUID(), Key: "nmi-main", Rail: "nmi", Environment: "test", AccountID: "gw-hot",
+		})
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 0, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.prices (merchant_id, id, key, revision, edits, public_id, product_id, kind, archived, provider_owned, provider_psp_id, provider_snapshot, amount, currency, billing_interval_hours, billing_interval_months, provider_access_default, created_at, updated_at)
+			 VALUES ($1, $2, 'monthly', 1, 0, 'pro_monthly_v1', $3, 'fixed', false, true, $6::uuid, jsonb_build_object('psp_id', ($6::uuid)::text), 10000000, 'USD', 720, NULL, true, $4, $4),
+			        ($1, $5, 'annual',  1, 0, 'pro_annual_v1',  $3, 'fixed', false, true, $6::uuid, jsonb_build_object('psp_id', ($6::uuid)::text), 99000000, 'USD', NULL, 12, true, $4, $4)`,
+			mid.UUID(), priceMonthlyID, prodID, now, priceAnnualID, pspID)
+		require.NoError(t, err)
+
+		for _, c := range []uuid.UUID{custPaid, custDeclined, custOverdueDeclined, custAnnual, custUncharged, custUnheld} {
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), c)
+			require.NoError(t, err)
+		}
+
+		// Seed 5 Phase-1 deferred live subs (status=unverified, unverified_reason=awaiting_provider, provider_read_at=now)
+		// plus 1 unheld sub (provider_read_at=NULL, unverified_reason=unconfirmed) that must not block unread checks.
+		started := now.Add(-180 * 24 * time.Hour)
+		insertSub := func(id, custID, priceID uuid.UUID, ref, reason string, readAt *time.Time) {
+			_, err := tx.Exec(ctx,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, unverified_reason, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, 'unverified', $6, $7, $8, 'nmi', 'nmi_schedule', true, $9, $10)`,
+				mid.UUID(), id, custID, prodID, priceID, reason, started, readAt, ref, pspID)
+			require.NoError(t, err)
+		}
+		insertSub(subPaid, custPaid, priceMonthlyID, "s_paid", "awaiting_provider", &now)
+		insertSub(subDeclined, custDeclined, priceMonthlyID, "s_decl", "awaiting_provider", &now)
+		insertSub(subOverdueDeclined, custOverdueDeclined, priceMonthlyID, "s_overdue_decl", "awaiting_provider", &now)
+		insertSub(subAnnual, custAnnual, priceAnnualID, "s_ann", "awaiting_provider", &now)
+		insertSub(subUncharged, custUncharged, priceMonthlyID, "s_uncharged", "awaiting_provider", &now)
+		insertSub(subUnheld, custUnheld, priceMonthlyID, "s_unheld", "unconfirmed", nil)
+
+		// Accept ProviderTerms (as Phase 1 StreamBootstrap does).
+		require.NoError(t, observed.AcceptTerms(ctx, txdb, "nmi_subscription:s_paid", observed.Terms{
+			SubscriptionID: subPaid, PriceID: priceMonthlyID, Amount: 10_000_000, Currency: "USD",
+			FromDue: now.Add(20 * 24 * time.Hour), Hours: 720,
+		}, now))
+		require.NoError(t, observed.AcceptTerms(ctx, txdb, "nmi_subscription:s_decl", observed.Terms{
+			SubscriptionID: subDeclined, PriceID: priceMonthlyID, Amount: 10_000_000, Currency: "USD",
+			FromDue: now.Add(27 * 24 * time.Hour), Hours: 720,
+		}, now))
+		// H1: Overdue schedule (FromDue <= now) with a hot-window decline must settle directly into dunning.
+		require.NoError(t, observed.AcceptTerms(ctx, txdb, "nmi_subscription:s_overdue_decl", observed.Terms{
+			SubscriptionID: subOverdueDeclined, PriceID: priceMonthlyID, Amount: 10_000_000, Currency: "USD",
+			FromDue: now.Add(-2 * 24 * time.Hour), Hours: 720,
+		}, now))
+		require.NoError(t, observed.AcceptTerms(ctx, txdb, "nmi_subscription:s_ann", observed.Terms{
+			SubscriptionID: subAnnual, PriceID: priceAnnualID, Amount: 99_000_000, Currency: "USD",
+			FromDue: now.Add(180 * 24 * time.Hour), Months: 12,
+		}, now))
+		require.NoError(t, observed.AcceptTerms(ctx, txdb, "nmi_subscription:s_uncharged", observed.Terms{
+			SubscriptionID: subUncharged, PriceID: priceMonthlyID, Amount: 10_000_000, Currency: "USD",
+			FromDue: now.Add(10 * 24 * time.Hour), Hours: 720,
+		}, now))
+
+		// Open initial import stale episode (stale_since = bookAsOf, read_at = NULL, caught_up_at = NULL, failure = NULL).
+		require.NoError(t, q.OpenImportedPSPEpisodes(ctx, gen.OpenImportedPSPEpisodesParams{
+			MerchantID: mid.UUID(), PspIds: []uuid.UUID{pspID}, AsOf: bookAsOf,
+		}))
+		return nil
+	})
+	require.NoError(t, err)
+
+	// Record hot-window payment for subPaid (now - 10d) and hot-window decline for subDeclined (now - 3d)
+	// via the same BackfillSubscriptionPayments / RecordScheduleAttempts path that StepHistory uses.
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		repo := subscriptions.NewSubscriptionRepo(database)
+		paidSub, err := repo.GetByID(ctx, subPaid)
+		require.NoError(t, err)
+		paidTxns := []RemoteTransaction{{
+			TransactionID:  "txn_paid_1",
+			SubscriptionID: "s_paid",
+			Type:           TransactionTypeSale,
+			Success:        true,
+			AmountCents:    1000,
+			Currency:       "USD",
+			OccurredAt:     now.Add(-10 * 24 * time.Hour),
+		}}
+		_, err = BackfillSubscriptionPayments(ctx, database, paidSub, paidTxns, now, HistoryLookback)
+		require.NoError(t, err)
+
+		declSub, err := repo.GetByID(ctx, subDeclined)
+		require.NoError(t, err)
+		declTxns := []RemoteTransaction{{
+			TransactionID:  "txn_decl_1",
+			SubscriptionID: "s_decl",
+			Type:           TransactionTypeSale,
+			Success:        false,
+			AmountCents:    1000,
+			Currency:       "USD",
+			OccurredAt:     now.Add(-3 * 24 * time.Hour),
+			DeclineCode:    "200",
+			DeclineReason:  "Declined",
+		}}
+		require.NoError(t, RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), declSub, declTxns))
+
+		overdueDeclSub, err := repo.GetByID(ctx, subOverdueDeclined)
+		require.NoError(t, err)
+		overdueDeclTxns := []RemoteTransaction{{
+			TransactionID:  "txn_overdue_decl_1",
+			SubscriptionID: "s_overdue_decl",
+			Type:           TransactionTypeSale,
+			Success:        false,
+			AmountCents:    1000,
+			Currency:       "USD",
+			OccurredAt:     now.Add(-2 * 24 * time.Hour),
+			DeclineCode:    "200",
+			DeclineReason:  "Declined",
+		}}
+		return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), overdueDeclSub, overdueDeclTxns)
+	})
+	require.NoError(t, err)
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	v := &Verifier{
+		DB:    database,
+		Clock: clockwork.NewFakeClockAt(now),
+		Log:   logger,
+	}
+	v.init()
+
+	runStep := func(cursor time.Time, at time.Time, wait time.Duration) {
+		t.Helper()
+		err := database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+			if err := database.Gen(ctx).UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{
+				MerchantID: mid.UUID(), PspID: pspID, EventDomain: HistoryCursor, WatermarkAt: cursor,
+			}); err != nil {
+				return err
+			}
+			return v.finishHistoryStep(ctx, mid, pspID, ProviderNMI, at, wait)
+		})
+		require.NoError(t, err)
+	}
+
+	// Step 1: cursor only at now - 28d (still inside 60d hot window) -> must NOT settle or clear stale_since yet,
+	// and PSPFreshness must expose HistoryKnownFrom = now - 28d.
+	stepCursor := now.Add(-28 * 24 * time.Hour)
+	runStep(stepCursor, now, time.Second)
+
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		fresh, rows, err := PSPFreshness(ctx, database.Gen(ctx), mid.UUID(), &pspID, now)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.False(t, fresh[pspID].Current, "stale_since must stay open before hot window is crossed")
+		require.NotNil(t, fresh[pspID].HistoryKnownFrom)
+		require.True(t, fresh[pspID].HistoryKnownFrom.Equal(stepCursor))
+		return nil
+	})
+	require.NoError(t, err)
+
+	// Step 2: cursor crosses HotHistoryWindow (now - 63d) while Phase 2b continues (wait = 1s).
+	stepCursor = now.Add(-63 * 24 * time.Hour)
+	runStep(stepCursor, now, time.Second)
+
+	// Verify hot-window settlement outcomes for all 5 deferred subs!
+	var paidStatus, declStatus, overdueDeclStatus, annStatus, unchStatus string
+	var unchReason *string
+	var paidEnd, annEnd *time.Time
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status, current_period_ends_at FROM `+schema+`.subscriptions WHERE id = $1`, subPaid).Scan(&paidStatus, &paidEnd))
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status FROM `+schema+`.subscriptions WHERE id = $1`, subDeclined).Scan(&declStatus))
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status FROM `+schema+`.subscriptions WHERE id = $1`, subOverdueDeclined).Scan(&overdueDeclStatus))
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status, current_period_ends_at FROM `+schema+`.subscriptions WHERE id = $1`, subAnnual).Scan(&annStatus, &annEnd))
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status, unverified_reason FROM `+schema+`.subscriptions WHERE id = $1`, subUncharged).Scan(&unchStatus, &unchReason))
+
+	require.Equal(t, "active", paidStatus, "paid hot-window monthly sub activates")
+	require.NotNil(t, paidEnd)
+	require.True(t, paidEnd.Equal(now.Add(20*24*time.Hour)))
+
+	require.Equal(t, "past_due", declStatus, "declined hot-window sub enters dunning, never falsely active")
+	require.Equal(t, "past_due", overdueDeclStatus, "H1: overdue schedule with hot-window decline enters dunning instead of dumping to unconfirmed")
+
+	require.Equal(t, "active", annStatus, "annual sub with cycle > 60d activates from ProviderTerms")
+	require.NotNil(t, annEnd)
+	require.True(t, annEnd.Equal(now.Add(180*24*time.Hour)))
+
+	require.Equal(t, "unverified", unchStatus, "short-cycle sub with zero hot-window charges must not falsely activate")
+	require.NotNil(t, unchReason)
+	require.Equal(t, "unconfirmed", *unchReason)
+
+	// H1: Because past_due/unconfirmed rows remain in ListCatchUpSubscriptions,
+	// tryCompleteHotWindowCatchUp must NOT prematurely clear stale_since and
+	// MUST hand off that remainder by queueing CatchUpArgs.
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		fresh, rows, err := PSPFreshness(ctx, database.Gen(ctx), mid.UUID(), &pspID, now)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.False(t, fresh[pspID].Current, "H1: stale_since must stay open while past_due/unconfirmed catch-up rows remain")
+		require.NotNil(t, rows[0].StaleSince)
+		require.NotNil(t, fresh[pspID].HistoryKnownFrom)
+		require.True(t, fresh[pspID].HistoryKnownFrom.Equal(stepCursor))
+		return nil
+	})
+	require.NoError(t, err)
+	var catchUpJobs int
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.river_job WHERE kind = $1`, KindPSPCatchUp).Scan(&catchUpJobs))
+	require.Equal(t, 1, catchUpJobs, "H1: tryCompleteHotWindowCatchUp must queue CatchUpArgs for remaining catch-up rows")
+
+	// Once those remaining catch-up rows are resolved (e.g. canceled), the next
+	// hot-window step sees zero ListCatchUpSubscriptions and completes catch-up!
+	_, err = database.DataPool().Exec(ctx,
+		`UPDATE `+schema+`.subscriptions SET status = 'canceled', cancel_type = 'user', unverified_reason = NULL, ended_at = $2
+		 WHERE merchant_id = $1 AND id = ANY($3::uuid[])`,
+		mid.UUID(), now, []uuid.UUID{subDeclined, subOverdueDeclined, subUncharged, subUnheld})
+	require.NoError(t, err)
+	runStep(stepCursor, now, time.Second)
+
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		fresh, rows, err := PSPFreshness(ctx, database.Gen(ctx), mid.UUID(), &pspID, now)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.True(t, fresh[pspID].Current, "CompletePSPCatchUp must clear stale_since once hot window is crossed and no catch-up remainder exists")
+		require.Nil(t, rows[0].StaleSince)
+		require.NotNil(t, rows[0].CaughtUpAt)
+		require.NotNil(t, fresh[pspID].HistoryKnownFrom)
+		require.True(t, fresh[pspID].HistoryKnownFrom.Equal(stepCursor))
+		return nil
+	})
+	require.NoError(t, err)
+
+	// Step 3 (Outage safety): simulate a genuine live outage DURING Phase 2b backfill!
+	outageAt := now.Add(10 * time.Minute)
+	v.Clock = clockwork.NewFakeClockAt(outageAt)
+	require.NoError(t, RecordPSPRead(mctx, database, mid.UUID(), pspID, outageAt, ErrProviderUnread))
+
+	// Phase 2b continues walking backward to now - 120d: MUST NEVER clear stale_since on a genuine outage!
+	stepCursor = now.Add(-120 * 24 * time.Hour)
+	runStep(stepCursor, outageAt, time.Second)
+
+	// Even if the transient failure clears (e.g. a single read succeeded) while stale_since stays open,
+	// CaughtUpAt != nil guarantees Phase 2b still refuses to close the live outage episode.
+	require.NoError(t, RecordPSPReadProgress(mctx, database, mid.UUID(), pspID, outageAt.Add(time.Minute)))
+	stepCursor = now.Add(-150 * 24 * time.Hour)
+	runStep(stepCursor, outageAt.Add(time.Minute), time.Second)
+
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		fresh, rows, err := PSPFreshness(ctx, database.Gen(ctx), mid.UUID(), &pspID, outageAt.Add(2*time.Minute))
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.False(t, fresh[pspID].Current, "Phase 2b must NEVER clear stale_since during a genuine live outage")
+		require.NotNil(t, rows[0].StaleSince)
+		require.True(t, rows[0].StaleSince.Equal(outageAt))
+		require.NotNil(t, fresh[pspID].HistoryKnownFrom)
+		require.True(t, fresh[pspID].HistoryKnownFrom.Equal(stepCursor))
+		return nil
+	})
+	require.NoError(t, err)
+
+	// B2: When an already-live PSP (!isInitialImportStaleEpisode) has an open
+	// stale episode and deferred rows just settled (hadDeferred=true),
+	// tryCompleteHotWindowCatchUp must queue CatchUpArgs instead of stranding stale_since.
+	_, err = database.DataPool().Exec(ctx, `DELETE FROM `+schema+`.river_job WHERE kind = $1`, KindPSPCatchUp)
+	require.NoError(t, err)
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		return v.tryCompleteHotWindowCatchUp(ctx, mid, pspID, ProviderNMI, outageAt.Add(3*time.Minute), true)
+	})
+	require.NoError(t, err)
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.river_job WHERE kind = $1`, KindPSPCatchUp).Scan(&catchUpJobs))
+	require.Equal(t, 1, catchUpJobs, "B2: already-live stale PSP with settled deferred rows must queue CatchUpArgs")
+}
+
+func TestInitialImportDeferGateAndUnsettledFilter(t *testing.T) {
+	now := time.Date(2026, 12, 6, 16, 0, 0, 0, time.UTC)
+	stale := now.Add(-time.Hour)
+	past := now.Add(-2 * time.Hour)
+	beforeHot := now.Add(-30 * 24 * time.Hour)
+	pastHot := now.Add(-63 * 24 * time.Hour)
+
+	// H3: Only a fresh initial import with no prior reads, pulls, webhooks, catch-ups, or failures qualifies.
+	pure := gen.ListPSPFreshnessRow{StaleSince: &stale}
+	require.True(t, isInitialImportStaleEpisode(pure))
+	require.False(t, historyCrossedHotWindow(pure, now))
+
+	withPull := pure
+	withPull.LastPullAt = &past
+	require.False(t, isInitialImportStaleEpisode(withPull), "H3: pull-only live PSP must not match initial import episode")
+
+	withWebhook := pure
+	withWebhook.LastWebhookAt = &past
+	require.False(t, isInitialImportStaleEpisode(withWebhook), "H3: webhook-active live PSP must not match initial import episode")
+
+	withCaughtUp := pure
+	withCaughtUp.CaughtUpAt = &past
+	require.False(t, isInitialImportStaleEpisode(withCaughtUp))
+
+	// B2: History cursor crossing HotHistoryWindow closes the Phase-1 defer gate.
+	withinHot := pure
+	withinHot.HistoryKnownFrom = &beforeHot
+	require.False(t, historyCrossedHotWindow(withinHot, now))
+	crossedHot := pure
+	crossedHot.HistoryKnownFrom = &pastHot
+	require.True(t, historyCrossedHotWindow(crossedHot, now))
+
+	// M3: ListHotWindowUnsettledByIDs selects ONLY Phase-1 deferred rows (provider_read_at IS NOT NULL, awaiting_provider).
+	database, schema := testReconcilePostgresWithRiver(t, "reconcile_m3")
+	ctx := t.Context()
+	mid := billing.MerchantID(uuid.New())
+	pspID := uuid.New()
+	prodID := uuid.New()
+	custID := uuid.New()
+	subDeferred := uuid.New()
+	subCheckout := uuid.New()
+	subUnconfirmed := uuid.New()
+
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "m3-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+	mctx := merchant.WithID(ctx, mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		_, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{ID: pspID, MerchantID: mid.UUID(), Key: "nmi-main", Rail: "nmi", Environment: "test", AccountID: "gw-m3"})
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 0, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+		require.NoError(t, err)
+		insertSub := func(id uuid.UUID, ref, reason string, readAt *time.Time) {
+			started := now.Add(-30 * 24 * time.Hour)
+			_, err := tx.Exec(ctx,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, status, unverified_reason, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, 'unverified', $5, $6, $7, 'nmi', 'nmi_schedule', true, $8, $9)`,
+				mid.UUID(), id, custID, prodID, reason, started, readAt, ref, pspID)
+			require.NoError(t, err)
+		}
+		insertSub(subDeferred, "s_def", "awaiting_provider", &now)
+		insertSub(subCheckout, "s_chk", "awaiting_provider", nil)
+		insertSub(subUnconfirmed, "s_unc", "unconfirmed", &now)
+
+		got, err := q.ListHotWindowUnsettledByIDs(ctx, gen.ListHotWindowUnsettledByIDsParams{
+			MerchantID: mid.UUID(), PspID: pspID, Ids: []uuid.UUID{subDeferred, subCheckout, subUnconfirmed},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []uuid.UUID{subDeferred}, got, "M3: only Phase-1 deferred rows are skipped during Phase 2a verify runs")
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestRecordScheduleAttemptsCycleAnchorUnverified(t *testing.T) {
+	database, schema := testReconcilePostgresWithRiver(t, "reconcile_m4")
+	ctx := t.Context()
+	now := time.Date(2026, 12, 6, 16, 0, 0, 0, time.UTC)
+	mid := billing.MerchantID(uuid.New())
+	pspID := uuid.New()
+	prodID := uuid.New()
+	priceID := uuid.New()
+	custID := uuid.New()
+	subID := uuid.New()
+	nextDue := now.Add(20 * 24 * time.Hour)
+	expectedCycleDue := nextDue.Add(-720 * time.Hour) // now - 10d
+
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "m4-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+	mctx := merchant.WithID(ctx, mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
+		_, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{ID: pspID, MerchantID: mid.UUID(), Key: "nmi-main", Rail: "nmi", Environment: "test", AccountID: "gw-m4"})
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 0, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.prices (merchant_id, id, key, revision, edits, public_id, product_id, kind, archived, provider_owned, provider_psp_id, provider_snapshot, amount, currency, billing_interval_hours, provider_access_default, created_at, updated_at)
+			 VALUES ($1, $2, 'monthly', 1, 0, 'pro_monthly_v1', $3, 'fixed', false, true, $5::uuid, jsonb_build_object('psp_id', ($5::uuid)::text), 10000000, 'USD', 720, true, $4, $4)`,
+			mid.UUID(), priceID, prodID, now, pspID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+		require.NoError(t, err)
+		started := now.Add(-60 * 24 * time.Hour)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, unverified_reason, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+			 VALUES ($1, $2, $3, $4, $5, 'unverified', 'awaiting_provider', $6, $7, 'nmi', 'nmi_schedule', true, 's_retry', $8)`,
+			mid.UUID(), subID, custID, prodID, priceID, started, now, pspID)
+		require.NoError(t, err)
+		return observed.AcceptTerms(ctx, txdb, "nmi_subscription:s_retry", observed.Terms{
+			SubscriptionID: subID, PriceID: priceID, Amount: 10_000_000, Currency: "USD",
+			FromDue: nextDue, Hours: 720,
+		}, now)
+	})
+	require.NoError(t, err)
+
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
+		require.NoError(t, err)
+		require.Nil(t, sub.CurrentPeriodEndsAt)
+		txns := []RemoteTransaction{
+			{TransactionID: "retry_1", SubscriptionID: "s_retry", Type: TransactionTypeSale, Success: false, AmountCents: 1000, Currency: "USD", OccurredAt: expectedCycleDue.Add(2 * time.Hour), DeclineCode: "200", DeclineReason: "Declined"},
+			{TransactionID: "retry_2", SubscriptionID: "s_retry", Type: TransactionTypeSale, Success: false, AmountCents: 1000, Currency: "USD", OccurredAt: expectedCycleDue.Add(3 * 24 * time.Hour), DeclineCode: "200", DeclineReason: "Declined"},
+			{TransactionID: "retry_3", SubscriptionID: "s_retry", Type: TransactionTypeSale, Success: false, AmountCents: 1000, Currency: "USD", OccurredAt: expectedCycleDue.Add(7 * 24 * time.Hour), DeclineCode: "200", DeclineReason: "Declined"},
+		}
+		return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), sub, txns)
+	})
+	require.NoError(t, err)
+
+	rows, err := database.DataPool().Query(ctx,
+		`SELECT renewal_due_at FROM `+schema+`.payment_attempts WHERE merchant_id = $1 AND subscription_id = $2 ORDER BY attempted_at`,
+		mid.UUID(), subID)
+	require.NoError(t, err)
+	defer rows.Close()
+	var dues []time.Time
+	for rows.Next() {
+		var d time.Time
+		require.NoError(t, rows.Scan(&d))
+		dues = append(dues, d.UTC())
+	}
+	require.Len(t, dues, 3)
+	for i, d := range dues {
+		require.True(t, d.Equal(expectedCycleDue), "M4: retry %d renewal_due_at=%s must anchor to cycle due %s", i+1, d, expectedCycleDue)
+	}
+}
+
+func TestAdoptPaymentMethodFillMissingOnlyTOCTOU(t *testing.T) {
+	database, schema := testReconcilePostgresWithRiver(t, "reconcile_m5")
+	ctx := t.Context()
+	now := time.Date(2026, 12, 6, 16, 0, 0, 0, time.UTC)
+	mid := billing.MerchantID(uuid.New())
+	pspID := uuid.New()
+	custID := uuid.New()
+	pmID := uuid.New()
+	brand := "visa"
+	last4 := "4242"
+
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "m5-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+	mctx := merchant.WithID(ctx, mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		_, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{ID: pspID, MerchantID: mid.UUID(), Key: "nmi-main", Rail: "nmi", Environment: "test", AccountID: "gw-m5"})
+		require.NoError(t, err)
+		require.NoError(t, q.EnsurePSPVault(ctx, gen.EnsurePSPVaultParams{MerchantID: mid.UUID(), PspID: pspID}))
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+		require.NoError(t, err)
+		_, err = q.CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
+			ID: pmID, MerchantID: mid.UUID(), CustomerID: custID, Rail: string(models.RailNMI),
+			RailCustomerRef: "v_m5", RailMethodRef: "b_m5", PspID: &pspID,
+			CardBrand: &brand, CardLast4: &last4, CreatedAt: now, UpdatedAt: now,
+		})
+		return err
+	})
+	require.NoError(t, err)
+
+	w := &PGLocalWriter{DB: database, Now: func() time.Time { return now }}
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		// M5: Concurrent card update already populated brand=visa, last4=4242 while exp is missing.
+		// FillMissingOnly=true must fill exp ONLY and never overwrite brand or last4.
+		changed, err := w.AdoptPaymentMethod(ctx, AdoptPaymentMethodAction{
+			PaymentMethodID: pmID,
+			Card:            models.Card{Brand: "mastercard", Last4: "9999", ExpMonth: 12, ExpYear: 2029},
+			FillMissingOnly: true,
+		})
+		require.NoError(t, err)
+		require.True(t, changed)
+
+		// Second call when all fields are now populated must be a complete no-op.
+		changed2, err := w.AdoptPaymentMethod(ctx, AdoptPaymentMethodAction{
+			PaymentMethodID: pmID,
+			Card:            models.Card{Brand: "amex", Last4: "0001", ExpMonth: 1, ExpYear: 2030},
+			FillMissingOnly: true,
+		})
+		require.NoError(t, err)
+		require.False(t, changed2, "M5: FillMissingOnly must be a no-op once all fields are present")
+		return nil
+	})
+	require.NoError(t, err)
+
+	var gotBrand, gotLast4 *string
+	var gotMonth, gotYear *int16
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT card_brand, card_last4, card_exp_month, card_exp_year FROM `+schema+`.payment_methods WHERE merchant_id = $1 AND id = $2`,
+		mid.UUID(), pmID).Scan(&gotBrand, &gotLast4, &gotMonth, &gotYear))
+	require.Equal(t, "visa", models.DerefStr(gotBrand), "M5: existing card_brand must not be overwritten")
+	require.Equal(t, "4242", models.DerefStr(gotLast4), "M5: existing card_last4 must not be overwritten")
+	require.NotNil(t, gotMonth)
+	require.Equal(t, int16(12), *gotMonth)
+	require.NotNil(t, gotYear)
+	require.Equal(t, int16(2029), *gotYear)
+}

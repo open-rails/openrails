@@ -151,8 +151,8 @@ func (g Merchant) UpdateControls(ctx context.Context, params ops.UpdateMerchantC
 }
 
 // GetPendingActions returns the merchant's concrete staged/held actions across
-// billing.actions, held outbound webhook deliveries (while readonly), and held
-// customer notice jobs (while readonly), along with controls and totals.
+// billing.actions and held customer notice jobs (while readonly), along with
+// controls and totals.
 func (g Merchant) GetPendingActions(ctx context.Context, params billing.PendingActionsParams) (*billing.PendingActions, error) {
 	return call[*billing.PendingActions](ctx, g.c, "GET /v1/pending-actions", nil, "", params)
 }
@@ -164,9 +164,8 @@ func (g Merchant) ApprovePendingActions(ctx context.Context, params billing.Appr
 	return call[*billing.ApprovePendingActionsResult](ctx, g.c, "POST /v1/pending-actions/approve", nil, "", params)
 }
 
-// DiscardPendingActions permanently discards named unsubmitted staged actions,
-// pending webhook deliveries, or held customer notice jobs under any write
-// posture including readonly.
+// DiscardPendingActions permanently discards named unsubmitted staged actions
+// or held customer notice jobs under any write posture including readonly.
 func (g Merchant) DiscardPendingActions(ctx context.Context, params billing.DiscardPendingActionsParams) (*billing.DiscardPendingActionsResult, error) {
 	return call[*billing.DiscardPendingActionsResult](ctx, g.c, "POST /v1/pending-actions/discard", nil, "", params)
 }

@@ -10,8 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -19,7 +17,9 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -61,9 +61,14 @@ func RegisterCredentialsRefusedMatcher(fn func(error) bool) {
 	credentialsRefusedMatchers = append(credentialsRefusedMatchers, fn)
 }
 
-func isCredentialsRefused(err error) bool {
+// IsCredentialsRefused reports whether err represents a provider refusing the
+// PSP's credentials (401/403, auth lockout, or a rail-registered refusal).
+func IsCredentialsRefused(err error) bool {
 	if err == nil {
 		return false
+	}
+	if errors.Is(err, rails.ErrKeyRefused) {
+		return true
 	}
 	var c interface{ CredentialsRefused() bool }
 	if errors.As(err, &c) && c.CredentialsRefused() {
@@ -77,6 +82,10 @@ func isCredentialsRefused(err error) bool {
 		}
 	}
 	return false
+}
+
+func isCredentialsRefused(err error) bool {
+	return IsCredentialsRefused(err)
 }
 
 // ReadFailureOf classifies a failed provider read.
@@ -101,25 +110,12 @@ func RenewalDeadline(rail string) time.Duration {
 }
 
 // KindPSPCatchUp is the job that catches a stale PSP up.
-const KindPSPCatchUp = "openrails.psp_catch_up"
+const KindPSPCatchUp = jobargs.KindPSPCatchUp
 
 // CatchUpArgs asks whether a PSP can be read and, if it is stale and can,
-// reads its gap. Queued by a read that succeeds while the PSP is stale, and
-// every hour for each stale PSP.
-type CatchUpArgs struct {
-	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
-	PSPID      uuid.UUID `json:"psp_id" river:"unique"`
-}
-
-func (CatchUpArgs) Kind() string { return KindPSPCatchUp }
-
-// InsertOpts coalesces a PSP's catch-ups while one is outstanding, on the
-// billing queue.
-func (CatchUpArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: "billing", MaxAttempts: 3, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
-		rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
-		rivertype.JobStateRetryable, rivertype.JobStateScheduled}}}
-}
+// reads its gap. Queued by a read that succeeds while the PSP is stale, when
+// an archived PSP is unarchived, and every hour for each stale PSP.
+type CatchUpArgs = jobargs.PSPCatchUpArgs
 
 // RecordPSPRead records one provider read of psp at `at`; readErr nil is a
 // success. A failure opens a stale episode; a success clears the failure
@@ -148,6 +144,32 @@ func RecordPSPRead(ctx context.Context, database *db.DB, mid, psp uuid.UUID, at 
 		_, err = txdb.InsertRiverJob(ctx, CatchUpArgs{MerchantID: mid, PSPID: psp}, nil)
 		return err
 	})
+}
+
+// RecordPSPReadProgress records that a preparatory provider read of psp
+// succeeded at `at`: it clears any recorded failure, resolves an open
+// psp.unavailable incident, and advances read_at when no stale episode is
+// open. Unlike RecordPSPRead, it does not enqueue a CatchUp job while
+// preparatory reads are still draining (ReadQueued enqueues CatchUp once the
+// drain completes), and it never sets caught_up_at or clears stale_since.
+// Merchant-scoped.
+func RecordPSPReadProgress(ctx context.Context, database *db.DB, mid, psp uuid.UUID, at time.Time) error {
+	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := database.NewWithPgxTx(tx).Gen(ctx)
+		if _, err := q.RecordPSPReadSucceeded(ctx, gen.RecordPSPReadSucceededParams{MerchantID: mid, PspID: psp, ReadAt: at.UTC()}); err != nil {
+			return err
+		}
+		_, err := incidents.Resolve(ctx, q, mid, incidents.PSPUnavailable, &psp, "")
+		return err
+	})
+}
+
+// recordPSPReadProgress records preparatory read progress; a failure to record
+// is logged, never the read's.
+func recordPSPReadProgress(ctx context.Context, database *db.DB, mid, psp uuid.UUID, at time.Time) {
+	if err := RecordPSPReadProgress(ctx, database, mid, psp, at); err != nil {
+		database.Log.WarnContext(ctx, "known-through: could not record the PSP read progress", logx.Err(err), "psp_id", psp)
+	}
 }
 
 // recordPSPReads records a read of each PSP the subscriptions belong to; a
@@ -208,6 +230,10 @@ func KnownThroughs(ctx context.Context, q *gen.Queries, mid uuid.UUID, now time.
 // PSPFreshnessOf is a PSP's known-through at now from its evidence.
 func PSPFreshnessOf(row gen.ListPSPFreshnessRow, now time.Time) billing.PSPFreshness {
 	f := billing.PSPFreshness{LastReadAt: row.ReadAt, FailingSince: row.FailingSince, StaleSince: row.StaleSince, HasData: row.HasData, Awaiting: []billing.PSPAwaiting{}}
+	if row.HistoryKnownFrom != nil {
+		at := row.HistoryKnownFrom.UTC()
+		f.HistoryKnownFrom = &at
+	}
 	if len(row.CatchUp) > 0 {
 		var c billing.PSPCatchUp
 		if json.Unmarshal(row.CatchUp, &c) == nil {

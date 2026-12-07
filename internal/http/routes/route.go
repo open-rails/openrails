@@ -67,6 +67,9 @@ const (
 	App Group = "app"
 	// Webhooks is inbound provider callbacks.
 	Webhooks Group = "webhooks"
+	// Network is the opt-in deployment-global customer profile surface
+	// (/v1/network/*, Shop Pay model), mounted only when network.enabled is true.
+	Network Group = "network"
 )
 
 // Tier is what a route checks before its handler runs.
@@ -82,9 +85,10 @@ const (
 	// scope, or its root: name in the root scope (Can). Admin changes do not
 	// require a recent sign-in.
 	AuthMerchant Tier = "merchant"
-	// AuthRoot: a person or an application holding the route's root:
+	// AuthRoot: a deployment-level operator holding the route's root:
 	// permission in the Authenticator's root scope (Can). Cross-merchant; no
-	// merchant binding is required or pinned.
+	// merchant binding is required or pinned. When UnboundRoot is set,
+	// credentials bound to a non-root scope are refused.
 	AuthRoot Tier = "root"
 	// AuthSignedIn: a person or an application at the request's merchant; no
 	// permission.
@@ -94,6 +98,9 @@ const (
 	AuthApplication Tier = "application"
 	// AuthProvider: the payment provider's own signature on the payload.
 	AuthProvider Tier = "provider_signature"
+	// AuthNetwork: an interactive shopper authenticated by Deps.Network.Auth
+	// acting on their deployment-global network profile (/v1/network/*).
+	AuthNetwork Tier = "network"
 )
 
 // Feature is the configuration a route needs to be mounted.
@@ -112,6 +119,9 @@ const (
 	// FeatureMerchantConfigManages: Vault holds merchant configuration, so it
 	// can change; a file is read-only.
 	FeatureMerchantConfigManages Feature = "merchant_config_edits"
+	// FeatureNetwork: deployment-global customer profiles (Config.Network.Enabled)
+	// are explicitly enabled.
+	FeatureNetwork Feature = "network"
 )
 
 // Level is a customer-support, catalog or merchant-config route's: a read, or an update. A
@@ -211,6 +221,10 @@ type Route struct {
 	// in-process host, may take; an API key or service token holding the
 	// permission is refused person_required.
 	Person bool
+	// UnboundRoot: an AuthRoot route that refuses credentials bound to any
+	// non-root (merchant) scope even if the authenticator would otherwise
+	// answer Can on root.
+	UnboundRoot bool
 	// Limit meters the operation per human administrator, after authorization.
 	Limit middleware.AdminOperation
 	// When is the configuration the route needs to be mounted.
@@ -282,9 +296,9 @@ func Catalog() []Route { return allRoutes }
 var allRoutes, index = func() ([]Route, map[string]Route) {
 	var all []Route
 	for _, resource := range [][]Route{
-		metaRoutes, configRoutes, invoicesRoutes, creditNotesRoutes, checkoutSessionRoutes, catalogRoutes, discountRoutes, taxRateRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes, customerSessionsRoutes,
+		metaRoutes, configRoutes, invoicesRoutes, creditNotesRoutes, checkoutSessionRoutes, catalogRoutes, discountRoutes, taxRateRoutes, shippingRateRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes, customerAddressesRoutes, customerSessionsRoutes,
 		creditsRoutes, meteringRoutes, allowancesRoutes, paymentsRoutes, paymentMethodsRoutes, mandatesRoutes, pspsRoutes,
-		webhookEndpointsRoutes, merchantRoutes, opsRoutes, pendingActionsRoutes,
+		merchantRoutes, deploymentConfigRoutes, opsRoutes, pendingActionsRoutes, networkRoutes,
 	} {
 		all = append(all, resource...)
 	}
@@ -305,7 +319,7 @@ var allRoutes, index = func() ([]Route, map[string]Route) {
 // rule: a public route nothing, a provider callback its signature, a
 // customer route the customer itself, the access read any signed-in caller.
 // Every other tier admits only a caller holding the route's pair.
-var permissionFree = []Tier{AuthPublic, AuthProvider, AuthCustomer, AuthSignedIn}
+var permissionFree = []Tier{AuthPublic, AuthProvider, AuthCustomer, AuthSignedIn, AuthNetwork}
 
 // authority refuses a route whose gate would admit a caller without a
 // declared permission: a route of a tier that checks one names its pair, by
@@ -313,7 +327,7 @@ var permissionFree = []Tier{AuthPublic, AuthProvider, AuthCustomer, AuthSignedIn
 // its tier never checks.
 func (r Route) authority() error {
 	switch r.Auth {
-	case AuthPublic, AuthProvider, AuthCustomer, AuthSignedIn, AuthMerchant, AuthRoot, AuthApplication:
+	case AuthPublic, AuthProvider, AuthCustomer, AuthSignedIn, AuthMerchant, AuthRoot, AuthApplication, AuthNetwork:
 	default:
 		return fmt.Errorf("unknown auth tier %q", r.Auth)
 	}
@@ -323,6 +337,8 @@ func (r Route) authority() error {
 		return fmt.Errorf("a %s route checks a permission: a merchant route's is its staff group's, an application route names its own", r.Auth)
 	case free && (needs != (Pair{}) || r.Permission != (Pair{})):
 		return fmt.Errorf("a %s route checks no permission, so it cannot name one", r.Auth)
+	case r.Auth == AuthRoot && (needs.Root == "" || needs.Merchant != ""):
+		return fmt.Errorf("a root route names a root: permission alone")
 	}
 	programmatic := r.Auth == AuthApplication
 	switch {
@@ -334,8 +350,8 @@ func (r Route) authority() error {
 		return fmt.Errorf("a root route pins no merchant database connection (NoConn)")
 	case !programmatic && !r.Staff() && r.Permission != (Pair{}):
 		return fmt.Errorf("only a staff or programmatic route names its own permission")
-	case r.Sensitive && r.Auth != AuthCustomer:
-		return fmt.Errorf("only a customer operation asks for a recent sign-in")
+	case r.Sensitive && r.Auth != AuthCustomer && r.Auth != AuthNetwork:
+		return fmt.Errorf("only a customer or network operation asks for a recent sign-in")
 	case r.Sensitive && r.PayURL != "":
 		return fmt.Errorf("a pay URL proves no recent sign-in, so a sensitive route is not served under one")
 	case (r.Auth == AuthProvider) != (r.Group == Webhooks):
@@ -400,6 +416,15 @@ func (r Route) validate() error {
 	if under("/v1/webhooks")(r) != (r.Group == Webhooks) {
 		return fmt.Errorf("a provider callback, and only one, is under /v1/webhooks")
 	}
+	if under("/v1/network")(r) != (r.Group == Network) {
+		return fmt.Errorf("a network route, and only one, is under /v1/network")
+	}
+	if (r.Group == Network) != (r.Auth == AuthNetwork) {
+		return fmt.Errorf("a network route, and only one, uses network auth")
+	}
+	if r.Auth == AuthNetwork && !r.NoConn {
+		return fmt.Errorf("a network route pins no merchant database connection (NoConn)")
+	}
 	switch r.Merchant {
 	case "":
 		if r.Auth == AuthPublic && !r.NoConn {
@@ -455,6 +480,11 @@ func TierErrors(tier Tier) []billing.ErrorCode {
 	switch tier {
 	case AuthCustomer:
 		own = append([]billing.ErrorCode{billing.CodeInvokerScopedPrincipal, billing.CodeCustomerIssuerMismatch}, authenticated...)
+	case AuthNetwork:
+		own = []billing.ErrorCode{
+			billing.CodeAuthenticationRequired, billing.CodeCredentialExpired, billing.CodeCredentialRevoked,
+			billing.CodeAuthenticationUnavailable, billing.CodeInvokerScopedPrincipal, billing.CodeInvalidParam,
+		}
 	case AuthMerchant:
 		own = append(staff, authenticated...)
 	case AuthRoot:

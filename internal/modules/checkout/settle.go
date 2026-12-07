@@ -39,8 +39,11 @@ func (s *Service) Settle(ctx context.Context, d *db.DB, id uuid.UUID, charge *in
 	if err != nil {
 		return "", err
 	}
+	if row.CustomerID == nil {
+		return "", fmt.Errorf("checkout %s has no customer bound", id)
+	}
 	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
-		MerchantID: mid.UUID(), ID: row.CustomerID,
+		MerchantID: mid.UUID(), ID: *row.CustomerID,
 	}); err != nil {
 		return "", err
 	}
@@ -109,8 +112,11 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 	case !db.IsNotFound(err):
 		return "", err
 	}
+	if row.CustomerID == nil {
+		return "", fmt.Errorf("checkout %s has no customer bound for late payment", row.ID)
+	}
 	p := &models.Payment{
-		ID: charge.PaymentID, CustomerID: row.CustomerID, CheckoutSessionID: &row.ID,
+		ID: charge.PaymentID, CustomerID: *row.CustomerID, CheckoutSessionID: &row.ID,
 		Channel: models.ChannelRail, Rail: models.Rail(charge.Rail), PspID: &charge.PSPID,
 		TransactionID: charge.TransactionID, Amount: charge.Amount, Currency: models.DerefStr(row.Currency),
 		Metadata: charge.Metadata, OccurredAt: charge.PurchasedAt, CreatedAt: now,
@@ -155,12 +161,16 @@ func recordAttemptReceipt(ctx context.Context, q *gen.Queries, row gen.BillingCh
 // beside what the customer holds (invoices.Charge.ProviderBills).
 func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) (invoices.Outcome, error) {
 	q := d.Gen(ctx)
+	if row.CustomerID == nil {
+		return "", fmt.Errorf("checkout %s cannot complete without a bound customer", row.ID)
+	}
+	custID := *row.CustomerID
 	if charge != nil && (!charge.ProviderBills() || row.Status != string(billing.CheckoutSessionOpen)) {
 		lines, err := q.ListCheckoutSessionLines(ctx, gen.ListCheckoutSessionLinesParams{MerchantID: row.MerchantID, CheckoutSessionID: row.ID})
 		if err != nil {
 			return "", err
 		}
-		owned, err := invoices.Owned(ctx, q, row.MerchantID, row.CustomerID, invoices.CheckoutLines(lines), now)
+		owned, err := invoices.Owned(ctx, q, row.MerchantID, custID, invoices.CheckoutLines(lines), now)
 		if err != nil {
 			return "", err
 		}
@@ -230,7 +240,7 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 	createdInvoice := gen.BillingInvoice{
 		MerchantID:    row.MerchantID,
 		ID:            id,
-		CustomerID:    row.CustomerID,
+		CustomerID:    custID,
 		Status:        string(billing.InvoiceOpen),
 		PaymentStatus: string(billing.PaymentIntentRequiresPaymentMethod),
 		Total:         models.DerefInt64(row.Total),
@@ -355,7 +365,7 @@ func buildSessionEventPayload(ctx context.Context, q *gen.Queries, row gen.Billi
 	}
 	return hostevents.CheckoutSession{
 		CheckoutSessionID: billing.CheckoutSessionID(row.ID),
-		CustomerID:        billing.CustomerID(row.CustomerID),
+		CustomerID:        billing.CustomerID(sessionCustomerUUID(row)),
 		InvoiceID:         (*billing.InvoiceID)(invoice),
 		Amount:            models.DerefInt64(row.Total),
 		Currency:          catalog.Currency(models.DerefStr(row.Currency)),

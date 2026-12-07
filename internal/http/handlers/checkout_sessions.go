@@ -11,6 +11,8 @@ import (
 	"github.com/open-rails/openrails/internal/http/middleware"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/paymentpage"
+	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
 func checkoutSessionID(r *httprequest.Request) (billing.CheckoutSessionID, bool) {
@@ -167,17 +169,72 @@ func writeCheckoutCreated(r *httprequest.Request, session *billing.CheckoutSessi
 	r.JSON(status, session)
 }
 
+func checkoutActor(r *httprequest.Request, id billing.CheckoutSessionID, present bool) *billingservice.InvoiceActor {
+	if _, ok := r.CustomerScope(); ok {
+		return invoiceActor(r, present)
+	}
+	if page, ok := paymentpage.FromContext(r.Request.Context()); ok && page.CheckoutSessionID == id && page.CustomerID.IsZero() {
+		return &billingservice.InvoiceActor{
+			Principal: verifiedPrincipal(r),
+			ClientIP:  r.ClientIP(),
+			Present:   true,
+			Country:   r.ClientCountry(),
+			Language:  r.ClientLanguage(),
+		}
+	}
+	r.ErrorCode(billing.CodeAuthenticationRequired, "")
+	return nil
+}
+
 func GetMyCheckoutSession(r *httprequest.Request) {
 	id, ok := checkoutSessionID(r)
 	if !ok {
 		return
 	}
-	actor := invoiceActor(r, false)
+	actor := checkoutActor(r, id, false)
 	svc := invoiceService(r)
 	if actor == nil || svc == nil {
 		return
 	}
 	session, err := svc.GetCheckoutSession(r.Request.Context(), *actor, id)
+	writeCheckout(r, session, err)
+}
+
+func UpdateMyCheckoutSession(r *httprequest.Request) {
+	id, ok := checkoutSessionID(r)
+	if !ok {
+		return
+	}
+	var p billing.UpdateCheckoutSessionParams
+	if !r.BindJSON(&p) {
+		return
+	}
+	if refuseCardNumber(r, p) {
+		return
+	}
+	actor := checkoutActor(r, id, false)
+	svc := invoiceService(r)
+	if actor == nil || svc == nil {
+		return
+	}
+	session, err := svc.UpdateMyCheckoutSession(r.Request.Context(), *actor, id, p)
+	writeCheckout(r, session, err)
+}
+
+func UpdateMerchantCheckoutSession(r *httprequest.Request) {
+	id, ok := checkoutSessionID(r)
+	if !ok {
+		return
+	}
+	var p billing.UpdateMerchantCheckoutSessionParams
+	if !r.BindJSON(&p) {
+		return
+	}
+	svc := invoiceService(r)
+	if svc == nil {
+		return
+	}
+	session, err := svc.UpdateMerchantCheckoutSession(r.Request.Context(), id, p)
 	writeCheckout(r, session, err)
 }
 
@@ -217,7 +274,7 @@ func PayMyCheckoutSession(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	actor := invoiceActor(r, true)
+	actor := checkoutActor(r, id, true)
 	if actor == nil {
 		return
 	}

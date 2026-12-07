@@ -3,12 +3,16 @@ package nmi
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +21,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -802,5 +807,833 @@ func TestPSPReaderRosterFailureCachesErrorAndMarksProviderUnread(t *testing.T) {
 		gotEmpty, err := reader.ChargeSchedules(t.Context(), []string{"", "a,b"})
 		require.NoError(t, err)
 		require.Empty(t, gotEmpty)
+	})
+}
+
+func TestStreamBootstrapPagesIncrementallyAndSkipsBulkCustomers(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-60 * 24 * time.Hour).Truncate(24 * time.Hour)
+	gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+	gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+
+	priceID := uuid.New()
+	sharedVault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "9999"})
+	subsByKey := map[string]*models.Subscription{}
+	vaultBySub := map[uuid.UUID]string{}
+
+	// 120 live schedules -> 3 pages (50, 50, 20). Index 0 and 60 share a vault
+	// across pages 1 and 2 to verify cross-page sharedVaultReads deduplication.
+	for i := range 120 {
+		vault := sharedVault
+		if i != 0 && i != 60 {
+			vault = gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		}
+		sched := gateway.AddSchedule(nmimock.Schedule{
+			Vault:       vault,
+			Plan:        "monthly",
+			Amount:      "10.00",
+			Days:        30,
+			Created:     start,
+			NextBilling: now.Add(10 * 24 * time.Hour),
+		})
+		gateway.AddScheduleSale(sched, start)
+		id := uuid.New()
+		subsByKey[sched] = &models.Subscription{ID: id, RailSubscriptionID: sched, Status: models.StatusUnverified, PriceID: priceID}
+		vaultBySub[id] = vault
+	}
+
+	rosters := &vaultRosters{}
+	mid, psp := uuid.New(), uuid.New()
+	var subPages atomic.Int32
+	var settledBeforePage2 int
+	var settledTotal atomic.Int32
+	gateway.Intercept(func(r *http.Request) bool {
+		return r.URL.Path == "/api/v5/subscriptions"
+	}, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+		p := subPages.Add(1)
+		if p == 2 {
+			// Page 1 must have been processed before page 2 is fetched, and
+			// the partial roster must NOT yet be cached.
+			settledBeforePage2 = int(settledTotal.Load())
+			_, cached := rosters.cachedSubs(mid, psp, now)
+			require.False(t, cached, "partial subscription roster must never be cached mid-stream")
+		}
+		return serve(), nil
+	})
+
+	client := newMockNMIClient(t, gateway)
+	reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+	reader.vaultLookup = func(_ context.Context, batch []*models.Subscription) (map[uuid.UUID]string, error) {
+		out := make(map[uuid.UUID]string, len(batch))
+		for _, s := range batch {
+			out[s.ID] = vaultBySub[s.ID]
+		}
+		return out, nil
+	}
+	reader.methodsLookup = func(_ context.Context, _ *models.Subscription, _ string) ([]gen.BillingPaymentMethod, error) {
+		return nil, nil
+	}
+
+	// Owner decision (2026-12-06): Phase 1 StreamBootstrap skips inline
+	// readCards (/v5/customers/{id}) and HistoryFloor readTransactions
+	// (query.php) so the live roster pass completes in pure /v5/subscriptions
+	// pagination while Phase 2a psp_history populates transactions in bulk.
+	var pageSizes []int
+	streamRes, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{DeferTransactions: true}, func(railKeys []string, pageReader reconcile.PSPReader) error {
+		pageSizes = append(pageSizes, len(railKeys))
+		batch := make([]*models.Subscription, 0, len(railKeys))
+		for _, k := range railKeys {
+			if sub := subsByKey[k]; sub != nil {
+				batch = append(batch, sub)
+			}
+		}
+		got := pageReader.Read(t.Context(), batch, now)
+		for _, sub := range batch {
+			r := got[sub.ID]
+			require.NotNil(t, r)
+			require.NoError(t, r.Err)
+			require.Equal(t, reconcile.SubscriptionStatusActive, r.Terms.Status)
+			require.True(t, r.TransactionsDeferred, "Phase 1 must defer HistoryFloor transaction reads to psp_history")
+			require.Nil(t, r.Billed, "Phase 1 must skip inline GetCustomer card hydration")
+			require.Empty(t, r.Snapshot.Transactions, "Phase 1 must skip per-subscription query.php pulls")
+			require.False(t, r.Snapshot.Capabilities.Transactions)
+		}
+		settledTotal.Add(int32(len(batch)))
+		return nil
+	})
+	require.NoError(t, err)
+	require.True(t, streamRes.Handled)
+	require.True(t, streamRes.DeferredTransactions)
+	require.Equal(t, []int{50, 50, 20}, pageSizes)
+	require.Equal(t, 50, settledBeforePage2, "page 1 rows must settle before page 2 starts")
+	require.Equal(t, int32(120), settledTotal.Load())
+
+	reads := gateway.Reads()
+	require.Equal(t, 3, reads["v5:subscriptions"], "120 live schedules paged once (50/50/20)")
+	require.Zero(t, reads["v5:subscriptions/{id}"], "zero per-subscription GETs during Phase 1")
+	require.Zero(t, reads["v5:customers"], "Phase 1 must never trigger bulk /v5/customers dump")
+	require.Zero(t, reads["v5:customers/{id}"], "Phase 1 must skip inline per-vault GetCustomer calls")
+	require.Empty(t, gateway.Searches(), "Phase 1 must issue zero query.php transaction searches")
+
+	// Complete live roster is now cached after has_more=false.
+	cached, ok := rosters.cachedSubs(mid, psp, now)
+	require.True(t, ok)
+	require.Len(t, cached, 120)
+
+	// Second StreamBootstrap call on warm cache returns Handled=false with 0 HTTP calls.
+	beforeSecond := gateway.Reads()
+	reader2 := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+	streamRes2, err := reader2.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{DeferTransactions: true}, func([]string, reconcile.PSPReader) error {
+		t.Fatal("onPage must not be called when subscription roster cache is warm")
+		return nil
+	})
+	require.NoError(t, err)
+	require.False(t, streamRes2.Handled)
+	require.True(t, streamRes2.DeferredTransactions)
+	require.True(t, reader2.streamCards, "warm cache after streaming must keep streamCards enabled for mismatch probing")
+	require.Equal(t, beforeSecond, gateway.Reads(), "warm cache must issue zero HTTP requests")
+}
+
+func TestStreamBootstrapNonDeferredAndPausedSchedule(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-20 * 24 * time.Hour).Truncate(24 * time.Hour)
+	nextBill := now.Add(10 * 24 * time.Hour).Truncate(24 * time.Hour)
+
+	t.Run("non_deferred_reads_transactions_and_cards", func(t *testing.T) {
+		gateway := nmimock.New(nmimock.Options{Clock: func() time.Time { return now }})
+		t.Cleanup(gateway.Close)
+		gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+		vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: nextBill})
+		gateway.AddScheduleSale(sched, start)
+
+		mid, psp, subID := uuid.New(), uuid.New(), uuid.New()
+		sub := &models.Subscription{ID: subID, MerchantID: mid, PspID: psp, RailSubscriptionID: sched, Status: models.StatusUnverified}
+		rosters := &vaultRosters{}
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+		reader.vaultLookup = func(context.Context, []*models.Subscription) (map[uuid.UUID]string, error) {
+			return map[uuid.UUID]string{subID: vault}, nil
+		}
+		reader.methodsLookup = func(context.Context, *models.Subscription, string) ([]gen.BillingPaymentMethod, error) {
+			return []gen.BillingPaymentMethod{{ID: uuid.New(), RailCustomerRef: &vault}}, nil
+		}
+
+		res, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{DeferTransactions: false}, func(railKeys []string, pageReader reconcile.PSPReader) error {
+			require.Equal(t, []string{sched}, railKeys)
+			got := pageReader.Read(t.Context(), []*models.Subscription{sub}, now)
+			require.NoError(t, got[subID].Err)
+			require.False(t, got[subID].TransactionsDeferred, "non-deferred streaming must not defer transactions")
+			require.NotEmpty(t, got[subID].Snapshot.Transactions, "non-deferred streaming must pull schedule transactions")
+			require.NotEmpty(t, got[subID].Cards, "non-deferred streaming must read card metadata")
+			return nil
+		})
+		require.NoError(t, err)
+		require.True(t, res.Handled)
+		require.False(t, res.DeferredTransactions)
+		require.NotEmpty(t, gateway.Searches(), "non-deferred streaming must query transactions")
+	})
+
+	t.Run("paused_schedule_never_sets_transactions_deferred", func(t *testing.T) {
+		gateway := nmimock.New(nmimock.Options{Clock: func() time.Time { return now }})
+		t.Cleanup(gateway.Close)
+		gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+		vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		activeSched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: nextBill})
+		pausedSched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: nextBill, Paused: true})
+
+		mid, psp := uuid.New(), uuid.New()
+		activeSub := &models.Subscription{ID: uuid.New(), MerchantID: mid, PspID: psp, RailSubscriptionID: activeSched, Status: models.StatusUnverified}
+		pausedSub := &models.Subscription{ID: uuid.New(), MerchantID: mid, PspID: psp, RailSubscriptionID: pausedSched, Status: models.StatusUnverified}
+		rosters := &vaultRosters{}
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+		reader.vaultLookup = func(context.Context, []*models.Subscription) (map[uuid.UUID]string, error) {
+			return map[uuid.UUID]string{activeSub.ID: vault, pausedSub.ID: vault}, nil
+		}
+
+		res, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{DeferTransactions: true}, func(_ []string, pageReader reconcile.PSPReader) error {
+			got := pageReader.Read(t.Context(), []*models.Subscription{activeSub, pausedSub}, now)
+			require.NoError(t, got[activeSub.ID].Err)
+			require.True(t, got[activeSub.ID].TransactionsDeferred, "active non-paused schedule defers transactions")
+			require.NoError(t, got[pausedSub.ID].Err)
+			require.True(t, got[pausedSub.ID].Terms.Paused)
+			require.False(t, got[pausedSub.ID].TransactionsDeferred, "paused NMI schedule must never set TransactionsDeferred")
+			return nil
+		})
+		require.NoError(t, err)
+		require.True(t, res.Handled)
+		require.True(t, res.DeferredTransactions)
+	})
+}
+
+func TestStreamBootstrapNeverCachesPartialRosterOnErrors(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-30 * 24 * time.Hour).Truncate(24 * time.Hour)
+
+	seed := func(n int) (*nmimock.Mock, []string) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+		keys := make([]string, 0, n)
+		for range n {
+			vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(10 * 24 * time.Hour)})
+			keys = append(keys, sched)
+		}
+		return gateway, keys
+	}
+
+	t.Run("ctx_cancel_mid_stream", func(t *testing.T) {
+		gateway, _ := seed(120)
+		ctx, cancel := context.WithCancel(t.Context())
+		var pages int
+		rosters := &vaultRosters{}
+		mid, psp := uuid.New(), uuid.New()
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+
+		res, err := reader.StreamBootstrap(ctx, reconcile.StreamingBootstrapOptions{}, func([]string, reconcile.PSPReader) error {
+			pages++
+			cancel()
+			return nil
+		})
+		require.False(t, res.Handled)
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, reconcile.ErrProviderUnread)
+		require.Equal(t, 1, pages)
+		_, cached := rosters.cachedSubs(mid, psp, now)
+		require.False(t, cached, "canceled stream must never cache partial roster")
+		require.Nil(t, reader.subsErr, "ctx cancel must not poison subsErr")
+	})
+
+	t.Run("backoff_429_mid_stream", func(t *testing.T) {
+		gateway, _ := seed(120)
+		var subHits atomic.Int32
+		gateway.Intercept(func(r *http.Request) bool {
+			return r.URL.Path == "/api/v5/subscriptions"
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			if subHits.Add(1) == 2 {
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Content-Type": {"application/json"}, "Retry-After": {"600"}},
+					Body:       io.NopCloser(strings.NewReader(`{"message":"rate limited"}`)),
+					Request:    r,
+				}, nil
+			}
+			return serve(), nil
+		})
+		rosters := &vaultRosters{}
+		mid, psp := uuid.New(), uuid.New()
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+
+		var pages int
+		res, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{}, func([]string, reconcile.PSPReader) error {
+			pages++
+			return nil
+		})
+		require.False(t, res.Handled)
+		require.Error(t, err)
+		_, hasBackoff := reconcile.BackoffUntil(err)
+		require.True(t, hasBackoff, "429 must return Backoff, got %v", err)
+		require.NotErrorIs(t, err, reconcile.ErrProviderUnread)
+		require.Equal(t, 1, pages, "page 1 settled before page 2 429")
+		_, cached := rosters.cachedSubs(mid, psp, now)
+		require.False(t, cached, "429 stream must never cache partial roster")
+		require.Nil(t, reader.subsErr, "temporary backoff must not poison subsErr")
+	})
+
+	t.Run("server_503_mid_stream", func(t *testing.T) {
+		gateway, _ := seed(120)
+		var subHits atomic.Int32
+		gateway.Intercept(func(r *http.Request) bool {
+			return r.URL.Path == "/api/v5/subscriptions"
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			if subHits.Add(1) == 2 {
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"message":"unavailable"}`)),
+					Request:    r,
+				}, nil
+			}
+			return serve(), nil
+		})
+		rosters := &vaultRosters{}
+		mid, psp := uuid.New(), uuid.New()
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+
+		var pages int
+		res, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{}, func([]string, reconcile.PSPReader) error {
+			pages++
+			return nil
+		})
+		require.False(t, res.Handled)
+		require.ErrorIs(t, err, reconcile.ErrProviderUnread)
+		require.Equal(t, 1, pages)
+		_, cached := rosters.cachedSubs(mid, psp, now)
+		require.False(t, cached, "503 stream must never cache partial roster")
+		require.ErrorIs(t, reader.subsErr, reconcile.ErrProviderUnread)
+
+		// Second call reuses cached subsErr without hitting NMI again.
+		res2, err2 := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{}, func([]string, reconcile.PSPReader) error {
+			t.Fatal("must not call onPage after cached subsErr")
+			return nil
+		})
+		require.False(t, res2.Handled)
+		require.ErrorIs(t, err2, reconcile.ErrProviderUnread)
+		require.Equal(t, int32(2), subHits.Load())
+	})
+
+	t.Run("pagination_incomplete_mid_stream_sets_subsFallback_and_avoids_repaging", func(t *testing.T) {
+		gateway, keys := seed(120)
+		var subHits atomic.Int32
+		gateway.Intercept(func(r *http.Request) bool {
+			return r.URL.Path == "/api/v5/subscriptions"
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			if subHits.Add(1) == 2 {
+				// Valid HTTP 200 claiming has_more=true with empty next_cursor -> ErrSubscriptionPaginationIncomplete.
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"data":[],"has_more":true,"next_cursor":""}`)),
+					Request:    r,
+				}, nil
+			}
+			return serve(), nil
+		})
+		rosters := &vaultRosters{}
+		mid, psp := uuid.New(), uuid.New()
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+
+		var pages int
+		res, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{}, func([]string, reconcile.PSPReader) error {
+			pages++
+			return nil
+		})
+		require.NoError(t, err)
+		require.False(t, res.Handled)
+		require.Equal(t, 1, pages, "page 1 processed before page 2 truncation")
+		require.True(t, reader.subsFallback, "must record subsFallback so Phase 2 does not re-hit /v5/subscriptions")
+		_, cached := rosters.cachedSubs(mid, psp, now)
+		require.False(t, cached, "truncated stream must never cache partial roster")
+
+		// Phase 2 fallback via Read must probe by id without re-hitting /v5/subscriptions.
+		sub := &models.Subscription{ID: uuid.New(), RailSubscriptionID: keys[len(keys)-1], Status: models.StatusUnverified}
+		got := reader.Read(t.Context(), []*models.Subscription{sub}, now)
+		require.NoError(t, got[sub.ID].Err)
+		require.Equal(t, reconcile.SubscriptionStatusActive, got[sub.ID].Terms.Status)
+		require.Equal(t, int32(2), subHits.Load(), "Phase 2 must not re-hit /v5/subscriptions after subsFallback")
+		require.Equal(t, 1, gateway.Reads()["v5:subscriptions/{id}"])
+	})
+
+	t.Run("local_callback_error_is_not_wrapped_as_ErrProviderUnread", func(t *testing.T) {
+		gateway, _ := seed(60)
+		rosters := &vaultRosters{}
+		mid, psp := uuid.New(), uuid.New()
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+
+		localErr := errors.New("local postgres timeout")
+		res, err := reader.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{}, func([]string, reconcile.PSPReader) error {
+			return localErr
+		})
+		require.False(t, res.Handled)
+		require.ErrorIs(t, err, localErr)
+		require.NotErrorIs(t, err, reconcile.ErrProviderUnread, "local callback errors must never be misclassified as provider outages")
+		_, cached := rosters.cachedSubs(mid, psp, now)
+		require.False(t, cached)
+		require.Nil(t, reader.subsErr)
+	})
+}
+
+func TestReadCardsSkipsCompleteCanceledAndStreamCardsBehavior(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+
+	strPtr := func(s string) *string { return &s }
+	i16Ptr := func(v int16) *int16 { return &v }
+
+	t.Run("skips_canceled_with_complete_linked_cards_but_reads_unlinked_incomplete_and_live", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		vCanceledComplete := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"})
+		vCanceledIncomplete := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "2222"})
+		vCanceledUnlinked := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "3333"})
+		vLiveComplete := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4444"})
+
+		pmID1, pmID2, pmID3 := uuid.New(), uuid.New(), uuid.New()
+		subCanceledComplete := &models.Subscription{ID: uuid.New(), Status: models.StatusCanceled, PaymentMethodID: &pmID1}
+		subCanceledIncomplete := &models.Subscription{ID: uuid.New(), Status: models.StatusCanceled, PaymentMethodID: &pmID2}
+		subCanceledUnlinked := &models.Subscription{ID: uuid.New(), Status: models.StatusCanceled, PaymentMethodID: nil}
+		subLiveComplete := &models.Subscription{ID: uuid.New(), Status: models.StatusActive, PaymentMethodID: &pmID3}
+
+		methodsBySub := map[uuid.UUID][]gen.BillingPaymentMethod{
+			subCanceledComplete.ID: {{
+				ID:           pmID1,
+				CardBrand:    strPtr("visa"),
+				CardLast4:    strPtr("1111"),
+				CardExpMonth: i16Ptr(12),
+				CardExpYear:  i16Ptr(2029),
+			}},
+			subCanceledIncomplete.ID: {{
+				ID:        pmID2,
+				CardBrand: strPtr("visa"),
+				CardLast4: strPtr("2222"),
+				// Missing CardExpMonth / CardExpYear.
+			}},
+			subCanceledUnlinked.ID: nil,
+			subLiveComplete.ID: {{
+				ID:           pmID3,
+				CardBrand:    strPtr("visa"),
+				CardLast4:    strPtr("4444"),
+				CardExpMonth: i16Ptr(12),
+				CardExpYear:  i16Ptr(2029),
+			}},
+		}
+
+		client := newMockNMIClient(t, gateway)
+		vaultRosterCalls := 0
+		reader := &nmiPSPReader{
+			client: client,
+			vaults: func(context.Context) (map[string][]vaultCard, error) {
+				vaultRosterCalls++
+				return map[string][]vaultCard{}, nil
+			},
+			methodsLookup: func(_ context.Context, sub *models.Subscription, _ string) ([]gen.BillingPaymentMethod, error) {
+				return methodsBySub[sub.ID], nil
+			},
+		}
+
+		// Case 1: Only canceled with complete linked card -> zero vault roster or GetCustomer calls!
+		var counts nmiReadCounts
+		rComplete := &nmiRead{sub: subCanceledComplete, vault: vCanceledComplete, out: &reconcile.PSPRead{}}
+		reader.readCards(t.Context(), []*nmiRead{rComplete}, &counts)
+		require.NoError(t, rComplete.out.Err)
+		require.Zero(t, vaultRosterCalls, "complete linked canceled row must not trigger bulk vault roster")
+		require.Zero(t, counts.vaultCards, "complete linked canceled row must not call GetCustomer")
+
+		// Case 2: Incomplete canceled, unlinked canceled, and live complete all read their vaults.
+		readerNonBootstrap := &nmiPSPReader{
+			client: client,
+			methodsLookup: func(_ context.Context, sub *models.Subscription, _ string) ([]gen.BillingPaymentMethod, error) {
+				return methodsBySub[sub.ID], nil
+			},
+		}
+		rIncomplete := &nmiRead{sub: subCanceledIncomplete, vault: vCanceledIncomplete, out: &reconcile.PSPRead{}}
+		rUnlinked := &nmiRead{sub: subCanceledUnlinked, vault: vCanceledUnlinked, out: &reconcile.PSPRead{}}
+		rLive := &nmiRead{sub: subLiveComplete, vault: vLiveComplete, out: &reconcile.PSPRead{}}
+		var counts2 nmiReadCounts
+		readerNonBootstrap.readCards(t.Context(), []*nmiRead{rComplete, rIncomplete, rUnlinked, rLive}, &counts2)
+		require.NoError(t, rIncomplete.out.Err)
+		require.NoError(t, rUnlinked.out.Err)
+		require.NoError(t, rLive.out.Err)
+		require.Equal(t, 3, counts2.vaultCards, "3 vaults read; complete linked canceled row skipped")
+		require.Len(t, rIncomplete.out.Cards, 1)
+		require.NotNil(t, rUnlinked.out.Billed)
+		require.Equal(t, "3333", rUnlinked.out.Billed.Card.Last4)
+		require.Len(t, rLive.out.Cards, 1)
+	})
+
+	t.Run("streamCards_uses_cachedVaults_and_propagates_backoff_without_caching_it", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		vCached := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "5555"})
+		vFetch := gateway.AddVault(nmimock.Card{Brand: "mastercard", Last4: "6666"})
+		vRateLimited := gateway.AddVault(nmimock.Card{Brand: "amex", Last4: "7777"})
+
+		rosters := &vaultRosters{}
+		mid, psp := uuid.New(), uuid.New()
+		rosters.byID = map[[2]uuid.UUID]*vaultRoster{
+			{mid, psp}: {
+				created: now,
+				at:      now,
+				cards: map[string][]vaultCard{
+					vCached: {{BillingID: "b1", Card: models.Card{Brand: "visa", Last4: "5555", ExpMonth: 12, ExpYear: 2029}, Complete: true}},
+				},
+			},
+		}
+
+		client := newMockNMIClient(t, gateway)
+		shared := map[string]*vaultRead{}
+		reader := &nmiPSPReader{
+			client:           client,
+			rosterCache:      rosters,
+			merchantID:       mid,
+			pspID:            psp,
+			clock:            func() time.Time { return now },
+			streamCards:      true,
+			sharedVaultReads: shared,
+			methodsLookup: func(_ context.Context, _ *models.Subscription, _ string) ([]gen.BillingPaymentMethod, error) {
+				return nil, nil
+			},
+		}
+
+		r1 := &nmiRead{sub: &models.Subscription{ID: uuid.New(), Status: models.StatusUnverified}, vault: vCached, out: &reconcile.PSPRead{}}
+		r2 := &nmiRead{sub: &models.Subscription{ID: uuid.New(), Status: models.StatusUnverified}, vault: vFetch, out: &reconcile.PSPRead{}}
+		var counts nmiReadCounts
+		reader.readCards(t.Context(), []*nmiRead{r1, r2}, &counts)
+		require.NoError(t, r1.out.Err)
+		require.NoError(t, r2.out.Err)
+		require.NotNil(t, r1.out.Billed)
+		require.Equal(t, "5555", r1.out.Billed.Card.Last4)
+		require.NotNil(t, r2.out.Billed)
+		require.Equal(t, "6666", r2.out.Billed.Card.Last4)
+		require.Equal(t, 1, counts.vaultCards, "cached vault skipped GetCustomer; only uncached vault fetched")
+		require.Zero(t, gateway.Reads()["v5:customers"])
+
+		// Backoff on a subsequent vault must propagate to r.out.Err and never be cached in sharedVaultReads.
+		gateway.TooManyRequests(func(r *http.Request) bool {
+			return strings.HasSuffix(r.URL.Path, "/customers/"+vRateLimited)
+		}, 1, 10*time.Minute)
+		r3 := &nmiRead{sub: &models.Subscription{ID: uuid.New(), Status: models.StatusUnverified}, vault: vRateLimited, out: &reconcile.PSPRead{}}
+		reader.readCards(t.Context(), []*nmiRead{r3}, &counts)
+		require.Error(t, r3.out.Err)
+		_, isBackoff := reconcile.BackoffUntil(r3.out.Err)
+		require.True(t, isBackoff, "Backoff must propagate to r.out.Err, got %v", r3.out.Err)
+		_, cachedErr := shared[vRateLimited]
+		require.False(t, cachedErr, "Backoff must never be cached in sharedVaultReads")
+	})
+}
+
+func TestReadRecordsParallelGetSubscriptionPreservesOrderCountsAndAbort(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-30 * 24 * time.Hour).Truncate(24 * time.Hour)
+
+	t.Run("parallel_probes_preserve_order_counts_and_404_semantics", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+
+		var reads []*nmiRead
+		var wantHeldOrder []string
+		for i := range 12 {
+			vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			sched := gateway.AddSchedule(nmimock.Schedule{
+				Vault:       vault,
+				Plan:        "monthly",
+				Amount:      "10.00",
+				Days:        30,
+				Created:     start,
+				NextBilling: now.Add(15 * 24 * time.Hour),
+			})
+			if i%3 == 0 {
+				gateway.DeleteSchedule(sched)
+			}
+			reads = append(reads, &nmiRead{
+				sub:   &models.Subscription{ID: uuid.New(), RailSubscriptionID: sched, Status: models.StatusUnverified},
+				vault: vault,
+				out:   &reconcile.PSPRead{},
+			})
+			wantHeldOrder = append(wantHeldOrder, sched)
+		}
+		// Mix in E_RESOURCE_NOT_FOUND (nmimock default), legacy E_NOT_FOUND, and E_ROUTE_NOT_FOUND.
+		missingLive := &nmiRead{sub: &models.Subscription{ID: uuid.New(), RailSubscriptionID: "missing-resource", Status: models.StatusUnverified}, out: &reconcile.PSPRead{}}
+		missingLegacy := &nmiRead{sub: &models.Subscription{ID: uuid.New(), RailSubscriptionID: "missing-legacy", Status: models.StatusUnverified}, out: &reconcile.PSPRead{}}
+		badRoute := &nmiRead{sub: &models.Subscription{ID: uuid.New(), RailSubscriptionID: "bad-route", Status: models.StatusUnverified}, out: &reconcile.PSPRead{}}
+		reads = append(reads, missingLive, missingLegacy, badRoute)
+
+		var inFlight, peakInFlight atomic.Int32
+		gateway.Intercept(func(r *http.Request) bool {
+			return strings.Contains(r.URL.Path, "/subscriptions/")
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			cur := inFlight.Add(1)
+			for {
+				prev := peakInFlight.Load()
+				if cur <= prev || peakInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer inFlight.Add(-1)
+			time.Sleep(150 * time.Millisecond)
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/missing-legacy"):
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"type":"notFound","error_code":"E_NOT_FOUND","message":"not found"}`)),
+					Request:    r,
+				}, nil
+			case strings.HasSuffix(r.URL.Path, "/bad-route"):
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"type":"notFound","error_code":"E_ROUTE_NOT_FOUND","message":"route not found"}`)),
+					Request:    r,
+				}, nil
+			}
+			return serve(), nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, nil, uuid.New(), uuid.New(), false, func() time.Time { return now }).(*nmiPSPReader)
+		var counts nmiReadCounts
+		held, aborted := reader.readRecords(nmiint.Bulk(t.Context()), reads, now, &counts)
+		require.False(t, aborted)
+		require.Equal(t, len(reads), counts.records)
+		require.GreaterOrEqual(t, peakInFlight.Load(), int32(2), "fallback GetSubscription probes must execute concurrently")
+		require.LessOrEqual(t, peakInFlight.Load(), int32(maxConcurrentScheduleReads))
+
+		gotOrder := make([]string, len(held))
+		for i, h := range held {
+			gotOrder[i] = h.schedule()
+		}
+		require.Equal(t, wantHeldOrder, gotOrder, "held order must deterministically match reads order")
+
+		require.NoError(t, missingLive.out.Err)
+		require.True(t, missingLive.out.Unheld)
+		require.NoError(t, missingLegacy.out.Err)
+		require.True(t, missingLegacy.out.Unheld)
+		require.ErrorIs(t, badRoute.out.Err, nmiint.ErrV5NotFound)
+		require.NotErrorIs(t, badRoute.out.Err, nmiint.ErrV5Missing)
+		require.False(t, badRoute.out.Unheld)
+	})
+
+	t.Run("aborts_early_on_401_and_503_marking_all_rows_provider_unread", func(t *testing.T) {
+		for _, status := range []int{http.StatusUnauthorized, http.StatusServiceUnavailable} {
+			name := http.StatusText(status)
+			t.Run(name, func(t *testing.T) {
+				gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+				var reads []*nmiRead
+				for range 10 {
+					vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+					sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(10 * 24 * time.Hour)})
+					reads = append(reads, &nmiRead{
+						sub:   &models.Subscription{ID: uuid.New(), RailSubscriptionID: sched, Status: models.StatusActive},
+						vault: vault,
+						out:   &reconcile.PSPRead{},
+					})
+				}
+				var hits atomic.Int32
+				gateway.Intercept(func(r *http.Request) bool {
+					return strings.Contains(r.URL.Path, "/subscriptions/")
+				}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+					hits.Add(1)
+					return &http.Response{
+						StatusCode: status,
+						Header:     http.Header{"Content-Type": {"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error_code":"E_FAIL","message":"fail"}`)),
+						Request:    r,
+					}, nil
+				})
+
+				client := newMockNMIClient(t, gateway)
+				reader := NewPSPReader(client, nil, nil, uuid.New(), uuid.New(), false, func() time.Time { return now }).(*nmiPSPReader)
+				var counts nmiReadCounts
+				held, aborted := reader.readRecords(nmiint.Bulk(t.Context()), reads, now, &counts)
+				require.True(t, aborted)
+				require.Nil(t, held)
+				require.GreaterOrEqual(t, hits.Load(), int32(1))
+				require.LessOrEqual(t, hits.Load(), int32(2), "must abort immediately after first %s without hammering remaining probes", name)
+				require.Less(t, hits.Load(), int32(len(reads)))
+				for _, r := range reads {
+					require.ErrorIs(t, r.out.Err, reconcile.ErrProviderUnread)
+					if status == http.StatusUnauthorized {
+						require.Equal(t, reconcile.PSPCredentialsRefused, reconcile.ReadFailureOf(r.out.Err))
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestBatchXMLSyntaxErrorIsolatesSingleCorruptSchedule(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
+
+	t.Run("searchSchedules_bisects_and_isolates_corrupt_xml", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+
+		var refs []nmiScheduleRef
+		for range 10 {
+			vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(20 * 24 * time.Hour)})
+			gateway.AddScheduleSale(sched, start)
+			refs = append(refs, nmiScheduleRef{ID: sched, Vault: vault})
+		}
+		badID := refs[6].ID
+
+		gateway.Intercept(func(r *http.Request) bool {
+			return strings.HasSuffix(r.URL.Path, "/query.php")
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			form, _ := url.ParseQuery(string(body))
+			if slices.Contains(strings.Split(form.Get("subscription_id"), ","), badID) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/xml"}},
+					Body:       io.NopCloser(strings.NewReader(`<?xml version="1.0"?><nm_response><transaction><transaction_id>truncated`)),
+					Request:    r,
+				}, nil
+			}
+			return serve(), nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		var counts nmiReadCounts
+		txns, failed := searchSchedules(nmiint.Bulk(t.Context()), client, refs, func(string) time.Time { return start.Add(-time.Hour) }, &counts)
+
+		require.Len(t, failed, 1, "only the single corrupt schedule may fail")
+		var syntaxErr *xml.SyntaxError
+		require.ErrorAs(t, failed[badID], &syntaxErr)
+		require.NotErrorIs(t, failed[badID], reconcile.ErrProviderUnread)
+		for _, ref := range refs {
+			if ref.ID == badID {
+				continue
+			}
+			require.NoError(t, failed[ref.ID], "healthy schedule %s must not be poisoned", ref.ID)
+			require.Len(t, txns[ref.ID], 1, "healthy schedule %s must keep its transaction", ref.ID)
+		}
+	})
+
+	t.Run("Verify_isolates_recurring_and_sales_xml_syntax_errors_without_provider_unread", func(t *testing.T) {
+		for _, corruptReport := range []string{"recurring", "transaction"} {
+			t.Run("corrupt_"+corruptReport, func(t *testing.T) {
+				gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+				gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+
+				var subs []*models.Subscription
+				vaults := map[uuid.UUID]string{}
+				for range 6 {
+					vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+					sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(20 * 24 * time.Hour)})
+					gateway.AddScheduleSale(sched, start)
+					id := uuid.New()
+					vaults[id] = vault
+					subs = append(subs, &models.Subscription{ID: id, RailSubscriptionID: sched, Status: models.StatusActive})
+				}
+				badSub := subs[4]
+
+				gateway.Intercept(func(r *http.Request) bool {
+					return strings.HasSuffix(r.URL.Path, "/query.php")
+				}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+					body, _ := io.ReadAll(r.Body)
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					form, _ := url.ParseQuery(string(body))
+					isRecurring := form.Get("report_type") == "recurring"
+					matchesReport := (corruptReport == "recurring" && isRecurring) || (corruptReport == "transaction" && !isRecurring)
+					if matchesReport && slices.Contains(strings.Split(form.Get("subscription_id"), ","), badSub.RailSubscriptionID) {
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": {"text/xml"}},
+							Body:       io.NopCloser(strings.NewReader(`<?xml version="1.0"?><nm_response><broken`)),
+							Request:    r,
+						}, nil
+					}
+					return serve(), nil
+				})
+
+				client := newMockNMIClient(t, gateway)
+				reader := NewPSPReader(client, nil, nil, uuid.New(), uuid.New(), false, func() time.Time { return now }).(*nmiPSPReader)
+				reader.vaultLookup = func(_ context.Context, _ []*models.Subscription) (map[uuid.UUID]string, error) {
+					return vaults, nil
+				}
+
+				got, err := reader.Verify(t.Context(), subs, now)
+				require.NoError(t, err, "deterministic XML syntax error must not surface as provider-wide Verify error")
+				require.Len(t, got, len(subs))
+				var syntaxErr *xml.SyntaxError
+				require.ErrorAs(t, got[badSub.ID].Err, &syntaxErr)
+				require.NotErrorIs(t, got[badSub.ID].Err, reconcile.ErrProviderUnread)
+
+				for _, s := range subs {
+					if s.ID == badSub.ID {
+						continue
+					}
+					require.NoError(t, got[s.ID].Err, "healthy schedule %s must verify cleanly", s.RailSubscriptionID)
+					require.NotNil(t, got[s.ID].Snapshot)
+					require.Len(t, got[s.ID].Snapshot.Subscriptions, 1)
+					require.Len(t, got[s.ID].Snapshot.Transactions, 1)
+				}
+			})
+		}
+	})
+
+	t.Run("Verify_aborts_immediately_on_mid_bisection_503_outage", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+
+		var subs []*models.Subscription
+		vaults := map[uuid.UUID]string{}
+		for range 4 {
+			vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(20 * 24 * time.Hour)})
+			id := uuid.New()
+			vaults[id] = vault
+			subs = append(subs, &models.Subscription{ID: id, RailSubscriptionID: sched, Status: models.StatusActive})
+		}
+
+		var calls atomic.Int32
+		gateway.Intercept(func(r *http.Request) bool {
+			return strings.HasSuffix(r.URL.Path, "/query.php")
+		}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+			if calls.Add(1) == 1 {
+				// First full batch triggers XML syntax error -> enters bisection.
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/xml"}},
+					Body:       io.NopCloser(strings.NewReader(`<?xml version="1.0"?><nm_response><broken`)),
+					Request:    r,
+				}, nil
+			}
+			// Mid-bisection provider outage (503) must abort Verify immediately.
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Header:     http.Header{"Content-Type": {"text/plain"}},
+				Body:       io.NopCloser(strings.NewReader("service unavailable")),
+				Request:    r,
+			}, nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, nil, uuid.New(), uuid.New(), false, func() time.Time { return now }).(*nmiPSPReader)
+		reader.vaultLookup = func(_ context.Context, _ []*models.Subscription) (map[uuid.UUID]string, error) {
+			return vaults, nil
+		}
+
+		got, err := reader.Verify(t.Context(), subs, now)
+		require.Nil(t, got)
+		require.Error(t, err)
+		require.Equal(t, int32(2), calls.Load(), "must abort immediately on mid-bisection 503 instead of masking outage as per-schedule failures")
 	})
 }

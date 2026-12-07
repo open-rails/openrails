@@ -82,6 +82,10 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 // burns are the usage the depletion measure reads, del the customers
 // delinquent at the plan's instant that at-risk MRR and members read.
 func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) ([]stmt, error) {
+	return compileRawWithProjection(plan, merchantID, burns, del, false)
+}
+
+func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet, projected bool) ([]stmt, error) {
 	// Group leaf components by family, preserving first-seen order. Snapshot
 	// leaves with different edge semantics (period-start components like churn's
 	// denominator) get their own statement.
@@ -116,12 +120,27 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 		spec := families[fam]
 		var st stmt
 		var err error
+		usedLayer3 := false
 		switch spec.Kind {
 		case "flow":
 			if k.prior {
 				st, err = compilePriorFlow(plan, merchantID, fam, spec, leaves)
-			} else if fam == FamMRRFlows && byProducts(plan) {
-				st, err = compileLineFlow(plan, merchantID, fam, spec, leaves)
+			} else if fam == FamMRRFlows {
+				if projected {
+					if rst, ok, rerr := compileMRRFlowsRollup(plan, merchantID, leaves); rerr != nil {
+						err = rerr
+					} else if ok {
+						st = rst
+						usedLayer3 = true
+					}
+				}
+				if !usedLayer3 && err == nil {
+					if byProducts(plan) {
+						st, err = compileLineFlow(plan, merchantID, fam, spec, leaves)
+					} else {
+						st, err = compileFlow(plan, merchantID, fam, spec, leaves)
+					}
+				}
 			} else {
 				st, err = compileFlow(plan, merchantID, fam, spec, leaves)
 			}
@@ -138,6 +157,20 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 			}
 			st, err = compileFlow(plan, merchantID, fam, spec, leaves)
 		case "mrr":
+			if projected {
+				mrr, ok, merr := compileMRRRollup(plan, merchantID, leaves)
+				if merr != nil {
+					return nil, merr
+				}
+				if ok {
+					for i := range mrr {
+						mrr[i].atEnd = plan.HasTime && !k.periodStart
+						mrr[i].usesLog = false
+					}
+					stmts = append(stmts, mrr...)
+					continue
+				}
+			}
 			mrr, merr := compileMRR(plan, merchantID, leaves)
 			if merr != nil {
 				return nil, merr
@@ -149,7 +182,17 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 			stmts = append(stmts, mrr...)
 			continue
 		case "mrr_base":
-			st, err = compileMRRBase(plan, merchantID, leaves)
+			if projected {
+				if rst, ok, rerr := compileMRRBaseRollup(plan, merchantID, leaves); rerr != nil {
+					err = rerr
+				} else if ok {
+					st = rst
+					usedLayer3 = true
+				}
+			}
+			if !usedLayer3 && err == nil {
+				st, err = compileMRRBase(plan, merchantID, leaves)
+			}
 		case "expansion":
 			st, err = compileExpansion(plan, merchantID, leaves)
 		case "plan_moves":
@@ -159,7 +202,17 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 		case "scheduled":
 			st, err = compileScheduled(plan, merchantID, leaves)
 		case "cohort":
-			st, err = compileCohort(plan, merchantID, leaves)
+			if projected {
+				if rst, ok, rerr := compileCohortRollup(plan, merchantID, leaves); rerr != nil {
+					err = rerr
+				} else if ok {
+					st = rst
+					usedLayer3 = true
+				}
+			}
+			if !usedLayer3 && err == nil {
+				st, err = compileCohort(plan, merchantID, leaves)
+			}
 		case "trailing":
 			st, err = compileTrailing(plan, merchantID, leaves, k.prior)
 		case "committed":
@@ -185,7 +238,7 @@ func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSe
 			return nil, err
 		}
 		st.atEnd = plan.HasTime && !k.periodStart && edgeKinds[spec.Kind]
-		if logFamilies[fam] {
+		if logFamilies[fam] && !usedLayer3 {
 			st.usesLog = true
 		}
 		stmts = append(stmts, st)
@@ -198,6 +251,37 @@ var logFamilies = map[Family]bool{
 	FamMRR: true, FamMRRFlows: true, FamMRRBase: true, FamExpansion: true, FamPlanMoves: true, FamEntries: true,
 	FamMRRTrailing: true, FamScheduled: true, FamCommitted: true, FamUnconfirmed: true, FamCohort: true, FamCancellations: true,
 	FamRisk: true, FamRiskMoves: true, FamRenewalsDue: true, FamForecast: true,
+}
+
+// projectedFamilies are the MRR families served from persisted Layer-3 rollups
+// or Layer-2 tables when a merchant's projection is caught up. Non-projected
+// families (FamRisk, FamRiskMoves, FamScheduled, FamRenewalsDue, FamForecast)
+// need live mrr_rk/mrr_now state and skip projection checks completely.
+var projectedFamilies = map[Family]bool{
+	FamMRR: true, FamMRRFlows: true, FamMRRBase: true, FamExpansion: true, FamPlanMoves: true, FamEntries: true,
+	FamMRRTrailing: true, FamCommitted: true, FamUnconfirmed: true, FamCohort: true, FamCancellations: true,
+}
+
+// canUseProjection reports whether plan references at least one MRR family
+// backed by persisted Layer-2/Layer-3 tables.
+func canUseProjection(plan *Plan) bool {
+	for _, m := range plan.Measures {
+		for _, leaf := range m.components() {
+			if projectedFamilies[leaf.Family] {
+				return true
+			}
+		}
+		if plan.Compare != "" && !plan.HasTime && m.Change != "" {
+			if c := measureByName[m.Change]; c != nil {
+				for _, leaf := range c.components() {
+					if projectedFamilies[leaf.Family] {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // onLog is st after the CTEs reading the merchant's MRR log by asOf: one
@@ -245,11 +329,16 @@ func usesEventStore(plan *Plan) bool {
 
 // needsDelinquent reports whether plan reads the delinquency set.
 func needsDelinquent(plan *Plan) bool {
+	byState := byDim(plan, "member_state")
 	for _, m := range plan.Measures {
 		for _, leaf := range m.components() {
 			switch families[leaf.Family].Kind {
-			case "risk", "members", "member_moves":
+			case "risk":
 				return true
+			case "members", "member_moves":
+				if byState {
+					return true
+				}
 			}
 		}
 	}
@@ -377,7 +466,8 @@ func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, 
 		sel = append(sel, m.Expr+" AS m_"+m.Name)
 	}
 
-	where := []string{merchantCols[fam] + " = " + arg(merchantID)}
+	merchantArg := arg(merchantID)
+	where := []string{merchantCols[fam] + " = " + merchantArg}
 	if spec.BaseWhere != "" {
 		where = append(where, spec.BaseWhere)
 	}
@@ -411,6 +501,12 @@ func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, 
 		"\nWHERE " + strings.Join(where, "\n  AND ")
 	if len(group) > 0 {
 		sql += "\nGROUP BY " + strings.Join(group, ", ")
+	}
+	if spec.With != "" {
+		sql = "WITH " + spec.With + "\n" + sql
+	}
+	if strings.Contains(sql, "@merchant") {
+		sql = strings.ReplaceAll(sql, "@merchant", merchantArg)
 	}
 	// @to is the range end, for states settled as of the query; @as_of the
 	// query's instant; @from the range start.
@@ -453,10 +549,24 @@ func compilePriorFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familyS
 }
 
 func compileSnapshot(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
+	edges := snapshotEdges(plan, leaves)
+	if len(edges) > 0 {
+		if buckets, edgeKeys, ok := clampedSnapshotBuckets(edges, plan.AsOf); ok {
+			switch fam {
+			case FamIncidents:
+				if allLeavesIn(leaves, "open_incidents") {
+					return compileIncidentsSnapshot(plan, merchantID, spec, leaves, edges, buckets, edgeKeys)
+				}
+			case FamSubsSnapshot:
+				if allLeavesIn(leaves, "verification_pressure", "verification_pressure_age_seconds") {
+					return compileSubsSnapshot(plan, merchantID, spec, leaves, edges, buckets, edgeKeys)
+				}
+			}
+		}
+	}
+
 	var args []any
 	arg := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
-
-	edges := snapshotEdges(plan, leaves)
 
 	// Each edge is read no later than the query's instant (an age, what is
 	// overdue); the row keeps the edge it names.
@@ -503,6 +613,338 @@ func compileSnapshot(plan *Plan, merchantID uuid.UUID, fam Family, spec familySp
 		"\nLEFT JOIN " + joined + " ON " + strings.Join(on, "\n  AND ") +
 		"\nGROUP BY " + strings.Join(group, ", ")
 	return stmt{family: fam, sql: sql, args: args, leaves: leaves, hasTime: true, snapshot: true}, nil
+}
+
+// clampedSnapshotBuckets clamps each edge to least(edge, asOf) and deduplicates
+// the clamped timestamps into a strictly ascending array suitable for
+// width_bucket, returning the 1-based bucket index for every edge.
+func clampedSnapshotBuckets(edges []time.Time, asOf time.Time) (buckets []time.Time, edgeKeys []int32, ok bool) {
+	buckets = make([]time.Time, 0, len(edges))
+	edgeKeys = make([]int32, len(edges))
+	for i, e := range edges {
+		b := e
+		if asOf.Before(b) {
+			b = asOf
+		}
+		b = b.Truncate(time.Microsecond)
+		if len(buckets) == 0 {
+			buckets = append(buckets, b)
+		} else {
+			last := buckets[len(buckets)-1]
+			if b.Before(last) {
+				return nil, nil, false
+			}
+			if b.After(last) {
+				buckets = append(buckets, b)
+			}
+		}
+		edgeKeys[i] = int32(len(buckets))
+	}
+	return buckets, edgeKeys, len(buckets) > 0
+}
+
+func allLeavesIn(leaves []*Measure, allowed ...string) bool {
+	if len(leaves) == 0 {
+		return false
+	}
+	for _, m := range leaves {
+		if !slices.Contains(allowed, m.Name) {
+			return false
+		}
+	}
+	return true
+}
+
+// compileIncidentsSnapshot evaluates open_incidents over deduplicated snapshot
+// edges in a single scan of billing.incidents using width_bucket interval
+// endpoints and a prefix sum of bucket deltas.
+func compileIncidentsSnapshot(plan *Plan, merchantID uuid.UUID, spec familySpec, leaves []*Measure, edges, buckets []time.Time, edgeKeys []int32) (stmt, error) {
+	var args []any
+	arg := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
+
+	mArg := arg(merchantID)
+	bArg := arg(buckets)
+	firstArg := arg(buckets[0])
+	lastArg := arg(buckets[len(buckets)-1])
+	numBuckets := len(buckets)
+
+	var dimSrc, dimCols, dimSel, dimPart []string
+	for i, d := range plan.Dims {
+		expr, ok := spec.DimExprs[d]
+		if !ok {
+			return stmt{}, fmt.Errorf("metrics: family %s lacks dimension %s (registry bug)", FamIncidents, d)
+		}
+		col := fmt.Sprintf("d%d", i)
+		dimSrc = append(dimSrc, expr+" AS "+col)
+		dimCols = append(dimCols, col)
+		dimSel = append(dimSel, "r."+col+" AS dim_"+d)
+		dimPart = append(dimPart, col)
+	}
+	where := []string{
+		"f.merchant_id = " + mArg,
+		"f.created_at <= " + lastArg + "::timestamptz",
+		"(f.resolved_at IS NULL OR f.resolved_at > " + firstArg + "::timestamptz)",
+	}
+	if excl := merchantIncidentOpsExclusion(); excl != "" {
+		where = append(where, excl)
+	}
+	for _, d := range sortedFilterDims(plan.Filters) {
+		expr, ok := spec.DimExprs[d]
+		if !ok {
+			return stmt{}, fmt.Errorf("metrics: family %s lacks filter dimension %s (registry bug)", FamIncidents, d)
+		}
+		where = append(where, fmt.Sprintf("%s = ANY(%s)", expr, arg(plan.Filters[d])))
+	}
+
+	eArg := arg(edges)
+	kArg := arg(edgeKeys)
+
+	dimPrefix := ""
+	dimSrcPrefix := ""
+	dimGroupPrefix := ""
+	partClause := ""
+	if len(dimCols) > 0 {
+		dimPrefix = strings.Join(dimCols, ", ") + ", "
+		dimSrcPrefix = strings.Join(dimSrc, ", ") + ", "
+		dimGroupPrefix = strings.Join(dimCols, ", ") + ", "
+		partClause = "PARTITION BY " + strings.Join(dimPart, ", ") + " "
+	}
+
+	var leafCols []string
+	for _, m := range leaves {
+		if len(dimCols) == 0 {
+			leafCols = append(leafCols, "COALESCE(r.cnt, 0)::bigint AS m_"+m.Name)
+		} else {
+			leafCols = append(leafCols, "r.cnt::bigint AS m_"+m.Name)
+		}
+	}
+
+	finalSel := append([]string{"e.at AS bucket"}, append(dimSel, leafCols...)...)
+	joinClause := "\nLEFT JOIN running r ON r.k <= e.k AND e.k < r.next_k"
+	finalWhere := ""
+	if len(dimCols) > 0 {
+		joinClause = "\nJOIN running r ON r.k <= e.k AND e.k < r.next_k"
+		finalWhere = "\nWHERE r.cnt > 0"
+	}
+
+	sql := "WITH src AS (\n" +
+		"  SELECT " + dimPrefix + "\n" +
+		"         CASE WHEN wb_s = 0 THEN 1 WHEN t_s = (" + bArg + "::timestamptz[])[wb_s] THEN wb_s ELSE wb_s + 1 END AS k_start,\n" +
+		"         CASE WHEN t_e IS NULL OR t_e > " + lastArg + "::timestamptz THEN NULL\n" +
+		"              WHEN wb_e = 0 THEN 1 WHEN t_e = (" + bArg + "::timestamptz[])[wb_e] THEN wb_e ELSE wb_e + 1 END AS k_stop\n" +
+		"  FROM (\n" +
+		"    SELECT " + dimSrcPrefix + "\n" +
+		"           f.created_at AS t_s,\n" +
+		"           f.resolved_at AS t_e,\n" +
+		"           width_bucket(f.created_at, " + bArg + "::timestamptz[]) AS wb_s,\n" +
+		"           CASE WHEN f.resolved_at IS NOT NULL AND f.resolved_at <= " + lastArg + "::timestamptz\n" +
+		"                THEN width_bucket(f.resolved_at, " + bArg + "::timestamptz[]) END AS wb_e\n" +
+		"    FROM billing.incidents f\n" +
+		"    WHERE " + strings.Join(where, "\n      AND ") + "\n" +
+		"  ) raw\n" +
+		"), active AS (\n" +
+		"  SELECT " + dimPrefix + "k_start, k_stop\n" +
+		"  FROM src\n" +
+		"  WHERE k_start <= " + fmt.Sprint(numBuckets) + " AND (k_stop IS NULL OR k_start < k_stop)\n" +
+		"), deltas AS (\n" +
+		"  SELECT " + dimPrefix + "k, SUM(delta)::bigint AS delta\n" +
+		"  FROM (\n" +
+		"    SELECT " + dimPrefix + "k_start AS k, 1::bigint AS delta FROM active\n" +
+		"    UNION ALL\n" +
+		"    SELECT " + dimPrefix + "k_stop AS k, -1::bigint AS delta FROM active WHERE k_stop IS NOT NULL\n" +
+		"  ) ev\n" +
+		"  GROUP BY " + dimGroupPrefix + "k\n" +
+		"), running AS (\n" +
+		"  SELECT " + dimPrefix + "k,\n" +
+		"         SUM(delta) OVER (" + partClause + "ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::bigint AS cnt,\n" +
+		"         COALESCE(LEAD(k) OVER (" + partClause + "ORDER BY k), " + fmt.Sprint(numBuckets+1) + ") AS next_k\n" +
+		"  FROM deltas\n" +
+		")\n" +
+		"SELECT " + strings.Join(finalSel, ",\n       ") + "\n" +
+		"FROM unnest(" + eArg + "::timestamptz[], " + kArg + "::int4[]) AS e(at, k)" + joinClause + finalWhere
+	return stmt{family: FamIncidents, sql: sql, args: args, leaves: leaves, hasTime: true, snapshot: true}, nil
+}
+
+// compileSubsSnapshot evaluates verification_pressure and
+// verification_pressure_age_seconds in a single scan of unverified
+// subscriptions using width_bucket bucket deltas and prefix aggregates.
+func compileSubsSnapshot(plan *Plan, merchantID uuid.UUID, spec familySpec, leaves []*Measure, edges, buckets []time.Time, edgeKeys []int32) (stmt, error) {
+	var args []any
+	arg := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
+
+	mArg := arg(merchantID)
+	bArg := arg(buckets)
+	firstArg := arg(buckets[0])
+	lastArg := arg(buckets[len(buckets)-1])
+	numBuckets := len(buckets)
+
+	needAge := slices.ContainsFunc(leaves, func(m *Measure) bool { return m.Name == "verification_pressure_age_seconds" })
+	needPrices := false
+	priceDims := func(d string) bool { return d == "currency" || d == "price_id" || d == "billing_cycle" }
+
+	var dimSrc, dimCols, dimSel, dimGridSel []string
+	var joinOnDeltas, joinOnOpen, joinOnBounded []string
+	for i, d := range plan.Dims {
+		expr, ok := spec.DimExprs[d]
+		if !ok {
+			return stmt{}, fmt.Errorf("metrics: family %s lacks dimension %s (registry bug)", FamSubsSnapshot, d)
+		}
+		if priceDims(d) {
+			needPrices = true
+		}
+		col := fmt.Sprintf("d%d", i)
+		dimSrc = append(dimSrc, expr+" AS "+col)
+		dimCols = append(dimCols, col)
+		dimSel = append(dimSel, "g."+col+" AS dim_"+d)
+		dimGridSel = append(dimGridSel, "dm."+col)
+		joinOnDeltas = append(joinOnDeltas, fmt.Sprintf("dl.%s IS NOT DISTINCT FROM dm.%s", col, col))
+		joinOnOpen = append(joinOnOpen, fmt.Sprintf("om.%s IS NOT DISTINCT FROM dm.%s", col, col))
+		joinOnBounded = append(joinOnBounded, fmt.Sprintf("bm.%s IS NOT DISTINCT FROM dm.%s", col, col))
+	}
+
+	where := []string{
+		"s.merchant_id = " + mArg,
+		"s.status = 'unverified'",
+		"s.deleted_at IS NULL",
+		"s.started_at <= " + lastArg + "::timestamptz",
+		"s.current_period_ends_at < " + lastArg + "::timestamptz",
+		"(s.ended_at IS NULL OR s.ended_at > " + firstArg + "::timestamptz)",
+	}
+	for _, d := range sortedFilterDims(plan.Filters) {
+		expr, ok := spec.DimExprs[d]
+		if !ok {
+			return stmt{}, fmt.Errorf("metrics: family %s lacks filter dimension %s (registry bug)", FamSubsSnapshot, d)
+		}
+		if priceDims(d) {
+			needPrices = true
+		}
+		where = append(where, fmt.Sprintf("%s = ANY(%s)", expr, arg(plan.Filters[d])))
+	}
+
+	fromClause := "billing.subscriptions s"
+	if needPrices {
+		fromClause += "\n    LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id"
+	}
+
+	eArg := arg(edges)
+	kArg := arg(edgeKeys)
+
+	dimPrefix := ""
+	dimSrcPrefix := ""
+	dimGridPrefix := ""
+	dimPartGrid := ""
+	dimsCTE := "SELECT 1 AS one"
+	if len(dimCols) > 0 {
+		dimPrefix = strings.Join(dimCols, ", ") + ", "
+		dimSrcPrefix = strings.Join(dimSrc, ", ") + ", "
+		dimGridPrefix = strings.Join(dimGridSel, ", ") + ", "
+		dimPartGrid = "PARTITION BY " + strings.Join(dimGridSel, ", ") + " "
+		dimsCTE = "SELECT DISTINCT " + strings.Join(dimCols, ", ") + " FROM active"
+	}
+
+	joinOnDeltas = append(joinOnDeltas, "dl.k = b.k")
+	joinOnOpen = append(joinOnOpen, "om.k = b.k")
+	joinOnBounded = append(joinOnBounded, "bm.k = b.k")
+
+	var ageCTEs, ageGridCols, ageGridJoins string
+	if needAge {
+		ageCTEs = fmt.Sprintf(`, open_min AS (
+  SELECT %sk_start AS k, MIN(cpe) AS min_cpe
+  FROM active
+  WHERE k_stop IS NULL
+  GROUP BY %sk_start
+), bounded_min AS (
+  SELECT %sg.k, MIN(a.cpe) AS min_cpe
+  FROM active a
+  CROSS JOIN LATERAL generate_series(a.k_start, a.k_stop - 1) AS g(k)
+  WHERE a.k_stop IS NOT NULL
+  GROUP BY %sg.k
+)`, dimPrefix, dimPrefix, func() string {
+			if len(dimCols) == 0 {
+				return ""
+			}
+			out := make([]string, len(dimCols))
+			for i, c := range dimCols {
+				out[i] = "a." + c
+			}
+			return strings.Join(out, ", ") + ", "
+		}(), func() string {
+			if len(dimCols) == 0 {
+				return ""
+			}
+			out := make([]string, len(dimCols))
+			for i, c := range dimCols {
+				out[i] = "a." + c
+			}
+			return strings.Join(out, ", ") + ", "
+		}())
+		ageGridCols = fmt.Sprintf(`,
+         LEAST(
+           MIN(om.min_cpe) OVER (%sORDER BY b.k ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
+           bm.min_cpe
+         ) AS min_cpe`, dimPartGrid)
+		ageGridJoins = "\n  LEFT JOIN open_min om ON " + strings.Join(joinOnOpen, " AND ") +
+			"\n  LEFT JOIN bounded_min bm ON " + strings.Join(joinOnBounded, " AND ")
+	}
+
+	var leafCols []string
+	for _, m := range leaves {
+		switch m.Name {
+		case "verification_pressure":
+			leafCols = append(leafCols, "g.cnt::bigint AS m_"+m.Name)
+		case "verification_pressure_age_seconds":
+			leafCols = append(leafCols, "COALESCE(EXTRACT(EPOCH FROM (g.bucket - g.min_cpe)), 0)::float8 AS m_"+m.Name)
+		}
+	}
+
+	finalSel := append([]string{"e.at AS bucket"}, append(dimSel, leafCols...)...)
+
+	sql := "WITH src AS (\n" +
+		"  SELECT " + dimPrefix + "\n" +
+		"         GREATEST(\n" +
+		"           CASE WHEN wb_st = 0 THEN 1 WHEN t_st = (" + bArg + "::timestamptz[])[wb_st] THEN wb_st ELSE wb_st + 1 END,\n" +
+		"           wb_ov + 1\n" +
+		"         ) AS k_start,\n" +
+		"         CASE WHEN t_en IS NULL OR t_en > " + lastArg + "::timestamptz THEN NULL\n" +
+		"              WHEN wb_en = 0 THEN 1 WHEN t_en = (" + bArg + "::timestamptz[])[wb_en] THEN wb_en ELSE wb_en + 1 END AS k_stop,\n" +
+		"         cpe\n" +
+		"  FROM (\n" +
+		"    SELECT " + dimSrcPrefix + "\n" +
+		"           s.started_at AS t_st,\n" +
+		"           s.ended_at AS t_en,\n" +
+		"           s.current_period_ends_at AS cpe,\n" +
+		"           width_bucket(s.started_at, " + bArg + "::timestamptz[]) AS wb_st,\n" +
+		"           width_bucket(s.current_period_ends_at, " + bArg + "::timestamptz[]) AS wb_ov,\n" +
+		"           CASE WHEN s.ended_at IS NOT NULL AND s.ended_at <= " + lastArg + "::timestamptz\n" +
+		"                THEN width_bucket(s.ended_at, " + bArg + "::timestamptz[]) END AS wb_en\n" +
+		"    FROM " + fromClause + "\n" +
+		"    WHERE " + strings.Join(where, "\n      AND ") + "\n" +
+		"  ) raw\n" +
+		"), active AS (\n" +
+		"  SELECT " + dimPrefix + "k_start, k_stop, cpe\n" +
+		"  FROM src\n" +
+		"  WHERE k_start <= " + fmt.Sprint(numBuckets) + " AND (k_stop IS NULL OR k_start < k_stop)\n" +
+		"), deltas AS (\n" +
+		"  SELECT " + dimPrefix + "k, SUM(delta)::bigint AS delta\n" +
+		"  FROM (\n" +
+		"    SELECT " + dimPrefix + "k_start AS k, 1::bigint AS delta FROM active\n" +
+		"    UNION ALL\n" +
+		"    SELECT " + dimPrefix + "k_stop AS k, -1::bigint AS delta FROM active WHERE k_stop IS NOT NULL\n" +
+		"  ) ev\n" +
+		"  GROUP BY " + dimPrefix + "k\n" +
+		")" + ageCTEs + ", dims AS (\n" +
+		"  " + dimsCTE + "\n" +
+		"), grid AS (\n" +
+		"  SELECT " + dimGridPrefix + "b.bucket, b.k,\n" +
+		"         SUM(COALESCE(dl.delta, 0)) OVER (" + dimPartGrid + "ORDER BY b.k ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::bigint AS cnt" + ageGridCols + "\n" +
+		"  FROM dims dm\n" +
+		"  CROSS JOIN unnest(" + bArg + "::timestamptz[]) WITH ORDINALITY AS b(bucket, k)\n" +
+		"  LEFT JOIN deltas dl ON " + strings.Join(joinOnDeltas, " AND ") + ageGridJoins + "\n" +
+		")\n" +
+		"SELECT " + strings.Join(finalSel, ",\n       ") + "\n" +
+		"FROM unnest(" + eArg + "::timestamptz[], " + kArg + "::int4[]) AS e(at, k)\n" +
+		"JOIN grid g ON g.k = e.k"
+	return stmt{family: FamSubsSnapshot, sql: sql, args: args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
 
 // bucketExpr is the start of a row's bucket at grain, on the calendar of
@@ -565,7 +1007,8 @@ func threeMonthsBefore(end time.Time, zone *time.Location) time.Time {
 }
 
 // compileDepletion: customers whose prepaid balance at the edge covers <= N days
-// of their trailing-7d burn, in any currency. Bounded: edges x customers. The
+// of their trailing-7d burn, in any currency. Uses a single scan of
+// wallet_transactions per active wallet with width_bucket + suffix SUM. The
 // burns are read from the event store before.
 func compileDepletion(plan *Plan, merchantID uuid.UUID, leaves []*Measure, burns []burn) (stmt, error) {
 	edges := snapshotEdges(plan, leaves)
@@ -573,25 +1016,59 @@ func compileDepletion(plan *Plan, merchantID uuid.UUID, leaves []*Measure, burns
 	for _, b := range burns {
 		burnEdges, burnCustomers, burnCurrencies, burnAmounts = append(burnEdges, b.edge), append(burnCustomers, b.customer), append(burnCurrencies, b.currency), append(burnAmounts, b.amount)
 	}
-	sql := fmt.Sprintf(`SELECT edge.bucket AS bucket, COUNT(DISTINCT x.customer_id) AS m_customers_at_depletion_risk
-FROM unnest($2::timestamptz[]) AS edge(bucket)
-LEFT JOIN LATERAL (
-  SELECT bal.customer_id
-  FROM (
-    SELECT b.customer_id, b.currency,
-           b.balance - COALESCE((SELECT SUM(x.amount) FROM billing.wallet_transactions x
-               WHERE x.merchant_id = b.merchant_id AND x.customer_id = b.customer_id AND x.currency = b.currency
-                 AND x.created_at >= edge.bucket), 0) AS balance
-    FROM billing.wallets b
-    WHERE b.merchant_id = $1 AND b.opened_at IS NOT NULL
-  ) bal
-  JOIN unnest($3::timestamptz[], $4::uuid[], $5::text[], $6::bigint[]) AS burn(edge, customer_id, currency, burn)
-    ON burn.edge = edge.bucket AND burn.customer_id = bal.customer_id AND burn.currency = bal.currency
-  WHERE burn.burn > 0 AND bal.balance <= (burn.burn / 7.0) * %d
-) x ON TRUE
-GROUP BY edge.bucket`, depletionRiskDays)
+	var firstEdge *time.Time
+	if len(edges) > 0 {
+		e0 := edges[0]
+		firstEdge = &e0
+	}
+	sql := fmt.Sprintf(`WITH edges AS (
+  SELECT e.bucket, e.k::int AS k
+  FROM unnest($2::timestamptz[]) WITH ORDINALITY AS e(bucket, k)
+), burn_rows AS (
+  SELECT e.k, e.bucket, burn.customer_id, burn.currency, burn.burn, w.balance
+  FROM unnest($3::timestamptz[], $4::uuid[], $5::text[], $6::bigint[]) AS burn(edge, customer_id, currency, burn)
+  JOIN edges e ON e.bucket = burn.edge
+  JOIN billing.wallets w
+    ON w.merchant_id = $1 AND w.customer_id = burn.customer_id AND w.currency = burn.currency AND w.opened_at IS NOT NULL
+  WHERE burn.burn > 0
+), active_wallets AS (
+  SELECT DISTINCT customer_id, currency FROM burn_rows
+), tx_agg AS (
+  SELECT x.customer_id, x.currency,
+         width_bucket(x.created_at, $2::timestamptz[]) AS k,
+         SUM(x.amount) AS amount
+  FROM active_wallets aw
+  JOIN billing.wallet_transactions x
+    ON x.merchant_id = $1 AND x.customer_id = aw.customer_id AND x.currency = aw.currency
+   AND x.created_at >= $7::timestamptz
+  GROUP BY x.customer_id, x.currency, 3
+), combined AS (
+  SELECT customer_id, currency, k, 1 AS is_tx, amount AS tx_amount,
+         NULL::timestamptz AS bucket, NULL::bigint AS balance, NULL::bigint AS burn
+  FROM tx_agg
+  UNION ALL
+  SELECT customer_id, currency, k, 0 AS is_tx, 0::numeric AS tx_amount,
+         bucket, balance, burn
+  FROM burn_rows
+), eval AS (
+  SELECT customer_id, bucket, balance, burn, is_tx,
+         SUM(tx_amount) OVER (
+           PARTITION BY customer_id, currency
+           ORDER BY k DESC, is_tx DESC
+           ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+         ) AS future_sum
+  FROM combined
+)
+SELECT e.bucket AS bucket,
+       COUNT(DISTINCT eval.customer_id) AS m_customers_at_depletion_risk
+FROM edges e
+LEFT JOIN eval
+  ON eval.bucket = e.bucket
+ AND eval.is_tx = 0
+ AND (eval.balance - eval.future_sum) <= (eval.burn / 7.0) * %d
+GROUP BY e.bucket`, depletionRiskDays)
 	return stmt{
-		family: FamDepletion, sql: sql, args: []any{merchantID, edges, burnEdges, burnCustomers, burnCurrencies, burnAmounts},
+		family: FamDepletion, sql: sql, args: []any{merchantID, edges, burnEdges, burnCustomers, burnCurrencies, burnAmounts, firstEdge},
 		leaves: leaves, hasTime: true, snapshot: true,
 	}, nil
 }

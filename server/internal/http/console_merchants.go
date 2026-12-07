@@ -13,14 +13,31 @@ import (
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/server/internal/adminconsole"
 )
 
+type consoleDirectory interface {
+	Issuer() string
+	ListActiveMerchantIDs(ctx context.Context, page billing.PageRequest) (*billing.ListPage[billing.MerchantID], error)
+	MerchantOfScope(ctx context.Context, scope auth.Scope) (*merchants.Merchant, bool, error)
+	ListUserMerchants(ctx context.Context, userID string) ([]billing.UserMerchant, error)
+	MerchantScope(ctx context.Context, mid billing.MerchantID) (auth.Scope, error)
+}
+
+func (s *Server) directory() consoleDirectory {
+	if s.consoleDir != nil {
+		return s.consoleDir
+	}
+	return s.controlPlane
+}
+
 type consoleMerchantPage struct {
-	Data []adminconsole.Merchant `json:"data"`
-	Next *string                 `json:"next_cursor"`
-	Root bool                    `json:"root"`
+	Data             []adminconsole.Merchant `json:"data"`
+	Next             *string                 `json:"next_cursor"`
+	Root             bool                    `json:"root"`
+	DeploymentConfig billing.AccessLevel     `json:"deployment_config"`
 }
 
 func (s *Server) consoleMerchants(w http.ResponseWriter, r *http.Request) {
@@ -47,19 +64,28 @@ func (s *Server) consoleMerchants(w http.ResponseWriter, r *http.Request) {
 		consoleRefuse(w, r, err)
 		return
 	}
-	out := consoleMerchantPage{Data: []adminconsole.Merchant{}}
+	out := consoleMerchantPage{Data: []adminconsole.Merchant{}, DeploymentConfig: billing.AccessNone}
 	out.Root, err = s.consoleStaff(r.Context(), checker, root, "root")
 	if err != nil {
 		consoleRefuse(w, r, err)
 		return
+	}
+	if bound, isBound := verified.(auth.Bound); !isBound || bound.BoundScope() == (auth.Scope{}) || bound.BoundScope() == root {
+		level, err := s.consoleDeploymentConfigAccess(r.Context(), checker, root)
+		if err != nil {
+			consoleRefuse(w, r, err)
+			return
+		}
+		out.DeploymentConfig = level
 	}
 	cursor := r.URL.Query().Get("cursor")
 	if _, _, err := pagination.After(cursor); err != nil {
 		billingauth.WriteJSONError(w, http.StatusBadRequest, billing.CodeInvalidCursor, "invalid directory cursor")
 		return
 	}
+	dir := s.directory()
 	if out.Root {
-		page, err := s.controlPlane.ListActiveMerchantIDs(r.Context(), billing.PageRequest{Limit: 100, Cursor: cursor})
+		page, err := dir.ListActiveMerchantIDs(r.Context(), billing.PageRequest{Limit: 100, Cursor: cursor})
 		if err != nil {
 			consoleRefuse(w, r, err)
 			return
@@ -76,38 +102,42 @@ func (s *Server) consoleMerchants(w http.ResponseWriter, r *http.Request) {
 			out.Next = &page.Next
 		}
 	} else if bound, ok := verified.(auth.Bound); ok && bound.BoundScope() != (auth.Scope{}) {
-		scope := bound.BoundScope()
-		merchant, found, err := s.controlPlane.MerchantOfScope(r.Context(), scope)
-		if err != nil {
-			consoleRefuse(w, r, err)
-			return
-		}
-		if !found {
-			consoleRefuse(w, r, auth.ErrForbidden)
-			return
-		}
-		allowed, err := s.consoleStaff(r.Context(), checker, scope, "merchant")
-		if err != nil || !allowed {
-			if err == nil {
-				err = auth.ErrForbidden
+		if bound.BoundScope() == root && out.DeploymentConfig != billing.AccessNone {
+			// A root-scoped deployment-config credential opens no merchant directory.
+		} else {
+			scope := bound.BoundScope()
+			merchant, found, err := dir.MerchantOfScope(r.Context(), scope)
+			if err != nil {
+				consoleRefuse(w, r, err)
+				return
 			}
-			consoleRefuse(w, r, err)
-			return
+			if !found {
+				consoleRefuse(w, r, auth.ErrForbidden)
+				return
+			}
+			allowed, err := s.consoleStaff(r.Context(), checker, scope, "merchant")
+			if err != nil || !allowed {
+				if err == nil {
+					err = auth.ErrForbidden
+				}
+				consoleRefuse(w, r, err)
+				return
+			}
+			out.Data = append(out.Data, adminconsole.Merchant{ID: merchant.ID.String(), Slug: merchant.Slug, DisplayName: s.merchants.DisplayName(r.Context(), merchant.ID)})
 		}
-		out.Data = append(out.Data, adminconsole.Merchant{ID: merchant.ID.String(), Slug: merchant.Slug, DisplayName: s.merchants.DisplayName(r.Context(), merchant.ID)})
 	} else {
 		who := verified.Identity()
-		if who.Issuer != s.controlPlane.Issuer() || !billingauth.Interactive(who) {
+		if who.Issuer != dir.Issuer() || !billingauth.Interactive(who) {
 			consoleRefuse(w, r, auth.ErrForbidden)
 			return
 		}
-		memberships, err := s.controlPlane.ListUserMerchants(r.Context(), who.Subject)
+		memberships, err := dir.ListUserMerchants(r.Context(), who.Subject)
 		if err != nil {
 			consoleRefuse(w, r, err)
 			return
 		}
 		for _, merchant := range memberships {
-			scope, err := s.controlPlane.MerchantScope(r.Context(), merchant.ID)
+			scope, err := dir.MerchantScope(r.Context(), merchant.ID)
 			if err != nil {
 				consoleRefuse(w, r, err)
 				return
@@ -129,11 +159,17 @@ func (s *Server) consoleMerchants(w http.ResponseWriter, r *http.Request) {
 // Only a permission the verified credential currently holds opens a staff
 // directory. Membership is a candidate list, never an authority bypass for a
 // scoped token or a key. Root grants follow the same credential ceilings.
-// Clearing destructive holds alone opens none.
+// Clearing destructive holds or reading/managing deployment configuration
+// alone opens no cross-merchant directory.
 func (s *Server) consoleStaff(ctx context.Context, checker auth.PermissionChecker, scope auth.Scope, persona string) (bool, error) {
 	permissions := []string{}
 	for _, permission := range billing.Permissions() {
-		if permission != billing.RootAdminRateLimitsUnlock && strings.HasPrefix(string(permission), persona+":") {
+		if permission == billing.RootAdminRateLimitsUnlock ||
+			permission == billing.RootDeploymentConfigRead ||
+			permission == billing.RootDeploymentConfigManage {
+			continue
+		}
+		if strings.HasPrefix(string(permission), persona+":") {
 			permissions = append(permissions, string(permission))
 		}
 	}
@@ -154,6 +190,32 @@ func (s *Server) consoleStaff(ctx context.Context, checker auth.PermissionChecke
 		}
 	}
 	return false, nil
+}
+
+func (s *Server) consoleDeploymentConfigAccess(ctx context.Context, checker auth.PermissionChecker, root auth.Scope) (billing.AccessLevel, error) {
+	catalog, hasCatalog := s.auth.(auth.PermissionCatalog)
+	check := func(perm billing.Permission) (bool, error) {
+		name := string(perm)
+		if hasCatalog && !catalog.KnownPermission(name) {
+			return false, nil
+		}
+		return checker.Can(ctx, root, name)
+	}
+	canManage, err := check(billing.RootDeploymentConfigManage)
+	if err != nil {
+		return billing.AccessNone, err
+	}
+	canRead, err := check(billing.RootDeploymentConfigRead)
+	if err != nil {
+		return billing.AccessNone, err
+	}
+	if canManage && canRead {
+		return billing.AccessUpdate, nil
+	}
+	if canRead {
+		return billing.AccessRead, nil
+	}
+	return billing.AccessNone, nil
 }
 
 func consoleRefuse(w http.ResponseWriter, r *http.Request, err error) {

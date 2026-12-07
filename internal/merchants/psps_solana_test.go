@@ -94,16 +94,18 @@ func TestUpdatePSPArchivedWithTreasuryRefused(t *testing.T) {
 	t.Cleanup(cache.Close)
 	svc := &Service{config: cache, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 
-	_, err := svc.UpdatePSP(t.Context(), billing.MerchantID(uuid.New()), billing.PSPID(uuid.New()), billing.UpdatePSPParams{
-		Archived: true,
-		Treasury: strPtr(testSolanaTreasuryB),
-	})
-	require.Error(t, err)
-	var ae *apperr.Error
-	require.ErrorAs(t, err, &ae)
-	require.Equal(t, http.StatusBadRequest, ae.Status)
-	require.Equal(t, billing.CodeInvalidParam, ae.Code)
-	require.Equal(t, "archived", ae.Param)
+	for _, archived := range []bool{true, false} {
+		_, err := svc.UpdatePSP(t.Context(), billing.MerchantID(uuid.New()), billing.PSPID(uuid.New()), billing.UpdatePSPParams{
+			Archived: &archived,
+			Treasury: strPtr(testSolanaTreasuryB),
+		})
+		require.Error(t, err)
+		var ae *apperr.Error
+		require.ErrorAs(t, err, &ae)
+		require.Equal(t, http.StatusBadRequest, ae.Status)
+		require.Equal(t, billing.CodeInvalidParam, ae.Code)
+		require.Equal(t, "archived", ae.Param)
+	}
 }
 
 func TestRefuseDuplicateDeclaredIdentity(t *testing.T) {

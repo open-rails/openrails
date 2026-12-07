@@ -122,11 +122,22 @@ type Framing func(*http.Request) []string
 // with policy as its Content-Security-Policy, framed as framing says.
 // X-Frame-Options cannot list origins, so a framed page sends none.
 func HeadersHTTP(policy Policy, framing Framing) func(http.Handler) http.Handler {
+	return HeadersHTTPDynamic(func() Policy { return policy }, framing)
+}
+
+// HeadersHTTPDynamic sets the checkout origin's security headers on every
+// answer, resolving the Content-Security-Policy from policyFn per request so
+// live deployment captcha changes take effect immediately.
+func HeadersHTTPDynamic(policyFn func() Policy, framing Framing) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var origins []string
 			if framing != nil {
 				origins = framing(r)
+			}
+			var policy Policy
+			if policyFn != nil {
+				policy = policyFn()
 			}
 			h := w.Header()
 			h.Set("Content-Security-Policy", policy.Framed(origins))

@@ -75,11 +75,13 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 		}
 		out[i] = billing.Customer{
 			ID: billing.CustomerID(row.ID), Key: row.Key, CreatedAt: row.CreatedAt,
-			Settings: settings[row.ID], CreditBalances: m.Wallets, DefaultPaymentMethodID: (*billing.PaymentMethodID)(row.DefaultPaymentMethodID),
-			PaymentSummaries: summaries[row.ID],
-			TaxAddress:       tax.ParseStoredAddress(row.TaxAddress),
-			TaxID:            tax.TaxIDFromCustomer(row.TaxIDType, row.TaxIDValue),
-			TaxExempt:        billing.TaxExempt(row.TaxExempt),
+			Settings: settings[row.ID], CreditBalances: m.Wallets,
+			DefaultPaymentMethodID: (*billing.PaymentMethodID)(row.DefaultPaymentMethodID),
+			DefaultAddressID:       (*billing.AddressID)(row.DefaultAddressID),
+			PaymentSummaries:       summaries[row.ID],
+			TaxAddress:             tax.ParseStoredAddress(row.TaxAddress),
+			TaxID:                  tax.TaxIDFromCustomer(row.TaxIDType, row.TaxIDValue),
+			TaxExempt:              billing.TaxExempt(row.TaxExempt),
 		}
 		if contact, ok := found[row.ID]; ok {
 			out[i].Contact = contact.Customer()
@@ -329,7 +331,21 @@ func (s *Service) GetCustomerAccount(ctx context.Context, customer billing.Custo
 	if err != nil {
 		return nil, err
 	}
-	return &billing.CustomerAccount{ID: billing.CustomerID(customer), CreditBalances: m.Wallets, DefaultPaymentMethodID: (*billing.PaymentMethodID)(card), LowBalanceLines: lines}, nil
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defaultAddr, err := s.rt.DB.Gen(ctx).GetCustomerDefaultAddressID(ctx, gen.GetCustomerDefaultAddressIDParams{MerchantID: mid.UUID(), CustomerID: customer.UUID()})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	return &billing.CustomerAccount{
+		ID:                     billing.CustomerID(customer),
+		CreditBalances:         m.Wallets,
+		DefaultPaymentMethodID: (*billing.PaymentMethodID)(card),
+		DefaultAddressID:       (*billing.AddressID)(defaultAddr),
+		LowBalanceLines:        lines,
+	}, nil
 }
 
 // CreateCustomer makes one customer OpenRails has not billed yet and returns
@@ -434,7 +450,13 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID) err
 			return err
 		}
 	}
-	err = erasure.Eraser{DB: s.rt.DB, Admissions: s.rt.DestructiveAdmissions, Recipients: s.rt.Recipients, Clock: s.rt.Clock}.Customer(ctx, mid, id.UUID())
+	err = erasure.Eraser{
+		DB:               s.rt.DB,
+		Admissions:       s.rt.DestructiveAdmissions,
+		Recipients:       s.rt.Recipients,
+		Clock:            s.rt.Clock,
+		OnCustomerErased: s.rt.OnCustomerErased,
+	}.Customer(ctx, mid, id.UUID())
 	switch {
 	case errors.Is(err, destructive.ErrDrainsBusy):
 		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the erasure drains are busy; retry later")

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -86,15 +87,41 @@ func GetCustomerConfig(r *httprequest.Request) {
 // PublicConfigDocument is GET /v1/config on a mount reporting capabilities:
 // the configuration every merchant of the deployment shares.
 func PublicConfigDocument(rt *app.Runtime, capabilities billing.Capabilities) billing.PublicConfig {
-	doc := billing.PublicConfig{Capabilities: capabilities, Currencies: catalog.Currencies(), Rails: merchants.RailDefinitions(), Usage: rt != nil && rt.EventStore != nil}
-	if rt != nil && rt.Config != nil && config.CaptchaEnabled(rt.Config.Captcha) {
-		cfg := rt.Config.Captcha
-		doc.Captcha = &billing.CaptchaConfig{
-			Provider: config.CaptchaProvider(cfg), SiteKey: strings.TrimSpace(cfg.SiteKey), ScriptURL: config.CaptchaScriptURL(cfg),
-			Action: config.CaptchaAction, TokenHeader: captcha.TokenHeader,
+	caps := billing.Capabilities{
+		RouteGroups: maps.Clone(capabilities.RouteGroups),
+		Features:    maps.Clone(capabilities.Features),
+	}
+	if rt != nil {
+		if caps.Features == nil {
+			caps.Features = map[string]bool{}
+		}
+		caps.Features["solana_rebilling"] = rt.SolanaRebillingArmed()
+		if caps.RouteGroups["merchant_config"] {
+			caps.Features["deployment_config_edits"] = rt.DeploymentConfigManageable()
+		}
+	}
+	doc := billing.PublicConfig{Capabilities: caps, Currencies: catalog.Currencies(), Rails: merchants.RailDefinitions(), Usage: rt != nil && rt.EventStore != nil}
+	if eff := rt.EffectiveConfig(); eff != nil {
+		doc.PublicURL = sanitizePublicURL(eff.PublicURL)
+		if config.CaptchaEnabled(eff.Captcha) {
+			cfg := eff.Captcha
+			doc.Captcha = &billing.CaptchaConfig{
+				Provider: config.CaptchaProvider(cfg), SiteKey: strings.TrimSpace(cfg.SiteKey), ScriptURL: config.CaptchaScriptURL(cfg),
+				Action: config.CaptchaAction, TokenHeader: captcha.TokenHeader,
+			}
 		}
 	}
 	return doc
+}
+
+func sanitizePublicURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return ""
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = strings.TrimRight(u.RawPath, "/")
+	return u.String()
 }
 
 // loadPaymentConfig projects the merchant's armed PSPs and Solana acceptance
@@ -130,6 +157,12 @@ func loadPublicMerchant(r *httprequest.Request, mid billing.MerchantID) (billing
 		return billing.PublicMerchant{}, nil, billing.BillingFieldSettings{}, false
 	}
 	who := billing.PublicMerchant{DisplayName: name, EmbedOrigins: merchantconfig.EmbedOrigins(settings)}
+	if r.State != nil && r.State.NetworkEnabled() {
+		if mode := billing.CustomerAccountMode(strings.ToLower(strings.TrimSpace(string(settings.CustomerAccountMode)))); mode == billing.CustomerAccountModeShared {
+			who.NetworkEnabled = true
+			who.CustomerAccountMode = billing.CustomerAccountModeShared
+		}
+	}
 	if p := settings.Profile; p != nil {
 		who.LogoURL, who.SupportURL = httpsURL(p.LogoURL), httpsURL(p.SupportURL)
 		who.TermsURL, who.PrivacyURL = httpsURL(p.TermsURL), httpsURL(p.PrivacyURL)

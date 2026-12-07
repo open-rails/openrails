@@ -83,6 +83,7 @@ UPDATE billing.checkout_sessions
 SET payment_method_id = NULL, last_payment_error = NULL,
     idempotency_key = NULL, request_digest = NULL, lines_digest = NULL,
     draft_discount_code = NULL, tax_address = NULL, customer_tax_id = NULL,
+    shipping_address = NULL, billing_address = NULL,
     pay_url_secret_hash = NULL, success_url = NULL, cancel_url = NULL,
     saved_payment_methods = NULL, embedded = NULL,
     customer_type = NULL, purchase_number = NULL, opened_at = NULL, submitted_at = NULL,
@@ -217,18 +218,6 @@ SELECT count(*) FROM billing.notice_circuits WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsNoticeCircuits :exec
 DELETE FROM billing.notice_circuits WHERE merchant_id = $1;
 
--- name: CountMerchantRowsWebhookDeliveries :one
-SELECT count(*) FROM billing.webhook_deliveries WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsWebhookDeliveries :exec
-DELETE FROM billing.webhook_deliveries WHERE merchant_id = $1;
-
--- name: CountMerchantRowsWebhookEndpoints :one
-SELECT count(*) FROM billing.webhook_endpoints WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsWebhookEndpoints :exec
-DELETE FROM billing.webhook_endpoints WHERE merchant_id = $1;
-
 -- name: CountMerchantRowsCustomerSessions :one
 SELECT count(*) FROM billing.customer_sessions WHERE merchant_id = $1;
 
@@ -263,18 +252,24 @@ SELECT count(*) FROM billing.invoices
 WHERE merchant_id = $1
   AND ((billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb)
        OR tax_address IS NOT NULL
-       OR customer_tax_id IS NOT NULL);
+       OR customer_tax_id IS NOT NULL
+       OR shipping_address IS NOT NULL
+       OR billing_address IS NOT NULL);
 
 -- name: PurgeMerchantRowsInvoiceBillingContacts :exec
 UPDATE billing.invoices
 SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END,
     tax_address = NULL,
     customer_tax_id = NULL,
+    shipping_address = NULL,
+    billing_address = NULL,
     updated_at = now()
 WHERE merchant_id = $1
   AND ((billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb)
        OR tax_address IS NOT NULL
-       OR customer_tax_id IS NOT NULL);
+       OR customer_tax_id IS NOT NULL
+       OR shipping_address IS NOT NULL
+       OR billing_address IS NOT NULL);
 
 -- name: CountMerchantRowsImportRecordContacts :one
 -- The imported records holding personal data: facts beyond their refs, a

@@ -1,0 +1,986 @@
+import assert from "node:assert/strict"
+import { createRequire } from "node:module"
+import path from "node:path"
+import { after, before, describe, it } from "node:test"
+import React from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { MemoryRouter } from "react-router-dom"
+import { createServer } from "vite"
+
+const root = path.resolve(import.meta.dirname, "..")
+const billingAdminRequire = createRequire(
+  path.resolve(root, "../billing-admin/package.json")
+)
+const BillingAdminReact = billingAdminRequire("react")
+const { renderToStaticMarkup: renderBillingAdminMarkup } =
+  billingAdminRequire("react-dom/server")
+
+let ssr
+let AdminShell
+let scopeMod
+let clientMod
+let DeploymentSettingsPage
+let SaqDConfirmDialog
+let RemoveCrankerConfirmDialog
+let DeploymentErrorAlert
+let DeploymentMerchantsPage
+
+const baseConfigState = {
+  writable: true,
+  revision: 4,
+  updated_at: "2026-12-06T20:00:00Z",
+  vault_path: "secret/data/openrails/deployment",
+  effective: {
+    pci_compliance: "saq_a",
+    rate_limits: {
+      purchase: { requests_per_minute: 60 },
+      payment: { requests_per_minute: 30 },
+      subscribe: { requests_per_minute: 20 },
+      webhook: { requests_per_minute: 300 },
+    },
+    captcha: {
+      provider: "turnstile",
+      site_key: "0x4AAAAAAA_test",
+      secret_key_set: true,
+      enabled: true,
+    },
+    card_vault: {
+      tenant_id: "tenant_1",
+      kv_mount: "cards",
+    },
+    hyperswitch: {
+      api_base_url: "https://hs.example.test",
+      sdk_url: "https://hs.example.test/sdk.js",
+    },
+    solana: {
+      crankers: [],
+    },
+    solana_rebilling_armed: false,
+    vault_transit_available: true,
+  },
+  locks: {
+    "rate_limits.webhook": {
+      source: "env",
+      hint: "Unset RATE_LIMITS_WEBHOOK and restart",
+    },
+    captcha: {
+      source: "config_file",
+      hint: "Remove captcha from config.yaml and restart",
+    },
+    card_vault: {
+      source: "secret_file",
+      hint: "Remove the CARD_VAULT_* secret file and restart",
+    },
+  },
+  vault_shadowed: {
+    captcha: true,
+  },
+  audit: {
+    actor: "usr_root_1",
+    actor_label: "ops@example.test",
+    source: "console",
+    reason: "Initial rollout",
+    request_id: "req_123",
+  },
+}
+
+const sampleHistory = {
+  metadata_degraded: true,
+  revisions: [
+    {
+      revision: 4,
+      created_at: "2026-12-06T20:00:00Z",
+      audit: {
+        actor_label: "ops@example.test",
+        source: "console",
+        reason: "Rotate captcha secret and bump purchase rate limit",
+      },
+      changes: [
+        {
+          field: "rate_limits.purchase.requests_per_minute",
+          before: 30,
+          after: 60,
+        },
+        {
+          field: "captcha.secret_key",
+          status: "changed",
+        },
+      ],
+    },
+  ],
+}
+
+const sampleExportYaml = `# OpenRails effective deployment runtime configuration
+# Vault path: secret/data/openrails/deployment (revision 4)
+# Secrets are omitted from export; manage them in Vault or secret files.
+
+pci_compliance: saq_a # source: default
+`
+
+before(async () => {
+  ssr = await createServer({
+    root,
+    configFile: path.join(root, "vite.config.ts"),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  })
+  ;({ AdminShell } = await import("../../billing-admin/dist/index.js"))
+  scopeMod = await ssr.ssrLoadModule("/src/lib/scope.ts")
+  clientMod = await ssr.ssrLoadModule("/src/lib/deployment-config.ts")
+  ;({
+    DeploymentSettingsPage,
+    SaqDConfirmDialog,
+    RemoveCrankerConfirmDialog,
+    DeploymentErrorAlert,
+  } = await ssr.ssrLoadModule("/src/pages/deployment-settings.tsx"))
+  ;({ DeploymentMerchantsPage } = await ssr.ssrLoadModule(
+    "/src/pages/deployment-merchants.tsx"
+  ))
+})
+
+after(async () => {
+  await ssr?.close()
+})
+
+describe("console deployment scope switcher and navigation", () => {
+  it("shows Deployment option for root operators (even with 0 merchants) and hides it from merchant-only users", () => {
+    assert.equal(scopeMod.canUseDeploymentScope(true, "update"), true)
+    assert.equal(scopeMod.canUseDeploymentScope(true, "none"), true)
+    assert.equal(scopeMod.canUseDeploymentScope(false, "read"), true)
+    assert.equal(scopeMod.canUseDeploymentScope(false, "none"), false)
+
+    // 0-merchant deployment resolves cleanly to Deployment scope for root operators.
+    assert.equal(
+      scopeMod.resolveActiveScope({
+        pathname: "/",
+        preferred: "merchant",
+        hasDeploymentScope: true,
+        merchantCount: 0,
+      }),
+      "deployment"
+    )
+    assert.equal(
+      scopeMod.defaultDeploymentPath({
+        root: true,
+        operators: true,
+        deploymentConfig: "update",
+      }),
+      "/deployment/settings"
+    )
+
+    // Merchant-only user can never enter Deployment scope even on a /deployment path.
+    assert.equal(
+      scopeMod.resolveActiveScope({
+        pathname: "/deployment/settings",
+        preferred: "deployment",
+        hasDeploymentScope: false,
+        merchantCount: 1,
+      }),
+      "merchant"
+    )
+
+    // Root operator in Deployment scope sees Settings, Operators, Merchants (zero billing nav, works with 0 merchants).
+    const deploymentSections = scopeMod.buildDeploymentSections({
+      root: true,
+      operators: true,
+      deploymentConfig: "update",
+    })
+    assert.equal(deploymentSections.length, 1)
+    assert.equal(deploymentSections[0].label, "Deployment")
+    const depHrefs = deploymentSections[0].items.map((item) => item.href)
+    assert.ok(depHrefs.includes("/admin/deployment/settings"))
+    assert.ok(depHrefs.includes("/admin/deployment/operators"))
+    assert.ok(depHrefs.includes("/admin/deployment/merchants"))
+    assert.equal(
+      depHrefs.some((href) => href.includes("/billing")),
+      false,
+      "Deployment sidebar must contain zero billing nav"
+    )
+
+    const deploymentShellHtml = renderBillingAdminMarkup(
+      BillingAdminReact.createElement(
+        AdminShell,
+        {
+          navigation: {
+            pathname: "/admin/deployment/settings",
+            search: "",
+            navigate: () => {},
+          },
+          deployment: {
+            active: true,
+            detail: "Server-wide",
+            onSelect: () => {},
+          },
+          merchants: [],
+          sections: deploymentSections,
+        },
+        BillingAdminReact.createElement(
+          "div",
+          null,
+          "Zero-merchant deployment body"
+        )
+      )
+    )
+    assert.ok(deploymentShellHtml.includes('data-scope="deployment"'))
+    assert.ok(deploymentShellHtml.includes("Deployment"))
+    assert.ok(deploymentShellHtml.includes("/admin/deployment/settings"))
+    assert.ok(deploymentShellHtml.includes("/admin/deployment/operators"))
+    assert.ok(deploymentShellHtml.includes("/admin/deployment/merchants"))
+
+    // Merchant sidebar shows strictly Billing + Team + Settings with zero Server/Deployment section.
+    const teamSection = {
+      label: "Team",
+      items: [
+        { title: "People", href: "/admin/access/members" },
+        { title: "API keys", href: "/admin/access/keys" },
+        { title: "Signing keys", href: "/admin/access/applications" },
+      ],
+    }
+    const billingNav = {
+      items: [{ title: "Overview", href: "/admin/billing" }],
+      settings: { title: "Settings", href: "/admin/billing/settings" },
+    }
+    const merchantSections = scopeMod.buildMerchantSections(
+      teamSection,
+      billingNav
+    )
+    const sectionLabels = merchantSections.map((s) => s.label)
+    assert.deepEqual(sectionLabels, ["Billing", "Team", "Settings"])
+    assert.equal(
+      sectionLabels.includes("Server"),
+      false,
+      "Merchant sidebar must have zero Server section"
+    )
+    assert.equal(
+      sectionLabels.includes("Deployment"),
+      false,
+      "Merchant sidebar must have zero Deployment section"
+    )
+
+    const merchantShellHtml = renderBillingAdminMarkup(
+      BillingAdminReact.createElement(
+        AdminShell,
+        {
+          navigation: {
+            pathname: "/admin/billing",
+            search: "",
+            navigate: () => {},
+          },
+          merchant: {
+            id: "m_1",
+            slug: "doujins",
+            display_name: "Doujins",
+            role: "owner",
+          },
+          merchants: [
+            {
+              id: "m_1",
+              slug: "doujins",
+              display_name: "Doujins",
+              role: "owner",
+            },
+          ],
+          sections: merchantSections,
+        },
+        BillingAdminReact.createElement("div", null, "Merchant body")
+      )
+    )
+    assert.equal(
+      merchantShellHtml.includes('data-scope="deployment"'),
+      false,
+      "Merchant-only user must not see Deployment scope active"
+    )
+    assert.equal(
+      merchantShellHtml.includes("Server-wide"),
+      false,
+      "Merchant-only user must not see Deployment scope option"
+    )
+    assert.equal(merchantShellHtml.includes("Server operators"), false)
+    assert.ok(merchantShellHtml.includes("/admin/access/members"))
+    assert.ok(merchantShellHtml.includes("/admin/access/keys"))
+    assert.ok(merchantShellHtml.includes("/admin/access/applications"))
+  })
+
+  it("renders DeploymentMerchantsPage cleanly with 0 merchants and with existing merchants", () => {
+    const emptyHtml = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(DeploymentMerchantsPage, {
+          merchants: [],
+          root: true,
+          onOpenMerchant: () => {},
+        })
+      )
+    )
+    assert.ok(emptyHtml.includes("No merchants yet"))
+    assert.ok(emptyHtml.includes("Add a merchant"))
+
+    const populatedHtml = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(DeploymentMerchantsPage, {
+          merchants: [
+            {
+              id: "m_1",
+              slug: "doujins",
+              display_name: "Doujins",
+              role: "owner",
+            },
+          ],
+          root: true,
+          onOpenMerchant: () => {},
+        })
+      )
+    )
+    assert.ok(populatedHtml.includes("Doujins"))
+    assert.ok(populatedHtml.includes("doujins"))
+  })
+})
+
+describe("deployment settings UI and API contract", () => {
+  it("renders lock badges, shadowed-vault indicator, bootstrap-only section, and manual Generate cranker button without auto-invoking generation", () => {
+    const fetchCalls = []
+    const stubAuth = {
+      authFetch: async (url, init) => {
+        fetchCalls.push({ url, method: init?.method ?? "GET" })
+        return new Response(JSON.stringify(baseConfigState), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      },
+    }
+
+    const html = renderToStaticMarkup(
+      React.createElement(DeploymentSettingsPage, {
+        auth: stubAuth,
+        apiBaseUrl: "https://example.test/v1",
+        access: "update",
+        initialState: baseConfigState,
+      })
+    )
+
+    // Field/section lock badges for env, config_file, and secret_file
+    assert.ok(html.includes('data-testid="lock-badge-rate_limits.webhook"'))
+    assert.ok(html.includes("Locked by env"))
+    assert.ok(html.includes("Unset RATE_LIMITS_WEBHOOK and restart"))
+
+    assert.ok(html.includes('data-testid="lock-badge-captcha"'))
+    assert.ok(html.includes("Locked by config_file"))
+
+    assert.ok(html.includes('data-testid="lock-badge-card_vault"'))
+    assert.ok(html.includes("Locked by secret_file"))
+
+    // Vault value shadowed indicator
+    assert.ok(html.includes('data-testid="shadowed-badge-captcha"'))
+    assert.ok(html.includes("Vault value shadowed"))
+
+    // Bootstrap-only read-only section
+    assert.ok(html.includes('data-testid="bootstrap-only-section"'))
+    assert.ok(html.includes("Bootstrap-only (read-only)"))
+    assert.ok(html.includes("trusted_proxies"))
+    assert.ok(html.includes("auth.keys.path"))
+
+    // Manual Generate cranker key button — never auto-invoked on render!
+    assert.ok(html.includes('data-testid="generate-cranker-btn"'))
+    assert.ok(html.includes("Generate cranker key"))
+    assert.equal(
+      fetchCalls.length,
+      0,
+      "Rendering DeploymentSettingsPage must NEVER auto-invoke generate cranker or any mutation"
+    )
+  })
+
+  it("enforces SAQ D confirmation + required reason in helper and dialog", () => {
+    assert.equal(clientMod.needsSaqDAttestation("saq_a", "saq_d"), true)
+    assert.equal(clientMod.needsSaqDAttestation("saq_d", "saq_a"), false)
+    assert.equal(clientMod.needsSaqDAttestation("saq_d", "saq_d"), false)
+
+    assert.equal(clientMod.canConfirmSaqD(false, "PCI audit approved"), false)
+    assert.equal(clientMod.canConfirmSaqD(true, "   "), false)
+    assert.equal(clientMod.canConfirmSaqD(true, "PCI audit #42"), true)
+
+    const disabledDialogHtml = renderToStaticMarkup(
+      React.createElement(SaqDConfirmDialog, {
+        attested: true,
+        reason: "",
+        onAttestedChange: () => {},
+        onReasonChange: () => {},
+        onConfirm: () => {},
+        onCancel: () => {},
+      })
+    )
+    assert.ok(disabledDialogHtml.includes('data-testid="saq-d-confirm-dialog"'))
+    assert.ok(disabledDialogHtml.includes("Confirm transition to PCI SAQ D"))
+    assert.ok(disabledDialogHtml.includes("Reason (required)"))
+    assert.ok(
+      disabledDialogHtml.includes('class="deploy-btn-danger" disabled=""'),
+      "SAQ D confirm button must remain disabled when reason is empty"
+    )
+
+    const enabledDialogHtml = renderToStaticMarkup(
+      React.createElement(SaqDConfirmDialog, {
+        attested: true,
+        reason: "Approved SAQ D compliance ticket SEC-91",
+        onAttestedChange: () => {},
+        onReasonChange: () => {},
+        onConfirm: () => {},
+        onCancel: () => {},
+      })
+    )
+    assert.equal(
+      enabledDialogHtml.includes('class="deploy-btn-danger" disabled=""'),
+      false,
+      "SAQ D confirm button must enable once attested and reason is non-empty"
+    )
+  })
+
+  it("renders KV v2 History tab (with redacted diffs & metadata_degraded) and Export YAML tab", () => {
+    const stubAuth = {
+      authFetch: async () => new Response("", { status: 200 }),
+    }
+
+    const historyHtml = renderToStaticMarkup(
+      React.createElement(DeploymentSettingsPage, {
+        auth: stubAuth,
+        apiBaseUrl: "https://example.test/v1",
+        access: "read",
+        initialState: baseConfigState,
+        initialHistory: sampleHistory,
+        initialTab: "history",
+      })
+    )
+    assert.ok(historyHtml.includes('data-testid="deployment-history-panel"'))
+    assert.ok(historyHtml.includes('data-testid="history-rev-4"'))
+    assert.ok(historyHtml.includes("ops@example.test"))
+    assert.ok(
+      historyHtml.includes("Rotate captcha secret and bump purchase rate limit")
+    )
+    assert.ok(historyHtml.includes("rate_limits.purchase.requests_per_minute"))
+    assert.ok(historyHtml.includes("captcha.secret_key"))
+    assert.ok(historyHtml.includes("Redacted"))
+    assert.ok(historyHtml.includes("changed"))
+    assert.ok(
+      historyHtml.includes("Vault token cannot read KV v2 metadata"),
+      "must surface metadata_degraded warning"
+    )
+
+    const exportHtml = renderToStaticMarkup(
+      React.createElement(DeploymentSettingsPage, {
+        auth: stubAuth,
+        apiBaseUrl: "https://example.test/v1",
+        access: "read",
+        initialState: baseConfigState,
+        initialExportYaml: sampleExportYaml,
+        initialTab: "export",
+      })
+    )
+    assert.ok(exportHtml.includes('data-testid="deployment-export-panel"'))
+    assert.ok(exportHtml.includes('data-testid="deployment-export-yaml"'))
+    assert.ok(exportHtml.includes("pci_compliance: saq_a # source: default"))
+    assert.ok(exportHtml.includes("Copy YAML"))
+    assert.ok(exportHtml.includes("Download YAML"))
+  })
+
+  it("builds rate-limit patches skipping locked buckets and preserves cranker keys across edits", () => {
+    const result = clientMod.buildRateLimitsPatch(
+      baseConfigState.effective.rate_limits,
+      {
+        purchase: "120",
+        payment: "30",
+        subscribe: "20",
+        webhook: "999", // locked by env — must be omitted!
+      },
+      baseConfigState.locks
+    )
+    assert.deepEqual(result, {
+      patch: {
+        purchase: { requests_per_minute: 120 },
+      },
+    })
+
+    const badResult = clientMod.buildRateLimitsPatch(
+      baseConfigState.effective.rate_limits,
+      {
+        purchase: "-5",
+        payment: "30",
+        subscribe: "20",
+        webhook: "300",
+      },
+      baseConfigState.locks
+    )
+    assert.ok(badResult.error?.includes("non-negative whole number"))
+
+    const inputs = clientMod.crankersToInputs([
+      {
+        mode: "vault_transit",
+        key: "openrails-cranker-1",
+        public_key: "PubTransit111",
+      },
+      {
+        mode: "local_keypair",
+        public_key: "PubLocal222",
+        private_key_set: true,
+      },
+    ])
+    assert.deepEqual(inputs, [
+      { mode: "vault_transit", key: "openrails-cranker-1" },
+      { mode: "local_keypair", public_key: "PubLocal222" },
+    ])
+  })
+
+  it("calls PR 1 deployment configuration endpoints with exact paths, methods, payloads, and parses 409 lock/CAS errors", async () => {
+    const calls = []
+    const mockAuth = {
+      authFetch: async (url, init = {}) => {
+        calls.push({
+          url,
+          method: init.method ?? "GET",
+          body: init.body ? JSON.parse(String(init.body)) : undefined,
+        })
+        if (url.endsWith("/solana-cranker/generate")) {
+          return new Response(
+            JSON.stringify({
+              ...baseConfigState,
+              revision: 5,
+              effective: {
+                ...baseConfigState.effective,
+                solana_rebilling_armed: true,
+                solana: {
+                  crankers: [
+                    {
+                      mode: "vault_transit",
+                      key: "cranker-prod",
+                      public_key:
+                        "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+                    },
+                  ],
+                },
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        }
+        if (url.includes("/export")) {
+          return new Response(sampleExportYaml, {
+            status: 200,
+            headers: { "Content-Type": "text/yaml; charset=utf-8" },
+          })
+        }
+        if (url.includes("/history")) {
+          return new Response(JSON.stringify(sampleHistory), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        }
+        if (init.method === "PATCH") {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "revision_mismatch",
+                message: "deployment configuration revision mismatch",
+                metadata: { revision: 9 },
+              },
+            }),
+            { status: 409, headers: { "Content-Type": "application/json" } }
+          )
+        }
+        return new Response(JSON.stringify(baseConfigState), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      },
+    }
+
+    const generated = await clientMod.generateSolanaCranker(
+      mockAuth,
+      "https://api.example.test/v1/",
+      {
+        expected_revision: 4,
+        key_name: "cranker-prod",
+        reason: "Enable recurring",
+      }
+    )
+    assert.equal(generated.revision, 5)
+    assert.equal(generated.effective.solana_rebilling_armed, true)
+    assert.equal(
+      generated.effective.solana.crankers[0].public_key,
+      "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    )
+    assert.deepEqual(calls[0], {
+      url: "https://api.example.test/v1/deployment/configuration/solana-cranker/generate",
+      method: "POST",
+      body: {
+        expected_revision: 4,
+        key_name: "cranker-prod",
+        reason: "Enable recurring",
+      },
+    })
+
+    const yaml = await clientMod.exportDeploymentConfigurationYAML(
+      mockAuth,
+      "https://api.example.test/v1",
+      true
+    )
+    assert.equal(yaml, sampleExportYaml)
+    assert.equal(
+      calls[1].url,
+      "https://api.example.test/v1/deployment/configuration/export?clean=true"
+    )
+
+    const history = await clientMod.listDeploymentConfigurationHistory(
+      mockAuth,
+      "https://api.example.test/v1",
+      10
+    )
+    assert.equal(history.revisions.length, 1)
+    assert.equal(
+      calls[2].url,
+      "https://api.example.test/v1/deployment/configuration/history?limit=10"
+    )
+
+    await assert.rejects(
+      () =>
+        clientMod.updateDeploymentConfiguration(
+          mockAuth,
+          "https://api.example.test/v1",
+          {
+            expected_revision: 4,
+            pci_compliance: "saq_d",
+            attest_saq_d: true,
+            reason: "SAQ D approved",
+          }
+        ),
+      (err) => {
+        assert.ok(err instanceof clientMod.DeploymentConfigError)
+        assert.equal(err.status, 409)
+        assert.equal(err.code, "revision_mismatch")
+        assert.equal(err.currentRevision, 9)
+        return true
+      }
+    )
+  })
+
+  it("renders inline mutation errors and Reload latest inside SaqDConfirmDialog and lock hints on config_field_locked", () => {
+    const revErr = new clientMod.DeploymentConfigError(
+      409,
+      "deployment configuration revision mismatch",
+      {
+        code: "revision_mismatch",
+        metadata: { revision: 12 },
+      }
+    )
+    const dialogErrHtml = renderToStaticMarkup(
+      React.createElement(SaqDConfirmDialog, {
+        attested: true,
+        reason: "PCI audit approved",
+        error: revErr,
+        onReloadLatest: () => {},
+        onAttestedChange: () => {},
+        onReasonChange: () => {},
+        onConfirm: () => {},
+        onCancel: () => {},
+      })
+    )
+    assert.ok(dialogErrHtml.includes('role="alert"'))
+    assert.ok(
+      dialogErrHtml.includes("deployment configuration revision mismatch")
+    )
+    assert.ok(dialogErrHtml.includes("Current revision is v12"))
+    assert.ok(dialogErrHtml.includes("Reload latest"))
+
+    const lockedErr = new clientMod.DeploymentConfigError(
+      409,
+      "configuration field is locked",
+      {
+        code: "config_field_locked",
+        metadata: {
+          locked_fields: {
+            pci_compliance: {
+              source: "env",
+              hint: "Unset PCI_COMPLIANCE and restart",
+            },
+          },
+        },
+      }
+    )
+    const lockedAlertHtml = renderToStaticMarkup(
+      React.createElement(DeploymentErrorAlert, {
+        error: lockedErr,
+        onReloadLatest: () => {},
+      })
+    )
+    assert.ok(lockedAlertHtml.includes("pci_compliance"))
+    assert.ok(lockedAlertHtml.includes("Unset PCI_COMPLIANCE and restart"))
+    assert.ok(lockedAlertHtml.includes("Reload latest"))
+  })
+
+  it("disables all mutation buttons across sections while any mutation is busy", () => {
+    const unlockedWithCranker = {
+      ...baseConfigState,
+      locks: {},
+      effective: {
+        ...baseConfigState.effective,
+        solana_rebilling_armed: true,
+        solana: {
+          crankers: [
+            {
+              mode: "vault_transit",
+              key: "cranker-1",
+              public_key: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+            },
+          ],
+        },
+      },
+    }
+    const stubAuth = {
+      authFetch: async () => new Response("", { status: 200 }),
+    }
+    const busyHtml = renderToStaticMarkup(
+      React.createElement(DeploymentSettingsPage, {
+        auth: stubAuth,
+        apiBaseUrl: "https://example.test/v1",
+        access: "update",
+        initialState: unlockedWithCranker,
+        initialBusySection: "pci",
+      })
+    )
+    for (const testId of [
+      "save-pci-btn",
+      "save-rate-limits-btn",
+      "save-captcha-btn",
+      "save-card-vault-btn",
+      "save-hyperswitch-btn",
+      "generate-cranker-btn",
+      "remove-cranker-btn-0",
+      "add-manual-cranker-btn",
+    ]) {
+      const marker = `data-testid="${testId}"`
+      const idx = busyHtml.indexOf(marker)
+      assert.ok(idx >= 0, `expected ${testId} in rendered HTML`)
+      const tagEnd = busyHtml.indexOf(">", idx)
+      const tag = busyHtml.slice(idx, tagEnd)
+      assert.ok(
+        tag.includes("disabled"),
+        `${testId} must be disabled while another mutation is busy`
+      )
+    }
+    assert.ok(busyHtml.includes("Saving…"))
+    assert.ok(busyHtml.includes("Save rate limits"))
+    assert.ok(busyHtml.includes("Generate cranker key"))
+  })
+
+  it("hides misleading empty-state/blank pre on History and Export errors and shows Updating YAML while reloading", () => {
+    const stubAuth = {
+      authFetch: async () => new Response("", { status: 200 }),
+    }
+
+    const historyErrHtml = renderToStaticMarkup(
+      React.createElement(DeploymentSettingsPage, {
+        auth: stubAuth,
+        apiBaseUrl: "https://example.test/v1",
+        access: "read",
+        initialState: baseConfigState,
+        initialHistoryError: "Vault metadata read failed (503).",
+        initialTab: "history",
+      })
+    )
+    assert.ok(historyErrHtml.includes("Vault metadata read failed (503)."))
+    assert.equal(
+      historyErrHtml.includes("No Vault configuration revisions recorded yet."),
+      false,
+      "History error must not render empty-state copy"
+    )
+
+    const exportErrHtml = renderToStaticMarkup(
+      React.createElement(DeploymentSettingsPage, {
+        auth: stubAuth,
+        apiBaseUrl: "https://example.test/v1",
+        access: "read",
+        initialState: baseConfigState,
+        initialExportError: "Export unavailable (503).",
+        initialTab: "export",
+      })
+    )
+    assert.ok(exportErrHtml.includes("Export unavailable (503)."))
+    assert.equal(
+      exportErrHtml.includes('data-testid="deployment-export-yaml"'),
+      false,
+      "Export error with no cached YAML must not render blank <pre>"
+    )
+
+    const exportUpdatingHtml = renderToStaticMarkup(
+      React.createElement(DeploymentSettingsPage, {
+        auth: stubAuth,
+        apiBaseUrl: "https://example.test/v1",
+        access: "read",
+        initialState: baseConfigState,
+        initialExportYaml: sampleExportYaml,
+        initialExportLoading: true,
+        initialTab: "export",
+      })
+    )
+    assert.ok(exportUpdatingHtml.includes("Updating YAML…"))
+    assert.ok(
+      exportUpdatingHtml.includes('data-testid="deployment-export-yaml"')
+    )
+  })
+
+  it("preserves unsaved drafts in other sections when one section saves", () => {
+    const dirty = {
+      ...clientMod.draftsFromState(baseConfigState),
+      pciCompliance: "saq_d",
+      rateLimits: {
+        purchase: "180",
+        payment: "30",
+        subscribe: "20",
+        webhook: "300",
+      },
+      captchaSiteKey: "unsaved-site-key",
+      cardVaultTenantId: "unsaved-tenant",
+      hsApiBaseUrl: "https://unsaved-hs.example.test",
+    }
+    const updatedState = {
+      ...baseConfigState,
+      revision: 5,
+      effective: {
+        ...baseConfigState.effective,
+        rate_limits: {
+          ...baseConfigState.effective.rate_limits,
+          purchase: { requests_per_minute: 180 },
+        },
+      },
+    }
+
+    const afterRateSave = clientMod.syncSectionDrafts(
+      dirty,
+      updatedState,
+      "rate_limits"
+    )
+    assert.equal(afterRateSave.rateLimits.purchase, "180")
+    assert.equal(afterRateSave.pciCompliance, "saq_d")
+    assert.equal(afterRateSave.captchaSiteKey, "unsaved-site-key")
+    assert.equal(afterRateSave.cardVaultTenantId, "unsaved-tenant")
+    assert.equal(afterRateSave.hsApiBaseUrl, "https://unsaved-hs.example.test")
+
+    const afterCrankerGen = clientMod.syncSectionDrafts(
+      dirty,
+      updatedState,
+      "solana_generate"
+    )
+    assert.deepEqual(afterCrankerGen, dirty)
+  })
+
+  it("waits for ownAccounts.loading before denying /deployment/operators or redirecting default deployment landing", () => {
+    assert.equal(
+      scopeMod.deploymentOperatorsGate({
+        root: true,
+        ownAccountsLoading: true,
+        ownAccountsTeam: false,
+      }),
+      "loading"
+    )
+    assert.equal(
+      scopeMod.deploymentOperatorsGate({
+        root: true,
+        ownAccountsLoading: false,
+        ownAccountsTeam: true,
+      }),
+      "allow"
+    )
+    assert.equal(
+      scopeMod.deploymentOperatorsGate({
+        root: true,
+        ownAccountsLoading: false,
+        ownAccountsTeam: false,
+      }),
+      "deny"
+    )
+    assert.equal(
+      scopeMod.deploymentOperatorsGate({
+        root: false,
+        ownAccountsLoading: true,
+        ownAccountsTeam: true,
+      }),
+      "deny"
+    )
+    assert.equal(
+      scopeMod.isDeploymentLandingPending({
+        root: true,
+        ownAccountsLoading: true,
+        deploymentConfig: "none",
+      }),
+      true
+    )
+    assert.equal(
+      scopeMod.isDeploymentLandingPending({
+        root: true,
+        ownAccountsLoading: true,
+        deploymentConfig: "read",
+      }),
+      false
+    )
+    assert.equal(
+      scopeMod.isDeploymentLandingPending({
+        root: true,
+        ownAccountsLoading: false,
+        deploymentConfig: "none",
+      }),
+      false
+    )
+  })
+
+  it("uses a select for Captcha provider and warns when removing the last Solana cranker", () => {
+    const stubAuth = {
+      authFetch: async () => new Response("", { status: 200 }),
+    }
+    const customProviderState = {
+      ...baseConfigState,
+      locks: {},
+      effective: {
+        ...baseConfigState.effective,
+        captcha: {
+          ...baseConfigState.effective.captcha,
+          provider: "custom-vendor",
+        },
+      },
+    }
+    const html = renderToStaticMarkup(
+      React.createElement(DeploymentSettingsPage, {
+        auth: stubAuth,
+        apiBaseUrl: "https://example.test/v1",
+        access: "update",
+        initialState: customProviderState,
+      })
+    )
+    assert.ok(html.includes('<select aria-label="Captcha provider"'))
+    assert.ok(html.includes('value="turnstile"'))
+    assert.ok(html.includes('value="recaptcha-v3"'))
+    assert.ok(html.includes('value="hcaptcha"'))
+    assert.ok(html.includes('value="custom-vendor"'))
+
+    const removeLastHtml = renderToStaticMarkup(
+      React.createElement(RemoveCrankerConfirmDialog, {
+        cranker: {
+          mode: "vault_transit",
+          key: "cranker-prod",
+          public_key: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+        },
+        isLastCranker: true,
+        onConfirm: () => {},
+        onCancel: () => {},
+      })
+    )
+    assert.ok(
+      removeLastHtml.includes('data-testid="remove-cranker-confirm-dialog"')
+    )
+    assert.ok(
+      removeLastHtml.includes("This is the last configured Solana cranker")
+    )
+    assert.ok(
+      removeLastHtml.includes("disarms recurring Solana subscription renewals")
+    )
+  })
+})

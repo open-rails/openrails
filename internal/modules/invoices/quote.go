@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/ownership"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -28,21 +29,30 @@ import (
 
 // Quote is lines priced as an invoice freezes them.
 type Quote struct {
-	Currency           string
-	Subtotal           int64
-	DiscountAmount     int64
-	TaxAmount          int64
-	TaxInclusiveAmount int64
-	TaxProvider        billing.TaxProvider
-	TaxCalculationID   *string
-	TaxAddress         *billing.TaxAddress
-	TaxExempt          billing.TaxExempt
-	CustomerTaxID      *billing.TaxID
-	TaxLines           []tax.CalculatedTaxLine
-	Total              int64
-	Discount           *models.DiscountSnapshot
-	Lines              []QuotedLine
-	Reg                currency.Registry
+	Currency               string
+	Subtotal               int64
+	DiscountAmount         int64
+	CollectShipping        bool
+	ShippingProvider       billing.ShippingProvider
+	ShippingQuoteID        *string
+	ShippingQuoteExpiresAt *time.Time
+	ShippingAddress        *billing.ShippingAddress
+	BillingAddress         *billing.ShippingAddress
+	ShippingOptions        []shipping.QuotedOption
+	ShippingOption         *shipping.QuotedOption
+	ShippingAmount         int64
+	TaxAmount              int64
+	TaxInclusiveAmount     int64
+	TaxProvider            billing.TaxProvider
+	TaxCalculationID       *string
+	TaxAddress             *billing.TaxAddress
+	TaxExempt              billing.TaxExempt
+	CustomerTaxID          *billing.TaxID
+	TaxLines               []tax.CalculatedTaxLine
+	Total                  int64
+	Discount               *models.DiscountSnapshot
+	Lines                  []QuotedLine
+	Reg                    currency.Registry
 }
 
 // QuotedLine is one priced line, or why it cannot be bought.
@@ -62,6 +72,26 @@ type QuotedLine struct {
 	Refusal            *billing.LineRefusal
 }
 
+// HasShippableLines reports whether any buyable line has a non-empty product
+// shipping_profile.
+func (q *Quote) HasShippableLines() bool {
+	if q == nil {
+		return false
+	}
+	for _, l := range q.Lines {
+		if l.Refusal == nil && l.Product != nil && l.Product.ShippingProfile != nil && strings.TrimSpace(*l.Product.ShippingProfile) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// RequiresShipping reports whether shipping collection or calculation applies
+// to this quote (either a shippable product line or explicit collect_shipping).
+func (q *Quote) RequiresShipping() bool {
+	return q != nil && (q.CollectShipping || q.HasShippableLines())
+}
+
 // ApplyDiscount writes a validated discount allocation onto the quote.
 func (q *Quote) ApplyDiscount(applied *discounts.Applied) {
 	if applied == nil {
@@ -69,7 +99,7 @@ func (q *Quote) ApplyDiscount(applied *discounts.Applied) {
 	}
 	q.Subtotal = applied.Allocation.Subtotal
 	q.DiscountAmount = applied.Allocation.DiscountAmount
-	q.Total = applied.Allocation.Total + q.TaxAmount
+	q.Total = applied.Allocation.Total + q.ShippingAmount + q.TaxAmount
 	snap := applied.Snapshot
 	q.Discount = &snap
 	for i := range q.Lines {
@@ -79,8 +109,29 @@ func (q *Quote) ApplyDiscount(applied *discounts.Applied) {
 	}
 }
 
+// ApplyShipping writes a validated shipping calculation onto the quote using
+// Discounts -> Shipping -> Tax composition:
+// total = subtotal - discount_amount + shipping_amount + tax_amount.
+func (q *Quote) ApplyShipping(calc *shipping.Calculation) {
+	if calc == nil {
+		return
+	}
+	q.CollectShipping = q.CollectShipping || calc.RequiresShipping
+	q.ShippingProvider = calc.Provider
+	q.ShippingQuoteID = calc.QuoteID
+	q.ShippingQuoteExpiresAt = calc.ExpiresAt
+	if calc.Destination != nil {
+		q.ShippingAddress = calc.Destination
+	}
+	q.ShippingOptions = calc.Options
+	q.ShippingOption = calc.Selected
+	q.ShippingAmount = calc.ShippingAmount
+	q.Total = q.Subtotal - q.DiscountAmount + q.ShippingAmount + q.TaxAmount
+}
+
 // ApplyTax writes a validated tax calculation onto the quote using
-// discount-before-tax composition: total = subtotal - discount_amount + tax_amount.
+// Discounts -> Shipping -> Tax composition:
+// total = subtotal - discount_amount + shipping_amount + tax_amount.
 func (q *Quote) ApplyTax(calc *tax.Calculation) {
 	if calc == nil {
 		return
@@ -93,10 +144,205 @@ func (q *Quote) ApplyTax(calc *tax.Calculation) {
 	q.TaxAmount = calc.TaxAmount
 	q.TaxInclusiveAmount = calc.TaxInclusiveAmount
 	q.TaxLines = calc.Lines
-	q.Total = q.Subtotal - q.DiscountAmount + q.TaxAmount
+	q.Total = q.Subtotal - q.DiscountAmount + q.ShippingAmount + q.TaxAmount
 	for i := range q.Lines {
 		q.Lines[i].TaxAmount = calc.LineTaxAmounts[i]
 		q.Lines[i].TaxInclusiveAmount = calc.LineInclusiveTax[i]
+	}
+}
+
+// QuoteShippingOptions configures CalculateQuoteShipping and
+// PrecomputeQuoteExternalShipping.
+type QuoteShippingOptions struct {
+	CollectShipping       bool
+	ShippingAddress       *billing.ShippingAddress
+	ShippingAddressID     uuid.UUID
+	BillingAddress        *billing.ShippingAddress
+	SelectedOptionID      string
+	SelectedCode          string
+	CachedOptions         []shipping.QuotedOption
+	CachedProvider        billing.ShippingProvider
+	CachedQuoteID         *string
+	CachedExpiresAt       *time.Time
+	AllowMissingAddress   bool
+	AllowMissingSelection bool
+	Now                   time.Time
+}
+
+// ResolveQuoteShippingDestination resolves the shipping address from explicit
+// ShippingAddress, saved ShippingAddressID, or the customer's default_address_id.
+func ResolveQuoteShippingDestination(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, explicit *billing.ShippingAddress, addressID uuid.UUID, autoDefault bool) (*billing.ShippingAddress, error) {
+	if explicit != nil && addressID != uuid.Nil {
+		return nil, apperr.Invalidf("send shipping_address or shipping_address_id, not both").WithParam("shipping_address_id")
+	}
+	if explicit != nil {
+		return shipping.NormalizeAddress(explicit, "shipping_address")
+	}
+	if addressID != uuid.Nil {
+		return shipping.ResolveCustomerAddress(ctx, q, merchantID, customerID, addressID)
+	}
+	if autoDefault && customerID != uuid.Nil {
+		return shipping.LoadDefaultCustomerAddress(ctx, q, merchantID, customerID)
+	}
+	return nil, nil
+}
+
+// CalculateQuoteShipping evaluates shipping for quote after any discount has
+// been applied. Digital-only orders (no product with shipping_profile and
+// !CollectShipping) short-circuit immediately with zero shipping DB queries
+// and zero external calls.
+func CalculateQuoteShipping(ctx context.Context, d *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, quote *Quote, opts QuoteShippingOptions) error {
+	if quote == nil || quote.Refused() >= 0 || quote.Currency == "" {
+		return nil
+	}
+	if opts.BillingAddress != nil {
+		normBill, err := shipping.NormalizeAddress(opts.BillingAddress, "billing_address")
+		if err != nil {
+			return err
+		}
+		quote.BillingAddress = normBill
+	}
+	hasShippable := quote.HasShippableLines()
+	if !hasShippable && !opts.CollectShipping {
+		// Digital-only zero-overhead fast path: skip all shipping DB/config/carrier lookups.
+		if opts.ShippingAddress != nil || opts.ShippingAddressID != uuid.Nil {
+			dest, err := ResolveQuoteShippingDestination(ctx, q, merchantID, customerID, opts.ShippingAddress, opts.ShippingAddressID, false)
+			if err != nil {
+				return err
+			}
+			quote.ShippingAddress = dest
+		}
+		quote.ShippingProvider = billing.ShippingProviderNone
+		return nil
+	}
+	quote.CollectShipping = true
+	dest, err := ResolveQuoteShippingDestination(ctx, q, merchantID, customerID, opts.ShippingAddress, opts.ShippingAddressID, true)
+	if err != nil {
+		return err
+	}
+	quote.ShippingAddress = dest
+	if !hasShippable {
+		quote.ShippingProvider = billing.ShippingProviderNone
+		return nil
+	}
+	cfg, err := loadMerchantPricingConfig(ctx, d)
+	if err != nil {
+		return err
+	}
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now().UTC() //openrails:clock default when no clock is supplied
+	}
+	if dest != nil && len(opts.CachedOptions) > 0 && (opts.CachedExpiresAt == nil || now.Before(*opts.CachedExpiresAt)) {
+		selected, err := shipping.SelectFromCachedOptions(cfg.Shipping, opts.CachedOptions, opts.SelectedOptionID, opts.SelectedCode, opts.AllowMissingSelection)
+		if err != nil {
+			return err
+		}
+		var shipAmt int64
+		if selected != nil {
+			shipAmt = selected.Amount
+		}
+		provider := opts.CachedProvider
+		if provider == "" {
+			provider = billing.ShippingProvider(cfg.Shipping.Mode)
+		}
+		quote.ApplyShipping(&shipping.Calculation{
+			RequiresShipping: true,
+			Provider:         provider,
+			QuoteID:          opts.CachedQuoteID,
+			ExpiresAt:        opts.CachedExpiresAt,
+			Destination:      dest,
+			Options:          opts.CachedOptions,
+			Selected:         selected,
+			ShippingAmount:   shipAmt,
+		})
+		return nil
+	}
+	shipIn := buildQuoteShippingInput(merchantID, customerID, quote, dest, cfg.AccountingTimezone, opts)
+	var res *shipping.Calculation
+	if d != nil && d.Pool() == nil {
+		res, err = shipping.CalculateInTx(ctx, q, d.Log, cfg.Shipping, shipIn)
+	} else {
+		var calc billing.ShippingCalculator
+		var log *slog.Logger
+		if d != nil {
+			calc = d.ShippingCalculator()
+			log = d.Log
+		}
+		res, err = shipping.Calculate(ctx, q, log, cfg.Shipping, calc, shipIn)
+	}
+	if err != nil {
+		return err
+	}
+	quote.ApplyShipping(res)
+	return nil
+}
+
+// PrecomputeQuoteExternalShipping evaluates external ShippingCalculator.Quote
+// (or manual shipping for external tax precompute) outside any Postgres
+// transaction. Returns (nil, nil) when no shippable lines exist or when
+// shipping mode is not external.
+func PrecomputeQuoteExternalShipping(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, quote *Quote, opts QuoteShippingOptions) (*shipping.Precomputed, error) {
+	if quote == nil || quote.Refused() >= 0 || quote.Currency == "" || InMerchantUnit(quote.Currency) {
+		return nil, nil
+	}
+	if !quote.HasShippableLines() {
+		return nil, nil
+	}
+	cfg, err := loadMerchantPricingConfig(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	dest, err := ResolveQuoteShippingDestination(ctx, d.Gen(ctx), merchantID, customerID, opts.ShippingAddress, opts.ShippingAddressID, true)
+	if err != nil {
+		return nil, err
+	}
+	quote.ShippingAddress = dest
+	shipIn := buildQuoteShippingInput(merchantID, customerID, quote, dest, cfg.AccountingTimezone, opts)
+	return shipping.PrecomputeExternalShipping(ctx, d.Log, cfg.Shipping, d.ShippingCalculator(), shipIn)
+}
+
+func buildQuoteShippingInput(merchantID, customerID uuid.UUID, quote *Quote, dest *billing.ShippingAddress, timezone string, opts QuoteShippingOptions) shipping.Input {
+	lines := make([]shipping.LineInput, 0, len(quote.Lines))
+	for i, l := range quote.Lines {
+		if l.Refusal != nil || l.Price == nil || l.Product == nil {
+			continue
+		}
+		qty := 1
+		if l.Quantity != nil && *l.Quantity > 0 {
+			qty = *l.Quantity
+		}
+		lines = append(lines, shipping.LineInput{
+			Position:        i,
+			ProductID:       l.Product.ID,
+			PriceID:         l.Price.PublicID,
+			ShippingProfile: models.DerefStr(l.Product.ShippingProfile),
+			ShippingSpec:    l.Product.ShippingSpec,
+			Description:     l.Product.DisplayName,
+			Quantity:        qty,
+			Amount:          l.Amount,
+			DiscountAmount:  l.DiscountAmount,
+		})
+	}
+	var custPtr *uuid.UUID
+	if customerID != uuid.Nil {
+		c := customerID
+		custPtr = &c
+	}
+	return shipping.Input{
+		MerchantID:            merchantID,
+		CustomerID:            custPtr,
+		Currency:              quote.Currency,
+		Destination:           dest,
+		Subtotal:              quote.Subtotal,
+		DiscountAmount:        quote.DiscountAmount,
+		SelectedOptionID:      opts.SelectedOptionID,
+		SelectedCode:          opts.SelectedCode,
+		Lines:                 lines,
+		Timezone:              timezone,
+		Now:                   opts.Now,
+		AllowMissingAddress:   opts.AllowMissingAddress,
+		AllowMissingSelection: opts.AllowMissingSelection,
 	}
 }
 
@@ -126,19 +372,24 @@ func CalculateQuoteTaxWithOptions(ctx context.Context, d *db.DB, q *gen.Queries,
 	if err != nil {
 		return err
 	}
-	taxSettings, err := loadMerchantTaxSettings(ctx, d)
+	cfg, err := loadMerchantPricingConfig(ctx, d)
 	if err != nil {
 		return err
 	}
+	taxSettings := cfg.Tax
 	if taxSettings.Mode == "" || taxSettings.Mode == billing.TaxModeNone {
+		effectiveAddr := normOverride
+		if effectiveAddr == nil {
+			effectiveAddr = tax.AddressFromShipping(quote.ShippingAddress)
+		}
 		quote.ApplyTax(&tax.Calculation{
 			Provider:  billing.TaxProviderNone,
-			Address:   normOverride,
+			Address:   effectiveAddr,
 			TaxExempt: billing.TaxExemptNone,
 		})
 		return nil
 	}
-	taxInput, err := buildQuoteTaxInput(ctx, q, merchantID, customerID, quote, normOverride, opts.AllowMissingAddress)
+	taxInput, err := buildQuoteTaxInput(ctx, q, merchantID, customerID, quote, normOverride, cfg.Shipping, opts.AllowMissingAddress)
 	if err != nil {
 		return err
 	}
@@ -171,10 +422,11 @@ func PrecomputeQuoteExternalTax(ctx context.Context, d *db.DB, merchantID, custo
 	if quote == nil || quote.Refused() >= 0 || quote.Currency == "" || InMerchantUnit(quote.Currency) {
 		return nil, nil
 	}
-	taxSettings, err := loadMerchantTaxSettings(ctx, d)
+	cfg, err := loadMerchantPricingConfig(ctx, d)
 	if err != nil {
 		return nil, err
 	}
+	taxSettings := cfg.Tax
 	if taxSettings.Mode != billing.TaxModeExternal {
 		return nil, nil
 	}
@@ -182,7 +434,7 @@ func PrecomputeQuoteExternalTax(ctx context.Context, d *db.DB, merchantID, custo
 	if err != nil {
 		return nil, err
 	}
-	taxInput, err := buildQuoteTaxInput(ctx, d.Gen(ctx), merchantID, customerID, quote, normOverride, false)
+	taxInput, err := buildQuoteTaxInput(ctx, d.Gen(ctx), merchantID, customerID, quote, normOverride, cfg.Shipping, false)
 	if err != nil {
 		return nil, err
 	}
@@ -197,20 +449,36 @@ func PrecomputeQuoteExternalTax(ctx context.Context, d *db.DB, merchantID, custo
 }
 
 func loadMerchantTaxSettings(ctx context.Context, d *db.DB) (billing.TaxSettings, error) {
-	if d == nil {
-		return tax.DefaultSettings(), nil
-	}
-	cfg, ok, err := merchantconfig.NewStore(d).Get(ctx)
+	cfg, err := loadMerchantPricingConfig(ctx, d)
 	if err != nil {
-		return billing.TaxSettings{}, fmt.Errorf("load merchant tax settings: %w", err)
-	}
-	if !ok {
-		return tax.DefaultSettings(), nil
+		return billing.TaxSettings{}, err
 	}
 	return cfg.Tax, nil
 }
 
-func buildQuoteTaxInput(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, quote *Quote, normOverride *billing.TaxAddress, allowMissingAddress bool) (tax.Input, error) {
+func loadMerchantPricingConfig(ctx context.Context, d *db.DB) (*models.MerchantConfiguration, error) {
+	if d == nil {
+		return &models.MerchantConfiguration{
+			Tax:                tax.DefaultSettings(),
+			Shipping:           shipping.DefaultSettings(),
+			AccountingTimezone: "UTC",
+		}, nil
+	}
+	cfg, ok, err := merchantconfig.NewStore(d).Get(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load merchant pricing settings: %w", err)
+	}
+	if !ok {
+		return &models.MerchantConfiguration{
+			Tax:                tax.DefaultSettings(),
+			Shipping:           shipping.DefaultSettings(),
+			AccountingTimezone: "UTC",
+		}, nil
+	}
+	return &cfg, nil
+}
+
+func buildQuoteTaxInput(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, quote *Quote, normOverride *billing.TaxAddress, shipSettings billing.ShippingSettings, allowMissingAddress bool) (tax.Input, error) {
 	var (
 		custAddr  *billing.TaxAddress
 		custTaxID *billing.TaxID
@@ -228,6 +496,9 @@ func buildQuoteTaxInput(ctx context.Context, q *gen.Queries, merchantID, custome
 		}
 	}
 	effectiveAddr := normOverride
+	if effectiveAddr == nil {
+		effectiveAddr = tax.AddressFromShipping(quote.ShippingAddress)
+	}
 	if effectiveAddr == nil {
 		effectiveAddr = custAddr
 	}
@@ -262,6 +533,9 @@ func buildQuoteTaxInput(ctx context.Context, q *gen.Queries, merchantID, custome
 		CustomerTaxID:       custTaxID,
 		TaxExempt:           exempt,
 		Lines:               lines,
+		ShippingAmount:      quote.ShippingAmount,
+		ShippingTaxable:     shipSettings.Taxable,
+		ShippingTaxCode:     shipSettings.TaxCode,
 		AllowMissingAddress: allowMissingAddress,
 	}, nil
 }
@@ -302,6 +576,29 @@ func (q *Quote) Preview(options []billing.PaymentOption) (billing.Preview, error
 		TaxLines:           tax.WireTaxLines(&money, q.Currency, q.TaxLines),
 		Lines:              make([]billing.PreviewLine, 0, len(q.Lines)),
 		PaymentOptions:     options,
+	}
+	hasShipping := q.CollectShipping || q.ShippingAmount > 0 || (q.ShippingProvider != "" && q.ShippingProvider != billing.ShippingProviderNone) || q.ShippingAddress != nil
+	if hasShipping {
+		out.CollectShipping = q.CollectShipping
+		out.ShippingAddress = q.ShippingAddress
+		if len(q.ShippingOptions) > 0 {
+			out.ShippingOptions = shipping.WireQuotedOptions(&money, q.Currency, q.ShippingOptions)
+		}
+		if q.ShippingOption != nil {
+			out.ShippingOption = shipping.WireSnapshot(&money, q.Currency, &shipping.Calculation{
+				Provider: q.ShippingProvider,
+				QuoteID:  q.ShippingQuoteID,
+				Selected: q.ShippingOption,
+			})
+		}
+		if q.Currency != "" {
+			out.ShippingAmount = amount(q.ShippingAmount, q.Currency)
+		}
+		if q.ShippingProvider != "" && q.ShippingProvider != billing.ShippingProviderNone {
+			out.ShippingProvider = q.ShippingProvider
+		}
+		out.ShippingQuoteID = q.ShippingQuoteID
+		out.ShippingQuoteExpiresAt = q.ShippingQuoteExpiresAt
 	}
 	if out.PaymentOptions == nil {
 		out.PaymentOptions = []billing.PaymentOption{}
@@ -490,11 +787,13 @@ func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, custome
 			claims[line.ClaimKey] = i
 		}
 	}
-	if err := refuseHeld(ctx, q, merchantID, customerID, out.Lines, uuid.Nil, false, at); err != nil {
-		return nil, err
-	}
-	if err := refuseUnentitled(ctx, q, merchantID, customerID, out.Lines, at); err != nil {
-		return nil, err
+	if customerID != uuid.Nil {
+		if err := refuseHeld(ctx, q, merchantID, customerID, out.Lines, uuid.Nil, false, at); err != nil {
+			return nil, err
+		}
+		if err := refuseUnentitled(ctx, q, merchantID, customerID, out.Lines, at); err != nil {
+			return nil, err
+		}
 	}
 	for _, l := range out.Lines {
 		if l.Refusal == nil {

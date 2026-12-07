@@ -11,6 +11,7 @@ import (
 	vaultapi "github.com/hashicorp/vault/api"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/userinfo"
 	"github.com/open-rails/helpers/message"
 
@@ -22,7 +23,16 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/network"
 )
+
+// NetworkOptions carries the vendor-neutral ports for the opt-in deployment-global
+// customer profile layer when Config.Network.Enabled is true.
+type NetworkOptions struct {
+	Auth  auth.Authenticator
+	Vault network.VaultProvider
+	Terms network.TermsGate
+}
 
 // App encapsulates the long-lived dependencies shared across transports.
 type App struct {
@@ -62,6 +72,11 @@ type BootstrapOptions struct {
 	Email message.Sender
 	// TaxCalculator is the host's external tax engine (Deps.TaxCalculator).
 	TaxCalculator billing.TaxCalculator
+	// ShippingCalculator is the host's external shipping engine (Deps.ShippingCalculator).
+	ShippingCalculator billing.ShippingCalculator
+	// Network supplies the opt-in deployment-global network ports when
+	// Config.Network.Enabled is true.
+	Network NetworkOptions
 	// UserInfo is the host's directory (Deps.UserInfo); nil keeps a copy.
 	UserInfo userinfo.Lookup
 	// Contacts is where the built-in notifier reaches customers
@@ -83,6 +98,9 @@ type BootstrapOptions struct {
 	// Meter reports signals and open incidents (Deps.Meter); nil reports
 	// nothing.
 	Meter metric.MeterProvider
+	// DeploymentConfigPins records runtime deployment config keys pinned by
+	// config.yaml, mounted secret files, environment variables, or code.
+	DeploymentConfigPins map[string]config.LockSource
 }
 
 // BootstrapWithOptions initialises core services with optional overrides.
@@ -108,6 +126,9 @@ func BootstrapWithOptions(ctx context.Context, cfg *billing.Config, opts *Bootst
 	degraded := config.Degrade(cfg)
 	if err := config.Validate(cfg); err != nil {
 		return nil, fmt.Errorf("config validation failed: %w", err)
+	}
+	if cfg.Network.Enabled && isNilInterface(opts.Network.Auth) {
+		return nil, fmt.Errorf("openrails: Config.Network.Enabled requires Deps.Network.Auth")
 	}
 
 	database, err := db.NewWithPGXPoolAndSessions(logger, opts.PGXPool, config.SchemaName(cfg), opts.PostgresSession)

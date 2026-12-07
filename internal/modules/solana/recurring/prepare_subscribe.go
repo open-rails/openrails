@@ -72,6 +72,19 @@ func NewPrepareSubscribeService(logger *slog.Logger, submitter Submitter, rpc so
 	return &PrepareSubscribeService{submitter: submitter, rpc: rpc, tokens: tokens, Log: logger}
 }
 
+// HasCrankers reports whether the underlying submitter currently holds at
+// least one Solana cranker. Stubs and test submitters that do not implement
+// HasCrankers() default to true when the service itself is non-nil.
+func (s *PrepareSubscribeService) HasCrankers() bool {
+	if s == nil {
+		return false
+	}
+	if check, ok := s.submitter.(interface{ HasCrankers() bool }); ok {
+		return check.HasCrankers()
+	}
+	return true
+}
+
 // PrepareSubscribeInput describes the plan + subscriber to enroll. Plan terms are
 // the canonical, server-resolved values from the price's Solana config (never
 // client-supplied amounts).

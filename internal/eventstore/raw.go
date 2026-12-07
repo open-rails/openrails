@@ -126,11 +126,17 @@ func (s *Store) EarliestRawUsageIngestedAt(ctx context.Context, eventTypes []str
 	return &u, nil
 }
 
+const rawUsageInitialSlice = time.Minute
+
 // ReadRawUsageWindow reads deduplicated, non-erased raw usage events for the
 // context's merchant whose ingested_at falls in [from, to), narrowed to
 // eventTypes when non-empty. Results are ordered stably by (ingested_at,
 // event_id) with optional exclusive keyset cursor (afterIngestedAt,
 // afterEventID) and bounded by limit (defaulting to 500 when <= 0).
+//
+// Pagination pushes the cursor into ingested_at and advances over adaptive
+// sub-windows so ClickHouse skips prior parts and granules via the by_ingest
+// minmax index in O(N) total work rather than re-scanning [from, to) per page.
 func (s *Store) ReadRawUsageWindow(
 	ctx context.Context,
 	from, to time.Time,
@@ -152,40 +158,127 @@ func (s *Store) ReadRawUsageWindow(
 	if limit <= 0 {
 		limit = 500
 	}
-	where := []string{
-		"merchant_id = " + mid,
-		"ingested_at >= " + timeLiteral(from),
-		"ingested_at < " + timeLiteral(to),
-		"erased = 0",
-	}
+	eventTypeFilter := ""
 	if len(eventTypes) > 0 {
 		lits := make([]string, len(eventTypes))
 		for i, et := range eventTypes {
 			lits[i] = stringLiteral(et)
 		}
-		where = append(where, "event_type IN ("+strings.Join(lits, ", ")+")")
+		eventTypeFilter = " AND event_type IN (" + strings.Join(lits, ", ") + ")"
 	}
-	outerWhere := ""
-	if afterIngestedAt != nil && afterEventID != nil {
-		outerWhere = fmt.Sprintf(" WHERE tuple(ingested_at, event_id) > tuple(%s, %s)",
-			timeLiteral(*afterIngestedAt), uuidLiteral(*afterEventID))
-	}
-	// Deduplicate by event_id keeping the earliest ingested copy inside the
-	// window (even if the same event_id arrived with different occurred_at or
-	// event_type), then order stably by (ingested_at, event_id) for paging.
-	sql := fmt.Sprintf(`SELECT event_id, customer_id, customer_key, toString(event_type), invoker, toString(source), id, occurred_at, ingested_at, properties, toString(currency), stated, erased
-FROM (
-  SELECT event_id, customer_id, customer_key, event_type, invoker, source, id, occurred_at, ingested_at, properties, currency, stated, erased
-  FROM {database}.raw_usage_events FINAL
-  WHERE %s
-  ORDER BY event_id, ingested_at ASC
-  LIMIT 1 BY event_id
-)%s
-ORDER BY ingested_at ASC, event_id ASC
-LIMIT %d`, strings.Join(where, " AND "), outerWhere, limit)
 
+	var curIngestedAt, callerIngestedAt time.Time
+	var curEventID, callerEventID uuid.UUID
+	hasCursor := afterIngestedAt != nil && afterEventID != nil
+	hadCallerCursor := hasCursor
+	sliceFrom := from.UTC()
+	toUTC := to.UTC()
+	if hasCursor {
+		curIngestedAt = afterIngestedAt.UTC()
+		curEventID = *afterEventID
+		callerIngestedAt = curIngestedAt
+		callerEventID = curEventID
+		if !curIngestedAt.Before(toUTC) {
+			return nil, nil
+		}
+		if curIngestedAt.After(sliceFrom) {
+			sliceFrom = curIngestedAt
+		}
+	}
+
+	out := make([]RawUsageEvent, 0, limit)
+	seen := make(map[uuid.UUID]struct{}, limit)
+	span := rawUsageInitialSlice
+
+	for len(out) < limit && sliceFrom.Before(toUTC) {
+		remaining := limit - len(out)
+		remWindow := toUTC.Sub(sliceFrom)
+		sliceTo := toUTC
+		if span < remWindow {
+			sliceTo = sliceFrom.Add(span)
+		}
+
+		where := fmt.Sprintf("merchant_id = %s AND ingested_at >= %s AND ingested_at < %s AND erased = 0%s",
+			mid, timeLiteral(sliceFrom), timeLiteral(sliceTo), eventTypeFilter)
+		if hasCursor {
+			where += fmt.Sprintf(" AND tuple(ingested_at, event_id) > tuple(%s, %s)",
+				timeLiteral(curIngestedAt), uuidLiteral(curEventID))
+		}
+		// Deduplicate by event_id keeping the earliest ingested copy inside the
+		// slice in a single (ingested_at, event_id) sort pass.
+		sql := fmt.Sprintf(`SELECT event_id, customer_id, customer_key, toString(event_type), invoker, toString(source), id, occurred_at, ingested_at, properties, toString(currency), stated, erased
+FROM {database}.raw_usage_events FINAL
+WHERE %s
+ORDER BY ingested_at ASC, event_id ASC
+LIMIT 1 BY event_id
+LIMIT %d`, where, remaining)
+
+		batch, err := s.scanRawUsageEvents(ctx, "read raw usage window", sql)
+		if err != nil {
+			return nil, err
+		}
+		if len(batch) == 0 {
+			sliceFrom = sliceTo
+			if span < remWindow {
+				if span > remWindow/2 {
+					span = remWindow
+				} else {
+					span *= 2
+				}
+			}
+			continue
+		}
+
+		// When resuming from a caller cursor, filter out any candidate whose
+		// event_id already appeared earlier in [from, callerCursor] (possible if
+		// a duplicate arrived with a different occurred_at so FINAL kept both).
+		var earlier map[uuid.UUID]bool
+		if hadCallerCursor && !callerIngestedAt.Before(from.UTC()) {
+			candidateIDs := make([]uuid.UUID, 0, len(batch))
+			for _, e := range batch {
+				if _, dup := seen[e.EventID]; !dup {
+					candidateIDs = append(candidateIDs, e.EventID)
+				}
+			}
+			if len(candidateIDs) > 0 {
+				earlier, err = s.earlierRawUsageEventIDs(ctx, mid, from.UTC(), callerIngestedAt, callerEventID, eventTypeFilter, candidateIDs)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+
+		for _, e := range batch {
+			if _, dup := seen[e.EventID]; dup || earlier[e.EventID] {
+				continue
+			}
+			seen[e.EventID] = struct{}{}
+			out = append(out, e)
+		}
+
+		last := batch[len(batch)-1]
+		curIngestedAt = last.IngestedAt
+		curEventID = last.EventID
+		hasCursor = true
+		if len(batch) < remaining {
+			sliceFrom = sliceTo
+			if span < remWindow {
+				if span > remWindow/2 {
+					span = remWindow
+				} else {
+					span *= 2
+				}
+			}
+		} else if curIngestedAt.After(sliceFrom) {
+			sliceFrom = curIngestedAt
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) scanRawUsageEvents(ctx context.Context, op, sql string) ([]RawUsageEvent, error) {
 	var out []RawUsageEvent
-	err = s.query(ctx, "read raw usage window", sql, func(rows interface{ Scan(...any) error }) error {
+	err := s.query(ctx, op, sql, func(rows interface{ Scan(...any) error }) error {
 		var e RawUsageEvent
 		var cid *uuid.UUID
 		if err := rows.Scan(
@@ -204,6 +297,45 @@ LIMIT %d`, strings.Join(where, " AND "), outerWhere, limit)
 		return nil
 	})
 	return out, err
+}
+
+func (s *Store) earlierRawUsageEventIDs(
+	ctx context.Context,
+	mid string,
+	from, upToIngestedAt time.Time,
+	upToEventID uuid.UUID,
+	eventTypeFilter string,
+	ids []uuid.UUID,
+) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	for chunk := range slices.Chunk(ids, storedChunk) {
+		keys := make([]string, 0, len(chunk))
+		for _, id := range chunk {
+			keys = append(keys, "'"+id.String()+"'")
+		}
+		sql := fmt.Sprintf(`SELECT DISTINCT event_id
+FROM {database}.raw_usage_events FINAL
+WHERE merchant_id = %s
+  AND ingested_at >= %s
+  AND ingested_at <= %s
+  AND tuple(ingested_at, event_id) <= tuple(%s, %s)
+  AND erased = 0%s
+  AND event_id IN (%s)`,
+			mid, timeLiteral(from), timeLiteral(upToIngestedAt),
+			timeLiteral(upToIngestedAt), uuidLiteral(upToEventID),
+			eventTypeFilter, strings.Join(keys, ", "))
+		if err := s.query(ctx, "check earlier raw usage copies", sql, func(rows interface{ Scan(...any) error }) error {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			out[id] = true
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // ReadRawUsageByEventIDs fetches the earliest non-erased copies of eventIDs

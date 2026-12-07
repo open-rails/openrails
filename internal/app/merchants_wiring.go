@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -26,7 +27,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/messages"
-	"github.com/open-rails/openrails/internal/modules/webhookendpoints"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/vaultconn"
@@ -36,27 +36,20 @@ import (
 // Vault when a KV mount is named, else from files) and the merchants service
 // over it, and binds the settings reader every database handle reads through.
 // Login and loads run later: nothing here waits on Vault.
-func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Client, custodianTransports custodians.Transports) error {
+func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Client, custodianTransports custodians.Transports, deploymentPins map[string]config.LockSource) error {
 	conn, err := vaultconn.Open(ctx, r.Log, r.Config, borrowed)
 	if err != nil {
 		return err
 	}
 	r.Vault = conn
 	var source merchantdocs.Source = merchantdocs.NewFileSource()
-	var webhookSecrets webhookendpoints.SecretStore
 	if conn.KV != nil {
 		if source, err = merchantdocs.NewVaultSource(r.Log, conn.KV, r.Config.Vault.ScopePrefix); err != nil {
 			// vault.scope_prefix is malformed, so Vault is unusable
 			// (vaultconn.Open): the default prefix is never read.
 			source, _ = merchantdocs.NewVaultSource(r.Log, conn.KV, "")
 		}
-		if ws, wsErr := webhookendpoints.NewVaultSecretStore(conn.KV, r.Config.Vault.ScopePrefix); wsErr == nil {
-			webhookSecrets = ws
-		} else {
-			webhookSecrets, _ = webhookendpoints.NewVaultSecretStore(conn.KV, "")
-		}
 	}
-	r.WebhookEndpoints = webhookendpoints.NewService(r.Log, r.DB, webhookSecrets, r.Clock)
 	cache := merchantdocs.NewCache(r.Log, source)
 	r.MerchantConfig = cache
 	svc, err := merchants.NewService(r.Log, r.DB.DataPool(), cache, r.Config)
@@ -64,6 +57,8 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 		return err
 	}
 	svc.WithPlatformVaultStore(conn.PlatformKV)
+	svc.WithDirectCard(func() bool { return config.DirectCardEnabled(r.EffectiveConfig()) })
+	svc.WithEffectiveConfig(r.EffectiveConfig)
 	svc.WithCustodianTransports(custodianTransports)
 	// The merchant purge answers to the merchant's destructive arming, which
 	// holds a mass cancellation, and queues its Vault cleanup with itself.
@@ -88,6 +83,7 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 	cache.SetAnnounce(merchantdocs.Announcer(r.DB))
 	r.DB.SetMerchantConfig(svc)
 	r.ArmMerchantsService(svc)
+	r.wireDeploymentConfig(ctx, deploymentPins)
 	r.ArmSolanaRecurringServices(conn.SolanaTransit)
 	return nil
 }
@@ -188,6 +184,7 @@ func (r *Runtime) readyMerchantConfig(ctx context.Context) error {
 			r.MerchantConfig.Listen(ctx, r.DB, r.DB.DataPool().Schema())
 		})
 	}
+	r.readyDeploymentConfig(ctx)
 	return nil
 }
 
@@ -240,13 +237,23 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 	if err == nil {
 		err = merchantconfig.CheckCheckoutFallbackPSPs(settings.Config.CheckoutFallbacks, set.DeclaredPSPKeys())
 	}
+	if err == nil && settings.Config.CustomerAccountMode == billing.CustomerAccountModeShared && !r.NetworkEnabled() {
+		err = fmt.Errorf("customer_account_mode %q requires deployment network.enabled: true", billing.CustomerAccountModeShared)
+	}
 	if err != nil {
 		return reject("settings: " + err.Error()), nil
 	}
 	zoneKnown := true
 	err = r.DB.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		if err := q.SetMerchantCustomerAccountMode(ctx, gen.SetMerchantCustomerAccountModeParams{
+			ID:                  id.UUID(),
+			CustomerAccountMode: string(settings.Config.CustomerAccountMode),
+		}); err != nil {
+			return err
+		}
 		var err error
-		zoneKnown, err = recordAccountingZone(ctx, r.Log, gen.New(tx), id, settings.Config.AccountingTimezone)
+		zoneKnown, err = recordAccountingZone(ctx, r.Log, q, id, settings.Config.AccountingTimezone)
 		return err
 	})
 	if err != nil {
@@ -405,6 +412,7 @@ func (r *Runtime) ArmMerchantsService(svc *merchants.Service) {
 		return
 	}
 	svc.Changed = r.MerchantChanged
+	svc.Retired = r.OnMerchantRetired
 	if r.Rails != nil {
 		svc.WithRails(r.Rails)
 	}

@@ -2,8 +2,9 @@ package riverjobs
 
 import (
 	"context"
-	"fmt"
+	"errors"
 
+	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/internal/db"
@@ -24,7 +25,10 @@ type IncidentNoticeWorker struct {
 
 func (w *IncidentNoticeWorker) Work(ctx context.Context, job *river.Job[incidents.NoticeArgs]) error {
 	if w.DB == nil || w.Channels == nil {
-		return fmt.Errorf("incident notice worker is not wired")
+		return river.JobCancel(errors.New("incident notice worker is not wired"))
+	}
+	if job == nil || job.Args.IncidentID == uuid.Nil {
+		return river.JobCancel(errors.New("incident notice: incident_id is required"))
 	}
 	console := ""
 	if w.ConsoleURL != nil {

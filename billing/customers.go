@@ -26,6 +26,8 @@ type Customer struct {
 	// usage invoices in every fiat currency and every card subscription
 	// without its own card. Null without one.
 	DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id"`
+	// DefaultAddressID is the customer's default saved address. Null without one.
+	DefaultAddressID *AddressID `json:"default_address_id"`
 	// PaymentSummaries are read-only lifetime payment totals in each currency
 	// the customer has settled payments or reversals in, ordered by currency.
 	PaymentSummaries []CustomerPaymentSummary `json:"payment_summaries"`
@@ -66,6 +68,7 @@ type CustomerAccount struct {
 	ID                     CustomerID                `json:"id"`
 	CreditBalances         []CreditBalance           `json:"credit_balances"`
 	DefaultPaymentMethodID *PaymentMethodID          `json:"default_payment_method_id"`
+	DefaultAddressID       *AddressID                `json:"default_address_id"`
 	LowBalanceLines        []EffectiveLowBalanceLine `json:"low_balance_lines"`
 }
 

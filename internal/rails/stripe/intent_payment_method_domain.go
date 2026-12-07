@@ -77,6 +77,12 @@ func (h *StripePaymentMethodDomainHandler) Execute(ctx context.Context, intent g
 	}
 	found, err := h.find(ctx, key, domain)
 	if err != nil {
+		if errors.Is(err, stripeapi.ErrKeyRefused) {
+			if intent.Attempts >= stripeDomainDenialMaxAttempts {
+				return intents.Terminal("stripe read before registering refused credentials after bounded retries: " + err.Error())
+			}
+			return intents.Retryable("stripe read before registering refused credentials: " + err.Error())
+		}
 		return intents.Retryable("stripe read before registering failed: " + err.Error())
 	}
 	if found != nil {
@@ -163,7 +169,7 @@ func (h *StripePaymentMethodDomainHandler) classify(intent gen.BillingAction, st
 			return intents.Terminal(fmt.Sprintf("stripe refused the domain registration after bounded retries (%d): %s", status, msg)), true
 		}
 		return intents.Retryable(fmt.Sprintf("stripe refused the domain registration (%d): %s", status, msg)), true
-	case status >= 500:
+	case status == http.StatusRequestTimeout || status >= 500:
 		return intents.Ambiguous(fmt.Sprintf("stripe domain registration answered %d: %s", status, msg)), true
 	}
 	return intents.Outcome{}, false
@@ -198,6 +204,9 @@ func (h *StripePaymentMethodDomainHandler) find(ctx context.Context, key, domain
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("stripe answered %d: %w: %s", resp.StatusCode, stripeapi.ErrKeyRefused, ParseStripeAPIError(raw))
+		}
 		return nil, fmt.Errorf("stripe answered %d: %s", resp.StatusCode, ParseStripeAPIError(raw))
 	}
 	var page struct {

@@ -17,7 +17,11 @@ import (
 )
 
 // WithPlatformVaultStore uses the engine's authenticated Vault connection.
-func (s *Service) WithPlatformVaultStore(kv *vault.KVv2Adapter) { s.platformKV = kv }
+func (s *Service) WithPlatformVaultStore(kv *vault.KVv2Adapter) {
+	s.platformMu.Lock()
+	s.platformKV = kv
+	s.platformMu.Unlock()
+}
 
 // CustodianConfig resolves the saved instrument's original custody configuration.
 // Merchant credentials never fall back to the operator's hosted vault.
@@ -54,21 +58,22 @@ func (s *Service) CustodianConfig(ctx context.Context, id billing.MerchantID, cu
 // intents have no containers, so their vendor-reported created_by is the
 // boundary checked before a charge. Durable tokens use the merchant container.
 func (s *Service) PlatformCustodianConfig(ctx context.Context, id billing.MerchantID, custodianID uuid.UUID) (*config.ResolvedCustodian, error) {
-	if s.platformVault == nil || s.platformKV == nil {
+	pv, kv := s.currentPlatformVault()
+	if pv == nil || kv == nil {
 		return nil, ErrPlatformVaultUnavailable
 	}
 	c, ok, err := s.CustodianScopeByID(ctx, id, custodianID)
 	if err != nil {
 		return nil, err
 	}
-	if !ok || c.Archived || c.Kind != models.CustodianPlatform || c.AccountID != config.PlatformCustodianAccountID(s.platformVault, id.UUID()) {
+	if !ok || c.Archived || c.Kind != models.CustodianPlatform || c.AccountID != config.PlatformCustodianAccountID(pv, id.UUID()) {
 		return nil, ErrPlatformVaultUnavailable
 	}
 	prefix := strings.Trim(s.platformPrefix, "/")
 	if prefix == "" {
 		prefix = billing.DefaultConfig().Vault.ScopePrefix
 	}
-	doc, err := s.platformKV.ReadDocument(ctx, prefix+"/platform_vault/"+s.platformVault.TenantID)
+	doc, err := kv.ReadDocument(ctx, prefix+"/platform_vault/"+pv.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -101,11 +106,11 @@ func (s *Service) PlatformCustodianConfig(ctx context.Context, id billing.Mercha
 	}
 	desc, _ := custodians.DescriptorOf(c.Kind)
 	base := desc.DefaultEndpoint(c.Environment)
-	armed, lookahead := platformAccountUpdater(ctx, s.Log, prefix+"/platform_vault/"+s.platformVault.TenantID, doc.Data)
+	armed, lookahead := platformAccountUpdater(ctx, s.Log, prefix+"/platform_vault/"+pv.TenantID, doc.Data)
 	return &config.ResolvedCustodian{Key: config.PlatformCustodianKey, Custodian: c.Kind,
 		Environment: c.Environment,
 		APIBaseURL:  base,
-		AccountID:   s.platformVault.TenantID, APIKey: keys.APIKey, PublicAPIKey: app.PublicAPIKey,
+		AccountID:   pv.TenantID, APIKey: keys.APIKey, PublicAPIKey: app.PublicAPIKey,
 		CollectionApplicationID: applicationID.String(), Container: "/merchants/" + id.UUID().String() + "/",
 		AccountUpdater: armed, AccountUpdaterLookaheadDays: lookahead}, nil
 }

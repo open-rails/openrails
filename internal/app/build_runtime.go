@@ -72,6 +72,8 @@ import (
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/signals"
+	"github.com/open-rails/openrails/network"
+	netpostgres "github.com/open-rails/openrails/network/postgres"
 )
 
 const (
@@ -162,6 +164,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	database.WarnUnlessUTC(ctx, logger)
 	database.SetBusinessClock(clock.Now)
 	// OpenRails' and River's tables, before anything else touches the database.
+	// The sibling <schema>_network schema is migrated ONLY when Network.Enabled is true.
 	migrationPool, releaseMigrationPool, err := database.MigrationPool(ctx)
 	if err == nil {
 		mopts := migrate.Options{Schema: config.SchemaName(cfg), RiverSchema: config.RiverSchemaName(cfg), Chain: opts.Migrations, Logger: logger}
@@ -169,6 +172,14 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 			err = migrate.Validate(ctx, migrationPool, mopts)
 		} else {
 			err = migrate.Apply(ctx, migrationPool, mopts)
+		}
+		if err == nil && cfg.Network.Enabled {
+			netSchema := config.NetworkSchemaName(cfg)
+			if cfg.Database.SkipMigrations {
+				err = netpostgres.Validate(ctx, migrationPool, netSchema)
+			} else {
+				err = netpostgres.Migrate(ctx, migrationPool, netSchema)
+			}
 		}
 		releaseMigrationPool()
 	}
@@ -275,14 +286,11 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	sender := opts.Email
 
 	// Card-abuse guard: the captcha accelerator over the ledger below.
-	// It needs a captcha to solve; nil (safe no-op) otherwise, and the
-	// ledger's blocks are the whole policy.
+	// Always constructed and gated dynamically on live Captcha configuration
+	// so enabling captcha via Vault takes effect immediately without restart.
 	abuseState := abusestate.New(logger, redisClient)
 	captchaStore := captcha.NewChallengeStore(logger, abuseState)
-	var cardAbuseGuard *abuse.CardAbuseGuard
-	if config.CaptchaEnabled(cfg.Captcha) {
-		cardAbuseGuard = abuse.NewCardAbuseGuard(logger, abuseState, captchaStore, abuse.DefaultCardAbuseConfig())
-	}
+	cardAbuseGuard := abuse.NewCardAbuseGuard(logger, abuseState, captchaStore, abuse.DefaultCardAbuseConfig())
 
 	// SEC-30: the card-testing ledger, in the abuse state.
 	cardFailureLedger := abuse.NewFailureLedger(abuseState, clock, abuse.DefaultCardAbuseConfig())
@@ -326,19 +334,26 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		SolanaPriceProvider: solanaPriceProvider,
 		FXProvider:          fxRates,
 
-		CardAbuseGuard:    cardAbuseGuard,
-		AbuseState:        abuseState,
-		Admission:         admission,
-		UsageSyncGate:     usageSyncGate,
-		CaptchaStore:      captchaStore,
-		CardFailureLedger: cardFailureLedger,
-		MoneyCharger:      moneyCharger,
-		TaxCalculator:     opts.TaxCalculator,
+		CardAbuseGuard:     cardAbuseGuard,
+		AbuseState:         abuseState,
+		Admission:          admission,
+		UsageSyncGate:      usageSyncGate,
+		CaptchaStore:       captchaStore,
+		CardFailureLedger:  cardFailureLedger,
+		MoneyCharger:       moneyCharger,
+		TaxCalculator:      opts.TaxCalculator,
+		ShippingCalculator: opts.ShippingCalculator,
 	}
 	database.SetTaxCalculator(opts.TaxCalculator)
+	database.SetShippingCalculator(opts.ShippingCalculator)
 	// Arm the late-bound resolvers built above: they close over
 	// runtimeRef, so every post-boot Merchants bind is visible immediately.
 	runtimeRef = runtime
+	collectionResolver.ConfigFn = runtime.EffectiveConfig
+	cardAbuseGuard.SetEnabled(func() bool {
+		eff := runtime.EffectiveConfig()
+		return eff != nil && config.CaptchaEnabled(eff.Captcha)
+	})
 	moneyCharger.SetAdapterResolver(collectionResolver)
 	runtime.DestructiveAdmissions = runtime.NewDestructiveAdmissions(clock)
 	runtime.WireRails()
@@ -380,7 +395,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	if runtime.PriceMigrationService != nil {
 		runtime.PriceMigrationService.SetRails(runtime.Rails)
 	}
-	if err := runtime.wireMerchantConfig(ctx, opts.Vault, custodianTransports); err != nil {
+	if err := runtime.wireMerchantConfig(ctx, opts.Vault, custodianTransports, opts.DeploymentConfigPins); err != nil {
 		return nil, fmt.Errorf("initialize merchant configuration: %w", err)
 	}
 
@@ -449,6 +464,29 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	runtime.Messages = &messages.Service{DB: database, Email: sender, Destinations: noticeChannels, Recipients: runtime.Recipients,
 		Profiles: merchantconfig.NewStore(database), Abuse: abuseState, Clock: clock, Log: logger}
 
+	// Initialize the opt-in deployment-global network service ONLY when enabled.
+	if cfg.Network.Enabled {
+		netStore, err := netpostgres.NewStore(opts.PGXPool, netpostgres.Options{
+			Schema: config.NetworkSchemaName(cfg),
+			Vault:  opts.Network.Vault,
+			Now:    clock.Now,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("initialise network store: %w", err)
+		}
+		netSvc, err := network.NewService(network.ServiceOptions{
+			Store: netStore,
+			Vault: opts.Network.Vault,
+			Terms: opts.Network.Terms,
+			Now:   clock.Now,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("initialise network service: %w", err)
+		}
+		runtime.Network = netSvc
+		runtime.NetworkAuth = opts.Network.Auth
+	}
+
 	// Every instance paces each NMI account on one schedule in Redis, and
 	// shares NMI/Stripe/Solana 429/301 backoff windows (plus NMI bulk throttle
 	// cooldowns) across replicas without per-request Redis I/O on Stripe/Solana.
@@ -502,6 +540,7 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 		clock,
 	)
 	subscriptionLifecycleService.SetConfig(cfg)
+	subscriptionLifecycleService.SetConfigFunc(rt.EffectiveConfig)
 
 	subscriptionRepo := subscriptions.NewSubscriptionRepo(database, clock)
 
@@ -511,6 +550,7 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 
 	railPMService := payments.NewRailPaymentMethodService(database, clock)
 	railPMService.DirectCard = config.DirectCardEnabled(cfg)
+	railPMService.DirectCardFn = func() bool { return config.DirectCardEnabled(rt.EffectiveConfig()) }
 	invoicesService := invoices.New(database, subscriptionLifecycleService, clock)
 	idempotencyService, err := idempotency.NewStore(database.Log, database, leaseDB, checkout.IdempotencyTTL, checkout.IdempotencyLease)
 	if err != nil {
@@ -555,6 +595,7 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 		DB:                    database,
 		Clock:                 clock,
 		Config:                cfg,
+		ConfigFn:              rt.EffectiveConfig,
 		Log:                   database.Log,
 		Products:              productService,
 		Prices:                priceService,

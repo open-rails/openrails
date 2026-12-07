@@ -576,17 +576,12 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 		}
 		sel = append(sel, col+" AS dim_"+d)
 	}
-	value := func(through string) string {
-		return `(SELECT COALESCE(SUM(CASE WHEN ` + basis + ` = 'mrr' THEN f.amount ELSE f.logos END), 0)::bigint FROM f
-			WHERE f.currency = g.currency AND f.cohort = g.cohort` + sc.same("f", "g") + ` AND f.month <= ` + through + `)`
-	}
 	for _, m := range leaves {
 		switch m.Name {
 		case "cohort_value":
-			sel = append(sel, value("g.month")+" AS m_cohort_value")
+			sel = append(sel, "CASE WHEN "+basis+" = 'mrr' THEN g.cum_amount ELSE g.cum_logos END AS m_cohort_value")
 		case "cohort_size":
-			sel = append(sel, "CASE WHEN "+basis+" = 'mrr' THEN "+value("g.cohort")+
-				" ELSE COALESCE((SELECT a.members FROM a WHERE a.currency = g.currency AND a.cohort = g.cohort"+sc.same("a", "g")+"), 0) END AS m_cohort_size")
+			sel = append(sel, "CASE WHEN "+basis+" = 'mrr' THEN g.mrr_size ELSE g.sub_size END AS m_cohort_size")
 		default:
 			return stmt{}, fmt.Errorf("metrics: cohort has no leaf %s (registry bug)", m.Name)
 		}
@@ -595,8 +590,10 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	if source == "lm" {
 		with = "lm AS MATERIALIZED (\n" + lineMovements(sc, merchant, to, asOf) + "\n), "
 	}
+	part := "g.currency" + sc.unit("g") + ", g.cohort"
 	sql := `WITH ` + with + `f AS (
-	SELECT m.currency` + sc.unit("m") + `, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort, date_trunc('month', m.occurred_at, ` + zone + `) AS month,
+	SELECT m.currency` + sc.unit("m") + `, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort,
+	       GREATEST(date_trunc('month', m.occurred_at, ` + zone + `), date_trunc('month', m.cohort_at, ` + zone + `)) AS month,
 	       SUM(m.logo_delta)::bigint AS logos, SUM(m.delta)::bigint AS amount
 	FROM ` + source + ` m
 	WHERE m.merchant_id = ` + merchant + ` AND m.cohort_at >= ` + from + ` AND m.cohort_at < ` + to + ` AND m.occurred_at < ` + to + ` AND m.occurred_at <= ` + asOf + `
@@ -606,12 +603,23 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	FROM ` + source + ` m
 	WHERE m.merchant_id = ` + merchant + ` AND m.cohort_at >= ` + from + ` AND m.cohort_at < ` + to + ` AND m.occurred_at <= ` + asOf + `
 	GROUP BY ` + groupA + `
-), g AS (
+), g0 AS (
 	SELECT k.currency` + sc.unit("k") + `, k.cohort, to_char(k.cohort AT TIME ZONE ` + zone + `, 'YYYY-MM') AS cohort_label, mm.n,
 	       ((k.cohort AT TIME ZONE ` + zone + `) + make_interval(months => mm.n)) AT TIME ZONE ` + zone + ` AS month
 	FROM (SELECT currency` + u + `, cohort FROM f UNION SELECT currency` + u + `, cohort FROM a) k
-	CROSS JOIN LATERAL generate_series(0, 1200) mm(n)
+	CROSS JOIN LATERAL generate_series(0, LEAST(1200, GREATEST(0,
+	       ((EXTRACT(YEAR FROM (` + to + `::timestamptz AT TIME ZONE ` + zone + `))::int - EXTRACT(YEAR FROM (k.cohort AT TIME ZONE ` + zone + `))::int) * 12
+	        + (EXTRACT(MONTH FROM (` + to + `::timestamptz AT TIME ZONE ` + zone + `))::int - EXTRACT(MONTH FROM (k.cohort AT TIME ZONE ` + zone + `))::int) + 1)))) mm(n)
 	WHERE ((k.cohort AT TIME ZONE ` + zone + `) + make_interval(months => mm.n)) AT TIME ZONE ` + zone + ` < ` + to + `
+), g AS (
+	SELECT g.currency` + sc.unit("g") + `, g.cohort, g.cohort_label, g.n, g.month,
+	       SUM(COALESCE(f.logos, 0)) OVER (PARTITION BY ` + part + ` ORDER BY g.n ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::bigint AS cum_logos,
+	       SUM(COALESCE(f.amount, 0)) OVER (PARTITION BY ` + part + ` ORDER BY g.n ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::bigint AS cum_amount,
+	       COALESCE(MAX(f.amount) FILTER (WHERE g.n = 0) OVER (PARTITION BY ` + part + `), 0)::bigint AS mrr_size,
+	       COALESCE(a.members, 0)::bigint AS sub_size
+	FROM g0 g
+	LEFT JOIN f ON f.currency = g.currency AND f.cohort = g.cohort` + sc.same("f", "g") + ` AND f.month = g.month
+	LEFT JOIN a ON a.currency = g.currency AND a.cohort = g.cohort` + sc.same("a", "g") + `
 )
 SELECT ` + strings.Join(sel, ",\n       ") + `
 FROM g CROSS JOIN ` + bases + ` b(basis)`

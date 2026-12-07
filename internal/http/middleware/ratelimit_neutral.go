@@ -290,25 +290,42 @@ func RateLimitHTTP(logger *slog.Logger, limits billing.RateLimitsConfig, captcha
 	if unlimited(limits) {
 		return func(next http.Handler) http.Handler { return next }
 	}
+	static := &billing.Config{RateLimits: limits, Captcha: captchaCfg}
+	return RateLimitHTTPDynamic(logger, func() *billing.Config { return static }, state, challengeStore, resolver)
+}
+
+// RateLimitHTTPDynamic is RateLimitHTTP reading rate limits and captcha
+// configuration live from cfgFn on every request so deployment configuration
+// edits in Vault take effect without restart.
+func RateLimitHTTPDynamic(logger *slog.Logger, cfgFn func() *billing.Config, state *abusestate.Store, challengeStore *captcha.ChallengeStore, resolver *iputil.TrustedProxies) HTTPMiddleware {
+	if cfgFn == nil {
+		return func(next http.Handler) http.Handler { return next }
+	}
 	if state == nil {
 		state = abusestate.New(logger, nil)
 	}
 	if challengeStore == nil {
 		challengeStore = captcha.NewChallengeStore(logger, state)
 	}
-	deps := RateLimitDeps{
-		Limits:         limits,
-		Captcha:        captchaCfg,
-		State:          state,
-		ChallengeStore: challengeStore,
-		Verifier:       captcha.NewVerifier(captchaCfg, nil),
-	}
 	addresses := &addressSubjects{state: state}
+	captchaClient := &http.Client{Timeout: 5 * time.Second}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cfg := cfgFn()
+			if cfg == nil || unlimited(cfg.RateLimits) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			deps := RateLimitDeps{
+				Limits:         cfg.RateLimits,
+				Captcha:        cfg.Captcha,
+				State:          state,
+				ChallengeStore: challengeStore,
+				Verifier:       captcha.NewVerifier(cfg.Captcha, captchaClient),
+			}
 			subjects := rateLimitSubjectsHTTP(r, resolver, addresses)
 			decision := EvaluateRateLimit(logger, w, r, subjects, deps)
-			applyRateLimitDecisionHTTP(w, r, next, decision, captchaCfg)
+			applyRateLimitDecisionHTTP(w, r, next, decision, cfg.Captcha)
 		})
 	}
 }
@@ -577,20 +594,27 @@ func isPurchasePath(path string) bool {
 // solve never lifts the attack. It runs behind the route's gate, which bound
 // the merchant; ahead of the gate nothing is known of it, and limits key on
 // the address. A captcha the address limiter verified on this request is not
-// asked for again. Nil where the runtime enforces no captcha.
+// asked for again. Reads live deployment configuration on every request so
+// enabling or changing captcha in Vault takes effect immediately.
 func CardAttackCaptcha(rt *app.Runtime) router.Middleware {
-	if rt == nil || rt.Config == nil || unlimited(rt.Config.RateLimits) || rt.CaptchaStore == nil || rt.AbuseState == nil || !config.CaptchaEnabled(rt.Config.Captcha) {
+	if rt == nil || rt.CaptchaStore == nil || rt.AbuseState == nil {
 		return nil
 	}
-	return cardAttackCaptcha(RateLimitDeps{
-		Limits: rt.Config.RateLimits, Captcha: rt.Config.Captcha, State: rt.AbuseState, ChallengeStore: rt.CaptchaStore,
-		Verifier: captcha.NewVerifier(rt.Config.Captcha, nil),
-	})
-}
-
-func cardAttackCaptcha(deps RateLimitDeps) router.Middleware {
+	captchaClient := &http.Client{Timeout: 5 * time.Second}
 	return func(next router.Handler) router.Handler {
 		return func(r *request.Request) {
+			cfg := rt.EffectiveConfig()
+			if cfg == nil || unlimited(cfg.RateLimits) || !config.CaptchaEnabled(cfg.Captcha) {
+				next(r)
+				return
+			}
+			deps := RateLimitDeps{
+				Limits:         cfg.RateLimits,
+				Captcha:        cfg.Captcha,
+				State:          rt.AbuseState,
+				ChallengeStore: rt.CaptchaStore,
+				Verifier:       captcha.NewVerifier(cfg.Captcha, captchaClient),
+			}
 			ctx := r.Request.Context()
 			limit, bucket := resolveRateLimitPolicy(deps.Limits, r.Request)
 			mid, bound := merchant.FromContext(ctx)
@@ -636,7 +660,8 @@ func PayURLRateLimit(rt *app.Runtime, bucket string, perMinute int, key func(*re
 	return func(next router.Handler) router.Handler {
 		return func(r *request.Request) {
 			document := key(r)
-			if rt == nil || rt.Config == nil || unlimited(rt.Config.RateLimits) || document == "" || limitSubject(r, rt, "cks:"+document, bucket, perMinute) {
+			cfg := rt.EffectiveConfig()
+			if rt == nil || cfg == nil || unlimited(cfg.RateLimits) || document == "" || limitSubject(r, rt, "cks:"+document, bucket, perMinute) {
 				next(r)
 			}
 		}

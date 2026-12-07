@@ -3,7 +3,6 @@ package riverjobs
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -40,11 +39,17 @@ func (EventNoticeWorker) NextRetry(job *river.Job[eventnotice.Args]) time.Time {
 
 func (w *EventNoticeWorker) Work(ctx context.Context, job *river.Job[eventnotice.Args]) error {
 	if w.DB == nil || w.Client == nil {
-		return fmt.Errorf("event notice worker is not wired")
+		return river.JobCancel(errors.New("event notice worker is not wired"))
+	}
+	if job == nil || job.Args.MerchantID == uuid.Nil {
+		return river.JobCancel(errors.New("event notice: merchant_id is required"))
 	}
 	err := eventnotice.Deliver(ctx, w.DB, w.Client, readOnlyWrites, job)
 	if errors.Is(err, eventnotice.ErrReadOnly) {
 		return river.JobSnooze(eventnotice.Hold)
+	}
+	if errors.Is(err, eventnotice.ErrInvalidConfig) {
+		return river.JobCancel(err)
 	}
 	return err
 }

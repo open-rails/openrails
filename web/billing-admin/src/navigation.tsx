@@ -3,7 +3,6 @@ import { useQuery } from "@tanstack/react-query"
 import {
   CreditCardIcon,
   DashboardCircleIcon,
-  Database01Icon,
   Invoice01Icon,
   PackageIcon,
   RepeatIcon,
@@ -119,12 +118,6 @@ const billing: Entry[] = [
       { title: "Connections", path: "/ops/connections", grant: config },
     ],
   },
-  {
-    title: "Provider imports",
-    path: "/data/provider-imports",
-    icon: Database01Icon,
-    grant: config,
-  },
 ]
 
 /**
@@ -165,7 +158,6 @@ export function billingNav(
             items: [
               { title: "General", href: href("/settings") },
               { title: "Tax", href: href("/settings/tax") },
-              { title: "Webhooks", href: href("/settings/webhooks") },
             ],
           }
         : {}),

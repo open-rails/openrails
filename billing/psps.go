@@ -48,8 +48,9 @@ type PSP struct {
 	// test or sandbox; stripe live or test; ccbill live or sandbox; solana
 	// mainnet, devnet or testnet. Live and mainnet move real money.
 	Environment Environment `json:"environment"`
-	// Archived PSPs take no new work and keep serving what they already
-	// carry until it drains.
+	// Archived PSPs are historical-only: all reads and writes to the provider
+	// stop immediately. To stop only new checkouts while keeping existing
+	// subscriptions running, turn TakesNewPayments off instead.
 	Archived bool `json:"archived"`
 	// TakesNewPayments: routing sends new checkouts to it. Off, its
 	// subscriptions still renew, and refunds and webhooks still work; a PSP
@@ -96,9 +97,12 @@ const (
 	// PSPStatusCredentialsRejected: its provider refused its credentials, or
 	// they belong to another account or environment.
 	PSPStatusCredentialsRejected PSPStatus = "credentials_rejected"
-	// PSPStatusDraining: archived, serving what it carries until it drains.
+	// PSPStatusDraining: retained for wire compatibility; archived PSPs stop all
+	// reads and writes immediately and report PSPStatusArchived. To drain while
+	// stopping new checkouts, set TakesNewPayments to false instead.
 	PSPStatusDraining PSPStatus = "draining"
-	// PSPStatusArchived: archived and drained.
+	// PSPStatusArchived: archived (historical-only); all provider reads and
+	// writes are paused until unarchived.
 	PSPStatusArchived PSPStatus = "archived"
 )
 
@@ -188,10 +192,10 @@ type CreatePSPParams struct {
 }
 
 // UpdatePSPParams changes a PSP's public keys, updates a Solana PSP's treasury
-// wallet address, rotates its credentials or archives it. ExpectedRevision,
-// when set, is the revision the caller read: a PSP changed since is refused
-// with revision_mismatch. Omitted credentials and keys keep their values; an
-// empty key removes it.
+// wallet address, rotates its credentials, or archives/restores it.
+// ExpectedRevision, when set, is the revision the caller read: a PSP changed
+// since is refused with revision_mismatch. Omitted credentials and keys keep
+// their values; an empty key removes it.
 type UpdatePSPParams struct {
 	ExpectedRevision *int64 `json:"expected_revision"`
 	// Treasury changes a Solana PSP's treasury wallet address (the Solana
@@ -215,12 +219,16 @@ type UpdatePSPParams struct {
 	// RetireWebhookOverlap refuses the rotated-out webhook signing secret at
 	// once instead of at the end of its overlap.
 	RetireWebhookOverlap bool `json:"retire_webhook_overlap"`
-	// Archived retires the PSP: it takes no new work and serves its
-	// subscriptions until they drain; no provider call is made, and an
-	// archived PSP is never restored. The last active PSP on its rail
-	// archives only with AllowLast, and new purchase on the rail stops.
-	Archived  bool `json:"archived"`
-	AllowLast bool `json:"allow_last"`
+	// Archived archives (true) or unarchives (false) the PSP; omitted keeps
+	// its state. It goes alone in its request and makes no provider call.
+	// Archiving stops all reads and writes to the provider immediately while
+	// preserving historical records; the last active PSP on its rail archives
+	// only with AllowLast, and new purchase on the rail stops. To stop only
+	// new checkouts while keeping existing subscriptions running, turn
+	// TakesNewPayments off instead. Unarchiving restores the PSP with
+	// TakesNewPayments off and triggers automatic catch-up from known_through.
+	Archived  *bool `json:"archived,omitempty"`
+	AllowLast bool  `json:"allow_last"`
 }
 
 // RailDefinition is a rail a merchant can arm a PSP on: the fields and

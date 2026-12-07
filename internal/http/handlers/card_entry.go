@@ -31,7 +31,7 @@ func handlerConfig(r *httprequest.Request) *billing.Config {
 	if r == nil || r.State == nil {
 		return nil
 	}
-	return r.State.Config
+	return r.State.EffectiveConfig()
 }
 
 // cardTransportAdmitted requires HTTPS for card-sensitive requests unless the

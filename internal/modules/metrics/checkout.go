@@ -38,26 +38,33 @@ var checkoutOutcomes = []string{"paid_first_try", "paid_after_failure", "lost", 
 // cardAttempts is the CTEs through tested: ca, the customer-present card
 // attempts (first purchases and cards added) in [lo, hi) and not after asOf,
 // each with its UTC day, its card (the holder's fingerprint where one is
-// recorded, else the BIN or brand and last four) and its product (its
-// subscription's, its price's, else the first line of its invoice or checkout
-// session); and tested, each account and UTC day a signal marks.
-func cardAttempts(m, lo, hi, asOf string) string {
+// recorded, else the BIN or brand and last four) and, when needProduct is set,
+// its product (its subscription's, its price's, else the first line of its
+// invoice or checkout session); and tested, each account and UTC day a signal
+// marks.
+func cardAttempts(m, lo, hi, asOf string, needProduct bool) string {
+	productCol, productJoins := "", ""
+	if needProduct {
+		productCol = ",\n         COALESCE(s.product_id, pr.product_id, il.product_id, cl.product_id) AS product_id"
+		productJoins = `
+  LEFT JOIN billing.subscriptions s ON s.merchant_id = a.merchant_id AND s.id = a.subscription_id
+  LEFT JOIN billing.prices pr ON pr.merchant_id = a.merchant_id
+    AND pr.id = CASE WHEN a.purchase_target ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                     THEN a.purchase_target::uuid END
+  LEFT JOIN LATERAL (SELECT l.product_id FROM billing.invoice_lines l
+    WHERE l.merchant_id = a.merchant_id AND l.invoice_id = a.invoice_id AND l.product_id IS NOT NULL
+    ORDER BY l.position LIMIT 1) il ON s.product_id IS NULL AND pr.product_id IS NULL AND a.invoice_id IS NOT NULL
+  LEFT JOIN LATERAL (SELECT l.product_id FROM billing.checkout_session_lines l
+    WHERE l.merchant_id = a.merchant_id AND l.checkout_session_id = a.checkout_session_id
+    ORDER BY l.position LIMIT 1) cl ON s.product_id IS NULL AND pr.product_id IS NULL AND il.product_id IS NULL AND a.checkout_session_id IS NOT NULL`
+	}
 	return fmt.Sprintf(`WITH ca AS MATERIALIZED (
   SELECT a.id, a.merchant_id, a.customer_id, a.kind, a.attempted_at AS at, a.outcome = 'approved' AS ok,
          COALESCE(a.decline_cause, '') AS cause, a.rail, a.psp_id, a.client_network AS net,
          date_trunc('day', a.attempted_at, 'UTC') AS day,
-         COALESCE(pm.fingerprint, a.card_bin || ':' || a.card_last4, a.card_brand || ':' || a.card_last4, a.payment_method_id::text) AS card,
-         COALESCE(s.product_id, pr.product_id, il.product_id, cl.product_id) AS product_id
+         COALESCE(pm.fingerprint, a.card_bin || ':' || a.card_last4, a.card_brand || ':' || a.card_last4, a.payment_method_id::text) AS card%[11]s
   FROM billing.payment_attempts a
-  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = a.merchant_id AND pm.id = a.payment_method_id
-  LEFT JOIN billing.subscriptions s ON s.merchant_id = a.merchant_id AND s.id = a.subscription_id
-  LEFT JOIN billing.prices pr ON pr.merchant_id = a.merchant_id AND pr.id::text = a.purchase_target
-  LEFT JOIN LATERAL (SELECT l.product_id FROM billing.invoice_lines l
-    WHERE l.merchant_id = a.merchant_id AND l.invoice_id = a.invoice_id AND l.product_id IS NOT NULL
-    ORDER BY l.position LIMIT 1) il ON true
-  LEFT JOIN LATERAL (SELECT l.product_id FROM billing.checkout_session_lines l
-    WHERE l.merchant_id = a.merchant_id AND l.checkout_session_id = a.checkout_session_id
-    ORDER BY l.position LIMIT 1) cl ON true
+  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = a.merchant_id AND pm.id = a.payment_method_id%[12]s
   WHERE a.merchant_id = %[1]s AND a.kind IN ('initial', 'verify')
     AND a.attempted_at >= %[2]s AND a.attempted_at < %[3]s AND a.attempted_at <= %[4]s
 ), tested AS MATERIALIZED (
@@ -73,7 +80,7 @@ func cardAttempts(m, lo, hi, asOf string) string {
   JOIN (SELECT p.net, p.day FROM ca p WHERE NOT p.ok AND p.net IS NOT NULL
         GROUP BY p.net, p.day HAVING count(DISTINCT p.customer_id) >= %[10]d) pool ON pool.net = f.net AND pool.day = f.day
   WHERE NOT f.ok
-)`, m, lo, hi, asOf, cardTestWindow, cardTestCards, cardTestBurst, cardTestDaily, cardTestNetworks, cardTestPool)
+)`, m, lo, hi, asOf, cardTestWindow, cardTestCards, cardTestBurst, cardTestDaily, cardTestNetworks, cardTestPool, productCol, productJoins)
 }
 
 // testedOn is whether an attempt row alias's account was marked that day.
@@ -125,7 +132,7 @@ func compileFirstPayments(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (
 	from, to, asOf := b.arg(plan.From), b.arg(plan.To), b.arg(plan.AsOf)
 	lo, hi := b.arg(plan.From.Add(-24*time.Hour)), b.arg(plan.To.Add(24*time.Hour))
 	sc := bindProducts(plan, b)
-	sql := cardAttempts(m, lo, hi, asOf) + `, x AS (
+	sql := cardAttempts(m, lo, hi, asOf, byProducts(plan)) + `, x AS (
   SELECT ca.at, ca.ok, ca.cause, ca.rail, ca.psp_id` + sc.keyCol("ca") + ` FROM ca
   WHERE ca.kind = 'initial' AND NOT ` + testedOn("ca") + sc.in("ca") + `
 )`
@@ -151,7 +158,7 @@ func compileBuyers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	patience := fmt.Sprintf("interval '%d hours'", int(checkoutPatience.Hours()))
 	sc := bindProducts(plan, b)
 	unit := "ia.customer_id" + sc.unit("ia")
-	sql := cardAttempts(m, lo, hi, asOf) + `, ia AS MATERIALIZED (
+	sql := cardAttempts(m, lo, hi, asOf, byProducts(plan)) + `, ia AS MATERIALIZED (
   SELECT ca.id, ca.customer_id, ca.at, ca.ok` + sc.keyCol("ca") + ` FROM ca
   WHERE ca.kind = 'initial' AND NOT ` + testedOn("ca") + sc.in("ca") + `
 ), j AS (
@@ -184,7 +191,7 @@ func compileCardTesting(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (st
 	m := b.arg(merchantID)
 	from, to, asOf := b.arg(plan.From), b.arg(plan.To), b.arg(plan.AsOf)
 	lo, hi := b.arg(plan.From.Add(-24*time.Hour)), b.arg(plan.To.Add(24*time.Hour))
-	sql := cardAttempts(m, lo, hi, asOf) + `, x AS (
+	sql := cardAttempts(m, lo, hi, asOf, false) + `, x AS (
   SELECT ca.at, ca.customer_id, ca.ok, ` + testedOn("ca") + ` AS tester FROM ca
 )`
 	q, err := checkoutQuery(plan, b, FamCardTesting, families[FamCardTesting], leaves, from, to, asOf)

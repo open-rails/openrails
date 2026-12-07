@@ -264,6 +264,9 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 		}
 		return false
 	}
+	if scope.Archived {
+		return true
+	}
 	settled, _ := r.verifyPSPPostureScope(ctx, mid, scope)
 	return settled
 }
@@ -271,6 +274,9 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 // verifyPSPPostureScope verifies scope's posture and reports whether its
 // verdict is settled (no background retry needed) and whether it is armed.
 func (r *Runtime) verifyPSPPostureScope(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope) (settled, armed bool) {
+	if scope.Archived {
+		return true, false
+	}
 	pspID := scope.ID
 	fields := []any{"merchant_id", mid.String(), "psp_id", pspID.String(), "rail", scope.Rail, "account_id", scope.AccountID}
 	verifier, ok := rails.As[rails.PostureVerifier](r.Rails, models.Rail(scope.Rail))
@@ -392,14 +398,23 @@ func (r *Runtime) wakeHeld(ctx context.Context, mid billing.MerchantID, psps []u
 	}
 	err := r.DB.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
 		txdb := r.DB.NewWithPgxTx(tx)
-		if err := psphold.Wake(ctx, txdb.Gen(ctx), mid.UUID(), heldKinds...); err != nil {
+		q := txdb.Gen(ctx)
+		if err := psphold.Wake(ctx, q, mid.UUID(), heldKinds...); err != nil {
 			return err
 		}
+		now := timeutil.FirstClock(r.Clock).Now()
 		for _, psp := range psps {
-			if _, err := incidents.Resolve(ctx, txdb.Gen(ctx), mid.UUID(), incidents.HoldPSPCredentials, &psp, ""); err != nil {
+			if _, err := incidents.Resolve(ctx, q, mid.UUID(), incidents.HoldPSPCredentials, &psp, ""); err != nil {
 				return err
 			}
 			if _, err := txdb.InsertRiverJob(ctx, reconcile.CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil); err != nil {
+				return err
+			}
+			if dueAt, err := q.NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); err == nil && !dueAt.After(now) {
+				if err := jobargs.WakePSPReads(ctx, q, mid.UUID(), psp); err != nil {
+					return err
+				}
+			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 		}
@@ -420,7 +435,7 @@ func (r *Runtime) pspHeld(ctx context.Context, merchantID, psp uuid.UUID) (bool,
 	}
 	mid := billing.MerchantID(merchantID)
 	scope, ok, err := r.Merchants.PSPScopeByID(ctx, mid, psp)
-	if err != nil || !ok {
+	if err != nil || !ok || scope.Archived {
 		return true, err
 	}
 	return r.pspScopeHeld(ctx, mid, scope)

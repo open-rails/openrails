@@ -137,7 +137,7 @@ func (s *Collector) engineCollectionMethod(ctx context.Context, d *db.DB, sub *m
 			return unusable(errors.New("archived custodian cannot admit a new engine renewal"))
 		}
 	}
-	binding, err = engineCollectionBinding(ctx, s.custodiansRegistry(), q, configuration, method, psp, s.deps.hyperSwitchDeployment)
+	binding, err = engineCollectionBinding(ctx, s.custodiansRegistry(), q, configuration, method, psp, s.deps.hyperSwitchDeploymentURL())
 	if err != nil {
 		return unsupported(err)
 	}

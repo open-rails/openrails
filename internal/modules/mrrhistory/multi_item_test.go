@@ -135,6 +135,13 @@ func TestDerivedSQLIncludesItemScoping(t *testing.T) {
 	require.Contains(t, sql, "PARTITION BY v.subscription_id, v.subscription_item_id")
 	require.Contains(t, sql, "sub_mrr_before")
 	require.Contains(t, sql, "mrr_now_items AS")
-	require.Contains(t, ScheduledItemChangesSQL("mrr_now_items", "$1"), "i.pending_remove")
+	unscoped := ScheduledItemChangesSQL("mrr_now_items", "$1")
+	require.Contains(t, unscoped, "i.pending_remove")
+	require.NotContains(t, unscoped, "s.id = ANY(")
 	require.Contains(t, ScheduledChangesSQL("mrr_now_items", "$1"), "HAVING sum(c.amount) <> 0")
+
+	scoped := ScheduledItemChangesForSQL("ni", "$1", "$2::uuid[]")
+	require.Contains(t, scoped, "i.subscription_id = ANY($2::uuid[])")
+	require.Contains(t, scoped, "s.id = ANY($2::uuid[])")
+	require.Contains(t, ScheduledChangesForSQL("ni", "$1", "$2::uuid[]"), "s.id = ANY($2::uuid[])")
 }

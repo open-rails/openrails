@@ -12,11 +12,11 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // pspTransactionsMerchantBatch bounds each page of the daily pass: the armed
@@ -40,34 +40,43 @@ func (w *PSPTransactionsWorker) Work(ctx context.Context, job *river.Job[reconci
 	if w.Verifier == nil {
 		return river.JobCancel(errors.New("psp transactions: verifier not wired"))
 	}
+	if job == nil {
+		return river.JobCancel(errors.New("psp transactions: missing job"))
+	}
 	if job.Args.MerchantID == uuid.Nil {
 		return w.daily(ctx)
 	}
-	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
-	if checker, ok := rails.As[rails.WriteReadinessChecker](w.Rails, models.RailNMI); ok {
-		var held *psphold.Held
-		if err := w.Verifier.DB.RunInMerchantScope(ctx, mid, "psp transactions", func(ctx context.Context) error {
-			_, err := checker.CheckArmed(ctx, rails.PSPTarget{MerchantID: mid, ID: psp, Rail: models.RailNMI})
-			held, _ = psphold.As(err)
-			return nil
-		}); err != nil {
-			return err
-		}
-		if held != nil {
-			// The PSP's catch-up reports the hold; this sleeps until a
-			// change of its configuration wakes it.
-			return psphold.Sleep(ctx, job.JobRow)
-		}
+	if job.Args.PSPID == uuid.Nil {
+		return river.JobCancel(errors.New("psp transactions: psp_id is required"))
 	}
-	var err error
+	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
+	held, err := pspCredentialsHeld(ctx, w.Verifier, w.Rails, mid, psp, "psp transactions")
+	if err != nil {
+		return err
+	}
+	if held != nil {
+		// The PSP's catch-up reports the hold; this sleeps until a
+		// change of its configuration wakes it.
+		return psphold.Sleep(ctx, job.JobRow)
+	}
 	if job.Args.From.IsZero() {
 		err = w.Verifier.ReadNewTransactions(ctx, mid, psp)
 	} else {
 		err = w.Verifier.ReadTransactionsWindow(ctx, mid, psp, job.Args.From, job.Args.To)
 	}
+	return pspTransactionsOutcome(err, timeutil.FirstClock(w.Verifier.Clock).Now())
+}
+
+func pspTransactionsOutcome(err error, now time.Time) error {
+	if err == nil {
+		return nil
+	}
+	if reconcile.IsCredentialsRefused(err) {
+		return river.JobCancel(err)
+	}
 	if until, ok := reconcile.BackoffUntil(err); ok {
 		// The provider's pacing holds the account: read again once it may.
-		return river.JobSnooze(max(time.Until(until), time.Second))
+		return river.JobSnooze(max(until.Sub(now), time.Second))
 	}
 	return err
 }

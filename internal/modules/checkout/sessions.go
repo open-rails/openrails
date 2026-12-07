@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -50,20 +51,26 @@ type Service struct {
 // CreateInput is a prepared purchase: Lines, or the customer's Draft to
 // freeze. Keys and digests are bound at the request's authority seam.
 type CreateInput struct {
-	CustomerID    uuid.UUID
-	Origin        billing.CheckoutSessionOrigin
-	Lines         []billing.LineParams
-	Draft         uuid.UUID
-	DraftRevision int64
-	DiscountCode  string
-	TaxAddress    *billing.TaxAddress
-	ExpectedTotal *catalog.Decimal
-	CheckPayment  func(context.Context, *invoices.Quote) error
-	Key           string
-	Digest        []byte
-	LinesDigest   []byte
-	Facts         invoices.RequestFacts
-	Attach        func(context.Context, *gen.Queries, gen.BillingCheckoutSession, bool, time.Time) error
+	CustomerID         uuid.UUID
+	Origin             billing.CheckoutSessionOrigin
+	Lines              []billing.LineParams
+	Draft              uuid.UUID
+	DraftRevision      int64
+	DiscountCode       string
+	TaxAddress         *billing.TaxAddress
+	CollectShipping    bool
+	ShippingAddress    *billing.ShippingAddress
+	ShippingAddressID  uuid.UUID
+	BillingAddress     *billing.ShippingAddress
+	ShippingOptionID   string
+	ShippingOptionCode string
+	ExpectedTotal      *catalog.Decimal
+	CheckPayment       func(context.Context, *invoices.Quote) error
+	Key                string
+	Digest             []byte
+	LinesDigest        []byte
+	Facts              invoices.RequestFacts
+	Attach             func(context.Context, *gen.Queries, gen.BillingCheckoutSession, bool, time.Time) error
 }
 
 // Session holds frozen checkout lines with their stored parent, or a draft's
@@ -82,19 +89,21 @@ type Session struct {
 func (s *Session) IsDraft() bool { return s.Status == string(billing.CheckoutSessionDraft) }
 
 // Preview prices the same lines as Create, applying an optional promo code
-// (without reserving a redemption) and tax calculation (discount before tax).
-func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string, taxAddress *billing.TaxAddress) (*invoices.Quote, error) {
-	return s.previewWithOptions(ctx, customer, lines, discountCode, taxAddress, invoices.QuoteTaxOptions{})
+// (without reserving a redemption), shipping, and tax calculation
+// (Discounts -> Shipping -> Tax).
+func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string, taxAddress *billing.TaxAddress, shipOpts invoices.QuoteShippingOptions) (*invoices.Quote, error) {
+	return s.previewWithOptions(ctx, customer, lines, discountCode, taxAddress, shipOpts, invoices.QuoteTaxOptions{})
 }
 
 // PreviewDraft prices a customer's draft cart while tolerating a missing tax
-// address even when the merchant sets tax.require_address=true, so cart CRUD
-// succeeds before the address is entered.
-func (s *Service) PreviewDraft(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string, taxAddress *billing.TaxAddress) (*invoices.Quote, error) {
-	return s.previewWithOptions(ctx, customer, lines, discountCode, taxAddress, invoices.QuoteTaxOptions{AllowMissingAddress: true})
+// or shipping address so cart CRUD succeeds before addresses are entered.
+func (s *Service) PreviewDraft(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string, taxAddress *billing.TaxAddress, shipOpts invoices.QuoteShippingOptions) (*invoices.Quote, error) {
+	shipOpts.AllowMissingAddress = true
+	shipOpts.AllowMissingSelection = true
+	return s.previewWithOptions(ctx, customer, lines, discountCode, taxAddress, shipOpts, invoices.QuoteTaxOptions{AllowMissingAddress: true})
 }
 
-func (s *Service) previewWithOptions(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string, taxAddress *billing.TaxAddress, taxOpts invoices.QuoteTaxOptions) (*invoices.Quote, error) {
+func (s *Service) previewWithOptions(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string, taxAddress *billing.TaxAddress, shipOpts invoices.QuoteShippingOptions, taxOpts invoices.QuoteTaxOptions) (*invoices.Quote, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -111,6 +120,12 @@ func (s *Service) previewWithOptions(ctx context.Context, customer uuid.UUID, li
 			return nil, err
 		}
 		quote.ApplyDiscount(applied)
+	}
+	if shipOpts.Now.IsZero() {
+		shipOpts.Now = now
+	}
+	if err := invoices.CalculateQuoteShipping(ctx, s.deps.db, q, mid.UUID(), customer, quote, shipOpts); err != nil {
+		return nil, err
 	}
 	if err := invoices.CalculateQuoteTaxWithOptions(ctx, s.deps.db, q, mid.UUID(), customer, quote, taxAddress, taxOpts); err != nil {
 		return nil, err
@@ -150,25 +165,39 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 	if err != nil {
 		return nil, false, err
 	}
-	if in.CustomerID == uuid.Nil || (in.Key == "") != (len(in.Digest) == 0) {
-		return nil, false, apperr.Invalidf("a checkout requires a customer and a digest for its idempotency key")
+	if (in.Key == "") != (len(in.Digest) == 0) {
+		return nil, false, apperr.Invalidf("a checkout requires a digest for its idempotency key")
+	}
+	if in.CustomerID == uuid.Nil {
+		if in.Origin != billing.CheckoutSessionOriginMerchant || in.Draft != uuid.Nil {
+			return nil, false, apperr.Invalidf("a customer_id is required for this checkout").WithParam("customer_id")
+		}
+		if in.ShippingAddressID != uuid.Nil {
+			return nil, false, apperr.Invalidf("shipping_address_id requires customer_id").WithParam("shipping_address_id")
+		}
+		if in.DiscountCode != "" {
+			return nil, false, apperr.Invalidf("discount_code requires customer_id on checkout session creation").WithParam("discount_code")
+		}
 	}
 	var id uuid.UUID
 	var found bool
 	var expiredAttempt *uuid.UUID
 	for attempt := range 2 {
 		attemptCtx := ctx
-		pre, perr := s.precomputeExternalTax(ctx, mid.UUID(), in)
+		shipPre, taxPre, perr := s.precomputeExternalPricing(ctx, mid.UUID(), in)
 		if perr != nil {
 			return nil, false, perr
 		}
-		if pre != nil {
-			attemptCtx = tax.WithPrecomputed(ctx, pre)
+		if shipPre != nil {
+			attemptCtx = shipping.WithPrecomputed(attemptCtx, shipPre)
+		}
+		if taxPre != nil {
+			attemptCtx = tax.WithPrecomputed(attemptCtx, taxPre)
 		}
 		id, found, expiredAttempt, err = s.create(attemptCtx, mid.UUID(), in)
-		if errors.Is(err, errRaced) || errors.Is(err, tax.ErrExternalRecalcNeeded) {
-			if attempt == 1 && errors.Is(err, tax.ErrExternalRecalcNeeded) {
-				return nil, false, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "Checkout tax inputs changed concurrently; retry the request.")
+		if errors.Is(err, errRaced) || errors.Is(err, tax.ErrExternalRecalcNeeded) || errors.Is(err, shipping.ErrExternalRecalcNeeded) {
+			if attempt == 1 && (errors.Is(err, tax.ErrExternalRecalcNeeded) || errors.Is(err, shipping.ErrExternalRecalcNeeded)) {
+				return nil, false, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "Checkout pricing inputs changed concurrently; retry the request.")
 			}
 			continue
 		}
@@ -182,39 +211,42 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 	return session, found, err
 }
 
-// precomputeExternalTax evaluates external TaxCalculator.Calculate outside any
-// Postgres transaction so write transactions never hold row locks or DB
-// connections across network I/O. Returns (nil, nil) when tax mode is not
-// external or when the request will replay an existing session.
-func (s *Service) precomputeExternalTax(ctx context.Context, merchantID uuid.UUID, in CreateInput) (*tax.Precomputed, error) {
+// precomputeExternalPricing evaluates external ShippingCalculator.Quote and
+// external TaxCalculator.Calculate outside any Postgres transaction so write
+// transactions never hold row locks or DB connections across network I/O.
+// Runs in strict Discounts -> Shipping -> Tax order.
+func (s *Service) precomputeExternalPricing(ctx context.Context, merchantID uuid.UUID, in CreateInput) (*shipping.Precomputed, *tax.Precomputed, error) {
 	q := s.deps.db.Gen(ctx)
 	if in.Key != "" {
 		if _, err := q.GetCheckoutSessionByKey(ctx, gen.GetCheckoutSessionByKeyParams{MerchantID: merchantID, IdempotencyKey: in.Key}); err == nil {
-			return nil, nil
+			return nil, nil, nil
 		} else if !db.IsNotFound(err) {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	now := s.now()
-	if len(in.LinesDigest) > 0 {
+	if len(in.LinesDigest) > 0 && in.CustomerID != uuid.Nil {
 		if prior, err := q.GetOpenCheckoutSessionByLines(ctx, gen.GetOpenCheckoutSessionByLinesParams{
 			MerchantID: merchantID, CustomerID: in.CustomerID, LinesDigest: in.LinesDigest,
 		}); err == nil && (prior.ExpiresAt.After(now) || prior.PaymentStatus == string(billing.PaymentIntentProcessing)) {
-			return nil, nil
+			return nil, nil, nil
 		} else if err != nil && !db.IsNotFound(err) {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	lines := in.Lines
 	discountCode := in.DiscountCode
 	taxAddr := in.TaxAddress
+	shipAddr := in.ShippingAddress
+	shipOptID := in.ShippingOptionID
+	shipOptCode := in.ShippingOptionCode
 	if in.Draft != uuid.Nil {
 		draft, err := s.Get(ctx, billing.CheckoutSessionID(in.Draft), in.CustomerID)
 		if err != nil {
-			return nil, nil
+			return nil, nil, nil
 		}
 		if !draft.IsDraft() {
-			return nil, nil
+			return nil, nil, nil
 		}
 		lines = draft.DraftLines
 		if discountCode == "" {
@@ -223,30 +255,75 @@ func (s *Service) precomputeExternalTax(ctx context.Context, merchantID uuid.UUI
 		if taxAddr == nil {
 			taxAddr = tax.ParseStoredAddress(draft.TaxAddress)
 		}
+		if shipAddr == nil && in.ShippingAddressID == uuid.Nil {
+			shipAddr = shipping.ParseStoredAddress(draft.ShippingAddress)
+		}
+		if shipOptID == "" && shipOptCode == "" {
+			if snap := shipping.ParseStoredSnapshot(draft.ShippingOption); snap != nil {
+				shipOptID = snap.OptionID
+				shipOptCode = snap.Code
+			}
+		}
 	}
 	if len(lines) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	quote, err := s.deps.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, now)
 	if err != nil || quote.Refused() >= 0 || quote.Currency == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if discountCode != "" {
 		applied, err := discounts.ValidateAndPrice(ctx, q, merchantID, in.CustomerID, discountCode, quote.Currency, discountCandidates(quote), now, false)
 		if err != nil {
-			return nil, nil
+			return nil, nil, nil
 		}
 		quote.ApplyDiscount(applied)
 	}
-	return invoices.PrecomputeQuoteExternalTax(ctx, s.deps.db, merchantID, in.CustomerID, quote, taxAddr)
+	allowMissing := in.CheckPayment == nil
+	shipOpts := invoices.QuoteShippingOptions{
+		CollectShipping:       in.CollectShipping,
+		ShippingAddress:       shipAddr,
+		ShippingAddressID:     in.ShippingAddressID,
+		BillingAddress:        in.BillingAddress,
+		SelectedOptionID:      shipOptID,
+		SelectedCode:          shipOptCode,
+		AllowMissingAddress:   allowMissing,
+		AllowMissingSelection: allowMissing,
+		Now:                   now,
+	}
+	shipPre, err := invoices.PrecomputeQuoteExternalShipping(ctx, s.deps.db, merchantID, in.CustomerID, quote, shipOpts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if shipPre != nil {
+		// Apply precomputed shipping onto quote (with selection) so external tax
+		// sees exact shipping_amount and shipping_address.
+		ctxWithShip := shipping.WithPrecomputed(ctx, shipPre)
+		if err := invoices.CalculateQuoteShipping(ctxWithShip, s.deps.db, q, merchantID, in.CustomerID, quote, shipOpts); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		// Still run manual/address-only shipping read so quote.ShippingAmount &
+		// quote.ShippingAddress are populated before external tax precomputation.
+		if err := invoices.CalculateQuoteShipping(ctx, s.deps.db, q, merchantID, in.CustomerID, quote, shipOpts); err != nil {
+			return nil, nil, err
+		}
+	}
+	taxPre, err := invoices.PrecomputeQuoteExternalTax(ctx, s.deps.db, merchantID, in.CustomerID, quote, taxAddr)
+	if err != nil {
+		return nil, nil, err
+	}
+	return shipPre, taxPre, nil
 }
 
 func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInput) (id uuid.UUID, found bool, expiredAttempt *uuid.UUID, err error) {
 	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := s.deps.db.NewWithPgxTx(tx)
 		q := txDB.Gen(ctx)
-		if err := db.EnsureCustomerRowQ(ctx, q, merchantID, in.CustomerID); err != nil {
-			return err
+		if in.CustomerID != uuid.Nil {
+			if err := db.EnsureCustomerRowQ(ctx, q, merchantID, in.CustomerID); err != nil {
+				return err
+			}
 		}
 		now := s.now()
 		attach := func(row gen.BillingCheckoutSession, replay bool) error {
@@ -258,7 +335,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		if in.Key != "" {
 			row, err := q.GetCheckoutSessionByKey(ctx, gen.GetCheckoutSessionByKeyParams{MerchantID: merchantID, IdempotencyKey: in.Key})
 			switch {
-			case err == nil && (row.CustomerID != in.CustomerID || row.Origin != string(in.Origin) || !bytes.Equal(row.RequestDigest, in.Digest)):
+			case err == nil && (sessionCustomerUUID(row) != in.CustomerID || row.Origin != string(in.Origin) || !bytes.Equal(row.RequestDigest, in.Digest)):
 				return billing.ErrIdempotencyKeyReused
 			case err == nil:
 				id, found = row.ID, true
@@ -268,7 +345,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			}
 		}
 		var lapsed *gen.BillingCheckoutSession
-		if len(in.LinesDigest) > 0 {
+		if len(in.LinesDigest) > 0 && in.CustomerID != uuid.Nil {
 			prior, err := q.GetOpenCheckoutSessionByLines(ctx, gen.GetOpenCheckoutSessionByLinesParams{
 				MerchantID: merchantID, CustomerID: in.CustomerID, LinesDigest: in.LinesDigest,
 			})
@@ -301,21 +378,34 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		lines := in.Lines
 		discountCode := in.DiscountCode
 		taxAddr := in.TaxAddress
+		shipAddr := in.ShippingAddress
+		billingAddr := in.BillingAddress
+		shipOptID := in.ShippingOptionID
+		shipOptCode := in.ShippingOptionCode
 		if in.Draft != uuid.Nil {
 			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: FreezeFailpointKind, Operation: in.Draft}); err != nil {
 				return err
 			}
-			var draftCode string
-			var draftAddr *billing.TaxAddress
-			var err error
-			if lines, draftCode, draftAddr, err = lockDraft(ctx, q, merchantID, in, now); err != nil {
+			ds, err := lockDraft(ctx, q, merchantID, in, now)
+			if err != nil {
 				return err
 			}
+			lines = ds.lines
 			if discountCode == "" {
-				discountCode = draftCode
+				discountCode = ds.discountCode
 			}
 			if taxAddr == nil {
-				taxAddr = draftAddr
+				taxAddr = ds.taxAddress
+			}
+			if shipAddr == nil && in.ShippingAddressID == uuid.Nil {
+				shipAddr = ds.shippingAddress
+			}
+			if billingAddr == nil {
+				billingAddr = ds.billingAddress
+			}
+			if shipOptID == "" && shipOptCode == "" && ds.shippingOption != nil {
+				shipOptID = ds.shippingOption.OptionID
+				shipOptCode = ds.shippingOption.Code
 			}
 		}
 		quote, err := s.deps.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, now)
@@ -326,7 +416,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			return &invoices.LineError{Index: i, Refusal: *quote.Lines[i].Refusal}
 		}
 		customerLocked := false
-		if lapsed != nil || discountCode != "" {
+		if in.CustomerID != uuid.Nil && (lapsed != nil || discountCode != "") {
 			// Strict lock hierarchy: customer -> lapsed session -> discount -> discount_code.
 			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: in.CustomerID}); err != nil {
 				return err
@@ -352,7 +442,27 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			}
 			quote.ApplyDiscount(applied)
 		}
-		if err := invoices.CalculateQuoteTax(ctx, txDB, q, merchantID, in.CustomerID, quote, taxAddr); err != nil {
+		allowMissing := in.CheckPayment == nil
+		shipOpts := invoices.QuoteShippingOptions{
+			CollectShipping:       in.CollectShipping,
+			ShippingAddress:       shipAddr,
+			ShippingAddressID:     in.ShippingAddressID,
+			BillingAddress:        billingAddr,
+			SelectedOptionID:      shipOptID,
+			SelectedCode:          shipOptCode,
+			AllowMissingAddress:   allowMissing,
+			AllowMissingSelection: allowMissing,
+			Now:                   now,
+		}
+		if err := invoices.CalculateQuoteShipping(ctx, txDB, q, merchantID, in.CustomerID, quote, shipOpts); err != nil {
+			return err
+		}
+		// Allow missing tax address on open pre-login / unaddressed shipping
+		// sessions that will collect an address via PATCH before payment.
+		taxOpts := invoices.QuoteTaxOptions{
+			AllowMissingAddress: allowMissing && quote.RequiresShipping() && quote.ShippingAddress == nil && taxAddr == nil,
+		}
+		if err := invoices.CalculateQuoteTaxWithOptions(ctx, txDB, q, merchantID, in.CustomerID, quote, taxAddr, taxOpts); err != nil {
 			return err
 		}
 		if in.ExpectedTotal != nil {
@@ -365,7 +475,8 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			}
 		}
 		unit := invoices.InMerchantUnit(quote.Currency)
-		paidNow := quote.Total == 0 || unit
+		awaitingShipping := quote.RequiresShipping() && (quote.ShippingAddress == nil || (quote.HasShippableLines() && quote.ShippingOption == nil))
+		paidNow := in.CustomerID != uuid.Nil && !awaitingShipping && (quote.Total == 0 || unit)
 		if in.CheckPayment != nil {
 			if paidNow {
 				return apperr.Invalidf("this checkout completes without a provider payment").WithParam("payment")
@@ -404,9 +515,46 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		if err != nil {
 			return err
 		}
+		shipProvider := string(quote.ShippingProvider)
+		if shipProvider == "" {
+			shipProvider = string(billing.ShippingProviderNone)
+		}
+		shipAddrRaw, err := shipping.MarshalOptionalJSON(quote.ShippingAddress)
+		if err != nil {
+			return err
+		}
+		billAddrRaw, err := shipping.MarshalOptionalJSON(quote.BillingAddress)
+		if err != nil {
+			return err
+		}
+		shipOptsRaw, err := shipping.MarshalOptionalJSON(quote.ShippingOptions)
+		if err != nil {
+			return err
+		}
+		var shipSnap *shipping.StoredSnapshot
+		if quote.ShippingOption != nil {
+			shipSnap = &shipping.StoredSnapshot{
+				Provider:     billing.ShippingProvider(shipProvider),
+				QuoteID:      quote.ShippingQuoteID,
+				QuotedOption: *quote.ShippingOption,
+			}
+		}
+		shipOptRaw, err := shipping.MarshalOptionalJSON(shipSnap)
+		if err != nil {
+			return err
+		}
+		var custIDPtr *uuid.UUID
+		if in.CustomerID != uuid.Nil {
+			cid := in.CustomerID
+			custIDPtr = &cid
+		}
 		params := gen.CreateCheckoutSessionParams{
-			MerchantID: merchantID, CustomerID: in.CustomerID, Origin: string(in.Origin), Currency: quote.Currency,
+			MerchantID: merchantID, CustomerID: custIDPtr, Origin: string(in.Origin), Currency: quote.Currency,
 			Subtotal: quote.Subtotal, DiscountAmount: quote.DiscountAmount,
+			CollectShipping: quote.CollectShipping, ShippingAddress: shipAddrRaw, BillingAddress: billAddrRaw,
+			ShippingOptions: shipOptsRaw, ShippingOption: shipOptRaw,
+			ShippingAmount: quote.ShippingAmount, ShippingProvider: shipProvider,
+			ShippingQuoteID: quote.ShippingQuoteID, ShippingQuoteExpiresAt: quote.ShippingQuoteExpiresAt,
 			TaxAmount: quote.TaxAmount, TaxInclusiveAmount: quote.TaxInclusiveAmount,
 			TaxProvider: taxProvider, TaxCalculationID: quote.TaxCalculationID,
 			TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
@@ -418,11 +566,13 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			params.DiscountID, params.DiscountCodeID = &dID, &cID
 		}
 		if !unit {
-			kind, number, err := invoices.CheckoutCustomerHistory(ctx, q, merchantID, in.CustomerID, now)
-			if err != nil {
-				return err
+			if in.CustomerID != uuid.Nil {
+				kind, number, err := invoices.CheckoutCustomerHistory(ctx, q, merchantID, in.CustomerID, now)
+				if err != nil {
+					return err
+				}
+				params.CustomerType, params.PurchaseNumber = &kind, &number
 			}
-			params.CustomerType, params.PurchaseNumber = &kind, &number
 			params.IpCountry, params.Language = invoices.CheckoutRequestLocation(in.Facts)
 			a := in.Facts.Attribution
 			params.AttributionSource, params.AttributionMedium, params.AttributionCampaign = a.Source, a.Medium, a.Campaign
@@ -550,7 +700,7 @@ func (s *Service) Get(ctx context.Context, id billing.CheckoutSessionID, custome
 	}
 	q := s.deps.db.Gen(ctx)
 	row, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: mid.UUID(), ID: id.UUID()})
-	if db.IsNotFound(err) || err == nil && (customer != uuid.Nil && row.CustomerID != customer || draftLapsed(row, s.now())) {
+	if db.IsNotFound(err) || err == nil && (customer != uuid.Nil && sessionCustomerUUID(row) != customer || draftLapsed(row, s.now())) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -742,10 +892,11 @@ func (s *Service) ExpireIfDue(ctx context.Context, session *Session) (*Session, 
 		return session, nil
 	}
 	now := s.now()
-	if err := s.close(ctx, session.ID, session.CustomerID, &now); err != nil {
+	custID := sessionCustomerUUID(session.BillingCheckoutSession)
+	if err := s.close(ctx, session.ID, custID, &now); err != nil {
 		return nil, err
 	}
-	return s.Get(ctx, billing.CheckoutSessionID(session.ID), session.CustomerID)
+	return s.Get(ctx, billing.CheckoutSessionID(session.ID), custID)
 }
 
 // ExpireDue closes due nonprocessing purchases with the same attempt handling
@@ -780,7 +931,7 @@ func (s *Service) close(ctx context.Context, id, customer uuid.UUID, due *time.T
 	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
 		row, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: mid.UUID(), ID: id})
-		if db.IsNotFound(err) || err == nil && customer != uuid.Nil && row.CustomerID != customer {
+		if db.IsNotFound(err) || err == nil && customer != uuid.Nil && sessionCustomerUUID(row) != customer {
 			if due != nil {
 				return nil
 			}
@@ -800,8 +951,10 @@ func (s *Service) close(ctx context.Context, id, customer uuid.UUID, due *time.T
 			}
 			return ErrNotExpirable
 		}
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: row.CustomerID}); err != nil {
-			return err
+		if row.CustomerID != nil {
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: *row.CustomerID}); err != nil {
+				return err
+			}
 		}
 		row, err = q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: mid.UUID(), ID: id})
 		if err != nil {
@@ -868,7 +1021,7 @@ func (s *Session) View() (billing.CheckoutSession, error) {
 	}
 	taxLines := tax.WireCheckoutTaxLines(&money, cur, s.TaxLines)
 	out := billing.CheckoutSession{
-		ID: billing.CheckoutSessionID(s.ID), CustomerID: billing.CustomerID(s.CustomerID),
+		ID: billing.CheckoutSessionID(s.ID), CustomerID: billing.CustomerID(sessionCustomerUUID(s.BillingCheckoutSession)),
 		Origin: billing.CheckoutSessionOrigin(s.Origin), Status: billing.CheckoutSessionStatus(s.Status), Revision: s.Revision,
 		Currency: catalog.Currency(cur), Subtotal: subtotal, DiscountAmount: discountAmt,
 		TaxAmount: taxAmt, TaxInclusiveAmount: taxInclAmt, Total: total,
@@ -878,6 +1031,29 @@ func (s *Session) View() (billing.CheckoutSession, error) {
 		CreatedAt:  s.CreatedAt, ExpiresAt: s.ExpiresAt, CompletedAt: s.CompletedAt, ExpiredAt: s.ExpiredAt,
 		Payment:        billing.PaymentState{Status: billing.PaymentIntentStatus(s.PaymentStatus)},
 		PaymentOptions: []billing.PaymentOption{}, Lines: make([]billing.CheckoutSessionLine, 0, len(s.Lines)),
+	}
+	hasShipping := s.CollectShipping || s.ShippingAmount > 0 || (s.ShippingProvider != "" && s.ShippingProvider != string(billing.ShippingProviderNone)) ||
+		len(s.ShippingAddress) > 0 || len(s.BillingAddress) > 0 || len(s.ShippingOption) > 0 || len(s.ShippingOptions) > 0
+	if hasShipping {
+		out.CollectShipping = s.CollectShipping
+		out.ShippingAddress = shipping.ParseStoredAddress(s.ShippingAddress)
+		out.BillingAddress = shipping.ParseStoredAddress(s.BillingAddress)
+		if cur != "" {
+			if opts := shipping.ParseStoredOptions(s.ShippingOptions); len(opts) > 0 {
+				out.ShippingOptions = shipping.WireQuotedOptions(&money, cur, opts)
+			}
+			if snap := shipping.ParseStoredSnapshot(s.ShippingOption); snap != nil {
+				out.ShippingOption = shipping.WireStoredSnapshot(&money, cur, snap)
+			}
+			if s.CollectShipping || s.ShippingAmount > 0 || (s.ShippingProvider != "" && s.ShippingProvider != string(billing.ShippingProviderNone)) || len(s.ShippingOption) > 0 {
+				out.ShippingAmount = money.Amount(s.ShippingAmount, cur)
+			}
+		}
+		if s.ShippingProvider != "" && s.ShippingProvider != string(billing.ShippingProviderNone) {
+			out.ShippingProvider = billing.ShippingProvider(s.ShippingProvider)
+		}
+		out.ShippingQuoteID = s.ShippingQuoteID
+		out.ShippingQuoteExpiresAt = s.ShippingQuoteExpiresAt
 	}
 	if len(s.PayUrlSecretHash) > 0 {
 		out.SuccessURL, out.CancelURL = s.SuccessUrl, s.CancelUrl
@@ -942,8 +1118,10 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, session, attempt uuid.
 	if err != nil {
 		return err
 	}
-	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: row.CustomerID}); err != nil {
-		return err
+	if row.CustomerID != nil {
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: *row.CustomerID}); err != nil {
+			return err
+		}
 	}
 	row, err = q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: mid.UUID(), ID: session})
 	if err != nil {
@@ -995,9 +1173,12 @@ func (s *Service) MarkSubmitted(ctx context.Context, customer billing.CustomerID
 
 // MarkOpened records the buyer's first authenticated view of an open checkout.
 func (s *Service) MarkOpened(ctx context.Context, session *Session, facts invoices.RequestFacts) error {
+	if session.CustomerID == nil {
+		return nil
+	}
 	country, language := invoices.CheckoutRequestLocation(facts)
 	return s.deps.db.Gen(ctx).MarkCheckoutSessionOpened(ctx, gen.MarkCheckoutSessionOpenedParams{
-		MerchantID: session.MerchantID, ID: session.ID, CustomerID: session.CustomerID,
+		MerchantID: session.MerchantID, ID: session.ID, CustomerID: *session.CustomerID,
 		Now: s.now(), IpCountry: country, Language: language,
 	})
 }

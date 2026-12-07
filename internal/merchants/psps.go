@@ -15,8 +15,10 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -87,7 +89,9 @@ func RailDefinitions() []billing.RailDefinition {
 		if !descriptor.HasPSPs {
 			continue
 		}
-		credentialKeys := rails.MerchantCredentialKeyNames(descriptor.Rail)
+		credentialKeys := slices.DeleteFunc(rails.MerchantCredentialKeyNames(descriptor.Rail), func(key string) bool {
+			return slices.Contains(PreviousWebhookSecretKeys, key)
+		})
 		if credentialKeys == nil {
 			credentialKeys = []string{}
 		}
@@ -118,7 +122,7 @@ func (s *Service) ListPSPs(ctx context.Context, id billing.MerchantID, params bi
 			}
 		}
 		slices.SortFunc(selected, newestFirst)
-		return s.pspPage(ctx, id, billing.ListPage[PSPScope]{Items: selected})
+		return s.pspPage(ctx, id, j, billing.ListPage[PSPScope]{Items: selected})
 	}
 	limit, err := pagination.Limit(params.PageRequest)
 	if err != nil {
@@ -148,7 +152,7 @@ func (s *Service) ListPSPs(ctx context.Context, id billing.MerchantID, params bi
 	if fetch := int(pagination.Fetch(limit)); len(selected) > fetch {
 		selected = selected[:fetch]
 	}
-	return s.pspPage(ctx, id, pagination.Cut(selected, limit, func(p PSPScope) any {
+	return s.pspPage(ctx, id, j, pagination.Cut(selected, limit, func(p PSPScope) any {
 		return pagination.TimeID{At: p.CreatedAt, ID: p.ID}
 	}))
 }
@@ -161,16 +165,12 @@ func newestFirst(a, b PSPScope) int {
 }
 
 // pspPage answers a page of PSPs with their open obligations.
-func (s *Service) pspPage(ctx context.Context, id billing.MerchantID, page billing.ListPage[PSPScope]) (billing.ListPage[billing.PSP], error) {
+func (s *Service) pspPage(ctx context.Context, id billing.MerchantID, j joined, page billing.ListPage[PSPScope]) (billing.ListPage[billing.PSP], error) {
 	ids := make([]uuid.UUID, 0, len(page.Items))
 	for _, p := range page.Items {
 		ids = append(ids, p.ID)
 	}
 	obligations, err := s.pspOpenObligations(ctx, id, ids)
-	if err != nil {
-		return billing.ListPage[billing.PSP]{}, err
-	}
-	j, err := s.load(ctx, id)
 	if err != nil {
 		return billing.ListPage[billing.PSP]{}, err
 	}
@@ -188,14 +188,15 @@ func (s *Service) GetPSP(ctx context.Context, id billing.MerchantID, pspID billi
 	if pspID.IsZero() {
 		return billing.PSP{}, ErrPSPNotFound
 	}
-	scope, ok, err := s.PSPScopeByID(ctx, id, pspID.UUID())
+	j, err := s.load(ctx, id)
 	if err != nil {
 		return billing.PSP{}, err
 	}
+	scope, ok := j.byID(pspID.UUID())
 	if !ok {
 		return billing.PSP{}, ErrPSPNotFound
 	}
-	return s.pspWithObligations(ctx, id, scope)
+	return s.pspWithObligations(ctx, id, j, scope)
 }
 
 // CreatePSP arms a new PSP in the merchant's configuration. Its credentials
@@ -290,7 +291,7 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 	if why, rejected := set.Rejected[merchantdocs.PSPDoc(key)]; rejected {
 		return billing.PSP{}, apperr.Invalidf("the PSP was written but is not served: %s", why)
 	}
-	return s.afterWrite(ctx, id, key, probed, false)
+	return s.afterWrite(ctx, id, key, probed, false, false)
 }
 
 // pspAccount is the account a PSP's rail names it by, refusing another
@@ -326,8 +327,8 @@ func samePSP(a, b merchantdocs.PSP) bool {
 
 // UpdatePSP changes a PSP's settings, updates a Solana PSP's treasury wallet
 // address, rotates its credentials (checked with the provider before anything
-// is written) or archives it. With an expected revision a PSP changed since is
-// refused; without one the change merges onto the latest revision.
+// is written), or archives/restores it. With an expected revision a PSP changed
+// since is refused; without one the change merges onto the latest revision.
 func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID, req billing.UpdatePSPParams) (billing.PSP, error) {
 	if !s.config.Writable() {
 		return billing.PSP{}, ErrConfigReadOnly
@@ -336,7 +337,7 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		return billing.PSP{}, apperr.Invalidf("expected_revision must not be negative").WithParam("expected_revision")
 	}
 	settings := apiSettings(req.TokenizationKey, req.PublishableKey)
-	if req.Archived && (req.Treasury != nil || len(settings) > 0 || len(req.Credentials) > 0 || req.RetireWebhookOverlap || req.CardVault != nil || req.TakesNewPayments != nil) {
+	if req.Archived != nil && (req.Treasury != nil || len(settings) > 0 || len(req.Credentials) > 0 || req.RetireWebhookOverlap || req.CardVault != nil || req.TakesNewPayments != nil) {
 		return billing.PSP{}, apperr.Invalidf("archived goes alone in its request").WithParam("archived")
 	}
 	terms := req
@@ -373,21 +374,38 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		}
 		next := clonePSP(held.Value)
 		rotated := false
+		restored := false
 		treasuryChanged := false
-		if req.Archived {
-			if next.Archived {
-				if _, err := s.config.PutPSP(ctx, id, scope.Key, next, cas); err != nil {
+		if req.Archived != nil {
+			if *req.Archived {
+				if next.Archived {
+					if req.ExpectedRevision != nil && *req.ExpectedRevision != held.Revision {
+						return billing.PSP{}, ErrRevisionMismatch
+					}
+					return s.pspWithObligations(ctx, id, j, scope)
+				}
+				if len(j.live(scope.Rail)) <= 1 && !req.AllowLast {
+					return billing.PSP{}, &LastActivePSPError{PSP: billing.PSPID(scope.ID)}
+				}
+				next.Archived = true
+				next.TakesNewPayments = false
+			} else {
+				if !next.Archived {
+					if req.ExpectedRevision != nil && *req.ExpectedRevision != held.Revision {
+						return billing.PSP{}, ErrRevisionMismatch
+					}
+					return s.pspWithObligations(ctx, id, j, scope)
+				}
+				next.Archived = false
+				next.TakesNewPayments = false
+				if err := s.checkRestorePSP(ctx, id, j, scope, next); err != nil {
 					return billing.PSP{}, err
 				}
-				return s.pspWithObligations(ctx, id, scope)
+				restored = true
 			}
-			if len(j.live(scope.Rail)) <= 1 && !req.AllowLast {
-				return billing.PSP{}, &LastActivePSPError{PSP: billing.PSPID(scope.ID)}
-			}
-			next.Archived = true
 		} else {
 			if next.Archived {
-				return billing.PSP{}, apperr.Invalidf("an archived PSP is never restored")
+				return billing.PSP{}, apperr.Invalidf("an archived PSP cannot be edited; restore it first")
 			}
 			newTreasury, changed, err := validateTreasuryUpdate(scope.Key, scope.Rail, next.AccountID, req.Treasury)
 			if err != nil {
@@ -416,7 +434,7 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 					return billing.PSP{}, err
 				}
 				next.Custodian = *req.CardVault
-				if err := s.refusePSPCustody(ctx, id, j.set.PSPs, scope.Key, next); err != nil {
+				if err := s.refusePSPCustody(ctx, id, j.set.PSPs, strings.ToLower(scope.Key), next); err != nil {
 					return billing.PSP{}, err
 				}
 			}
@@ -445,13 +463,86 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 			if refusedRev := set.RefusedRevisions[docName]; refusedRev > 0 {
 				s.rollbackRejectedPSP(ctx, id, pspID, scope.Key, held.Value, refusedRev)
 			}
-			if isPSPOwnershipRejection(why) {
+			switch {
+			case isPSPOwnershipRejection(why):
 				return billing.PSP{}, fmt.Errorf("PSP %s:%s: %w", next.Rail, next.AccountID, ErrPSPExists)
+			case strings.Contains(why, ErrPlatformVaultMixedClass.Message):
+				return billing.PSP{}, ErrPlatformVaultMixedClass
+			case strings.Contains(why, ErrPlatformVaultUnavailable.Message):
+				return billing.PSP{}, ErrPlatformVaultUnavailable
 			}
 			return billing.PSP{}, apperr.Invalidf("the PSP was written but is not served: %s", why)
 		}
-		return s.afterWrite(ctx, id, scope.Key, probed, rotated)
+		return s.afterWrite(ctx, id, scope.Key, probed, rotated, restored)
 	}
+}
+
+// checkRestorePSP verifies every active-PSP uniqueness and safety invariant
+// before restoring an archived PSP.
+func (s *Service) checkRestorePSP(ctx context.Context, id billing.MerchantID, j joined, scope PSPScope, next merchantdocs.PSP) error {
+	key := strings.ToLower(scope.Key)
+	if err := validatePSPDocument(key, next, j.set); err != nil {
+		return apperr.Invalidf("%v", err)
+	}
+	if err := s.validatePSPCustodian(ctx, id, next.Rail, next.Environment, next.Custodian); err != nil {
+		return err
+	}
+	if err := s.refusePSPCustody(ctx, id, j.set.PSPs, key, next); err != nil {
+		return err
+	}
+	if why := s.environmentRefusal(next.Rail, next.Environment); why != "" {
+		return fmt.Errorf("%w: %s", ErrPSPEnvironmentRefused, why)
+	}
+	if err := refuseDuplicateDeclaredIdentity(j.set.PSPs, key, next); err != nil {
+		return err
+	}
+	want := docIdentity(next)
+	for _, other := range j.psps {
+		if other.ID != scope.ID && !other.Archived &&
+			normalizeProviderSecretType(other.Rail) == want.rail &&
+			config.EnvironmentClass(other.Rail, other.Environment) == want.class &&
+			strings.TrimSpace(other.AccountID) == want.account {
+			return fmt.Errorf("PSP %s:%s: %w", next.Rail, next.AccountID, ErrPSPExists)
+		}
+	}
+	if accountKey := AccountCredentialKey(next.Rail); accountKey != "" {
+		if cred := strings.TrimSpace(next.Secrets[accountKey]); cred != "" {
+			for otherKey, otherDoc := range j.set.PSPs {
+				if strings.EqualFold(otherKey, key) || otherDoc.Value.Archived {
+					continue
+				}
+				if normalizeProviderSecretType(otherDoc.Value.Rail) == want.rail &&
+					otherDoc.Value.Environment == next.Environment &&
+					strings.TrimSpace(otherDoc.Value.Secrets[accountKey]) == cred {
+					return fmt.Errorf("PSP %s:%s: %w", next.Rail, next.AccountID, ErrPSPExists)
+				}
+			}
+		}
+	}
+	if owner, found, err := s.ResolvePSPByIdentity(ctx, next.Rail, next.Environment, next.AccountID); err != nil {
+		return err
+	} else if found {
+		row, ok, err := s.pspRowByID(ctx, id, owner.ID)
+		if err != nil {
+			return err
+		}
+		if owner.MerchantID != id || !ok || !strings.EqualFold(row.Key, scope.Key) {
+			return fmt.Errorf("PSP %s:%s: %w", next.Rail, next.AccountID, ErrPSPExists)
+		}
+	}
+	live := config.LiveEnvironment(next.Rail, next.Environment)
+	if other, found, err := resolvePSPOwner(ctx, gen.New(s.pool), want.rail, !live, want.account); err != nil {
+		return err
+	} else if found && other.MerchantID != id {
+		held, err := s.holdsOtherClass(ctx, other)
+		if err != nil {
+			return err
+		}
+		if held {
+			return fmt.Errorf("PSP %s:%s: %w", next.Rail, next.AccountID, ErrPSPExists)
+		}
+	}
+	return s.refuseCCBillAccountElsewhere(ctx, id, next.Rail, next.Environment, next.AccountID)
 }
 
 // rollbackRejectedPSP performs a best-effort compensating PutPSP restoring the
@@ -560,12 +651,13 @@ func (s *Service) applyCredentials(p *merchantdocs.PSP, credentials map[string]s
 	rotated := false
 	key, previousKey := webhookSecretKey(p.Rail)
 	if next, ok := credentials[key]; ok && key != "" {
+		next = strings.TrimSpace(next)
 		current := strings.TrimSpace(p.Secrets[key])
-		if current != "" && current != next {
+		if next != "" && current != "" && current != next {
 			rotated = true
 			if !retire && previousKey != "" {
 				p.Secrets[previousKey] = current
-				p.Settings[WebhookOverlapExpiresKey] = s.now().Add(webhookSecretOverlap).Format(time.RFC3339)
+				p.Settings[WebhookOverlapExpiresKey] = s.now().UTC().Add(webhookSecretOverlap).Truncate(time.Microsecond).Format(time.RFC3339Nano)
 			}
 		}
 	}
@@ -574,14 +666,24 @@ func (s *Service) applyCredentials(p *merchantdocs.PSP, credentials map[string]s
 			delete(p.Secrets, previousKey)
 		}
 		delete(p.Settings, WebhookOverlapExpiresKey)
+	} else if !rotated && previousKey != "" {
+		if expires := overlapUntil(p.Settings); !expires.IsZero() && !s.now().Before(expires) {
+			delete(p.Secrets, previousKey)
+			delete(p.Settings, WebhookOverlapExpiresKey)
+		}
 	}
-	maps.Copy(p.Secrets, credentials)
+	for k, v := range credentials {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			p.Secrets[k] = trimmed
+		}
+	}
 	return rotated, nil
 }
 
-// afterWrite records what a write proved and answers the PSP as written.
-func (s *Service) afterWrite(ctx context.Context, id billing.MerchantID, key string, probed, rotatedWebhook bool) (billing.PSP, error) {
-	scope, err := s.pspScopeByKeyAny(ctx, id, key)
+// afterWrite records what a write proved, wakes catch-up when an archived PSP
+// is unarchived, and answers the PSP as written.
+func (s *Service) afterWrite(ctx context.Context, id billing.MerchantID, key string, probed, rotatedWebhook, restored bool) (billing.PSP, error) {
+	scope, j, err := s.pspScopeByKeyAny(ctx, id, key)
 	if err != nil {
 		return billing.PSP{}, err
 	}
@@ -606,7 +708,58 @@ func (s *Service) afterWrite(ctx context.Context, id billing.MerchantID, key str
 			return billing.PSP{}, err
 		}
 	}
-	return s.pspWithObligations(ctx, id, scope)
+	if restored && s.jobs != nil && s.jobs.RiverProducerBound() {
+		if err := s.enqueueRestoreCatchUp(ctx, id, scope); err != nil && s.Log != nil {
+			s.Log.WarnContext(ctx, "merchants: enqueue catch-up after PSP unarchive failed; scheduled catch-up will recover",
+				"merchant_id", id.String(), "psp_id", scope.ID, "err", err)
+		}
+	}
+	return s.pspWithObligations(ctx, id, j, scope)
+}
+
+// enqueueRestoreCatchUp queues catch-up, due reads, transaction sync, and any
+// incomplete history backfill for a newly unarchived PSP.
+func (s *Service) enqueueRestoreCatchUp(ctx context.Context, id billing.MerchantID, scope PSPScope) error {
+	return s.jobs.MerchantTx(merchant.WithID(ctx, id), func(ctx context.Context, tx pgx.Tx) error {
+		txdb := s.jobs.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
+		if _, err := txdb.InsertRiverJobTx(ctx, tx, jobargs.PSPCatchUpArgs{MerchantID: id.UUID(), PSPID: scope.ID}, nil); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+			return err
+		}
+		if dueAt, err := q.NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: id.UUID(), PspID: scope.ID}); err == nil && !dueAt.After(s.now()) {
+			if err := jobargs.WakePSPReads(ctx, q, id.UUID(), scope.ID); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+				return err
+			}
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		switch models.Rail(scope.Rail) {
+		case models.RailNMI:
+			if _, err := txdb.InsertRiverJobTx(ctx, tx, jobargs.PSPTransactionsArgs{MerchantID: id.UUID(), PSPID: scope.ID}, nil); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+				return err
+			}
+			incomplete, err := jobargs.IncompleteHistoryMark(ctx, q, id.UUID(), scope.ID)
+			if err != nil {
+				return err
+			}
+			if incomplete {
+				if _, err := txdb.InsertRiverJobTx(ctx, tx, jobargs.PSPHistoryArgs{MerchantID: id.UUID(), PSPID: scope.ID}, nil); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+					return err
+				}
+			}
+		case models.RailCCBill:
+			incomplete, err := jobargs.IncompleteHistoryMark(ctx, q, id.UUID(), scope.ID)
+			if err != nil {
+				return err
+			}
+			if incomplete {
+				if _, err := txdb.InsertRiverJobTx(ctx, tx, jobargs.CCBillHistoryArgs{MerchantID: id.UUID(), PSPID: scope.ID}, nil); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // pspRowByID reads one PSP identity row.
@@ -624,30 +777,30 @@ func (s *Service) pspRowByID(ctx context.Context, id billing.MerchantID, pspID u
 }
 
 func (s *Service) pspByKey(ctx context.Context, id billing.MerchantID, key string) (billing.PSP, error) {
-	scope, err := s.pspScopeByKeyAny(ctx, id, key)
+	scope, j, err := s.pspScopeByKeyAny(ctx, id, key)
 	if err != nil {
 		return billing.PSP{}, err
 	}
-	return s.pspWithObligations(ctx, id, scope)
+	return s.pspWithObligations(ctx, id, j, scope)
 }
 
 // pspScopeByKeyAny is the PSP its document's key currently names, archived or
 // not.
-func (s *Service) pspScopeByKeyAny(ctx context.Context, id billing.MerchantID, key string) (PSPScope, error) {
+func (s *Service) pspScopeByKeyAny(ctx context.Context, id billing.MerchantID, key string) (PSPScope, joined, error) {
 	j, err := s.load(ctx, id)
 	if err != nil {
-		return PSPScope{}, err
+		return PSPScope{}, joined{}, err
 	}
 	held, ok := j.set.PSPs[strings.ToLower(key)]
 	if !ok {
-		return PSPScope{}, ErrPSPNotFound
+		return PSPScope{}, joined{}, ErrPSPNotFound
 	}
 	for _, p := range j.psps {
 		if strings.EqualFold(p.Key, key) && p.Revision == held.Revision && p.Revision != 0 {
-			return p, nil
+			return p, j, nil
 		}
 	}
-	return PSPScope{}, ErrPSPNotFound
+	return PSPScope{}, joined{}, ErrPSPNotFound
 }
 
 // MerchantDocumentRefused refuses an edit of the merchant document while its
@@ -795,8 +948,8 @@ func mergeSettings(stored map[string]any, write map[string]any) map[string]any {
 	return out
 }
 
-func (s *Service) pspWithObligations(ctx context.Context, id billing.MerchantID, scope PSPScope) (billing.PSP, error) {
-	page, err := s.pspPage(ctx, id, billing.ListPage[PSPScope]{Items: []PSPScope{scope}})
+func (s *Service) pspWithObligations(ctx context.Context, id billing.MerchantID, j joined, scope PSPScope) (billing.PSP, error) {
+	page, err := s.pspPage(ctx, id, j, billing.ListPage[PSPScope]{Items: []PSPScope{scope}})
 	if err != nil {
 		return billing.PSP{}, err
 	}

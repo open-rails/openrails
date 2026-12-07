@@ -210,7 +210,9 @@ SELECT count(*) FROM billing.invoices
 WHERE merchant_id = $1
   AND ((billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb)
        OR tax_address IS NOT NULL
-       OR customer_tax_id IS NOT NULL)
+       OR customer_tax_id IS NOT NULL
+       OR shipping_address IS NOT NULL
+       OR billing_address IS NOT NULL)
 `
 
 func (q *Queries) CountMerchantRowsInvoiceBillingContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
@@ -387,28 +389,6 @@ SELECT count(*) FROM billing.usage_rating_watermarks WHERE merchant_id = $1
 
 func (q *Queries) CountMerchantRowsUsageRatingWatermarks(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsUsageRatingWatermarks, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countMerchantRowsWebhookDeliveries = `-- name: CountMerchantRowsWebhookDeliveries :one
-SELECT count(*) FROM billing.webhook_deliveries WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsWebhookDeliveries(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsWebhookDeliveries, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countMerchantRowsWebhookEndpoints = `-- name: CountMerchantRowsWebhookEndpoints :one
-SELECT count(*) FROM billing.webhook_endpoints WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsWebhookEndpoints(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsWebhookEndpoints, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -620,11 +600,15 @@ UPDATE billing.invoices
 SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END,
     tax_address = NULL,
     customer_tax_id = NULL,
+    shipping_address = NULL,
+    billing_address = NULL,
     updated_at = now()
 WHERE merchant_id = $1
   AND ((billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb)
        OR tax_address IS NOT NULL
-       OR customer_tax_id IS NOT NULL)
+       OR customer_tax_id IS NOT NULL
+       OR shipping_address IS NOT NULL
+       OR billing_address IS NOT NULL)
 `
 
 func (q *Queries) PurgeMerchantRowsInvoiceBillingContacts(ctx context.Context, merchantID uuid.UUID) error {
@@ -772,29 +756,12 @@ func (q *Queries) PurgeMerchantRowsUsageRatingWatermarks(ctx context.Context, me
 	return err
 }
 
-const purgeMerchantRowsWebhookDeliveries = `-- name: PurgeMerchantRowsWebhookDeliveries :exec
-DELETE FROM billing.webhook_deliveries WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsWebhookDeliveries(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsWebhookDeliveries, merchantID)
-	return err
-}
-
-const purgeMerchantRowsWebhookEndpoints = `-- name: PurgeMerchantRowsWebhookEndpoints :exec
-DELETE FROM billing.webhook_endpoints WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsWebhookEndpoints(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsWebhookEndpoints, merchantID)
-	return err
-}
-
 const scrubMerchantCheckoutSessions = `-- name: ScrubMerchantCheckoutSessions :execrows
 UPDATE billing.checkout_sessions
 SET payment_method_id = NULL, last_payment_error = NULL,
     idempotency_key = NULL, request_digest = NULL, lines_digest = NULL,
     draft_discount_code = NULL, tax_address = NULL, customer_tax_id = NULL,
+    shipping_address = NULL, billing_address = NULL,
     pay_url_secret_hash = NULL, success_url = NULL, cancel_url = NULL,
     saved_payment_methods = NULL, embedded = NULL,
     customer_type = NULL, purchase_number = NULL, opened_at = NULL, submitted_at = NULL,

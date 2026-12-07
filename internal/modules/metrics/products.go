@@ -101,14 +101,6 @@ func (sc productScope) same(a, b string) string {
 	return " AND " + a + ".product = " + b + ".product"
 }
 
-// sameRaw matches a table row's unit key to a derived row's.
-func (sc productScope) sameRaw(raw, b string) string {
-	if sc.by == "" {
-		return ""
-	}
-	return " AND " + sc.key(raw) + " = " + b + ".product"
-}
-
 // in keeps a table row alias's rows of the filtered products.
 func (sc productScope) in(alias string) string { return sc.inGroup(alias, productGroupKey(alias)) }
 

@@ -21,14 +21,19 @@ export function ServerOperatorsPage(props: ServerOperatorsPageProps) {
   )
 }
 
-function ServerOperators({ auth, baseUrl, navigation }: ServerOperatorsPageProps) {
+function ServerOperators({
+  auth,
+  baseUrl,
+  navigation,
+}: ServerOperatorsPageProps) {
   const guard = useStepUpGuard()
   return (
     <section className="console-section">
-      <h1>Server operators</h1>
+      <h1>Operators</h1>
       <p className="console-description">
-        People who run this OpenRails server. They can open every merchant. A
-        merchant's own team is under Team › People.
+        People who run this OpenRails deployment. They can open every merchant
+        and manage deployment settings. A merchant's own team is under that
+        merchant's Team › People.
       </p>
       <MembersAdmin
         auth={auth}
@@ -36,7 +41,7 @@ function ServerOperators({ auth, baseUrl, navigation }: ServerOperatorsPageProps
         navigation={navigation}
         guard={guard}
         group="root"
-        basePath="/admin/server/operators"
+        basePath="/admin/deployment/operators"
       />
     </section>
   )

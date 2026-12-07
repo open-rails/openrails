@@ -22,7 +22,14 @@ migration 0018_usage_corrections.up.sql sha256:573c8dd0d8c38fa6b5ab01e228e241d65
 migration 0019_usage_rating.up.sql sha256:617029ec5083cb41e2b011e1d71e9dadde2dffcf14f23687974035d20183e69f
 migration 0020_subscription_items.up.sql sha256:4758e8b3ba73cbff1e0dea5c3ab1df468259e5395573de959fe00bcad79defe3
 migration 0021_retire_rebills_held.up.sql sha256:61a5566e44e810ac445dbb3f44a49047e8accd36a61d956c793fd1ac9210b2e5
-migration 0022_subscription_change_reactivation.up.sql sha256:e6489eb71ce4acfe391adf82868eab981f050d9a222ef4d05e0fde84ed42b7e6
+migration 0022_sql_query_plan_indexes.up.sql sha256:9ffe33bfd57b3c446f12d33cf4abb6892f437683f0be81da417f9151d02beced
+migration 0023_mrr_derived_and_rollups.up.sql sha256:85a49c2b91f2917041ef0b83dcd8df7c6b704f1fb19f33b3d66c55dbe52cfcf8
+migration 0024_customer_addresses.up.sql sha256:b985ed079081940dc8e5a3a4c597897892c2819d930694e56a47654e2a1a05e0
+migration 0025_drop_webhook_endpoints_contract.up.sql sha256:08d53d7d9dd145916c0c6c79875dc2e8a324511d85c26cd61f8ed913960472f7
+migration 0026_shipping_rates_and_calculator.up.sql sha256:d2dc9e5ad1f4dd93f0e92e990f7d1d900b508b231d97724b9c989ecd3ad2d13e
+migration 0027_checkout_shipping_and_prelogin.up.sql sha256:9ed7850402e63288bae9301db5e5398b60d2eb2fae63b3a6ed87046e9cd6d82a
+migration 0028_merchant_customer_account_mode.up.sql sha256:2e4a25723ec2cffac1ad978c393c7fdbbbfada57ad98bc053fac963d80014e70
+migration 0029_subscription_change_reactivation.up.sql sha256:e6489eb71ce4acfe391adf82868eab981f050d9a222ef4d05e0fde84ed42b7e6
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -109,6 +116,7 @@ table billing.actions
   index CREATE INDEX actions_invoice_id_idx ON billing.actions USING btree (merchant_id, invoice_id) WHERE (invoice_id IS NOT NULL)
   index CREATE INDEX actions_irreversible_idx ON billing.actions USING btree (updated_at, merchant_id) WHERE ((destructive_action_id IS NULL) AND irreversible)
   index CREATE INDEX actions_live_stuck_idx ON billing.actions USING btree (merchant_id, ( CASE WHEN ((status = 'pending'::text) AND (last_failure_reason IS NULL)) THEN next_attempt_at ELSE created_at END)) WHERE (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'failed_retryable'::text, 'unknown_needs_verify'::text]))
+  index CREATE INDEX actions_merchant_created_at_id_idx ON billing.actions USING btree (merchant_id, created_at DESC, id)
   index CREATE INDEX actions_merchant_updated_at_idx ON billing.actions USING btree (merchant_id, updated_at DESC)
   index CREATE INDEX actions_native_vault_delete_idx ON billing.actions USING btree (merchant_id, psp_id, ((payload ->> 'rail_customer_ref'::text))) WHERE ((intent_type = 'method_delete'::text) AND (psp_id IS NOT NULL))
   index CREATE INDEX actions_next_attempt_at_idx ON billing.actions USING btree (next_attempt_at) WHERE (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'failed_retryable'::text, 'unknown_needs_verify'::text]))
@@ -383,7 +391,7 @@ table billing.checkout_session_tax_lines
 table billing.checkout_sessions
   column merchant_id uuid NOT NULL
   column id uuid NOT NULL DEFAULT uuidv7()
-  column customer_id uuid NOT NULL
+  column customer_id uuid
   column origin text NOT NULL
   column status text NOT NULL
   column currency text
@@ -436,6 +444,15 @@ table billing.checkout_sessions
   column tax_address jsonb
   column tax_exempt text
   column customer_tax_id jsonb
+  column collect_shipping boolean NOT NULL DEFAULT false
+  column shipping_address jsonb
+  column billing_address jsonb
+  column shipping_options jsonb
+  column shipping_option jsonb
+  column shipping_amount bigint NOT NULL DEFAULT 0
+  column shipping_provider text NOT NULL DEFAULT 'none'::text
+  column shipping_quote_id text
+  column shipping_quote_expires_at timestamp with time zone
   constraint checkout_sessions_attribution_affiliate_check CHECK ((attribution_affiliate <> ''::text))
   constraint checkout_sessions_attribution_campaign_check CHECK ((attribution_campaign <> ''::text))
   constraint checkout_sessions_attribution_content_check CHECK ((attribution_content <> ''::text))
@@ -443,18 +460,20 @@ table billing.checkout_sessions
   constraint checkout_sessions_attribution_referrer_check CHECK ((attribution_referrer <> ''::text))
   constraint checkout_sessions_attribution_source_check CHECK ((attribution_source <> ''::text))
   constraint checkout_sessions_attribution_term_check CHECK ((attribution_term <> ''::text))
+  constraint checkout_sessions_billing_address_check CHECK (((billing_address IS NULL) OR (jsonb_typeof(billing_address) = 'object'::text)))
   constraint checkout_sessions_billing_country_check CHECK ((billing_country ~ '^[A-Z]{2}$'::text))
   constraint checkout_sessions_cancel_url_check CHECK ((cancel_url <> ''::text))
   constraint checkout_sessions_collection_id_fkey FOREIGN KEY (merchant_id, collection_id) REFERENCES billing.payment_collections(merchant_id, id) ON DELETE SET NULL (collection_id) DEFERRABLE INITIALLY DEFERRED
   constraint checkout_sessions_complete_check CHECK ((((status = 'complete'::text) = (invoice_id IS NOT NULL)) AND ((status = 'complete'::text) = (completed_at IS NOT NULL))))
   constraint checkout_sessions_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint checkout_sessions_customer_id_check CHECK (((customer_id IS NOT NULL) OR ((origin = 'merchant'::text) AND (status = ANY (ARRAY['open'::text, 'expired'::text])) AND (payment_status = 'requires_payment_method'::text) AND (collection_id IS NULL) AND (payment_id IS NULL) AND (payment_method_id IS NULL) AND (invoice_id IS NULL))))
   constraint checkout_sessions_customer_tax_id_check CHECK (((customer_tax_id IS NULL) OR (jsonb_typeof(customer_tax_id) = 'object'::text)))
   constraint checkout_sessions_customer_type_check CHECK ((customer_type = ANY (ARRAY['new'::text, 'returning'::text, 'reactivated'::text])))
   constraint checkout_sessions_discount_amount_check CHECK ((discount_amount >= 0))
   constraint checkout_sessions_discount_check CHECK ((((discount_amount IS NULL) OR (discount_amount = 0) OR (discount_id IS NOT NULL)) AND ((discount_code_id IS NULL) OR (discount_id IS NOT NULL))))
   constraint checkout_sessions_discount_code_fkey FOREIGN KEY (merchant_id, discount_id, discount_code_id) REFERENCES billing.discount_codes(merchant_id, discount_id, id) ON DELETE RESTRICT
   constraint checkout_sessions_discount_fkey FOREIGN KEY (merchant_id, discount_id) REFERENCES billing.discounts(merchant_id, id) ON DELETE RESTRICT
-  constraint checkout_sessions_draft_check CHECK ((((status = 'draft'::text) = (draft_lines IS NOT NULL)) AND ((status = 'draft'::text) = (currency IS NULL)) AND ((status = 'draft'::text) = (subtotal IS NULL)) AND ((status = 'draft'::text) = (discount_amount IS NULL)) AND ((status = 'draft'::text) = (tax_amount IS NULL)) AND ((status = 'draft'::text) = (tax_inclusive_amount IS NULL)) AND ((status = 'draft'::text) = (tax_provider IS NULL)) AND ((status = 'draft'::text) = (tax_exempt IS NULL)) AND ((status = 'draft'::text) = (total IS NULL)) AND ((status = 'draft'::text) OR ((total = ((subtotal - discount_amount) + tax_amount)) AND (draft_discount_code IS NULL))) AND ((status <> 'draft'::text) OR ((origin = 'customer'::text) AND (idempotency_key IS NULL) AND (lines_digest IS NULL) AND (collection_id IS NULL) AND (payment_id IS NULL) AND (pay_url_secret_hash IS NULL) AND (purchase_number IS NULL) AND (discount_id IS NULL) AND (discount_code_id IS NULL) AND (tax_calculation_id IS NULL) AND (customer_tax_id IS NULL)))))
+  constraint checkout_sessions_draft_check CHECK ((((status = 'draft'::text) = (draft_lines IS NOT NULL)) AND ((status = 'draft'::text) = (currency IS NULL)) AND ((status = 'draft'::text) = (subtotal IS NULL)) AND ((status = 'draft'::text) = (discount_amount IS NULL)) AND ((status = 'draft'::text) = (tax_amount IS NULL)) AND ((status = 'draft'::text) = (tax_inclusive_amount IS NULL)) AND ((status = 'draft'::text) = (tax_provider IS NULL)) AND ((status = 'draft'::text) = (tax_exempt IS NULL)) AND ((status = 'draft'::text) = (total IS NULL)) AND ((status = 'draft'::text) OR ((total = (((subtotal - discount_amount) + shipping_amount) + tax_amount)) AND (draft_discount_code IS NULL))) AND ((status <> 'draft'::text) OR ((origin = 'customer'::text) AND (idempotency_key IS NULL) AND (lines_digest IS NULL) AND (collection_id IS NULL) AND (payment_id IS NULL) AND (pay_url_secret_hash IS NULL) AND (purchase_number IS NULL) AND (discount_id IS NULL) AND (discount_code_id IS NULL) AND (tax_calculation_id IS NULL) AND (customer_tax_id IS NULL) AND (shipping_amount = 0) AND (shipping_provider = 'none'::text)))))
   constraint checkout_sessions_draft_discount_code_check CHECK (((draft_discount_code IS NULL) OR (((octet_length(draft_discount_code) >= 1) AND (octet_length(draft_discount_code) <= 64)) AND (draft_discount_code ~ '^[A-Za-z0-9_-]+$'::text))))
   constraint checkout_sessions_draft_lines_check CHECK (((jsonb_typeof(draft_lines) = 'array'::text) AND (jsonb_array_length(draft_lines) <= 100)))
   constraint checkout_sessions_expired_check CHECK (((status <> 'expired'::text) OR (expired_at IS NOT NULL)))
@@ -478,6 +497,12 @@ table billing.checkout_sessions
   constraint checkout_sessions_purchase_number_check CHECK ((purchase_number > 0))
   constraint checkout_sessions_request_check CHECK (((idempotency_key IS NOT NULL) = (request_digest IS NOT NULL)))
   constraint checkout_sessions_revision_check CHECK ((revision >= 0))
+  constraint checkout_sessions_shipping_address_check CHECK (((shipping_address IS NULL) OR (jsonb_typeof(shipping_address) = 'object'::text)))
+  constraint checkout_sessions_shipping_amount_check CHECK ((shipping_amount >= 0))
+  constraint checkout_sessions_shipping_option_check CHECK (((shipping_option IS NULL) OR (jsonb_typeof(shipping_option) = 'object'::text)))
+  constraint checkout_sessions_shipping_options_check CHECK (((shipping_options IS NULL) OR (jsonb_typeof(shipping_options) = 'array'::text)))
+  constraint checkout_sessions_shipping_provider_check CHECK ((shipping_provider = ANY (ARRAY['none'::text, 'manual'::text, 'external'::text])))
+  constraint checkout_sessions_shipping_quote_id_check CHECK (((shipping_quote_id IS NULL) OR (shipping_quote_id <> ''::text)))
   constraint checkout_sessions_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'open'::text, 'complete'::text, 'expired'::text])))
   constraint checkout_sessions_subtotal_check CHECK ((subtotal >= 0))
   constraint checkout_sessions_success_url_check CHECK ((success_url <> ''::text))
@@ -634,6 +659,28 @@ table billing.custodians
   index CREATE UNIQUE INDEX custodians_pkey ON billing.custodians USING btree (merchant_id, id)
   index CREATE UNIQUE INDEX custodians_psp_id_key ON billing.custodians USING btree (merchant_id, psp_id)
 
+table billing.customer_addresses
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column customer_id uuid NOT NULL
+  column label text
+  column recipient_name text NOT NULL
+  column phone text
+  column address jsonb NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint customer_addresses_address_check CHECK (((jsonb_typeof(address) = 'object'::text) AND ((address - ARRAY['line1'::text, 'line2'::text, 'city'::text, 'state'::text, 'postal_code'::text, 'country'::text]) = '{}'::jsonb) AND (NOT jsonb_path_exists(address, 'strict $.*?(@.type() != "string" || @ == "")'::jsonpath)) AND (address ? 'line1'::text) AND (btrim((address ->> 'line1'::text)) = (address ->> 'line1'::text)) AND ((octet_length((address ->> 'line1'::text)) >= 1) AND (octet_length((address ->> 'line1'::text)) <= 256)) AND (address ? 'country'::text) AND ((address ->> 'country'::text) ~ '^[A-Z]{2}$'::text)))
+  constraint customer_addresses_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE CASCADE
+  constraint customer_addresses_label_check CHECK (((label IS NULL) OR ((label = btrim(label)) AND ((octet_length(label) >= 1) AND (octet_length(label) <= 80)))))
+  constraint customer_addresses_merchant_id_customer_id_id_key UNIQUE (merchant_id, customer_id, id)
+  constraint customer_addresses_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint customer_addresses_phone_check CHECK (((phone IS NULL) OR ((phone = btrim(phone)) AND ((octet_length(phone) >= 1) AND (octet_length(phone) <= 32)))))
+  constraint customer_addresses_pkey PRIMARY KEY (merchant_id, id)
+  constraint customer_addresses_recipient_name_check CHECK (((recipient_name = btrim(recipient_name)) AND ((octet_length(recipient_name) >= 1) AND (octet_length(recipient_name) <= 200))))
+  index CREATE INDEX customer_addresses_customer_created_idx ON billing.customer_addresses USING btree (merchant_id, customer_id, created_at, id)
+  index CREATE UNIQUE INDEX customer_addresses_merchant_id_customer_id_id_key ON billing.customer_addresses USING btree (merchant_id, customer_id, id)
+  index CREATE UNIQUE INDEX customer_addresses_pkey ON billing.customer_addresses USING btree (merchant_id, id)
+
 table billing.customer_limits
   column merchant_id uuid NOT NULL
   column customer_id uuid NOT NULL
@@ -693,6 +740,8 @@ table billing.customers
   column tax_id_type text
   column tax_id_value text
   column tax_exempt text NOT NULL DEFAULT 'none'::text
+  column default_address_id uuid
+  constraint customers_id_default_address_id_fkey FOREIGN KEY (merchant_id, id, default_address_id) REFERENCES billing.customer_addresses(merchant_id, customer_id, id) ON DELETE SET NULL (default_address_id) DEFERRABLE INITIALLY DEFERRED
   constraint customers_id_default_payment_method_id_fkey FOREIGN KEY (merchant_id, id, default_payment_method_id) REFERENCES billing.payment_methods(merchant_id, customer_id, id) ON DELETE SET NULL (default_payment_method_id) DEFERRABLE INITIALLY DEFERRED
   constraint customers_invoice_collection_method_check CHECK ((invoice_collection_method = ANY (ARRAY['charge_automatically'::text, 'send_invoice'::text])))
   constraint customers_invoice_memo_check CHECK ((invoice_memo <> ''::text))
@@ -712,6 +761,7 @@ table billing.customers
   constraint customers_tax_id_value_check CHECK (((btrim(tax_id_value) = tax_id_value) AND ((octet_length(tax_id_value) >= 1) AND (octet_length(tax_id_value) <= 128))))
   constraint customers_usage_suspension_check CHECK (((usage_suspended_at IS NULL) = (usage_suspension_reason IS NULL)))
   constraint customers_usage_suspension_reason_check CHECK ((usage_suspension_reason <> ''::text))
+  index CREATE INDEX customers_created_at_id_idx ON billing.customers USING btree (merchant_id, created_at DESC, id DESC)
   index CREATE INDEX customers_id_idx ON billing.customers USING btree (id, merchant_id)
   index CREATE UNIQUE INDEX customers_key_key ON billing.customers USING btree (merchant_id, key)
   index CREATE UNIQUE INDEX customers_pkey ON billing.customers USING btree (merchant_id, id)
@@ -839,6 +889,7 @@ table billing.discount_redemptions
   constraint discount_redemptions_target_check CHECK (((checkout_session_id IS NOT NULL) OR (invoice_id IS NOT NULL)))
   index CREATE UNIQUE INDEX discount_redemptions_active_checkout_key ON billing.discount_redemptions USING btree (merchant_id, checkout_session_id) WHERE ((checkout_session_id IS NOT NULL) AND (status = ANY (ARRAY['reserved'::text, 'redeemed'::text])))
   index CREATE UNIQUE INDEX discount_redemptions_active_invoice_key ON billing.discount_redemptions USING btree (merchant_id, invoice_id) WHERE ((invoice_id IS NOT NULL) AND (status = ANY (ARRAY['reserved'::text, 'redeemed'::text])))
+  index CREATE INDEX discount_redemptions_checkout_session_idx ON billing.discount_redemptions USING btree (merchant_id, checkout_session_id) WHERE (checkout_session_id IS NOT NULL)
   index CREATE INDEX discount_redemptions_code_customer_live_idx ON billing.discount_redemptions USING btree (merchant_id, discount_code_id, customer_id) WHERE ((discount_code_id IS NOT NULL) AND (status = ANY (ARRAY['reserved'::text, 'redeemed'::text])))
   index CREATE INDEX discount_redemptions_code_live_idx ON billing.discount_redemptions USING btree (merchant_id, discount_code_id) WHERE ((discount_code_id IS NOT NULL) AND (status = ANY (ARRAY['reserved'::text, 'redeemed'::text])))
   index CREATE INDEX discount_redemptions_discount_customer_live_idx ON billing.discount_redemptions USING btree (merchant_id, discount_id, customer_id) WHERE (status = ANY (ARRAY['reserved'::text, 'redeemed'::text]))
@@ -1073,13 +1124,18 @@ table billing.import_records
   constraint import_records_state_fields_check CHECK ( CASE state WHEN 'unmatched'::text THEN ((customer_id IS NULL) AND (object_id IS NULL)) WHEN 'linked'::text THEN ((customer_id IS NOT NULL) AND (object_id IS NULL)) WHEN 'conflict'::text THEN true WHEN 'blocked'::text THEN (object_id IS NULL) ELSE ((customer_id IS NOT NULL) AND (object_id IS NOT NULL)) END)
   constraint import_records_subscription_ref_check CHECK ((subscription_ref <> ''::text))
   index CREATE INDEX import_records_cause_idx ON billing.import_records USING btree (merchant_id, psp_id, state, reason) WHERE ((kind = 'subscription'::text) AND (state = ANY (ARRAY['unresolved'::text, 'conflict'::text])))
+  index CREATE INDEX import_records_customer_id_idx ON billing.import_records USING btree (merchant_id, customer_id) WHERE (customer_id IS NOT NULL)
+  index CREATE INDEX import_records_import_customer_idx ON billing.import_records USING btree (merchant_id, import_id, customer_id, kind, id) WHERE (customer_id IS NOT NULL)
   index CREATE INDEX import_records_import_kind_idx ON billing.import_records USING btree (merchant_id, import_id, kind, id)
   index CREATE INDEX import_records_import_state_idx ON billing.import_records USING btree (merchant_id, import_id, state, kind, id)
+  index CREATE INDEX import_records_manual_customer_id_idx ON billing.import_records USING btree (merchant_id, manual_customer_id) WHERE (manual_customer_id IS NOT NULL)
+  index CREATE INDEX import_records_manual_price_id_idx ON billing.import_records USING btree (merchant_id, manual_price_id) WHERE (manual_price_id IS NOT NULL)
   index CREATE INDEX import_records_object_id_idx ON billing.import_records USING btree (merchant_id, object_id) WHERE (object_id IS NOT NULL)
   index CREATE UNIQUE INDEX import_records_pkey ON billing.import_records USING btree (merchant_id, id)
   index CREATE INDEX import_records_plan_idx ON billing.import_records USING btree (merchant_id, psp_id, ((data ->> 'plan'::text))) WHERE (kind = 'subscription'::text)
-  index CREATE INDEX import_records_psp_read_idx ON billing.import_records USING btree (merchant_id, psp_id, state, updated_at) WHERE ((kind = 'subscription'::text) AND (state = ANY (ARRAY['awaiting_schedule'::text, 'awaiting_read'::text, 'read'::text, 'unresolved'::text])))
+  index CREATE INDEX import_records_psp_read_idx ON billing.import_records USING btree (merchant_id, psp_id, object_id) INCLUDE (state, updated_at) WHERE ((kind = 'subscription'::text) AND (state = ANY (ARRAY['awaiting_schedule'::text, 'awaiting_read'::text, 'read'::text, 'unresolved'::text])))
   index CREATE UNIQUE INDEX import_records_source_key ON billing.import_records USING btree (merchant_id, kind, source_id)
+  index CREATE INDEX import_records_unmatched_idx ON billing.import_records USING btree (merchant_id, id) WHERE ((customer_id IS NULL) AND (manual_customer_id IS NULL))
 
 table billing.imports
   column merchant_id uuid NOT NULL
@@ -1416,8 +1472,14 @@ table billing.invoices
   column tax_address jsonb
   column tax_exempt text NOT NULL DEFAULT 'none'::text
   column customer_tax_id jsonb
+  column shipping_address jsonb
+  column billing_address jsonb
+  column shipping_option jsonb
+  column shipping_amount bigint NOT NULL DEFAULT 0
+  column shipping_provider text NOT NULL DEFAULT 'none'::text
+  constraint invoices_billing_address_check CHECK (((billing_address IS NULL) OR (jsonb_typeof(billing_address) = 'object'::text)))
   constraint invoices_billing_contacts_check CHECK ((jsonb_typeof(billing_contacts) = 'array'::text))
-  constraint invoices_breakdown_check CHECK ((((subtotal >= 0) OR (origin = 'usage'::text)) AND (total = ((subtotal - discount_amount) + tax_amount))))
+  constraint invoices_breakdown_check CHECK ((((subtotal >= 0) OR (origin = 'usage'::text)) AND (total = (((subtotal - discount_amount) + shipping_amount) + tax_amount))))
   constraint invoices_cancel_url_check CHECK ((cancel_url <> ''::text))
   constraint invoices_checkout_session_check CHECK (((checkout_session_id IS NULL) OR (origin = ANY (ARRAY['checkout'::text, 'subscription'::text]))))
   constraint invoices_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED
@@ -1455,6 +1517,10 @@ table billing.invoices
   constraint invoices_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id)
   constraint invoices_reopens_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, reopens_payment_id) REFERENCES billing.payments(merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED
   constraint invoices_request_digest_check CHECK ((((idempotency_key IS NULL) = (request_digest IS NULL)) AND ((request_digest IS NULL) OR (octet_length(request_digest) = 32))))
+  constraint invoices_shipping_address_check CHECK (((shipping_address IS NULL) OR (jsonb_typeof(shipping_address) = 'object'::text)))
+  constraint invoices_shipping_amount_check CHECK ((shipping_amount >= 0))
+  constraint invoices_shipping_option_check CHECK (((shipping_option IS NULL) OR (jsonb_typeof(shipping_option) = 'object'::text)))
+  constraint invoices_shipping_provider_check CHECK ((shipping_provider = ANY (ARRAY['none'::text, 'manual'::text, 'external'::text])))
   constraint invoices_source_check CHECK ((((source_kind IS NULL) = (source_key IS NULL)) AND ((source_kind IS NULL) OR (psp_id IS NOT NULL)) AND ((octet_length(source_kind) >= 1) AND (octet_length(source_kind) <= 128)) AND ((octet_length(source_key) >= 1) AND (octet_length(source_key) <= 512))))
   constraint invoices_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'open'::text, 'paid'::text, 'void'::text, 'uncollectible'::text])))
   constraint invoices_subscription_bill_kind_check CHECK (((subscription_bill_kind = ANY (ARRAY['initial'::text, 'renewal'::text, 'adjustment'::text])) AND ((subscription_bill_kind IS NULL) OR (origin = 'subscription'::text))))
@@ -1494,6 +1560,7 @@ table billing.invoices
   index CREATE INDEX invoices_usage_ends_idx ON billing.invoices USING btree (merchant_id, period_ends_at) WHERE ((origin = 'usage'::text) AND (status <> 'draft'::text) AND (reopens_payment_id IS NULL))
   index CREATE INDEX invoices_usage_open_idx ON billing.invoices USING btree (merchant_id, customer_id, currency, due_at) WHERE ((origin = 'usage'::text) AND (status = ANY (ARRAY['open'::text, 'uncollectible'::text])))
   index CREATE UNIQUE INDEX invoices_usage_period_key ON billing.invoices USING btree (merchant_id, customer_id, currency, period_starts_at, period_ends_at) WHERE ((origin = 'usage'::text) AND (reopens_payment_id IS NULL))
+  index CREATE INDEX invoices_usage_voided_at_idx ON billing.invoices USING btree (merchant_id, voided_at) WHERE ((origin = 'usage'::text) AND (status = 'void'::text))
   trigger CREATE TRIGGER guard_finalized_invoice_facts BEFORE UPDATE ON billing.invoices FOR EACH ROW EXECUTE FUNCTION billing.guard_finalized_invoice_facts()
 
 table billing.maintenance_runs
@@ -1590,7 +1657,7 @@ table billing.merchant_config_changes
   constraint merchant_config_changes_changes_check CHECK (((jsonb_typeof(changes) = 'object'::text) AND (jsonb_typeof((changes -> 'version'::text)) = 'number'::text) AND (octet_length((changes)::text) <= 262144)))
   constraint merchant_config_changes_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint merchant_config_changes_object_id_check CHECK (((octet_length(object_id) >= 1) AND (octet_length(object_id) <= 512)))
-  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text, 'webhook_endpoint'::text, 'discount'::text, 'discount_code'::text, 'tax_rate'::text])))
+  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text, 'discount'::text, 'discount_code'::text, 'tax_rate'::text, 'shipping_rate'::text]))) NOT VALID
   constraint merchant_config_changes_pkey PRIMARY KEY (merchant_id, id)
   constraint merchant_config_changes_reason_check CHECK (((octet_length(reason) >= 1) AND (octet_length(reason) <= 1024)))
   constraint merchant_config_changes_request_id_check CHECK (((octet_length(request_id) >= 1) AND (octet_length(request_id) <= 128)))
@@ -1629,9 +1696,11 @@ table billing.merchants
   column cancel_window_started_at timestamp with time zone
   column cancels_in_window integer NOT NULL DEFAULT 0
   column allowances_folded_through timestamp with time zone
+  column customer_account_mode text NOT NULL DEFAULT 'isolated'::text
   constraint merchants_cancels_in_window_check CHECK ((cancels_in_window >= 0))
   constraint merchants_catalog_revision_check CHECK ((catalog_revision >= 0))
   constraint merchants_catalog_source_check CHECK ((catalog_source = ANY (ARRAY['file'::text, 'dashboard'::text])))
+  constraint merchants_customer_account_mode_check CHECK ((customer_account_mode = ANY (ARRAY['isolated'::text, 'shared'::text])))
   constraint merchants_permission_group_deleted_check CHECK (((permission_group_deleted_at IS NULL) OR ((deleted_at IS NOT NULL) AND (permission_group_id IS NOT NULL))))
   constraint merchants_pkey PRIMARY KEY (id)
   constraint merchants_status_check CHECK ((status = ANY (ARRAY['active'::text, 'deleted'::text])))
@@ -1641,6 +1710,91 @@ table billing.merchants
   index CREATE UNIQUE INDEX merchants_pkey ON billing.merchants USING btree (id)
   index CREATE UNIQUE INDEX merchants_slug_key ON billing.merchants USING btree (slug) WHERE (deleted_at IS NULL)
   trigger CREATE TRIGGER immutable_merchant_group_binding BEFORE UPDATE OF permission_group_id ON billing.merchants FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_group_binding()
+
+table billing.mrr_cancel_episodes
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL
+  column subscription_id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column cancel_type text NOT NULL
+  column decided_at timestamp with time zone NOT NULL
+  column ends_at timestamp with time zone NOT NULL
+  column stated_at timestamp with time zone NOT NULL
+  column reversed_at timestamp with time zone
+  column has_items boolean NOT NULL
+  constraint mrr_cancel_episodes_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_cancel_episodes_pkey PRIMARY KEY (merchant_id, id)
+  index CREATE INDEX mrr_cancel_episodes_customer_idx ON billing.mrr_cancel_episodes USING btree (merchant_id, customer_id)
+  index CREATE INDEX mrr_cancel_episodes_decided_idx ON billing.mrr_cancel_episodes USING btree (merchant_id, decided_at, id)
+  index CREATE UNIQUE INDEX mrr_cancel_episodes_pkey ON billing.mrr_cancel_episodes USING btree (merchant_id, id)
+  index CREATE INDEX mrr_cancel_episodes_sub_idx ON billing.mrr_cancel_episodes USING btree (merchant_id, subscription_id, decided_at)
+
+table billing.mrr_checkpoint_daily
+  column merchant_id uuid NOT NULL
+  column currency text NOT NULL
+  column product_id uuid NOT NULL
+  column psp_id uuid NOT NULL
+  column day_utc date NOT NULL
+  column mrr bigint NOT NULL DEFAULT 0
+  column logos bigint NOT NULL DEFAULT 0
+  column customer_logos bigint NOT NULL DEFAULT 0
+  constraint mrr_checkpoint_daily_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_checkpoint_daily_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_checkpoint_daily_pkey PRIMARY KEY (merchant_id, currency, product_id, psp_id, day_utc)
+  index CREATE UNIQUE INDEX mrr_checkpoint_daily_pkey ON billing.mrr_checkpoint_daily USING btree (merchant_id, currency, product_id, psp_id, day_utc)
+  index CREATE INDEX mrr_checkpoint_daily_scope_day_idx ON billing.mrr_checkpoint_daily USING btree (merchant_id, product_id, psp_id, day_utc DESC)
+
+table billing.mrr_checkpoint_watermark
+  column merchant_id uuid NOT NULL
+  column dirty_from date
+  column checkpoint_through date
+  column projected_through_id bigint NOT NULL DEFAULT 0
+  column max_log_occurred_at timestamp with time zone
+  column backfill_cursor uuid
+  column backfilled_at timestamp with time zone
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint mrr_checkpoint_watermark_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_checkpoint_watermark_pkey PRIMARY KEY (merchant_id)
+  index CREATE UNIQUE INDEX mrr_checkpoint_watermark_pkey ON billing.mrr_checkpoint_watermark USING btree (merchant_id)
+
+table billing.mrr_cohort_monthly
+  column merchant_id uuid NOT NULL
+  column currency text NOT NULL
+  column product_id uuid NOT NULL
+  column cohort_month date NOT NULL
+  column activity_month date NOT NULL
+  column cohort_members bigint NOT NULL DEFAULT 0
+  column mrr_delta bigint NOT NULL DEFAULT 0
+  column logo_delta bigint NOT NULL DEFAULT 0
+  constraint mrr_cohort_monthly_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_cohort_monthly_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_cohort_monthly_order_check CHECK ((activity_month >= cohort_month))
+  constraint mrr_cohort_monthly_pkey PRIMARY KEY (merchant_id, currency, product_id, cohort_month, activity_month)
+  index CREATE UNIQUE INDEX mrr_cohort_monthly_pkey ON billing.mrr_cohort_monthly USING btree (merchant_id, currency, product_id, cohort_month, activity_month)
+  index CREATE INDEX mrr_cohort_monthly_scope_cohort_idx ON billing.mrr_cohort_monthly USING btree (merchant_id, product_id, cohort_month, activity_month)
+
+table billing.mrr_item_intervals
+  column merchant_id uuid NOT NULL
+  column subscription_id uuid NOT NULL
+  column subscription_item_id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column valid_from timestamp with time zone NOT NULL
+  column valid_to timestamp with time zone NOT NULL
+  column currency text NOT NULL
+  column product_id uuid NOT NULL
+  column price_id uuid NOT NULL
+  column mrr bigint NOT NULL
+  column risk_reason text
+  constraint mrr_item_intervals_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_item_intervals_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_item_intervals_mrr_check CHECK (((mrr > 0) AND (mrr <= '1000000000000000'::bigint)))
+  constraint mrr_item_intervals_pkey PRIMARY KEY (merchant_id, subscription_id, subscription_item_id, valid_from)
+  constraint mrr_item_intervals_range_check CHECK ((valid_to > valid_from))
+  constraint mrr_item_intervals_risk_reason_check CHECK ((risk_reason = ANY (ARRAY['past_due'::text, 'needs_payment_method'::text, 'unverified'::text])))
+  index CREATE INDEX mrr_item_intervals_customer_idx ON billing.mrr_item_intervals USING btree (merchant_id, customer_id)
+  index CREATE INDEX mrr_item_intervals_open_idx ON billing.mrr_item_intervals USING btree (merchant_id, customer_id, subscription_id) WHERE (valid_to = 'infinity'::timestamp with time zone)
+  index CREATE UNIQUE INDEX mrr_item_intervals_pkey ON billing.mrr_item_intervals USING btree (merchant_id, subscription_id, subscription_item_id, valid_from)
+  index CREATE INDEX mrr_item_intervals_temporal_idx ON billing.mrr_item_intervals USING btree (merchant_id, valid_to, valid_from)
 
 table billing.mrr_log
   column merchant_id uuid NOT NULL
@@ -1689,10 +1843,161 @@ table billing.mrr_log
   constraint mrr_log_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, customer_id, id) ON DELETE RESTRICT
   constraint mrr_log_subscription_item_id_fkey FOREIGN KEY (merchant_id, subscription_id, subscription_item_id) REFERENCES billing.subscription_items(merchant_id, subscription_id, id) ON DELETE RESTRICT
   index CREATE INDEX mrr_log_customer_id_idx ON billing.mrr_log USING btree (merchant_id, customer_id, occurred_at) INCLUDE (subscription_id, mrr) WHERE (kind = 'level'::text)
+  index CREATE INDEX mrr_log_customer_projector_idx ON billing.mrr_log USING btree (merchant_id, customer_id, occurred_at, id)
+  index CREATE INDEX mrr_log_imported_level_subscription_idx ON billing.mrr_log USING btree (merchant_id, subscription_id) WHERE ((kind = 'level'::text) AND (imported IS TRUE))
   index CREATE UNIQUE INDEX mrr_log_pkey ON billing.mrr_log USING btree (merchant_id, id)
   index CREATE INDEX mrr_log_subscription_id_idx ON billing.mrr_log USING btree (merchant_id, subscription_id, occurred_at, id) INCLUDE (subscription_item_id, customer_id, kind, change_id, currency, product_id, price_id, mrr_before, mrr, cause, imported, returned, action, cancel_type, decided_at, ends_at, risk_reason)
   trigger CREATE TRIGGER immutable_mrr_log BEFORE DELETE OR UPDATE ON billing.mrr_log FOR EACH ROW EXECUTE FUNCTION billing.guard_mrr_log()
   trigger CREATE TRIGGER immutable_mrr_log_truncate BEFORE TRUNCATE ON billing.mrr_log FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+
+table billing.mrr_movement_lines
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL
+  column movement_id uuid
+  column subscription_id uuid NOT NULL
+  column subscription_item_id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column psp_id uuid NOT NULL
+  column currency text NOT NULL
+  column product_id uuid NOT NULL
+  column product_group text NOT NULL
+  column price_id uuid NOT NULL
+  column plan_key text NOT NULL
+  column occurred_at timestamp with time zone NOT NULL
+  column mrr_before bigint NOT NULL
+  column mrr_after bigint NOT NULL
+  column delta bigint NOT NULL
+  column subscriber_delta integer NOT NULL
+  column sub_run_started_at timestamp with time zone
+  column cause text NOT NULL
+  column imported boolean NOT NULL
+  column returned boolean NOT NULL
+  column scheduled boolean NOT NULL
+  constraint mrr_movement_lines_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_movement_lines_delta_check CHECK ((delta <> 0))
+  constraint mrr_movement_lines_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_movement_lines_mrr_after_check CHECK ((mrr_after >= 0))
+  constraint mrr_movement_lines_mrr_before_check CHECK ((mrr_before >= 0))
+  constraint mrr_movement_lines_pkey PRIMARY KEY (merchant_id, id, subscription_item_id)
+  constraint mrr_movement_lines_subscriber_delta_check CHECK ((subscriber_delta = ANY (ARRAY['-1'::integer, 0, 1])))
+  index CREATE INDEX mrr_movement_lines_customer_idx ON billing.mrr_movement_lines USING btree (merchant_id, customer_id, occurred_at, id)
+  index CREATE INDEX mrr_movement_lines_movement_idx ON billing.mrr_movement_lines USING btree (merchant_id, movement_id) WHERE (movement_id IS NOT NULL)
+  index CREATE INDEX mrr_movement_lines_occurred_idx ON billing.mrr_movement_lines USING btree (merchant_id, occurred_at, id)
+  index CREATE UNIQUE INDEX mrr_movement_lines_pkey ON billing.mrr_movement_lines USING btree (merchant_id, id, subscription_item_id)
+  index CREATE INDEX mrr_movement_lines_product_idx ON billing.mrr_movement_lines USING btree (merchant_id, product_id, occurred_at)
+
+table billing.mrr_movements
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column currency text NOT NULL
+  column occurred_at timestamp with time zone NOT NULL
+  column delta bigint NOT NULL
+  column mrr_before bigint NOT NULL
+  column mrr_after bigint NOT NULL
+  column logo_delta integer NOT NULL
+  column customer_logo_delta integer NOT NULL
+  column cohort_at timestamp with time zone NOT NULL
+  column run_started_at timestamp with time zone
+  column cause text NOT NULL
+  column kind text NOT NULL
+  column voluntary boolean
+  column scheduled boolean NOT NULL
+  constraint mrr_movements_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_movements_customer_logo_delta_check CHECK ((customer_logo_delta = ANY (ARRAY['-1'::integer, 0, 1])))
+  constraint mrr_movements_delta_check CHECK ((delta <> 0))
+  constraint mrr_movements_kind_check CHECK ((kind = ANY (ARRAY['new'::text, 'expansion'::text, 'contraction'::text, 'churn'::text, 'reactivation'::text, 'correction'::text])))
+  constraint mrr_movements_logo_delta_check CHECK ((logo_delta = ANY (ARRAY['-1'::integer, 0, 1])))
+  constraint mrr_movements_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_movements_mrr_after_check CHECK ((mrr_after >= 0))
+  constraint mrr_movements_mrr_before_check CHECK ((mrr_before >= 0))
+  constraint mrr_movements_pkey PRIMARY KEY (merchant_id, id, currency)
+  index CREATE INDEX mrr_movements_cohort_idx ON billing.mrr_movements USING btree (merchant_id, cohort_at, occurred_at)
+  index CREATE INDEX mrr_movements_customer_idx ON billing.mrr_movements USING btree (merchant_id, customer_id, occurred_at, id)
+  index CREATE INDEX mrr_movements_occurred_idx ON billing.mrr_movements USING btree (merchant_id, occurred_at, id)
+  index CREATE UNIQUE INDEX mrr_movements_pkey ON billing.mrr_movements USING btree (merchant_id, id, currency)
+
+table billing.mrr_recompute_queue
+  column id bigint NOT NULL DEFAULT nextval('billing.mrr_recompute_queue_id_seq'::regclass)
+  column merchant_id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column queued_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint mrr_recompute_queue_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_recompute_queue_pkey PRIMARY KEY (id)
+  index CREATE INDEX mrr_recompute_queue_merchant_customer_idx ON billing.mrr_recompute_queue USING btree (merchant_id, customer_id, id)
+  index CREATE INDEX mrr_recompute_queue_merchant_id_idx ON billing.mrr_recompute_queue USING btree (merchant_id, id)
+  index CREATE UNIQUE INDEX mrr_recompute_queue_pkey ON billing.mrr_recompute_queue USING btree (id)
+
+table billing.mrr_retention_monthly
+  column merchant_id uuid NOT NULL
+  column currency text NOT NULL
+  column product_id uuid NOT NULL
+  column month_utc date NOT NULL
+  column base_mrr_drop bigint NOT NULL DEFAULT 0
+  column base_mrr_lost bigint NOT NULL DEFAULT 0
+  column base_mrr_corrected bigint NOT NULL DEFAULT 0
+  column base_pruned bigint NOT NULL DEFAULT 0
+  column churned_voluntary bigint NOT NULL DEFAULT 0
+  column churned_involuntary bigint NOT NULL DEFAULT 0
+  column churned_chargeback bigint NOT NULL DEFAULT 0
+  column churned_unknown bigint NOT NULL DEFAULT 0
+  constraint mrr_retention_monthly_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_retention_monthly_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_retention_monthly_pkey PRIMARY KEY (merchant_id, currency, product_id, month_utc)
+  index CREATE UNIQUE INDEX mrr_retention_monthly_pkey ON billing.mrr_retention_monthly USING btree (merchant_id, currency, product_id, month_utc)
+  index CREATE INDEX mrr_retention_monthly_scope_month_idx ON billing.mrr_retention_monthly USING btree (merchant_id, product_id, month_utc)
+
+table billing.mrr_risk_cases
+  column merchant_id uuid NOT NULL
+  column subscription_id uuid NOT NULL
+  column customer_id uuid NOT NULL
+  column currency text NOT NULL
+  column case_no integer NOT NULL
+  column opened_at timestamp with time zone NOT NULL
+  column entry_reason text
+  column closed_at timestamp with time zone
+  column outcome text
+  column mrr_at_exit bigint
+  column voluntary boolean
+  column product_id uuid
+  constraint mrr_risk_cases_case_no_check CHECK ((case_no >= 1))
+  constraint mrr_risk_cases_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_risk_cases_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_risk_cases_outcome_check CHECK ((outcome = ANY (ARRAY['recovered'::text, 'churned'::text, 'superseded'::text])))
+  constraint mrr_risk_cases_pkey PRIMARY KEY (merchant_id, subscription_id, currency, case_no)
+  index CREATE INDEX mrr_risk_cases_closed_idx ON billing.mrr_risk_cases USING btree (merchant_id, closed_at) WHERE (closed_at IS NOT NULL)
+  index CREATE INDEX mrr_risk_cases_customer_idx ON billing.mrr_risk_cases USING btree (merchant_id, customer_id)
+  index CREATE UNIQUE INDEX mrr_risk_cases_pkey ON billing.mrr_risk_cases USING btree (merchant_id, subscription_id, currency, case_no)
+
+table billing.mrr_rollup_hourly
+  column merchant_id uuid NOT NULL
+  column currency text NOT NULL
+  column product_id uuid NOT NULL
+  column psp_id uuid NOT NULL
+  column bucket_at timestamp with time zone NOT NULL
+  column mrr_delta bigint NOT NULL DEFAULT 0
+  column logo_delta bigint NOT NULL DEFAULT 0
+  column customer_logo_delta bigint NOT NULL DEFAULT 0
+  column new_mrr bigint NOT NULL DEFAULT 0
+  column expansion_mrr bigint NOT NULL DEFAULT 0
+  column contraction_mrr bigint NOT NULL DEFAULT 0
+  column churn_mrr bigint NOT NULL DEFAULT 0
+  column reactivation_mrr bigint NOT NULL DEFAULT 0
+  column correction_mrr bigint NOT NULL DEFAULT 0
+  column new_logos bigint NOT NULL DEFAULT 0
+  column reactivation_logos bigint NOT NULL DEFAULT 0
+  column churn_logos bigint NOT NULL DEFAULT 0
+  column correction_logos bigint NOT NULL DEFAULT 0
+  column voluntary_churn_logos bigint NOT NULL DEFAULT 0
+  column involuntary_churn_logos bigint NOT NULL DEFAULT 0
+  column chargeback_churn_logos bigint NOT NULL DEFAULT 0
+  column unknown_churn_logos bigint NOT NULL DEFAULT 0
+  column scheduled_churn_mrr bigint NOT NULL DEFAULT 0
+  constraint mrr_rollup_hourly_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint mrr_rollup_hourly_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint mrr_rollup_hourly_pkey PRIMARY KEY (merchant_id, currency, product_id, psp_id, bucket_at)
+  index CREATE UNIQUE INDEX mrr_rollup_hourly_pkey ON billing.mrr_rollup_hourly USING btree (merchant_id, currency, product_id, psp_id, bucket_at)
+  index CREATE INDEX mrr_rollup_hourly_scope_bucket_idx ON billing.mrr_rollup_hourly USING btree (merchant_id, product_id, psp_id, bucket_at)
 
 table billing.notice_circuits
   column merchant_id uuid NOT NULL
@@ -1727,6 +2032,7 @@ table billing.notifier_contacts
   constraint notifier_contacts_user_name_check CHECK (((user_name = btrim(user_name)) AND (user_name <> ''::text) AND (octet_length(user_name) <= 256)))
   index CREATE INDEX notifier_contacts_email_idx ON billing.notifier_contacts USING btree (merchant_id, lower(email)) WHERE (email IS NOT NULL)
   index CREATE UNIQUE INDEX notifier_contacts_pkey ON billing.notifier_contacts USING btree (merchant_id, customer_id)
+  index CREATE INDEX notifier_contacts_user_name_idx ON billing.notifier_contacts USING btree (merchant_id, lower(user_name)) WHERE (user_name IS NOT NULL)
 
 table billing.payment_attempts
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1810,6 +2116,7 @@ table billing.payment_attempts
   index CREATE INDEX payment_attempts_attempted_at_time_idx ON billing.payment_attempts USING btree (merchant_id, attempted_at)
   index CREATE INDEX payment_attempts_customer_id_purchase_target_attempted_at_idx ON billing.payment_attempts USING btree (merchant_id, customer_id, purchase_target, attempted_at) WHERE (purchase_target IS NOT NULL)
   index CREATE INDEX payment_attempts_invoice_id_attempted_at_idx ON billing.payment_attempts USING btree (merchant_id, invoice_id, attempted_at) WHERE (invoice_id IS NOT NULL)
+  index CREATE INDEX payment_attempts_merchant_renewal_due_at_idx ON billing.payment_attempts USING btree (merchant_id, renewal_due_at, subscription_id) WHERE (renewal_due_at IS NOT NULL)
   index CREATE INDEX payment_attempts_payment_id_idx ON billing.payment_attempts USING btree (merchant_id, payment_id) WHERE (payment_id IS NOT NULL)
   index CREATE INDEX payment_attempts_payment_method_id_idx ON billing.payment_attempts USING btree (merchant_id, payment_method_id) WHERE (payment_method_id IS NOT NULL)
   index CREATE UNIQUE INDEX payment_attempts_pkey ON billing.payment_attempts USING btree (merchant_id, id)
@@ -2013,15 +2320,19 @@ table billing.payments
   index CREATE UNIQUE INDEX payments_customer_id_currency_id_key ON billing.payments USING btree (merchant_id, customer_id, currency, id)
   index CREATE UNIQUE INDEX payments_customer_id_id_key ON billing.payments USING btree (merchant_id, customer_id, id)
   index CREATE INDEX payments_destructive_scale_idx ON billing.payments USING btree (merchant_id, customer_id, occurred_at) WHERE ((reversal_kind IS NULL) AND (amount > 0) AND (deleted_at IS NULL))
+  index CREATE INDEX payments_dispute_reversal_receivable_change_at_idx ON billing.payments USING btree (merchant_id, receivable_change_at) WHERE ((reversal_kind = 'dispute_reversal'::text) AND (receivable_change_at IS NOT NULL))
   index CREATE INDEX payments_invoice_id_idx ON billing.payments USING btree (merchant_id, invoice_id) WHERE (invoice_id IS NOT NULL)
   index CREATE INDEX payments_occurred_at_idx ON billing.payments USING btree (occurred_at)
   index CREATE INDEX payments_occurred_at_merchant_idx ON billing.payments USING btree (merchant_id, occurred_at)
+  index CREATE INDEX payments_overpayment_of_idx ON billing.payments USING btree (merchant_id, ((metadata ->> 'overpayment_of'::text))) WHERE ((refund_reason = 'overpayment'::text) AND (deleted_at IS NULL))
   index CREATE INDEX payments_payment_method_id_idx ON billing.payments USING btree (merchant_id, payment_method_id) WHERE (payment_method_id IS NOT NULL)
   index CREATE UNIQUE INDEX payments_pkey ON billing.payments USING btree (merchant_id, id)
   index CREATE INDEX payments_psp_id_idx ON billing.payments USING btree (merchant_id, psp_id) WHERE (psp_id IS NOT NULL)
   index CREATE UNIQUE INDEX payments_psp_id_transaction_id_key ON billing.payments USING btree (merchant_id, psp_id, transaction_id) WHERE ((psp_id IS NOT NULL) AND (deleted_at IS NULL))
+  index CREATE INDEX payments_psp_occurred_at_idx ON billing.payments USING btree (merchant_id, psp_id, occurred_at) WHERE ((psp_id IS NOT NULL) AND (deleted_at IS NULL))
   index CREATE INDEX payments_rail_transaction_id_idx ON billing.payments USING btree (merchant_id, rail, transaction_id)
   index CREATE INDEX payments_refunded_payment_id_idx ON billing.payments USING btree (merchant_id, refunded_payment_id) WHERE (refunded_payment_id IS NOT NULL)
+  index CREATE INDEX payments_reverses_payment_id_idx ON billing.payments USING btree (merchant_id, ((metadata ->> 'reverses_payment_id'::text))) WHERE (reversal_kind = 'dispute_reversal'::text)
   index CREATE INDEX payments_subscription_id_idx ON billing.payments USING btree (merchant_id, subscription_id) WHERE (subscription_id IS NOT NULL)
 
 table billing.price_migrations
@@ -2220,6 +2531,8 @@ table billing.products
   column required_entitlements text[] COLLATE "C" NOT NULL DEFAULT '{}'::text[]
   column entitlements text[] COLLATE "C" NOT NULL DEFAULT '{}'::text[]
   column tax_code text
+  column shipping_profile text
+  column shipping_spec jsonb
   constraint products_credit_grant_check CHECK (((credit_grant IS NULL) OR ((jsonb_typeof(credit_grant) = 'object'::text) AND COALESCE(((credit_grant ->> 'currency'::text) ~ '^[A-Z0-9]{3,12}$'::text), false) AND COALESCE(((((credit_grant ->> 'expires_after_days'::text))::integer >= 1) AND (((credit_grant ->> 'expires_after_days'::text))::integer <= 36500)), false) AND ((COALESCE((((credit_grant ->> 'amount'::text))::bigint > 0), false) AND (NOT COALESCE(((credit_grant ->> 'from_payment'::text))::boolean, false))) OR ((NOT (credit_grant ? 'amount'::text)) AND COALESCE(((credit_grant ->> 'from_payment'::text))::boolean, false))))))
   constraint products_deleted_archived_check CHECK (((deleted_at IS NULL) OR archived))
   constraint products_entitlements_check CHECK (((cardinality(entitlements) <= 10000) AND billing.entitlement_keys_valid(entitlements)))
@@ -2229,6 +2542,8 @@ table billing.products
   constraint products_pkey PRIMARY KEY (merchant_id, id)
   constraint products_required_entitlements_check CHECK (((cardinality(required_entitlements) <= 100) AND (array_position(required_entitlements, NULL::text) IS NULL)))
   constraint products_revision_check CHECK ((revision >= 1))
+  constraint products_shipping_profile_check CHECK (((shipping_profile IS NULL) OR ((btrim(shipping_profile) = shipping_profile) AND ((octet_length(shipping_profile) >= 1) AND (octet_length(shipping_profile) <= 64)))))
+  constraint products_shipping_spec_check CHECK (((shipping_spec IS NULL) OR (jsonb_typeof(shipping_spec) = 'object'::text)))
   constraint products_tax_code_check CHECK (((btrim(tax_code) = tax_code) AND ((octet_length(tax_code) >= 1) AND (octet_length(tax_code) <= 64))))
   constraint products_tier_group_check CHECK (((char_length(tier_group) >= 1) AND (char_length(tier_group) <= 100)))
   index CREATE INDEX products_created_at_id_idx ON billing.products USING btree (merchant_id, created_at DESC, id DESC)
@@ -2275,8 +2590,10 @@ table billing.psp_reads
   constraint psp_reads_reasons_check CHECK (((reasons <> '{}'::text[]) AND (reasons <@ ARRAY['import'::text, 'resolve_schedule'::text, 'requested'::text, 'roster'::text, 'unverified'::text])))
   constraint psp_reads_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE CASCADE
   index CREATE INDEX psp_reads_blocked_by_idx ON billing.psp_reads USING btree (blocked_by, merchant_id, psp_id) WHERE (blocked_by IS NOT NULL)
-  index CREATE INDEX psp_reads_due_idx ON billing.psp_reads USING btree (merchant_id, psp_id, due_at, subscription_id)
   index CREATE UNIQUE INDEX psp_reads_pkey ON billing.psp_reads USING btree (merchant_id, subscription_id)
+  index CREATE INDEX psp_reads_preparatory_due_idx ON billing.psp_reads USING btree (merchant_id, psp_id, due_at) WHERE (reasons <> '{unverified}'::text[])
+  index CREATE INDEX psp_reads_psp_id_idx ON billing.psp_reads USING btree (merchant_id, psp_id)
+  index CREATE INDEX psp_reads_unblocked_due_idx ON billing.psp_reads USING btree (merchant_id, psp_id, due_at, subscription_id) WHERE (blocked_by IS NULL)
   index CREATE INDEX psp_reads_verification_due_idx ON billing.psp_reads USING btree (due_at, merchant_id, psp_id) WHERE (('unverified'::text = ANY (reasons)) AND (blocked_by IS NULL))
 
 table billing.psp_refresh_watermarks
@@ -2446,6 +2763,53 @@ table billing.running_charges
   index CREATE INDEX running_charges_unposted_idx ON billing.running_charges USING btree (merchant_id, customer_id, currency) WHERE (stopped_at IS DISTINCT FROM posted_through_at)
   trigger CREATE TRIGGER immutable_running_charge_facts BEFORE DELETE OR UPDATE ON billing.running_charges FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('stopped_at', 'posted_through_at', 'posted_amount', 'updated_at')
 
+table billing.shipping_rates
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column code text NOT NULL
+  column display_name text NOT NULL
+  column description text
+  column shipping_profile text
+  column currency text NOT NULL
+  column country text NOT NULL
+  column state text
+  column postal_code_prefix text
+  column base_amount bigint NOT NULL
+  column per_extra_unit_amount bigint NOT NULL DEFAULT 0
+  column free_threshold_amount bigint
+  column handling_days_min integer
+  column handling_days_max integer
+  column transit_days_min integer
+  column transit_days_max integer
+  column active boolean NOT NULL DEFAULT true
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint shipping_rates_base_amount_check CHECK ((base_amount >= 0))
+  constraint shipping_rates_check CHECK (((handling_days_min IS NULL) OR (handling_days_max IS NULL) OR (handling_days_min <= handling_days_max)))
+  constraint shipping_rates_check1 CHECK (((transit_days_min IS NULL) OR (transit_days_max IS NULL) OR (transit_days_min <= transit_days_max)))
+  constraint shipping_rates_code_check CHECK (((btrim(code) = code) AND ((octet_length(code) >= 1) AND (octet_length(code) <= 64))))
+  constraint shipping_rates_country_check CHECK (((country = '*'::text) OR (country ~ '^[A-Z]{2}$'::text)))
+  constraint shipping_rates_currency_check CHECK ((currency ~ '^[A-Z]{3}$'::text))
+  constraint shipping_rates_description_check CHECK (((description IS NULL) OR ((btrim(description) = description) AND ((octet_length(description) >= 1) AND (octet_length(description) <= 240)))))
+  constraint shipping_rates_display_name_check CHECK (((btrim(display_name) = display_name) AND ((octet_length(display_name) >= 1) AND (octet_length(display_name) <= 120))))
+  constraint shipping_rates_free_threshold_amount_check CHECK (((free_threshold_amount IS NULL) OR (free_threshold_amount >= 0)))
+  constraint shipping_rates_handling_days_max_check CHECK (((handling_days_max IS NULL) OR (handling_days_max >= 0)))
+  constraint shipping_rates_handling_days_min_check CHECK (((handling_days_min IS NULL) OR (handling_days_min >= 0)))
+  constraint shipping_rates_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint shipping_rates_per_extra_unit_amount_check CHECK ((per_extra_unit_amount >= 0))
+  constraint shipping_rates_pkey PRIMARY KEY (merchant_id, id)
+  constraint shipping_rates_postal_code_prefix_check CHECK (((postal_code_prefix IS NULL) OR ((btrim(postal_code_prefix) = postal_code_prefix) AND ((octet_length(postal_code_prefix) >= 1) AND (octet_length(postal_code_prefix) <= 24)))))
+  constraint shipping_rates_shipping_profile_check CHECK (((shipping_profile IS NULL) OR ((btrim(shipping_profile) = shipping_profile) AND ((octet_length(shipping_profile) >= 1) AND (octet_length(shipping_profile) <= 64)))))
+  constraint shipping_rates_state_check CHECK (((state IS NULL) OR ((btrim(state) = state) AND ((octet_length(state) >= 1) AND (octet_length(state) <= 64)))))
+  constraint shipping_rates_transit_days_max_check CHECK (((transit_days_max IS NULL) OR (transit_days_max >= 0)))
+  constraint shipping_rates_transit_days_min_check CHECK (((transit_days_min IS NULL) OR (transit_days_min >= 0)))
+  index CREATE UNIQUE INDEX shipping_rates_active_scope_key ON billing.shipping_rates USING btree (merchant_id, code, shipping_profile, currency, country, state, postal_code_prefix) NULLS NOT DISTINCT WHERE active
+  index CREATE INDEX shipping_rates_created_idx ON billing.shipping_rates USING btree (merchant_id, created_at DESC, id DESC)
+  index CREATE INDEX shipping_rates_lookup_idx ON billing.shipping_rates USING btree (merchant_id, currency, country, state) WHERE active
+  index CREATE UNIQUE INDEX shipping_rates_pkey ON billing.shipping_rates USING btree (merchant_id, id)
+  trigger CREATE TRIGGER immutable_shipping_rates BEFORE DELETE OR UPDATE ON billing.shipping_rates FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('display_name', 'description', 'active', 'updated_at')
+  trigger CREATE TRIGGER immutable_shipping_rates_truncate BEFORE TRUNCATE ON billing.shipping_rates FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+
 table billing.signal_counts
   column merchant_id uuid
   column signal text NOT NULL
@@ -2534,9 +2898,11 @@ table billing.subscription_changes
   index CREATE UNIQUE INDEX subscription_changes_pkey ON billing.subscription_changes USING btree (merchant_id, id)
   index CREATE UNIQUE INDEX subscription_changes_price_migration_blocked_key ON billing.subscription_changes USING btree (merchant_id, price_migration_id, subscription_id) WHERE (kind = 'price_migration_blocked'::text)
   index CREATE INDEX subscription_changes_price_migration_id_idx ON billing.subscription_changes USING btree (merchant_id, price_migration_id, subscription_id) WHERE (price_migration_id IS NOT NULL)
+  index CREATE INDEX subscription_changes_renewal_missed_due_idx ON billing.subscription_changes USING btree (merchant_id, from_current_period_ends_at, subscription_id) WHERE (kind = 'renewal_missed'::text)
   index CREATE UNIQUE INDEX subscription_changes_renewal_missed_key ON billing.subscription_changes USING btree (merchant_id, subscription_id, from_current_period_ends_at) WHERE (kind = 'renewal_missed'::text)
   index CREATE INDEX subscription_changes_subscription_id_occurred_at_idx ON billing.subscription_changes USING btree (merchant_id, subscription_id, occurred_at, id)
   index CREATE INDEX subscription_changes_terms_idx ON billing.subscription_changes USING btree (merchant_id, subscription_id, to_due_at) WHERE (kind = 'terms'::text)
+  index CREATE INDEX subscription_changes_unverified_status_idx ON billing.subscription_changes USING btree (merchant_id, subscription_id) WHERE ((kind = 'status'::text) AND (to_status = 'unverified'::text))
   trigger CREATE TRIGGER immutable_subscription_changes BEFORE UPDATE ON billing.subscription_changes FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
   trigger CREATE TRIGGER retained_subscription_changes BEFORE DELETE ON billing.subscription_changes FOR EACH ROW EXECUTE FUNCTION billing.guard_retention_delete('occurred_at', '761 days')
 
@@ -3100,68 +3466,6 @@ table billing.wallets
   trigger CREATE TRIGGER guard_wallet BEFORE DELETE OR UPDATE ON billing.wallets FOR EACH ROW EXECUTE FUNCTION billing.guard_wallet()
   trigger CREATE TRIGGER immutable_wallets_truncate BEFORE TRUNCATE ON billing.wallets FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
-table billing.webhook_deliveries
-  column merchant_id uuid NOT NULL
-  column id uuid NOT NULL DEFAULT uuidv7()
-  column endpoint_id uuid NOT NULL
-  column event_id text NOT NULL
-  column event_type text NOT NULL
-  column is_test boolean NOT NULL DEFAULT false
-  column status text NOT NULL DEFAULT 'pending'::text
-  column attempts integer NOT NULL DEFAULT 0
-  column last_status_code integer
-  column last_error_detail text
-  column last_response_excerpt text
-  column last_attempt_at timestamp with time zone
-  column next_retry_at timestamp with time zone
-  column delivered_at timestamp with time zone
-  column created_at timestamp with time zone NOT NULL DEFAULT now()
-  constraint webhook_deliveries_attempts_check CHECK ((attempts >= 0))
-  constraint webhook_deliveries_endpoint_fkey FOREIGN KEY (merchant_id, endpoint_id) REFERENCES billing.webhook_endpoints(merchant_id, id) ON DELETE CASCADE
-  constraint webhook_deliveries_event_id_check CHECK (((btrim(event_id) <> ''::text) AND (char_length(event_id) <= 128)))
-  constraint webhook_deliveries_event_type_check CHECK (((btrim(event_type) <> ''::text) AND (char_length(event_type) <= 128)))
-  constraint webhook_deliveries_last_error_detail_check CHECK (((last_error_detail IS NULL) OR (char_length(last_error_detail) <= 500)))
-  constraint webhook_deliveries_last_response_excerpt_check CHECK (((last_response_excerpt IS NULL) OR (char_length(last_response_excerpt) <= 1024)))
-  constraint webhook_deliveries_last_status_code_check CHECK (((last_status_code IS NULL) OR ((last_status_code >= 100) AND (last_status_code <= 599))))
-  constraint webhook_deliveries_pkey PRIMARY KEY (merchant_id, id)
-  constraint webhook_deliveries_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'succeeded'::text, 'failed'::text])))
-  index CREATE INDEX webhook_deliveries_endpoint_created_idx ON billing.webhook_deliveries USING btree (merchant_id, endpoint_id, created_at DESC, id DESC)
-  index CREATE UNIQUE INDEX webhook_deliveries_pkey ON billing.webhook_deliveries USING btree (merchant_id, id)
-  index CREATE INDEX webhook_deliveries_retention_idx ON billing.webhook_deliveries USING btree (created_at, merchant_id, id)
-
-table billing.webhook_endpoints
-  column merchant_id uuid NOT NULL
-  column id uuid NOT NULL DEFAULT uuidv7()
-  column url text NOT NULL
-  column description text
-  column status text NOT NULL DEFAULT 'enabled'::text
-  column event_types text[] COLLATE "C" NOT NULL
-  column secret_hint text NOT NULL
-  column secret_version integer NOT NULL DEFAULT 1
-  column secret_rotated_at timestamp with time zone
-  column previous_secret_expires_at timestamp with time zone
-  column cursor_position bigint NOT NULL DEFAULT 0
-  column consecutive_failures integer NOT NULL DEFAULT 0
-  column last_delivery_at timestamp with time zone
-  column last_failure_at timestamp with time zone
-  column created_at timestamp with time zone NOT NULL DEFAULT now()
-  column updated_at timestamp with time zone NOT NULL DEFAULT now()
-  column deleted_at timestamp with time zone
-  constraint webhook_endpoints_consecutive_failures_check CHECK ((consecutive_failures >= 0))
-  constraint webhook_endpoints_cursor_position_check CHECK ((cursor_position >= 0))
-  constraint webhook_endpoints_description_check CHECK (((description IS NULL) OR ((btrim(description) <> ''::text) AND (char_length(description) <= 500))))
-  constraint webhook_endpoints_event_types_check CHECK (((COALESCE(array_ndims(event_types), 1) = 1) AND ((cardinality(event_types) >= 1) AND (cardinality(event_types) <= 64)) AND (array_position(event_types, NULL::text) IS NULL) AND (NOT (('*'::text = ANY (event_types)) AND (cardinality(event_types) > 1)))))
-  constraint webhook_endpoints_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
-  constraint webhook_endpoints_pkey PRIMARY KEY (merchant_id, id)
-  constraint webhook_endpoints_rotation_check CHECK (((previous_secret_expires_at IS NULL) OR (secret_rotated_at IS NOT NULL)))
-  constraint webhook_endpoints_secret_hint_check CHECK (((char_length(secret_hint) >= 4) AND (char_length(secret_hint) <= 16)))
-  constraint webhook_endpoints_secret_version_check CHECK ((secret_version >= 1))
-  constraint webhook_endpoints_status_check CHECK ((status = ANY (ARRAY['enabled'::text, 'disabled'::text])))
-  constraint webhook_endpoints_url_check CHECK ((((char_length(url) >= 8) AND (char_length(url) <= 2048)) AND (url ~ '^https?://'::text)))
-  index CREATE INDEX webhook_endpoints_active_idx ON billing.webhook_endpoints USING btree (merchant_id, created_at DESC, id DESC) WHERE (deleted_at IS NULL)
-  index CREATE INDEX webhook_endpoints_enabled_idx ON billing.webhook_endpoints USING btree (merchant_id, id) WHERE ((deleted_at IS NULL) AND (status = 'enabled'::text))
-  index CREATE UNIQUE INDEX webhook_endpoints_pkey ON billing.webhook_endpoints USING btree (merchant_id, id)
-
 table billing.webhook_events
   column merchant_id uuid NOT NULL
   column psp_id uuid
@@ -3351,6 +3655,9 @@ function billing.guard_finalized_invoice_facts()
              OR NEW.finalized_at IS DISTINCT FROM OLD.finalized_at
              OR NEW.currency IS DISTINCT FROM OLD.currency
              OR NEW.discount_amount IS DISTINCT FROM OLD.discount_amount
+             OR NEW.shipping_amount IS DISTINCT FROM OLD.shipping_amount
+             OR NEW.shipping_provider IS DISTINCT FROM OLD.shipping_provider
+             OR NEW.shipping_option IS DISTINCT FROM OLD.shipping_option
              OR NEW.tax_amount IS DISTINCT FROM OLD.tax_amount
              OR NEW.tax_inclusive_amount IS DISTINCT FROM OLD.tax_inclusive_amount
              OR NEW.tax_provider IS DISTINCT FROM OLD.tax_provider
@@ -3699,4 +4006,7 @@ function billing.sync_subscription_items_live_engine()
   $function$
 
 sequence billing.destructive_actions_admission_sequence_seq
+  bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807
+
+sequence billing.mrr_recompute_queue_id_seq
   bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807

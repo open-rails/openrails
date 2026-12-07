@@ -44,7 +44,7 @@ const readSubscriptionImportRecords = `-- name: ReadSubscriptionImportRecords :m
 WITH waiting AS (
     SELECT r.id, r.state FROM billing.import_records r
      WHERE r.merchant_id = $1::uuid AND r.object_id = $2::uuid AND r.kind = 'subscription'
-       AND (r.state IN ('awaiting_read', 'unresolved') OR r.state = 'conflict' AND $3::text = 'canceled')
+       AND (r.state IN ('awaiting_read', 'awaiting_schedule', 'landed', 'unresolved') OR r.state = 'conflict' AND $3::text = 'canceled')
 )
 UPDATE billing.import_records r SET state = 'read', reason = NULL, updated_at = now()
 FROM waiting
@@ -64,8 +64,9 @@ type ReadSubscriptionImportRecordsRow struct {
 }
 
 // The imported record of a subscription a read just settled is read when it
-// awaited that read or an earlier one left it unresolved, or, the
-// subscription ended, when it conflicted.
+// awaited that read, landed without an automatic read (complete legacy
+// canceled rows read on demand), or an earlier read left it unresolved, or,
+// the subscription ended, when it conflicted.
 func (q *Queries) ReadSubscriptionImportRecords(ctx context.Context, arg ReadSubscriptionImportRecordsParams) ([]ReadSubscriptionImportRecordsRow, error) {
 	rows, err := q.db.Query(ctx, readSubscriptionImportRecords, arg.MerchantID, arg.ID, arg.Status)
 	if err != nil {

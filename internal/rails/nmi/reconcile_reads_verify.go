@@ -39,20 +39,36 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 			since = at
 		}
 	}
-	vaults, vaultErr := vaultsOf(ctx, n.db, subs)
+	var vaults map[uuid.UUID]string
+	var vaultErr error
+	if n.vaultLookup != nil {
+		vaults, vaultErr = n.vaultLookup(ctx, subs)
+	} else if n.db != nil {
+		vaults, vaultErr = vaultsOf(ctx, n.db, subs)
+	}
 	if vaultErr != nil {
 		for _, s := range subs {
 			out[s.ID] = &reconcile.PSPRead{Err: vaultErr}
 		}
 		return out, nil
 	}
-	records, err := n.client.ReadSchedules(ctx, ids)
+	records, recordFailed, err := readSchedulesIsolatingXML(ctx, n.client, ids)
 	if err != nil {
-		return nil, fmt.Errorf("nmi recurring report: %w", err)
+		return nil, err
 	}
-	sales, err := n.client.SalesForSchedules(ctx, ids, since)
-	if err != nil {
-		return nil, fmt.Errorf("nmi transaction query: %w", err)
+	healthyIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if recordFailed[id] == nil {
+			healthyIDs = append(healthyIDs, id)
+		}
+	}
+	var sales []nmiint.ScheduleSale
+	var saleFailed map[string]error
+	if len(healthyIDs) > 0 {
+		sales, saleFailed, err = salesForSchedulesIsolatingXML(ctx, n.client, healthyIDs, since)
+		if err != nil {
+			return nil, err
+		}
 	}
 	a := newAttribution(subs, vaults, records)
 	for _, sale := range sales {
@@ -64,6 +80,14 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 		}
 		read := &reconcile.PSPRead{}
 		out[sub.ID] = read
+		if err := recordFailed[sub.RailSubscriptionID]; err != nil {
+			read.Err = err
+			continue
+		}
+		if err := saleFailed[sub.RailSubscriptionID]; err != nil {
+			read.Err = err
+			continue
+		}
 		if read.Err = a.failed[sub.ID]; read.Err != nil {
 			continue
 		}
@@ -109,6 +133,100 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 		read.Snapshot = snap
 	}
 	return out, nil
+}
+
+// readSchedulesIsolatingXML reads recurring records for ids in one batch,
+// bisecting on deterministic *xml.SyntaxError so one corrupt schedule never
+// fails healthy schedules or marks the whole PSP unread.
+func readSchedulesIsolatingXML(ctx context.Context, client *nmiint.NMIClient, ids []string) (map[string]nmiint.ScheduleRecord, map[string]error, error) {
+	records := make(map[string]nmiint.ScheduleRecord, len(ids))
+	failed := map[string]error{}
+	if len(ids) == 0 {
+		return records, failed, nil
+	}
+	queue := [][]string{ids}
+	bisected := false
+	for len(queue) > 0 {
+		chunk := queue[0]
+		queue = queue[1:]
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		got, err := client.ReadSchedules(ctx, chunk)
+		if err != nil {
+			if shouldAbortScheduleRead(ctx, err) {
+				return nil, nil, fmt.Errorf("nmi recurring report: %w", err)
+			}
+			if isXMLSyntaxError(err) {
+				if len(chunk) > 1 {
+					bisected = true
+					mid := len(chunk) / 2
+					queue = append([][]string{chunk[:mid], chunk[mid:]}, queue...)
+					continue
+				}
+				failed[chunk[0]] = fmt.Errorf("nmi recurring report: %w", err)
+				continue
+			}
+			if !bisected {
+				return nil, nil, fmt.Errorf("nmi recurring report: %w", err)
+			}
+			wrapped := fmt.Errorf("nmi recurring report: %w", err)
+			for _, id := range chunk {
+				failed[id] = wrapped
+			}
+			continue
+		}
+		for k, v := range got {
+			records[k] = v
+		}
+	}
+	return records, failed, nil
+}
+
+// salesForSchedulesIsolatingXML reads schedule sales for ids in one batch,
+// bisecting on deterministic *xml.SyntaxError so one corrupt schedule never
+// fails healthy schedules or marks the whole PSP unread.
+func salesForSchedulesIsolatingXML(ctx context.Context, client *nmiint.NMIClient, ids []string, since time.Time) ([]nmiint.ScheduleSale, map[string]error, error) {
+	var sales []nmiint.ScheduleSale
+	failed := map[string]error{}
+	if len(ids) == 0 {
+		return sales, failed, nil
+	}
+	queue := [][]string{ids}
+	bisected := false
+	for len(queue) > 0 {
+		chunk := queue[0]
+		queue = queue[1:]
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		got, err := client.SalesForSchedules(ctx, chunk, since)
+		if err != nil {
+			if shouldAbortScheduleRead(ctx, err) {
+				return nil, nil, fmt.Errorf("nmi transaction query: %w", err)
+			}
+			if isXMLSyntaxError(err) {
+				if len(chunk) > 1 {
+					bisected = true
+					mid := len(chunk) / 2
+					queue = append([][]string{chunk[:mid], chunk[mid:]}, queue...)
+					continue
+				}
+				failed[chunk[0]] = fmt.Errorf("nmi transaction query: %w", err)
+				continue
+			}
+			if !bisected {
+				return nil, nil, fmt.Errorf("nmi transaction query: %w", err)
+			}
+			wrapped := fmt.Errorf("nmi transaction query: %w", err)
+			for _, id := range chunk {
+				failed[id] = wrapped
+			}
+			continue
+		}
+		sales = append(sales, got...)
+	}
+	return sales, failed, nil
 }
 
 // scheduleSales are one schedule's sales since, read by its own id.

@@ -187,39 +187,77 @@ func (s *Service) executeCTE(ctx context.Context, plan *Plan) (*Result, error) {
 	return s.executeInSession(ctx, nil, plan)
 }
 
+var errProjectionStale = errors.New("metrics: mrr projection changed before snapshot")
+
+func (s *Service) catchUpMRR(ctx context.Context, merchantID uuid.UUID, asOf time.Time) bool {
+	if s.db == nil || s.db.DataPool() == nil {
+		return false
+	}
+	ready, err := mrrhistory.CatchUpIfSmall(ctx, s.db.DataPool(), merchantID, asOf, mrrhistory.DefaultInlineCatchUpLimit)
+	if err != nil {
+		return false
+	}
+	return ready
+}
+
 func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
-	if !usesEventStore(plan) && mrrLogExecutions(plan) >= 2 {
+	if !usesEventStore(plan) && needsMRRLog(plan) {
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
 		}
-		var del delinquentSet
-		hasDel := false
-		if needsDelinquent(plan) {
-			del, err = s.delinquent(ctx, plan)
+		useTemps := mrrLogExecutions(plan) >= 2
+		catchUpReady := canUseProjection(plan) && s.catchUpMRR(ctx, mid.UUID(), plan.AsOf)
+		if catchUpReady || useTemps {
+			var del delinquentSet
+			hasDel := false
+			if needsDelinquent(plan) {
+				del, err = s.delinquent(ctx, plan)
+				if err != nil {
+					return nil, err
+				}
+				hasDel = true
+			}
+			reg, hasReg, err := s.preloadRegistry(ctx, plan)
 			if err != nil {
 				return nil, err
 			}
-			hasDel = true
-		}
-		reg, hasReg, err := s.preloadRegistry(ctx, plan)
-		if err != nil {
-			return nil, err
-		}
-		var res *Result
-		err = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			sess := newMRRSession(tx, mid.UUID(), plan.AsOf, del, hasDel, reg, hasReg)
-			var execErr error
-			res, execErr = s.executeInSession(ctx, sess, plan)
-			if execErr != nil {
-				return execErr
+			if catchUpReady {
+				var res *Result
+				err = s.readSnapshotTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					consistent, chkErr := mrrhistory.IsProjectedSnapshotConsistent(ctx, tx, mid.UUID(), plan.AsOf)
+					if chkErr != nil || !consistent {
+						return errProjectionStale
+					}
+					sess := newMRRSession(tx, mid.UUID(), plan.AsOf, del, hasDel, reg, hasReg, true, false)
+					var execErr error
+					res, execErr = s.executeInSession(ctx, sess, plan)
+					return execErr
+				})
+				if err == nil {
+					return res, nil
+				}
+				if !errors.Is(err, errProjectionStale) {
+					return nil, err
+				}
 			}
-			return sess.drop(ctx)
-		})
-		if errors.Is(err, mrrhistory.ErrTempTableUnavailable) {
-			return s.executeCTE(ctx, plan)
+			if useTemps {
+				var res *Result
+				err = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					sess := newMRRSession(tx, mid.UUID(), plan.AsOf, del, hasDel, reg, hasReg, false, true)
+					var execErr error
+					res, execErr = s.executeInSession(ctx, sess, plan)
+					if execErr != nil {
+						return execErr
+					}
+					return sess.drop(ctx)
+				})
+				if errors.Is(err, mrrhistory.ErrTempTableUnavailable) {
+					return s.executeCTE(ctx, plan)
+				}
+				return res, err
+			}
 		}
-		return res, err
 	}
 	return s.executeCTE(ctx, plan)
 }
@@ -487,18 +525,26 @@ type mrrSession struct {
 	hasDel     bool
 	reg        currency.Registry
 	hasReg     bool
+	projected  bool
+	useTemps   bool
 }
 
-func newMRRSession(tx pgx.Tx, merchantID uuid.UUID, asOf time.Time, del delinquentSet, hasDel bool, reg currency.Registry, hasReg bool) *mrrSession {
+func newMRRSession(tx pgx.Tx, merchantID uuid.UUID, asOf time.Time, del delinquentSet, hasDel bool, reg currency.Registry, hasReg bool, projected, useTemps bool) *mrrSession {
+	var temps *mrrhistory.TempTables
+	if useTemps {
+		temps = mrrhistory.NewTempTables(tx, merchantID, asOf)
+	}
 	return &mrrSession{
 		tx:         tx,
 		merchantID: merchantID,
 		asOf:       asOf,
-		temps:      mrrhistory.NewTempTables(tx, merchantID, asOf),
+		temps:      temps,
 		del:        del,
 		hasDel:     hasDel,
 		reg:        reg,
 		hasReg:     hasReg,
+		projected:  projected,
+		useTemps:   useTemps,
 	}
 }
 
@@ -507,6 +553,14 @@ func (m *mrrSession) matches(merchantID uuid.UUID, asOf time.Time) bool {
 }
 
 func (m *mrrSession) wrap(ctx context.Context, st stmt) (stmt, error) {
+	if m.projected && mrrhistory.CanServeLayer2(st.sql) {
+		st.args = append(st.args, m.merchantID)
+		st.sql = mrrhistory.WithLayer2(st.sql, fmt.Sprintf("$%d::uuid", len(st.args)))
+		return st, nil
+	}
+	if !m.useTemps || m.temps == nil {
+		return onLog(st, m.merchantID, m.asOf), nil
+	}
 	refs := mrrhistory.ReferencedTables(st.sql)
 	if len(refs) == 0 {
 		return st, nil
@@ -560,7 +614,7 @@ func (s *Service) runCutInSession(ctx context.Context, sess *mrrSession, plan *P
 		}
 		del = sess.del
 	}
-	stmts, err := compileRaw(plan, mid.UUID(), nil, del)
+	stmts, err := compileRawWithProjection(plan, mid.UUID(), nil, del, sess.projected)
 	if err != nil {
 		return nil, false, err
 	}
@@ -663,6 +717,22 @@ func (s *Service) runCut(ctx context.Context, plan *Plan) ([][]any, bool, error)
 		return rows[:plan.Limit], true, nil
 	}
 	return rows, false, nil
+}
+
+// readSnapshotTx opens a REPEATABLE READ, READ ONLY snapshot transaction with
+// JIT disabled and a 32MB work_mem floor so projected Layer-2/Layer-3 reads
+// (watermark check, queue check, checkpoints, rollups, and multi-tile batches)
+// all observe one consistent MVCC snapshot without torn reads.
+func (s *Service) readSnapshotTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	if s.db == nil || s.db.Pool() == nil {
+		return errProjectionStale
+	}
+	return s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT set_config('jit', 'off', true), CASE WHEN pg_size_bytes(current_setting('work_mem')) < 33554432 THEN set_config('work_mem', '32MB', true) END"); err != nil {
+			return err
+		}
+		return fn(ctx, tx)
+	})
 }
 
 // readTx is the merchant's transaction the plan's statements read in, with

@@ -208,11 +208,11 @@ func (p *catalogProbe) probe(t *testing.T) (int, []string) {
 			require.False(t, gateRefused(status, code), "%s refused its root permission %s: %d %s", route.Key(), pair.Root, status, code)
 			continue
 		}
+		person := credential(p.twin, pair.Root, func() string { return p.rootPerson(t, p.twins[pair.Root]) })
+		others := credential(p.otherRoot, pair.Root, func() string { return p.rootPerson(t, p.others[pair.Root]) })
 		refused(credential(p.lacking, pair.Merchant, func() string {
 			return roleKey(t, p.authorityWorld, roleName("lacks", pair.Merchant), merchantPermissions(pair.Merchant)...)
 		}), billing.CodePermissionRequired, "a key without "+string(pair.Merchant))
-		person := credential(p.twin, pair.Root, func() string { return p.rootPerson(t, p.twins[pair.Root]) })
-		others := credential(p.otherRoot, pair.Root, func() string { return p.rootPerson(t, p.others[pair.Root]) })
 		if route.Auth == httproutes.AuthMerchant {
 			refused(others, billing.CodePermissionRequired, "a person with every root: name but "+string(pair.Root))
 			status, code := probeRoute(t, p.authorityWorld, route, person)
@@ -242,12 +242,6 @@ func TestRoutePermissions(t *testing.T) {
 			"PUT /v1/card-vaults/{key}",
 			"POST /v1/psps",
 			"PATCH /v1/psps/{id}",
-			"POST /v1/webhook-endpoints",
-			"PATCH /v1/webhook-endpoints/{id}",
-			"DELETE /v1/webhook-endpoints/{id}",
-			"POST /v1/webhook-endpoints/{id}/rotate-secret",
-			"POST /v1/webhook-endpoints/{id}/test",
-			"POST /v1/webhook-endpoints/{id}/deliveries/{delivery_id}/replay",
 			"PATCH /v1/configuration",
 		}, unmounted)
 		require.Greater(t, checked, 100, "the catalog's gated routes are mounted and probed")

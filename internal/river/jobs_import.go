@@ -36,9 +36,12 @@ func (PSPImportWorker) NextRetry(job *river.Job[pspimport.JobArgs]) time.Time {
 }
 
 func (w *PSPImportWorker) Work(ctx context.Context, job *river.Job[pspimport.JobArgs]) error {
+	if w.Importer == nil {
+		return river.JobCancel(errors.New("psp import: importer not wired"))
+	}
 	im := w.Importer()
 	if im == nil {
-		return errors.New("psp import: importer not wired")
+		return river.JobCancel(errors.New("psp import: importer not wired"))
 	}
 	mid, id := billing.MerchantID(job.Args.MerchantID), billing.PSPImportID(job.Args.ImportID)
 	err := im.Run(ctx, mid, id, job.Args.Step)

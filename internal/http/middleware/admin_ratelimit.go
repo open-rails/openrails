@@ -32,9 +32,10 @@ import (
 type AdminOperation string
 
 const (
-	AdminOperationExtend     AdminOperation = "extend"
-	AdminOperationOffChannel AdminOperation = "off_channel"
-	AdminOperationGrant      AdminOperation = "grant"
+	AdminOperationExtend           AdminOperation = "extend"
+	AdminOperationOffChannel       AdminOperation = "off_channel"
+	AdminOperationGrant            AdminOperation = "grant"
+	AdminOperationDeploymentConfig AdminOperation = "deployment_config"
 )
 
 const adminLockoutDuration = time.Hour
@@ -55,6 +56,9 @@ var adminRateLimitPolicies = map[AdminOperation][]adminRateLimitWindow{
 	// Grants are counted by item: one full batch a minute.
 	AdminOperationGrant: {
 		{name: "minute", duration: time.Minute, limit: billing.MaxBatchItems},
+	},
+	AdminOperationDeploymentConfig: {
+		{name: "minute", duration: time.Minute, limit: 10},
 	},
 }
 
@@ -147,20 +151,26 @@ func (l *AdminOperationLimiter) AdmitWeighted(r *request.Request, operation Admi
 	if l == nil {
 		return nil
 	}
-	staff, ok := r.Staff()
-	if !ok {
-		return errors.New("no staff member was admitted")
+	if staff, ok := r.Staff(); ok {
+		return l.AdmitStaff(r.Request.Context(), staff, operation, weight, r.RequestID())
 	}
-	return l.AdmitStaff(r.Request.Context(), staff, operation, weight, r.RequestID())
+	if root, ok := billingauth.RootFromContext(r.Request.Context()); ok {
+		return l.admitIdentity(r.Request.Context(), root.Identity, operation, weight, r.RequestID())
+	}
+	return errors.New("no staff or root operator was admitted")
 }
 
 // AdmitStaff is AdmitWeighted for staff the gate admitted outside a
 // request: the in-process host.
 func (l *AdminOperationLimiter) AdmitStaff(ctx context.Context, staff billingauth.Staff, operation AdminOperation, weight int64, requestID string) error {
-	if l == nil || staff.SubjectKind == billingauth.SubjectApplication && billingauth.SelfActing(staff.Identity) {
+	return l.admitIdentity(ctx, staff.Identity, operation, weight, requestID)
+}
+
+func (l *AdminOperationLimiter) admitIdentity(ctx context.Context, ident billingauth.Identity, operation AdminOperation, weight int64, requestID string) error {
+	if l == nil || l.state == nil || ident.SubjectKind == billingauth.SubjectApplication && billingauth.SelfActing(ident) {
 		return nil
 	}
-	userID := adminActorKey(staff.Invoker.Issuer, staff.Invoker.ID)
+	userID := adminActorKey(ident.Invoker.Issuer, ident.Invoker.ID)
 	decision := l.evaluate(ctx, userID, operation, weight)
 	event := AdminRateLimitEvent{
 		UserID:     userID,

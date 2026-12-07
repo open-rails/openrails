@@ -19,6 +19,10 @@ var pspsRoutes = []Route{
 	{Method: GET, Path: "/v1/card-vaults", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListCardVaults",
 		Doc:       "ListCardVaults reads the merchant's declared card vault accounts without secrets.",
 		Responses: []Reply{{200, billing.ListPage[billing.CardVault]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListCustodians)},
+	{Method: GET, Path: "/v1/card-vaults/stats", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListCardVaultStats",
+		Doc: "ListCardVaultStats summarizes active vaulted cards and distinct customers for each merchant card vault, " +
+			"including declared external vaults, the hosted platform vault when registered, and each direct-card PSP's built-in self-scoped vault.",
+		Responses: []Reply{{200, billing.ListPage[billing.CardVaultStats]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListCardVaultStats)},
 	{Method: GET, Path: "/v1/psps", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListPSPs",
 		Doc:   "ListPSPs lists the merchant's PSPs, newest first. Credential values are never returned.",
 		Query: billing.PSPListParams{}, Responses: []Reply{{200, billing.ListPage[billing.PSP]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListPSPs)},
@@ -46,12 +50,15 @@ var pspsRoutes = []Route{
 	{Method: GET, Path: "/v1/psps/{id}", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "GetPSP",
 		Doc:       "GetPSP reads one PSP.",
 		Responses: []Reply{{200, billing.PSP{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetPSP)},
-	// Settings change, credentials rotate and the PSP archives here. Archiving
-	// never calls the provider: a terminated account archives too.
+	// Settings change, credentials rotate and the PSP archives or restores
+	// here. Archiving and restoring never call the provider: a terminated
+	// account archives too, and an archived account restores with
+	// takes_new_payments off so credentials can be updated before routing new
+	// checkouts.
 	{Method: PATCH, Path: "/v1/psps/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdatePSP", When: FeatureMerchantConfigManages,
 		Doc: "UpdatePSP changes a PSP's settings, updates a Solana PSP's treasury wallet address, rotates its credentials " +
-			"(checked with the provider first) or archives it. It needs merchant configuration held in Vault.",
-		Request: billing.UpdatePSPParams{}, Responses: []Reply{{200, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_exists", "psp_last_active", "resource_not_found"), Handler: h(handlers.UpdatePSP)},
+			"(checked with the provider first), or archives/restores it. It needs merchant configuration held in Vault.",
+		Request: billing.UpdatePSPParams{}, Responses: []Reply{{200, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_environment_refused", "psp_exists", "psp_last_active", "resource_not_found"), Handler: h(handlers.UpdatePSP)},
 	// Which PSP a purchase would get, and why. A projection of the
 	// PSP catalog, so it takes the same read.
 	{Method: POST, Path: "/v1/psps/routing-preview", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "PreviewPSPRouting",

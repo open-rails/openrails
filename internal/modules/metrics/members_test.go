@@ -45,3 +45,132 @@ func TestSubscriptionHistorySQL(t *testing.T) {
 		require.Contains(t, s.sql, "WHEN tr.status = 'unverified' THEN 'active'")
 	})
 }
+
+func TestClampedBounds(t *testing.T) {
+	asOf := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+
+	lo, hi := clampedBounds(nil, asOf)
+	require.Nil(t, lo)
+	require.Nil(t, hi)
+
+	t1 := asOf.Add(-48 * time.Hour)
+	t2 := asOf.Add(-24 * time.Hour)
+	t3 := asOf.Add(24 * time.Hour)
+	lo, hi = clampedBounds([]time.Time{t2, t3, t1}, asOf)
+	require.NotNil(t, lo)
+	require.NotNil(t, hi)
+	require.True(t, lo.Equal(t1))
+	require.True(t, hi.Equal(asOf))
+
+	lo, hi = clampedBounds([]time.Time{t3}, asOf)
+	require.True(t, lo.Equal(asOf))
+	require.True(t, hi.Equal(asOf))
+}
+
+func TestCompileMembersFastPathAndSegmentsSQL(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	mid := uuid.New()
+
+	t.Run("plain members uses merged runs fast path and skips delinquency", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			q    *Query
+		}{
+			{
+				name: "kpi",
+				q:    &Query{Measures: []string{"members"}, Range: &QueryRange{Last: "30d"}},
+			},
+			{
+				name: "daily",
+				q:    &Query{Measures: []string{"members"}, By: []string{"time"}, Grain: "day", Range: &QueryRange{Last: "30d"}},
+			},
+			{
+				name: "by_product_id",
+				q:    &Query{Measures: []string{"members"}, By: []string{"time", "product_id"}, Grain: "day", Range: &QueryRange{Last: "30d"}},
+			},
+			{
+				name: "by_product_group",
+				q:    &Query{Measures: []string{"members"}, By: []string{"product_group"}, Range: &QueryRange{Last: "30d"}},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				plan, verr := ValidateAt(tc.q, now)
+				require.Nil(t, verr)
+				require.False(t, needsDelinquent(plan))
+
+				s, err := compileMembers(plan, mid, plan.Measures, delinquentSet{})
+				require.NoError(t, err)
+				require.Contains(t, s.sql, "runs AS MATERIALIZED (")
+				require.NotContains(t, s.sql, "billing.subscriptions")
+				require.NotContains(t, s.sql, "billing.subscription_changes")
+				require.NotContains(t, s.sql, "billing.payment_methods")
+				require.NotContains(t, s.sql, "billing.customers")
+				require.NotContains(t, s.sql, "FROM billing.product_access pa, g")
+				require.Contains(t, s.sql, "x.product_id = ANY(ARRAY(SELECT p.id FROM billing.products p")
+			})
+		}
+	})
+
+	t.Run("members with member_state uses optimized segments SQL and reads delinquency", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			q    *Query
+		}{
+			{
+				name: "dim_member_state",
+				q:    &Query{Measures: []string{"members"}, By: []string{"time", "member_state"}, Grain: "day", Range: &QueryRange{Last: "30d"}},
+			},
+			{
+				name: "filter_member_state",
+				q:    &Query{Measures: []string{"members"}, Filters: map[string][]string{"member_state": {"at_risk"}}, Range: &QueryRange{Last: "30d"}},
+			},
+			{
+				name: "dim_member_state_and_product_group",
+				q:    &Query{Measures: []string{"members"}, By: []string{"member_state", "product_group"}, Range: &QueryRange{Last: "30d"}},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				plan, verr := ValidateAt(tc.q, now)
+				require.Nil(t, verr)
+				require.True(t, needsDelinquent(plan))
+
+				s, err := compileMembers(plan, mid, plan.Measures, delinquentSet{})
+				require.NoError(t, err)
+				require.NotContains(t, s.sql, "CROSS JOIN LATERAL")
+				require.NotContains(t, s.sql, "FROM billing.product_access pa, g")
+				require.Contains(t, s.sql, "m AS MATERIALIZED (")
+				require.Contains(t, s.sql, "w.subscription_id IS NOT NULL")
+				require.Contains(t, s.sql, "s.method IS NOT NULL")
+				require.Contains(t, s.sql, "(SELECT cust.default_payment_method_id FROM billing.customers cust")
+			})
+		}
+	})
+
+	t.Run("net_new_members only needs delinquency when member_state is referenced", func(t *testing.T) {
+		plainPlan, verr := ValidateAt(&Query{
+			Measures: []string{"net_new_members"},
+			By:       []string{"time"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		require.False(t, needsDelinquent(plainPlan))
+		plainStmt, err := compileMemberMoves(plainPlan, mid, plainPlan.Measures, delinquentSet{})
+		require.NoError(t, err)
+		require.Contains(t, plainStmt.sql, "runs AS MATERIALIZED (")
+		require.NotContains(t, plainStmt.sql, "billing.subscriptions")
+
+		statePlan, verr := ValidateAt(&Query{
+			Measures: []string{"net_new_members"},
+			By:       []string{"time", "member_state"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		require.True(t, needsDelinquent(statePlan))
+		stateStmt, err := compileMemberMoves(statePlan, mid, statePlan.Measures, delinquentSet{})
+		require.NoError(t, err)
+		require.Contains(t, stateStmt.sql, "m AS MATERIALIZED (")
+		require.NotContains(t, stateStmt.sql, "CROSS JOIN LATERAL")
+	})
+}

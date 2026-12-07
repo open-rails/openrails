@@ -102,6 +102,7 @@ func allowsPortal(path string) bool {
 	for _, prefix := range []string{
 		"/v1/me/subscriptions",
 		"/v1/me/payment-methods",
+		"/v1/me/addresses",
 		"/v1/me/invoices",
 		"/v1/me/payments",
 		"/v1/me/mandates",
@@ -127,6 +128,14 @@ func allowsCheckout(method, path string) bool {
 	// vaulted payment methods.
 	if path == "/v1/me/payment-methods" || strings.HasPrefix(path, "/v1/me/payment-methods/") {
 		return method == http.MethodGet || method == http.MethodHead || method == http.MethodPost
+	}
+	// Checkout-only sessions may list/read saved addresses and create a new one
+	// during checkout, never edit, delete, or change the default of existing addresses.
+	if path == "/v1/me/addresses" {
+		return method == http.MethodGet || method == http.MethodHead || method == http.MethodPost
+	}
+	if strings.HasPrefix(path, "/v1/me/addresses/") {
+		return method == http.MethodGet || method == http.MethodHead
 	}
 	// Specific invoice operations (/v1/me/invoices/{id}*), not the full
 	// account invoice list (/v1/me/invoices).

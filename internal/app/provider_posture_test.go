@@ -140,7 +140,9 @@ func TestNMIGatewayTestModeAnswersClassify(t *testing.T) {
 		{"documented-answer", http.StatusOK, "<nm_response><test_mode_enabled>true</test_mode_enabled></nm_response>", providerposture.Simulated},
 		{"documented-answer-as-a-document", http.StatusOK, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<nm_response>\n  <test_mode_enabled>true</test_mode_enabled>\n</nm_response>\n", providerposture.Simulated},
 		{"gateway-error-is-a-failed-read", http.StatusOK, "<nm_response><error_response>Temporary error</error_response></nm_response>", providerposture.Unknown},
-		{"rejected-credentials", http.StatusOK, "<nm_response><error_response>Authentication Failed</error_response></nm_response>", providerposture.Unknown},
+		// Owner decision (2026-12-06): rejected credentials return Refused
+		// instead of Unknown so dead keys stop being polled every 5 min forever.
+		{"rejected-credentials", http.StatusOK, "<nm_response><error_response>Authentication Failed</error_response></nm_response>", providerposture.Refused},
 		{"provider-unavailable", http.StatusServiceUnavailable, "", providerposture.Unknown},
 		{"unreadable", http.StatusOK, "<nm_response><test_mode", providerposture.Unknown},
 		// The gateway's own response with an unexpected value: asking again gets the same.

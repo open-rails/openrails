@@ -6,7 +6,11 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
@@ -49,5 +53,18 @@ func TestNewClientEnforcesEndpointPolicyAndNoRedirects(t *testing.T) {
 	_ = resp.Body.Close()
 	if hits.Load() != 1 {
 		t.Fatalf("loopback target hit %d times, want 1", hits.Load())
+	}
+}
+
+func TestPostInvalidConfigReturnsErrInvalidConfig(t *testing.T) {
+	mid := billing.MerchantID(uuid.New())
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+
+	err := post(t.Context(), http.DefaultClient, billing.EventNoticesConfig{
+		URL:     "https://example.com/events",
+		Secrets: billing.NotificationsSecrets{SigningSecret: "not-a-valid-whsec"},
+	}, mid, 1, now)
+	if !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("invalid signing secret: got %v, want ErrInvalidConfig", err)
 	}
 }

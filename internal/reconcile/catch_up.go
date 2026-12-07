@@ -12,8 +12,10 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // catchUpPage is how many subscriptions a catch-up reads at a time.
@@ -71,6 +73,8 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 		switch arming {
 		case PSPArmingUnavailable:
 			return fmt.Errorf("catch-up PSP %s: %w", psp, ErrPSPConfigUnavailable)
+		case PSPDisabled:
+			return nil
 		case PSPUnarmed:
 			return RecordPSPRead(ctx, v.DB, mid.UUID(), psp, now, ErrPSPNotArmed)
 		}
@@ -78,10 +82,17 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 		if err != nil || len(rows) != 1 {
 			return err
 		}
+		if rows[0].StaleSince == nil {
+			return nil
+		}
 		lc := v.lifecycle()
 		reader := v.pspReader(provider, armed, mid.UUID(), psp, false)
-		if reader == nil || rows[0].StaleSince == nil {
-			return nil
+		if reader == nil {
+			fetcher := armed.Fetchers[provider]
+			if fetcher == nil {
+				return nil
+			}
+			return v.catchUpFetcher(ctx, mid, psp, provider, armed, fetcher, rows[0], now)
 		}
 		// Reads the PSP's queue holds due are its gap's first: they are read
 		// now, and their job (a rail with a batch reader) queues the catch-up
@@ -94,6 +105,23 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 				})
 			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("catch-up PSP %s: %w", psp, err)
+			}
+		}
+		// During an initial import whose Phase 1 streaming deferred transaction
+		// reads to bulk history scans, let Phase 2a's hot-window history settle
+		// those live subscriptions and close the stale episode instead of
+		// firing thousands of per-subscription Verify calls here.
+		if isInitialImportStaleEpisode(rows[0]) && !historyCrossedHotWindow(rows[0], now) {
+			if _, ok := rails.As[HistoryProvider](v.Builder.Rails, models.Rail(provider)); ok {
+				hasDeferred, err := v.DB.Gen(ctx).HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp})
+				if err != nil {
+					return fmt.Errorf("catch-up PSP %s: %w", psp, err)
+				}
+				if hasDeferred {
+					return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+						return queuePSPHistory(ctx, v.DB.NewWithPgxTx(tx), mid.UUID(), psp)
+					})
+				}
 			}
 		}
 		episode := *rows[0].StaleSince
@@ -158,13 +186,53 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 		if from != nil {
 			start = *from
 		}
-		return v.completeCatchUp(ctx, mid.UUID(), psp, episode, start, now)
+		return v.completeCatchUp(ctx, mid.UUID(), psp, provider, episode, start, now)
 	})
+}
+
+// catchUpFetcher catches up a rail that arms a RailFetcher without a
+// per-subscription PSPReader (such as Solana) by running one reconcile pass
+// over the stale window and ending the stale episode once the read succeeds.
+func (v *Verifier) catchUpFetcher(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, provider Provider, armed MerchantPullClients, fetcher RailFetcher, row gen.ListPSPFreshnessRow, now time.Time) error {
+	episode := *row.StaleSince
+	from, _ := latestEvidence(row)
+	start := episode
+	if from != nil {
+		start = *from
+	}
+	binding := armed.Coverage[provider].Binding
+	if binding.ID == uuid.Nil {
+		binding = PSPBinding{ID: psp, Rail: string(provider)}
+	}
+	coverage := map[Provider]PSPCoverage{
+		provider: v.Builder.RailCoverage(ctx, mid, binding),
+	}
+	held, enforceArmed := OverwriteHeld(ctx, v.DB, v.Builder.Config, mid.UUID())
+	mutations := &LocalMutationPolicy{Insert: true, Overwrite: held == "" && enforceArmed}
+	eng := NewEngine(v.DB, v.Builder.Config, nil, map[Provider]RailFetcher{provider: fetcher}, v.DeferDelete)
+	eng.Now = func() time.Time { return now }
+	eng.Actor = "psp-catch-up"
+	eng.Log = v.Log
+	if _, err := eng.Run(ctx, RunParams{
+		Mode:        ModeEnforce,
+		Mutations:   mutations,
+		Providers:   []Provider{provider},
+		PSPs:        map[Provider]PSPBinding{provider: binding},
+		PSPCoverage: coverage,
+		Since:       start,
+		Until:       now,
+	}); err != nil {
+		if recErr := RecordPSPRead(ctx, v.DB, mid.UUID(), psp, now, err); recErr != nil {
+			return recErr
+		}
+		return nil
+	}
+	return v.completeCatchUp(ctx, mid.UUID(), psp, provider, episode, start, now)
 }
 
 // completeCatchUp ends the stale episode with what its gap hid, and tells the
 // merchant it recovered when it was told it went stale.
-func (v *Verifier) completeCatchUp(ctx context.Context, mid, psp uuid.UUID, episode, from, through time.Time) error {
+func (v *Verifier) completeCatchUp(ctx context.Context, mid, psp uuid.UUID, provider Provider, episode, from, through time.Time) error {
 	return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := v.DB.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
@@ -192,6 +260,30 @@ func (v *Verifier) completeCatchUp(ctx context.Context, mid, psp uuid.UUID, epis
 		before := PSPFreshnessOf(ended, through)
 		if _, err := q.CompletePSPCatchUp(ctx, gen.CompletePSPCatchUpParams{MerchantID: mid, PspID: psp, StaleSince: episode, Through: through, CatchUp: data}); err != nil {
 			return err
+		}
+		if txdb.RiverProducerBound() {
+			if _, ok := rails.As[TransactionsProvider](v.Builder.Rails, models.Rail(provider)); ok {
+				if _, err := txdb.InsertRiverJob(ctx, PSPTransactionsArgs{MerchantID: mid, PSPID: psp}, nil); err != nil {
+					return err
+				}
+			}
+			if _, ok := rails.As[HistoryProvider](v.Builder.Rails, models.Rail(provider)); ok {
+				incomplete, err := jobargs.IncompleteHistoryMark(ctx, q, mid, psp)
+				if err != nil {
+					return err
+				}
+				if incomplete {
+					if models.Rail(provider) == models.RailCCBill {
+						if _, err := txdb.InsertRiverJob(ctx, CCBillHistoryArgs{MerchantID: mid, PSPID: psp}, nil); err != nil {
+							return err
+						}
+					} else {
+						if _, err := txdb.InsertRiverJob(ctx, PSPHistoryArgs{MerchantID: mid, PSPID: psp}, nil); err != nil {
+							return err
+						}
+					}
+				}
+			}
 		}
 		v.Log.InfoContext(ctx, "known-through: PSP caught up", "psp_id", psp, "from", from, "through", through,
 			"renewed", summary.Renewed, "failed", summary.Failed, "canceled", summary.Canceled, "unconfirmed", summary.Unconfirmed)

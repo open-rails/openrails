@@ -48,7 +48,7 @@ func (c *NMIClient) ProbeCredentials(ctx context.Context) error {
 		XMLName       xml.Name `xml:"nm_response"`
 		ErrorResponse string   `xml:"error_response"`
 	}
-	if err := xml.Unmarshal([]byte(raw), &response); err != nil {
+	if err := unmarshalNMIXML(raw, &response); err != nil {
 		return fmt.Errorf("nmi credential probe: parse response: %w", err)
 	}
 	if strings.TrimSpace(response.ErrorResponse) != "" {

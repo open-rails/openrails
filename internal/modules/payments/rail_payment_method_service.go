@@ -47,9 +47,21 @@ type RailPaymentMethodService struct {
 	// CardVaults routes a card the server received through the durable
 	// nmi_card_vault provider intent; wired at runtime assembly.
 	CardVaults CardVaultExecutor
-	// DirectCard is true when deployment pci_compliance is saq_d.
-	DirectCard bool
-	Log        *slog.Logger
+	// DirectCard is true when deployment pci_compliance is saq_d; DirectCardFn,
+	// when set, reads live deployment configuration.
+	DirectCard   bool
+	DirectCardFn func() bool
+	Log          *slog.Logger
+}
+
+func (s *RailPaymentMethodService) directCardEnabled() bool {
+	if s == nil {
+		return false
+	}
+	if s.DirectCardFn != nil {
+		return s.DirectCardFn()
+	}
+	return s.DirectCard
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
@@ -175,7 +187,7 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 
 	if req.Card != nil {
 		defer req.Card.Zero()
-		if !s.DirectCard {
+		if !s.directCardEnabled() {
 			return nil, ErrDirectCardNotEnabled
 		}
 		if strings.TrimSpace(req.PaymentToken) != "" {

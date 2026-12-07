@@ -63,8 +63,12 @@ func (s *Store) resolveCheckout(ctx context.Context, mid billing.MerchantID, has
 	if row.SavedPaymentMethods == nil || row.Embedded == nil {
 		return PayURL{}, ErrNotFound
 	}
+	var custID billing.CustomerID
+	if row.CustomerID != nil {
+		custID = billing.CustomerID(*row.CustomerID)
+	}
 	return checkExpiry(PayURL{
-		MerchantID: mid, CheckoutSessionID: billing.CheckoutSessionID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
+		MerchantID: mid, CheckoutSessionID: billing.CheckoutSessionID(row.ID), CustomerID: custID,
 		Embedded: *row.Embedded, ExpiresAt: row.ExpiresAt, SuccessURL: row.SuccessUrl, CancelURL: row.CancelUrl,
 		SavedPaymentMethods: *row.SavedPaymentMethods,
 	}, now)

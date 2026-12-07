@@ -72,7 +72,8 @@ function Records() {
   const adminRead = useAdminArea()
   const psps = usePSPs()
   const [params, setParams] = useSearchParams()
-  const status = (params.get("status") ?? "unmatched") as PSPImportRecord["status"]
+  const status = (params.get("status") ??
+    "unmatched") as PSPImportRecord["status"]
   const kind = (params.get("kind") || undefined) as
     PSPImportRecord["kind"] | undefined
   const paging = useUrlCursor(50)
@@ -121,17 +122,26 @@ function Records() {
   return (
     <div className="flex flex-col gap-4">
       <div>
+        <div className="mb-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <Link className="underline" to="/ops/connections">
+            <AdminMessage id="← Connections" />
+          </Link>
+          {imp && (
+            <>
+              <span aria-hidden="true">/</span>
+              <Link
+                className="underline"
+                to={`/data/provider-imports/${imp.id}`}
+              >
+                {text("Import of ")}
+                {pspKey(psps.byId, imp.psp)}
+              </Link>
+            </>
+          )}
+        </div>
         <h1 className="text-xl font-semibold">
           <AdminMessage id="Import records" />
         </h1>
-        <p className="text-sm text-muted-foreground">
-          {imp && (
-            <Link className="underline" to={`/data/provider-imports/${imp.id}`}>
-              {text("Import of ")}
-              {pspKey(psps.byId, imp.psp)}
-            </Link>
-          )}
-        </p>
       </div>
       {newer && <Superseded by={newer} />}
       <div className="flex flex-wrap items-end gap-3">

@@ -79,7 +79,7 @@ SET pay_url_secret_hash = sqlc.arg(secret_hash)::bytea,
     embedded = sqlc.arg(embedded)::boolean,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'open'
+  AND customer_id IS NOT DISTINCT FROM sqlc.narg(customer_id)::uuid AND status = 'open'
   AND payment_status <> 'processing' AND expires_at > sqlc.arg(now)::timestamptz
   AND (origin = 'customer' OR pay_url_secret_hash IS NULL);
 

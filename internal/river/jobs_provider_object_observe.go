@@ -52,17 +52,25 @@ type ProviderObjectObserveWorker struct {
 func (ProviderObjectObserveWorker) Kind() string { return KindProviderObjectObserve }
 
 func (w *ProviderObjectObserveWorker) Work(ctx context.Context, job *river.Job[jobargs.ProviderObjectObserveArgs]) error {
+	if job == nil {
+		return river.JobCancel(errors.New("provider object observe: missing job"))
+	}
 	args := job.Args
 	if args.MerchantID == uuid.Nil || args.PSPID == uuid.Nil || args.Ref == "" || (args.ObjectKind != "product" && args.ObjectKind != "price") {
-		w.Log.WarnContext(ctx, "provider object observe: incomplete identity; dropping job", "kind", args.ObjectKind, "ref", args.Ref)
-		return nil
+		if w.Log != nil {
+			w.Log.WarnContext(ctx, "provider object observe: incomplete identity; canceling job", "kind", args.ObjectKind, "ref", args.Ref)
+		}
+		return river.JobCancel(errors.New("provider object observe: incomplete identity"))
 	}
 	if args.After != 0 && predecessorRunning(ctx, args.After) {
 		return river.JobSnooze(jobargs.WakeDebounce)
 	}
+	if w.Catalogs == nil {
+		return river.JobCancel(errors.New("provider object observe: catalogs not wired"))
+	}
 	catalogs := w.Catalogs()
-	if catalogs == nil || catalogs.Merchants == nil {
-		return errors.New("provider object observe: catalogs not wired")
+	if catalogs == nil || catalogs.Merchants == nil || catalogs.DB == nil {
+		return river.JobCancel(errors.New("provider object observe: catalogs not wired"))
 	}
 	mid := billing.MerchantID(args.MerchantID)
 	return catalogs.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
@@ -70,8 +78,8 @@ func (w *ProviderObjectObserveWorker) Work(ctx context.Context, job *river.Job[j
 		if err != nil {
 			return err
 		}
-		if !found {
-			w.Log.InfoContext(ctx, "provider object observe: PSP no longer declared; dropping job", "psp_id", args.PSPID)
+		if !found || psp.Archived {
+			w.Log.InfoContext(ctx, "provider object observe: PSP archived or no longer declared; dropping job", "psp_id", args.PSPID)
 			return nil
 		}
 		reader, err := catalogs.Reader(ctx, psp)

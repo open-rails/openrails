@@ -117,6 +117,8 @@ type familySpec struct {
 	DimValues map[string][]string
 	// BaseWhere: family-invariant predicate (no params).
 	BaseWhere string
+	// With: optional CTE definitions (without leading WITH); supports @merchant.
+	With string
 	// Calendar: TimeExpr is the UTC midnight of a day (or month) a daily
 	// rollup was kept for. It groups as that date in any zone: there is no
 	// finer time to regroup.
@@ -584,6 +586,7 @@ var families = map[Family]familySpec{
 	// scheduled change its renewal applies.
 	FamRenewalsDue: {
 		Kind:      "flow",
+		With:      renewalsWith,
 		From:      renewalsFrom,
 		TimeExpr:  `d.due_at`,
 		BaseWhere: renewalsWhere,
@@ -601,6 +604,7 @@ var families = map[Family]familySpec{
 	// the three months before the range ride in forecast_rates (runForecast).
 	FamForecast: {
 		Kind:      "flow",
+		With:      renewalsWith,
 		From:      renewalsFrom + "\n\t\tLEFT JOIN forecast_rates rt ON rt.currency = COALESCE(np.currency, pr.currency)",
 		TimeExpr:  `d.due_at`,
 		BaseWhere: renewalsWhere,
@@ -1036,12 +1040,22 @@ var incidentGroup = `CASE WHEN f.type IN (` + quoted([]string{incidents.AccessMi
 	WHEN f.type IN (` + quoted([]string{incidents.BillingDuplicate, incidents.PullSubscriptionDuplicate}) + `) THEN 'duplicate_coverage'
 	ELSE 'other' END`
 
+// merchantIncidentOpsExclusion returns the SQL predicate excluding
+// deployment/ops-audience incident types from merchant-facing incident counts,
+// or empty string if none.
+func merchantIncidentOpsExclusion() string {
+	if ops := incidents.OpsTypes(); len(ops) > 0 {
+		return `f.type NOT IN (` + quoted(ops) + `)`
+	}
+	return ""
+}
+
 // merchantIncidentWhere restricts open-incident counts to merchant-audience
 // incidents open at edge.bucket.
 func merchantIncidentWhere() string {
 	base := `f.created_at <= edge.bucket AND (f.resolved_at IS NULL OR f.resolved_at > edge.bucket)`
-	if ops := incidents.OpsTypes(); len(ops) > 0 {
-		base += ` AND f.type NOT IN (` + quoted(ops) + `)`
+	if excl := merchantIncidentOpsExclusion(); excl != "" {
+		base += ` AND ` + excl
 	}
 	return base
 }
@@ -1092,6 +1106,11 @@ const trailingBase = `(s.subs + COALESCE(SUM(ev.logo_delta) FILTER (WHERE ev.kin
 // renewal off as scheduled.
 const decidedBefore = `COALESCE(ev.decided_at < w.starts_at, false)`
 
+// renewalsWith hoists live price migration moves for the merchant into a single
+// precomputed CTE so renewalsFrom does not re-evaluate MigrationMoveOfS per
+// (item x future_cycle).
+var renewalsWith = `renewal_migration_moves AS MATERIALIZED ` + mrrhistory.MigrationMovesSQL("@merchant")
+
 // renewalsFrom is each renewal still ahead of a live subscription's recurring
 // items: at its period's end and every cycle after it until the range's end
 // (@to), its primary price's cycle as mrrhistory.PriceCycle reads it, d.k
@@ -1110,7 +1129,7 @@ var renewalsFrom = `billing.subscriptions s
 		CROSS JOIN LATERAL (SELECT g.k, CASE WHEN cy.months > 0 THEN ((s.current_period_ends_at AT TIME ZONE 'UTC') + make_interval(months => cy.months * g.k)) AT TIME ZONE 'UTC'
 			ELSE s.current_period_ends_at + make_interval(hours => COALESCE(cy.hours, 0) * g.k) END AS due_at) d
 		LEFT JOIN LATERAL (SELECT si.pending_price_id AS price_id, si.pending_quantity AS quantity, si.pending_remove AS removed WHERE si.pending_effective_at <= d.due_at) sc ON true
-		LEFT JOIN LATERAL ` + mrrhistory.MigrationMoveOfS + ` mv ON si.is_primary AND mv.effective_at <= d.due_at
+		LEFT JOIN renewal_migration_moves mv ON si.is_primary AND mv.subscription_id = s.id AND mv.effective_at <= d.due_at
 		LEFT JOIN billing.prices np ON np.merchant_id = si.merchant_id AND np.id = COALESCE(sc.price_id, mv.price_id)`
 
 // monthSeconds is a month's seconds, 30.4375 days: a forecast's month.

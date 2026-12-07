@@ -29,6 +29,10 @@ type PSPFreshness struct {
 	// first failed read since.
 	LastReadAt   *time.Time `json:"last_read_at"`
 	FailingSince *time.Time `json:"failing_since"`
+	// HistoryKnownFrom is how far back full transaction history has been read
+	// for this PSP (from psp_refresh_watermarks.history); null before history
+	// backfill begins.
+	HistoryKnownFrom *time.Time `json:"history_known_from,omitempty"`
 	// CatchUp is what the last catch-up read found in its gap; null before one.
 	CatchUp *PSPCatchUp `json:"catch_up"`
 	// HasData is a PSP holding subscriptions or payments.

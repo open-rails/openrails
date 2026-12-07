@@ -51,8 +51,6 @@ var merchantOwnedTables = []string{
 	// invoices' billing contacts, and imported roster contact facts.
 	"notifier_contacts",
 	"notice_circuits",
-	"webhook_deliveries",
-	"webhook_endpoints",
 	"customer_sessions",
 	"customer_billing_contacts",
 	"customer_keys",
@@ -127,10 +125,6 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsNotifierContacts(ctx, id)
 	case "notice_circuits":
 		return q.CountMerchantRowsNoticeCircuits(ctx, id)
-	case "webhook_deliveries":
-		return q.CountMerchantRowsWebhookDeliveries(ctx, id)
-	case "webhook_endpoints":
-		return q.CountMerchantRowsWebhookEndpoints(ctx, id)
 	case "customer_sessions":
 		return q.CountMerchantRowsCustomerSessions(ctx, id)
 	case "customer_billing_contacts":
@@ -228,10 +222,6 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsNotifierContacts(ctx, id)
 	case "notice_circuits":
 		return q.PurgeMerchantRowsNoticeCircuits(ctx, id)
-	case "webhook_deliveries":
-		return q.PurgeMerchantRowsWebhookDeliveries(ctx, id)
-	case "webhook_endpoints":
-		return q.PurgeMerchantRowsWebhookEndpoints(ctx, id)
 	case "customer_sessions":
 		return q.PurgeMerchantRowsCustomerSessions(ctx, id)
 	case "customer_billing_contacts":
@@ -267,7 +257,7 @@ func notCaptured(counts map[string]int, secrets int) []string {
 		fmt.Sprintf("CONFIGURATION. %d Vault configuration documents are listed by name; no credential is ever read or written out. "+
 			"A purge deletes them from Vault, and nothing here can recreate them; a file holding the configuration stays the operator's.", secrets),
 		"CATALOG IDENTITY. Default and creator catalog IDs and owner-subject bindings are retained with the tombstoned merchant; product/price purge does not reassign or erase this ownership metadata.",
-		"THE APPEND-ONLY SPINE. wallet_transactions, wallets, wallet_grants, credit_notes, credit_note_lines, tax_rates, invoice_tax_lines, usage_event_corrections, usage_backfill_jobs, receivables' amounts due, " +
+		"THE APPEND-ONLY SPINE. wallet_transactions, wallets, wallet_grants, credit_notes, credit_note_lines, tax_rates, shipping_rates, invoice_tax_lines, usage_event_corrections, usage_backfill_jobs, receivables' amounts due, " +
 			"subscription_changes, the MRR log (mrr_log) and the configuration history (merchant_config_changes) are not purged (the app role holds no DELETE on them) " +
 			"and are not captured here either. After a purge they outlive the control-plane rows " +
 			"they referenced.",
@@ -650,6 +640,9 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 		s.config.Forget(id)
 	}
 	s.changed(id)
+	if err := s.retired(ctx, id); err != nil && s.Log != nil {
+		s.Log.WarnContext(ctx, "merchants: post-purge retirement hook failed", "merchant_id", id.String(), "error", err)
+	}
 	// The event store forgets the merchant's usage; what posted stays. A
 	// deletion the store does not take now is the queued job's to retry.
 	if store != nil {

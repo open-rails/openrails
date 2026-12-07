@@ -2,8 +2,9 @@ package riverjobs
 
 import (
 	"context"
-	"fmt"
+	"errors"
 
+	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
@@ -19,7 +20,10 @@ type MerchantSecretCleanupWorker struct {
 
 func (w MerchantSecretCleanupWorker) Work(ctx context.Context, job *river.Job[merchants.SecretCleanupArgs]) error {
 	if w.Merchants == nil {
-		return fmt.Errorf("merchant secret cleanup is not configured")
+		return river.JobCancel(errors.New("merchant secret cleanup is not configured"))
+	}
+	if job == nil || job.Args.MerchantID == uuid.Nil {
+		return river.JobCancel(errors.New("merchant secret cleanup: merchant_id is required"))
 	}
 	return w.Merchants.CleanupPurgedSecrets(ctx, billing.MerchantID(job.Args.MerchantID), job.Args.RunID)
 }

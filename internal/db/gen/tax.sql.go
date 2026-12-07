@@ -222,6 +222,22 @@ func (q *Queries) CreateTaxRate(ctx context.Context, arg CreateTaxRateParams) (B
 	return i, err
 }
 
+const deleteCheckoutSessionTaxLines = `-- name: DeleteCheckoutSessionTaxLines :exec
+DELETE FROM billing.checkout_session_tax_lines
+WHERE merchant_id = $1::uuid
+  AND checkout_session_id = $2::uuid
+`
+
+type DeleteCheckoutSessionTaxLinesParams struct {
+	MerchantID        uuid.UUID
+	CheckoutSessionID uuid.UUID
+}
+
+func (q *Queries) DeleteCheckoutSessionTaxLines(ctx context.Context, arg DeleteCheckoutSessionTaxLinesParams) error {
+	_, err := q.db.Exec(ctx, deleteCheckoutSessionTaxLines, arg.MerchantID, arg.CheckoutSessionID)
+	return err
+}
+
 const getSubscriptionLastInvoiceTaxAddress = `-- name: GetSubscriptionLastInvoiceTaxAddress :one
 SELECT i.tax_address
 FROM billing.invoices i

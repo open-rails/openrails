@@ -233,14 +233,16 @@ type TaxCalculator interface {
 
 // TaxCalculationRequest is the input passed to TaxCalculator.Calculate.
 type TaxCalculationRequest struct {
-	MerchantID    MerchantID           `json:"merchant_id"`
-	CustomerID    CustomerID           `json:"customer_id"`
-	Currency      catalog.Currency     `json:"currency"`
-	Address       *TaxAddress          `json:"address,omitempty"`
-	CustomerTaxID *TaxID               `json:"customer_tax_id,omitempty"`
-	TaxExempt     TaxExempt            `json:"tax_exempt"`
-	Behavior      TaxBehavior          `json:"behavior"`
-	Lines         []TaxCalculationLine `json:"lines"`
+	MerchantID      MerchantID           `json:"merchant_id"`
+	CustomerID      CustomerID           `json:"customer_id"`
+	Currency        catalog.Currency     `json:"currency"`
+	Address         *TaxAddress          `json:"address,omitempty"`
+	CustomerTaxID   *TaxID               `json:"customer_tax_id,omitempty"`
+	TaxExempt       TaxExempt            `json:"tax_exempt"`
+	Behavior        TaxBehavior          `json:"behavior"`
+	ShippingAmount  catalog.Decimal      `json:"shipping_amount,omitempty"`
+	ShippingTaxCode string               `json:"shipping_tax_code,omitempty"`
+	Lines           []TaxCalculationLine `json:"lines"`
 }
 
 // TaxCalculationLine is one discounted taxable line sent to TaxCalculator.Calculate.
@@ -288,6 +290,7 @@ type TaxCommitRequest struct {
 	Currency           catalog.Currency `json:"currency"`
 	Subtotal           catalog.Decimal  `json:"subtotal"`
 	DiscountAmount     catalog.Decimal  `json:"discount_amount"`
+	ShippingAmount     catalog.Decimal  `json:"shipping_amount,omitempty"`
 	TaxAmount          catalog.Decimal  `json:"tax_amount"`
 	TaxInclusiveAmount catalog.Decimal  `json:"tax_inclusive_amount"`
 	Total              catalog.Decimal  `json:"total"`

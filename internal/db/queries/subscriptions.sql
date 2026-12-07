@@ -432,10 +432,47 @@ LIMIT sqlc.arg(merchant_limit)::int;
 -- any other: the unusable card opens its invoice waiting for one. Most overdue
 -- first, a page after the (due instant, id) cursor: a row the pass left due is
 -- behind the cursor, so it never hides later due work.
+WITH candidates AS MATERIALIZED (
+    SELECT d.subscription_id
+    FROM (
+        SELECT i.subscription_id
+          FROM billing.invoices i
+         WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
+           AND i.status = 'open' AND i.payment_status <> 'processing'
+           AND i.next_collection_attempt_at <= sqlc.arg(now)::timestamptz
+           AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+           AND i.subscription_id IS NOT NULL
+           AND (i.collection_owner = 'nmi_schedule' OR (sqlc.arg(include_engine)::boolean AND i.collection_owner = 'engine'))
+        UNION ALL
+        SELECT s.id AS subscription_id
+          FROM billing.subscriptions s
+         WHERE sqlc.arg(include_engine)::boolean
+           AND s.merchant_id = sqlc.arg(merchant_id)::uuid
+           AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
+           AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
+           AND s.rail = ANY(sqlc.arg(rails)::text[])
+           AND NOT EXISTS (
+                 SELECT 1 FROM billing.invoices i
+                  WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id AND i.origin = 'subscription'
+                    AND i.collection_owner = 'engine' AND i.subscription_bill_kind = 'renewal'
+                    AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+                    AND (i.next_collection_attempt_at IS NOT NULL OR i.dunning_wait IS NOT NULL OR i.collection_method <> 'charge_automatically'))
+        UNION ALL
+        SELECT i.subscription_id
+          FROM billing.invoices i
+         WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
+           AND i.status = 'open' AND i.dunning_ends_at <= sqlc.arg(now)::timestamptz
+           AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+           AND i.subscription_id IS NOT NULL
+           AND (i.collection_owner = 'nmi_schedule' OR (sqlc.arg(include_engine)::boolean AND i.collection_owner = 'engine'))
+    ) d
+    GROUP BY d.subscription_id
+)
 SELECT sqlc.embed(sub), due.at::timestamptz AS due_at
-FROM billing.subscriptions sub
+FROM candidates cand
+JOIN billing.subscriptions sub ON sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.id = cand.subscription_id
 LEFT JOIN LATERAL (
-    SELECT i.next_collection_attempt_at, i.dunning_wait, i.dunning_ends_at, i.collection_method
+    SELECT i.next_collection_attempt_at, i.dunning_wait, i.dunning_ends_at, i.collection_method, i.payment_status
       FROM billing.invoices i
      WHERE i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
        AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = sub.collection_policy
@@ -452,7 +489,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL A
   AND due.at <= sqlc.arg(now)::timestamptz
   AND (
         -- A case's retry or a held renewal's re-send.
-        (c.next_collection_attempt_at IS NOT NULL AND sub.status IN ('active', 'past_due')
+        (c.next_collection_attempt_at IS NOT NULL AND c.payment_status <> 'processing' AND sub.status IN ('active', 'past_due')
          AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                            AND (
                                (p.intent_type IN ('subscription_collection', 'manual_rebill')

@@ -124,6 +124,9 @@ func (s *Service) DeleteUnused(ctx context.Context, mid billing.MerchantID, grou
 		return res, nil
 	}
 	s.changed(mid)
+	if err := s.retired(ctx, mid); err != nil {
+		return res, err
+	}
 	return res, s.deletePermissionGroup(ctx, mid, groupID, deleteGroup)
 }
 

@@ -175,7 +175,7 @@ WHERE merchant_id = $1::uuid
   AND status IS DISTINCT FROM 'pending'
   AND (reversal_kind IS DISTINCT FROM 'chargeback' OR $3::boolean)
   AND cardinality($4::text[]) > 0
-  AND transaction_id <> ALL($4::text[])
+  AND NOT EXISTS (SELECT 1 FROM unnest($4::text[]) AS t(tx) WHERE t.tx = billing.payments.transaction_id)
   AND created_at < $5::timestamptz
   AND ($6::timestamptz IS NULL OR occurred_at >= $6::timestamptz)
   AND ($7::timestamptz IS NULL OR occurred_at <= $7::timestamptz)

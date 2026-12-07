@@ -267,6 +267,9 @@ type AdoptPaymentMethodAction struct {
 	PaymentMethodID uuid.UUID
 	// Card is the rail's record: its last four and expiry are adopted.
 	Card models.Card
+	// FillMissingOnly is true when the stored payment method states no
+	// contradicting last4 or expiry (pure additive hydration of imported cards).
+	FillMissingOnly bool
 }
 
 // GrantAccessAction grants a subscription's product for one window (PS-4

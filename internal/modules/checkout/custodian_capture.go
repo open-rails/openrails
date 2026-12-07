@@ -114,7 +114,7 @@ func (s *Collector) captureAccounts(ctx context.Context, owner billing.MerchantI
 		return merchants.PSPScope{}, merchants.CustodianScope{}, ErrCardCaptureUnavailable
 	}
 	psp, ok, err := svc.PSPScopeByID(ctx, owner, pspID)
-	if err != nil || !ok || psp.CustodianID == nil {
+	if err != nil || !ok || psp.Archived || psp.CustodianID == nil {
 		return merchants.PSPScope{}, merchants.CustodianScope{}, ErrCardCaptureUnavailable
 	}
 	custodian, ok, err := svc.CustodianScopeByID(ctx, owner, *psp.CustodianID)

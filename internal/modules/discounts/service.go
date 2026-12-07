@@ -954,12 +954,15 @@ func RedeemForCheckout(ctx context.Context, q *gen.Queries, row gen.BillingCheck
 	if n > 0 {
 		return nil
 	}
+	if row.CustomerID == nil {
+		return fmt.Errorf("discounts: checkout session %s has no customer_id at redemption", row.ID)
+	}
 	return q.InsertRedeemedCheckoutDiscountRedemption(ctx, gen.InsertRedeemedCheckoutDiscountRedemptionParams{
 		MerchantID:        row.MerchantID,
 		ID:                uuidutil.NewV7(),
 		DiscountID:        *row.DiscountID,
 		DiscountCodeID:    row.DiscountCodeID,
-		CustomerID:        row.CustomerID,
+		CustomerID:        *row.CustomerID,
 		CheckoutSessionID: row.ID,
 		InvoiceID:         invoiceID,
 		SubscriptionID:    subscriptionID,

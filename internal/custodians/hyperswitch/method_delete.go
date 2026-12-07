@@ -60,9 +60,10 @@ func DecodeMethodDelete(in gen.BillingAction) (MethodDeletePayload, error) {
 // uncertainty. Only a later explicit request can repeat it through the
 // mutation gates.
 type MethodDeleteAdapter struct {
-	DB     *db.DB
-	Config *billing.Config
-	Clock  clockwork.Clock
+	DB       *db.DB
+	Config   *billing.Config
+	ConfigFn func() *billing.Config
+	Clock    clockwork.Clock
 }
 
 var _ intents.MethodDeleteAdapter = (*MethodDeleteAdapter)(nil)
@@ -70,6 +71,18 @@ var _ intents.MethodDeleteAdapter = (*MethodDeleteAdapter)(nil)
 // NewMethodDeleteAdapter constructs the HyperSwitch method-delete adapter.
 func NewMethodDeleteAdapter(d *db.DB, cfg *billing.Config, clock clockwork.Clock) *MethodDeleteAdapter {
 	return &MethodDeleteAdapter{DB: d, Config: cfg, Clock: timeutil.FirstClock(clock)}
+}
+
+func (h *MethodDeleteAdapter) effectiveConfig() *billing.Config {
+	if h == nil {
+		return nil
+	}
+	if h.ConfigFn != nil {
+		if cfg := h.ConfigFn(); cfg != nil {
+			return cfg
+		}
+	}
+	return h.Config
 }
 
 func (*MethodDeleteAdapter) Rails() []string { return []string{models.CustodianHyperSwitch} }
@@ -154,7 +167,8 @@ func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, p
 	if err != nil {
 		return operation, err
 	}
-	if pm == nil || pm.CustomerID == uuid.Nil || pm.Custodian != models.CustodianHyperSwitch || pm.CustodianID == uuid.Nil || pm.RailCustomerRef == "" || pm.RailMethodRef == "" || h.Config == nil {
+	cfg := h.effectiveConfig()
+	if pm == nil || pm.CustomerID == uuid.Nil || pm.Custodian != models.CustodianHyperSwitch || pm.CustodianID == uuid.Nil || pm.RailCustomerRef == "" || pm.RailMethodRef == "" || cfg == nil {
 		return operation, payments.ErrPaymentMethodDeleteUnsafe
 	}
 	origin, actor := intents.PaymentMethodDeleteAuthority(ctx, pm.CustomerID)
@@ -219,7 +233,7 @@ func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, p
 		if !ok {
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
-		binding, err := deletionBinding(account, h.Config)
+		binding, err := deletionBinding(account, cfg)
 		if err != nil {
 			return errors.Join(payments.ErrPaymentMethodProviderUnavailable, err)
 		}
@@ -286,7 +300,8 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, in gen.BillingAction)
 	if current.Status != intents.StatusInFlight && current.Status != intents.StatusUnknownNeedsVerify {
 		return intents.Ambiguous("deletion is not claimed")
 	}
-	if h.Config == nil {
+	cfg := h.effectiveConfig()
+	if cfg == nil {
 		return intents.ParkedBeforeEffect("custodian deletion is unavailable")
 	}
 	if err := h.checkRemoval(ctx, current, p); err != nil {
@@ -310,11 +325,11 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, in gen.BillingAction)
 	if err != nil || !ok || row.Environment != p.Environment {
 		return intents.ParkedBeforeEffect("accepted custodian account is unavailable")
 	}
-	binding, err := deletionBinding(row, h.Config)
+	binding, err := deletionBinding(row, cfg)
 	if err != nil || binding != p.Binding {
 		return intents.ParkedBeforeEffect("accepted custodian binding changed")
 	}
-	client, err := Client(ctx, h.Config, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), row)
+	client, err := Client(ctx, cfg, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), row)
 	if err != nil {
 		return intents.ParkedBeforeEffect("accepted custodian credentials are unavailable")
 	}

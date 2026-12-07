@@ -4,7 +4,7 @@ import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { AnalyticsDownIcon, AnalyticsUpIcon } from "@hugeicons/core-free-icons"
+import { ArrowDown02Icon, ArrowUp02Icon } from "@hugeicons/core-free-icons"
 import { Line, LineChart, ReferenceLine, YAxis } from "recharts"
 
 import { ChartContainer } from "#orba/components/ui/chart"
@@ -48,7 +48,7 @@ import {
   useEntrance,
 } from "./shared"
 
-function better(
+export function better(
   registry: Registry,
   measure: string,
   delta: number
@@ -96,7 +96,7 @@ function figureValue(
   )
 }
 
-function Change({
+export function Change({
   change,
   unit,
   currency,
@@ -114,6 +114,7 @@ function Change({
   const { text: adminText } = useAdminUI()
   const units = useUnits()
   const shown = moved(change, unit)
+  const direction = change.amount > 0 ? "up" : "down"
   const line = changeLine(change, unit, currency, units)
   const text = compact ? changeAmount(change, unit, currency, units) : line
   return (
@@ -128,11 +129,13 @@ function Change({
       )}
       title={`${line} ${when}`}
       data-change
+      data-change-direction={shown ? direction : "flat"}
     >
       {shown && (
         <HugeiconsIcon
-          icon={change.amount > 0 ? AnalyticsUpIcon : AnalyticsDownIcon}
-          className="size-3 shrink-0"
+          icon={change.amount > 0 ? ArrowUp02Icon : ArrowDown02Icon}
+          strokeWidth={2}
+          className="size-3.5 shrink-0"
           aria-label={adminText(change.amount > 0 ? "Up" : "Down")}
         />
       )}

@@ -599,7 +599,9 @@ func newRow(s *gen.BillingSubscription, kind string, at time.Time) logRow {
 	return logRow{SubscriptionID: s.ID, CustomerID: s.CustomerID, Kind: kind, OccurredAt: truncate(at)}
 }
 
-// appendRows writes rows, in order, under the transaction's change id.
+// appendRows writes rows, in order, under the transaction's change id, and
+// enqueues every affected customer into billing.mrr_recompute_queue in the
+// same transaction (append-only, no customer-wide lock).
 func appendRows(ctx context.Context, q *gen.Queries, merchant uuid.UUID, rows []logRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -613,6 +615,16 @@ func appendRows(ctx context.Context, q *gen.Queries, merchant uuid.UUID, rows []
 	}
 	if err := q.AppendMRRLog(ctx, gen.AppendMRRLogParams{MerchantID: merchant, Rows: body}); err != nil {
 		return fmt.Errorf("mrr: write facts: %w", err)
+	}
+	customers := make([]uuid.UUID, 0, len(rows))
+	for i := range rows {
+		customers = append(customers, rows[i].CustomerID)
+	}
+	if err := q.EnqueueMRRRecompute(ctx, gen.EnqueueMRRRecomputeParams{
+		MerchantID:  merchant,
+		CustomerIds: sortedUnique(customers),
+	}); err != nil {
+		return fmt.Errorf("mrr: enqueue recompute: %w", err)
 	}
 	return nil
 }

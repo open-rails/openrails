@@ -21,12 +21,14 @@ import (
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/captcha"
+	"github.com/open-rails/openrails/internal/deploymentdocs"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/vaultconn"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/authkit/auth"
 	riverhelpers "github.com/open-rails/helpers/river"
 	redis "github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
@@ -65,7 +67,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
-	"github.com/open-rails/openrails/internal/modules/webhookendpoints"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -74,6 +75,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/signals"
+	"github.com/open-rails/openrails/network"
 )
 
 // Runtime aggregates infrastructure clients and application services.
@@ -192,9 +194,6 @@ type Runtime struct {
 	// WebhookLiveness records what verifying each webhook found about its
 	// source. Nil-safe: recording never fails a webhook.
 	WebhookLiveness *webhooks.Liveness
-	// WebhookEndpoints manages typed outbound webhook endpoints and their
-	// Vault-backed signing secrets.
-	WebhookEndpoints *webhookendpoints.Service
 	// CustomerSessions manages short-lived opaque browser customer sessions
 	// (csess_) stored as SHA-256 hashes in PostgreSQL.
 	CustomerSessions *customersessions.Service
@@ -202,6 +201,14 @@ type Runtime struct {
 	Discounts *discounts.Service
 	// TaxCalculator is the host-supplied external tax engine (Deps.TaxCalculator).
 	TaxCalculator billing.TaxCalculator
+	// ShippingCalculator is the host-supplied external shipping engine (Deps.ShippingCalculator).
+	ShippingCalculator billing.ShippingCalculator
+	// Network is the opt-in deployment-global customer profile service; nil
+	// whenever Config.Network.Enabled is false.
+	Network *network.Service
+	// NetworkAuth authenticates callers on /v1/network/* routes when
+	// Config.Network.Enabled is true; nil when disabled.
+	NetworkAuth auth.Authenticator
 	// CustodianTransports holds optional test HTTP transports for custodian
 	// adapters wired by the composition root.
 	CustodianTransports custodians.Transports
@@ -214,6 +221,10 @@ type Runtime struct {
 	// MerchantConfig is every merchant's configuration, from a file or
 	// Vault, cached in memory.
 	MerchantConfig *merchantdocs.Cache
+	// DeploymentConfig is the deployment's runtime configuration, from Vault
+	// KV v2 merged under config/env pins, hot-reloaded across replicas.
+	DeploymentConfig       *deploymentdocs.Cache
+	deploymentConfigListen sync.Once
 	// hostDeps are the dependencies the host supervises (ReportDependency).
 	hostDepsMu sync.Mutex
 	hostDeps   []hostDependency
@@ -455,6 +466,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 	}
 	if r.MerchantConfig != nil {
 		defer r.MerchantConfig.Close()
+	}
+	if r.DeploymentConfig != nil {
+		defer r.DeploymentConfig.Close()
 	}
 
 	if r.Verifier != nil {

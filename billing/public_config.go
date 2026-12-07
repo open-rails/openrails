@@ -20,6 +20,9 @@ type PublicConfig struct {
 	// Usage is whether the deployment has the event store usage needs:
 	// false answers usage, allowances and admissions with event_store_required.
 	Usage bool `json:"usage"`
+	// PublicURL is the deployment's externally reachable billing base URL
+	// (excluding /v1), or omitted when unset.
+	PublicURL string `json:"public_url,omitempty"`
 }
 
 // CustomerConfig is what a customer's browser needs to know about the
@@ -50,6 +53,12 @@ type PublicMerchant struct {
 	StatementDescriptor *string `json:"statement_descriptor"`
 	// EmbedOrigins are the origins that may frame its embedded payment pages.
 	EmbedOrigins []string `json:"embed_origins"`
+	// NetworkEnabled is true only when deployment network profiles are enabled
+	// and this merchant opts into customer_account_mode = "shared".
+	NetworkEnabled bool `json:"network_enabled,omitempty"`
+	// CustomerAccountMode is "shared" when deployment network profiles are
+	// active for this merchant; omitted for isolated merchants.
+	CustomerAccountMode CustomerAccountMode `json:"customer_account_mode,omitempty"`
 }
 
 // CaptchaConfig is how a browser solves the deployment's captcha: load

@@ -55,14 +55,12 @@ func (r *Runtime) WireRails() {
 		}),
 	)
 
-	var hsDeps hscust.Deps
+	hsDeps := hscust.Deps{ConfigFn: r.EffectiveConfig}
 	if r.Config != nil && r.Config.HyperSwitch != (billing.HyperSwitchConfig{}) {
 		if canonical, err := custodians.CanonicalDeploymentURL(r.Config.HyperSwitch.APIBaseURL); err == nil {
-			hsDeps = hscust.Deps{
-				APIBaseURL: canonical,
-				SDKURL:     r.Config.HyperSwitch.SDKURL,
-				Fixture:    config.HyperSwitchFixture(r.Config),
-			}
+			hsDeps.APIBaseURL = canonical
+			hsDeps.SDKURL = r.Config.HyperSwitch.SDKURL
+			hsDeps.Fixture = config.HyperSwitchFixture(r.Config)
 		}
 	}
 

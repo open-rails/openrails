@@ -72,6 +72,9 @@ func (im *Importer) Pull(ctx context.Context, id billing.PSPImportID, relink boo
 	if !found {
 		return NotReadable(errors.New("the import's PSP is no longer declared"))
 	}
+	if scope.Archived {
+		return NotReadable(errors.New("the import's PSP is archived"))
+	}
 	err = im.pull(ctx, row, scope, relink)
 	if err == nil || !im.rejected(scope.Rail, err) {
 		return err

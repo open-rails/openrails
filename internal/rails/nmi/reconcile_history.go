@@ -65,6 +65,7 @@ func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 			}
 		}
 	}
+	hotCutoff := now.Add(-reconcile.HotHistoryWindow)
 	for range nmiHistoryRunWindows {
 		answered, _, err := reconcile.HistoryMark(ctx, q, merchantID, psp, reconcile.HistoryRows)
 		if err != nil {
@@ -94,7 +95,14 @@ func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 		if err := setMark(reconcile.HistoryCursor, from); err != nil {
 			return 0, err
 		}
+		crossedHotWindow := cursor.After(hotCutoff) && !from.After(hotCutoff)
 		cursor = from
+		if crossedHotWindow {
+			// Yield right after crossing the 60-day hot window so Phase 2a
+			// settles live periods and completes initial catch-up immediately
+			// while Phase 2b resumes deeper backfill on the next run.
+			return time.Second, nil
+		}
 	}
 	return time.Second, nil
 }

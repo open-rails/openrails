@@ -38,6 +38,8 @@ var Periodics = []Periodic{
 	{Args: UsageRollupArgs{}, Every: UsageRollupInterval},
 	// Asynchronous rating of decoupled raw usage telemetry into usage_events.
 	{Args: UsageRatingArgs{}, Every: UsageRatingInterval},
+	// Incremental Layer-2/Layer-3 MRR projection and automatic background backfill.
+	{Args: MRRProjectorArgs{}, Every: MRRProjectorInterval},
 	// Closed allowance windows, folded into their customers' grants.
 	{Args: AllowanceFoldsArgs{}, Every: AllowanceFoldsInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},

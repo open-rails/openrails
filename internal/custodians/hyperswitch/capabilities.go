@@ -43,10 +43,11 @@ func (c *Custodian) clientFor(creds custodians.Credentials) (*hsint.Client, erro
 
 // DeploymentConfig implements custodians.SessionCaptureAdapter.
 func (c *Custodian) DeploymentConfig(environment string) (apiBaseURL, sdkURL string, ok bool) {
-	if c == nil || strings.TrimSpace(c.deps.APIBaseURL) == "" || c.liveFixtureBlocked(environment) {
+	apiBase, sdk, _ := c.liveDeps()
+	if apiBase == "" || c.liveFixtureBlocked(environment) {
 		return "", "", false
 	}
-	return strings.TrimRight(c.deps.APIBaseURL, "/"), c.deps.SDKURL, true
+	return strings.TrimRight(apiBase, "/"), sdk, true
 }
 
 // CheckCaptureContract implements custodians.SessionCaptureAdapter.

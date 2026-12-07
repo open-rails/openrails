@@ -777,8 +777,10 @@ func (h *InitialMembershipIntentHandler) fenceInitialMembership(ctx context.Cont
 			return errors.Join(payments.ErrInstrumentChanged, err)
 		}
 		var deploymentURL string
-		if h.Collector != nil && h.Collector.deps != nil && h.Collector.deps.config != nil {
-			deploymentURL = h.Collector.deps.config.HyperSwitch.APIBaseURL
+		if h.Collector != nil && h.Collector.deps != nil {
+			if cfg := h.Collector.deps.effectiveConfig(); cfg != nil {
+				deploymentURL = cfg.HyperSwitch.APIBaseURL
+			}
 		}
 		var reg *custodians.Registry
 		if h.Collector != nil && h.Collector.deps != nil {

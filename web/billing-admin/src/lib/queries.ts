@@ -19,10 +19,6 @@ import type {
 } from "#orba/lib/api/discount-endpoints"
 import type { CreditNoteFilters } from "#orba/lib/api/credit-note-endpoints"
 import type { TaxRateFilters } from "#orba/lib/api/tax-rate-endpoints"
-import type {
-  WebhookDeliveryFilters,
-  WebhookEndpointFilters,
-} from "#orba/lib/api/webhook-endpoints"
 import {
   type MetricsPage,
   type QueryMetricsParams,
@@ -78,7 +74,6 @@ const buildQueryKeys = (root: () => MerchantRoot) => ({
   invoices: () => [...root(), "invoices"] as const,
   settings: () => [...root(), "settings"] as const,
   taxRates: () => [...root(), "settings", "tax-rates"] as const,
-  webhookEndpoints: () => [...root(), "settings", "webhook-endpoints"] as const,
   ops: () => [...root(), "ops"] as const,
   dashboard: () => [...root(), "dashboard"] as const,
   notifications: () => [...root(), "notifications"] as const,
@@ -119,6 +114,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listPaymentAttempts,
     listPSPs,
     listCardVaults,
+    listCardVaultStats,
     listConnections,
     listRails,
     previewPSPRouting,
@@ -144,8 +140,6 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listCreditNotes,
     getCreditNote,
     listTaxRates,
-    listWebhookEndpoints,
-    listWebhookDeliveries,
   } = api
   // A page's metrics reads asked together go in one batch.
   const metricsBatcher = createMetricsBatcher((params, answer) =>
@@ -662,6 +656,13 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         staleTime: CONFIG_STALE_MS,
         meta: { errorAction: "Load card vaults" },
       }),
+    cardVaultStats: () =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "card-vault-stats"],
+        queryFn: ({ signal }) => listCardVaultStats(signal),
+        refetchInterval: 60_000,
+        meta: { errorAction: "Load card vault stats" },
+      }),
     rails: () =>
       queryOptions({
         queryKey: [...queryKeys.settings(), "rails"],
@@ -821,54 +822,6 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
           listTaxRates(filters, { limit, cursor: cursor || undefined }, signal),
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load tax rates" },
-      }),
-    webhookEndpoints: (
-      filters: WebhookEndpointFilters,
-      limit: number,
-      cursor?: string
-    ) =>
-      queryOptions({
-        queryKey: [
-          ...queryKeys.webhookEndpoints(),
-          "list",
-          filters,
-          limit,
-          cursor,
-        ],
-        queryFn: ({ signal }) =>
-          listWebhookEndpoints(
-            filters,
-            { limit, cursor: cursor || undefined },
-            signal
-          ),
-        placeholderData: keepPreviousData,
-        meta: { errorAction: "Load webhook endpoints" },
-      }),
-    webhookDeliveries: (
-      endpointId: string,
-      filters: WebhookDeliveryFilters,
-      limit: number,
-      cursor?: string
-    ) =>
-      queryOptions({
-        queryKey: [
-          ...queryKeys.webhookEndpoints(),
-          endpointId,
-          "deliveries",
-          filters,
-          limit,
-          cursor,
-        ],
-        queryFn: ({ signal }) =>
-          listWebhookDeliveries(
-            endpointId,
-            filters,
-            { limit, cursor: cursor || undefined },
-            signal
-          ),
-        enabled: Boolean(endpointId),
-        placeholderData: keepPreviousData,
-        meta: { errorAction: "Load webhook deliveries" },
       }),
   }
   return { queryKeys, merchantQueryKeys, adminQueries }

@@ -267,14 +267,18 @@ test("the-team-is-the-merchants-and-server-operators-are-apart", async ({
     ])
   await page.screenshot({ path: info.outputPath("invite-roles.png") })
 
-  // 3. The server's own people are under Server, said plainly.
-  await link("Server operators").click()
-  await expect(page).toHaveURL(/\/admin\/server\/operators/)
-  await expect(
-    page.getByRole("heading", { name: "Server operators" })
-  ).toBeVisible()
+  // 3. No Server clutter sits on the merchant sidebar; deployment operators
+  // live under the top-left Deployment scope switcher.
+  for (const name of ["Server operators", "Add a merchant"])
+    await expect(link(name)).toHaveCount(0)
+  await page.getByRole("button", { name: "Merchant", exact: true }).click()
+  await page.getByRole("menuitem", { name: /Deployment/ }).click()
+  await expect(link("Operators")).toBeVisible()
+  await expect(link("Merchants")).toBeVisible()
+  await link("Operators").click()
+  await expect(page).toHaveURL(/\/admin\/deployment\/operators/)
+  await expect(page.getByRole("heading", { name: "Operators" })).toBeVisible()
   await expect(page.locator(".console-section")).toContainText(
-    "People who run this OpenRails server. They can open every merchant. A merchant's own team is under Team › People."
+    "People who run this OpenRails deployment. They can open every merchant and manage deployment settings. A merchant's own team is under that merchant's Team › People."
   )
-  await expect(link("Add a merchant")).toBeVisible()
 })

@@ -29,6 +29,10 @@ import (
 // fail closed on it — reject the webhook/purchase, never default-allow.
 var ErrRailNotArmed = errors.New("rail is not armed for this merchant")
 
+// ErrPSPArchived reports that the resolved PSP is archived (disabled): it is
+// historical-only and must not make outbound provider calls.
+var ErrPSPArchived = errors.New("PSP is archived")
+
 // Source resolves per-merchant armed rail state at decision time. The merchant
 // is always taken from ctx (merchant.Require) — resolution without a merchant
 // fails closed.
@@ -176,6 +180,9 @@ func (s *MerchantsSource) RailConfig(ctx context.Context, rail, accountID string
 	}
 	if !ok {
 		return nil, fmt.Errorf("rail %s account %q: %w", rail, accountID, ErrRailNotArmed)
+	}
+	if scope.Archived {
+		return nil, fmt.Errorf("rail %s account %q: %w: %w", rail, scope.AccountID, ErrPSPArchived, ErrRailNotArmed)
 	}
 	out := &config.ResolvedPSP{
 		ID:          scope.ID,

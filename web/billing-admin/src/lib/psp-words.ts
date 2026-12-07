@@ -1,6 +1,6 @@
 // A payment account in the merchant's words: its provider and account as the
 // provider names them, its credentials, environment and status.
-import type { PSP } from "@openrails/billing-ui/wire"
+import type { CardVaultStats, PSP } from "@openrails/billing-ui/wire"
 
 export const RAIL_NAMES: Record<string, string> = {
   nmi: "NMI",
@@ -71,6 +71,13 @@ export function pspStatus(psp: PSP): {
   reason?: string
   tone: Tone
 } {
+  if (psp.archived) {
+    return {
+      label: "Archived",
+      reason: "Historical only: reads and writes are paused.",
+      tone: "muted",
+    }
+  }
   switch (psp.status) {
     case "active":
       return { label: "Active", tone: "settled" }
@@ -89,14 +96,12 @@ export function pspStatus(psp: PSP): {
         tone: "held",
       }
     case "draining":
+    case "archived":
       return {
-        label: `Draining (${psp.open_obligations} open)`,
-        reason:
-          "Archived: existing subscriptions, refunds and webhooks still use it.",
+        label: "Archived",
+        reason: "Historical only: reads and writes are paused.",
         tone: "muted",
       }
-    case "archived":
-      return { label: "Archived", tone: "muted" }
   }
   return { label: psp.status, tone: "muted" }
 }
@@ -118,6 +123,45 @@ export const vaultKindLabel = (kind: string) => VAULT_KINDS[kind] ?? kind
 export const selfVaultedLabel = (rail: string) =>
   `Self-vaulted (${railName(rail)})`
 
+// hasBuiltInCardVault reports whether a PSP rail maintains its own built-in
+// self-scoped card vault (NMI and Stripe; never CCBill or Solana).
+export const hasBuiltInCardVault = (psp: Pick<PSP, "rail">): boolean =>
+  psp.rail === "nmi" || psp.rail === "stripe"
+
+// vaultStatsKindLabel names a card vault's type in operational stats tables.
+export const vaultStatsKindLabel = (kind: string, builtIn: boolean): string =>
+  builtIn ? `Built-in (${railName(kind)})` : vaultKindLabel(kind)
+
+// vaultStatsAccountLabel formats the translatable account/gateway prefix and
+// raw identifier for a vault row so callers translate only the static prefix.
+export function vaultStatsAccountLabel(
+  stats: Pick<CardVaultStats, "kind" | "account_id">
+): { prefix: string; value?: string } | null {
+  switch (stats.kind) {
+    case "nmi":
+      return stats.account_id
+        ? { prefix: "Gateway ID", value: stats.account_id }
+        : null
+    case "stripe":
+      return stats.account_id
+        ? { prefix: "Account", value: stats.account_id }
+        : null
+    case "basis_theory":
+      return stats.account_id
+        ? { prefix: "Tenant", value: stats.account_id }
+        : null
+    case "hyperswitch":
+      return stats.account_id
+        ? { prefix: "Merchant", value: stats.account_id }
+        : null
+    case "platform":
+      return { prefix: "Hosted vault" }
+  }
+  return stats.account_id
+    ? { prefix: "Account", value: stats.account_id }
+    : null
+}
+
 // vaultEnvironmentClass maps a PSP environment (live/test/sandbox/mainnet/...)
 // to the custodian environment class (live or test) used by the backend.
 export const vaultEnvironmentClass = (environment: string): "live" | "test" =>
@@ -133,4 +177,18 @@ export function cardStorageLabel(
   if (!custodian) return selfVaultedLabel(rail)
   if (custodian === "platform") return VAULT_KINDS.platform
   return `${VAULT_KINDS[vaultKinds[custodian] ?? ""] ?? "Vault"} · ${custodian}`
+}
+
+export const SOLANA_ONE_TIME_ONLY_HINT =
+  "One-time only · recurring off (no deployment cranker configured)"
+
+// solanaPspCapabilityHint returns a non-alarming capability note for active
+// Solana PSP rows when the deployment has no armed Solana cranker.
+export function solanaPspCapabilityHint(
+  psp: Pick<PSP, "rail" | "archived">,
+  solanaRebillingArmed: boolean | undefined
+): string | undefined {
+  if (psp.rail !== "solana" || psp.archived || solanaRebillingArmed !== false)
+    return undefined
+  return SOLANA_ONE_TIME_ONLY_HINT
 }

@@ -40,7 +40,7 @@ func ParseRecurringReport(raw string) ([]RecurringReportRow, error) {
 		ErrorResponse string               `xml:"error_response"`
 		Subscriptions []RecurringReportRow `xml:"subscription"`
 	}
-	if err := xml.Unmarshal([]byte(raw), &report); err != nil {
+	if err := unmarshalNMIXML(raw, &report); err != nil {
 		return nil, fmt.Errorf("parse recurring report: %w", err)
 	}
 	if msg := strings.TrimSpace(report.ErrorResponse); msg != "" {

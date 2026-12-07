@@ -16,9 +16,10 @@ RETURNING psp_id;
 -- name: ListDuePSPReads :many
 -- The PSP's subscriptions due by now and blocked by nothing: one read answers
 -- every reason, imported says an import queued it, and preparatory that it
--- waits for more than its verification (a full read). A subscription not
--- ended reads before an ended one, a verification never read before an
--- import's, then oldest due first, so what is live is known first.
+-- waits for more than its verification (a full read). Live subscriptions read
+-- before ended ones (a verification never read before an import's, then oldest
+-- due first), and ended subscriptions drain newest-ended first (undated last)
+-- so recent cancellations settle ahead of older historical backfill.
 SELECT r.subscription_id, r.attempts,
     (r.reasons && '{import,resolve_schedule}')::boolean AS imported,
     (r.reasons <> '{unverified}')::boolean AS preparatory
@@ -27,8 +28,32 @@ JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subsc
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = sqlc.arg(psp_id)::uuid AND r.due_at <= sqlc.arg(now)::timestamptz
   AND r.blocked_by IS NULL
 ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL),
-    ('unverified' = ANY(r.reasons) AND r.attempts = 0 AND NOT r.reasons && '{import,resolve_schedule,roster}') DESC, r.due_at, r.subscription_id
+    ('unverified' = ANY(r.reasons) AND r.attempts = 0 AND NOT r.reasons && '{import,resolve_schedule,roster}') DESC,
+    CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN COALESCE(s.ended_at, s.canceled_at) END DESC NULLS LAST,
+    r.due_at,
+    CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN r.subscription_id END DESC NULLS LAST,
+    r.subscription_id
 LIMIT sqlc.arg(row_limit)::int;
+
+-- name: ListDuePSPReadsByRailRefs :many
+-- The PSP's due, unblocked preparatory reads matching the given provider
+-- subscription keys (hitting subscriptions_psp_id_rail_subscription_key_key).
+-- Used by streaming bootstrap readers to settle live subscriptions page-by-page.
+SELECT r.subscription_id, r.attempts,
+    (r.reasons && '{import,resolve_schedule}')::boolean AS imported,
+    (r.reasons <> '{unverified}')::boolean AS preparatory
+FROM billing.subscriptions s
+JOIN billing.psp_reads r ON r.merchant_id = s.merchant_id AND r.subscription_id = s.id
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.psp_id = sqlc.arg(psp_id)::uuid
+  AND s.rail_subscription_key = ANY(sqlc.arg(rail_keys)::text[])
+  AND s.rail_subscription_key IS NOT NULL
+  AND s.deleted_at IS NULL
+  AND r.psp_id = sqlc.arg(psp_id)::uuid
+  AND r.due_at <= sqlc.arg(now)::timestamptz
+  AND r.blocked_by IS NULL
+  AND r.reasons <> '{unverified}'
+ORDER BY r.due_at, r.subscription_id;
 
 -- name: NextPSPReadDue :one
 -- When the PSP's next row is due; no row when none waits but on a cause.
@@ -110,8 +135,8 @@ WHERE u.merchant_id = settled.merchant_id AND u.subscription_id = settled.subscr
   AND settled.reasons <> '{}' AND NOT (u.reasons <@ settled.reasons);
 
 -- name: ListSubscriptionRails :many
--- The named subscriptions' rails and provider ids.
-SELECT id, rail, rail_subscription_id
+-- The named subscriptions' rails, statuses, provider ids, and completeness fields.
+SELECT id, rail, status, rail_subscription_id, started_at, ended_at, price_id
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 ORDER BY id;

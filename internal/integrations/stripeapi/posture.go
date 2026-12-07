@@ -61,6 +61,8 @@ func PostureCheck(transport http.RoundTripper, secretKey, declared string) provi
 			switch {
 			case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 				return providerposture.Refused, fmt.Errorf("stripe refused GET %s (%d): %s", path, resp.StatusCode, refusalReason(resp.Body))
+			case resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests:
+				return providerposture.Refused, fmt.Errorf("stripe posture read %s refused (%d): %s", path, resp.StatusCode, refusalReason(resp.Body))
 			case resp.StatusCode != http.StatusOK:
 				return providerposture.Unknown, fmt.Errorf("stripe posture read %s: http %d", path, resp.StatusCode)
 			}

@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -19,7 +19,7 @@ import (
 type PSPHistoryWorker struct {
 	WorkerDefaults[reconcile.PSPHistoryArgs]
 	Verifier *reconcile.Verifier
-	// Rails tells a held NMI PSP.
+	// Rails tells a held PSP across any rail implementing WriteReadinessChecker.
 	Rails *rails.Registry
 }
 
@@ -29,25 +29,28 @@ func (w *PSPHistoryWorker) Work(ctx context.Context, job *river.Job[reconcile.PS
 	if w.Verifier == nil {
 		return river.JobCancel(errors.New("psp history: verifier not wired"))
 	}
+	if job == nil || job.Args.MerchantID == uuid.Nil || job.Args.PSPID == uuid.Nil {
+		return river.JobCancel(errors.New("psp history: merchant_id and psp_id are required"))
+	}
 	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
-	if checker, ok := rails.As[rails.WriteReadinessChecker](w.Rails, models.RailNMI); ok {
-		var held *psphold.Held
-		if err := w.Verifier.DB.RunInMerchantScope(ctx, mid, "psp history", func(ctx context.Context) error {
-			_, err := checker.CheckArmed(ctx, rails.PSPTarget{MerchantID: mid, ID: psp, Rail: models.RailNMI})
-			held, _ = psphold.As(err)
-			return nil
-		}); err != nil {
-			return err
-		}
-		if held != nil {
-			// The PSP's catch-up reports the hold; this sleeps until a
-			// change of its configuration wakes it.
-			return psphold.Sleep(ctx, job.JobRow)
-		}
+	held, err := pspCredentialsHeld(ctx, w.Verifier, w.Rails, mid, psp, "psp history")
+	if err != nil {
+		return err
+	}
+	if held != nil {
+		// The PSP's catch-up reports the hold; this sleeps until a
+		// change of its configuration wakes it.
+		return psphold.Sleep(ctx, job.JobRow)
 	}
 	wait, err := w.Verifier.ReadHistory(ctx, mid, psp)
-	if err != nil || wait == 0 {
+	if err != nil {
+		if reconcile.IsCredentialsRefused(err) {
+			return river.JobCancel(err)
+		}
 		return err
+	}
+	if wait == 0 {
+		return nil
 	}
 	return river.JobSnooze(wait)
 }

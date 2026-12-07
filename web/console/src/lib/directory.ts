@@ -1,8 +1,15 @@
 import { useEffect, useState } from "react"
 import type { BillingAdminMerchant } from "@openrails/billing-admin"
-import type { MerchantPage } from "../config"
+import type { DeploymentConfigAccess, MerchantPage } from "../config"
 import type { AuthClient } from "@openrails/auth-ui/client"
 import { consoleURL } from "./session"
+
+function normalizeDeploymentAccess(
+  raw: DeploymentConfigAccess | undefined
+): DeploymentConfigAccess {
+  if (raw === "read" || raw === "update") return raw
+  return "none"
+}
 
 export function useMerchantDirectory(auth: AuthClient, subject: string) {
   const [attempt, setAttempt] = useState(0)
@@ -12,6 +19,7 @@ export function useMerchantDirectory(auth: AuthClient, subject: string) {
     attempt: number
     merchants: BillingAdminMerchant[]
     root: boolean
+    deploymentConfig: DeploymentConfigAccess
     error?: Error
   }>()
   useEffect(() => {
@@ -21,6 +29,7 @@ export function useMerchantDirectory(auth: AuthClient, subject: string) {
       const cursors = new Set<string>()
       let cursor: string | null = null
       let root: boolean
+      let deploymentConfig: DeploymentConfigAccess
       do {
         const url = new URL(consoleURL("/merchants"))
         if (cursor) url.searchParams.set("cursor", cursor)
@@ -32,13 +41,21 @@ export function useMerchantDirectory(auth: AuthClient, subject: string) {
         const page = (await response.json()) as MerchantPage
         merchants.push(...page.data)
         root = page.root
+        deploymentConfig = normalizeDeploymentAccess(page.deployment_config)
         cursor = page.next_cursor
         if (cursor && cursors.has(cursor))
           throw new Error("Merchant directory repeated a page.")
         if (cursor) cursors.add(cursor)
       } while (cursor)
       if (!abort.signal.aborted)
-        setResult({ auth, subject, attempt, merchants, root })
+        setResult({
+          auth,
+          subject,
+          attempt,
+          merchants,
+          root,
+          deploymentConfig,
+        })
     }
     void read().catch((error: unknown) => {
       if (!abort.signal.aborted)
@@ -48,6 +65,7 @@ export function useMerchantDirectory(auth: AuthClient, subject: string) {
           attempt,
           merchants: [],
           root: false,
+          deploymentConfig: "none",
           error: error instanceof Error ? error : new Error(String(error)),
         })
     })

@@ -90,6 +90,12 @@ func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 	}
 	rec, err := h.probe(ctx, key, psid)
 	if err != nil {
+		if errors.Is(err, stripeapi.ErrKeyRefused) {
+			if intent.Attempts >= stripeCancelDenialMaxAttempts {
+				return intents.Terminal("stripe read before cancel refused credentials after bounded retries: " + err.Error())
+			}
+			return intents.Retryable("stripe read before cancel refused credentials: " + err.Error())
+		}
 		return intents.Retryable("stripe read before cancel failed: " + err.Error())
 	}
 	if stripeBillingStopped(rec) {
@@ -118,6 +124,10 @@ func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 		return intents.ParkedBeforeEffect(err.Error())
 	}
 	status, code, msg, err := h.write(ctx, key, method, psid, form, intent.IdempotencyKey+":"+op)
+	return h.classifyCancelWrite(ctx, intent, key, psid, op, status, code, msg, err)
+}
+
+func (h *StripeCancelAdapter) classifyCancelWrite(ctx context.Context, intent gen.BillingAction, key, psid, op string, status int, code, msg string, err error) intents.Outcome {
 	switch {
 	case errors.Is(err, stripeapi.ErrProviderReadOnly):
 		return intents.ParkedBeforeEffect("stripe provider writes blocked (readonly write posture)")
@@ -126,8 +136,8 @@ func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 	case err != nil:
 		return intents.Ambiguous("stripe cancel outcome unknown: " + err.Error())
 	case status < 300 || status == http.StatusNotFound && code == "resource_missing":
-		// Any other 404 (a misrouted write) falls to intents.Ambiguous: the
-		// verifier's read decides.
+		// Any other 404 (a misrouted write) falls to permanent 4xx below and
+		// re-probes before failing terminally.
 		return h.stopped(ctx, intent, psid, map[string]any{"rail_subscription_id": psid, "action": op})
 	case status == http.StatusTooManyRequests:
 		return intents.Retryable("stripe rate limited: " + msg)
@@ -136,8 +146,22 @@ func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 			return intents.Terminal(fmt.Sprintf("stripe refused the cancel after bounded retries (%d): %s", status, msg))
 		}
 		return intents.Retryable(fmt.Sprintf("stripe refused the cancel (%d): %s", status, msg))
+	case status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusConflict:
+		// A deterministic 4xx refusal (400/404/422) may reflect a concurrent
+		// cancel; re-read once to settle if stopped. If the re-read itself
+		// fails, stay Ambiguous so the verifier resolves it; only fail
+		// terminally once confirmed still billing. HTTP 409 Conflict
+		// (idempotency_key_in_use) stays Ambiguous via default.
+		rec, perr := h.probe(ctx, key, psid)
+		if perr != nil {
+			return intents.Ambiguous(fmt.Sprintf("stripe cancel answered %d; status check failed: %v", status, perr))
+		}
+		if stripeBillingStopped(rec) {
+			return h.stopped(ctx, intent, psid, stripeCancelEvidence(psid, rec, false))
+		}
+		return intents.Terminal(fmt.Sprintf("stripe refused the cancel (%d): %s", status, msg))
 	default:
-		// A 5xx may have applied; another 4xx may mean already canceled.
+		// A 5xx, 408, or 409 may have applied; the verifier's read decides.
 		return intents.Ambiguous(fmt.Sprintf("stripe cancel answered %d: %s", status, msg))
 	}
 }

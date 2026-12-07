@@ -17,19 +17,21 @@ import {
 } from "./appearance"
 import type { BillingClient } from "./client/client"
 import { BillingError, isBillingError } from "./client/errors"
-import type {
-  Invoice,
-  CheckoutSession,
-  PaymentIntent,
-  PaymentInput,
-  PaymentMethod,
-  PortalFailureSurface,
+import {
+  checkoutSessionSchema,
+  type Invoice,
+  type CheckoutSession,
+  type PaymentIntent,
+  type PaymentInput,
+  type PaymentMethod,
+  type PortalFailureSurface,
 } from "./client/types"
 import { PayButton, TrustLine } from "./components/pay-button"
 import { Button } from "./components/ui/button"
 import { cardText } from "./account/format"
 import { SolanaBody } from "./components/qr"
 import { SavedMethods, NEW_CARD_VALUE } from "./components/saved-methods"
+import { ShippingPicker } from "./components/shipping-picker"
 import { LoadingSkeleton } from "./components/states"
 import {
   StripeCardEntry,
@@ -239,6 +241,7 @@ function CollectionPayment<T extends Payable>({
   const [pspID, setPspID] = React.useState<string>()
   const [error, setError] = React.useState<string>()
   const [busy, setBusy] = React.useState(false)
+  const [shippingBusy, setShippingBusy] = React.useState(false)
   const [pendingSaved, setPendingSaved] = React.useState<string>()
   const [walletShown, setWalletShown] = React.useState(false)
   const [keepDefault, setKeepDefault] = React.useState(false)
@@ -540,6 +543,7 @@ function CollectionPayment<T extends Payable>({
   ): Promise<boolean> => {
     if (
       busy ||
+      shippingBusy ||
       !collectible ||
       (pendingSaved && !preserveUnconfirmed)
     )
@@ -558,6 +562,20 @@ function CollectionPayment<T extends Payable>({
           ...(keepDefault ? { keepDefault } : {}),
         })
       } catch (cause) {
+        if (isBillingError(cause) && cause.code === "total_changed") {
+          const refreshed = cause.checkoutSession
+            ? checkoutSessionSchema.safeParse(cause.checkoutSession)
+            : undefined
+          if (refreshed?.success) {
+            setPayable(refreshed.data as T)
+          } else {
+            const current = await commands.read(client, payable.id).catch(() => undefined)
+            if (current) setPayable(current)
+          }
+          setError(message(cause))
+          setKey(crypto.randomUUID())
+          return false
+        }
         if (isBillingError(cause) && !unanswered(cause)) {
           // Refused before any attempt: corrected, it is a new payment.
           setError(message(cause))
@@ -645,6 +663,22 @@ function CollectionPayment<T extends Payable>({
     (payable.status === "open" ||
       (payable.status === "uncollectible" && !!usage)) &&
     payable.payment.status === "requires_payment_method"
+  const checkoutSession =
+    "invoice_id" in payable ? (payable as CheckoutSession) : undefined
+  const showsShippingPicker =
+    !!checkoutSession &&
+    open &&
+    (checkoutSession.collect_shipping === true ||
+      (checkoutSession.shipping_options?.length ?? 0) > 0)
+  const hasShippingSummary =
+    payable.shipping_option != null ||
+    (payable.shipping_amount !== undefined &&
+      payable.shipping_amount !== "" &&
+      !isZeroDecimal(payable.shipping_amount))
+  const hasTaxSummary =
+    payable.tax_amount !== undefined &&
+    payable.tax_amount !== "" &&
+    !isZeroDecimal(payable.tax_amount)
 
   return (
     <div
@@ -667,6 +701,29 @@ function CollectionPayment<T extends Payable>({
             </span>
           </div>
         ))}
+        {hasShippingSummary ? (
+          <div className="flex items-start justify-between gap-4 py-1.5 text-[13.5px] text-muted-foreground">
+            <span>
+              Shipping
+              {payable.shipping_option?.display_name
+                ? ` (${payable.shipping_option.display_name})`
+                : ""}
+            </span>
+            <span className="whitespace-nowrap tabular-nums">
+              {payable.shipping_amount && !isZeroDecimal(payable.shipping_amount)
+                ? money(payable.shipping_amount)
+                : "Free"}
+            </span>
+          </div>
+        ) : null}
+        {hasTaxSummary ? (
+          <div className="flex items-start justify-between gap-4 py-1.5 text-[13.5px] text-muted-foreground">
+            <span>Tax</span>
+            <span className="whitespace-nowrap tabular-nums">
+              {money(payable.tax_amount!)}
+            </span>
+          </div>
+        ) : null}
         <div className="flex items-start justify-between gap-4 border-t border-border pt-3 text-[13.5px] font-semibold">
           <span>Total</span>
           <span className="whitespace-nowrap tabular-nums">
@@ -682,6 +739,21 @@ function CollectionPayment<T extends Payable>({
           </div>
         )}
       </div>
+
+      {showsShippingPicker && checkoutSession ? (
+        <ShippingPicker
+          client={client}
+          session={checkoutSession}
+          formatMoney={money}
+          disabled={busy}
+          onBusyChange={setShippingBusy}
+          onUpdated={(updated) => {
+            setPayable(updated as T)
+            setError(undefined)
+            setKey(crypto.randomUUID())
+          }}
+        />
+      ) : null}
 
       {awaitingWallet ? (
         <SolanaBody

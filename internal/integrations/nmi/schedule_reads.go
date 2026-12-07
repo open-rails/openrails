@@ -72,7 +72,7 @@ func (c *NMIClient) ReadSchedules(ctx context.Context, ids []string) (map[string
 			NextChargeDate string `xml:"next_charge_date"`
 		} `xml:"subscription"`
 	}
-	if err := xml.Unmarshal([]byte(raw), &report); err != nil {
+	if err := unmarshalNMIXML(raw, &report); err != nil {
 		return nil, fmt.Errorf("parse recurring report: %w", err)
 	}
 	if msg := strings.TrimSpace(report.ErrorResponse); msg != "" {

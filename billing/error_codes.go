@@ -66,6 +66,7 @@ const (
 	CodeCheckoutSessionNotPayable   ErrorCode = "checkout_session_not_payable"
 	CodeCheckoutSessionNotExpirable ErrorCode = "checkout_session_not_expirable"
 	CodeCheckoutSessionNotDraft     ErrorCode = "checkout_session_not_draft"
+	CodeCheckoutSessionNotEditable  ErrorCode = "checkout_session_not_editable"
 	CodeInvoiceActionNotAllowed     ErrorCode = "invoice_action_not_allowed"
 	CodePaymentOptionUnavailable    ErrorCode = "payment_option_unavailable"
 	// Payments recorded outside OpenRails.
@@ -85,6 +86,22 @@ const (
 	CodeTaxAddressRequired   ErrorCode = "tax_address_required"
 	CodeTaxCalculationFailed ErrorCode = "tax_calculation_failed"
 	CodeTaxRateConflict      ErrorCode = "tax_rate_conflict"
+	// Customer saved addresses.
+	CodeAddressNotFound      ErrorCode = "address_not_found"
+	CodeAddressLimitExceeded ErrorCode = "address_limit_exceeded"
+	// Shipping calculation and manual shipping rates.
+	CodeShippingAddressRequired   ErrorCode = "shipping_address_required"
+	CodeShippingOptionRequired    ErrorCode = "shipping_option_required"
+	CodeShippingOptionUnavailable ErrorCode = "shipping_option_unavailable"
+	CodeShippingNotConfigured     ErrorCode = "shipping_not_configured"
+	CodeShippingCalculationFailed ErrorCode = "shipping_calculation_failed"
+	CodeShippingRateConflict      ErrorCode = "shipping_rate_conflict"
+	// Opt-in deployment-global network profiles ("Shop Pay" model).
+	CodeNetworkCheckoutNotEnabled ErrorCode = "network_checkout_not_enabled"
+	CodeNetworkProfileUnclaimed   ErrorCode = "network_profile_unclaimed"
+	CodeNetworkProfileDeleting    ErrorCode = "network_profile_deleting"
+	CodeNetworkTermsRequired      ErrorCode = "network_terms_required"
+	CodeNetworkVaultUnavailable   ErrorCode = "network_vault_unavailable"
 )
 
 // Refusals of buying a product again while a canceled subscription to it is
@@ -295,23 +312,23 @@ const (
 	CodeIncidentNotActionable ErrorCode = "incident_not_actionable"
 	// CodePersonRequired: only a person acting in person, or the in-process
 	// host, takes this action; an API key or service token does not.
-	CodePersonRequired              ErrorCode = "person_required"
-	CodeIncidentActionFailed        ErrorCode = "incident_action_failed"
-	CodePSPExists                   ErrorCode = "psp_exists"
-	CodePSPKeyTaken                 ErrorCode = "psp_key_taken"
-	CodePSPCredentialsRejected      ErrorCode = "psp_credentials_rejected"
-	CodePSPEnvironmentRefused       ErrorCode = "psp_environment_refused"
-	CodePSPLastActive               ErrorCode = "psp_last_active"
-	CodePSPClaimRequiresProof       ErrorCode = "psp_claim_requires_proof"
-	CodeInvalidPSPReference         ErrorCode = "invalid_psp_reference"
-	CodeMerchantConfigReadOnly      ErrorCode = "merchant_config_read_only"
-	CodePlatformVaultUnavailable    ErrorCode = "platform_vault_unavailable"
-	CodePlatformVaultMixedClass     ErrorCode = "platform_vault_mixed_class"
-	CodeWebhookInvalid              ErrorCode = "webhook_invalid"
-	CodeWebhookAccountMismatch      ErrorCode = "webhook_account_mismatch"
-	CodeWebhookEndpointLimitReached ErrorCode = "webhook_endpoint_limit_reached"
-	CodeMetricsQueryInvalid         ErrorCode = "metrics_query_invalid"
-	CodeDashboardInvalid            ErrorCode = "dashboard_invalid"
+	CodePersonRequired           ErrorCode = "person_required"
+	CodeIncidentActionFailed     ErrorCode = "incident_action_failed"
+	CodePSPExists                ErrorCode = "psp_exists"
+	CodePSPKeyTaken              ErrorCode = "psp_key_taken"
+	CodePSPCredentialsRejected   ErrorCode = "psp_credentials_rejected"
+	CodePSPEnvironmentRefused    ErrorCode = "psp_environment_refused"
+	CodePSPLastActive            ErrorCode = "psp_last_active"
+	CodePSPClaimRequiresProof    ErrorCode = "psp_claim_requires_proof"
+	CodeInvalidPSPReference      ErrorCode = "invalid_psp_reference"
+	CodeMerchantConfigReadOnly   ErrorCode = "merchant_config_read_only"
+	CodeConfigFieldLocked        ErrorCode = "config_field_locked"
+	CodeDeploymentConfigReadOnly ErrorCode = "deployment_config_read_only"
+	CodePlatformVaultUnavailable ErrorCode = "platform_vault_unavailable"
+	CodePlatformVaultMixedClass  ErrorCode = "platform_vault_mixed_class"
+	CodeWebhookAccountMismatch   ErrorCode = "webhook_account_mismatch"
+	CodeMetricsQueryInvalid      ErrorCode = "metrics_query_invalid"
+	CodeDashboardInvalid         ErrorCode = "dashboard_invalid"
 )
 
 // Billing import and archive codes.
@@ -442,6 +459,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeCheckoutSessionNotPayable, 409, invalid, "The checkout is complete or expired, or a draft, which is paid once frozen."},
 	{CodeCheckoutSessionNotExpirable, 409, invalid, "The checkout is complete or a draft (deleted, not expired), or its payment is processing."},
 	{CodeCheckoutSessionNotDraft, 409, invalid, "The checkout session is no longer a draft: it froze when its customer started to pay."},
+	{CodeCheckoutSessionNotEditable, 409, invalid, "The checkout session can no longer be edited in its current state."},
 	{CodeInvoiceActionNotAllowed, 409, invalid, "The invoice's origin or status does not allow this action."},
 	{CodePaymentOptionUnavailable, 422, invalid, "No PSP that can take the invoice's lines accepts this payment."},
 	{CodeInvoiceHasRecurringLine, 409, invalid, "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid."},
@@ -542,11 +560,11 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePSPProbeLimited, 429, limit, "The provider refused this login twice within the hour, or it is being checked, and it locks out repeated failed logins; Retry-After says when it may be checked again."},
 	{CodeInvalidPSPReference, 400, invalid, "The PSP reference is invalid."},
 	{CodeMerchantConfigReadOnly, 409, invalid, "The merchant's configuration is read from a file; change the file."},
+	{CodeConfigFieldLocked, 409, invalid, "One or more requested deployment configuration fields are locked by a higher-precedence source (config file, secret file, or environment variable); metadata.locked_fields lists them."},
+	{CodeDeploymentConfigReadOnly, 405, invalid, "Deployment configuration is read-only because Vault KV v2 is not configured for this deployment."},
 	{CodePlatformVaultUnavailable, 409, invalid, "The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared card vault."},
 	{CodePlatformVaultMixedClass, 409, invalid, "PSPs storing cards in the hosted vault mix live and test; the merchant's hosted vault holds one money class."},
-	{CodeWebhookInvalid, 400, invalid, "The outbound webhook is invalid."},
 	{CodeWebhookAccountMismatch, 400, invalid, "The webhook's account does not match its payload."},
-	{CodeWebhookEndpointLimitReached, 409, invalid, "The merchant has reached the maximum number of active webhook endpoints."},
 	{CodeMetricsQueryInvalid, 400, invalid, "The metrics query is invalid; metadata.errors lists why."},
 	{CodeDashboardInvalid, 400, invalid, "The dashboard is invalid; metadata.errors lists why."},
 
@@ -576,6 +594,25 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeTaxAddressRequired, 400, invalid, "A tax address is required by the merchant's tax settings before pricing or freezing this checkout."},
 	{CodeTaxCalculationFailed, 503, fault, "External tax calculation failed and the merchant's tax fallback policy is fail_closed."},
 	{CodeTaxRateConflict, 409, invalid, "An active manual tax rate already exists for this country, state, postal code prefix, and tax type."},
+
+	// Customer saved addresses.
+	{CodeAddressNotFound, 404, invalid, "No saved address with that id exists for this customer."},
+	{CodeAddressLimitExceeded, 409, invalid, "The customer has reached the maximum number of saved addresses."},
+
+	// Shipping calculation and manual shipping rates.
+	{CodeShippingAddressRequired, 400, invalid, "A shipping address is required before calculating shipping for physical items."},
+	{CodeShippingOptionRequired, 400, invalid, "A shipping option must be selected before freezing or paying for physical items."},
+	{CodeShippingOptionUnavailable, 422, invalid, "No matching shipping option is available for this destination or selection."},
+	{CodeShippingNotConfigured, 400, invalid, "The merchant's shipping mode is none, so products requiring shipping cannot be priced."},
+	{CodeShippingCalculationFailed, 503, fault, "External shipping calculation failed and the merchant's shipping fallback policy is fail_closed."},
+	{CodeShippingRateConflict, 409, invalid, "An active manual shipping rate already exists for this code, shipping profile, currency, country, state, and postal code prefix."},
+
+	// Opt-in deployment-global network profiles ("Shop Pay" model).
+	{CodeNetworkCheckoutNotEnabled, 403, authz, "The merchant has not opted into shared customer accounts (customer_account_mode = shared) for network checkout."},
+	{CodeNetworkProfileUnclaimed, 403, authz, "This network operation requires a claimed profile with a verified subject."},
+	{CodeNetworkProfileDeleting, 409, invalid, "The network profile is currently being deleted."},
+	{CodeNetworkTermsRequired, 403, authz, "The actor must accept the required network terms version before continuing."},
+	{CodeNetworkVaultUnavailable, 503, fault, "Network card vault operations require a configured VaultProvider."},
 
 	// Customer links (openrails.app).
 }

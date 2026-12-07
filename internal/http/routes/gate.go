@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/requestauth"
 )
 
 // The route gate builds every gate from the mount's Authenticator, which only
@@ -674,6 +675,27 @@ func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Mid
 				refuseCode(r, route, a, billing.CodeInvokerScopedPrincipal, "")
 				return
 			}
+			if e.payURL {
+				// A pay URL acts as its payable's customer. Pre-login merchant
+				// checkout sessions have no customer yet (c.Subject == "") and
+				// may still be read or updated with shipping details via their
+				// PayURL capability until a customer is bound before payment.
+				var id billing.CustomerID
+				if c.Subject != "" {
+					parsed, err := billing.ParseCustomerID(c.Subject)
+					if err != nil || parsed.IsZero() || parsed.String() != c.Subject {
+						refuseCode(r, route, a, billing.CodeAuthenticationRequired, "the Verified's Identity names a customer that is not a canonical UUID")
+						return
+					}
+					id = parsed
+				} else if route.PayURL != PayURLCheckoutSession {
+					refuseCode(r, route, a, billing.CodeAuthenticationRequired, "a customer must be bound before accessing this resource")
+					return
+				}
+				bindCustomer(r, c, id, target)
+				next(r)
+				return
+			}
 			id, err := billing.ParseCustomerID(c.Subject)
 			if err != nil || id.IsZero() || id.String() != c.Subject {
 				refuseCode(r, route, a, billing.CodeAuthenticationRequired, "the Verified's Identity names a customer that is not a canonical UUID")
@@ -685,13 +707,6 @@ func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Mid
 					refuse(r, route, a, stepRecentSignIn, err)
 					return
 				}
-			}
-			if e.payURL {
-				// A pay URL acts as its invoice's customer, whose row the
-				// invoice holds, whatever its issuer: nothing to admit.
-				bindCustomer(r, c, id, target)
-				next(r)
-				return
 			}
 			who, err := customerIssuer(r.Request.Context(), a, v, c)
 			switch {
@@ -822,9 +837,10 @@ func (e *Env) staffGates(route Route) []router.Middleware {
 	return []router.Middleware{verify(route, a), e.callerCheck(route, a, pair)}
 }
 
-// rootGates gates a root-tier route: a person or an application holding the
-// route's root: permission in the Authenticator's root scope. No merchant
-// binding is required or pinned.
+// rootGates gates a deployment-level root-tier route: authenticates the
+// caller, refuses any merchant-bound credential with 403 permission_required,
+// checks the root: permission in the Authenticator's root scope, and enforces
+// interactive Person when declared. Works with zero merchants.
 func (e *Env) rootGates(route Route) []router.Middleware {
 	a := e.Auth
 	if IsNilAuth(a) {
@@ -838,7 +854,8 @@ func (e *Env) rootGates(route Route) []router.Middleware {
 }
 
 // rootCheck admits a verified caller holding perm in the Authenticator's root
-// scope. Merchant credentials without root authority are refused 403.
+// scope. Any merchant-bound credential or caller without root authority is
+// refused with 403 permission_required.
 func (e *Env) rootCheck(route Route, a billingauth.Authenticator, perm billing.Permission) router.Middleware {
 	return func(next router.Handler) router.Handler {
 		return func(r *httprequest.Request) {
@@ -846,11 +863,20 @@ func (e *Env) rootCheck(route Route, a billingauth.Authenticator, perm billing.P
 			if !ok {
 				return
 			}
-			if !(c.Issuer == billingauth.HostIssuer && c.Subject == hostSubject) {
+			_, hasHostPrincipal := requestauth.HostPrincipalFromContext(r.Request.Context())
+			isInProcessHost := hasHostPrincipal && c.Issuer == billingauth.HostIssuer && c.Subject == hostSubject
+			if !isInProcessHost {
 				root, err := rootScope(r.Request.Context(), a)
 				if err != nil {
 					refuse(r, route, a, stepCan, err)
 					return
+				}
+				if route.UnboundRoot {
+					// Refuse credentials bound to a non-root (merchant) scope.
+					if scope := boundScope(v); scope != (billingauth.Scope{}) && scope != root {
+						refuseCode(r, route, a, billing.CodePermissionRequired, "")
+						return
+					}
 				}
 				switch allowed, err := can(r.Request.Context(), v, root, string(perm)); {
 				case err != nil:
@@ -861,7 +887,7 @@ func (e *Env) rootCheck(route Route, a billingauth.Authenticator, perm billing.P
 					return
 				}
 			}
-			if route.Person && !inPerson(c) {
+			if route.Person && !(billingauth.Interactive(c) || isInProcessHost) {
 				refuse(r, route, a, stepAuthenticate, billingauth.Refusal(billing.CodePersonRequired))
 				return
 			}
@@ -1058,6 +1084,15 @@ func recheck(route Route, h router.Handler) router.Handler {
 			}
 			h(r)
 		}
+	case AuthRoot:
+		return func(r *httprequest.Request) {
+			rootCaller, ok := billingauth.RootFromContext(r.Request.Context())
+			if !ok || rootCaller.Route != route.Key() {
+				refuseCode(r, route, nil, billing.CodeAuthenticationRequired, "a root handler ran without the route gate's caller")
+				return
+			}
+			h(r)
+		}
 	case AuthMerchant, AuthApplication, AuthSignedIn:
 		return func(r *httprequest.Request) {
 			staff, ok := billingauth.StaffFromContext(r.Request.Context())
@@ -1068,17 +1103,57 @@ func recheck(route Route, h router.Handler) router.Handler {
 			}
 			h(r)
 		}
-	case AuthRoot:
+	case AuthNetwork:
 		return func(r *httprequest.Request) {
-			root, ok := billingauth.RootFromContext(r.Request.Context())
-			if !ok || root.Route != route.Key() {
-				refuseCode(r, route, nil, billing.CodeAuthenticationRequired, "a root handler ran without the route gate's caller")
+			id, ok := billingauth.IdentityFromContext(r.Request.Context())
+			if !ok || !billingauth.Interactive(id) {
+				refuseCode(r, route, nil, billing.CodeAuthenticationRequired, "a network handler ran without the route gate's verified user")
 				return
 			}
 			h(r)
 		}
 	}
 	return h
+}
+
+// networkGates authenticates a self-acting user via Deps.Network.Auth for
+// opt-in /v1/network/* routes without binding any merchant connection.
+func (e *Env) networkGates(route Route) []router.Middleware {
+	a := e.NetworkAuth
+	if IsNilAuth(a) && e.Runtime != nil {
+		a = e.Runtime.NetworkAuth
+	}
+	if IsNilAuth(a) {
+		panic(MountError{Route: route.Key(), Reason: "a network route needs Deps.Network.Auth"})
+	}
+	return []router.Middleware{verify(route, a), e.networkCheck(route, a)}
+}
+
+func (e *Env) networkCheck(route Route, a billingauth.Authenticator) router.Middleware {
+	return func(next router.Handler) router.Handler {
+		return func(r *httprequest.Request) {
+			if e.Runtime == nil || !e.Runtime.NetworkEnabled() {
+				refuseCode(r, route, a, billing.CodeRouteNotFound, "network profiles are not enabled")
+				return
+			}
+			v, id, ok := subject(r, route, a)
+			if !ok {
+				return
+			}
+			if !billingauth.Interactive(id) {
+				refuseCode(r, route, a, billing.CodeInvokerScopedPrincipal, "")
+				return
+			}
+			if route.Sensitive {
+				if err := recentSignIn(r.Request.Context(), v); err != nil {
+					refuse(r, route, a, stepRecentSignIn, err)
+					return
+				}
+			}
+			r.Request = r.Request.WithContext(billingauth.BindIdentity(r.Request.Context(), id))
+			next(r)
+		}
+	}
 }
 
 // Guarded is route's handler as the mount registers it, with its re-check.

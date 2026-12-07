@@ -10,6 +10,7 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/jonboulle/clockwork"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
@@ -20,23 +21,21 @@ import (
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 )
 
-// ArmSolanaRecurringServices assembles Solana rebilling around the
-// deployment's listed crankers. With none, Solana rebilling is off: no plan is
-// published, no recurring price is offered on Solana and nothing is pulled;
-// one-time Solana payments still work. Both composition roots call this once
-// merchant configuration is available.
+// ArmSolanaRecurringServices assembles Solana rebilling around a dynamic
+// cranker set populated from the effective deployment configuration. With zero
+// crankers, Solana rebilling is disarmed (one-time Solana payments still work);
+// adding crankers via Vault hot-reloads the set in place without restarting.
 func (r *Runtime) ArmSolanaRecurringServices(transit solanaint.TransitClient) {
 	if r == nil || r.DB == nil || r.Config == nil || r.SolanaRPCResolver == nil {
 		return
 	}
-	crankers, err := recurring.BuildCrankers(config.SolanaCrankers(r.Config), transit, controls.View{DB: r.DB})
+	crankers, err := recurring.BuildCrankers(config.SolanaCrankers(r.EffectiveConfig()), transit, controls.View{DB: r.DB})
 	if err != nil {
 		r.Log.Error("solana: the crankers are not armed; Solana rebilling is off", logx.Err(err))
-		return
+		crankers = recurring.NewCrankers(controls.View{DB: r.DB})
 	}
 	if crankers.Len() == 0 {
 		r.Log.Debug("solana: no solana.crankers; Solana rebilling is off, one-time Solana payments work")
-		return
 	}
 	r.SolanaCrankers = crankers
 	submitter := recurring.NewSignerSubmitter(crankers, r.SolanaRPCResolver.Resolve)
@@ -59,6 +58,24 @@ func (r *Runtime) ArmSolanaRecurringServices(transit solanaint.TransitClient) {
 	}
 	prepare := recurring.NewPrepareSubscribeService(r.Log, submitter, chainReader, tokens)
 	r.Collector.SetSolanaRecurring(prepare, enroll)
+}
+
+// ReloadSolanaCrankers rebuilds and atomically swaps the deployment's Solana
+// cranker set after a live deployment configuration reload.
+func (r *Runtime) ReloadSolanaCrankers(cfgs []billing.SolanaCrankerConfig) {
+	if r == nil || r.SolanaCrankers == nil || r.DB == nil {
+		return
+	}
+	var transit solanaint.TransitClient
+	if r.Vault != nil {
+		transit = r.Vault.SolanaTransit
+	}
+	next, err := recurring.BuildCrankers(cfgs, transit, controls.View{DB: r.DB})
+	if err != nil {
+		r.Log.Error("solana: reload crankers failed; keeping previous crankers", logx.Err(err))
+		return
+	}
+	r.SolanaCrankers.Replace(next)
 }
 
 // SolanaPlanChanges records Solana plan changes from the chain: the

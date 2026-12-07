@@ -1918,6 +1918,11 @@
           "resource_not_found",
           "revision_mismatch",
           "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
           "tax_address_required",
           "tax_calculation_failed",
           "total_changed"
@@ -2065,6 +2070,57 @@
         ],
         "x-openrails-error-sets": [
           "tier:customer"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "customer"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCheckoutSessionParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
         ]
       },
       "delete": {
@@ -2369,6 +2425,11 @@
           "quantity_not_allowed",
           "resource_not_found",
           "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
           "tax_address_required",
           "tax_calculation_failed"
         ],
@@ -2420,6 +2481,72 @@
         ],
         "x-openrails-error-sets": [
           "tier:customer"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCheckoutSessionParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "already_owned",
+          "checkout_session_not_payable",
+          "entitlement_required",
+          "invalid_param",
+          "line_unavailable",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
         ]
       }
     },
@@ -2556,6 +2683,11 @@
           "resource_conflict",
           "resource_not_found",
           "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
           "total_changed"
         ],
         "x-openrails-error-sets": [
@@ -2634,6 +2766,11 @@
           "resource_conflict",
           "resource_not_found",
           "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
           "total_changed"
         ],
         "x-openrails-error-sets": [
@@ -2964,6 +3101,11 @@
           "resource_conflict",
           "resource_not_found",
           "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
           "tax_address_required",
           "tax_calculation_failed",
           "total_changed"
@@ -3157,6 +3299,11 @@
           "quantity_not_allowed",
           "resource_not_found",
           "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
           "tax_address_required",
           "tax_calculation_failed"
         ],
@@ -3299,6 +3446,87 @@
       }
     },
     "/v1/checkout-sessions/{id}": {
+      "patch": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "UpdateCheckoutSession",
+        "description": "UpdateCheckoutSession binds a customer to a pre-login checkout session or updates its shipping and billing details.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMerchantCheckoutSessionParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:checkout-sessions:manage",
+          "root": "root:checkout-sessions:manage"
+        },
+        "x-openrails-errors": [
+          "already_owned",
+          "checkout_session_not_payable",
+          "entitlement_required",
+          "invalid_param",
+          "line_unavailable",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request"
+        ]
+      },
       "get": {
         "tags": [
           "admin"
@@ -5744,6 +5972,336 @@
           "resource_not_found",
           "service_unavailable",
           "tax_rate_conflict"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/shipping-rates": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "CreateShippingRate",
+        "description": "CreateShippingRate creates an immutable manual shipping zone rate; code, profile, currency, destination scope, amounts, and delivery days are immutable after creation.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateShippingRateParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShippingRate"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "invalid_param",
+          "merchant_unit_unsupported",
+          "resource_not_found",
+          "service_unavailable",
+          "shipping_rate_conflict"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListShippingRates",
+        "description": "ListShippingRates lists the merchant's manual shipping rates, newest first.",
+        "parameters": [
+          {
+            "name": "active",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "country",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "shipping_profile",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ShippingRate"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "merchant_unit_unsupported",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/shipping-rates/{id}": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "GetShippingRate",
+        "description": "GetShippingRate reads one manual shipping rate.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShippingRate"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "merchant_unit_unsupported",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "UpdateShippingRate",
+        "description": "UpdateShippingRate updates mutable display_name, description, or active status on a manual shipping rate.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateShippingRateParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShippingRate"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "invalid_param",
+          "merchant_unit_unsupported",
+          "resource_not_found",
+          "service_unavailable",
+          "shipping_rate_conflict"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -10263,6 +10821,708 @@
         "x-openrails-error-sets": [
           "tier:merchant",
           "request"
+        ]
+      }
+    },
+    "/v1/me/addresses": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAddressList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "address_not_found",
+          "invalid_param",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      },
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCustomerAddressParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "address_not_found",
+          "invalid_param",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      }
+    },
+    "/v1/me/addresses/{id}": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "address_not_found",
+          "invalid_param",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCustomerAddressParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "address_not_found",
+          "invalid_param",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "address_not_found",
+          "invalid_param",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      }
+    },
+    "/v1/me/addresses/{id}/default": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "address_not_found",
+          "invalid_param",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      }
+    },
+    "/v1/customers/{customer_id}/addresses": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ListCustomerAddresses",
+        "description": "ListCustomerAddresses lists a customer's saved postal/shipping addresses in creation order along with default_address_id.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAddressList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "address_not_found",
+          "invalid_customer_id",
+          "invalid_param",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "CreateCustomerAddress",
+        "description": "CreateCustomerAddress saves a new postal/shipping address for a customer. The first saved address or one with set_default true becomes the default.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCustomerAddressParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "address_not_found",
+          "invalid_customer_id",
+          "invalid_param",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/customers/{customer_id}/addresses/{address_id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "GetCustomerAddress",
+        "description": "GetCustomerAddress reads one saved postal/shipping address of a customer.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "address_not_found",
+          "invalid_customer_id",
+          "invalid_param",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "UpdateCustomerAddress",
+        "description": "UpdateCustomerAddress updates one saved postal/shipping address of a customer.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCustomerAddressParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "address_not_found",
+          "invalid_customer_id",
+          "invalid_param",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "DeleteCustomerAddress",
+        "description": "DeleteCustomerAddress deletes one saved postal/shipping address of a customer. Deleting the default address clears default_address_id.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "address_not_found",
+          "invalid_customer_id",
+          "invalid_param",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/customers/{customer_id}/addresses/{address_id}/default": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "SetCustomerDefaultAddress",
+        "description": "SetCustomerDefaultAddress promotes an existing saved address of a customer to default_address_id.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "address_not_found",
+          "invalid_customer_id",
+          "invalid_param",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
         ]
       }
     },
@@ -15472,6 +16732,79 @@
         ]
       }
     },
+    "/v1/card-vaults/stats": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListCardVaultStats",
+        "description": "ListCardVaultStats summarizes active vaulted cards and distinct customers for each merchant card vault, including declared external vaults, the hosted platform vault when registered, and each direct-card PSP's built-in self-scoped vault.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CardVaultStats"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
     "/v1/psps": {
       "get": {
         "tags": [
@@ -15939,7 +17272,7 @@
           "merchant_config"
         ],
         "operationId": "UpdatePSP",
-        "description": "UpdatePSP changes a PSP's settings, updates a Solana PSP's treasury wallet address, rotates its credentials (checked with the provider first) or archives it. It needs merchant configuration held in Vault.",
+        "description": "UpdatePSP changes a PSP's settings, updates a Solana PSP's treasury wallet address, rotates its credentials (checked with the provider first), or archives/restores it. It needs merchant configuration held in Vault.",
         "parameters": [
           {
             "name": "id",
@@ -15999,6 +17332,7 @@
           "platform_vault_mixed_class",
           "platform_vault_unavailable",
           "psp_credentials_rejected",
+          "psp_environment_refused",
           "psp_exists",
           "psp_last_active",
           "psp_probe_limited",
@@ -16217,695 +17551,6 @@
         "x-openrails-error-sets": [
           "tier:provider_signature",
           "request"
-        ]
-      }
-    },
-    "/v1/webhook-endpoints": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "CreateWebhookEndpoint",
-        "description": "CreateWebhookEndpoint registers a typed outbound webhook endpoint and returns its signing secret once. The endpoint cursor starts at the merchant's current event log head so historical events are not backfilled. It needs merchant configuration held in Vault.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateWebhookEndpointParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebhookEndpointWithSecret"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-mounted-when": "merchant_config_edits",
-        "x-openrails-errors": [
-          "merchant_config_read_only",
-          "resource_conflict",
-          "service_unavailable",
-          "webhook_endpoint_limit_reached",
-          "webhook_invalid"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      },
-      "get": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ListWebhookEndpoints",
-        "description": "ListWebhookEndpoints lists the merchant's active outbound webhook endpoints, newest first. Signing secrets are never returned.",
-        "parameters": [
-          {
-            "name": "cursor",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "status",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "disabled",
-                "enabled"
-              ]
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/WebhookEndpoint"
-                      }
-                    },
-                    "has_more": {
-                      "type": "boolean"
-                    },
-                    "next_cursor": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "data",
-                    "has_more",
-                    "next_cursor"
-                  ]
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:read",
-          "root": "root:config:read"
-        },
-        "x-openrails-errors": [
-          "invalid_cursor",
-          "invalid_query",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/webhook-endpoints/{id}": {
-      "get": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "GetWebhookEndpoint",
-        "description": "GetWebhookEndpoint reads one active outbound webhook endpoint without its signing secret.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebhookEndpoint"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:read",
-          "root": "root:config:read"
-        },
-        "x-openrails-errors": [
-          "invalid_param",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant"
-        ]
-      },
-      "patch": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "UpdateWebhookEndpoint",
-        "description": "UpdateWebhookEndpoint updates an outbound webhook endpoint's URL, description, status or subscribed event types.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateWebhookEndpointParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebhookEndpoint"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-mounted-when": "merchant_config_edits",
-        "x-openrails-errors": [
-          "invalid_param",
-          "merchant_config_read_only",
-          "resource_not_found",
-          "service_unavailable",
-          "webhook_invalid"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      },
-      "delete": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "DeleteWebhookEndpoint",
-        "description": "DeleteWebhookEndpoint soft-deletes an outbound webhook endpoint and deletes its signing secret from Vault.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeleteResult"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-mounted-when": "merchant_config_edits",
-        "x-openrails-errors": [
-          "invalid_param",
-          "merchant_config_read_only",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant"
-        ]
-      }
-    },
-    "/v1/webhook-endpoints/{id}/rotate-secret": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "RotateWebhookSecret",
-        "description": "RotateWebhookSecret mints a new signing secret and returns it once. The previous secret remains valid for dual-key signing until previous_secret_expires_at (default 24 hours; 0 drops it immediately).",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RotateWebhookSecretParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebhookEndpointWithSecret"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-mounted-when": "merchant_config_edits",
-        "x-openrails-errors": [
-          "invalid_param",
-          "merchant_config_read_only",
-          "resource_conflict",
-          "resource_not_found",
-          "service_unavailable",
-          "webhook_invalid"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/webhook-endpoints/{id}/test": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "TestWebhookEndpoint",
-        "description": "TestWebhookEndpoint enqueues a single-attempt webhook.test delivery to an enabled outbound webhook endpoint.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "description": "Accepted",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebhookDelivery"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-mounted-when": "merchant_config_edits",
-        "x-openrails-errors": [
-          "invalid_param",
-          "merchant_config_read_only",
-          "resource_conflict",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant"
-        ]
-      }
-    },
-    "/v1/webhook-endpoints/{id}/deliveries": {
-      "get": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ListWebhookEndpointDeliveries",
-        "description": "ListWebhookEndpointDeliveries lists outbound webhook delivery attempts for an active endpoint, newest first.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "event_type",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "status",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "failed",
-                "pending",
-                "succeeded"
-              ]
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/WebhookDelivery"
-                      }
-                    },
-                    "has_more": {
-                      "type": "boolean"
-                    },
-                    "next_cursor": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "data",
-                    "has_more",
-                    "next_cursor"
-                  ]
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:read",
-          "root": "root:config:read"
-        },
-        "x-openrails-errors": [
-          "invalid_cursor",
-          "invalid_param",
-          "invalid_query",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/webhook-endpoints/{id}/deliveries/{delivery_id}/replay": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ReplayWebhookDelivery",
-        "description": "ReplayWebhookDelivery creates a new pending delivery for the same event as an existing delivery on an enabled outbound webhook endpoint.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "delivery_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "description": "Accepted",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebhookDelivery"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-mounted-when": "merchant_config_edits",
-        "x-openrails-errors": [
-          "invalid_param",
-          "merchant_config_read_only",
-          "resource_conflict",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant"
         ]
       }
     },
@@ -17190,8 +17835,8 @@
                 "price",
                 "product",
                 "psp",
-                "tax_rate",
-                "webhook_endpoint"
+                "shipping_rate",
+                "tax_rate"
               ]
             }
           },
@@ -18378,6 +19023,277 @@
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/deployment/configuration": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "GetDeploymentConfiguration",
+        "description": "Read the deployment's effective runtime configuration, Vault revision, config/env locks, shadowed keys and audit metadata (secrets redacted).",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentConfigurationState"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:deployment-config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "UpdateDeploymentConfiguration",
+        "description": "Merge unlocked deployment runtime configuration fields into Vault KV v2 with check-and-set and hot-reload across replicas.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDeploymentConfigurationParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentConfigurationState"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:deployment-config:manage"
+        },
+        "x-openrails-person": true,
+        "x-openrails-operation-limit": "deployment_config",
+        "x-openrails-error-metadata": {
+          "locked_fields": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DeploymentConfigLock"
+            }
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "x-openrails-errors": [
+          "config_field_locked",
+          "deployment_config_read_only",
+          "invalid_param",
+          "person_required",
+          "rate_limit_exceeded",
+          "revision_mismatch",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
+          "request"
+        ]
+      }
+    },
+    "/v1/deployment/configuration/solana-cranker/generate": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "GenerateSolanaCranker",
+        "description": "Explicitly generate a new Solana cranker Ed25519 key in Vault Transit (when available) or Vault KV v2 and append it to solana.crankers.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateSolanaCrankerParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentConfigurationState"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:deployment-config:manage"
+        },
+        "x-openrails-person": true,
+        "x-openrails-operation-limit": "deployment_config",
+        "x-openrails-error-metadata": {
+          "locked_fields": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DeploymentConfigLock"
+            }
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "x-openrails-errors": [
+          "config_field_locked",
+          "deployment_config_read_only",
+          "invalid_param",
+          "person_required",
+          "rate_limit_exceeded",
+          "revision_mismatch",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
+          "request"
+        ]
+      }
+    },
+    "/v1/deployment/configuration/history": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListDeploymentConfigurationHistory",
+        "description": "List Vault KV v2 deployment configuration revisions with redacted field diffs and per-version audit provenance.",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentConfigHistoryPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:deployment-config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
+          "request"
+        ]
+      }
+    },
+    "/v1/deployment/configuration/export": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ExportDeploymentConfiguration",
+        "description": "Export the deployment's effective runtime configuration as valid YAML with secrets stripped.",
+        "parameters": [
+          {
+            "name": "clean",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:deployment-config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
           "request"
         ]
       }
@@ -19790,7 +20706,7 @@
           "merchant_config"
         ],
         "operationId": "ListPendingActions",
-        "description": "ListPendingActions returns the merchant's concrete staged/held actions across billing.actions, held outbound webhook deliveries (while readonly), and held customer notice jobs (while readonly), along with current controls, per-item blockers and capabilities, and totals by category and currency.",
+        "description": "ListPendingActions returns the merchant's concrete staged/held actions across billing.actions and held customer notice jobs (while readonly), along with current controls, per-item blockers and capabilities, and totals by category and currency.",
         "parameters": [
           {
             "name": "category",
@@ -19802,8 +20718,7 @@
                 "end",
                 "message",
                 "provider_write",
-                "reconcile",
-                "webhook"
+                "reconcile"
               ]
             }
           },
@@ -19921,7 +20836,7 @@
           "merchant_config"
         ],
         "operationId": "DiscardPendingActions",
-        "description": "DiscardPendingActions permanently discards named unsubmitted staged actions, pending webhook deliveries, or held customer notice jobs under any write posture including readonly.",
+        "description": "DiscardPendingActions permanently discards named unsubmitted staged actions or held customer notice jobs under any write posture including readonly.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -19973,6 +20888,878 @@
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/network/profile": {
+      "get": {
+        "tags": [
+          "network"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkProfile"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "network"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNetworkProfileParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkProfile"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_conflict",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network",
+          "request"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "network"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-sensitive": true,
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "network_vault_unavailable",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/addresses": {
+      "get": {
+        "tags": [
+          "network"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkAddressList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      },
+      "post": {
+        "tags": [
+          "network"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateNetworkAddressParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network",
+          "request"
+        ]
+      }
+    },
+    "/v1/network/addresses/{address_id}": {
+      "get": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNetworkAddressParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network",
+          "request"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/addresses/{address_id}/default": {
+      "put": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/payment-methods": {
+      "get": {
+        "tags": [
+          "network"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPaymentMethodList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      },
+      "post": {
+        "tags": [
+          "network"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveNetworkPaymentMethodParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPaymentMethod"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "network_terms_required",
+          "network_vault_unavailable",
+          "resource_conflict",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network",
+          "request"
+        ]
+      }
+    },
+    "/v1/network/payment-methods/{payment_method_id}": {
+      "delete": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "payment_method_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPaymentMethod"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "network_terms_required",
+          "network_vault_unavailable",
+          "resource_conflict",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/payment-methods/{payment_method_id}/default": {
+      "put": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "payment_method_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPaymentMethod"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "network_terms_required",
+          "network_vault_unavailable",
+          "resource_conflict",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/links": {
+      "get": {
+        "tags": [
+          "network"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkLinkList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/links/{link_id}": {
+      "delete": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "link_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkCustomerLink"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/checkout-sessions/{checkout_session_id}/prepare": {
+      "post": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "checkout_session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrepareNetworkCheckoutParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrepareNetworkCheckoutResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "checkout_session_not_payable",
+          "invalid_param",
+          "network_checkout_not_enabled",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_conflict",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network",
+          "request"
+        ]
+      }
+    },
+    "/v1/network/checkout-sessions/{checkout_session_id}/pay": {
+      "post": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "checkout_session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PayNetworkCheckoutParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayNetworkCheckoutResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "already_owned",
+          "billing_details_required",
+          "card_attempts_blocked",
+          "card_declined",
+          "card_requires_https",
+          "checkout_session_not_payable",
+          "customer_action_required",
+          "customer_email_required",
+          "direct_card_not_enabled",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "invoice_not_payable",
+          "network_checkout_not_enabled",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "network_terms_required",
+          "network_vault_unavailable",
+          "payment_failed",
+          "payment_in_progress",
+          "payment_method_psp_mismatch",
+          "payment_method_stale",
+          "payment_option_unavailable",
+          "payment_provider_rejected",
+          "resource_conflict",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed",
+          "total_changed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network",
           "request"
         ]
       }
@@ -20122,6 +21909,8 @@
                 "root:config:read",
                 "root:customer:manage",
                 "root:customer:read",
+                "root:deployment-config:manage",
+                "root:deployment-config:read",
                 "root:entitlements:read",
                 "root:events:read",
                 "root:invoices:manage",
@@ -20908,6 +22697,26 @@
               }
             ]
           },
+          "shipping_profile": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shipping_spec": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ShippingSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "entitlements": {
             "type": "array",
             "items": {
@@ -21620,6 +23429,20 @@
           "token_header"
         ]
       },
+      "CaptchaPatch": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "site_key": {
+            "type": "string"
+          },
+          "secret_key": {
+            "type": "string"
+          }
+        }
+      },
       "CardDetails": {
         "type": "object",
         "properties": {
@@ -21770,6 +23593,91 @@
             "type": "string"
           }
         }
+      },
+      "CardVaultPatch": {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "kv_mount": {
+            "type": "string"
+          }
+        }
+      },
+      "CardVaultStats": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "basis_theory",
+              "hyperswitch",
+              "nmi",
+              "platform",
+              "stripe"
+            ]
+          },
+          "built_in": {
+            "type": "boolean"
+          },
+          "psp_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rail": {
+            "type": "string",
+            "enum": [
+              "ccbill",
+              "nmi",
+              "solana",
+              "stripe"
+            ]
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "devnet",
+              "live",
+              "mainnet",
+              "sandbox",
+              "test",
+              "testnet"
+            ]
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "payment_methods_count": {
+            "type": "integer"
+          },
+          "unique_customers_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "built_in",
+          "psp_id",
+          "environment",
+          "account_id",
+          "archived",
+          "payment_methods_count",
+          "unique_customers_count"
+        ]
       },
       "CatalogApplicationReceipt": {
         "type": "object",
@@ -22159,6 +24067,43 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "collect_shipping": {
+            "type": "boolean"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShippingQuotedOption"
+            }
+          },
+          "shipping_option": {
+            "$ref": "#/components/schemas/ShippingSnapshot"
+          },
+          "shipping_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "shipping_provider": {
+            "type": "string",
+            "enum": [
+              "external",
+              "manual",
+              "none"
+            ]
+          },
+          "shipping_quote_id": {
+            "type": "string"
+          },
+          "shipping_quote_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
           "tax_amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
@@ -22301,7 +24246,6 @@
         },
         "required": [
           "id",
-          "customer_id",
           "origin",
           "status",
           "revision",
@@ -22456,12 +24400,16 @@
           },
           "reads": {
             "$ref": "#/components/schemas/ConnectionReads"
+          },
+          "active_subscriptions": {
+            "type": "integer"
           }
         },
         "required": [
           "psp",
           "webhooks",
-          "reads"
+          "reads",
+          "active_subscriptions"
         ]
       },
       "ConnectionReads": {
@@ -22520,6 +24468,24 @@
           },
           "tax_address": {
             "$ref": "#/components/schemas/TaxAddress"
+          },
+          "collect_shipping": {
+            "type": "boolean"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_address_id": {
+            "type": "string"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
           },
           "expected_total": {
             "type": "string",
@@ -22646,6 +24612,26 @@
           "credit_expires_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "CreateCustomerAddressParams": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "recipient_name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "address": {
+            "$ref": "#/components/schemas/PostalAddress"
+          },
+          "set_default": {
+            "type": "boolean"
           }
         }
       },
@@ -22911,6 +24897,24 @@
           "tax_address": {
             "$ref": "#/components/schemas/TaxAddress"
           },
+          "collect_shipping": {
+            "type": "boolean"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_address_id": {
+            "type": "string"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
+          },
           "expected_total": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
@@ -22929,6 +24933,26 @@
           },
           "attribution": {
             "$ref": "#/components/schemas/Attribution"
+          }
+        }
+      },
+      "CreateNetworkAddressParams": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "recipient_name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "address": {
+            "$ref": "#/components/schemas/BillingAddress"
+          },
+          "set_default": {
+            "type": "boolean"
           }
         }
       },
@@ -23156,6 +25180,12 @@
           "tax_code": {
             "type": "string"
           },
+          "shipping_profile": {
+            "type": "string"
+          },
+          "shipping_spec": {
+            "$ref": "#/components/schemas/ShippingSpec"
+          },
           "archived": {
             "type": "boolean"
           }
@@ -23244,6 +25274,62 @@
           }
         }
       },
+      "CreateShippingRateParams": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "shipping_profile": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "postal_code_prefix": {
+            "type": "string"
+          },
+          "base_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "per_extra_unit_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "free_threshold_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "handling_days_min": {
+            "type": "integer"
+          },
+          "handling_days_max": {
+            "type": "integer"
+          },
+          "transit_days_min": {
+            "type": "integer"
+          },
+          "transit_days_max": {
+            "type": "integer"
+          },
+          "active": {
+            "type": "boolean"
+          }
+        }
+      },
       "CreateTaxRateParams": {
         "type": "object",
         "properties": {
@@ -23323,23 +25409,6 @@
         "required": [
           "refused"
         ]
-      },
-      "CreateWebhookEndpointParams": {
-        "type": "object",
-        "properties": {
-          "url": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "event_types": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        }
       },
       "CreditBalance": {
         "type": "object",
@@ -24158,6 +26227,16 @@
               }
             ]
           },
+          "default_address_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "payment_summaries": {
             "type": "array",
             "items": {
@@ -24201,6 +26280,7 @@
           "settings",
           "credit_balances",
           "default_payment_method_id",
+          "default_address_id",
           "payment_summaries",
           "tax_address",
           "tax_id",
@@ -24229,6 +26309,16 @@
               }
             ]
           },
+          "default_address_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "low_balance_lines": {
             "type": "array",
             "items": {
@@ -24240,7 +26330,92 @@
           "id",
           "credit_balances",
           "default_payment_method_id",
+          "default_address_id",
           "low_balance_lines"
+        ]
+      },
+      "CustomerAddress": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "label": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipient_name": {
+            "type": "string"
+          },
+          "phone": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "address": {
+            "$ref": "#/components/schemas/PostalAddress"
+          },
+          "default": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "label",
+          "recipient_name",
+          "phone",
+          "address",
+          "default",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "CustomerAddressList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomerAddress"
+            }
+          },
+          "default_address_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "default_address_id"
         ]
       },
       "CustomerAllowance": {
@@ -25222,6 +27397,184 @@
           "deleted"
         ]
       },
+      "DeliveryEstimate": {
+        "type": "object",
+        "properties": {
+          "handling_days_min": {
+            "type": "integer"
+          },
+          "handling_days_max": {
+            "type": "integer"
+          },
+          "transit_days_min": {
+            "type": "integer"
+          },
+          "transit_days_max": {
+            "type": "integer"
+          },
+          "estimated_delivery_min": {
+            "type": "string"
+          },
+          "estimated_delivery_max": {
+            "type": "string"
+          },
+          "guaranteed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DeploymentConfigAudit": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "actor_label": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        }
+      },
+      "DeploymentConfigFieldChange": {
+        "type": "object",
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "before": {},
+          "after": {},
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "field"
+        ]
+      },
+      "DeploymentConfigHistoryPage": {
+        "type": "object",
+        "properties": {
+          "revisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentConfigRevision"
+            }
+          },
+          "metadata_degraded": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revisions"
+        ]
+      },
+      "DeploymentConfigLock": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ]
+      },
+      "DeploymentConfigRevision": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "destroyed": {
+            "type": "boolean"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "audit": {
+            "$ref": "#/components/schemas/DeploymentConfigAudit"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentConfigFieldChange"
+            }
+          }
+        },
+        "required": [
+          "revision"
+        ]
+      },
+      "DeploymentConfigurationState": {
+        "type": "object",
+        "properties": {
+          "writable": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "vault_path": {
+            "type": "string"
+          },
+          "effective": {
+            "$ref": "#/components/schemas/EffectiveDeploymentConfig"
+          },
+          "locks": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/DeploymentConfigLock"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "vault_shadowed": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            }
+          },
+          "audit": {
+            "$ref": "#/components/schemas/DeploymentConfigAudit"
+          },
+          "degraded": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "writable",
+          "revision",
+          "effective",
+          "locks"
+        ]
+      },
       "DeploymentDegradedMerchant": {
         "type": "object",
         "properties": {
@@ -25449,8 +27802,7 @@
             "type": "string",
             "enum": [
               "action",
-              "message",
-              "webhook"
+              "message"
             ]
           },
           "items": {
@@ -26358,6 +28710,102 @@
           }
         }
       },
+      "EffectiveCaptcha": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "site_key": {
+            "type": "string"
+          },
+          "secret_key_set": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "site_key",
+          "secret_key_set",
+          "enabled"
+        ]
+      },
+      "EffectiveCardVault": {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "kv_mount": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "kv_mount"
+        ]
+      },
+      "EffectiveDeploymentConfig": {
+        "type": "object",
+        "properties": {
+          "pci_compliance": {
+            "type": "string",
+            "enum": [
+              "saq_a",
+              "saq_d"
+            ]
+          },
+          "rate_limits": {
+            "$ref": "#/components/schemas/EffectiveRateLimits"
+          },
+          "captcha": {
+            "$ref": "#/components/schemas/EffectiveCaptcha"
+          },
+          "card_vault": {
+            "$ref": "#/components/schemas/EffectiveCardVault"
+          },
+          "hyperswitch": {
+            "$ref": "#/components/schemas/EffectiveHyperSwitch"
+          },
+          "solana": {
+            "$ref": "#/components/schemas/EffectiveSolana"
+          },
+          "solana_rebilling_armed": {
+            "type": "boolean"
+          },
+          "vault_transit_available": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pci_compliance",
+          "rate_limits",
+          "captcha",
+          "card_vault",
+          "hyperswitch",
+          "solana",
+          "solana_rebilling_armed",
+          "vault_transit_available"
+        ]
+      },
+      "EffectiveHyperSwitch": {
+        "type": "object",
+        "properties": {
+          "api_base_url": {
+            "type": "string"
+          },
+          "sdk_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "api_base_url",
+          "sdk_url"
+        ]
+      },
       "EffectiveLowBalanceLine": {
         "type": "object",
         "properties": {
@@ -26381,6 +28829,74 @@
           "currency",
           "amount",
           "source"
+        ]
+      },
+      "EffectiveRateLimit": {
+        "type": "object",
+        "properties": {
+          "requests_per_minute": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requests_per_minute"
+        ]
+      },
+      "EffectiveRateLimits": {
+        "type": "object",
+        "properties": {
+          "purchase": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          },
+          "payment": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          },
+          "subscribe": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          },
+          "webhook": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          }
+        },
+        "required": [
+          "purchase",
+          "payment",
+          "subscribe",
+          "webhook"
+        ]
+      },
+      "EffectiveSolana": {
+        "type": "object",
+        "properties": {
+          "crankers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EffectiveSolanaCranker"
+            }
+          }
+        },
+        "required": [
+          "crankers"
+        ]
+      },
+      "EffectiveSolanaCranker": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "private_key_set": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode"
         ]
       },
       "EnsureCustomersParams": {
@@ -26722,6 +29238,8 @@
           "code": {
             "type": "string",
             "enum": [
+              "address_limit_exceeded",
+              "address_not_found",
               "allowance_not_granted",
               "already_owned",
               "application_required",
@@ -26751,8 +29269,10 @@
               "catalog_managed_by_file",
               "catalog_revision_conflict",
               "checkout_session_not_draft",
+              "checkout_session_not_editable",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
+              "config_field_locked",
               "credential_expired",
               "credential_revoked",
               "credit_note_exceeds_invoice",
@@ -26769,6 +29289,7 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
+              "deployment_config_read_only",
               "direct_card_not_enabled",
               "discount_code_already_exists",
               "discount_exhausted",
@@ -26815,6 +29336,11 @@
               "metered_price_overlap",
               "method_not_allowed",
               "metrics_query_invalid",
+              "network_checkout_not_enabled",
+              "network_profile_deleting",
+              "network_profile_unclaimed",
+              "network_terms_required",
+              "network_vault_unavailable",
               "pay_url_attempts_exhausted",
               "pay_url_expired",
               "pay_url_not_found",
@@ -26877,6 +29403,12 @@
               "scheduled_change_exists",
               "service_credential_customer_scope_denied",
               "service_unavailable",
+              "shipping_address_required",
+              "shipping_calculation_failed",
+              "shipping_not_configured",
+              "shipping_option_required",
+              "shipping_option_unavailable",
+              "shipping_rate_conflict",
               "solana_rpc_unavailable",
               "solana_transaction_refused",
               "step_up_required",
@@ -26922,9 +29454,7 @@
               "usage_not_priced",
               "usage_period_closed",
               "usage_value_missing",
-              "webhook_account_mismatch",
-              "webhook_endpoint_limit_reached",
-              "webhook_invalid"
+              "webhook_account_mismatch"
             ]
           },
           "message": {
@@ -27141,6 +29671,20 @@
           "expires_at"
         ]
       },
+      "GenerateSolanaCrankerParams": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "key_name": {
+            "type": "string"
+          }
+        }
+      },
       "Health": {
         "type": "object",
         "properties": {
@@ -27173,6 +29717,17 @@
           "keys",
           "truncated"
         ]
+      },
+      "HyperSwitchPatch": {
+        "type": "object",
+        "properties": {
+          "api_base_url": {
+            "type": "string"
+          },
+          "sdk_url": {
+            "type": "string"
+          }
+        }
       },
       "Incident": {
         "type": "object",
@@ -27760,6 +30315,27 @@
           "discount_amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option": {
+            "$ref": "#/components/schemas/ShippingSnapshot"
+          },
+          "shipping_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "shipping_provider": {
+            "type": "string",
+            "enum": [
+              "external",
+              "manual",
+              "none"
+            ]
           },
           "tax_amount": {
             "type": "string",
@@ -28637,8 +31213,8 @@
               "price",
               "product",
               "psp",
-              "tax_rate",
-              "webhook_endpoint"
+              "shipping_rate",
+              "tax_rate"
             ]
           },
           "object_id": {
@@ -29232,6 +31808,16 @@
           },
           "tax": {
             "$ref": "#/components/schemas/TaxSettings"
+          },
+          "shipping": {
+            "$ref": "#/components/schemas/ShippingSettings"
+          },
+          "customer_account_mode": {
+            "type": "string",
+            "enum": [
+              "isolated",
+              "shared"
+            ]
           },
           "pricing_units": {
             "type": "array",
@@ -30156,6 +32742,274 @@
           }
         }
       },
+      "NetworkAddress": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "recipient_name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "address": {
+            "$ref": "#/components/schemas/BillingAddress"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "profile_id",
+          "address",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "NetworkAddressList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkAddress"
+            }
+          },
+          "default_address_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "NetworkCustomerLink": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "merchant_id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "checkout",
+              "connect",
+              "sign_in"
+            ]
+          },
+          "terms_version": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "revoked"
+            ]
+          },
+          "linked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revoked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revoked_by": {
+            "type": "string",
+            "enum": [
+              "account_deleted",
+              "customer",
+              "merchant_erased",
+              "merchant_left"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "profile_id",
+          "merchant_id",
+          "customer_id",
+          "method",
+          "status",
+          "linked_at"
+        ]
+      },
+      "NetworkLinkList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkCustomerLink"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "NetworkPaymentMethod": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "vault_namespace": {
+            "type": "string"
+          },
+          "card_brand": {
+            "type": "string"
+          },
+          "card_last4": {
+            "type": "string"
+          },
+          "card_exp_month": {
+            "type": "integer"
+          },
+          "card_exp_year": {
+            "type": "integer"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "billing_details": {
+            "$ref": "#/components/schemas/BillingDetails"
+          },
+          "terms_version": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "removed",
+              "removing"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "removed_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "profile_id",
+          "vault_namespace",
+          "status",
+          "created_at"
+        ]
+      },
+      "NetworkPaymentMethodList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkPaymentMethod"
+            }
+          },
+          "default_payment_method_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "NetworkProfile": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "full_name": {
+            "type": "string"
+          },
+          "default_address_id": {
+            "type": "string"
+          },
+          "default_payment_method_id": {
+            "type": "string"
+          },
+          "terms_version": {
+            "type": "string"
+          },
+          "claimed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "deleted",
+              "deleting"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "issuer",
+          "tenant_id",
+          "status",
+          "created_at",
+          "updated_at"
+        ]
+      },
       "NextAction": {
         "type": "object",
         "properties": {
@@ -30511,6 +33365,10 @@
                 "type": "null"
               }
             ]
+          },
+          "history_known_from": {
+            "type": "string",
+            "format": "date-time"
           },
           "catch_up": {
             "oneOf": [
@@ -31062,6 +33920,10 @@
               }
             ]
           },
+          "history_known_from": {
+            "type": "string",
+            "format": "date-time"
+          },
           "catch_up": {
             "oneOf": [
               {
@@ -31349,6 +34211,64 @@
             ]
           }
         }
+      },
+      "PayNetworkCheckoutParams": {
+        "type": "object",
+        "properties": {
+          "expected_total": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "payment_method_id": {
+            "type": "string"
+          },
+          "address_id": {
+            "type": "string"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
+          },
+          "psp_id": {
+            "type": "string"
+          },
+          "reusable": {
+            "type": "boolean"
+          },
+          "terms_version": {
+            "type": "string"
+          }
+        }
+      },
+      "PayNetworkCheckoutResponse": {
+        "type": "object",
+        "properties": {
+          "checkout_session": {
+            "$ref": "#/components/schemas/CheckoutSession"
+          },
+          "link": {
+            "$ref": "#/components/schemas/NetworkCustomerLink"
+          },
+          "payment_method_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkout_session",
+          "link",
+          "payment_method_id"
+        ]
       },
       "PayParams": {
         "type": "object",
@@ -32480,8 +35400,7 @@
             "type": "string",
             "enum": [
               "action",
-              "message",
-              "webhook"
+              "message"
             ]
           },
           "category": {
@@ -32491,8 +35410,7 @@
               "end",
               "message",
               "provider_write",
-              "reconcile",
-              "webhook"
+              "reconcile"
             ]
           },
           "kind": {
@@ -32764,8 +35682,7 @@
             "type": "string",
             "enum": [
               "action",
-              "message",
-              "webhook"
+              "message"
             ]
           }
         },
@@ -32784,8 +35701,7 @@
             "type": "string",
             "enum": [
               "action",
-              "message",
-              "webhook"
+              "message"
             ]
           },
           "reason": {
@@ -32808,8 +35724,7 @@
               "end",
               "message",
               "provider_write",
-              "reconcile",
-              "webhook"
+              "reconcile"
             ]
           },
           "count": {
@@ -32938,6 +35853,103 @@
           }
         }
       },
+      "PostalAddress": {
+        "type": "object",
+        "properties": {
+          "line1": {
+            "type": "string"
+          },
+          "line2": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "postal_code": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "line1",
+          "country"
+        ]
+      },
+      "PrepareNetworkCheckoutParams": {
+        "type": "object",
+        "properties": {
+          "address_id": {
+            "type": "string"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
+          },
+          "payment_method_id": {
+            "type": "string"
+          },
+          "terms_version": {
+            "type": "string"
+          }
+        }
+      },
+      "PrepareNetworkCheckoutResponse": {
+        "type": "object",
+        "properties": {
+          "checkout_session": {
+            "$ref": "#/components/schemas/CheckoutSession"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/NetworkProfile"
+          },
+          "link": {
+            "$ref": "#/components/schemas/NetworkCustomerLink"
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkAddress"
+            }
+          },
+          "default_address_id": {
+            "type": "string"
+          },
+          "selected_address_id": {
+            "type": "string"
+          },
+          "payment_methods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkPaymentMethod"
+            }
+          },
+          "default_payment_method_id": {
+            "type": "string"
+          },
+          "selected_payment_method_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkout_session",
+          "profile",
+          "addresses",
+          "payment_methods"
+        ]
+      },
       "Preview": {
         "type": "object",
         "properties": {
@@ -32951,6 +35963,40 @@
           "discount_amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "collect_shipping": {
+            "type": "boolean"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShippingQuotedOption"
+            }
+          },
+          "shipping_option": {
+            "$ref": "#/components/schemas/ShippingSnapshot"
+          },
+          "shipping_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "shipping_provider": {
+            "type": "string",
+            "enum": [
+              "external",
+              "manual",
+              "none"
+            ]
+          },
+          "shipping_quote_id": {
+            "type": "string"
+          },
+          "shipping_quote_expires_at": {
+            "type": "string",
+            "format": "date-time"
           },
           "tax_amount": {
             "type": "string",
@@ -33128,6 +36174,21 @@
           },
           "tax_address": {
             "$ref": "#/components/schemas/TaxAddress"
+          },
+          "collect_shipping": {
+            "type": "boolean"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_address_id": {
+            "type": "string"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
           }
         }
       },
@@ -33159,6 +36220,21 @@
           },
           "tax_address": {
             "$ref": "#/components/schemas/TaxAddress"
+          },
+          "collect_shipping": {
+            "type": "boolean"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_address_id": {
+            "type": "string"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
           }
         }
       },
@@ -33727,6 +36803,19 @@
               }
             ]
           },
+          "shipping_profile": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shipping_spec": {
+            "$ref": "#/components/schemas/ShippingSpec"
+          },
           "archived": {
             "type": "boolean"
           },
@@ -33757,6 +36846,7 @@
           "tier_rank",
           "ownership",
           "tax_code",
+          "shipping_profile",
           "archived",
           "prices",
           "created_at",
@@ -34238,6 +37328,9 @@
           },
           "usage": {
             "type": "boolean"
+          },
+          "public_url": {
+            "type": "string"
           }
         },
         "required": [
@@ -34309,6 +37402,16 @@
             "items": {
               "type": "string"
             }
+          },
+          "network_enabled": {
+            "type": "boolean"
+          },
+          "customer_account_mode": {
+            "type": "string",
+            "enum": [
+              "isolated",
+              "shared"
+            ]
           }
         },
         "required": [
@@ -34655,6 +37758,23 @@
           "credential_keys",
           "environments"
         ]
+      },
+      "RateLimitsPatch": {
+        "type": "object",
+        "properties": {
+          "purchase": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          },
+          "payment": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          },
+          "subscribe": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          },
+          "webhook": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          }
+        }
       },
       "RatePrice": {
         "type": "object",
@@ -35278,11 +38398,38 @@
           }
         }
       },
-      "RotateWebhookSecretParams": {
+      "SaveNetworkPaymentMethodParams": {
         "type": "object",
         "properties": {
-          "grace_period_seconds": {
+          "vault_namespace": {
+            "type": "string"
+          },
+          "vault_token_ref": {
+            "type": "string"
+          },
+          "card_brand": {
+            "type": "string"
+          },
+          "card_last4": {
+            "type": "string"
+          },
+          "card_exp_month": {
             "type": "integer"
+          },
+          "card_exp_year": {
+            "type": "integer"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "billing_details": {
+            "$ref": "#/components/schemas/BillingDetails"
+          },
+          "terms_version": {
+            "type": "string"
+          },
+          "set_default": {
+            "type": "boolean"
           }
         }
       },
@@ -35776,6 +38923,384 @@
           "started_at"
         ]
       },
+      "ShippingAddress": {
+        "type": "object",
+        "properties": {
+          "recipient_name": {
+            "type": "string"
+          },
+          "line1": {
+            "type": "string"
+          },
+          "line2": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "postal_code": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "line1",
+          "city",
+          "country"
+        ]
+      },
+      "ShippingQuotedOption": {
+        "type": "object",
+        "properties": {
+          "option_id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "carrier": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "delivery_estimate": {
+            "$ref": "#/components/schemas/DeliveryEstimate"
+          },
+          "provider_ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "option_id",
+          "code",
+          "display_name",
+          "amount"
+        ]
+      },
+      "ShippingRate": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shipping_profile": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string"
+          },
+          "state": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "postal_code_prefix": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "base_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "per_extra_unit_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "free_threshold_amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "handling_days_min": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "handling_days_max": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "transit_days_min": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "transit_days_max": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "display_name",
+          "description",
+          "shipping_profile",
+          "currency",
+          "country",
+          "state",
+          "postal_code_prefix",
+          "base_amount",
+          "per_extra_unit_amount",
+          "free_threshold_amount",
+          "handling_days_min",
+          "handling_days_max",
+          "transit_days_min",
+          "transit_days_max",
+          "active",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "ShippingSettings": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "external",
+              "manual",
+              "none"
+            ]
+          },
+          "fallback_on_error": {
+            "type": "string",
+            "enum": [
+              "fail_closed",
+              "manual"
+            ]
+          },
+          "free_shipping_basis": {
+            "type": "string",
+            "enum": [
+              "post_discount",
+              "pre_discount"
+            ]
+          },
+          "default_selection": {
+            "type": "string",
+            "enum": [
+              "cheapest",
+              "first",
+              "none"
+            ]
+          },
+          "taxable": {
+            "type": "boolean"
+          },
+          "tax_code": {
+            "type": "string"
+          },
+          "quote_ttl_seconds": {
+            "type": "integer"
+          },
+          "default_handling_days_min": {
+            "type": "integer"
+          },
+          "default_handling_days_max": {
+            "type": "integer"
+          },
+          "origin_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "webhook": {
+            "$ref": "#/components/schemas/ShippingWebhookConfig"
+          }
+        }
+      },
+      "ShippingSnapshot": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "external",
+              "manual",
+              "none"
+            ]
+          },
+          "quote_id": {
+            "type": "string"
+          },
+          "shipping_rate_id": {
+            "type": "string"
+          },
+          "option_id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "carrier": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "original_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "free_shipping": {
+            "type": "boolean"
+          },
+          "delivery_estimate": {
+            "$ref": "#/components/schemas/DeliveryEstimate"
+          },
+          "provider_ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "option_id",
+          "code",
+          "display_name",
+          "amount"
+        ]
+      },
+      "ShippingSpec": {
+        "type": "object",
+        "properties": {
+          "weight_grams": {
+            "type": "integer"
+          },
+          "length_mm": {
+            "type": "integer"
+          },
+          "width_mm": {
+            "type": "integer"
+          },
+          "height_mm": {
+            "type": "integer"
+          },
+          "requires_signature": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ShippingWebhookConfig": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "signing_secret": {
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      },
       "SnoozeIncidentParams": {
         "type": "object",
         "properties": {
@@ -35789,6 +39314,34 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "SolanaCrankerInput": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "private_key": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          }
+        }
+      },
+      "SolanaPatch": {
+        "type": "object",
+        "properties": {
+          "crankers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SolanaCrankerInput"
+            }
           }
         }
       },
@@ -37658,6 +41211,60 @@
           "currency"
         ]
       },
+      "UpdateCheckoutSessionParams": {
+        "type": "object",
+        "properties": {
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_address_id": {
+            "type": "string"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateCustomerAddressParams": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipient_name": {
+            "type": "string"
+          },
+          "phone": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "address": {
+            "$ref": "#/components/schemas/PostalAddress"
+          },
+          "set_default": {
+            "type": "boolean"
+          }
+        }
+      },
       "UpdateCustomerParams": {
         "type": "object",
         "properties": {
@@ -37747,6 +41354,42 @@
           }
         }
       },
+      "UpdateDeploymentConfigurationParams": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "attest_saq_d": {
+            "type": "boolean"
+          },
+          "pci_compliance": {
+            "type": "string",
+            "enum": [
+              "saq_a",
+              "saq_d"
+            ]
+          },
+          "rate_limits": {
+            "$ref": "#/components/schemas/RateLimitsPatch"
+          },
+          "captcha": {
+            "$ref": "#/components/schemas/CaptchaPatch"
+          },
+          "card_vault": {
+            "$ref": "#/components/schemas/CardVaultPatch"
+          },
+          "hyperswitch": {
+            "$ref": "#/components/schemas/HyperSwitchPatch"
+          },
+          "solana": {
+            "$ref": "#/components/schemas/SolanaPatch"
+          }
+        }
+      },
       "UpdateDiscountCodeParams": {
         "type": "object",
         "properties": {
@@ -37818,6 +41461,29 @@
           }
         }
       },
+      "UpdateMerchantCheckoutSessionParams": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_address_id": {
+            "type": "string"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
+          }
+        }
+      },
       "UpdateMerchantConfigurationParams": {
         "type": "object",
         "properties": {
@@ -37885,6 +41551,16 @@
           "tax": {
             "$ref": "#/components/schemas/TaxSettings"
           },
+          "shipping": {
+            "$ref": "#/components/schemas/ShippingSettings"
+          },
+          "customer_account_mode": {
+            "type": "string",
+            "enum": [
+              "isolated",
+              "shared"
+            ]
+          },
           "pricing_units": {
             "type": "array",
             "items": {
@@ -37942,6 +41618,49 @@
             ]
           },
           "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateNetworkAddressParams": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "recipient_name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "address": {
+            "$ref": "#/components/schemas/BillingAddress"
+          },
+          "set_default": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UpdateNetworkProfileParams": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "full_name": {
+            "type": "string"
+          },
+          "terms_version": {
+            "type": "string"
+          },
+          "default_address_id": {
+            "type": "string"
+          },
+          "default_payment_method_id": {
             "type": "string"
           }
         }
@@ -38151,6 +41870,26 @@
               }
             ]
           },
+          "shipping_profile": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shipping_spec": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ShippingSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "archived": {
             "oneOf": [
               {
@@ -38163,6 +41902,27 @@
           },
           "expected_revision": {
             "type": "integer"
+          }
+        }
+      },
+      "UpdateShippingRateParams": {
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "active": {
+            "type": "boolean"
           }
         }
       },
@@ -38197,30 +41957,6 @@
           },
           "active": {
             "type": "boolean"
-          }
-        }
-      },
-      "UpdateWebhookEndpointParams": {
-        "type": "object",
-        "properties": {
-          "url": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "disabled",
-              "enabled"
-            ]
-          },
-          "event_types": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
           }
         }
       },
@@ -38840,6 +42576,8 @@
           "code": {
             "type": "string",
             "enum": [
+              "address_limit_exceeded",
+              "address_not_found",
               "allowance_not_granted",
               "already_owned",
               "application_required",
@@ -38869,8 +42607,10 @@
               "catalog_managed_by_file",
               "catalog_revision_conflict",
               "checkout_session_not_draft",
+              "checkout_session_not_editable",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
+              "config_field_locked",
               "credential_expired",
               "credential_revoked",
               "credit_note_exceeds_invoice",
@@ -38887,6 +42627,7 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
+              "deployment_config_read_only",
               "direct_card_not_enabled",
               "discount_code_already_exists",
               "discount_exhausted",
@@ -38933,6 +42674,11 @@
               "metered_price_overlap",
               "method_not_allowed",
               "metrics_query_invalid",
+              "network_checkout_not_enabled",
+              "network_profile_deleting",
+              "network_profile_unclaimed",
+              "network_terms_required",
+              "network_vault_unavailable",
               "pay_url_attempts_exhausted",
               "pay_url_expired",
               "pay_url_not_found",
@@ -38995,6 +42741,12 @@
               "scheduled_change_exists",
               "service_credential_customer_scope_denied",
               "service_unavailable",
+              "shipping_address_required",
+              "shipping_calculation_failed",
+              "shipping_not_configured",
+              "shipping_option_required",
+              "shipping_option_unavailable",
+              "shipping_rate_conflict",
               "solana_rpc_unavailable",
               "solana_transaction_refused",
               "step_up_required",
@@ -39040,9 +42792,7 @@
               "usage_not_priced",
               "usage_period_closed",
               "usage_value_missing",
-              "webhook_account_mismatch",
-              "webhook_endpoint_limit_reached",
-              "webhook_invalid"
+              "webhook_account_mismatch"
             ]
           },
           "reason": {
@@ -39692,218 +43442,6 @@
           }
         }
       },
-      "WebhookDelivery": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "endpoint_id": {
-            "type": "string"
-          },
-          "event_id": {
-            "type": "string"
-          },
-          "event_type": {
-            "type": "string"
-          },
-          "is_test": {
-            "type": "boolean"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "failed",
-              "pending",
-              "succeeded"
-            ]
-          },
-          "attempts": {
-            "type": "integer"
-          },
-          "last_status_code": {
-            "type": "integer"
-          },
-          "last_error_detail": {
-            "type": "string"
-          },
-          "last_response_excerpt": {
-            "type": "string"
-          },
-          "last_attempt_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "next_retry_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "delivered_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "endpoint_id",
-          "event_id",
-          "event_type",
-          "is_test",
-          "status",
-          "attempts",
-          "created_at"
-        ]
-      },
-      "WebhookEndpoint": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "disabled",
-              "enabled"
-            ]
-          },
-          "event_types": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "secret_hint": {
-            "type": "string"
-          },
-          "secret_version": {
-            "type": "integer"
-          },
-          "secret_rotated_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "previous_secret_expires_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "consecutive_failures": {
-            "type": "integer"
-          },
-          "last_delivery_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "last_failure_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "url",
-          "status",
-          "event_types",
-          "secret_hint",
-          "secret_version",
-          "consecutive_failures",
-          "created_at",
-          "updated_at"
-        ]
-      },
-      "WebhookEndpointWithSecret": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "disabled",
-              "enabled"
-            ]
-          },
-          "event_types": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "secret_hint": {
-            "type": "string"
-          },
-          "secret_version": {
-            "type": "integer"
-          },
-          "secret_rotated_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "previous_secret_expires_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "consecutive_failures": {
-            "type": "integer"
-          },
-          "last_delivery_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "last_failure_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "signing_secret": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "url",
-          "status",
-          "event_types",
-          "secret_hint",
-          "secret_version",
-          "consecutive_failures",
-          "created_at",
-          "updated_at",
-          "signing_secret"
-        ]
-      },
       "WebhookReceipt": {
         "type": "object",
         "properties": {
@@ -39954,6 +43492,8 @@
           "code": {
             "type": "string",
             "enum": [
+              "address_limit_exceeded",
+              "address_not_found",
               "allowance_not_granted",
               "already_owned",
               "application_required",
@@ -39983,8 +43523,10 @@
               "catalog_managed_by_file",
               "catalog_revision_conflict",
               "checkout_session_not_draft",
+              "checkout_session_not_editable",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
+              "config_field_locked",
               "credential_expired",
               "credential_revoked",
               "credit_note_exceeds_invoice",
@@ -40001,6 +43543,7 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
+              "deployment_config_read_only",
               "direct_card_not_enabled",
               "discount_code_already_exists",
               "discount_exhausted",
@@ -40047,6 +43590,11 @@
               "metered_price_overlap",
               "method_not_allowed",
               "metrics_query_invalid",
+              "network_checkout_not_enabled",
+              "network_profile_deleting",
+              "network_profile_unclaimed",
+              "network_terms_required",
+              "network_vault_unavailable",
               "pay_url_attempts_exhausted",
               "pay_url_expired",
               "pay_url_not_found",
@@ -40109,6 +43657,12 @@
               "scheduled_change_exists",
               "service_credential_customer_scope_denied",
               "service_unavailable",
+              "shipping_address_required",
+              "shipping_calculation_failed",
+              "shipping_not_configured",
+              "shipping_option_required",
+              "shipping_option_unavailable",
+              "shipping_rate_conflict",
               "solana_rpc_unavailable",
               "solana_transaction_refused",
               "step_up_required",
@@ -40154,9 +43708,7 @@
               "usage_not_priced",
               "usage_period_closed",
               "usage_value_missing",
-              "webhook_account_mismatch",
-              "webhook_endpoint_limit_reached",
-              "webhook_invalid"
+              "webhook_account_mismatch"
             ]
           },
           "message": {
@@ -40280,6 +43832,19 @@
       "permission_required",
       "rate_limit_exceeded"
     ],
+    "tier:network": [
+      "authentication_required",
+      "authentication_unavailable",
+      "captcha_invalid",
+      "captcha_required",
+      "credential_expired",
+      "credential_revoked",
+      "database_busy",
+      "internal_error",
+      "invalid_param",
+      "invoker_scoped_principal",
+      "rate_limit_exceeded"
+    ],
     "tier:provider_signature": [
       "captcha_invalid",
       "captcha_required",
@@ -40328,6 +43893,16 @@
     ]
   },
   "x-openrails-error-codes": {
+    "address_limit_exceeded": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The customer has reached the maximum number of saved addresses."
+    },
+    "address_not_found": {
+      "status": 404,
+      "type": "invalid_request_error",
+      "meaning": "No saved address with that id exists for this customer."
+    },
     "allowance_not_granted": {
       "status": 409,
       "type": "invalid_request_error",
@@ -40473,6 +44048,11 @@
       "type": "invalid_request_error",
       "meaning": "The checkout session is no longer a draft: it froze when its customer started to pay."
     },
+    "checkout_session_not_editable": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The checkout session can no longer be edited in its current state."
+    },
     "checkout_session_not_expirable": {
       "status": 409,
       "type": "invalid_request_error",
@@ -40482,6 +44062,11 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The checkout is complete or expired, or a draft, which is paid once frozen."
+    },
+    "config_field_locked": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "One or more requested deployment configuration fields are locked by a higher-precedence source (config file, secret file, or environment variable); metadata.locked_fields lists them."
     },
     "credential_expired": {
       "status": 401,
@@ -40562,6 +44147,11 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "The customer has no default card."
+    },
+    "deployment_config_read_only": {
+      "status": 405,
+      "type": "invalid_request_error",
+      "meaning": "Deployment configuration is read-only because Vault KV v2 is not configured for this deployment."
     },
     "direct_card_not_enabled": {
       "status": 403,
@@ -40792,6 +44382,31 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "The metrics query is invalid; metadata.errors lists why."
+    },
+    "network_checkout_not_enabled": {
+      "status": 403,
+      "type": "authorization_error",
+      "meaning": "The merchant has not opted into shared customer accounts (customer_account_mode = shared) for network checkout."
+    },
+    "network_profile_deleting": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The network profile is currently being deleted."
+    },
+    "network_profile_unclaimed": {
+      "status": 403,
+      "type": "authorization_error",
+      "meaning": "This network operation requires a claimed profile with a verified subject."
+    },
+    "network_terms_required": {
+      "status": 403,
+      "type": "authorization_error",
+      "meaning": "The actor must accept the required network terms version before continuing."
+    },
+    "network_vault_unavailable": {
+      "status": 503,
+      "type": "api_error",
+      "meaning": "Network card vault operations require a configured VaultProvider."
     },
     "pay_url_attempts_exhausted": {
       "status": 409,
@@ -41103,6 +44718,36 @@
       "type": "api_error",
       "meaning": "A dependency is temporarily unavailable; retry."
     },
+    "shipping_address_required": {
+      "status": 400,
+      "type": "invalid_request_error",
+      "meaning": "A shipping address is required before calculating shipping for physical items."
+    },
+    "shipping_calculation_failed": {
+      "status": 503,
+      "type": "api_error",
+      "meaning": "External shipping calculation failed and the merchant's shipping fallback policy is fail_closed."
+    },
+    "shipping_not_configured": {
+      "status": 400,
+      "type": "invalid_request_error",
+      "meaning": "The merchant's shipping mode is none, so products requiring shipping cannot be priced."
+    },
+    "shipping_option_required": {
+      "status": 400,
+      "type": "invalid_request_error",
+      "meaning": "A shipping option must be selected before freezing or paying for physical items."
+    },
+    "shipping_option_unavailable": {
+      "status": 422,
+      "type": "invalid_request_error",
+      "meaning": "No matching shipping option is available for this destination or selection."
+    },
+    "shipping_rate_conflict": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "An active manual shipping rate already exists for this code, shipping profile, currency, country, state, and postal code prefix."
+    },
     "solana_rpc_unavailable": {
       "status": 502,
       "type": "api_error",
@@ -41332,16 +44977,6 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "The webhook's account does not match its payload."
-    },
-    "webhook_endpoint_limit_reached": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The merchant has reached the maximum number of active webhook endpoints."
-    },
-    "webhook_invalid": {
-      "status": 400,
-      "type": "invalid_request_error",
-      "meaning": "The outbound webhook is invalid."
     }
   }
 }

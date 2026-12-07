@@ -116,6 +116,11 @@ type Config struct {
 	// operator's Prometheus /metrics, apart from the public surface. Zero
 	// serves none.
 	MetricsPort int `yaml:"metrics_port"`
+
+	// DeploymentConfigPins records runtime deployment config keys pinned by
+	// config files, secret files, or environment variables (populated by
+	// hostconfig.Load). Set in code.
+	DeploymentConfigPins map[string]string `yaml:"-"`
 }
 
 // DefaultConfig is every setting's default: the engine's (embedded.
@@ -247,6 +252,9 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	}
 	if deps.Engine.UserInfo != nil || deps.Engine.Contacts != nil {
 		return nil, errors.New("server: Engine.UserInfo and Engine.Contacts read one embedded host's directory; a standalone server's merchants' customers are AuthKit's, pushed by their issuers over SCIM")
+	}
+	if len(deps.Engine.DeploymentConfigPins) == 0 && len(cfg.DeploymentConfigPins) > 0 {
+		deps.Engine.DeploymentConfigPins = cfg.DeploymentConfigPins
 	}
 	// The engine's signals and open incidents are on /metrics, unless the
 	// host reports them through its own meter.

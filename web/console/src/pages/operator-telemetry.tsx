@@ -295,8 +295,7 @@ async function fetchDeploymentPaymentHealth(
   const url = `${baseUrl}/ops/payment-health?last=${encodeURIComponent(range)}`
   const response = await auth.authFetch(url, { signal })
   const payload = (await response.json().catch(() => null)) as
-    | (DeploymentPaymentHealth & { error?: { message?: string } })
-    | null
+    (DeploymentPaymentHealth & { error?: { message?: string } }) | null
   if (!response.ok) {
     throw new TelemetryError(
       response.status,
@@ -327,8 +326,7 @@ async function queryMetrics(
     }
   )
   const payload = (await response.json().catch(() => null)) as
-    | (MetricsResult & { error?: { message?: string } })
-    | null
+    (MetricsResult & { error?: { message?: string } }) | null
   if (!response.ok) {
     throw new TelemetryError(
       response.status,
@@ -447,7 +445,11 @@ export function OperatorTelemetryPage({
 
   return (
     <section className="console-section telemetry-page">
-      <div className="telemetry-tabs" role="tablist" aria-label="Telemetry views">
+      <div
+        className="telemetry-tabs"
+        role="tablist"
+        aria-label="Telemetry views"
+      >
         <button
           type="button"
           role="tab"
@@ -946,7 +948,7 @@ function MerchantOpsSignalsPanel({
         <div>
           <h1>Merchant ops signals</h1>
           <p className="console-description">
-            Choose a merchant from the sidebar to inspect its provider
+            Choose a merchant from the scope switcher to inspect its provider
             verification and webhook health signals.
           </p>
         </div>

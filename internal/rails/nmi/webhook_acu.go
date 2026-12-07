@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
+	"github.com/open-rails/openrails/internal/railresolve"
 )
 
 // acuAdvice maps NMI's Account Updater notices that carry no card.
@@ -188,8 +189,11 @@ func (u *NMICardUpdater) Apply(ctx context.Context, args webhooks.NMICardUpdateA
 		return err
 	}
 	client, ok, err := u.NMI.ResolveNMIClient(ctx, args.MerchantID, &args.PSPID)
+	if errors.Is(err, railresolve.ErrPSPArchived) {
+		return nil
+	}
 	if err != nil || !ok || client == nil {
-		return fmt.Errorf("nmi card update: client for %s unavailable: %v", args.PSPID, err)
+		return fmt.Errorf("nmi card update: client for %s unavailable: %w", args.PSPID, err)
 	}
 	customer, found, err := client.GetCustomer(ctx, args.Vault)
 	if err != nil {

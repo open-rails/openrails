@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -100,6 +103,28 @@ func (s *Service) SetDraftTaxAddress(ctx context.Context, actor InvoiceActor, ad
 	return s.checkoutView(ctx, session, &actor)
 }
 
+// UpdateDraftShipping updates shipping/billing addresses and shipping option
+// selection on the customer's draft cart (PATCH /v1/me/checkout-sessions/draft).
+func (s *Service) UpdateDraftShipping(ctx context.Context, actor InvoiceActor, p billing.UpdateCheckoutSessionParams) (*billing.CheckoutSession, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if field := cardguard.PANField(p); field != "" {
+		return nil, apperr.Invalidf("a card number is accepted only in a card field").WithParam(field)
+	}
+	id, err := s.rt.Checkouts.UpdateDraftShipping(ctx, actor.Customer.UUID(), p)
+	if err != nil {
+		return nil, err
+	}
+	session, err := s.rt.Checkouts.Get(ctx, billing.CheckoutSessionID(id), actor.Customer.UUID())
+	if err != nil {
+		return nil, err
+	}
+	return s.checkoutView(ctx, session, &actor)
+}
+
 // draftView prices a draft as a preview: a line whose price is gone keeps its
 // price id, refused. Staff (no actor) read it without payment options, as
 // they read an open session.
@@ -111,20 +136,39 @@ func (s *Service) draftView(ctx context.Context, draft *checkout.Session, actor 
 	if len(draft.DraftLines) == 0 {
 		return &view, nil
 	}
+	var custUUID uuid.UUID
+	if draft.CustomerID != nil {
+		custUUID = *draft.CustomerID
+	}
 	draftAddr := tax.ParseStoredAddress(draft.TaxAddress)
-	quote, err := s.rt.Checkouts.PreviewDraft(ctx, draft.CustomerID, draft.DraftLines, models.DerefStr(draft.DraftDiscountCode), draftAddr)
+	shipOpts := invoices.QuoteShippingOptions{
+		CollectShipping:       draft.CollectShipping,
+		ShippingAddress:       shipping.ParseStoredAddress(draft.ShippingAddress),
+		BillingAddress:        shipping.ParseStoredAddress(draft.BillingAddress),
+		CachedOptions:         shipping.ParseStoredOptions(draft.ShippingOptions),
+		CachedQuoteID:         draft.ShippingQuoteID,
+		CachedExpiresAt:       draft.ShippingQuoteExpiresAt,
+		AllowMissingAddress:   true,
+		AllowMissingSelection: true,
+	}
+	if snap := shipping.ParseStoredSnapshot(draft.ShippingOption); snap != nil {
+		shipOpts.SelectedOptionID = snap.OptionID
+		shipOpts.SelectedCode = snap.Code
+		shipOpts.CachedProvider = snap.Provider
+	}
+	quote, err := s.rt.Checkouts.PreviewDraft(ctx, custUUID, draft.DraftLines, models.DerefStr(draft.DraftDiscountCode), draftAddr, shipOpts)
 	if err != nil && draft.DraftDiscountCode != nil && isDraftDiscountError(err) {
 		// If a previously saved draft discount code became invalid or no longer
 		// applies after cart edits, price the draft without it so the customer
 		// can still view and edit their cart.
-		quote, err = s.rt.Checkouts.PreviewDraft(ctx, draft.CustomerID, draft.DraftLines, "", draftAddr)
+		quote, err = s.rt.Checkouts.PreviewDraft(ctx, custUUID, draft.DraftLines, "", draftAddr, shipOpts)
 	}
 	if err != nil {
 		return nil, err
 	}
 	var options []billing.PaymentOption
 	if actor != nil && quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
-		if options, err = s.invoiceOptions(ctx, draft.CustomerID, actor, quote.Prices(), quote.Products(), nil, quote.DiscountAmount > 0 || quote.TaxAmount > 0); err != nil {
+		if options, err = s.invoiceOptions(ctx, custUUID, actor, quote.Prices(), quote.Products(), nil, quote.DiscountAmount > 0 || quote.ShippingAmount > 0 || quote.TaxAmount > 0); err != nil {
 			return nil, err
 		}
 	}
@@ -133,6 +177,14 @@ func (s *Service) draftView(ctx context.Context, draft *checkout.Session, actor 
 		return nil, err
 	}
 	view.Currency, view.Subtotal, view.DiscountAmount = preview.Currency, preview.Subtotal, preview.DiscountAmount
+	view.CollectShipping = preview.CollectShipping
+	view.ShippingAddress = preview.ShippingAddress
+	view.ShippingOptions = preview.ShippingOptions
+	view.ShippingOption = preview.ShippingOption
+	view.ShippingAmount = preview.ShippingAmount
+	view.ShippingProvider = preview.ShippingProvider
+	view.ShippingQuoteID = preview.ShippingQuoteID
+	view.ShippingQuoteExpiresAt = preview.ShippingQuoteExpiresAt
 	view.TaxAmount, view.TaxInclusiveAmount, view.TaxLines = preview.TaxAmount, preview.TaxInclusiveAmount, preview.TaxLines
 	view.Total, view.Discount, view.PaymentOptions = preview.Total, preview.Discount, preview.PaymentOptions
 	for i, line := range preview.Lines {

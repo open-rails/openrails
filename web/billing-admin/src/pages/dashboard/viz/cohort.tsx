@@ -13,6 +13,7 @@ import {
   indexColumns,
   productDim,
   rowCurrency,
+  undatedPSPs,
 } from "../lib"
 import { productName, productOrder, type ShownProduct } from "../products"
 import { measureLabel } from "../registry"
@@ -25,6 +26,62 @@ interface HeatCellData {
   title?: string
   share?: number
   cellAttr?: string
+  gated?: boolean
+}
+
+function formatKnownThroughDate(iso: string, timeZone?: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  const opts: Intl.DateTimeFormatOptions = {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: timeZone || "UTC",
+  }
+  try {
+    return new Intl.DateTimeFormat(undefined, opts).format(date)
+  } catch {
+    return new Intl.DateTimeFormat(undefined, {
+      ...opts,
+      timeZone: "UTC",
+    }).format(date)
+  }
+}
+
+function parseCohortMonthIndex(cohort: string): number | null {
+  const m = /^(\d{4})-(\d{2})$/.exec(cohort)
+  if (!m) return null
+  return Number(m[1]) * 12 + (Number(m[2]) - 1)
+}
+
+// knownThroughMonthIndex returns the calendar month index (year * 12 + month0)
+// in timeZone containing knownThrough. A cohort cell whose month index is
+// strictly less than this index ended at or before knownThrough; a cell at or
+// after it extends past knownThrough and is gated rather than rendered as a
+// complete retention figure.
+export function knownThroughMonthIndex(
+  knownThrough: string | null | undefined,
+  timeZone?: string
+): number | null {
+  if (!knownThrough) return null
+  const date = new Date(knownThrough)
+  if (Number.isNaN(date.getTime())) return null
+  const format = (zone: string) =>
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+    }).formatToParts(date)
+  let parts: Intl.DateTimeFormatPart[]
+  try {
+    parts = format(timeZone || "UTC")
+  } catch {
+    parts = format("UTC")
+  }
+  const year = Number(parts.find((p) => p.type === "year")?.value)
+  const month = Number(parts.find((p) => p.type === "month")?.value)
+  if (!Number.isFinite(year) || !Number.isFinite(month)) return null
+  return year * 12 + (month - 1)
 }
 
 interface HeatRowData {
@@ -74,6 +131,16 @@ function HeatGrid({
             {row.cells.map((cell) =>
               cell.text === null ? (
                 <td key={cell.key} data-matrix-cell={cell.cellAttr} />
+              ) : cell.gated ? (
+                <td
+                  key={cell.key}
+                  data-matrix-cell={cell.cellAttr}
+                  data-cohort-gated="true"
+                  title={cell.title}
+                  className="rounded-sm bg-muted/60 px-1 py-1 text-center text-muted-foreground"
+                >
+                  {cell.text}
+                </td>
               ) : (
                 <td
                   key={cell.key}
@@ -130,8 +197,16 @@ export function CohortViz({
   const currencies = new Set([...grids.values()].map((g) => g.currency))
   const several = new Set([...grids.values()].map((g) => g.product)).size > 1
   const drawn = productOrder([...grids.values()], (g) => g.product, products)
+  const ktMonth = knownThroughMonthIndex(result.known_through, result.timezone)
+  const gatedTitle = result.known_through
+    ? `${adminText("Data through ")}${formatKnownThroughDate(result.known_through, result.timezone)}`
+    : adminText("Awaiting provider history")
+  const hasUndated = undatedPSPs(result).length > 0
   return (
-    <div className="flex h-full flex-col gap-2">
+    <div
+      className="flex h-full flex-col gap-2"
+      data-unknown-from={result.known_through ?? undefined}
+    >
       {basisAt >= 0 ? (
         <Tabs value={basis} onValueChange={(v) => setBasis(String(v))}>
           <TabsList className="h-7">
@@ -145,7 +220,13 @@ export function CohortViz({
         </Tabs>
       ) : null}
       {drawn.length === 0 ? (
-        <Empty label={adminText("no data in range")} />
+        <Empty
+          label={adminText(
+            ktMonth !== null || hasUndated
+              ? "Awaiting provider history"
+              : "no data in range"
+          )}
+        />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto">
           {drawn.map((grid) => {
@@ -172,24 +253,45 @@ export function CohortViz({
               key: String(n),
               label: n === 0 ? adminText("Month 0") : `+${n}`,
             }))
-            const rows: HeatRowData[] = cohorts.map((cohort) => ({
-              key: cohort,
-              header: formatBucket(`${cohort}-01T12:00:00Z`, "month"),
-              cells: Array.from({ length: span }, (_, n) => {
-                const v = cellMap.get(`${cohort}:${n}`)
-                if (v === undefined || v === null)
-                  return { key: String(n), text: null }
-                return {
-                  key: String(n),
-                  text:
-                    primary.unit === "ratio"
-                      ? `${Math.round(Number(v) * 100)}%`
-                      : formatMeasure(v, primary.unit),
-                  title: formatMeasure(v, primary.unit),
-                  share: Number(v),
-                }
-              }),
-            }))
+            let knownCount = 0
+            let gatedCount = 0
+            const rows: HeatRowData[] = cohorts.map((cohort) => {
+              const cohortIdx = parseCohortMonthIndex(cohort)
+              return {
+                key: cohort,
+                header: formatBucket(`${cohort}-01T12:00:00Z`, "month"),
+                cells: Array.from({ length: span }, (_, n) => {
+                  const key = `${cohort}:${n}`
+                  if (!cellMap.has(key)) return { key: String(n), text: null }
+                  const v = cellMap.get(key)
+                  const pastKnown =
+                    ktMonth !== null &&
+                    cohortIdx !== null &&
+                    cohortIdx + n >= ktMonth
+                  if (pastKnown) {
+                    gatedCount++
+                    return {
+                      key: String(n),
+                      text: "—",
+                      title: gatedTitle,
+                      gated: true,
+                    }
+                  }
+                  if (v === undefined || v === null)
+                    return { key: String(n), text: null }
+                  knownCount++
+                  return {
+                    key: String(n),
+                    text:
+                      primary.unit === "ratio"
+                        ? `${Math.round(Number(v) * 100)}%`
+                        : formatMeasure(v, primary.unit),
+                    title: formatMeasure(v, primary.unit),
+                    share: Number(v),
+                  }
+                }),
+              }
+            })
             return (
               <section
                 key={JSON.stringify([grid.product ?? null, grid.currency])}
@@ -201,13 +303,23 @@ export function CohortViz({
                     {label}
                   </div>
                 ) : null}
-                <div className="overflow-x-auto">
-                  <HeatGrid
-                    corner={<AdminMessage id={"Cohort"} />}
-                    columns={columns}
-                    rows={rows}
+                {knownCount === 0 ? (
+                  <Empty
+                    label={adminText(
+                      gatedCount > 0 || hasUndated || ktMonth !== null
+                        ? "Awaiting provider history"
+                        : "no data in range"
+                    )}
                   />
-                </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <HeatGrid
+                      corner={<AdminMessage id={"Cohort"} />}
+                      columns={columns}
+                      rows={rows}
+                    />
+                  </div>
+                )}
               </section>
             )
           })}

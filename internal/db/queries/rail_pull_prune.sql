@@ -42,7 +42,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND status IS DISTINCT FROM 'pending'
   AND (reversal_kind IS DISTINCT FROM 'chargeback' OR sqlc.arg(covers_chargebacks)::boolean)
   AND cardinality(sqlc.arg(present_txns)::text[]) > 0
-  AND transaction_id <> ALL(sqlc.arg(present_txns)::text[])
+  AND NOT EXISTS (SELECT 1 FROM unnest(sqlc.arg(present_txns)::text[]) AS t(tx) WHERE t.tx = billing.payments.transaction_id)
   AND created_at < sqlc.arg(read_from)::timestamptz
   AND (sqlc.narg(since)::timestamptz IS NULL OR occurred_at >= sqlc.narg(since)::timestamptz)
   AND (sqlc.narg(until)::timestamptz IS NULL OR occurred_at <= sqlc.narg(until)::timestamptz);

@@ -103,8 +103,13 @@ func (h *CCBillCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 	// Verify-then-execute: already not-rebilling = success.
 	rebilling, status, err := h.rebilling(ctx, client, psid)
 	if err != nil {
-		// Read failed cleanly, no write attempted (auth failures, an unknown
-		// subscription): retried, never resolved off a guess.
+		if errors.Is(err, ccbillint.ErrDataLinkAuth) {
+			if ccbillDenialExhausted(intent.Attempts) {
+				return intents.Terminal("provider read before cancel authentication/access rejected after bounded retries: " + err.Error())
+			}
+			return intents.Retryable("provider read before cancel authentication/access rejected (bounded retry): " + err.Error())
+		}
+		// Read failed cleanly, no write attempted: retried, never resolved off a guess.
 		return intents.Retryable("provider read before cancel failed: " + err.Error())
 	}
 	if !rebilling {
@@ -117,25 +122,40 @@ func (h *CCBillCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 	}
 	res, err := client.CancelSubscription(ctx, psid)
 	if err != nil {
-		switch {
-		case errors.Is(err, ccbillint.ErrProviderReadOnly):
-			return intents.ParkedBeforeEffect("ccbill provider writes blocked (readonly write posture)")
-		case errors.Is(err, providerposture.ErrDisarmed):
-			// Refused before the wire: nothing executed, nothing to verify.
-			return intents.UnprovenBeforeEffect(intent, "ccbill cancel held by sandbox posture gate: "+err.Error())
-		case errors.Is(err, ccbillint.ErrDataLinkAuth):
-			// An explicit HTTP/authentication rejection did not execute the action.
-			if ccbillDenialExhausted(intent.Attempts) {
-				return intents.Terminal("cancelSubscription authentication/access rejected: provider refused after bounded retries — not permitted / auth — needs operator attention")
-			}
-			return intents.Retryable("cancelSubscription authentication/access rejected: provider refused (auth/IP, or not permitted); bounded retry")
-		default:
-			// Definite reject (may mean already-canceled) or transport
-			// ambiguity — the verifier's read resolves either way.
-			return intents.Ambiguous("cancelSubscription failed: " + err.Error())
-		}
+		return h.classifyCancelError(ctx, client, intent, psid, err)
 	}
 	return h.stopped(ctx, intent, psid, map[string]any{"canceled": true, "results": res.Results, "rail_subscription_id": psid})
+}
+
+func (h *CCBillCancelAdapter) classifyCancelError(ctx context.Context, client *ccbillint.DataLinkClient, intent gen.BillingAction, psid string, err error) intents.Outcome {
+	switch {
+	case errors.Is(err, ccbillint.ErrProviderReadOnly):
+		return intents.ParkedBeforeEffect("ccbill provider writes blocked (readonly write posture)")
+	case errors.Is(err, providerposture.ErrDisarmed):
+		// Refused before the wire: nothing executed, nothing to verify.
+		return intents.UnprovenBeforeEffect(intent, "ccbill cancel held by sandbox posture gate: "+err.Error())
+	case errors.Is(err, ccbillint.ErrDataLinkAuth):
+		// An explicit HTTP/authentication rejection did not execute the action.
+		if ccbillDenialExhausted(intent.Attempts) {
+			return intents.Terminal("cancelSubscription authentication/access rejected: provider refused after bounded retries — not permitted / auth — needs operator attention")
+		}
+		return intents.Retryable("cancelSubscription authentication/access rejected: provider refused (auth/IP, or not permitted); bounded retry")
+	case errors.Is(err, ccbillint.ErrCancelRejected):
+		// Definite non-success refusal: re-read once to settle an already-
+		// canceled subscription, otherwise fail terminally instead of
+		// ping-ponging Ambiguous -> Verify -> Retryable forever.
+		if rebilling, status, perr := h.rebilling(ctx, client, psid); perr == nil {
+			if !rebilling {
+				return h.stopped(ctx, intent, psid, verifiedEvidence(psid, status, false))
+			}
+			return intents.Terminal("cancelSubscription refused by CCBill: " + err.Error())
+		}
+		return intents.Ambiguous("cancelSubscription rejected; status check failed: " + err.Error())
+	default:
+		// Indeterminate (-7) or transport ambiguity — the verifier's read
+		// resolves either way.
+		return intents.Ambiguous("cancelSubscription failed: " + err.Error())
+	}
 }
 
 // stopped releases the slot the canceled subscription held while CCBill could

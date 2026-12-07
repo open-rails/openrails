@@ -160,15 +160,18 @@ func TestRosterGaps(t *testing.T) {
 		})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 
+		// Owner decision (2026-12-06): Disabled (archived) PSPs stop all reads
+		// and writes immediately and can be re-enabled with automatic catch-up.
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		eventually(t, func() bool {
-			return c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", held.schedule) == 1
-		}, 3*time.Minute, 100*time.Millisecond, "the archived PSP's book is read with its own credentials")
-		readsDrained(t, c, fleet)
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads").
+				States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable))
+			return err == nil && len(jobs.Jobs) == 0
+		}, 30*time.Second, 50*time.Millisecond, "the archived PSP's read job ends without retrying")
 		c.a.clock.Advance(claimDay + time.Hour)
 		require.NoError(t, worldVerifier(c.a.world).ReadNewTransactions(t.Context(), c.a.alpha.MerchantID(), onlyPSP(t, c.a.alpha).UUID()))
-		require.Zero(t, c.p.core.Reads()["v5:subscriptions"], "neither its import's drain nor its daily read walks its roster")
+		require.Empty(t, c.p.core.Reads(), "an archived PSP makes zero provider reads")
 		require.Zero(t, c.count(t, "subscriptions", "rail_subscription_id = $2", gap), "nothing lands on an archived PSP")
 	})
 }

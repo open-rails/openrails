@@ -10,6 +10,7 @@ import type {
   ApprovePendingActionsResult,
   CreatePSPParams,
   CardVault,
+  CardVaultStats,
   SetCardVaultParams,
   CreatePriceParams,
   Customer,
@@ -746,6 +747,9 @@ export function createEndpoints(client: AdminClient) {
   const listCardVaults = (signal?: AbortSignal) =>
     api<{ data: CardVault[] }>("/card-vaults", { signal })
 
+  const listCardVaultStats = (signal?: AbortSignal) =>
+    api<{ data: CardVaultStats[] }>("/card-vaults/stats", { signal })
+
   const deleteCustomerPaymentMethod = (customer: string, method: string) =>
     api<void>(
       `/customers/${encodeURIComponent(customer)}/payment-methods/${encodeURIComponent(method)}`,
@@ -871,6 +875,7 @@ export function createEndpoints(client: AdminClient) {
     listRails,
     createPSP,
     listCardVaults,
+    listCardVaultStats,
     putCardVault,
     deleteCustomerPaymentMethod,
     updatePSP,

@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -34,12 +35,19 @@ func (s *Service) PreviewCheckoutSession(ctx context.Context, actor InvoiceActor
 	return s.previewCheckout(ctx, actor.Customer, &actor, p)
 }
 
-// PreviewMerchantCheckoutSession prices a checkout for the merchant's customer.
+// PreviewMerchantCheckoutSession prices a checkout for the merchant's customer
+// (or pre-login when CustomerID is omitted).
 func (s *Service) PreviewMerchantCheckoutSession(ctx context.Context, p billing.PreviewParams) (*billing.Preview, error) {
-	if p.CustomerID.IsZero() {
-		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
-	}
-	return s.previewCheckout(ctx, p.CustomerID, nil, billing.PreviewMyCheckoutSessionParams{Lines: p.Lines, DiscountCode: p.DiscountCode, TaxAddress: p.TaxAddress})
+	return s.previewCheckout(ctx, p.CustomerID, nil, billing.PreviewMyCheckoutSessionParams{
+		Lines:              p.Lines,
+		DiscountCode:       p.DiscountCode,
+		TaxAddress:         p.TaxAddress,
+		CollectShipping:    p.CollectShipping,
+		ShippingAddress:    p.ShippingAddress,
+		ShippingAddressID:  p.ShippingAddressID,
+		ShippingOptionID:   p.ShippingOptionID,
+		ShippingOptionCode: p.ShippingOptionCode,
+	})
 }
 
 func (s *Service) previewCheckout(ctx context.Context, customer billing.CustomerID, actor *InvoiceActor, p billing.PreviewMyCheckoutSessionParams) (*billing.Preview, error) {
@@ -51,13 +59,22 @@ func (s *Service) previewCheckout(ctx context.Context, customer billing.Customer
 	if _, err := s.invoiceRuntime(); err != nil {
 		return nil, err
 	}
-	quote, err := s.rt.Checkouts.Preview(ctx, customer.UUID(), p.Lines, p.DiscountCode, p.TaxAddress)
+	shipOpts := invoices.QuoteShippingOptions{
+		CollectShipping:       p.CollectShipping,
+		ShippingAddress:       p.ShippingAddress,
+		ShippingAddressID:     p.ShippingAddressID.UUID(),
+		SelectedOptionID:      p.ShippingOptionID,
+		SelectedCode:          p.ShippingOptionCode,
+		AllowMissingAddress:   true,
+		AllowMissingSelection: true,
+	}
+	quote, err := s.rt.Checkouts.Preview(ctx, customer.UUID(), p.Lines, p.DiscountCode, p.TaxAddress, shipOpts)
 	if err != nil {
 		return nil, err
 	}
 	var options []billing.PaymentOption
 	if quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
-		options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products(), nil, quote.DiscountAmount > 0 || quote.TaxAmount > 0)
+		options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products(), nil, quote.DiscountAmount > 0 || quote.ShippingAmount > 0 || quote.TaxAmount > 0)
 		if err != nil {
 			return nil, err
 		}
@@ -79,7 +96,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 		return nil, false, false, err
 	}
 	defer release()
-	if p.Payment != nil && p.Payment.Card != nil && (s.rt == nil || !config.DirectCardEnabled(s.rt.Config)) {
+	if p.Payment != nil && p.Payment.Card != nil && (s.rt == nil || !config.DirectCardEnabled(s.rt.EffectiveConfig())) {
 		return nil, false, false, payments.ErrDirectCardNotEnabled
 	}
 	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
@@ -112,7 +129,10 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 	facts.Attribution = s.attribution(ctx, p.Attribution)
 	in := checkout.CreateInput{
 		CustomerID: actor.Customer.UUID(), Origin: billing.CheckoutSessionOriginCustomer, Lines: p.Lines, Draft: p.DraftID.UUID(),
-		DiscountCode: p.DiscountCode, TaxAddress: p.TaxAddress, ExpectedTotal: p.ExpectedTotal, Facts: facts,
+		DiscountCode: p.DiscountCode, TaxAddress: p.TaxAddress,
+		CollectShipping: p.CollectShipping, ShippingAddress: p.ShippingAddress, ShippingAddressID: p.ShippingAddressID.UUID(),
+		BillingAddress: p.BillingAddress, ShippingOptionID: p.ShippingOptionID, ShippingOptionCode: p.ShippingOptionCode,
+		ExpectedTotal: p.ExpectedTotal, Facts: facts,
 	}
 	if p.ExpectedRevision != nil {
 		in.DraftRevision = *p.ExpectedRevision
@@ -151,6 +171,29 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 			h := sha256.New()
 			h.Write(in.LinesDigest)
 			h.Write([]byte("|tax_address:"))
+			h.Write(raw)
+			in.LinesDigest = h.Sum(nil)
+		}
+		if (p.CollectShipping || p.ShippingAddress != nil || !p.ShippingAddressID.IsZero() || p.ShippingOptionID != "" || p.ShippingOptionCode != "") && len(in.LinesDigest) > 0 {
+			raw, err := json.Marshal(struct {
+				Collect bool                     `json:"c,omitempty"`
+				Addr    *billing.ShippingAddress `json:"a,omitempty"`
+				AddrID  billing.AddressID        `json:"aid,omitzero"`
+				OptID   string                   `json:"oid,omitempty"`
+				OptCode string                   `json:"oc,omitempty"`
+			}{
+				Collect: p.CollectShipping,
+				Addr:    p.ShippingAddress,
+				AddrID:  p.ShippingAddressID,
+				OptID:   p.ShippingOptionID,
+				OptCode: p.ShippingOptionCode,
+			})
+			if err != nil {
+				return nil, false, false, err
+			}
+			h := sha256.New()
+			h.Write(in.LinesDigest)
+			h.Write([]byte("|shipping:"))
 			h.Write(raw)
 			in.LinesDigest = h.Sum(nil)
 		}
@@ -198,7 +241,7 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 	if err != nil {
 		return err
 	}
-	options = checkout.FilterDiscountedOptions(options, quote.DiscountAmount > 0 || quote.TaxAmount > 0, quote.Prices())
+	options = checkout.FilterDiscountedOptions(options, quote.DiscountAmount > 0 || quote.ShippingAmount > 0 || quote.TaxAmount > 0, quote.Prices())
 	switch {
 	case pay.card != nil:
 		option, err := checkout.NewCardOption(options, pay.card.PSPID)
@@ -280,8 +323,10 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 	if key, err = RequireIdempotencyKey(key); err != nil {
 		return nil, false, err
 	}
-	if err := s.invoiceCustomerAllowed(ctx, p.CustomerID); err != nil {
-		return nil, false, err
+	if !p.CustomerID.IsZero() {
+		if err := s.invoiceCustomerAllowed(ctx, p.CustomerID); err != nil {
+			return nil, false, err
+		}
 	}
 	digest, err := checkoutRequestDigest(p)
 	if err != nil {
@@ -289,7 +334,10 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 	}
 	in := checkout.CreateInput{
 		CustomerID: p.CustomerID.UUID(), Origin: billing.CheckoutSessionOriginMerchant, Lines: p.Lines,
-		DiscountCode: p.DiscountCode, TaxAddress: p.TaxAddress, ExpectedTotal: p.ExpectedTotal, Key: "merchant:" + key, Digest: digest,
+		DiscountCode: p.DiscountCode, TaxAddress: p.TaxAddress,
+		CollectShipping: p.CollectShipping, ShippingAddress: p.ShippingAddress, ShippingAddressID: p.ShippingAddressID.UUID(),
+		BillingAddress: p.BillingAddress, ShippingOptionID: p.ShippingOptionID, ShippingOptionCode: p.ShippingOptionCode,
+		ExpectedTotal: p.ExpectedTotal, Key: "merchant:" + key, Digest: digest,
 		Facts: invoices.RequestFacts{Attribution: s.attribution(ctx, p.Attribution)},
 	}
 	var url string
@@ -373,6 +421,76 @@ func checkoutRequestDigest(p any) ([]byte, error) {
 	return sum[:], nil
 }
 
+// UpdateMyCheckoutSession updates shipping/billing addresses and shipping
+// option selection on an open checkout session (PATCH /v1/me/checkout-sessions/{id}).
+func (s *Service) UpdateMyCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID, p billing.UpdateCheckoutSessionParams) (*billing.CheckoutSession, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if field := cardguard.PANField(p); field != "" {
+		return nil, apperr.Invalidf("a card number is accepted only in a card field").WithParam(field)
+	}
+	allowUnbound := false
+	if actor.Customer.IsZero() {
+		if page, ok := paymentpage.FromContext(ctx); ok && page.CheckoutSessionID == id {
+			allowUnbound = true
+		}
+	}
+	session, err := s.rt.Checkouts.UpdateSession(ctx, checkout.UpdateSessionInput{
+		ID:                 id,
+		CustomerScope:      actor.Customer.UUID(),
+		AllowUnbound:       allowUnbound,
+		ShippingAddress:    p.ShippingAddress,
+		ShippingAddressID:  p.ShippingAddressID.UUID(),
+		BillingAddress:     p.BillingAddress,
+		ShippingOptionID:   p.ShippingOptionID,
+		ShippingOptionCode: p.ShippingOptionCode,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.checkoutView(ctx, session, &actor)
+}
+
+// UpdateMerchantCheckoutSession binds a customer onto a pre-login merchant
+// checkout session and/or updates its shipping/billing addresses and shipping
+// option (PATCH /v1/checkout-sessions/{id}).
+func (s *Service) UpdateMerchantCheckoutSession(ctx context.Context, id billing.CheckoutSessionID, p billing.UpdateMerchantCheckoutSessionParams) (*billing.CheckoutSession, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if field := cardguard.PANField(p); field != "" {
+		return nil, apperr.Invalidf("a card number is accepted only in a card field").WithParam(field)
+	}
+	if !p.CustomerID.IsZero() {
+		if err := s.invoiceCustomerAllowed(ctx, p.CustomerID); err != nil {
+			return nil, err
+		}
+	}
+	session, err := s.rt.Checkouts.UpdateSession(ctx, checkout.UpdateSessionInput{
+		ID:                 id,
+		AllowUnbound:       true,
+		BindCustomerID:     p.CustomerID.UUID(),
+		ShippingAddress:    p.ShippingAddress,
+		ShippingAddressID:  p.ShippingAddressID.UUID(),
+		BillingAddress:     p.BillingAddress,
+		ShippingOptionID:   p.ShippingOptionID,
+		ShippingOptionCode: p.ShippingOptionCode,
+	})
+	if err != nil {
+		return nil, err
+	}
+	view, err := s.checkoutView(ctx, session, nil)
+	if err == nil {
+		view.Facts = session.Facts()
+	}
+	return view, err
+}
+
 // GetMerchantCheckoutSession reads one of the merchant's checkouts with its
 // customer's contact.
 func (s *Service) GetMerchantCheckoutSession(ctx context.Context, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
@@ -380,7 +498,9 @@ func (s *Service) GetMerchantCheckoutSession(ctx context.Context, id billing.Che
 	if err != nil {
 		return nil, err
 	}
-	session.CustomerContact = s.CustomerContacts(ctx, []billing.CustomerID{session.CustomerID})[session.CustomerID]
+	if !session.CustomerID.IsZero() {
+		session.CustomerContact = s.CustomerContacts(ctx, []billing.CustomerID{session.CustomerID})[session.CustomerID]
+	}
 	return session, nil
 }
 
@@ -395,6 +515,11 @@ func (s *Service) GetCheckoutSession(ctx context.Context, actor InvoiceActor, id
 		return nil, err
 	}
 	if actor.Customer.IsZero() {
+		// PayURL capability for an unbound pre-login checkout session acts as a
+		// buyer reading the checkout page, not staff.
+		if page, ok := paymentpage.FromContext(ctx); ok && page.CheckoutSessionID == id {
+			return s.checkoutView(ctx, session, &actor)
+		}
 		if session.IsDraft() {
 			return s.draftView(ctx, session, nil)
 		}
@@ -458,7 +583,7 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 		return nil, false, err
 	}
 	defer release()
-	if p.Payment.Card != nil && (s.rt == nil || !config.DirectCardEnabled(s.rt.Config)) {
+	if p.Payment.Card != nil && (s.rt == nil || !config.DirectCardEnabled(s.rt.EffectiveConfig())) {
 		return nil, false, payments.ErrDirectCardNotEnabled
 	}
 	session, err := s.rt.Checkouts.Get(ctx, id, actor.Customer.UUID())
@@ -469,11 +594,54 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 		// A draft is paid once frozen: CreateMyCheckoutSession with its id.
 		return nil, false, checkout.ErrNotPayable
 	}
+	if session.CustomerID == nil || *session.CustomerID == uuid.Nil || actor.Customer.IsZero() {
+		return nil, false, apperr.New(http.StatusConflict, billing.CodeCheckoutSessionNotPayable, "A customer must be bound to the checkout session before payment.")
+	}
 	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
 		return nil, false, err
 	}
+	lines, err := s.checkoutFrozenQuote(ctx, session)
+	if err != nil {
+		return nil, false, err
+	}
+	hasShippable := slices.ContainsFunc(lines.products, func(prod *models.Product) bool {
+		return prod != nil && prod.ShippingProfile != nil && strings.TrimSpace(*prod.ShippingProfile) != ""
+	})
+	if session.CollectShipping || hasShippable {
+		if shipping.ParseStoredAddress(session.ShippingAddress) == nil {
+			return nil, false, apperr.New(http.StatusBadRequest, billing.CodeShippingAddressRequired, "A shipping address is required before payment.").WithParam("shipping_address")
+		}
+		if hasShippable && shipping.ParseStoredSnapshot(session.ShippingOption) == nil {
+			return nil, false, apperr.New(http.StatusBadRequest, billing.CodeShippingOptionRequired, "A shipping option must be selected before payment.").WithParam("shipping_option_id")
+		}
+	}
+	// Quote expiry drift guard: if shipping_quote_expires_at elapsed, re-quote
+	// outside TX. If total is unchanged, silently proceed; if total changed,
+	// persist refreshed options/totals (incrementing revision) and return 409
+	// total_changed with the refreshed session.
+	if hasShippable && session.ShippingQuoteExpiresAt != nil && !session.ShippingQuoteExpiresAt.After(s.now()) {
+		refreshed, changed, rerr := s.rt.Checkouts.RefreshExpiredShippingQuote(ctx, session)
+		if rerr != nil {
+			return nil, false, rerr
+		}
+		session = refreshed
+		if changed {
+			refreshedView, verr := s.checkoutView(ctx, refreshed, &actor)
+			if verr != nil {
+				return nil, false, verr
+			}
+			return nil, false, &checkout.TotalChangedError{
+				Session: refreshedView,
+				Message: "Shipping quote expired and the checkout total changed. Review the updated shipping options and total before paying.",
+			}
+		}
+	}
 	expectedTotal, err := moneyutil.ParseWire(session.Reg, models.DerefStr(session.Currency), p.ExpectedTotal)
 	if err != nil || *session.Total != expectedTotal {
+		currentView, verr := s.checkoutView(ctx, session, &actor)
+		if verr == nil {
+			return nil, false, &checkout.TotalChangedError{Session: currentView}
+		}
 		return nil, false, invoices.ErrTotalChanged
 	}
 	pay, err := readInvoicePayment(&p.Payment, p.Reusable, p.KeepDefault)
@@ -488,10 +656,6 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 		if err := s.rt.Checkouts.MarkSubmitted(ctx, actor.Customer, id, actor.checkout(), country, pay.method, s.now()); err != nil {
 			s.Log.WarnContext(ctx, "checkout: cannot record its submission", logx.Err(err), "checkout_session_id", id.String())
 		}
-	}
-	lines, err := s.checkoutFrozenQuote(ctx, session)
-	if err != nil {
-		return nil, false, err
 	}
 	key = "pay:" + strings.TrimSpace(key)
 	if err := s.reconsentPaying(ctx, actor.Customer.UUID(), pay.method, key); err != nil {
@@ -585,7 +749,11 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 		if err != nil {
 			return nil, err
 		}
-		options, err := s.invoiceOptions(ctx, session.CustomerID, actor, lines.prices, lines.products, failed, models.DerefInt64(session.DiscountAmount) > 0 || models.DerefInt64(session.TaxAmount) > 0)
+		var custUUID uuid.UUID
+		if session.CustomerID != nil {
+			custUUID = *session.CustomerID
+		}
+		options, err := s.invoiceOptions(ctx, custUUID, actor, lines.prices, lines.products, failed, models.DerefInt64(session.DiscountAmount) > 0 || session.ShippingAmount > 0 || models.DerefInt64(session.TaxAmount) > 0)
 		if err != nil {
 			return nil, err
 		}

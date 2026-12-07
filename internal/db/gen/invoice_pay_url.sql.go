@@ -61,7 +61,7 @@ type GetCheckoutPayURLParams struct {
 
 type GetCheckoutPayURLRow struct {
 	ID                  uuid.UUID
-	CustomerID          uuid.UUID
+	CustomerID          *uuid.UUID
 	ExpiresAt           time.Time
 	SuccessUrl          *string
 	CancelUrl           *string
@@ -322,7 +322,7 @@ SET pay_url_secret_hash = $1::bytea,
     embedded = $5::boolean,
     updated_at = $6::timestamptz
 WHERE merchant_id = $7::uuid AND id = $8::uuid
-  AND customer_id = $9::uuid AND status = 'open'
+  AND customer_id IS NOT DISTINCT FROM $9::uuid AND status = 'open'
   AND payment_status <> 'processing' AND expires_at > $6::timestamptz
   AND (origin = 'customer' OR pay_url_secret_hash IS NULL)
 `
@@ -336,7 +336,7 @@ type SetCheckoutPayURLParams struct {
 	Now                 time.Time
 	MerchantID          uuid.UUID
 	ID                  uuid.UUID
-	CustomerID          uuid.UUID
+	CustomerID          *uuid.UUID
 }
 
 func (q *Queries) SetCheckoutPayURL(ctx context.Context, arg SetCheckoutPayURLParams) (int64, error) {

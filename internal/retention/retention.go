@@ -82,9 +82,6 @@ const (
 	// holds for its cause 540 days past its last sighting, the longest card
 	// network dispute window; placing it drops it at once.
 	KeptFacts = 540 * Day
-	// WebhookDeliveries keeps outbound webhook delivery records and soft-deleted
-	// webhook endpoint tombstones 90 days.
-	WebhookDeliveries = 90 * Day
 	// CustomerSessions keeps expired browser sessions 24 hours past expires_at
 	// so recently expired tokens still answer credential_expired before storage
 	// is reclaimed.

@@ -1316,10 +1316,47 @@ func (q *Queries) ListDueDunningMerchants(ctx context.Context, arg ListDueDunnin
 }
 
 const listDueDunningSubscriptions = `-- name: ListDueDunningSubscriptions :many
+WITH candidates AS MATERIALIZED (
+    SELECT d.subscription_id
+    FROM (
+        SELECT i.subscription_id
+          FROM billing.invoices i
+         WHERE i.merchant_id = $1::uuid
+           AND i.status = 'open' AND i.payment_status <> 'processing'
+           AND i.next_collection_attempt_at <= $4::timestamptz
+           AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+           AND i.subscription_id IS NOT NULL
+           AND (i.collection_owner = 'nmi_schedule' OR ($3::boolean AND i.collection_owner = 'engine'))
+        UNION ALL
+        SELECT s.id AS subscription_id
+          FROM billing.subscriptions s
+         WHERE $3::boolean
+           AND s.merchant_id = $1::uuid
+           AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
+           AND s.current_period_ends_at <= $4::timestamptz
+           AND s.rail = ANY($2::text[])
+           AND NOT EXISTS (
+                 SELECT 1 FROM billing.invoices i
+                  WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id AND i.origin = 'subscription'
+                    AND i.collection_owner = 'engine' AND i.subscription_bill_kind = 'renewal'
+                    AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
+                    AND (i.next_collection_attempt_at IS NOT NULL OR i.dunning_wait IS NOT NULL OR i.collection_method <> 'charge_automatically'))
+        UNION ALL
+        SELECT i.subscription_id
+          FROM billing.invoices i
+         WHERE i.merchant_id = $1::uuid
+           AND i.status = 'open' AND i.dunning_ends_at <= $4::timestamptz
+           AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal'
+           AND i.subscription_id IS NOT NULL
+           AND (i.collection_owner = 'nmi_schedule' OR ($3::boolean AND i.collection_owner = 'engine'))
+    ) d
+    GROUP BY d.subscription_id
+)
 SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.provider_order_ref, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.unverified_reason, sub.provider_ended_at, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end, due.at::timestamptz AS due_at
-FROM billing.subscriptions sub
+FROM candidates cand
+JOIN billing.subscriptions sub ON sub.merchant_id = $1::uuid AND sub.id = cand.subscription_id
 LEFT JOIN LATERAL (
-    SELECT i.next_collection_attempt_at, i.dunning_wait, i.dunning_ends_at, i.collection_method
+    SELECT i.next_collection_attempt_at, i.dunning_wait, i.dunning_ends_at, i.collection_method, i.payment_status
       FROM billing.invoices i
      WHERE i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
        AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = sub.collection_policy
@@ -1336,7 +1373,7 @@ WHERE sub.merchant_id = $1::uuid AND sub.deleted_at IS NULL AND NOT sub.cancel_a
   AND due.at <= $4::timestamptz
   AND (
         -- A case's retry or a held renewal's re-send.
-        (c.next_collection_attempt_at IS NOT NULL AND sub.status IN ('active', 'past_due')
+        (c.next_collection_attempt_at IS NOT NULL AND c.payment_status <> 'processing' AND sub.status IN ('active', 'past_due')
          AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                            AND (
                                (p.intent_type IN ('subscription_collection', 'manual_rebill')

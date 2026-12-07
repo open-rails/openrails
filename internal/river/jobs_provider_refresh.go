@@ -150,23 +150,29 @@ type PacedProviderRefreshWorker struct {
 func (PacedProviderRefreshWorker) Kind() string { return KindPacedProviderRefresh }
 
 func (w *PacedProviderRefreshWorker) Work(ctx context.Context, job *river.Job[PacedProviderRefreshArgs]) error {
-	if job.Args.PSPID == uuid.Nil {
-		return fmt.Errorf("paced provider refresh: psp_id required")
+	if w.Refresh == nil {
+		return river.JobCancel(errors.New("paced provider refresh: refresh worker not wired"))
+	}
+	if job == nil || job.Args.PSPID == uuid.Nil {
+		return river.JobCancel(errors.New("paced provider refresh: psp_id required"))
 	}
 	return w.Refresh.work(ctx, job.Args.MerchantID, job.Args.PSPID)
 }
 
 func (w *ProviderRefreshWorker) Work(ctx context.Context, job *river.Job[ProviderRefreshRequestArgs]) error {
+	if job == nil {
+		return river.JobCancel(errors.New("provider refresh: missing job"))
+	}
 	return w.work(ctx, job.Args.MerchantID, uuid.Nil)
 }
 
 // work refreshes the merchant, or only its paced PSP psp.
 func (w *ProviderRefreshWorker) work(ctx context.Context, mid, psp uuid.UUID) error {
 	if w.DB == nil {
-		return fmt.Errorf("provider refresh: db not configured")
+		return river.JobCancel(errors.New("provider refresh: db not configured"))
 	}
 	if mid == uuid.Nil {
-		return fmt.Errorf("provider refresh: merchant_id required")
+		return river.JobCancel(errors.New("provider refresh: merchant_id required"))
 	}
 
 	logger := w.Log.With("worker", KindProviderRefreshRequested, "merchant_id", mid)
@@ -262,6 +268,8 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 			armed, provider, arming := builder.ArmPSP(tctx, billing.MerchantID(mid), account.ID)
 			fetcher, ok := armed.Fetchers[provider]
 			switch {
+			case arming == reconcile.PSPDisabled:
+				continue
 			case arming == reconcile.PSPArmingUnavailable:
 				// Configuration unreadable is not "not armed": read it again.
 				stats.ProviderErrors++

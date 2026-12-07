@@ -3,6 +3,10 @@ export const billingAdminMessages = {
   Account: "Account",
   "Account settings": "Account settings",
   Accounts: "Accounts",
+  "Server-wide": "Server-wide",
+  "No merchants yet": "No merchants yet",
+  "One-time only · recurring off (no deployment cranker configured)":
+    "One-time only · recurring off (no deployment cranker configured)",
   "Dark theme": "Dark theme",
   "Light theme": "Light theme",
   "Sign out": "Sign out",
@@ -24,6 +28,13 @@ export const billingAdminMessages = {
   "Usage billing": "Usage billing",
   "Default credit limit": "Default credit limit",
   "Provider imports": "Provider imports",
+  "← Connections": "← Connections",
+  "Each payment account's link to its provider: connection health, webhooks, provider reads, and import runs.":
+    "Each payment account's link to its provider: connection health, webhooks, provider reads, and import runs.",
+  "Filtered to ": "Filtered to ",
+  "Show all connections": "Show all connections",
+  "No payment account matches this filter.":
+    "No payment account matches this filter.",
   "Read now": "Read now",
   "What to read": "What to read",
   "The whole account": "The whole account",
@@ -39,8 +50,6 @@ export const billingAdminMessages = {
     "Changing this moves no saved card; existing cards and subscriptions keep where they are.",
   "Self-vaulted (NMI)": "Self-vaulted (NMI)",
   "Self-vaulted (Stripe)": "Self-vaulted (Stripe)",
-  "Self-vaulted (CCBill)": "Self-vaulted (CCBill)",
-  "CCBill only supports self-vaulting.": "CCBill only supports self-vaulting.",
   "Platform vault": "Platform vault",
   "Basis Theory": "Basis Theory",
   HyperSwitch: "HyperSwitch",
@@ -1343,8 +1352,8 @@ export const billingAdminMessages = {
   armed: "armed",
   disarmed: "disarmed",
   "Pending actions": "Pending actions",
-  "Concrete staged actions waiting on controls, held webhooks, and held customer notices. Approve or discard items individually with a reason.":
-    "Concrete staged actions waiting on controls, held webhooks, and held customer notices. Approve or discard items individually with a reason.",
+  "Concrete staged actions waiting on controls and held customer notices. Approve or discard items individually with a reason.":
+    "Concrete staged actions waiting on controls and held customer notices. Approve or discard items individually with a reason.",
   "Book": "Book",
   "This database is a disarmed copy of the billing book. Nothing runs until the book is armed.":
     "This database is a disarmed copy of the billing book. Nothing runs until the book is armed.",
@@ -1369,8 +1378,8 @@ export const billingAdminMessages = {
     "Confirm single-action destructive admission for selected destructive items",
   "Destructive confirmation clears disarmed only for the approved actions you selected.":
     "Destructive confirmation clears disarmed only for the approved actions you selected.",
-  "Discarding permanently cancels unsubmitted staged actions, held webhooks, or held customer notices and suppresses re-staging.":
-    "Discarding permanently cancels unsubmitted staged actions, held webhooks, or held customer notices and suppresses re-staging.",
+  "Discarding permanently cancels unsubmitted staged actions or held customer notices and suppresses re-staging.":
+    "Discarding permanently cancels unsubmitted staged actions or held customer notices and suppresses re-staging.",
   "Explain why you are taking this action": "Explain why you are taking this action",
   "Select all visible": "Select all visible",
   "Select item": "Select item",
@@ -1855,13 +1864,42 @@ export const billingAdminMessages = {
   "Manual tax rates": "Manual tax rates",
   "Create tax rate": "Create tax rate",
   "Edit tax rate": "Edit tax rate",
-  "Add endpoint": "Add endpoint",
-  "Add webhook endpoint": "Add webhook endpoint",
-  "Edit webhook endpoint": "Edit webhook endpoint",
-  "Rotate secret": "Rotate secret",
-  "Rotate signing secret": "Rotate signing secret",
-  "Send test": "Send test",
-  "Delivery log": "Delivery log",
-  Deliveries: "Deliveries",
-  Replay: "Replay",
+  Unarchive: "Unarchive",
+  "Archive PSP": "Archive PSP",
+  "Unarchive PSP": "Unarchive PSP",
+  "PSP archived": "PSP archived",
+  "PSP unarchived": "PSP unarchived",
+  "Historical only: reads and writes are paused.":
+    "Historical only: reads and writes are paused.",
+  "Stops all reads and writes to this PSP immediately while keeping historical records. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.":
+    "Stops all reads and writes to this PSP immediately while keeping historical records. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.",
+  "All reads and writes on this provider stop immediately and new payments are refused until another account is active. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.":
+    "All reads and writes on this provider stop immediately and new payments are refused until another account is active. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.",
+  "Resumes reads and writes to this PSP and automatically catches up from its last known state. New payments stay off until you turn them on.":
+    "Resumes reads and writes to this PSP and automatically catches up from its last known state. New payments stay off until you turn them on.",
+  "External card vaults (Basis Theory or HyperSwitch) and each card PSP's built-in self-scoped vault. Choose where new cards are stored in the PSP dialog; existing cards and subscriptions stay where they are.":
+    "External card vaults (Basis Theory or HyperSwitch) and each card PSP's built-in self-scoped vault. Choose where new cards are stored in the PSP dialog; existing cards and subscriptions stay where they are.",
+  "Built-in": "Built-in",
+  "Uses PSP credentials": "Uses PSP credentials",
+  "Managed on PSP": "Managed on PSP",
+  "Payment providers (30d activity)": "Payment providers (30d activity)",
+  "Trailing 30-day settled charges, gross volume, and active subscriptions per payment account.":
+    "Trailing 30-day settled charges, gross volume, and active subscriptions per payment account.",
+  "30-day charge and volume metrics require metrics read access.":
+    "30-day charge and volume metrics require metrics read access.",
+  "30d charges": "30d charges",
+  "30d gross volume": "30d gross volume",
+  "No payment account activity yet.": "No payment account activity yet.",
+  "Card vaults (stored cards)": "Card vaults (stored cards)",
+  "Active vaulted cards and unique customers held in each external vault and built-in card PSP vault.":
+    "Active vaulted cards and unique customers held in each external vault and built-in card PSP vault.",
+  "Vaulted cards": "Vaulted cards",
+  "Unique customers": "Unique customers",
+  "No card vaults configured yet.": "No card vaults configured yet.",
+  "No card vault matches this filter.": "No card vault matches this filter.",
+  Unused: "Unused",
+  "Built-in (NMI)": "Built-in (NMI)",
+  "Built-in (Stripe)": "Built-in (Stripe)",
+  "Hosted vault": "Hosted vault",
+  "Load card vault stats": "Load card vault stats",
 } as const

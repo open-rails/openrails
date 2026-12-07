@@ -230,7 +230,7 @@ func nowOrDefault(r *httprequest.Request) time.Time {
 // repeated with the signature only makes it look now, and answers succeeded
 // with the new subscription. Nothing is recorded before the chain confirms it.
 func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID, signature string) {
-	if r.State.SolanaPrepareTierChangeService == nil || r.State.SolanaRPCResolver == nil || r.State.SubscriptionLifecycleService == nil || r.State.PaymentService == nil || r.State.DB == nil {
+	if r.State.SolanaPrepareTierChangeService == nil || !r.State.SolanaRebillingArmed() || r.State.SolanaRPCResolver == nil || r.State.SubscriptionLifecycleService == nil || r.State.PaymentService == nil || r.State.DB == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "Solana recurring billing is not configured")
 		return
 	}

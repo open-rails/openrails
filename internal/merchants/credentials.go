@@ -190,27 +190,16 @@ func (s *Service) LivePSPScopes(ctx context.Context, id billing.MerchantID) ([]P
 	return live, nil
 }
 
-// PullPSPScope resolves the PSP the pull plane (provider refresh,
-// unknown-cohort resolution, probes) reads with: the active PSP for new
-// work when one exists, else the newest archived one, which stays
-// pull-addressable so its obligations drain. ok=false when the merchant
-// has no PSP on the rail at all.
+// PullPSPScope resolves the active PSP the pull plane (provider refresh,
+// unknown-cohort resolution, probes) reads with. Archived PSPs are
+// historical-only and never pulled: ok=false when the merchant has no active
+// PSP on the rail.
 func (s *Service) PullPSPScope(ctx context.Context, id billing.MerchantID, rail string) (PSPScope, bool, error) {
 	scope, ok, err := s.ActivePSPScope(ctx, id, rail)
-	if !errors.Is(err, ErrNoActivePSP) {
-		return scope, ok, err
+	if errors.Is(err, ErrNoActivePSP) {
+		return PSPScope{}, false, nil
 	}
-	j, err := s.load(ctx, id)
-	if err != nil {
-		return PSPScope{}, false, err
-	}
-	rail = normalizeProviderSecretType(rail)
-	for _, p := range slices.Backward(j.psps) {
-		if p.Rail == rail {
-			return p, true, nil
-		}
-	}
-	return PSPScope{}, false, nil
+	return scope, ok, err
 }
 
 // PSPScopeByAccountID resolves a PSP by its rail-native account_id:
@@ -242,6 +231,14 @@ type NMIWebhookSecrets struct {
 	Current, Previous string
 }
 
+func (s *Service) nmiWebhookSecrets(scope PSPScope) NMIWebhookSecrets {
+	out := NMIWebhookSecrets{Current: scope.Secret("webhook_signing_secret")}
+	if s.overlapOpen(scope) {
+		out.Previous = scope.Secret("webhook_signing_secret_previous")
+	}
+	return out
+}
+
 // LoadNMIWebhookSecrets loads an NMI PSP's webhook secrets; none when no
 // document declares it.
 func (s *Service) LoadNMIWebhookSecrets(ctx context.Context, id billing.MerchantID, pspID uuid.UUID) (NMIWebhookSecrets, error) {
@@ -249,11 +246,7 @@ func (s *Service) LoadNMIWebhookSecrets(ctx context.Context, id billing.Merchant
 	if err != nil || !ok || scope.Rail != string(models.RailNMI) {
 		return NMIWebhookSecrets{}, err
 	}
-	out := NMIWebhookSecrets{Current: scope.Secret("webhook_signing_secret")}
-	if s.overlapOpen(scope) {
-		out.Previous = scope.Secret("webhook_signing_secret_previous")
-	}
-	return out, nil
+	return s.nmiWebhookSecrets(scope), nil
 }
 
 // CCBillWebhookTokens are the tokens a CCBill webhook URL may end in: the
@@ -267,6 +260,15 @@ type CCBillWebhookTokens struct {
 	Declared, Duplicate bool
 }
 
+func (s *Service) ccbillWebhookTokens(scope PSPScope) CCBillWebhookTokens {
+	required, set := scope.Settings[config.RequireWebhookTokenKey].(bool)
+	out := CCBillWebhookTokens{Current: scope.Secret("webhook_token"), Required: required || !set, Declared: scope.Declared, Duplicate: scope.DuplicateAccount}
+	if s.overlapOpen(scope) {
+		out.Previous = scope.Secret("webhook_token_previous")
+	}
+	return out
+}
+
 // LoadCCBillWebhookTokens loads a CCBill PSP's webhook tokens; none when no
 // document declares it.
 func (s *Service) LoadCCBillWebhookTokens(ctx context.Context, id billing.MerchantID, pspID uuid.UUID) (CCBillWebhookTokens, error) {
@@ -274,12 +276,7 @@ func (s *Service) LoadCCBillWebhookTokens(ctx context.Context, id billing.Mercha
 	if err != nil || !ok || scope.Rail != string(models.RailCCBill) {
 		return CCBillWebhookTokens{}, err
 	}
-	required, set := scope.Settings[config.RequireWebhookTokenKey].(bool)
-	out := CCBillWebhookTokens{Current: scope.Secret("webhook_token"), Required: required || !set, Declared: scope.Declared, Duplicate: scope.DuplicateAccount}
-	if s.overlapOpen(scope) {
-		out.Previous = scope.Secret("webhook_token_previous")
-	}
-	return out, nil
+	return s.ccbillWebhookTokens(scope), nil
 }
 
 // LoadStripeCredentialsForPSP loads a Stripe PSP's credentials; none when no

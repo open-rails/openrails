@@ -373,6 +373,72 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.RevokeCustomerSession(ctx, id)
 	},
+	"GET /v1/customers/{customer_id}/addresses": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.ListCustomerAddresses(ctx, cid)
+	},
+	"POST /v1/customers/{customer_id}/addresses": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.CreateCustomerAddressParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.CreateCustomerAddress(ctx, cid, p)
+	},
+	"GET /v1/customers/{customer_id}/addresses/{address_id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		aid, err := billing.ParseAddressID(req.Args[1])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.GetCustomerAddress(ctx, cid, aid)
+	},
+	"PATCH /v1/customers/{customer_id}/addresses/{address_id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		aid, err := billing.ParseAddressID(req.Args[1])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.UpdateCustomerAddressParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.UpdateCustomerAddress(ctx, cid, aid, p)
+	},
+	"DELETE /v1/customers/{customer_id}/addresses/{address_id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		aid, err := billing.ParseAddressID(req.Args[1])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.DeleteCustomerAddress(ctx, cid, aid)
+	},
+	"POST /v1/customers/{customer_id}/addresses/{address_id}/default": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		aid, err := billing.ParseAddressID(req.Args[1])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.SetDefaultCustomerAddress(ctx, cid, aid)
+	},
 	"POST /v1/credit-grants": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateCreditGrantParams](req.In)
 		if err != nil {
@@ -547,6 +613,17 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 			return nil, sdktransport.InvalidErr(err.Error())
 		}
 		return s.ExpireCheckoutSession(ctx, id, uuid.Nil)
+	},
+	"PATCH /v1/checkout-sessions/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseCheckoutSessionID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.UpdateMerchantCheckoutSessionParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.UpdateMerchantCheckoutSession(ctx, id, p)
 	},
 
 	// Invoices
@@ -831,87 +908,6 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		return s.ImportBilling(ctx, p, false)
 	},
 
-	// Webhook endpoints
-	"POST /v1/webhook-endpoints": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
-		p, err := sdktransport.DecodeParams[billing.CreateWebhookEndpointParams](req.In)
-		if err != nil {
-			return nil, err
-		}
-		return s.CreateWebhookEndpoint(ctx, p)
-	},
-	"GET /v1/webhook-endpoints": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
-		p, err := sdktransport.DecodeParams[billing.WebhookEndpointListParams](req.In)
-		if err != nil {
-			return nil, err
-		}
-		return s.ListWebhookEndpoints(ctx, p)
-	},
-	"GET /v1/webhook-endpoints/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
-		id, err := billing.ParseWebhookEndpointID(req.Args[0])
-		if err != nil {
-			return nil, sdktransport.InvalidErr(err.Error())
-		}
-		return s.GetWebhookEndpoint(ctx, id)
-	},
-	"PATCH /v1/webhook-endpoints/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
-		id, err := billing.ParseWebhookEndpointID(req.Args[0])
-		if err != nil {
-			return nil, sdktransport.InvalidErr(err.Error())
-		}
-		p, err := sdktransport.DecodeParams[billing.UpdateWebhookEndpointParams](req.In)
-		if err != nil {
-			return nil, err
-		}
-		return s.UpdateWebhookEndpoint(ctx, id, p)
-	},
-	"DELETE /v1/webhook-endpoints/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
-		id, err := billing.ParseWebhookEndpointID(req.Args[0])
-		if err != nil {
-			return nil, sdktransport.InvalidErr(err.Error())
-		}
-		return s.DeleteWebhookEndpoint(ctx, id)
-	},
-	"POST /v1/webhook-endpoints/{id}/rotate-secret": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
-		id, err := billing.ParseWebhookEndpointID(req.Args[0])
-		if err != nil {
-			return nil, sdktransport.InvalidErr(err.Error())
-		}
-		p, err := sdktransport.DecodeParams[billing.RotateWebhookSecretParams](req.In)
-		if err != nil {
-			return nil, err
-		}
-		return s.RotateWebhookSecret(ctx, id, p)
-	},
-	"POST /v1/webhook-endpoints/{id}/test": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
-		id, err := billing.ParseWebhookEndpointID(req.Args[0])
-		if err != nil {
-			return nil, sdktransport.InvalidErr(err.Error())
-		}
-		return s.TestWebhookEndpoint(ctx, id)
-	},
-	"GET /v1/webhook-endpoints/{id}/deliveries": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
-		id, err := billing.ParseWebhookEndpointID(req.Args[0])
-		if err != nil {
-			return nil, sdktransport.InvalidErr(err.Error())
-		}
-		p, err := sdktransport.DecodeParams[billing.WebhookDeliveryListParams](req.In)
-		if err != nil {
-			return nil, err
-		}
-		return s.ListWebhookEndpointDeliveries(ctx, id, p)
-	},
-	"POST /v1/webhook-endpoints/{id}/deliveries/{delivery_id}/replay": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
-		id, err := billing.ParseWebhookEndpointID(req.Args[0])
-		if err != nil {
-			return nil, sdktransport.InvalidErr(err.Error())
-		}
-		deliveryID, err := billing.ParseWebhookDeliveryID(req.Args[1])
-		if err != nil {
-			return nil, sdktransport.InvalidErr(err.Error())
-		}
-		return s.ReplayWebhookDelivery(ctx, id, deliveryID)
-	},
-
 	// Discounts
 	"POST /v1/discounts": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateDiscountParams](req.In)
@@ -1010,6 +1006,40 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 			return nil, err
 		}
 		return s.UpdateTaxRate(ctx, id, p)
+	},
+
+	// Shipping rates
+	"POST /v1/shipping-rates": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.CreateShippingRateParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.CreateShippingRate(ctx, p)
+	},
+	"GET /v1/shipping-rates/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseShippingRateID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.GetShippingRate(ctx, id)
+	},
+	"GET /v1/shipping-rates": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.ShippingRateListParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.ListShippingRates(ctx, p)
+	},
+	"PATCH /v1/shipping-rates/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseShippingRateID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.UpdateShippingRateParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.UpdateShippingRate(ctx, id, p)
 	},
 
 	// Events

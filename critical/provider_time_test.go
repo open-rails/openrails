@@ -834,7 +834,7 @@ func TestProviderTime(t *testing.T) {
 	t.Run("OR-J28-S13/a-ccbill-account-archived-or-in-the-other-money-class-is-declarable-by-another-merchant", func(t *testing.T) {
 		for name, release := range map[string]func(*testing.T, *authorityWorld, *billing.PSP){
 			"archived": func(t *testing.T, a *authorityWorld, psp *billing.PSP) {
-				_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Archived: true, AllowLast: true})
+				_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Archived: ptr(true), AllowLast: true})
 				require.NoError(t, err)
 			},
 			"live": func(t *testing.T, a *authorityWorld, psp *billing.PSP) {

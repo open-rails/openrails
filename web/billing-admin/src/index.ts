@@ -13,6 +13,7 @@ export {
   AdminShell,
   type AdminShellProps,
   type AdminShellAccount,
+  type AdminShellDeploymentScope,
   type AdminNavItem,
   type AdminNavSection,
 } from "./shell/admin-shell"

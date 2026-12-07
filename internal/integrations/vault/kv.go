@@ -8,6 +8,7 @@ package vault
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	vaultapi "github.com/hashicorp/vault/api"
@@ -61,15 +62,18 @@ var (
 func credentialBackendError(err error) error {
 	var response *vaultapi.ResponseError
 	if errors.As(err, &response) {
-		if response.StatusCode == 403 {
+		if response.StatusCode == http.StatusForbidden {
 			return ErrPermissionDenied
 		}
-		if response.StatusCode == 503 {
+		if response.StatusCode == http.StatusServiceUnavailable {
 			for _, message := range response.Errors {
 				if strings.Contains(strings.ToLower(message), "sealed") {
 					return ErrSealed
 				}
 			}
+		}
+		if response.StatusCode < http.StatusInternalServerError && response.StatusCode != http.StatusTooManyRequests && response.StatusCode != http.StatusRequestTimeout {
+			return err
 		}
 	}
 	return ErrUnavailable

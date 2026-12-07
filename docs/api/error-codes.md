@@ -6,6 +6,8 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 
 | Code | Status | Type | Meaning |
 |---|---|---|---|
+| `address_limit_exceeded` | 409 | `invalid_request_error` | The customer has reached the maximum number of saved addresses. |
+| `address_not_found` | 404 | `invalid_request_error` | No saved address with that id exists for this customer. |
 | `allowance_not_granted` | 409 | `invalid_request_error` | The customer holds no metered entitlement on the allowance's meter. |
 | `already_owned` | 409 | `invalid_request_error` | The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume. |
 | `application_required` | 403 | `authorization_error` | The route is your backend's: it takes an application's credential, never a person's. |
@@ -35,8 +37,10 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `catalog_managed_by_file` | 409 | `invalid_request_error` | The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard. |
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
 | `checkout_session_not_draft` | 409 | `invalid_request_error` | The checkout session is no longer a draft: it froze when its customer started to pay. |
+| `checkout_session_not_editable` | 409 | `invalid_request_error` | The checkout session can no longer be edited in its current state. |
 | `checkout_session_not_expirable` | 409 | `invalid_request_error` | The checkout is complete or a draft (deleted, not expired), or its payment is processing. |
 | `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired, or a draft, which is paid once frozen. |
+| `config_field_locked` | 409 | `invalid_request_error` | One or more requested deployment configuration fields are locked by a higher-precedence source (config file, secret file, or environment variable); metadata.locked_fields lists them. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
 | `credit_note_exceeds_invoice` | 409 | `invalid_request_error` | The credit note total or line amount exceeds the remaining creditable or refundable balance on the invoice. |
@@ -53,6 +57,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `database_busy` | 503 | `api_error` | No database connection is available; retry shortly. |
 | `default_payment_method_invalid` | 400 | `invalid_request_error` | The card cannot be the customer's default. |
 | `default_payment_method_required` | 400 | `invalid_request_error` | The customer has no default card. |
+| `deployment_config_read_only` | 405 | `invalid_request_error` | Deployment configuration is read-only because Vault KV v2 is not configured for this deployment. |
 | `direct_card_not_enabled` | 403 | `invalid_request_error` | Direct card pass-through is disabled; configure pci_compliance: saq_d on the deployment or tokenize the card in the browser. |
 | `discount_code_already_exists` | 409 | `invalid_request_error` | A promo code with that case-insensitive code already exists for this merchant. |
 | `discount_exhausted` | 409 | `invalid_request_error` | The discount or promo code has reached its redemption limit. |
@@ -99,6 +104,11 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `metered_price_overlap` | 409 | `invalid_request_error` | A customer could hold two metered prices on one meter: plans that price a meter share one tier group at distinct tier ranks, and one product outside any tier group may price it. |
 | `method_not_allowed` | 405 | `invalid_request_error` | The path exists but not for this method; Allow lists its methods. |
 | `metrics_query_invalid` | 400 | `invalid_request_error` | The metrics query is invalid; metadata.errors lists why. |
+| `network_checkout_not_enabled` | 403 | `authorization_error` | The merchant has not opted into shared customer accounts (customer_account_mode = shared) for network checkout. |
+| `network_profile_deleting` | 409 | `invalid_request_error` | The network profile is currently being deleted. |
+| `network_profile_unclaimed` | 403 | `authorization_error` | This network operation requires a claimed profile with a verified subject. |
+| `network_terms_required` | 403 | `authorization_error` | The actor must accept the required network terms version before continuing. |
+| `network_vault_unavailable` | 503 | `api_error` | Network card vault operations require a configured VaultProvider. |
 | `pay_url_attempts_exhausted` | 409 | `invalid_request_error` | The pay URL took its most card attempts; the merchant creates a new invoice. |
 | `pay_url_expired` | 410 | `invalid_request_error` | The pay URL expired; the merchant creates a new invoice. |
 | `pay_url_not_found` | 404 | `invalid_request_error` | The pay URL is unknown or no longer valid. |
@@ -161,6 +171,12 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `scheduled_change_exists` | 409 | `invalid_request_error` | The subscription already has a scheduled change. |
 | `service_credential_customer_scope_denied` | 403 | `authorization_error` | The service credential may not act for this customer. |
 | `service_unavailable` | 503 | `api_error` | A dependency is temporarily unavailable; retry. |
+| `shipping_address_required` | 400 | `invalid_request_error` | A shipping address is required before calculating shipping for physical items. |
+| `shipping_calculation_failed` | 503 | `api_error` | External shipping calculation failed and the merchant's shipping fallback policy is fail_closed. |
+| `shipping_not_configured` | 400 | `invalid_request_error` | The merchant's shipping mode is none, so products requiring shipping cannot be priced. |
+| `shipping_option_required` | 400 | `invalid_request_error` | A shipping option must be selected before freezing or paying for physical items. |
+| `shipping_option_unavailable` | 422 | `invalid_request_error` | No matching shipping option is available for this destination or selection. |
+| `shipping_rate_conflict` | 409 | `invalid_request_error` | An active manual shipping rate already exists for this code, shipping profile, currency, country, state, and postal code prefix. |
 | `solana_rpc_unavailable` | 502 | `api_error` | The Solana RPC endpoints did not answer; retry. |
 | `solana_transaction_refused` | 400 | `invalid_request_error` | The wallet transaction could not be prepared or confirmed; the message says why. |
 | `step_up_required` | 401 | `authentication_error` | The operation needs a recent sign-in (RFC 9470: WWW-Authenticate insufficient_user_authentication with max_age); metadata carries the provider's challenge. |
@@ -207,5 +223,3 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `usage_period_closed` | 409 | `invalid_request_error` | An issued usage invoice already closes the period covering this event; closed periods cannot be mutated. |
 | `usage_value_missing` | 422 | `invalid_request_error` | The usage event lacks the property its sum meter reads as its value (value_property, by default value). |
 | `webhook_account_mismatch` | 400 | `invalid_request_error` | The webhook's account does not match its payload. |
-| `webhook_endpoint_limit_reached` | 409 | `invalid_request_error` | The merchant has reached the maximum number of active webhook endpoints. |
-| `webhook_invalid` | 400 | `invalid_request_error` | The outbound webhook is invalid. |

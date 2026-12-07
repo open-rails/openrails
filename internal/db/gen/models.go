@@ -238,7 +238,7 @@ type BillingChargeCheckpoint struct {
 type BillingCheckoutSession struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
-	CustomerID uuid.UUID
+	CustomerID *uuid.UUID
 	Origin     string
 	Status     string
 	Currency   *string
@@ -302,6 +302,24 @@ type BillingCheckoutSession struct {
 	TaxExempt *string
 	// Frozen customer tax identifier ({type, value}) at checkout creation; cleared on customer erasure.
 	CustomerTaxID []byte
+	// True when this checkout session requires or collects a physical shipping address and shipping option.
+	CollectShipping bool
+	// Destination shipping address snapshot on the draft or checkout session; cleared on customer erasure.
+	ShippingAddress []byte
+	// Optional billing address snapshot on the draft or checkout session; cleared on customer erasure.
+	BillingAddress []byte
+	// Cached quoted shipping options array reused for option switching while shipping_quote_expires_at is in the future.
+	ShippingOptions []byte
+	// Selected shipping option snapshot (including carrier, service, code, amount, and delivery estimate).
+	ShippingOption []byte
+	// Selected shipping charge added to subtotal - discount_amount before tax; 0 when no shipping applies.
+	ShippingAmount int64
+	// Shipping engine used for this checkout session: none, manual, or external.
+	ShippingProvider string
+	// Opaque quote reference returned by an external ShippingCalculator.
+	ShippingQuoteID *string
+	// Timestamp after which an external shipping quote must be refreshed before payment.
+	ShippingQuoteExpiresAt *time.Time
 }
 
 // Frozen catalog terms copied to invoice lines at settlement. Retention: deleted with their checkout session.
@@ -455,6 +473,25 @@ type BillingCustomer struct {
 	TaxIDValue *string
 	// Customer tax exemption posture: none (standard taxation), exempt (0 tax), or reverse (reverse-charge 0 tax).
 	TaxExempt string
+	// Customer's default saved address in billing.customer_addresses; cleared on address delete or customer erasure.
+	DefaultAddressID *uuid.UUID
+}
+
+// Merchant-scoped saved postal/shipping addresses for a customer; deleted on customer erasure.
+type BillingCustomerAddress struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	// Optional short label chosen by the customer or merchant (e.g. Home, Office).
+	Label *string
+	// Full name of the recipient at this address.
+	RecipientName string
+	// Optional contact phone number for delivery or billing inquiries.
+	Phone *string
+	// Structured postal address JSON object (line1, optional line2, city, state, postal_code, ISO 3166-1 alpha-2 country); non-empty strings only.
+	Address   []byte
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // A customer's own amount on one of the merchant's limits (merchant configuration limits), in native units of the limit's form: micro-units of its meter's unit, or its currency's. A limit the merchant no longer declares holds nothing back.
@@ -906,6 +943,16 @@ type BillingInvoice struct {
 	TaxExempt string
 	// Snapshot of customer tax identifier ({type, value}) applied to this invoice; cleared on customer erasure.
 	CustomerTaxID []byte
+	// Destination shipping address snapshot copied at settlement; cleared on customer erasure.
+	ShippingAddress []byte
+	// Optional billing address snapshot copied at settlement; cleared on customer erasure.
+	BillingAddress []byte
+	// Immutable selected shipping option snapshot (including delivery estimate) frozen onto the invoice.
+	ShippingOption []byte
+	// Immutable shipping charge added to subtotal - discount_amount before tax; 0 when no shipping applies.
+	ShippingAmount int64
+	// Immutable shipping engine used for this invoice: none, manual, or external.
+	ShippingProvider string
 }
 
 // Each merchant's invoice numbering, created by its first invoice. Finalizing an invoice takes the next number under this row's lock, held until its transaction ends: a merchant's numbers follow one another in commit order, and a rolled-back finalization takes none.
@@ -1072,6 +1119,8 @@ type BillingMerchant struct {
 	CancelsInWindow int32
 	// Where the allowance fold job read ended allowance windows through: its next pass reads those that ended since. NULL before its first pass.
 	AllowancesFoldedThrough *time.Time
+	// Per-merchant customer account isolation mode: isolated (default, strictly merchant-firewalled) or shared (opts into deployment-global network profiles when network.enabled is true).
+	CustomerAccountMode string
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
@@ -1100,6 +1149,71 @@ type BillingMerchantDocumentSequence struct {
 	DocKind string
 	// Next sequence number to allocate (starts at 1).
 	NextNumber int64
+}
+
+// Persisted subscription cancel episodes projected deterministically from billing.mrr_log.
+type BillingMrrCancelEpisode struct {
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	SubscriptionID uuid.UUID
+	CustomerID     uuid.UUID
+	CancelType     string
+	DecidedAt      time.Time
+	EndsAt         time.Time
+	StatedAt       time.Time
+	ReversedAt     *time.Time
+	HasItems       bool
+}
+
+// Cumulative MRR and subscriber snapshots at 00:00 UTC of day_utc (sum of mrr_rollup_hourly strictly before day_utc 00:00 UTC).
+type BillingMrrCheckpointDaily struct {
+	MerchantID    uuid.UUID
+	Currency      string
+	ProductID     uuid.UUID
+	PspID         uuid.UUID
+	DayUtc        pgtype.Date
+	Mrr           int64
+	Logos         int64
+	CustomerLogos int64
+}
+
+// Per-merchant MRR projector watermark tracking backfill status, dirty checkpoint start date, queue progress, and max projected mrr_log occurred_at.
+type BillingMrrCheckpointWatermark struct {
+	MerchantID         uuid.UUID
+	DirtyFrom          pgtype.Date
+	CheckpointThrough  pgtype.Date
+	ProjectedThroughID int64
+	MaxLogOccurredAt   *time.Time
+	BackfillCursor     *uuid.UUID
+	BackfilledAt       *time.Time
+	UpdatedAt          time.Time
+}
+
+// UTC monthly cohort retention deltas keyed by (merchant_id, currency, product_id, cohort_month, activity_month); all-zero UUID product_id denotes all products.
+type BillingMrrCohortMonthly struct {
+	MerchantID    uuid.UUID
+	Currency      string
+	ProductID     uuid.UUID
+	CohortMonth   pgtype.Date
+	ActivityMonth pgtype.Date
+	CohortMembers int64
+	MrrDelta      int64
+	LogoDelta     int64
+}
+
+// Non-overlapping half-open [valid_from, valid_to) intervals during which a subscription item contributes positive MRR (valid_to is infinity when open, or a future cancel ends_at).
+type BillingMrrItemInterval struct {
+	MerchantID         uuid.UUID
+	SubscriptionID     uuid.UUID
+	SubscriptionItemID uuid.UUID
+	CustomerID         uuid.UUID
+	ValidFrom          time.Time
+	ValidTo            time.Time
+	Currency           string
+	ProductID          uuid.UUID
+	PriceID            uuid.UUID
+	Mrr                int64
+	RiskReason         *string
 }
 
 // Each subscription's monthly recurring revenue (MRR) facts as they change: its level, its cancel decisions and the reason its MRR is at risk. Movements, churn, cancellations and at-risk MRR are computed from it when read. Retention: permanent, never pruned.
@@ -1140,6 +1254,119 @@ type BillingMrrLog struct {
 	RiskReason *string
 	// The subscription item whose MRR level changed (NOT NULL when kind = level; NULL for subscription-scoped cancel and risk facts).
 	SubscriptionItemID *uuid.UUID
+}
+
+// Persisted customer-level MRR movements projected deterministically from billing.mrr_log.
+type BillingMrrMovement struct {
+	MerchantID        uuid.UUID
+	ID                uuid.UUID
+	CustomerID        uuid.UUID
+	Currency          string
+	OccurredAt        time.Time
+	Delta             int64
+	MrrBefore         int64
+	MrrAfter          int64
+	LogoDelta         int32
+	CustomerLogoDelta int32
+	CohortAt          time.Time
+	RunStartedAt      *time.Time
+	Cause             string
+	Kind              string
+	Voluntary         *bool
+	Scheduled         bool
+}
+
+// Persisted subscription-item MRR movement lines projected deterministically from billing.mrr_log.
+type BillingMrrMovementLine struct {
+	MerchantID         uuid.UUID
+	ID                 uuid.UUID
+	MovementID         *uuid.UUID
+	SubscriptionID     uuid.UUID
+	SubscriptionItemID uuid.UUID
+	CustomerID         uuid.UUID
+	PspID              uuid.UUID
+	Currency           string
+	ProductID          uuid.UUID
+	ProductGroup       string
+	PriceID            uuid.UUID
+	PlanKey            string
+	OccurredAt         time.Time
+	MrrBefore          int64
+	MrrAfter           int64
+	Delta              int64
+	SubscriberDelta    int32
+	SubRunStartedAt    *time.Time
+	Cause              string
+	Imported           bool
+	Returned           bool
+	Scheduled          bool
+}
+
+// Append-only queue of customers whose mrr_log rows changed and need Layer-2/Layer-3 MRR recomputation.
+type BillingMrrRecomputeQueue struct {
+	ID         int64
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	QueuedAt   time.Time
+}
+
+// UTC monthly opening-base retention and churn deltas (NRR/GRR/subscriber churn) keyed by (merchant_id, currency, product_id, month_utc); all-zero UUID product_id denotes all products.
+type BillingMrrRetentionMonthly struct {
+	MerchantID         uuid.UUID
+	Currency           string
+	ProductID          uuid.UUID
+	MonthUtc           pgtype.Date
+	BaseMrrDrop        int64
+	BaseMrrLost        int64
+	BaseMrrCorrected   int64
+	BasePruned         int64
+	ChurnedVoluntary   int64
+	ChurnedInvoluntary int64
+	ChurnedChargeback  int64
+	ChurnedUnknown     int64
+}
+
+// Persisted at-risk MRR episodes per subscription and currency projected deterministically from billing.mrr_log.
+type BillingMrrRiskCase struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	CustomerID     uuid.UUID
+	Currency       string
+	CaseNo         int32
+	OpenedAt       time.Time
+	EntryReason    *string
+	ClosedAt       *time.Time
+	Outcome        *string
+	MrrAtExit      *int64
+	Voluntary      *bool
+	ProductID      *uuid.UUID
+}
+
+// UTC 1-hour additive MRR deltas keyed by (merchant_id, currency, product_id, psp_id, bucket_at); all-zero UUID sentinel denotes all products or all PSPs.
+type BillingMrrRollupHourly struct {
+	MerchantID            uuid.UUID
+	Currency              string
+	ProductID             uuid.UUID
+	PspID                 uuid.UUID
+	BucketAt              time.Time
+	MrrDelta              int64
+	LogoDelta             int64
+	CustomerLogoDelta     int64
+	NewMrr                int64
+	ExpansionMrr          int64
+	ContractionMrr        int64
+	ChurnMrr              int64
+	ReactivationMrr       int64
+	CorrectionMrr         int64
+	NewLogos              int64
+	ReactivationLogos     int64
+	ChurnLogos            int64
+	CorrectionLogos       int64
+	VoluntaryChurnLogos   int64
+	InvoluntaryChurnLogos int64
+	ChargebackChurnLogos  int64
+	UnknownChurnLogos     int64
+	ScheduledChurnMrr     int64
 }
 
 // A merchant's notice destination that failed its last call, until a call at its configuration succeeds, which deletes the row: one notice at a time calls it, and the notice whose call failed lets another take the next. A configuration change deletes the rows of the endpoints it changed.
@@ -1481,6 +1708,10 @@ type BillingProduct struct {
 	Entitlements []string
 	// Optional vendor-neutral tax category code passed to external tax calculators.
 	TaxCode *string
+	// Optional shipping profile key (e.g. standard, heavy); NULL marks a digital/non-shippable product incurring zero shipping overhead.
+	ShippingProfile *string
+	// Optional physical package metadata (weight_grams, length_mm, width_mm, height_mm, requires_signature) passed to external shipping calculators.
+	ShippingSpec []byte
 }
 
 // Each access grant and its window: a customer holds the product for [starts_at, ends_at) unless revoked or removed. Ending access updates the row; who revoked is in destructive_actions.
@@ -1686,6 +1917,35 @@ type BillingRunningCharge struct {
 	PostedAmount int64
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+}
+
+// Merchant-configured manual shipping zone rates keyed by speed tier code, optional shipping profile, currency, and destination scope; pricing, scope, and delivery-day terms are immutable once created and only display_name, description, and active may change. Retention: permanent, never pruned.
+type BillingShippingRate struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	// Stable speed tier identifier (e.g. standard, express) preserved when buyers change addresses.
+	Code        string
+	DisplayName string
+	Description *string
+	// Optional product shipping_profile this rate targets; NULL acts as a catch-all rate for any shippable profile.
+	ShippingProfile  *string
+	Currency         string
+	Country          string
+	State            *string
+	PostalCodePrefix *string
+	// Base shipping charge in currency native units (micros for fiat) for the first shippable unit.
+	BaseAmount int64
+	// Incremental shipping charge in currency native units for each additional shippable unit beyond the first.
+	PerExtraUnitAmount int64
+	// Order subtotal threshold (evaluated per shipping.free_shipping_basis) at or above which this rate charges 0.
+	FreeThresholdAmount *int64
+	HandlingDaysMin     *int32
+	HandlingDaysMax     *int32
+	TransitDaysMin      *int32
+	TransitDaysMax      *int32
+	Active              bool
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 // Hourly counts of counted signals, occurrences nothing else stores (webhooks refused or accepted, changes only a pull found): each process sums them in memory and adds its sums every few seconds. A merchant's, or the deployment's when merchant_id is NULL. Retention: rows are deleted 90 days after hour_at.
@@ -2121,48 +2381,6 @@ type BillingWalletTransaction struct {
 	OccurredAt time.Time
 	// When it was stored, under the customer's lock: strictly increasing per customer and currency (balance.Post).
 	CreatedAt time.Time
-}
-
-// Outbound webhook delivery attempts for a merchant's webhook endpoints. Retention: rows are deleted 90 days after created_at.
-type BillingWebhookDelivery struct {
-	MerchantID          uuid.UUID
-	ID                  uuid.UUID
-	EndpointID          uuid.UUID
-	EventID             string
-	EventType           string
-	IsTest              bool
-	Status              string
-	Attempts            int32
-	LastStatusCode      *int32
-	LastErrorDetail     *string
-	LastResponseExcerpt *string
-	LastAttemptAt       *time.Time
-	NextRetryAt         *time.Time
-	DeliveredAt         *time.Time
-	CreatedAt           time.Time
-}
-
-// A merchant's typed outbound webhook endpoints: destination URL, subscribed host event types, delivery cursor position and secret rotation metadata. Signing secrets live in Vault KV, never in PostgreSQL.
-type BillingWebhookEndpoint struct {
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
-	Url         string
-	Description *string
-	Status      string
-	EventTypes  []string
-	// Last 4 characters of the active signing secret body for operator display; never carries secret material or the whsec_ prefix.
-	SecretHint              string
-	SecretVersion           int32
-	SecretRotatedAt         *time.Time
-	PreviousSecretExpiresAt *time.Time
-	// Event log stream position through which this endpoint has dispatched; initialized to eventlog_streams.position on creation so new endpoints never backfill historical events.
-	CursorPosition      int64
-	ConsecutiveFailures int32
-	LastDeliveryAt      *time.Time
-	LastFailureAt       *time.Time
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
-	DeletedAt           *time.Time
 }
 
 // Webhooks applied from PSPs and card vaults, one row per event, so a redelivered event is recognised and not applied twice. Retention: completed events are deleted 90 days after completed_at.

@@ -73,6 +73,70 @@ func (q *Queries) GetPSPKnownThrough(ctx context.Context, arg GetPSPKnownThrough
 	return i, err
 }
 
+const hasHotWindowUnsettledSubscriptions = `-- name: HasHotWindowUnsettledSubscriptions :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscriptions s
+    WHERE s.merchant_id = $1::uuid
+      AND s.psp_id = $2::uuid
+      AND s.deleted_at IS NULL
+      AND s.collection_policy <> 'engine'
+      AND s.rail_subscription_id IS NOT NULL
+      AND s.status = 'unverified'
+      AND s.unverified_reason = 'awaiting_provider'
+      AND s.provider_read_at IS NOT NULL
+)::boolean
+`
+
+type HasHotWindowUnsettledSubscriptionsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Whether any live imported subscription verified during Phase 1 streaming
+// bootstrap still awaits hot-window history settlement.
+func (q *Queries) HasHotWindowUnsettledSubscriptions(ctx context.Context, arg HasHotWindowUnsettledSubscriptionsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasHotWindowUnsettledSubscriptions, arg.MerchantID, arg.PspID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const hasUnreadLiveSubscriptions = `-- name: HasUnreadLiveSubscriptions :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscriptions s
+    WHERE s.merchant_id = $1::uuid
+      AND s.psp_id = $2::uuid
+      AND s.deleted_at IS NULL
+      AND s.collection_policy <> 'engine'
+      AND s.rail_subscription_id IS NOT NULL
+      AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+      AND s.provider_read_at IS NULL
+      AND s.unverified_reason IS DISTINCT FROM 'unconfirmed'
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.import_records r
+          WHERE r.merchant_id = s.merchant_id
+            AND r.kind = 'subscription'
+            AND r.object_id = s.id
+            AND r.state = 'unresolved'
+      )
+)::boolean
+`
+
+type HasUnreadLiveSubscriptionsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Whether any live provider-run subscription with a provider handle on the PSP
+// still awaits its initial provider read (excluding rows already marked
+// unconfirmed or unresolved after a provider read such as E_RESOURCE_NOT_FOUND).
+func (q *Queries) HasUnreadLiveSubscriptions(ctx context.Context, arg HasUnreadLiveSubscriptionsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasUnreadLiveSubscriptions, arg.MerchantID, arg.PspID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listCatchUpSubscriptions = `-- name: ListCatchUpSubscriptions :many
 SELECT s.id, s.current_period_ends_at
 FROM billing.subscriptions s
@@ -134,22 +198,124 @@ func (q *Queries) ListCatchUpSubscriptions(ctx context.Context, arg ListCatchUpS
 	return items, nil
 }
 
-const listPSPAwaiting = `-- name: ListPSPAwaiting :many
-SELECT s.psp_id, m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS mrr
+const listHotWindowUnsettledByIDs = `-- name: ListHotWindowUnsettledByIDs :many
+SELECT s.id
 FROM billing.subscriptions s
-JOIN (SELECT x.subscription_id,
-             (array_agg(x.currency ORDER BY (x.mrr > 0) DESC, x.subscription_item_id))[1] AS currency,
-             sum(x.mrr)::bigint AS mrr
-      FROM (SELECT DISTINCT ON (l.subscription_id, l.subscription_item_id) l.subscription_id, l.subscription_item_id, l.currency, l.mrr
-            FROM billing.mrr_log l WHERE l.merchant_id = $1::uuid AND l.kind = 'level'
-            ORDER BY l.subscription_id, l.subscription_item_id, l.occurred_at DESC, l.id DESC) x
-      GROUP BY x.subscription_id) m ON m.subscription_id = s.id
-WHERE s.merchant_id = $1::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND m.mrr > 0
-  AND ((s.status = 'unverified' AND s.unverified_reason = 'awaiting_provider')
-       OR (s.status = 'active' AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= $2::timestamptz
-           AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)))
-GROUP BY s.psp_id, m.currency
-ORDER BY s.psp_id, m.currency
+WHERE s.merchant_id = $1::uuid
+  AND s.psp_id = $2::uuid
+  AND s.id = ANY($3::uuid[])
+  AND s.deleted_at IS NULL
+  AND s.status = 'unverified'
+  AND s.unverified_reason = 'awaiting_provider'
+  AND s.provider_read_at IS NOT NULL
+`
+
+type ListHotWindowUnsettledByIDsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// Subset of ids still awaiting Phase 2a hot-window history settlement
+// (provider_read_at IS NOT NULL, status='unverified', unverified_reason='awaiting_provider').
+func (q *Queries) ListHotWindowUnsettledByIDs(ctx context.Context, arg ListHotWindowUnsettledByIDsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listHotWindowUnsettledByIDs, arg.MerchantID, arg.PspID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHotWindowUnsettledSubscriptions = `-- name: ListHotWindowUnsettledSubscriptions :many
+SELECT s.id
+FROM billing.subscriptions s
+WHERE s.merchant_id = $1::uuid
+  AND s.psp_id = $2::uuid
+  AND s.deleted_at IS NULL
+  AND s.collection_policy <> 'engine'
+  AND s.rail_subscription_id IS NOT NULL
+  AND s.status = 'unverified'
+  AND s.unverified_reason = 'awaiting_provider'
+  AND s.provider_read_at IS NOT NULL
+  AND s.id > $3::uuid
+ORDER BY s.id
+LIMIT $4::int
+`
+
+type ListHotWindowUnsettledSubscriptionsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	AfterID    uuid.UUID
+	RowLimit   int32
+}
+
+// Live imported subscriptions whose schedule was verified live during Phase 1
+// streaming bootstrap (provider_read_at IS NOT NULL) with transaction reads
+// deferred to the hot-window history scan.
+func (q *Queries) ListHotWindowUnsettledSubscriptions(ctx context.Context, arg ListHotWindowUnsettledSubscriptionsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listHotWindowUnsettledSubscriptions,
+		arg.MerchantID,
+		arg.PspID,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPSPAwaiting = `-- name: ListPSPAwaiting :many
+WITH awaiting AS MATERIALIZED (
+    SELECT s.id, s.psp_id
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = $1::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine'
+      AND ((s.status = 'unverified' AND s.unverified_reason = 'awaiting_provider')
+           OR (s.status = 'active' AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= $2::timestamptz
+               AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)))
+), levels AS (
+    SELECT DISTINCT ON (l.subscription_id, l.subscription_item_id)
+           a.psp_id, l.subscription_id, l.subscription_item_id, l.currency, l.mrr
+    FROM awaiting a
+    JOIN billing.mrr_log l
+      ON l.merchant_id = $1::uuid AND l.subscription_id = a.id AND l.kind = 'level'
+    ORDER BY l.subscription_id, l.subscription_item_id, l.occurred_at DESC, l.id DESC
+), sub_mrr AS (
+    SELECT lv.psp_id,
+           (array_agg(lv.currency ORDER BY (lv.mrr > 0) DESC, lv.subscription_item_id))[1] AS currency,
+           sum(lv.mrr)::bigint AS mrr
+    FROM levels lv
+    GROUP BY lv.psp_id, lv.subscription_id
+    HAVING sum(lv.mrr) > 0
+)
+SELECT sm.psp_id, sm.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(sm.mrr), 0)::bigint AS mrr
+FROM sub_mrr sm
+GROUP BY sm.psp_id, sm.currency
+ORDER BY sm.psp_id, sm.currency
 `
 
 type ListPSPAwaitingParams struct {
@@ -193,13 +359,23 @@ func (q *Queries) ListPSPAwaiting(ctx context.Context, arg ListPSPAwaitingParams
 }
 
 const listPSPConnections = `-- name: ListPSPConnections :many
+WITH active_subs AS MATERIALIZED (
+    SELECT s.psp_id, COUNT(*)::bigint AS active_subscriptions
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = $2::uuid
+      AND s.deleted_at IS NULL
+      AND s.status = 'active'
+    GROUP BY s.psp_id
+)
 SELECT p.id AS psp_id, w.last_webhook_at,
        COALESCE((SELECT sum(c.count) FROM billing.signal_counts c
                  WHERE c.merchant_id = p.merchant_id AND c.signal IN ('webhook.rejected', 'webhook.drift') AND c.subject = 'psp_' || p.id::text
                    AND c.hour_at >= $1::timestamptz), 0)::bigint AS webhook_errors,
-       (SELECT count(*) FROM billing.psp_reads r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id)::bigint AS queued_reads
+       (SELECT count(*) FROM billing.psp_reads r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id)::bigint AS queued_reads,
+       COALESCE(a.active_subscriptions, 0)::bigint AS active_subscriptions
 FROM billing.psps p
 LEFT JOIN billing.psp_sync_state w ON w.merchant_id = p.merchant_id AND w.psp_id = p.id
+LEFT JOIN active_subs a ON a.psp_id = p.id
 WHERE p.merchant_id = $2::uuid
 ORDER BY p.created_at, p.id
 `
@@ -210,15 +386,17 @@ type ListPSPConnectionsParams struct {
 }
 
 type ListPSPConnectionsRow struct {
-	PspID         uuid.UUID
-	LastWebhookAt *time.Time
-	WebhookErrors int64
-	QueuedReads   int64
+	PspID               uuid.UUID
+	LastWebhookAt       *time.Time
+	WebhookErrors       int64
+	QueuedReads         int64
+	ActiveSubscriptions int64
 }
 
-// Each PSP's webhooks and the subscriptions waiting for a read of it: the
-// Connections page. Errors are the refused and out-of-step webhooks of the
-// hours from errors_since (counted signals, added every few seconds).
+// Each PSP's webhooks, active subscriptions, and subscriptions waiting for a
+// read of it: the Connections page. Errors are the refused and out-of-step
+// webhooks of the hours from errors_since (counted signals, added every few
+// seconds).
 func (q *Queries) ListPSPConnections(ctx context.Context, arg ListPSPConnectionsParams) ([]ListPSPConnectionsRow, error) {
 	rows, err := q.db.Query(ctx, listPSPConnections, arg.ErrorsSince, arg.MerchantID)
 	if err != nil {
@@ -233,6 +411,7 @@ func (q *Queries) ListPSPConnections(ctx context.Context, arg ListPSPConnections
 			&i.LastWebhookAt,
 			&i.WebhookErrors,
 			&i.QueuedReads,
+			&i.ActiveSubscriptions,
 		); err != nil {
 			return nil, err
 		}
@@ -248,6 +427,7 @@ const listPSPFreshness = `-- name: ListPSPFreshness :many
 SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
        f.read_at, f.failing_since, f.failed_at, f.failure, f.stale_since, f.notified_at, f.caught_up_at, f.catch_up,
        f.last_webhook_at, f.last_pull_at,
+       h.watermark_at AS history_known_from,
        EXISTS (SELECT 1 FROM billing.subscriptions s
                 WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
                   AND s.collection_policy <> 'engine' AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified'))::boolean AS live_subscriptions,
@@ -258,6 +438,7 @@ SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
         OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL))::boolean AS has_data
 FROM billing.psps p
 LEFT JOIN billing.psp_sync_state f ON f.merchant_id = p.merchant_id AND f.psp_id = p.id
+LEFT JOIN billing.psp_refresh_watermarks h ON h.merchant_id = p.merchant_id AND h.psp_id = p.id AND h.event_domain = 'history'
 WHERE p.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR p.id = $2::uuid)
 ORDER BY p.created_at, p.id
@@ -283,6 +464,7 @@ type ListPSPFreshnessRow struct {
 	CatchUp           []byte
 	LastWebhookAt     *time.Time
 	LastPullAt        *time.Time
+	HistoryKnownFrom  *time.Time
 	LiveSubscriptions bool
 	WebhooksSilent    bool
 	HasData           bool
@@ -315,6 +497,7 @@ func (q *Queries) ListPSPFreshness(ctx context.Context, arg ListPSPFreshnessPara
 			&i.CatchUp,
 			&i.LastWebhookAt,
 			&i.LastPullAt,
+			&i.HistoryKnownFrom,
 			&i.LiveSubscriptions,
 			&i.WebhooksSilent,
 			&i.HasData,
@@ -409,6 +592,26 @@ func (q *Queries) LockPSPFreshness(ctx context.Context, arg LockPSPFreshnessPara
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const markPSPArchivedStale = `-- name: MarkPSPArchivedStale :exec
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
+VALUES ($1::uuid, $2::uuid, $3::timestamptz)
+ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+    stale_since = COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), updated_at = now()
+`
+
+type MarkPSPArchivedStaleParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	ArchivedAt time.Time
+}
+
+// An archived PSP stops observing at archived_at: preserve an existing
+// stale_since, else open one so unarchiving catches up from when observation stopped.
+func (q *Queries) MarkPSPArchivedStale(ctx context.Context, arg MarkPSPArchivedStaleParams) error {
+	_, err := q.db.Exec(ctx, markPSPArchivedStale, arg.MerchantID, arg.PspID, arg.ArchivedAt)
+	return err
 }
 
 const markPSPStaleNotified = `-- name: MarkPSPStaleNotified :execrows

@@ -49,6 +49,10 @@ type Config struct {
 	// Ignored are the keys the load did not read, unknown or misplaced,
 	// each with why; the binary warns of each (WarnIgnored).
 	Ignored []IgnoredKey `yaml:"-"`
+	// Pinned records runtime deployment config keys explicitly set by
+	// config.yaml, mounted secret files, or environment variables, mapped to
+	// their highest-precedence locking source.
+	Pinned map[string]config.LockSource `yaml:"-"`
 }
 
 // IgnoredKey is a configuration key the load ignored, and why.

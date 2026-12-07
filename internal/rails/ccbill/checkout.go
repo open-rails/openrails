@@ -16,6 +16,7 @@ import (
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
@@ -56,6 +57,9 @@ func (r *Rail) flexFormClient(ctx context.Context, target rails.PSPTarget) (*ccb
 	}
 	if !ok || scope.Rail != string(models.RailCCBill) {
 		return nil, errors.New("missing scoped merchant CCBill PSP")
+	}
+	if scope.Archived {
+		return nil, fmt.Errorf("CCBill PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
 	}
 	cfg := &config.CCBillConfig{
 		Sandbox: scope.Environment == config.EnvironmentSandbox,

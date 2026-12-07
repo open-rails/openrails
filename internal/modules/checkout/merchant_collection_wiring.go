@@ -38,9 +38,22 @@ type MerchantCollectionAdapterBuilder struct {
 	Custodians          *custodians.Registry
 	Rails               *rails.Registry
 	Config              *billing.Config
+	ConfigFn            func() *billing.Config
 	DB                  *db.DB
 	MerchantsFn         func() *merchants.Service
 	Log                 *slog.Logger
+}
+
+func (b *MerchantCollectionAdapterBuilder) effectiveConfig() *billing.Config {
+	if b == nil {
+		return nil
+	}
+	if b.ConfigFn != nil {
+		if cfg := b.ConfigFn(); cfg != nil {
+			return cfg
+		}
+	}
+	return b.Config
 }
 
 func (b *MerchantCollectionAdapterBuilder) custodiansRegistry() *custodians.Registry {
@@ -194,7 +207,8 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCustodianProxyCharge(ctx conte
 		}
 	}
 	svc := b.merchants()
-	if svc == nil || b.Config == nil {
+	cfg := b.effectiveConfig()
+	if svc == nil || cfg == nil {
 		return nil, fmt.Errorf("custodian %s collection is unavailable", method.Custodian)
 	}
 	if p := (controls.View{DB: b.DB}).Posture(ctx, mid.UUID()); p.ReadOnly() {
@@ -217,7 +231,7 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCustodianProxyCharge(ctx conte
 		if !found || custodianScope.Kind != method.Custodian || custodianScope.Environment != config.EnvironmentClass(scope.Rail, scope.Environment) {
 			return nil, fmt.Errorf("custodian %s custody does not match the accepted account", method.Custodian)
 		}
-		creds, err = credentialsFromScope(ctx, b.DB, b.CustodianTransports, b.Config, mid, custodianScope)
+		creds, err = credentialsFromScope(ctx, b.DB, b.CustodianTransports, cfg, mid, custodianScope)
 		if err != nil {
 			return nil, err
 		}

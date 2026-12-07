@@ -145,6 +145,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.UsageRollupWorker{DB: r.DB}); err != nil {
 		return fmt.Errorf("add usage rollup worker: %w", err)
 	}
+	if err := addWorker(workers, &riverjobs.MRRProjectorWorker{DB: r.DB}); err != nil {
+		return fmt.Errorf("add mrr projector worker: %w", err)
+	}
 	if err := addWorker(workers, &riverjobs.UsageRatingWorker{
 		DB:     r.DB,
 		Ledger: r.LedgerService,
@@ -255,20 +258,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.EventNoticeWorker{DB: r.DB, Client: eventnotice.NewClient()}); err != nil {
 		return fmt.Errorf("add event notice worker: %w", err)
 	}
-	// Outbound typed webhook endpoints: coalesced dispatch from the event log
-	// and durable Standard Webhooks HTTP delivery.
-	if err := addWorker(workers, &riverjobs.WebhookDispatchWorker{DB: r.DB, Clock: clock, Log: r.Log}); err != nil {
-		return fmt.Errorf("add webhook dispatch worker: %w", err)
-	}
-	if err := addWorker(workers, &riverjobs.WebhookDeliverWorker{
-		DB:        r.DB,
-		Endpoints: r.WebhookEndpoints,
-		Client:    riverjobs.NewWebhookHTTPClient(),
-		Clock:     clock,
-		Log:       r.Log,
-	}); err != nil {
-		return fmt.Errorf("add webhook deliver worker: %w", err)
-	}
 	if err := addWorker(workers, &riverjobs.TaxCommitWorker{
 		DB:         r.DB,
 		Clock:      clock,
@@ -285,7 +274,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}); err != nil {
 		return fmt.Errorf("add tax reverse worker: %w", err)
 	}
-	if err := addWorker(workers, &riverjobs.ContactErasureWorker{Eraser: erasure.Eraser{DB: r.DB, Admissions: r.DestructiveAdmissions, Recipients: r.Recipients, Clock: r.Clock}}); err != nil {
+	if err := addWorker(workers, &riverjobs.ContactErasureWorker{Eraser: erasure.Eraser{DB: r.DB, Admissions: r.DestructiveAdmissions, Recipients: r.Recipients, Clock: r.Clock, OnCustomerErased: r.OnCustomerErased}}); err != nil {
 		return fmt.Errorf("add contact erasure worker: %w", err)
 	}
 	if err := addWorker(workers, &riverjobs.PriceMigrationNoticesWorker{Migrations: r.PriceMigrationService}); err != nil {
@@ -445,7 +434,11 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		// parks rather than fails.
 		intents.NewMethodDeleteHandler(
 			nmirail.NewMethodDeleteAdapter(r.DB, nmiClients, clock),
-			hscust.NewMethodDeleteAdapter(r.DB, r.Config, clock),
+			func() *hscust.MethodDeleteAdapter {
+				a := hscust.NewMethodDeleteAdapter(r.DB, r.Config, clock)
+				a.ConfigFn = r.EffectiveConfig
+				return a
+			}(),
 			btcust.NewMethodDeleteAdapter(r.DB, r.RailPaymentMethodService, clock),
 		),
 		// A declined card's vault, removed on the breaker's cleanup allowance.

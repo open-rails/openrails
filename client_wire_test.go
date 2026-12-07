@@ -89,12 +89,12 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 	subItem := billing.SubscriptionItemID(uuid.New())
 	invoice, session, grant := billing.InvoiceID(uuid.New()), billing.CheckoutSessionID(uuid.New()), billing.EntitlementGrantID(uuid.New())
 	prod, walletGrant, mig := billing.ProductID(uuid.New()), billing.CreditGrantID(uuid.New()), billing.PriceMigrationID(uuid.New())
-	webhookEndpoint := billing.WebhookEndpointID(uuid.New())
-	webhookDelivery := billing.WebhookDeliveryID(uuid.New())
 	customerSession := billing.CustomerSessionID(uuid.New())
+	address := billing.AddressID(uuid.New())
 	discount := billing.DiscountID(uuid.New())
 	discountCode := billing.DiscountCodeID(uuid.New())
 	taxRate := billing.TaxRateID(uuid.New())
+	shippingRate := billing.ShippingRateID(uuid.New())
 	backfill := billing.UsageBackfillID(uuid.New())
 	price, _ := billing.ParsePriceID("pro:monthly:v1")
 	rev := int64(3)
@@ -287,6 +287,10 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Checkouts().Expire(ctx, session)
 			return err
 		}},
+		{"PATCH /v1/checkout-sessions/{id}", "/v1/checkout-sessions/" + session.String(), "", billing.UpdateMerchantCheckoutSessionParams{CustomerID: customer}, func(c *Client) error {
+			_, err := c.Checkouts().Update(ctx, session, billing.UpdateMerchantCheckoutSessionParams{CustomerID: customer})
+			return err
+		}},
 		{"GET /v1/invoices", "/v1/invoices", "", billing.InvoiceListParams{CustomerID: customer}, func(c *Client) error {
 			return drain(c.Invoices().List(ctx, billing.InvoiceListParams{CustomerID: customer}))
 		}},
@@ -415,40 +419,6 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Merchant().Import(ctx, billing.DeclaredBilling{AsOf: time.Unix(0, 0).UTC()})
 			return err
 		}},
-		{"POST /v1/webhook-endpoints", "/v1/webhook-endpoints", "", billing.CreateWebhookEndpointParams{URL: "https://example.com/webhooks", EventTypes: []string{"*"}}, func(c *Client) error {
-			_, err := c.WebhookEndpoints().Create(ctx, billing.CreateWebhookEndpointParams{URL: "https://example.com/webhooks", EventTypes: []string{"*"}})
-			return err
-		}},
-		{"GET /v1/webhook-endpoints", "/v1/webhook-endpoints", "", billing.WebhookEndpointListParams{Status: new(billing.WebhookEndpointStatusEnabled)}, func(c *Client) error {
-			return drain(c.WebhookEndpoints().List(ctx, billing.WebhookEndpointListParams{Status: new(billing.WebhookEndpointStatusEnabled)}))
-		}},
-		{"GET /v1/webhook-endpoints/{id}", "/v1/webhook-endpoints/" + webhookEndpoint.String(), "", nil, func(c *Client) error {
-			_, err := c.WebhookEndpoints().Get(ctx, webhookEndpoint)
-			return err
-		}},
-		{"PATCH /v1/webhook-endpoints/{id}", "/v1/webhook-endpoints/" + webhookEndpoint.String(), "", billing.UpdateWebhookEndpointParams{Status: new(billing.WebhookEndpointStatusDisabled)}, func(c *Client) error {
-			_, err := c.WebhookEndpoints().Update(ctx, webhookEndpoint, billing.UpdateWebhookEndpointParams{Status: new(billing.WebhookEndpointStatusDisabled)})
-			return err
-		}},
-		{"DELETE /v1/webhook-endpoints/{id}", "/v1/webhook-endpoints/" + webhookEndpoint.String(), "", nil, func(c *Client) error {
-			_, err := c.WebhookEndpoints().Delete(ctx, webhookEndpoint)
-			return err
-		}},
-		{"POST /v1/webhook-endpoints/{id}/rotate-secret", "/v1/webhook-endpoints/" + webhookEndpoint.String() + "/rotate-secret", "", billing.RotateWebhookSecretParams{GracePeriodSeconds: new(3600)}, func(c *Client) error {
-			_, err := c.WebhookEndpoints().RotateSecret(ctx, webhookEndpoint, billing.RotateWebhookSecretParams{GracePeriodSeconds: new(3600)})
-			return err
-		}},
-		{"POST /v1/webhook-endpoints/{id}/test", "/v1/webhook-endpoints/" + webhookEndpoint.String() + "/test", "", nil, func(c *Client) error {
-			_, err := c.WebhookEndpoints().Test(ctx, webhookEndpoint)
-			return err
-		}},
-		{"GET /v1/webhook-endpoints/{id}/deliveries", "/v1/webhook-endpoints/" + webhookEndpoint.String() + "/deliveries", "", billing.WebhookDeliveryListParams{Status: new(billing.WebhookDeliveryStatusFailed), EventType: new("payment.settled")}, func(c *Client) error {
-			return drain(c.WebhookEndpoints().ListDeliveries(ctx, webhookEndpoint, billing.WebhookDeliveryListParams{Status: new(billing.WebhookDeliveryStatusFailed), EventType: new("payment.settled")}))
-		}},
-		{"POST /v1/webhook-endpoints/{id}/deliveries/{delivery_id}/replay", "/v1/webhook-endpoints/" + webhookEndpoint.String() + "/deliveries/" + webhookDelivery.String() + "/replay", "", nil, func(c *Client) error {
-			_, err := c.WebhookEndpoints().ReplayDelivery(ctx, webhookEndpoint, webhookDelivery)
-			return err
-		}},
 		{"POST /v1/discounts", "/v1/discounts", "", billing.CreateDiscountParams{Name: "Launch 20%", Kind: billing.DiscountKindPercent, PercentBps: new(2000), Duration: billing.DiscountDurationOnce}, func(c *Client) error {
 			_, err := c.Discounts().Create(ctx, billing.CreateDiscountParams{Name: "Launch 20%", Kind: billing.DiscountKindPercent, PercentBps: new(2000), Duration: billing.DiscountDurationOnce})
 			return err
@@ -494,6 +464,21 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.TaxRates().Update(ctx, taxRate, billing.UpdateTaxRateParams{Active: new(false)})
 			return err
 		}},
+		{"POST /v1/shipping-rates", "/v1/shipping-rates", "", billing.CreateShippingRateParams{Code: "standard", DisplayName: "US Standard", Currency: "USD", Country: "US", BaseAmount: "5.99"}, func(c *Client) error {
+			_, err := c.ShippingRates().Create(ctx, billing.CreateShippingRateParams{Code: "standard", DisplayName: "US Standard", Currency: "USD", Country: "US", BaseAmount: "5.99"})
+			return err
+		}},
+		{"GET /v1/shipping-rates", "/v1/shipping-rates", "", billing.ShippingRateListParams{Country: "US", Currency: "USD", Active: new(true)}, func(c *Client) error {
+			return drain(c.ShippingRates().List(ctx, billing.ShippingRateListParams{Country: "US", Currency: "USD", Active: new(true)}))
+		}},
+		{"GET /v1/shipping-rates/{id}", "/v1/shipping-rates/" + shippingRate.String(), "", nil, func(c *Client) error {
+			_, err := c.ShippingRates().Get(ctx, shippingRate)
+			return err
+		}},
+		{"PATCH /v1/shipping-rates/{id}", "/v1/shipping-rates/" + shippingRate.String(), "", billing.UpdateShippingRateParams{Active: new(false)}, func(c *Client) error {
+			_, err := c.ShippingRates().Update(ctx, shippingRate, billing.UpdateShippingRateParams{Active: new(false)})
+			return err
+		}},
 		{"GET /v1/events", "/v1/events", "", billing.EventListParams{Cursor: "c", Limit: 10}, func(c *Client) error {
 			_, err := c.Events().ListEvents(ctx, eventlog.Query{After: "c", Limit: 10})
 			return err
@@ -504,6 +489,29 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 		}},
 		{"GET /v1/customers/{customer_id}/allowances", "/v1/customers/" + customer.String() + "/allowances", "", nil, func(c *Client) error {
 			_, err := c.customerAllowances(ctx, customer)
+			return err
+		}},
+		{"GET /v1/customers/{customer_id}/addresses", "/v1/customers/" + customer.String() + "/addresses", "", nil, func(c *Client) error {
+			return drain(c.Customers().ListAddresses(ctx, customer))
+		}},
+		{"POST /v1/customers/{customer_id}/addresses", "/v1/customers/" + customer.String() + "/addresses", "", billing.CreateCustomerAddressParams{RecipientName: "Alice", Address: billing.PostalAddress{Line1: "123 Main St", Country: "US"}}, func(c *Client) error {
+			_, err := c.Customers().CreateAddress(ctx, customer, billing.CreateCustomerAddressParams{RecipientName: "Alice", Address: billing.PostalAddress{Line1: "123 Main St", Country: "US"}})
+			return err
+		}},
+		{"GET /v1/customers/{customer_id}/addresses/{address_id}", "/v1/customers/" + customer.String() + "/addresses/" + address.String(), "", nil, func(c *Client) error {
+			_, err := c.Customers().GetAddress(ctx, customer, address)
+			return err
+		}},
+		{"PATCH /v1/customers/{customer_id}/addresses/{address_id}", "/v1/customers/" + customer.String() + "/addresses/" + address.String(), "", billing.UpdateCustomerAddressParams{Label: catalog.Value("Home")}, func(c *Client) error {
+			_, err := c.Customers().UpdateAddress(ctx, customer, address, billing.UpdateCustomerAddressParams{Label: catalog.Value("Home")})
+			return err
+		}},
+		{"DELETE /v1/customers/{customer_id}/addresses/{address_id}", "/v1/customers/" + customer.String() + "/addresses/" + address.String(), "", nil, func(c *Client) error {
+			_, err := c.Customers().DeleteAddress(ctx, customer, address)
+			return err
+		}},
+		{"POST /v1/customers/{customer_id}/addresses/{address_id}/default", "/v1/customers/" + customer.String() + "/addresses/" + address.String() + "/default", "", nil, func(c *Client) error {
+			_, err := c.Customers().UpdateDefaultAddress(ctx, customer, address)
 			return err
 		}},
 	} {
@@ -643,6 +651,7 @@ func TestOperationTypesSurviveTheWire(t *testing.T) {
 		&billing.BillingImportResult{}, &billing.CreatePriceMigrationParams{}, &billing.PriceMigration{}, &billing.PriceMigrationPreview{},
 		&billing.Product{}, &billing.Price{}, &billing.CatalogApplicationReceipt{}, &billing.AdmitParams{}, &billing.Reservation{},
 		&billing.CreateCustomerSessionParams{}, &billing.CustomerSession{}, &billing.PublicPricingTable{},
+		&billing.CustomerAddress{}, &billing.CustomerAddressList{}, &billing.CreateCustomerAddressParams{}, &billing.UpdateCustomerAddressParams{},
 	} {
 		t.Run(reflect.TypeOf(v).Elem().Name(), func(t *testing.T) {
 			mirror.Fill(v)

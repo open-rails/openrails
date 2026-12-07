@@ -39,6 +39,10 @@ type Product struct {
 	Ownership catalog.Ownership `json:"ownership,omitempty"`
 	// TaxCode is an optional vendor-neutral tax category code.
 	TaxCode *string `json:"tax_code,omitempty"`
+	// ShippingProfile marks a physical/shippable product; nil marks digital.
+	ShippingProfile *string `json:"shipping_profile,omitempty"`
+	// ShippingSpec carries optional physical package dimensions and mass.
+	ShippingSpec *catalog.ShippingSpec `json:"shipping_spec,omitempty"`
 
 	// Archived: retired. Not purchasable, hidden from the public catalog, but
 	// existing subscriptions are grandfathered and bill indefinitely.
@@ -402,7 +406,8 @@ func (p *Product) View(reg currency.Registry) (billing.Product, error) {
 	v := billing.Product{Revision: p.Revision,
 		ID: billing.ProductID(p.ID), Key: p.Key,
 		DisplayName: p.DisplayName, Description: p.Description, Entitlements: names, RequiredEntitlements: required,
-		TierGroup: p.TierGroup, TierRank: p.TierRank, TaxCode: p.TaxCode, Archived: p.Archived,
+		TierGroup: p.TierGroup, TierRank: p.TierRank, TaxCode: p.TaxCode,
+		ShippingProfile: p.ShippingProfile, ShippingSpec: p.ShippingSpec, Archived: p.Archived,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 	if p.Ownership != "" {

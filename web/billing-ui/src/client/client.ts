@@ -21,6 +21,7 @@ import {
   mandateRevocationSchema,
   mandateSchema,
   customerConfigSchema,
+  customerAddressListSchema,
   customerEntitlementSchema,
   customerAllowanceSchema,
   lowBalanceLineSchema,
@@ -46,6 +47,7 @@ import {
   type Account,
   type Mandate,
   type MandateRevocation,
+  type CustomerAddressList,
   type CustomerConfig,
   type CustomerEntitlement,
   type CustomerAllowance,
@@ -550,6 +552,36 @@ function buildBillingClient(
 
     getCheckoutSession(sessionId: string, signal?: AbortSignal): Promise<CheckoutSession> {
       return json(checkoutSessionSchema, `/me/checkout-sessions/${id(sessionId)}`, { signal })
+    },
+
+    /** Updates shipping/billing address and/or shipping option on an open checkout session. */
+    updateCheckoutSession(
+      sessionId: string,
+      input: wire.UpdateCheckoutSessionParams,
+      signal?: AbortSignal
+    ): Promise<CheckoutSession> {
+      return json(checkoutSessionSchema, `/me/checkout-sessions/${id(sessionId)}`, {
+        method: "PATCH",
+        body: input,
+        signal,
+      })
+    },
+
+    /** Updates shipping/billing address and/or shipping option on the customer's draft cart. */
+    updateDraftCheckoutSession(
+      input: wire.UpdateCheckoutSessionParams,
+      signal?: AbortSignal
+    ): Promise<CheckoutSession> {
+      return json(checkoutSessionSchema, "/me/checkout-sessions/draft", {
+        method: "PATCH",
+        body: input,
+        signal,
+      })
+    },
+
+    /** Lists the signed-in customer's saved postal/shipping addresses. */
+    listAddresses(signal?: AbortSignal): Promise<CustomerAddressList> {
+      return json(customerAddressListSchema, "/me/addresses", { signal })
     },
 
     previewCheckoutSession(input: {

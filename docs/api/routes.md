@@ -2,9 +2,9 @@
 
 # Routes
 
-Every route of the HTTP API (256), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (289), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
-**Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
+**Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant and never bound to a merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
 **Permission** is, for a staff or programmatic route, what its caller holds (`billing.Permissions`): the `merchant:` name in the scope of the merchant the request acts on, or the `root:` name in the Auth's root scope.
 
@@ -48,6 +48,7 @@ A customer acting on its own account.
 | POST | `/v1/me/invoices/{id}/pay-url-failure` | customer | — | — | 204 — |  |
 | POST | `/v1/me/checkout-sessions` | customer | — | `CreateMyCheckoutSessionParams` | 200 `CheckoutSession`<br>201 `CheckoutSession` | `Idempotency-Key` |
 | GET | `/v1/me/checkout-sessions/draft` | customer | — | — | 200 `CheckoutSession` |  |
+| PATCH | `/v1/me/checkout-sessions/draft` | customer | — | `UpdateCheckoutSessionParams` | 200 `CheckoutSession` |  |
 | PUT | `/v1/me/checkout-sessions/draft/lines/{price_id}` | customer | — | `SetDraftLineParams` | 200 `CheckoutSession` |  |
 | DELETE | `/v1/me/checkout-sessions/draft` | customer | — | — | 200 `DeleteResult` |  |
 | PUT | `/v1/me/checkout-sessions/draft/discount` | customer | — | `SetDraftDiscountParams` | 200 `CheckoutSession` |  |
@@ -57,6 +58,7 @@ A customer acting on its own account.
 | POST | `/v1/me/checkout-sessions/preview` | customer | — | `PreviewMyCheckoutSessionParams` | 200 `Preview` |  |
 | GET | `/v1/me/checkout-sessions` | customer | — | — | 200 `ListPage<CheckoutSession>` |  |
 | GET | `/v1/me/checkout-sessions/{id}` | customer | — | — | 200 `CheckoutSession` |  |
+| PATCH | `/v1/me/checkout-sessions/{id}` | customer | — | `UpdateCheckoutSessionParams` | 200 `CheckoutSession` |  |
 | GET | `/v1/me/checkout-sessions/{id}/payment-intent` | customer | — | — | 200 `PaymentIntent` |  |
 | POST | `/v1/me/checkout-sessions/{id}/pay` | customer | — | `PayParams` | 200 `CheckoutSession` | `Idempotency-Key` |
 | POST | `/v1/me/checkout-sessions/{id}/confirm` | customer | — | `ConfirmParams` | 200 `CheckoutSession` |  |
@@ -80,6 +82,12 @@ A customer acting on its own account.
 | DELETE | `/v1/me/subscriptions/{id}/items/{item_id}` | customer | — | — | 200 `SubscriptionItemChange` | `Idempotency-Key` |
 | GET | `/v1/me/access-tenure` | customer | — | — | 200 `AccessTenure` |  |
 | GET | `/v1/me/entitlements` | customer | — | — | 200 `ListPage<CustomerEntitlement>` |  |
+| GET | `/v1/me/addresses` | customer | — | — | 200 `CustomerAddressList` |  |
+| POST | `/v1/me/addresses` | customer | — | `CreateCustomerAddressParams` | 201 `CustomerAddress` |  |
+| GET | `/v1/me/addresses/{id}` | customer | — | — | 200 `CustomerAddress` |  |
+| PATCH | `/v1/me/addresses/{id}` | customer | — | `UpdateCustomerAddressParams` | 200 `CustomerAddress` |  |
+| DELETE | `/v1/me/addresses/{id}` | customer | — | — | 200 `DeleteResult` |  |
+| POST | `/v1/me/addresses/{id}/default` | customer | — | — | 200 `CustomerAddress` |  |
 | GET | `/v1/me` | customer | — | — | 200 `CustomerAccount` |  |
 | PUT | `/v1/me/low-balance-lines/{currency}` | customer | — | `SetLowBalanceLineParams` | 200 `EffectiveLowBalanceLine` |  |
 | GET | `/v1/me/credit-transactions` | customer | — | — | 200 `ListPage<CreditTransaction>` |  |
@@ -142,6 +150,12 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | POST | `/v1/customers/batch` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `EnsureCustomersParams` | 200 `EnsureCustomersResult` |  |
 | DELETE | `/v1/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
 | GET | `/v1/shared-cards` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<SharedCard>` |  |
+| GET | `/v1/customers/{customer_id}/addresses` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CustomerAddressList` |  |
+| POST | `/v1/customers/{customer_id}/addresses` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerAddressParams` | 201 `CustomerAddress` |  |
+| GET | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CustomerAddress` |  |
+| PATCH | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `UpdateCustomerAddressParams` | 200 `CustomerAddress` |  |
+| DELETE | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
+| POST | `/v1/customers/{customer_id}/addresses/{address_id}/default` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `CustomerAddress` |  |
 | POST | `/v1/customer-sessions` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerSessionParams` | 201 `CustomerSession` |  |
 | DELETE | `/v1/customer-sessions/{id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
 | POST | `/v1/credit-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCreditGrantParams` | 201 `CreditGrant`<br>200 `CreditGrant` | limit `grant` |
@@ -218,8 +232,13 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | GET | `/v1/tax-rates` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<TaxRate>` |  |
 | GET | `/v1/tax-rates/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `TaxRate` |  |
 | PATCH | `/v1/tax-rates/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `UpdateTaxRateParams` | 200 `TaxRate` |  |
+| POST | `/v1/shipping-rates` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreateShippingRateParams` | 201 `ShippingRate` |  |
+| GET | `/v1/shipping-rates` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<ShippingRate>` |  |
+| GET | `/v1/shipping-rates/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ShippingRate` |  |
+| PATCH | `/v1/shipping-rates/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `UpdateShippingRateParams` | 200 `ShippingRate` |  |
 | PUT | `/v1/card-vaults/{key}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetCardVaultParams` | 200 `CardVault` | when `merchant_config_edits` |
 | GET | `/v1/card-vaults` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<CardVault>` |  |
+| GET | `/v1/card-vaults/stats` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<CardVaultStats>` |  |
 | GET | `/v1/psps` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<PSP>` |  |
 | GET | `/v1/connections` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Connection>` |  |
 | GET | `/v1/provider-reads` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<ProviderRead>` |  |
@@ -228,15 +247,6 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | GET | `/v1/psps/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `PSP` |  |
 | PATCH | `/v1/psps/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `UpdatePSPParams` | 200 `PSP` | when `merchant_config_edits` |
 | POST | `/v1/psps/routing-preview` | merchant | `merchant:config:read`<br>`root:config:read` | `PreviewPSPRoutingParams` | 200 `PSPRoutingPreview` |  |
-| POST | `/v1/webhook-endpoints` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreateWebhookEndpointParams` | 201 `WebhookEndpointWithSecret` | when `merchant_config_edits` |
-| GET | `/v1/webhook-endpoints` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<WebhookEndpoint>` |  |
-| GET | `/v1/webhook-endpoints/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `WebhookEndpoint` |  |
-| PATCH | `/v1/webhook-endpoints/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `UpdateWebhookEndpointParams` | 200 `WebhookEndpoint` | when `merchant_config_edits` |
-| DELETE | `/v1/webhook-endpoints/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 200 `DeleteResult` | when `merchant_config_edits` |
-| POST | `/v1/webhook-endpoints/{id}/rotate-secret` | merchant | `merchant:config:manage`<br>`root:config:manage` | `RotateWebhookSecretParams` | 200 `WebhookEndpointWithSecret` | when `merchant_config_edits` |
-| POST | `/v1/webhook-endpoints/{id}/test` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 202 `WebhookDelivery` | when `merchant_config_edits` |
-| GET | `/v1/webhook-endpoints/{id}/deliveries` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<WebhookDelivery>` |  |
-| POST | `/v1/webhook-endpoints/{id}/deliveries/{delivery_id}/replay` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 202 `WebhookDelivery` | when `merchant_config_edits` |
 | GET | `/v1/configuration` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `MerchantConfigurationState` |  |
 | PATCH | `/v1/configuration` | merchant | `merchant:config:manage`<br>`root:config:manage` | `UpdateMerchantConfigurationParams` | 200 `MerchantConfigurationState` | when `merchant_config_edits` |
 | GET | `/v1/controls` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `MerchantControls` |  |
@@ -256,6 +266,11 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | POST | `/v1/psp-imports/{id}/link` | merchant | `merchant:config:manage`<br>`root:config:manage` | `LinkPSPImportParams` | 202 `PSPImport` |  |
 | POST | `/v1/psp-imports/{id}/apply` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 202 `PSPImport` | person |
 | GET | `/v1/provider-catalog` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<ProviderCatalogPrice>` |  |
+| GET | `/v1/deployment/configuration` | root | `root:deployment-config:read` | — | 200 `DeploymentConfigurationState` |  |
+| PATCH | `/v1/deployment/configuration` | root | `root:deployment-config:manage` | `UpdateDeploymentConfigurationParams` | 200 `DeploymentConfigurationState` | person; limit `deployment_config`; error `metadata.locked_fields` `Record<string, DeploymentConfigLock>`; error `metadata.revision` `number` |
+| POST | `/v1/deployment/configuration/solana-cranker/generate` | root | `root:deployment-config:manage` | `GenerateSolanaCrankerParams` | 200 `DeploymentConfigurationState` | person; limit `deployment_config`; error `metadata.locked_fields` `Record<string, DeploymentConfigLock>`; error `metadata.revision` `number` |
+| GET | `/v1/deployment/configuration/history` | root | `root:deployment-config:read` | — | 200 `DeploymentConfigHistoryPage` |  |
+| GET | `/v1/deployment/configuration/export` | root | `root:deployment-config:read` | — | 200 `text/yaml` |  |
 | PUT | `/v1/dashboard` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetDashboardParams` | 200 `Dashboard` |  |
 | GET | `/v1/incidents` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Incident>` |  |
 | GET | `/v1/incidents/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `Incident` |  |
@@ -309,6 +324,7 @@ The host backend's own calls, with `RouteGroups.Programmatic`: an application th
 | POST | `/v1/checkout-sessions/preview` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | `PreviewParams` | 200 `Preview` |  |
 | GET | `/v1/checkout-sessions/{id}/payment-intent` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | — | 200 `PaymentIntent` |  |
 | POST | `/v1/checkout-sessions/{id}/expire` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | — | 200 `CheckoutSession` |  |
+| PATCH | `/v1/checkout-sessions/{id}` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | `UpdateMerchantCheckoutSessionParams` | 200 `CheckoutSession` |  |
 | POST | `/v1/entitlements/check` | application | `merchant:entitlements:read`<br>`root:entitlements:read` | `CheckEntitlementsParams` | 200 `EntitlementCheck` |  |
 | POST | `/v1/usage/events` | application | `merchant:usage:manage`<br>`root:usage:manage` | `CreateUsageEventsParams` | 200 `CreateUsageEventsResult` | event store |
 | POST | `/v1/usage/raw` | application | `merchant:usage:manage`<br>`root:usage:manage` | `IngestRawUsageParams` | 200 `IngestRawUsageResult` | event store |
@@ -335,3 +351,27 @@ Inbound provider callbacks.
 |---|---|---|---|---|---|---|
 | POST | `/v1/webhooks/{rail}/{account_id}` | provider_signature | — | `application/json` | 200 `WebhookReceipt` |  |
 | POST | `/v1/webhooks/{rail}/{account_id}/{token}` | provider_signature | — | `application/json` | 200 `WebhookReceipt` |  |
+
+## Network profiles (`/v1/network`)
+
+Opt-in deployment-global customer profiles (Shop Pay model), saved addresses, vaulted cards, merchant links, and 1-click checkout. Mounted only when `network.enabled` is true.
+
+| Method | Path | Tier | Permission | Request | Response | Notes |
+|---|---|---|---|---|---|---|
+| GET | `/v1/network/profile` | network | — | — | 200 `NetworkProfile` | when `network` |
+| PATCH | `/v1/network/profile` | network | — | `UpdateNetworkProfileParams` | 200 `NetworkProfile` | when `network` |
+| DELETE | `/v1/network/profile` | network | — | — | 200 `DeleteResult` | when `network`; sensitive |
+| GET | `/v1/network/addresses` | network | — | — | 200 `NetworkAddressList` | when `network` |
+| POST | `/v1/network/addresses` | network | — | `CreateNetworkAddressParams` | 201 `NetworkAddress` | when `network` |
+| GET | `/v1/network/addresses/{address_id}` | network | — | — | 200 `NetworkAddress` | when `network` |
+| PATCH | `/v1/network/addresses/{address_id}` | network | — | `UpdateNetworkAddressParams` | 200 `NetworkAddress` | when `network` |
+| DELETE | `/v1/network/addresses/{address_id}` | network | — | — | 200 `DeleteResult` | when `network` |
+| PUT | `/v1/network/addresses/{address_id}/default` | network | — | — | 200 `NetworkAddress` | when `network` |
+| GET | `/v1/network/payment-methods` | network | — | — | 200 `NetworkPaymentMethodList` | when `network` |
+| POST | `/v1/network/payment-methods` | network | — | `SaveNetworkPaymentMethodParams` | 201 `NetworkPaymentMethod` | when `network` |
+| DELETE | `/v1/network/payment-methods/{payment_method_id}` | network | — | — | 200 `NetworkPaymentMethod` | when `network` |
+| PUT | `/v1/network/payment-methods/{payment_method_id}/default` | network | — | — | 200 `NetworkPaymentMethod` | when `network` |
+| GET | `/v1/network/links` | network | — | — | 200 `NetworkLinkList` | when `network` |
+| DELETE | `/v1/network/links/{link_id}` | network | — | — | 200 `NetworkCustomerLink` | when `network` |
+| POST | `/v1/network/checkout-sessions/{checkout_session_id}/prepare` | network | — | `PrepareNetworkCheckoutParams` | 200 `PrepareNetworkCheckoutResponse` | when `network` |
+| POST | `/v1/network/checkout-sessions/{checkout_session_id}/pay` | network | — | `PayNetworkCheckoutParams` | 200 `PayNetworkCheckoutResponse` | when `network`; `Idempotency-Key` |

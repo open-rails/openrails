@@ -189,7 +189,7 @@ test ./internal/hostconfig -run TestExamples -update`; that test refuses them
 stale). Durations
 are Go durations (`90s`, `24h`). Every key below is read at boot. The defaults
 run a server on this machine against the repository's Compose dependencies
-(`docker compose up -d`) with nothing configured but `public_url`; none relaxes a protection, and a deployment that leaves one unset fails to connect or refuses to boot. The top-level keys: `host`, `port`, `metrics_port`, `logger`, `public_url`, `checkout_origin`, `trusted_proxies`, `pci_compliance`, `database`, `clickhouse`, `redis`, `auth`, `admin_console`, `email_smtp`, `vault`, `card_vault`, `solana`, `hyperswitch`, `rate_limits` and `captcha`.
+(`docker compose up -d`) with nothing configured but `public_url`; none relaxes a protection, and a deployment that leaves one unset fails to connect or refuses to boot. The top-level keys: `host`, `port`, `metrics_port`, `logger`, `public_url`, `checkout_origin`, `trusted_proxies`, `pci_compliance`, `network`, `database`, `clickhouse`, `redis`, `auth`, `admin_console`, `email_smtp`, `vault`, `card_vault`, `solana`, `hyperswitch`, `rate_limits` and `captcha`.
 
 **Listener and lifecycle**
 
@@ -212,6 +212,8 @@ Every route group is served: public, customer (`/v1/me`), payment and webhook ro
 | `checkout_origin` | none | needed only to serve OpenRails' own hosted pay page: its separate origin ([the payment page](#the-payment-page)). Leave it unset with the embedded checkout or your own card form; pay URLs then answer `pay_url_unavailable` |
 | `trusted_proxies` | none | CIDRs of your own proxies, whose `X-Forwarded-For` is walked; Cloudflare's published ranges are trusted too ([proxies](#tls-proxies-cors-and-webhooks)). It also decides the sender address a CCBill webhook is checked against, so list only the proxy itself |
 | `pci_compliance` | `saq_a` | deployment-level PCI DSS compliance posture (`PCI_COMPLIANCE`): `saq_a` (default, raw card input refused with `403 direct_card_not_enabled`) or `saq_d` (enables ephemeral direct-card pass-through on supported non-custodial card PSPs such as NMI; raw PAN and CVV are never persisted or logged) |
+| `network.enabled` | `false` | opt-in deployment-global customer profiles (`NETWORK_ENABLED`, Shop Pay model). Off by default: `<database.schema>_network` is not migrated and `/v1/network/*` routes are not mounted. When `true`, migrates the sibling network schema, mounts `/v1/network/*`, and enables `customer_account_mode: "shared"` merchants |
+| `network.schema` | `<database.schema>_network` | PostgreSQL sibling schema holding opt-in network profile tables (`NETWORK_SCHEMA`, defaults to `billing_network`); ignored when `network.enabled` is `false` |
 
 A return URL (a pay URL's `success_url` and `cancel_url`, a hosted payment's `return_url`, the Stripe billing portal's return) may name only the billing origin, the origin of the merchant's issuer, or one of its `checkout.embed_origins`, so one merchant's checkout never returns to another's site.
 
@@ -808,15 +810,15 @@ Before opening a merchant's controls, inspect, approve, or discard what is stage
 ```sh
 openrails merchant pending-actions --merchant shop [--format table|json] [--category CAT]
 openrails merchant pending-actions --merchant shop --approve <ids> --by you --reason "..." [--destructive-confirmed]
-openrails merchant pending-actions --merchant shop --discard <ids> --by you --reason "..." [--source action|webhook|message]
+openrails merchant pending-actions --merchant shop --discard <ids> --by you --reason "..." [--source action|message]
 ```
 
-Every side-effecting billing operation — charges, renewals, dunning retries, usage invoice collections, subscription endings (`subscription_end`, `period_end_cancel`), reconcile mutations (`reconcile_apply`), account-updater refreshes, and dispute actions — stages into `billing.actions` first and parks on `hold.controls` when controls hold it. `GET /v1/pending-actions`, `openrails merchant pending-actions`, and the console's **Ops › Pending actions** page read directly from `billing.actions` (unioned with pending `billing.webhook_deliveries` and scheduled `openrails.customer_notice` jobs while `writes = readonly`), showing each item's category, customer, subscription, amount, payment method, blockers (`writes_readonly`, `writes_limited`, `destructive_disarmed`), approval state, and totals per category and currency.
+Every side-effecting billing operation — charges, renewals, dunning retries, usage invoice collections, subscription endings (`subscription_end`, `period_end_cancel`), reconcile mutations (`reconcile_apply`), account-updater refreshes, and dispute actions — stages into `billing.actions` first and parks on `hold.controls` when controls hold it. `GET /v1/pending-actions`, `openrails merchant pending-actions`, and the console's **Ops › Pending actions** page read directly from `billing.actions` (unioned with scheduled `openrails.customer_notice` jobs while `writes = readonly`), showing each item's category, customer, subscription, amount, payment method, blockers (`writes_readonly`, `writes_limited`, `destructive_disarmed`), approval state, and totals per category and currency.
 
 Operators act directly on individual items via `POST /v1/pending-actions/approve` and `POST /v1/pending-actions/discard` (with a required reason):
 
 - **Approve** (`POST /v1/pending-actions/approve`): records approval on named waiting system actions. Per-action approval **never** bypasses `writes = readonly` or `book_armed = false` (under `readonly` it records pre-approval only). Under `writes = limited`, it wakes only the approved actions immediately; passing `destructive_confirmed: true` records a single-action `destructive_actions` admission to clear `disarmed` for that action alone.
-- **Discard** (`POST /v1/pending-actions/discard`): works under any write posture (including `readonly`) to permanently discard unsubmitted staged actions (including held charges before execution binds `payment_collections`), pending webhook deliveries, or held customer notices, and suppresses re-staging on subsequent worker passes.
+- **Discard** (`POST /v1/pending-actions/discard`): works under any write posture (including `readonly`) to permanently discard unsubmitted staged actions (including held charges before execution binds `payment_collections`) or held customer notices, and suppresses re-staging on subsequent worker passes.
 
 Reading pending actions needs `merchant:pending-actions:read`; approving and discarding need `merchant:pending-actions:manage` (or their `root:` twins); the merchant's owner holds them.
 
@@ -1057,6 +1059,7 @@ the merchant the token is bound to.
 | `openrails dump-merchant-config --slug NAME [--out]` | print a merchant's configuration as manifest YAML, without credentials |
 | `openrails get-merchant-config --merchant NAME` | read a merchant's configuration through the client (remote: `--server-url`, `--token-file`) |
 | `openrails apply-merchant-config --merchant NAME --file PATH` | apply configuration metadata by revision (Vault only) |
+| `openrails deployment-config` (`deployment-config get`, `deployment-config export [--clean]`, `deployment-config history [--limit N]`) | inspect the effective Vault-backed deployment runtime configuration, locks, redacted YAML export and revision history (remote: `--server-url`, `--token-file`) |
 | `openrails catalog apply FILE --merchant NAME` | make the catalog the file: what it declares, whole, and what it drops archived; startup never does |
 | `openrails billing export`, `openrails billing import`, `openrails billing prepare-target` | move one merchant's billing ([backup and restore](#backup-and-restore)) |
 | `openrails merchants list`, `merchants get`, `merchants create`, `merchants rename`, `merchants delete`, `merchants restore` | the merchant directory; delete is soft, a renamed merchant answers only at its new name |

@@ -2,6 +2,7 @@ package nmi
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
@@ -22,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
 // nmiPSPReader reads NMI schedules for the queue. NMI batches two reads used
@@ -47,17 +50,48 @@ import (
 //     vault it charged. A schedule with no known vault is searched alone, as
 //     is a batch's schedule with no transaction when the batch held one on a
 //     vault none of it names.
+type vaultRead struct {
+	cards []vaultCard
+	found bool
+	err   error
+}
+
 type nmiPSPReader struct {
-	client *nmiint.NMIClient
-	db     *db.DB
+	client      *nmiint.NMIClient
+	db          *db.DB
+	rosterCache *vaultRosters
+	merchantID  uuid.UUID
+	pspID       uuid.UUID
+	clock       func() time.Time
+	bootstrap   bool
 	// vaults is NMI's vault roster, for a bootstrap's run: nil reads each
 	// vault alone.
 	vaults func(context.Context) (map[string][]vaultCard, error)
 	// subs is NMI's live subscription roster, for a bootstrap's run: nil reads
 	// each schedule alone.
 	subs func(context.Context) (map[string]nmiint.V5Subscription, error)
+	// subsFallback records that GET /v5/subscriptions pagination was truncated
+	// so subsequent batches in this pass skip re-paging and probe by id.
+	subsFallback bool
+	// pageSubs holds a single streamed page's live subscriptions for a
+	// page-scoped reader; non-nil bypasses roster paging and per-ID GETs.
+	pageSubs map[string]nmiint.V5Subscription
+	// skipTransactions skips HistoryFloor per-subscription query.php reads
+	// during Phase 1 streaming bootstrap (bulk psp_history populates recent
+	// and historical transactions instead).
+	skipTransactions bool
+	// skipCards skips inline GetCustomer / vault reads during Phase 1
+	// streaming bootstrap so live MRR/freshness are never blocked on per-sub
+	// card hydration.
+	skipCards bool
+	// streamCards tells readCards to use cached vaults without triggering a
+	// full /v5/customers dump, fetching only uncached vaults via GetCustomer.
+	streamCards      bool
+	sharedVaultReads map[string]*vaultRead
 	// vaultLookup overrides vaultsOf in unit tests without a database.
 	vaultLookup func(context.Context, []*models.Subscription) (map[uuid.UUID]string, error)
+	// methodsLookup overrides ListVaultPaymentMethods in unit tests without a database.
+	methodsLookup func(context.Context, *models.Subscription, string) ([]gen.BillingPaymentMethod, error)
 	// roster is NMI's live schedules, read once a run (rosterOnce).
 	roster    []nmiint.V5Subscription
 	rosterErr error
@@ -81,7 +115,143 @@ func (n *nmiPSPReader) SettleOverdueCycles(ctx context.Context, database *db.DB,
 	return settleNMICycles(ctx, database, lc, n.client, overdue, snaps, now)
 }
 
-var _ reconcile.OverdueCycleSettler = (*nmiPSPReader)(nil)
+var (
+	_ reconcile.OverdueCycleSettler      = (*nmiPSPReader)(nil)
+	_ reconcile.StreamingBootstrapReader = (*nmiPSPReader)(nil)
+)
+
+func (n *nmiPSPReader) now() time.Time {
+	if n.clock != nil {
+		return n.clock()
+	}
+	return time.Now().UTC() //openrails:clock fallback only when caller omits clock
+}
+
+// StreamBootstrap streams GET /v5/subscriptions page-by-page during a cold
+// bootstrap run, invoking onPage with each page's subscription keys and a
+// page-scoped reader so live rows verify and commit incrementally without
+// waiting for the full roster, per-subscription query.php pulls, or inline
+// /v5/customers card reads. When opts.LandGaps is enabled, live NMI
+// subscriptions missing from OpenRails are landed inline on each page instead
+// of deferring a second roster walk. Only after PageSubscriptions finishes
+// cleanly (has_more=false) is the complete live subscription roster cached in
+// rosterCache for mismatch probing and WalkRoster.
+func (n *nmiPSPReader) StreamBootstrap(ctx context.Context, opts reconcile.StreamingBootstrapOptions, onPage func(railKeys []string, pageReader reconcile.PSPReader) error) (reconcile.StreamingBootstrapResult, error) {
+	var res reconcile.StreamingBootstrapResult
+	if n.rosterCache != nil {
+		if _, walked, streamed, ok := n.rosterCache.cachedSubsMeta(n.merchantID, n.pspID, n.now()); ok {
+			res.RosterWalked = walked
+			res.DeferredTransactions = opts.DeferTransactions && streamed
+			if res.DeferredTransactions {
+				// Warm-cache mismatch probing after Phase 1 streaming must not
+				// trigger a full /v5/customers dump.
+				n.streamCards = true
+			}
+			return res, nil
+		}
+	}
+	if !n.bootstrap || n.rosterCache == nil || n.subs == nil || n.subsFallback {
+		return res, nil
+	}
+	if n.subsErr != nil {
+		return res, n.subsErr
+	}
+	liveSubs := map[string]nmiint.V5Subscription{}
+	landedCustSeen := map[uuid.UUID]bool{}
+	var pages int
+	var callbackErr error
+	err := n.client.PageSubscriptions(nmiint.Bulk(ctx), func(page []nmiint.V5Subscription) error {
+		pages++
+		pageMap := make(map[string]nmiint.V5Subscription, len(page))
+		keys := make([]string, 0, len(page))
+		gapRefs := make([]string, 0, len(page))
+		for _, s := range page {
+			id := strings.TrimSpace(s.ID)
+			if id == "" {
+				continue
+			}
+			liveSubs[id] = s
+			if _, seen := pageMap[id]; !seen {
+				keys = append(keys, id)
+				if s.BookID() == "" {
+					gapRefs = append(gapRefs, id)
+				}
+			}
+			pageMap[id] = s
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		if onPage != nil {
+			pageReader := &nmiPSPReader{
+				client:           n.client,
+				db:               n.db,
+				rosterCache:      n.rosterCache,
+				merchantID:       n.merchantID,
+				pspID:            n.pspID,
+				clock:            n.clock,
+				pageSubs:         pageMap,
+				skipTransactions: opts.DeferTransactions,
+				skipCards:        opts.DeferTransactions,
+				vaultLookup:      n.vaultLookup,
+				methodsLookup:    n.methodsLookup,
+			}
+			if cbErr := onPage(keys, pageReader); cbErr != nil {
+				callbackErr = cbErr
+				return cbErr
+			}
+		}
+		if opts.LandGaps && n.db != nil && len(gapRefs) > 0 {
+			landed, landedCusts, converge, gErr := n.landRosterGaps(ctx, n.pspID, pageMap, gapRefs, n.now(), opts.DeferTransactions)
+			res.LandedGaps = append(res.LandedGaps, landed...)
+			for _, cid := range landedCusts {
+				if !landedCustSeen[cid] {
+					landedCustSeen[cid] = true
+					res.LandedGapCustomers = append(res.LandedGapCustomers, cid)
+				}
+			}
+			res.ConvergeGaps = append(res.ConvergeGaps, converge...)
+			if gErr != nil {
+				callbackErr = gErr
+				return gErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		if callbackErr != nil {
+			return res, callbackErr
+		}
+		if errors.Is(err, nmiint.ErrSubscriptionPaginationIncomplete) && !shouldAbortRead(ctx, err) {
+			n.subsFallback = true
+			if n.db != nil && n.db.Log != nil {
+				n.db.Log.WarnContext(ctx, "psp reads: NMI bootstrap subscription roster truncated during streaming; falling back to per-subscription reads",
+					"psp_id", n.pspID, "pages", pages, "live_subscriptions", len(liveSubs), logx.Err(err))
+			}
+			return res, nil
+		}
+		err = markProviderUnread(ctx, fmt.Errorf("nmi schedule roster: %w", err))
+		if errors.Is(err, reconcile.ErrProviderUnread) {
+			n.subsErr = err
+		}
+		return res, err
+	}
+	walked := opts.LandGaps && n.db != nil
+	n.rosterCache.putSubsMeta(n.merchantID, n.pspID, liveSubs, walked, opts.DeferTransactions, n.now())
+	if opts.DeferTransactions {
+		n.streamCards = true
+	}
+	res.Handled = true
+	res.RosterWalked = walked
+	res.DeferredTransactions = opts.DeferTransactions
+	if n.db != nil && n.db.Log != nil {
+		n.db.Log.InfoContext(ctx, "psp reads: NMI bootstrap subscription roster streamed",
+			"psp_id", n.pspID, "pages", pages, "live_subscriptions", len(liveSubs),
+			"landed_gaps", len(res.LandedGaps), "converge_gaps", len(res.ConvergeGaps),
+			"deferred_transactions", opts.DeferTransactions)
+	}
+	return res, nil
+}
 
 // markProviderUnread tags a provider-wide read failure (such as a failed
 // roster pull or batch charge lookup) with reconcile.ErrProviderUnread so
@@ -204,7 +374,7 @@ func (n *nmiPSPReader) liveSchedules(ctx context.Context) (map[string][]string, 
 	if n.onVault != nil {
 		return n.onVault, nil
 	}
-	if n.roster == nil && n.subs != nil {
+	if n.roster == nil && n.subs != nil && !n.subsFallback {
 		subs, err := n.subsOnce(ctx)
 		if err != nil {
 			return nil, err
@@ -237,13 +407,25 @@ func (n *nmiPSPReader) liveSchedules(ctx context.Context) (map[string][]string, 
 // by none or several, its plan unmapped, an import holding it) is left to
 // converge.
 func (n *nmiPSPReader) WalkRoster(ctx context.Context, psp uuid.UUID, now time.Time) ([]uuid.UUID, []string, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
+	if _, err := merchant.Require(ctx); err != nil {
 		return nil, nil, err
 	}
-	roster, err := n.rosterOnce(ctx)
-	if err != nil {
-		return nil, nil, err
+	var roster []nmiint.V5Subscription
+	var err error
+	if n.roster == nil && n.subs != nil && !n.subsFallback {
+		subs, err := n.subsOnce(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		roster = make([]nmiint.V5Subscription, 0, len(subs))
+		for _, s := range subs {
+			roster = append(roster, s)
+		}
+	} else {
+		roster, err = n.rosterOnce(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	byID := make(map[string]nmiint.V5Subscription, len(roster))
 	refs := make([]string, 0, len(roster))
@@ -256,24 +438,39 @@ func (n *nmiPSPReader) WalkRoster(ctx context.Context, psp uuid.UUID, now time.T
 	if len(refs) == 0 {
 		return nil, nil, nil
 	}
+	landed, _, rest, err := n.landRosterGaps(ctx, psp, byID, refs, now, false)
+	return landed, rest, err
+}
+
+// landRosterGaps lands live NMI schedules from byID/refs that OpenRails
+// neither holds nor keeps unplaced. When stampRead is true (Phase 1 inline
+// gap landing with deferred transactions), landed rows are stamped
+// provider_read_at=now immediately so they settle in Phase 2a without
+// triggering a second pass of psp_reads.
+func (n *nmiPSPReader) landRosterGaps(ctx context.Context, psp uuid.UUID, byID map[string]nmiint.V5Subscription, refs []string, now time.Time, stampRead bool) ([]uuid.UUID, []uuid.UUID, []string, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	q := n.db.Gen(ctx)
 	gaps, err := q.ListRosterGaps(ctx, gen.ListRosterGapsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs, Types: blocks.UnplacedIncidentTypes()})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var landed []uuid.UUID
+	var landedCustomers []uuid.UUID
 	var rest []string
 	for _, ref := range gaps {
 		rec := byID[ref]
 		var owners []uuid.UUID
 		if vault := strings.TrimSpace(rec.CustomerVaultID); vault != "" {
 			if owners, err = q.ListVaultOwners(ctx, gen.ListVaultOwnersParams{MerchantID: mid.UUID(), PspID: psp, Vault: vault}); err != nil {
-				return landed, append(rest, ref), err
+				return landed, landedCustomers, append(rest, ref), err
 			}
 		}
 		owned, err := blocks.ImportHolds(ctx, q, mid.UUID(), psp, ref)
 		if err != nil {
-			return landed, append(rest, ref), err
+			return landed, landedCustomers, append(rest, ref), err
 		}
 		if len(owners) != 1 || owned {
 			rest = append(rest, ref)
@@ -288,10 +485,18 @@ func (n *nmiPSPReader) WalkRoster(ctx context.Context, psp uuid.UUID, now time.T
 			n.db.Log.InfoContext(ctx, "psp reads: a roster gap is converged", "rail_subscription_id", ref, "why", why)
 			rest = append(rest, ref)
 		default:
+			if stampRead {
+				if sErr := n.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					return subscriptions.StampProviderRead(ctx, n.db.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), id, now)
+				}); sErr != nil {
+					n.db.Log.WarnContext(ctx, "psp reads: could not stamp inline-landed roster gap", "subscription_id", id, logx.Err(sErr))
+				}
+			}
 			landed = append(landed, id)
+			landedCustomers = append(landedCustomers, owners[0])
 		}
 	}
-	return landed, rest, nil
+	return landed, landedCustomers, rest, nil
 }
 
 // nmiRead is one schedule's read in progress.
@@ -348,13 +553,15 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 	if aborted {
 		return out
 	}
-	n.readTransactions(ctx, held, &counts)
-	if ctx.Err() != nil {
-		return out
-	}
-	for _, r := range held {
-		if shouldAbortRead(ctx, r.out.Err) {
+	if !n.skipTransactions {
+		n.readTransactions(ctx, held, &counts)
+		if ctx.Err() != nil {
 			return out
+		}
+		for _, r := range held {
+			if shouldAbortRead(ctx, r.out.Err) {
+				return out
+			}
 		}
 	}
 	for _, r := range held {
@@ -362,9 +569,12 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 			continue
 		}
 		snap := &reconcile.RemoteSnapshot{Provider: reconcile.ProviderNMI, FetchedAt: now,
-			Coverage: reconcile.SnapshotCoverage{SubscriptionsExhaustive: true}, Capabilities: reconcile.Capabilities{Subscriptions: true, Transactions: true}}
+			Coverage: reconcile.SnapshotCoverage{SubscriptionsExhaustive: true}, Capabilities: reconcile.Capabilities{Subscriptions: true, Transactions: !n.skipTransactions}}
 		if r.out.Terms.Status != reconcile.SubscriptionStatusExpired {
 			snap.Subscriptions = []reconcile.RemoteSubscription{*r.out.Terms}
+		}
+		if n.skipTransactions && r.out.Terms != nil && r.out.Terms.Status == reconcile.SubscriptionStatusActive && !r.out.Terms.Paused {
+			r.out.TransactionsDeferred = true
 		}
 		for _, t := range r.txns {
 			if err := qualifyNMITransaction(t); err != nil {
@@ -381,12 +591,31 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 		}
 		r.out.Snapshot = snap
 	}
-	if n.db != nil {
+	if !n.skipCards && (n.db != nil || n.methodsLookup != nil) {
 		n.readCards(ctx, held, &counts)
-		n.db.Log.InfoContext(ctx, "psp reads: NMI batch", "schedules", len(subs), "records_read_alone", counts.records,
-			"schedule_searches", counts.searches, "schedules_searched_alone", counts.alone, "vaults_read_alone", counts.vaultCards)
+		if n.db != nil && n.db.Log != nil {
+			n.db.Log.InfoContext(ctx, "psp reads: NMI batch", "schedules", len(subs), "records_read_alone", counts.records,
+				"schedule_searches", counts.searches, "schedules_searched_alone", counts.alone, "vaults_read_alone", counts.vaultCards)
+		}
 	}
 	return out
+}
+
+const maxConcurrentScheduleReads = 8
+
+func isXMLSyntaxError(err error) bool {
+	var syntaxErr *xml.SyntaxError
+	return errors.As(err, &syntaxErr)
+}
+
+// shouldAbortScheduleRead reports whether a fallback GetSubscription pool or
+// bisected XML query should stop remaining probes immediately: caller context
+// done, NMI pacing Backoff hold, rejected credentials, or any transient
+// transport/timeout/5xx error.
+func shouldAbortScheduleRead(ctx context.Context, err error) bool {
+	return shouldAbortRead(ctx, err) ||
+		errors.Is(err, nmiint.ErrCredentialsRejected) ||
+		transient.Is(err)
 }
 
 // readRecords resolves each schedule's NMI record. In bootstrap mode it pages
@@ -394,11 +623,14 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 // per-subscription GETs for already-canceled rows whose price, start date, and
 // vault are already known when the exhaustive live roster is non-empty.
 // Locally non-canceled rows absent from the roster, rows missing price/start/vault,
-// empty rosters, and non-bootstrap runs fall back to GetSubscription so
-// tombstone vs E_NOT_FOUND and metadata-recovery invariants hold.
+// empty rosters, and non-bootstrap runs fall back to bounded concurrent
+// GetSubscription calls so tombstone vs E_RESOURCE_NOT_FOUND/E_NOT_FOUND and
+// metadata-recovery invariants hold without serializing 50 HTTP probes.
 func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now time.Time, counts *nmiReadCounts) ([]*nmiRead, bool) {
 	var subRoster map[string]nmiint.V5Subscription
-	if n.subs != nil {
+	if n.pageSubs != nil {
+		subRoster = n.pageSubs
+	} else if n.subs != nil && !n.subsFallback {
 		var err error
 		subRoster, err = n.subsOnce(ctx)
 		if err != nil {
@@ -406,6 +638,7 @@ func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now ti
 				// A truncated roster page falls back to per-ID GetSubscription
 				// reads rather than wedging the batch; gateway outages/503s
 				// still abort with ErrProviderUnread.
+				n.subsFallback = true
 				if n.db != nil && n.db.Log != nil {
 					n.db.Log.WarnContext(ctx, "psp reads: NMI bootstrap subscription roster truncated; falling back to per-subscription reads", logx.Err(err))
 				}
@@ -418,10 +651,12 @@ func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now ti
 			}
 		}
 	}
-	var held []*nmiRead
-	for _, r := range reads {
+
+	fetchSlot := make([]int, len(reads))
+	var toFetch []int
+	for i, r := range reads {
 		if ctx.Err() != nil {
-			return held, true
+			return nil, true
 		}
 		if rec, ok := subRoster[r.schedule()]; ok {
 			live := !strings.EqualFold(strings.TrimSpace(rec.DelayedCondition), "inactive")
@@ -430,37 +665,121 @@ func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now ti
 				r.vault = v
 			}
 			r.out.Terms = nmiTerms(rec, live, now)
-			held = append(held, r)
+			fetchSlot[i] = -1
 			continue
 		}
-		if len(subRoster) > 0 && r.sub.Status == models.StatusCanceled && r.sub.PriceID != uuid.Nil && r.sub.StartedAt != nil && r.vault != "" {
+		if n.pageSubs == nil && len(subRoster) > 0 && r.sub.Status == models.StatusCanceled && r.sub.PriceID != uuid.Nil && r.sub.StartedAt != nil && r.vault != "" {
 			r.out.Terms = &reconcile.RemoteSubscription{
 				RailSubscriptionID: r.schedule(),
 				Status:             reconcile.SubscriptionStatusExpired,
 				CustomerID:         r.vault,
 			}
+			fetchSlot[i] = -1
+			continue
+		}
+		fetchSlot[i] = len(toFetch)
+		toFetch = append(toFetch, i)
+	}
+
+	type subFetchResult struct {
+		rec   nmiint.V5Subscription
+		found bool
+		err   error
+	}
+	results := make([]subFetchResult, len(toFetch))
+	var abortErr error
+	if len(toFetch) > 0 {
+		fetchCtx, cancelFetch := context.WithCancel(ctx)
+		defer cancelFetch()
+		jobs := make(chan int, len(toFetch))
+		for j := range toFetch {
+			jobs <- j
+		}
+		close(jobs)
+		var (
+			mu        sync.Mutex
+			wg        sync.WaitGroup
+			callCount int
+		)
+		workers := min(maxConcurrentScheduleReads, len(toFetch))
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := range jobs {
+					if fetchCtx.Err() != nil {
+						return
+					}
+					r := reads[toFetch[j]]
+					rec, found, err := n.client.GetSubscription(fetchCtx, r.schedule())
+					mu.Lock()
+					if err != nil {
+						if abortErr != nil && fetchCtx.Err() != nil && ctx.Err() == nil {
+							mu.Unlock()
+							return
+						}
+						callCount++
+						wrapped := fmt.Errorf("nmi schedule read: %w", err)
+						if shouldAbortScheduleRead(ctx, err) {
+							if abortErr == nil {
+								if _, isBackoff := reconcile.BackoffUntil(err); !isBackoff && ctx.Err() == nil {
+									abortErr = markProviderUnread(ctx, wrapped)
+								} else {
+									abortErr = wrapped
+								}
+							}
+							results[j] = subFetchResult{err: abortErr}
+							cancelFetch()
+							mu.Unlock()
+							return
+						}
+						results[j] = subFetchResult{err: wrapped}
+					} else {
+						callCount++
+						results[j] = subFetchResult{rec: rec, found: found}
+					}
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		counts.records += callCount
+	}
+
+	if abortErr != nil {
+		for _, r := range reads {
+			if r.out.Err == nil {
+				r.out.Err = abortErr
+			}
+		}
+		return nil, true
+	}
+	if ctx.Err() != nil {
+		return nil, true
+	}
+
+	held := make([]*nmiRead, 0, len(reads))
+	for i, r := range reads {
+		slot := fetchSlot[i]
+		if slot < 0 {
 			held = append(held, r)
 			continue
 		}
-		counts.records++
-		rec, found, err := n.client.GetSubscription(ctx, r.schedule())
+		res := results[slot]
 		switch {
-		case err != nil:
-			r.out.Err = fmt.Errorf("nmi schedule read: %w", err)
-			if shouldAbortRead(ctx, err) {
-				return held, true
-			}
+		case res.err != nil:
+			r.out.Err = res.err
 			continue
-		case strings.TrimSpace(rec.ID) == "":
-			// E_NOT_FOUND: NMI never held it under this key.
+		case strings.TrimSpace(res.rec.ID) == "":
+			// E_RESOURCE_NOT_FOUND / E_NOT_FOUND: NMI never held it under this key.
 			r.out.Unheld = true
 			continue
 		}
-		r.record = rec
-		if v := strings.TrimSpace(rec.CustomerVaultID); v != "" {
+		r.record = res.rec
+		if v := strings.TrimSpace(res.rec.CustomerVaultID); v != "" {
 			r.vault = v
 		}
-		r.out.Terms = nmiTerms(rec, found, now)
+		r.out.Terms = nmiTerms(res.rec, res.found, now)
 		held = append(held, r)
 	}
 	return held, false
@@ -549,7 +868,22 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 			}
 		}
 	}
-	for _, b := range batches {
+	subBatch := func(ids []string, parentVaults map[string]string) *batch {
+		keep := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			keep[id] = true
+		}
+		sb := &batch{ids: ids, vaults: make(map[string]string, len(ids))}
+		for v, id := range parentVaults {
+			if keep[id] {
+				sb.vaults[v] = id
+			}
+		}
+		return sb
+	}
+	for len(batches) > 0 {
+		b := batches[0]
+		batches = batches[1:]
 		if err := ctx.Err(); err != nil {
 			failRemaining(err)
 			return out, failed
@@ -565,12 +899,32 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 		counts.searches++
 		txns, err := client.ScheduleTransactions(ctx, b.ids, from)
 		if err != nil {
-			for _, id := range b.ids {
-				failed[id] = err
-			}
 			if shouldAbortRead(ctx, err) {
+				for _, id := range b.ids {
+					failed[id] = err
+				}
 				failRemaining(err)
 				return out, failed
+			}
+			if len(b.ids) > 1 && isXMLSyntaxError(err) {
+				mid := len(b.ids) / 2
+				leftIDs, rightIDs := b.ids[:mid], b.ids[mid:]
+				var next []*batch
+				if len(leftIDs) == 1 {
+					alone = append(alone, leftIDs[0])
+				} else {
+					next = append(next, subBatch(leftIDs, b.vaults))
+				}
+				if len(rightIDs) == 1 {
+					alone = append(alone, rightIDs[0])
+				} else {
+					next = append(next, subBatch(rightIDs, b.vaults))
+				}
+				batches = append(next, batches...)
+				continue
+			}
+			for _, id := range b.ids {
+				failed[id] = err
 			}
 			continue
 		}
@@ -647,50 +1001,45 @@ func primaryCard(cards []vaultCard) *vaultCard {
 	return nil
 }
 
+const streamVaultConcurrency = 4
+
+// cardsComplete reports whether every stored card on the vault already carries
+// brand, last four, and expiry.
+func cardsComplete(methods []gen.BillingPaymentMethod) bool {
+	if len(methods) == 0 {
+		return false
+	}
+	for _, m := range methods {
+		if strings.TrimSpace(models.DerefStr(m.CardBrand)) == "" ||
+			strings.TrimSpace(models.DerefStr(m.CardLast4)) == "" ||
+			m.CardExpMonth == nil || *m.CardExpMonth < 1 || *m.CardExpMonth > 12 ||
+			m.CardExpYear == nil || *m.CardExpYear <= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func cacheableVaultRead(vr *vaultRead) bool {
+	return vr != nil && vr.err == nil
+}
+
 // readCards reads each schedule's vault once: for the cards OpenRails
 // stores on it, as NMI now holds them, and for the card a subscription that
 // names none bills (the vault's primary entry). NMI's customer read takes one
-// vault; a bootstrap's run reads them from the paged roster.
+// vault; a bootstrap's Phase 2 reads them from the paged roster, while Phase 1
+// streaming checks cached vaults and fetches only missing needed vaults via
+// bounded pure-HTTP GetCustomer calls without blocking on a full customer dump.
 func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *nmiReadCounts) {
-	type vaultRead struct {
-		cards []vaultCard
-		found bool
-		err   error
+	// Step 1: sequential DB lookups (never issue concurrent pgx queries on the
+	// pinned merchant connection).
+	type pendingCardRead struct {
+		read    *nmiRead
+		methods []gen.BillingPaymentMethod
 	}
-	done := map[string]*vaultRead{}
-	var (
-		roster       map[string][]vaultCard
-		rosterLoaded bool
-		rosterErr    error
-	)
-	read := func(vault string) *vaultRead {
-		if v := done[vault]; v != nil {
-			return v
-		}
-		v := &vaultRead{}
-		done[vault] = v
-		if n.vaults != nil && !rosterLoaded {
-			rosterLoaded = true
-			roster, rosterErr = n.vaultsOnce(ctx)
-		}
-		if rosterErr != nil {
-			v.err = rosterErr
-			return v
-		}
-		if cards, ok := roster[vault]; ok {
-			v.cards, v.found = cards, true
-			return v
-		}
-		// Not in the roster, or none was paged: the vault is read alone.
-		counts.vaultCards++
-		customer, found, err := n.client.GetCustomer(ctx, vault)
-		if err != nil {
-			v.err = fmt.Errorf("nmi vault read: %w", err)
-			return v
-		}
-		v.cards, v.found = vaultCardsOf(customer), found
-		return v
-	}
+	var pending []pendingCardRead
+	var neededVaults []string
+	seenVault := map[string]bool{}
 	for _, r := range reads {
 		if ctx.Err() != nil {
 			return
@@ -698,7 +1047,13 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 		if r.out.Err != nil || r.vault == "" {
 			continue
 		}
-		methods, err := n.db.Gen(ctx).ListVaultPaymentMethods(ctx, gen.ListVaultPaymentMethodsParams{MerchantID: r.sub.MerchantID, PspID: r.sub.PspID, RailCustomerRef: r.vault})
+		var methods []gen.BillingPaymentMethod
+		var err error
+		if n.methodsLookup != nil {
+			methods, err = n.methodsLookup(ctx, r.sub, r.vault)
+		} else {
+			methods, err = n.db.Gen(ctx).ListVaultPaymentMethods(ctx, gen.ListVaultPaymentMethodsParams{MerchantID: r.sub.MerchantID, PspID: r.sub.PspID, RailCustomerRef: r.vault})
+		}
 		if err != nil {
 			r.out.Err = err
 			continue
@@ -706,7 +1061,164 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 		if len(methods) == 0 && r.sub.PaymentMethodID != nil {
 			continue
 		}
-		v := read(r.vault)
+		if r.sub.Status == models.StatusCanceled && r.sub.PaymentMethodID != nil && cardsComplete(methods) {
+			continue
+		}
+		if n.streamCards && r.out.Terms != nil && r.out.Terms.Status == reconcile.SubscriptionStatusExpired && len(methods) == 0 {
+			continue
+		}
+		pending = append(pending, pendingCardRead{read: r, methods: methods})
+		if !seenVault[r.vault] {
+			seenVault[r.vault] = true
+			neededVaults = append(neededVaults, r.vault)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+
+	// Step 2: pure-HTTP vault reads.
+	var results map[string]*vaultRead
+	var read func(vault string) *vaultRead
+	if n.streamCards {
+		cachedRoster, _ := n.rosterCache.cachedVaults(n.merchantID, n.pspID, n.now())
+		results = make(map[string]*vaultRead, len(neededVaults))
+		var missing []string
+		for _, vault := range neededVaults {
+			if n.sharedVaultReads != nil {
+				if prev := n.sharedVaultReads[vault]; prev != nil {
+					results[vault] = prev
+					continue
+				}
+			}
+			if cards, ok := cachedRoster[vault]; ok {
+				vr := &vaultRead{cards: cards, found: true}
+				results[vault] = vr
+				if n.sharedVaultReads != nil {
+					n.sharedVaultReads[vault] = vr
+				}
+				continue
+			}
+			missing = append(missing, vault)
+		}
+		if len(missing) > 0 {
+			fetchCtx, cancelFetch := context.WithCancel(ctx)
+			defer cancelFetch()
+			jobs := make(chan string, len(missing))
+			for _, vault := range missing {
+				jobs <- vault
+			}
+			close(jobs)
+			var (
+				mu        sync.Mutex
+				wg        sync.WaitGroup
+				abortErr  error
+				fetched   = make(map[string]*vaultRead, len(missing))
+				callCount int
+			)
+			workers := min(streamVaultConcurrency, len(missing))
+			for range workers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for vault := range jobs {
+						if fetchCtx.Err() != nil {
+							return
+						}
+						customer, found, err := n.client.GetCustomer(fetchCtx, vault)
+						mu.Lock()
+						callCount++
+						if err != nil {
+							wrapped := fmt.Errorf("nmi vault read: %w", err)
+							if shouldAbortRead(ctx, err) {
+								if abortErr == nil {
+									abortErr = wrapped
+								}
+								cancelFetch()
+								mu.Unlock()
+								return
+							}
+							if fetchCtx.Err() != nil && ctx.Err() == nil {
+								mu.Unlock()
+								return
+							}
+							fetched[vault] = &vaultRead{err: wrapped}
+						} else {
+							fetched[vault] = &vaultRead{cards: vaultCardsOf(customer), found: found}
+						}
+						mu.Unlock()
+					}
+				}()
+			}
+			wg.Wait()
+			counts.vaultCards += callCount
+			for vault, vr := range fetched {
+				results[vault] = vr
+				if n.sharedVaultReads != nil && cacheableVaultRead(vr) {
+					n.sharedVaultReads[vault] = vr
+				}
+			}
+			if abortErr != nil {
+				for _, p := range pending {
+					if results[p.read.vault] == nil {
+						p.read.out.Err = abortErr
+					}
+				}
+				return
+			}
+		}
+	} else {
+		done := map[string]*vaultRead{}
+		var (
+			roster       map[string][]vaultCard
+			rosterLoaded bool
+			rosterErr    error
+		)
+		read = func(vault string) *vaultRead {
+			if v := done[vault]; v != nil {
+				return v
+			}
+			v := &vaultRead{}
+			done[vault] = v
+			if n.vaults != nil && !rosterLoaded {
+				rosterLoaded = true
+				roster, rosterErr = n.vaultsOnce(ctx)
+			}
+			if rosterErr != nil {
+				v.err = rosterErr
+				return v
+			}
+			if cards, ok := roster[vault]; ok {
+				v.cards, v.found = cards, true
+				return v
+			}
+			// Not in the roster, or none was paged: the vault is read alone.
+			counts.vaultCards++
+			customer, found, err := n.client.GetCustomer(ctx, vault)
+			if err != nil {
+				v.err = fmt.Errorf("nmi vault read: %w", err)
+				return v
+			}
+			v.cards, v.found = vaultCardsOf(customer), found
+			return v
+		}
+	}
+
+	// Step 3: sequential assignment to outputs.
+	for _, p := range pending {
+		if ctx.Err() != nil {
+			return
+		}
+		r := p.read
+		var v *vaultRead
+		if n.streamCards {
+			v = results[r.vault]
+			if v == nil {
+				continue
+			}
+		} else {
+			v = read(r.vault)
+		}
 		if v.err != nil {
 			r.out.Err = v.err
 			if shouldAbortRead(ctx, v.err) {
@@ -717,7 +1229,7 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 		if !v.found {
 			continue
 		}
-		for _, m := range methods {
+		for _, m := range p.methods {
 			// A card stored with no entry is the vault's primary one.
 			var held *vaultCard
 			if ref := strings.TrimSpace(models.DerefStr(m.RailMethodRef)); ref == "" {
@@ -758,7 +1270,15 @@ func NewPSPReader(client *nmiint.NMIClient, database *db.DB, vaults *vaultRoster
 	if vaults != nil {
 		vaults.evictExpired(clock())
 	}
-	r := &nmiPSPReader{client: client, db: database}
+	r := &nmiPSPReader{
+		client:      client,
+		db:          database,
+		rosterCache: vaults,
+		merchantID:  merchantID,
+		pspID:       psp,
+		clock:       clock,
+		bootstrap:   bootstrap,
+	}
 	if bootstrap && vaults != nil {
 		r.vaults = func(ctx context.Context) (map[string][]vaultCard, error) {
 			return vaults.nmi(ctx, client, merchantID, psp, clock())
@@ -796,9 +1316,11 @@ type vaultRoster struct {
 }
 
 type subRoster struct {
-	created time.Time
-	at      time.Time
-	subs    map[string]nmiint.V5Subscription
+	created  time.Time
+	at       time.Time
+	subs     map[string]nmiint.V5Subscription
+	walked   bool
+	streamed bool
 }
 
 func rosterExpired(created, lastHit, now time.Time) bool {
@@ -869,20 +1391,66 @@ func (r *vaultRosters) nmi(ctx context.Context, client *nmiint.NMIClient, mercha
 	return cards, nil
 }
 
+func (r *vaultRosters) cachedSubs(merchantID, psp uuid.UUID, now time.Time) (map[string]nmiint.V5Subscription, bool) {
+	subs, _, _, ok := r.cachedSubsMeta(merchantID, psp, now)
+	return subs, ok
+}
+
+func (r *vaultRosters) cachedSubsMeta(merchantID, psp uuid.UUID, now time.Time) (map[string]nmiint.V5Subscription, bool, bool, bool) {
+	if r == nil {
+		return nil, false, false, false
+	}
+	key := [2]uuid.UUID{merchantID, psp}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.evictExpiredLocked(now)
+	if kept := r.subsByID[key]; kept != nil {
+		kept.at = now
+		return kept.subs, kept.walked, kept.streamed, true
+	}
+	return nil, false, false, false
+}
+
+func (r *vaultRosters) putSubs(merchantID, psp uuid.UUID, subs map[string]nmiint.V5Subscription, now time.Time) {
+	r.putSubsMeta(merchantID, psp, subs, false, false, now)
+}
+
+func (r *vaultRosters) putSubsMeta(merchantID, psp uuid.UUID, subs map[string]nmiint.V5Subscription, walked, streamed bool, now time.Time) {
+	if r == nil {
+		return
+	}
+	key := [2]uuid.UUID{merchantID, psp}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.evictExpiredLocked(now)
+	if r.subsByID == nil {
+		r.subsByID = map[[2]uuid.UUID]*subRoster{}
+	}
+	r.subsByID[key] = &subRoster{created: now, at: now, subs: subs, walked: walked, streamed: streamed}
+}
+
+func (r *vaultRosters) cachedVaults(merchantID, psp uuid.UUID, now time.Time) (map[string][]vaultCard, bool) {
+	if r == nil {
+		return nil, false
+	}
+	key := [2]uuid.UUID{merchantID, psp}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.evictExpiredLocked(now)
+	if kept := r.byID[key]; kept != nil {
+		kept.at = now
+		return kept.cards, true
+	}
+	return nil, false
+}
+
 // nmiSubs is the PSP's live NMI subscription roster, paged whole
 // (GET /v5/subscriptions, 50 a page with adaptive timeout halving) when none
 // younger than vaultRosterTTL / vaultRosterMaxAge is kept.
 func (r *vaultRosters) nmiSubs(ctx context.Context, client *nmiint.NMIClient, merchantID, psp uuid.UUID, now time.Time) (map[string]nmiint.V5Subscription, error) {
-	key := [2]uuid.UUID{merchantID, psp}
-	r.mu.Lock()
-	r.evictExpiredLocked(now)
-	if kept := r.subsByID[key]; kept != nil {
-		kept.at = now
-		subs := kept.subs
-		r.mu.Unlock()
+	if subs, ok := r.cachedSubs(merchantID, psp, now); ok {
 		return subs, nil
 	}
-	r.mu.Unlock()
 	roster, err := readNMIRoster(nmiint.Bulk(ctx), client)
 	if err != nil {
 		return nil, fmt.Errorf("nmi schedule roster: %w", err)
@@ -893,13 +1461,7 @@ func (r *vaultRosters) nmiSubs(ctx context.Context, client *nmiint.NMIClient, me
 			subs[id] = s
 		}
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.evictExpiredLocked(now)
-	if r.subsByID == nil {
-		r.subsByID = map[[2]uuid.UUID]*subRoster{}
-	}
-	r.subsByID[key] = &subRoster{created: now, at: now, subs: subs}
+	r.putSubs(merchantID, psp, subs, now)
 	return subs, nil
 }
 
@@ -941,7 +1503,7 @@ func vaultsOf(ctx context.Context, database *db.DB, subs []*models.Subscription)
 	}
 	out := map[uuid.UUID]string{}
 	for _, row := range rows {
-		out[row.ID] = strings.TrimSpace(models.DerefStr(row.RailCustomerRef))
+		out[row.ID] = strings.TrimSpace(row.RailCustomerRef)
 	}
 	return out, nil
 }
