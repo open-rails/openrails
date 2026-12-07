@@ -53,19 +53,22 @@ try {
   )
 
   const css = fs.readFileSync(path.join(packed, "dist/styles.css"), "utf8")
-  assert.ok(css.includes(".orba"), "admin stylesheet must be scoped under .orba")
+  assert.ok(
+    css.includes(".orba"),
+    "admin stylesheet must be scoped under .orba"
+  )
   assert.equal(
     css.includes("orck"),
     false,
     "admin stylesheet must not contain buyer .orck / data-orck-theme / --orck- tokens"
   )
   assert.ok(
-    css.includes('.orba[data-orba-theme=light]') ||
+    css.includes(".orba[data-orba-theme=light]") ||
       css.includes('.orba[data-orba-theme="light"]'),
     "admin stylesheet must define light theme tokens on .orba[data-orba-theme=light]"
   )
   assert.ok(
-    css.includes('.orba[data-orba-theme=dark]') ||
+    css.includes(".orba[data-orba-theme=dark]") ||
       css.includes('.orba[data-orba-theme="dark"]'),
     "admin stylesheet must define dark theme tokens on .orba[data-orba-theme=dark]"
   )
@@ -165,7 +168,8 @@ try {
       navigation: stubNav,
       queryClient,
       session: { status: "unauthenticated" },
-      renderSignIn: () => React.createElement("div", null, "Custom Host Sign-In"),
+      renderSignIn: () =>
+        React.createElement("div", null, "Custom Host Sign-In"),
     })
   )
   assert.ok(customSignInHtml.includes("Custom Host Sign-In"))
@@ -389,19 +393,24 @@ try {
     ),
     "Invoices nav must expose Credit notes at /invoices/credit-notes"
   )
-  const providerImportsNav = fullNav.items.find(
-    (item) => item.title === "Provider imports"
-  )
+  const fullOpsNav = fullNav.items.find((item) => item.title === "Ops")
   assert.ok(
-    providerImportsNav &&
-      providerImportsNav.href === "/admin/billing/data/provider-imports" &&
-      providerImportsNav.items === undefined,
-    "Provider imports must be a direct top-level nav item at /data/provider-imports"
+    fullOpsNav?.items?.some(
+      (item) =>
+        item.title === "Connections" &&
+        item.href === "/admin/billing/ops/connections"
+    ),
+    "Ops nav must expose Connections at /ops/connections"
+  )
+  assert.equal(
+    fullNav.items.some((item) => item.title === "Provider imports"),
+    false,
+    "Provider imports must be removed from top-level nav now that it is combined into Connections"
   )
   assert.equal(
     fullNav.items.some((item) => item.title === "Data"),
     false,
-    "Single-child Data nav section must be renamed directly to Provider imports"
+    "Data nav section must remain absent"
   )
   assert.ok(
     fullNav.settings.items?.some(
@@ -487,7 +496,11 @@ try {
         metrics: false,
       },
       settingsTabs: [
-        { value: "custom", title: "Custom", element: React.createElement("div") },
+        {
+          value: "custom",
+          title: "Custom",
+          element: React.createElement("div"),
+        },
       ],
       account: { name: "operator@example.test", onSignOut: () => {} },
     })
@@ -580,7 +593,47 @@ try {
       deniedArea: "merchant configuration",
     },
     {
+      route: "/admin/billing/ops/connections",
+      allowAccess: {
+        admin: "none",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "merchant configuration",
+    },
+    {
       route: "/admin/billing/data/provider-imports",
+      allowAccess: {
+        admin: "none",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "merchant configuration",
+    },
+    {
+      route: "/admin/billing/data/provider-imports/imp_1",
       allowAccess: {
         admin: "none",
         catalog: "none",

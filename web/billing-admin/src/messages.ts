@@ -24,6 +24,13 @@ export const billingAdminMessages = {
   "Usage billing": "Usage billing",
   "Default credit limit": "Default credit limit",
   "Provider imports": "Provider imports",
+  "← Connections": "← Connections",
+  "Each payment account's link to its provider: connection health, webhooks, provider reads, and import runs.":
+    "Each payment account's link to its provider: connection health, webhooks, provider reads, and import runs.",
+  "Filtered to ": "Filtered to ",
+  "Show all connections": "Show all connections",
+  "No payment account matches this filter.":
+    "No payment account matches this filter.",
   "Read now": "Read now",
   "What to read": "What to read",
   "The whole account": "The whole account",
