@@ -59,3 +59,30 @@ INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, w
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, 'transactions', sqlc.arg(watermark_at)::timestamptz, sqlc.narg(rows_read)::int)
 ON CONFLICT (merchant_id, psp_id, event_domain)
 DO UPDATE SET watermark_at = EXCLUDED.watermark_at, rows_read = EXCLUDED.rows_read, updated_at = now();
+
+-- name: GetPSPVaultHydrationState :one
+-- Background vault-card hydration state stored on the PSP's history watermark
+-- row: NULL = not yet queued, 1 = queued/in-progress, 2 = completed.
+SELECT rows_read FROM billing.psp_refresh_watermarks
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND event_domain = 'history';
+
+-- name: LockPSPVaultHydrationState :one
+-- Locks the PSP's history watermark row so vault hydration enqueue and state
+-- transition execute atomically in one transaction.
+SELECT rows_read FROM billing.psp_refresh_watermarks
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND event_domain = 'history'
+FOR UPDATE;
+
+-- name: SetPSPVaultHydrationState :execrows
+-- Monotonically advances the vault hydration state (1 = queued, 2 = completed)
+-- on the PSP's history watermark row without altering watermark_at.
+UPDATE billing.psp_refresh_watermarks
+SET rows_read = sqlc.arg(state)::int, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND event_domain = 'history'
+  AND (rows_read IS NULL OR rows_read < sqlc.arg(state)::int);

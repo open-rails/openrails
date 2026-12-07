@@ -634,6 +634,64 @@ func (q *Queries) GetPaymentMethodForUpdate(ctx context.Context, arg GetPaymentM
 	return i, err
 }
 
+const listCustomerPSPVaults = `-- name: ListCustomerPSPVaults :many
+SELECT v.customer_id::uuid AS customer_id, v.vault::text AS vault
+FROM (
+    SELECT c.customer_id, c.remote_customer_ref::text AS vault
+    FROM billing.psp_customers c
+    WHERE c.merchant_id = $1::uuid
+      AND c.psp_id = $2::uuid
+      AND c.customer_id = ANY($3::uuid[])
+    UNION
+    SELECT m.customer_id, m.rail_customer_ref::text AS vault
+    FROM billing.payment_methods m
+    WHERE m.merchant_id = $1::uuid
+      AND m.psp_id = $2::uuid
+      AND m.customer_id = ANY($3::uuid[])
+      AND m.rail_customer_ref IS NOT NULL
+      AND m.status <> 'removed'
+      AND NOT EXISTS (
+        SELECT 1 FROM billing.actions d
+        WHERE d.merchant_id = m.merchant_id
+          AND d.idempotency_key = 'payment_method_delete:' || m.id::text AND d.status <> 'succeeded'
+      )
+) v
+ORDER BY v.customer_id, v.vault
+`
+
+type ListCustomerPSPVaultsParams struct {
+	MerchantID  uuid.UUID
+	PspID       uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomerPSPVaultsRow struct {
+	CustomerID uuid.UUID
+	Vault      string
+}
+
+// Distinct non-removed vault references held by each named customer on one PSP
+// across psp_customers and payment_methods.
+func (q *Queries) ListCustomerPSPVaults(ctx context.Context, arg ListCustomerPSPVaultsParams) ([]ListCustomerPSPVaultsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerPSPVaults, arg.MerchantID, arg.PspID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerPSPVaultsRow
+	for rows.Next() {
+		var i ListCustomerPSPVaultsRow
+		if err := rows.Scan(&i.CustomerID, &i.Vault); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustomerPaymentMethodsByIDs = `-- name: ListCustomerPaymentMethodsByIDs :many
 SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
@@ -1187,6 +1245,79 @@ type ListVaultPaymentMethodsParams struct {
 // not yet erased it.
 func (q *Queries) ListVaultPaymentMethods(ctx context.Context, arg ListVaultPaymentMethodsParams) ([]BillingPaymentMethod, error) {
 	rows, err := q.db.Query(ctx, listVaultPaymentMethods, arg.MerchantID, arg.PspID, arg.RailCustomerRef)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingPaymentMethod
+	for rows.Next() {
+		var i BillingPaymentMethod
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.Rail,
+			&i.PspID,
+			&i.Custodian,
+			&i.CustodianID,
+			&i.RailCustomerRef,
+			&i.RailMethodRef,
+			&i.CardBrand,
+			&i.CardLast4,
+			&i.CardExpMonth,
+			&i.CardExpYear,
+			&i.BillingDetails,
+			&i.Fingerprint,
+			&i.NetworkTokenID,
+			&i.NetworkTokenStatus,
+			&i.NetworkTokenPar,
+			&i.ChargeVia,
+			&i.AccountUpdaterCheckedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Status,
+			&i.ReplacedByID,
+			&i.ContactCardholderAt,
+			&i.SetupRef,
+			&i.Capture,
+			&i.CardChangedAt,
+			&i.CardChangeSource,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVaultPaymentMethodsByRefs = `-- name: ListVaultPaymentMethodsByRefs :many
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods pm
+WHERE pm.merchant_id = $1::uuid
+  AND pm.psp_id = $2::uuid
+  AND pm.rail = 'nmi'
+  AND pm.rail_customer_ref = ANY($3::text[])
+  AND NOT EXISTS (
+    SELECT 1 FROM billing.actions d
+    WHERE d.merchant_id = pm.merchant_id
+      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status <> 'succeeded'
+  )
+ORDER BY pm.created_at, pm.id
+`
+
+type ListVaultPaymentMethodsByRefsParams struct {
+	MerchantID       uuid.UUID
+	PspID            uuid.UUID
+	RailCustomerRefs []string
+}
+
+// Stored cards on the named NMI vaults of one PSP, excluding any whose removal
+// has not yet erased it.
+func (q *Queries) ListVaultPaymentMethodsByRefs(ctx context.Context, arg ListVaultPaymentMethodsByRefsParams) ([]BillingPaymentMethod, error) {
+	rows, err := q.db.Query(ctx, listVaultPaymentMethodsByRefs, arg.MerchantID, arg.PspID, arg.RailCustomerRefs)
 	if err != nil {
 		return nil, err
 	}

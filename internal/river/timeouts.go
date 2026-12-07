@@ -77,6 +77,7 @@ var kinds = map[string]time.Duration{
 	reconcile.KindPSPCatchUp:             time.Hour,
 	jobargs.KindPSPReads:                 time.Hour,
 	reconcile.KindPSPHistory:             time.Hour,
+	reconcile.KindPSPVaultHydration:      time.Hour,
 	reconcile.KindPSPTransactions:        time.Hour,
 	KindStripeWebhookReconcile:           DefaultTimeout,
 	KindBillingPass:                      BillingPassTimeout(),

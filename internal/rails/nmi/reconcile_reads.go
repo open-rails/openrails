@@ -40,10 +40,10 @@ import (
 //   - a vault's sales (transaction search by customer_vault_id), read only
 //     for a schedule whose start is unknown: the search takes one vault.
 //   - a vault's cards (v5 GET /customers/{id}), for a vault OpenRails stores
-//     a card on or whose subscription names none, in a live read. A
-//     bootstrap's run pages NMI's vault roster whole instead (100 a page,
-//     NMI's most), kept for vaultRosterTTL, and reads alone only a vault the
-//     roster lacks.
+//     a card on or whose subscription names none, in targeted reads. Bulk card
+//     metadata hydration streams GET /v5/customers page-by-page in the
+//     background (StepVaultHydration) rather than buffering the full vault
+//     roster in RAM.
 //   - a schedule's transactions alone when a batch cannot tell whose a
 //     transaction is: NMI names no schedule on one, so a batch holds
 //     schedules whose vaults differ and a transaction is the one's whose
@@ -64,9 +64,6 @@ type nmiPSPReader struct {
 	pspID       uuid.UUID
 	clock       func() time.Time
 	bootstrap   bool
-	// vaults is NMI's vault roster, for a bootstrap's run: nil reads each
-	// vault alone.
-	vaults func(context.Context) (map[string][]vaultCard, error)
 	// subs is NMI's live subscription roster, for a bootstrap's run: nil reads
 	// each schedule alone.
 	subs func(context.Context) (map[string]nmiint.V5Subscription, error)
@@ -84,9 +81,13 @@ type nmiPSPReader struct {
 	// streaming bootstrap so live MRR/freshness are never blocked on per-sub
 	// card hydration.
 	skipCards bool
-	// streamCards tells readCards to use cached vaults without triggering a
-	// full /v5/customers dump, fetching only uncached vaults via GetCustomer.
-	streamCards      bool
+	// streamCards skips expired subscriptions that have no stored payment
+	// methods during post-stream mismatch probing (bulk card hydration handles
+	// vault metadata in the background).
+	streamCards bool
+	// sharedVaultReads is an optional bounded per-pass deduplication cache for
+	// targeted GetCustomer lookups within a single reader pass. It is never
+	// persisted across passes and never caches errors or pacing backoffs.
 	sharedVaultReads map[string]*vaultRead
 	// vaultLookup overrides vaultsOf in unit tests without a database.
 	vaultLookup func(context.Context, []*models.Subscription) (map[uuid.UUID]string, error)
@@ -95,10 +96,9 @@ type nmiPSPReader struct {
 	// roster is NMI's live schedules, read once a run (rosterOnce).
 	roster    []nmiint.V5Subscription
 	rosterErr error
-	// subsErr and vaultsErr remember a roster failure for the lifetime of this
+	// subsErr remembers a subscription roster failure for the lifetime of this
 	// reader so a transient outage never re-pages NMI across batches in a pass.
-	subsErr   error
-	vaultsErr error
+	subsErr error
 	// onVault is the roster's schedules by the vault each charges.
 	onVault map[string][]string
 }
@@ -350,21 +350,6 @@ func (n *nmiPSPReader) subsOnce(ctx context.Context) (map[string]nmiint.V5Subscr
 		return nil, err
 	}
 	return subs, nil
-}
-
-func (n *nmiPSPReader) vaultsOnce(ctx context.Context) (map[string][]vaultCard, error) {
-	if n.vaultsErr != nil {
-		return nil, n.vaultsErr
-	}
-	cards, err := n.vaults(ctx)
-	if err != nil {
-		err = markProviderUnread(ctx, err)
-		if errors.Is(err, reconcile.ErrProviderUnread) {
-			n.vaultsErr = err
-		}
-		return nil, err
-	}
-	return cards, nil
 }
 
 // liveSchedules is NMI's live schedules by the vault each charges. Only its
@@ -1026,10 +1011,11 @@ func cacheableVaultRead(vr *vaultRead) bool {
 
 // readCards reads each schedule's vault once: for the cards OpenRails
 // stores on it, as NMI now holds them, and for the card a subscription that
-// names none bills (the vault's primary entry). NMI's customer read takes one
-// vault; a bootstrap's Phase 2 reads them from the paged roster, while Phase 1
-// streaming checks cached vaults and fetches only missing needed vaults via
-// bounded pure-HTTP GetCustomer calls without blocking on a full customer dump.
+// names none bills (the vault's primary entry). Vault metadata is fetched via
+// bounded concurrent single-vault GetCustomer calls (deduplicated per batch
+// and optional per-pass sharedVaultReads) without ever buffering the full
+// /v5/customers roster in RAM; bulk card hydration runs asynchronously via
+// StepVaultHydration.
 func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *nmiReadCounts) {
 	// Step 1: sequential DB lookups (never issue concurrent pgx queries on the
 	// pinned merchant connection).
@@ -1077,130 +1063,82 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 		return
 	}
 
-	// Step 2: pure-HTTP vault reads.
-	var results map[string]*vaultRead
-	var read func(vault string) *vaultRead
-	if n.streamCards {
-		cachedRoster, _ := n.rosterCache.cachedVaults(n.merchantID, n.pspID, n.now())
-		results = make(map[string]*vaultRead, len(neededVaults))
-		var missing []string
-		for _, vault := range neededVaults {
-			if n.sharedVaultReads != nil {
-				if prev := n.sharedVaultReads[vault]; prev != nil {
-					results[vault] = prev
-					continue
-				}
-			}
-			if cards, ok := cachedRoster[vault]; ok {
-				vr := &vaultRead{cards: cards, found: true}
-				results[vault] = vr
-				if n.sharedVaultReads != nil {
-					n.sharedVaultReads[vault] = vr
-				}
+	// Step 2: pure-HTTP targeted GetCustomer vault reads.
+	results := make(map[string]*vaultRead, len(neededVaults))
+	var missing []string
+	for _, vault := range neededVaults {
+		if n.sharedVaultReads != nil {
+			if prev := n.sharedVaultReads[vault]; prev != nil {
+				results[vault] = prev
 				continue
 			}
-			missing = append(missing, vault)
 		}
-		if len(missing) > 0 {
-			fetchCtx, cancelFetch := context.WithCancel(ctx)
-			defer cancelFetch()
-			jobs := make(chan string, len(missing))
-			for _, vault := range missing {
-				jobs <- vault
-			}
-			close(jobs)
-			var (
-				mu        sync.Mutex
-				wg        sync.WaitGroup
-				abortErr  error
-				fetched   = make(map[string]*vaultRead, len(missing))
-				callCount int
-			)
-			workers := min(streamVaultConcurrency, len(missing))
-			for range workers {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					for vault := range jobs {
-						if fetchCtx.Err() != nil {
+		missing = append(missing, vault)
+	}
+	if len(missing) > 0 {
+		fetchCtx, cancelFetch := context.WithCancel(ctx)
+		defer cancelFetch()
+		jobs := make(chan string, len(missing))
+		for _, vault := range missing {
+			jobs <- vault
+		}
+		close(jobs)
+		var (
+			mu        sync.Mutex
+			wg        sync.WaitGroup
+			abortErr  error
+			fetched   = make(map[string]*vaultRead, len(missing))
+			callCount int
+		)
+		workers := min(streamVaultConcurrency, len(missing))
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for vault := range jobs {
+					if fetchCtx.Err() != nil {
+						return
+					}
+					customer, found, err := n.client.GetCustomer(fetchCtx, vault)
+					mu.Lock()
+					callCount++
+					if err != nil {
+						wrapped := fmt.Errorf("nmi vault read: %w", err)
+						if shouldAbortRead(ctx, err) {
+							if abortErr == nil {
+								abortErr = wrapped
+							}
+							cancelFetch()
+							mu.Unlock()
 							return
 						}
-						customer, found, err := n.client.GetCustomer(fetchCtx, vault)
-						mu.Lock()
-						callCount++
-						if err != nil {
-							wrapped := fmt.Errorf("nmi vault read: %w", err)
-							if shouldAbortRead(ctx, err) {
-								if abortErr == nil {
-									abortErr = wrapped
-								}
-								cancelFetch()
-								mu.Unlock()
-								return
-							}
-							if fetchCtx.Err() != nil && ctx.Err() == nil {
-								mu.Unlock()
-								return
-							}
-							fetched[vault] = &vaultRead{err: wrapped}
-						} else {
-							fetched[vault] = &vaultRead{cards: vaultCardsOf(customer), found: found}
+						if fetchCtx.Err() != nil && ctx.Err() == nil {
+							mu.Unlock()
+							return
 						}
-						mu.Unlock()
+						fetched[vault] = &vaultRead{err: wrapped}
+					} else {
+						fetched[vault] = &vaultRead{cards: vaultCardsOf(customer), found: found}
 					}
-				}()
-			}
-			wg.Wait()
-			counts.vaultCards += callCount
-			for vault, vr := range fetched {
-				results[vault] = vr
-				if n.sharedVaultReads != nil && cacheableVaultRead(vr) {
-					n.sharedVaultReads[vault] = vr
+					mu.Unlock()
 				}
-			}
-			if abortErr != nil {
-				for _, p := range pending {
-					if results[p.read.vault] == nil {
-						p.read.out.Err = abortErr
-					}
-				}
-				return
+			}()
+		}
+		wg.Wait()
+		counts.vaultCards += callCount
+		for vault, vr := range fetched {
+			results[vault] = vr
+			if n.sharedVaultReads != nil && cacheableVaultRead(vr) {
+				n.sharedVaultReads[vault] = vr
 			}
 		}
-	} else {
-		done := map[string]*vaultRead{}
-		var (
-			roster       map[string][]vaultCard
-			rosterLoaded bool
-			rosterErr    error
-		)
-		read = func(vault string) *vaultRead {
-			if v := done[vault]; v != nil {
-				return v
+		if abortErr != nil {
+			for _, p := range pending {
+				if results[p.read.vault] == nil {
+					p.read.out.Err = abortErr
+				}
 			}
-			v := &vaultRead{}
-			done[vault] = v
-			if n.vaults != nil && !rosterLoaded {
-				rosterLoaded = true
-				roster, rosterErr = n.vaultsOnce(ctx)
-			}
-			if rosterErr != nil {
-				v.err = rosterErr
-				return v
-			}
-			if cards, ok := roster[vault]; ok {
-				v.cards, v.found = cards, true
-				return v
-			}
-			// Not in the roster, or none was paged: the vault is read alone.
-			counts.vaultCards++
-			customer, found, err := n.client.GetCustomer(ctx, vault)
-			if err != nil {
-				v.err = fmt.Errorf("nmi vault read: %w", err)
-				return v
-			}
-			v.cards, v.found = vaultCardsOf(customer), found
-			return v
+			return
 		}
 	}
 
@@ -1210,14 +1148,9 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 			return
 		}
 		r := p.read
-		var v *vaultRead
-		if n.streamCards {
-			v = results[r.vault]
-			if v == nil {
-				continue
-			}
-		} else {
-			v = read(r.vault)
+		v := results[r.vault]
+		if v == nil {
+			continue
 		}
 		if v.err != nil {
 			r.out.Err = v.err
@@ -1254,9 +1187,9 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 	}
 }
 
-// NewPSPReader constructs the NMI batch reconcile.PSPReader for a PSP. When bootstrap
-// is true and vaults is non-nil, live schedules and vault cards are read from
-// NMI's paged roster caches rather than one object per request.
+// NewPSPReader constructs the NMI batch reconcile.PSPReader for a PSP. When
+// bootstrap is true and vaults is non-nil, live schedules are read from NMI's
+// paged subscription roster cache rather than one schedule per request.
 func NewPSPReader(client *nmiint.NMIClient, database *db.DB, vaults *vaultRosters, merchantID, psp uuid.UUID, bootstrap bool, now func() time.Time) reconcile.PSPReader {
 	if client == nil {
 		return nil
@@ -1280,9 +1213,6 @@ func NewPSPReader(client *nmiint.NMIClient, database *db.DB, vaults *vaultRoster
 		bootstrap:   bootstrap,
 	}
 	if bootstrap && vaults != nil {
-		r.vaults = func(ctx context.Context) (map[string][]vaultCard, error) {
-			return vaults.nmi(ctx, client, merchantID, psp, clock())
-		}
 		r.subs = func(ctx context.Context) (map[string]nmiint.V5Subscription, error) {
 			return vaults.nmiSubs(ctx, client, merchantID, psp, clock())
 		}
@@ -1301,18 +1231,12 @@ const (
 	vaultRosterMaxAge = 24 * time.Hour
 )
 
-// vaultRosters keeps, per merchant and PSP, the vault and live subscription
-// rosters a bootstrap paged.
+// vaultRosters keeps, per merchant and PSP, the live subscription roster a
+// bootstrap paged. Customer vault metadata is never buffered whole in RAM;
+// background hydration streams GET /v5/customers page-by-page instead.
 type vaultRosters struct {
 	mu       sync.Mutex
-	byID     map[[2]uuid.UUID]*vaultRoster
 	subsByID map[[2]uuid.UUID]*subRoster
-}
-
-type vaultRoster struct {
-	created time.Time
-	at      time.Time
-	cards   map[string][]vaultCard
 }
 
 type subRoster struct {
@@ -1334,61 +1258,11 @@ func (r *vaultRosters) evictExpired(now time.Time) {
 }
 
 func (r *vaultRosters) evictExpiredLocked(now time.Time) {
-	for k, v := range r.byID {
-		if rosterExpired(v.created, v.at, now) {
-			delete(r.byID, k)
-		}
-	}
 	for k, v := range r.subsByID {
 		if rosterExpired(v.created, v.at, now) {
 			delete(r.subsByID, k)
 		}
 	}
-}
-
-// nmi is the PSP's NMI vault roster, paged whole (GET /v5/customers, 100 a
-// page, NMI's most) when none younger than vaultRosterTTL / vaultRosterMaxAge
-// is kept. The lock guards the map only: paging holds none, so another PSP's
-// read never waits on it past its own context. One job reads a PSP, so a PSP
-// pages alone.
-func (r *vaultRosters) nmi(ctx context.Context, client *nmiint.NMIClient, merchantID, psp uuid.UUID, now time.Time) (map[string][]vaultCard, error) {
-	key := [2]uuid.UUID{merchantID, psp}
-	r.mu.Lock()
-	r.evictExpiredLocked(now)
-	if kept := r.byID[key]; kept != nil {
-		kept.at = now
-		cards := kept.cards
-		r.mu.Unlock()
-		return cards, nil
-	}
-	r.mu.Unlock()
-	cards := map[string][]vaultCard{}
-	cursor, seen := "", map[string]bool{}
-	for {
-		page, err := client.ListCustomersPage(nmiint.Bulk(ctx), cursor, nmiV5CustomerPageLimit, "")
-		if err != nil {
-			return nil, fmt.Errorf("nmi vault roster: %w", err)
-		}
-		for _, c := range page.Customers {
-			cards[strings.TrimSpace(c.ID)] = vaultCardsOf(c)
-		}
-		next := string(page.NextCursor)
-		if !page.HasMore {
-			break
-		}
-		if next == "" || seen[next] {
-			return nil, fmt.Errorf("nmi vault roster: pagination stopped at cursor %q", next)
-		}
-		seen[next], cursor = true, next
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.evictExpiredLocked(now)
-	if r.byID == nil {
-		r.byID = map[[2]uuid.UUID]*vaultRoster{}
-	}
-	r.byID[key] = &vaultRoster{created: now, at: now, cards: cards}
-	return cards, nil
 }
 
 func (r *vaultRosters) cachedSubs(merchantID, psp uuid.UUID, now time.Time) (map[string]nmiint.V5Subscription, bool) {
@@ -1427,21 +1301,6 @@ func (r *vaultRosters) putSubsMeta(merchantID, psp uuid.UUID, subs map[string]nm
 		r.subsByID = map[[2]uuid.UUID]*subRoster{}
 	}
 	r.subsByID[key] = &subRoster{created: now, at: now, subs: subs, walked: walked, streamed: streamed}
-}
-
-func (r *vaultRosters) cachedVaults(merchantID, psp uuid.UUID, now time.Time) (map[string][]vaultCard, bool) {
-	if r == nil {
-		return nil, false
-	}
-	key := [2]uuid.UUID{merchantID, psp}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.evictExpiredLocked(now)
-	if kept := r.byID[key]; kept != nil {
-		kept.at = now
-		return kept.cards, true
-	}
-	return nil, false
 }
 
 // nmiSubs is the PSP's live NMI subscription roster, paged whole

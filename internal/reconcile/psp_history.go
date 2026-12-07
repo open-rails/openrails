@@ -50,7 +50,7 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 	v.init()
 	var wait time.Duration
 	err := v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
-		now := v.Clock.Now()
+		now := v.Clock.Now().Truncate(time.Second)
 		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
 		switch {
 		case arming == PSPArmingUnavailable:
@@ -80,7 +80,10 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 			}
 			return err
 		}
-		return v.finishHistoryStep(ctx, mid, psp, provider, now, wait)
+		if err := v.finishHistoryStep(ctx, mid, psp, provider, now, wait); err != nil {
+			return err
+		}
+		return v.maybeQueueVaultHydration(ctx, mid, psp, provider, now, wait)
 	})
 	return historyReadOutcome(wait, err, v.Clock.Now())
 }
@@ -109,6 +112,51 @@ func (v *Verifier) finishHistoryStep(ctx context.Context, mid billing.MerchantID
 		return v.tryCompleteHotWindowCatchUp(ctx, mid, psp, provider, now, hadDeferred)
 	}
 	return nil
+}
+
+func (v *Verifier) maybeQueueVaultHydration(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, provider Provider, now time.Time, wait time.Duration) error {
+	if _, ok := rails.As[VaultHydrationProvider](v.Builder.Rails, models.Rail(provider)); !ok {
+		return nil
+	}
+	if v.pspArchived(ctx, mid, psp) {
+		return nil
+	}
+	cursor, started, err := HistoryMark(ctx, v.DB.Gen(ctx), mid.UUID(), psp, HistoryCursor)
+	if err != nil || !started {
+		return err
+	}
+	if cursor.After(now.Add(-HotHistoryWindow)) && wait != 0 {
+		return nil
+	}
+	return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := v.DB.NewWithPgxTx(tx)
+		txq := txdb.Gen(ctx)
+		state, err := txq.LockPSPVaultHydrationState(ctx, gen.LockPSPVaultHydrationStateParams{
+			MerchantID: mid.UUID(),
+			PspID:      psp,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if state != nil && *state >= jobargs.VaultHydrationQueued {
+			return nil
+		}
+		if err := queuePSPVaultHydration(ctx, txdb, mid.UUID(), psp); err != nil {
+			if errors.Is(err, db.ErrNoRiverProducer) {
+				return nil
+			}
+			return fmt.Errorf("queue background vault hydration: %w", err)
+		}
+		_, err = txq.SetPSPVaultHydrationState(ctx, gen.SetPSPVaultHydrationStateParams{
+			MerchantID: mid.UUID(),
+			PspID:      psp,
+			State:      jobargs.VaultHydrationQueued,
+		})
+		return err
+	})
 }
 
 // HotHistoryWindow is the initial recent transaction window (Phase 2a) after

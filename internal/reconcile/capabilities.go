@@ -122,6 +122,37 @@ type HistoryProvider interface {
 	StepHistory(ctx context.Context, req HistoryStepRequest) (time.Duration, error)
 }
 
+// VaultHydrationRequest carries the armed pull clients and cursor state for
+// one bounded streaming customer-vault card hydration step on a PSP.
+type VaultHydrationRequest struct {
+	Armed      MerchantPullClients
+	DB         *db.DB
+	MerchantID uuid.UUID
+	PSPID      uuid.UUID
+	Cursor     string
+	Advisory   bool
+	Now        time.Time
+}
+
+// VaultHydrationResult summarizes one bounded streaming customer-vault
+// hydration step.
+type VaultHydrationResult struct {
+	NextCursor          string
+	HasMore             bool
+	Pages               int
+	VaultsSeen          int
+	MethodsHydrated     int
+	SubscriptionsLinked int
+}
+
+// VaultHydrationProvider streams customer vault records page-by-page to
+// hydrate missing payment method metadata under FillMissingOnly and link
+// unambiguous vault cards onto live subscriptions with bounded memory.
+type VaultHydrationProvider interface {
+	rails.Rail
+	StepVaultHydration(ctx context.Context, req VaultHydrationRequest) (VaultHydrationResult, error)
+}
+
 // TransactionsReadRequest carries the armed pull clients and collaborators for
 // reading a PSP's newly changed transactions forward from its watermark.
 type TransactionsReadRequest struct {

@@ -27,6 +27,23 @@ const KindPSPTransactions = "openrails.psp_transactions"
 // KindPSPHistory reads one PSP's transaction history back.
 const KindPSPHistory = "openrails.psp_history"
 
+// KindPSPVaultHydration streams one PSP's customer vaults page-by-page in the
+// background for additive FillMissingOnly card metadata hydration and
+// unambiguous live subscription payment-method linking.
+const KindPSPVaultHydration = "openrails.psp_vault_hydration"
+
+// MaxVaultHydrationPages caps cumulative pages streamed across continuation
+// jobs so a buggy or looping provider cursor cannot create an infinite job
+// chain.
+const MaxVaultHydrationPages = 100_000
+
+// Vault hydration state constants stored on the PSP's history watermark row
+// (billing.psp_refresh_watermarks.rows_read where event_domain = 'history').
+const (
+	VaultHydrationQueued int32 = 1
+	VaultHydrationDone   int32 = 2
+)
+
 // KindCCBillHistory reads a CCBill PSP's DataLink history back for what its
 // subscriptions did not record.
 const KindCCBillHistory = "openrails.ccbill_history"
@@ -58,6 +75,41 @@ func (PSPHistoryArgs) Kind() string { return KindPSPHistory }
 // InsertOpts: one job per PSP.
 func (PSPHistoryArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: Queue, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
+}
+
+// PSPVaultHydrationArgs names one PSP and optional pagination cursor for a
+// bounded streaming vault-card hydration step. PagesRead is excluded from
+// uniqueness so continuations coalesce cleanly by (merchant_id, psp_id, cursor)
+// while still enforcing MaxVaultHydrationPages across the chain.
+type PSPVaultHydrationArgs struct {
+	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
+	PSPID      uuid.UUID `json:"psp_id" river:"unique"`
+	Cursor     string    `json:"cursor,omitempty" river:"unique"`
+	PagesRead  int       `json:"pages_read,omitempty"`
+}
+
+func (PSPVaultHydrationArgs) Kind() string { return KindPSPVaultHydration }
+
+// InsertOpts: one job per (merchant, psp, cursor) on the billing queue.
+func (PSPVaultHydrationArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: Queue, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
+}
+
+// IncompleteVaultHydration reports whether a PSP had background vault hydration
+// queued (state = VaultHydrationQueued) that has not yet completed
+// (state = VaultHydrationDone), so unarchiving resumes the sweep.
+func IncompleteVaultHydration(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID) (bool, error) {
+	state, err := q.GetPSPVaultHydrationState(ctx, gen.GetPSPVaultHydrationStateParams{
+		MerchantID: merchantID,
+		PspID:      psp,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return state != nil && *state == VaultHydrationQueued, nil
 }
 
 // CCBillHistoryArgs names the PSP; one is outstanding per PSP.

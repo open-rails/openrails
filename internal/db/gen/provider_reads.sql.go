@@ -36,6 +36,27 @@ func (q *Queries) GetPSPTransactionsMark(ctx context.Context, arg GetPSPTransact
 	return i, err
 }
 
+const getPSPVaultHydrationState = `-- name: GetPSPVaultHydrationState :one
+SELECT rows_read FROM billing.psp_refresh_watermarks
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+  AND event_domain = 'history'
+`
+
+type GetPSPVaultHydrationStateParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Background vault-card hydration state stored on the PSP's history watermark
+// row: NULL = not yet queued, 1 = queued/in-progress, 2 = completed.
+func (q *Queries) GetPSPVaultHydrationState(ctx context.Context, arg GetPSPVaultHydrationStateParams) (*int32, error) {
+	row := q.db.QueryRow(ctx, getPSPVaultHydrationState, arg.MerchantID, arg.PspID)
+	var rows_read *int32
+	err := row.Scan(&rows_read)
+	return rows_read, err
+}
+
 const listReadableSubscriptions = `-- name: ListReadableSubscriptions :many
 SELECT s.id FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid
@@ -79,6 +100,28 @@ func (q *Queries) ListReadableSubscriptions(ctx context.Context, arg ListReadabl
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockPSPVaultHydrationState = `-- name: LockPSPVaultHydrationState :one
+SELECT rows_read FROM billing.psp_refresh_watermarks
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+  AND event_domain = 'history'
+FOR UPDATE
+`
+
+type LockPSPVaultHydrationStateParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Locks the PSP's history watermark row so vault hydration enqueue and state
+// transition execute atomically in one transaction.
+func (q *Queries) LockPSPVaultHydrationState(ctx context.Context, arg LockPSPVaultHydrationStateParams) (*int32, error) {
+	row := q.db.QueryRow(ctx, lockPSPVaultHydrationState, arg.MerchantID, arg.PspID)
+	var rows_read *int32
+	err := row.Scan(&rows_read)
+	return rows_read, err
 }
 
 const providerReadProgress = `-- name: ProviderReadProgress :many
@@ -157,6 +200,31 @@ func (q *Queries) ProviderReadProgress(ctx context.Context, arg ProviderReadProg
 		return nil, err
 	}
 	return items, nil
+}
+
+const setPSPVaultHydrationState = `-- name: SetPSPVaultHydrationState :execrows
+UPDATE billing.psp_refresh_watermarks
+SET rows_read = $1::int, updated_at = now()
+WHERE merchant_id = $2::uuid
+  AND psp_id = $3::uuid
+  AND event_domain = 'history'
+  AND (rows_read IS NULL OR rows_read < $1::int)
+`
+
+type SetPSPVaultHydrationStateParams struct {
+	State      int32
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Monotonically advances the vault hydration state (1 = queued, 2 = completed)
+// on the PSP's history watermark row without altering watermark_at.
+func (q *Queries) SetPSPVaultHydrationState(ctx context.Context, arg SetPSPVaultHydrationStateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setPSPVaultHydrationState, arg.State, arg.MerchantID, arg.PspID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const upsertPSPTransactionsMark = `-- name: UpsertPSPTransactionsMark :exec

@@ -692,3 +692,97 @@ func TestUpdatePSPArchiveClearsTakesNewPaymentsAndUnarchiveEnqueuesFollowUpJobs(
 	require.NoError(t, err, "transient job enqueue failure after Vault commit must not fail UpdatePSP")
 	require.False(t, restoredOnErr.Archived)
 }
+
+func TestUpdatePSPUnarchiveResumesIncompleteVaultHydration(t *testing.T) {
+	svc, database, src, alpha, _ := testSolanaPostgres(t)
+	spyJobs := &spyRiverInserter{}
+	database.SetRiverJobInserter(spyJobs)
+	svc.jobs = database
+	ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")
+
+	_, err := src.PutPSP(ctx, alpha, "nmi-hydr-queued", merchantdocs.PSP{
+		Rail:        "nmi",
+		Environment: "test",
+		AccountID:   "gw_hydr_queued",
+		Secrets:     map[string]string{"security_key": "nmi_sec_hq"},
+	}, 0)
+	require.NoError(t, err)
+	_, err = src.PutPSP(ctx, alpha, "nmi-hydr-done", merchantdocs.PSP{
+		Rail:        "nmi",
+		Environment: "test",
+		AccountID:   "gw_hydr_done",
+		Secrets:     map[string]string{"security_key": "nmi_sec_hd"},
+	}, 0)
+	require.NoError(t, err)
+	_, err = svc.config.Reload(ctx, alpha)
+	require.NoError(t, err)
+
+	queuedPSP, err := svc.pspByKey(ctx, alpha, "nmi-hydr-queued")
+	require.NoError(t, err)
+	donePSP, err := svc.pspByKey(ctx, alpha, "nmi-hydr-done")
+	require.NoError(t, err)
+
+	markAt := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, database.RunInMerchantConn(merchant.WithID(ctx, alpha), func(ctx context.Context) error {
+		q := database.Gen(ctx)
+		for _, tc := range []struct {
+			pid   uuid.UUID
+			state int32
+		}{
+			{queuedPSP.ID.UUID(), jobargs.VaultHydrationQueued},
+			{donePSP.ID.UUID(), jobargs.VaultHydrationDone},
+		} {
+			if err := q.UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{
+				MerchantID: alpha.UUID(), PspID: tc.pid, EventDomain: "history", WatermarkAt: markAt,
+			}); err != nil {
+				return err
+			}
+			if _, err := q.SetPSPVaultHydrationState(ctx, gen.SetPSPVaultHydrationStateParams{
+				MerchantID: alpha.UUID(), PspID: tc.pid, State: tc.state,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	archQueued, err := svc.UpdatePSP(ctx, alpha, queuedPSP.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &queuedPSP.Revision,
+		Archived:         boolPtr(true),
+		AllowLast:        true,
+	})
+	require.NoError(t, err)
+	archDone, err := svc.UpdatePSP(ctx, alpha, donePSP.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &donePSP.Revision,
+		Archived:         boolPtr(true),
+		AllowLast:        true,
+	})
+	require.NoError(t, err)
+
+	_, err = svc.UpdatePSP(ctx, alpha, archQueued.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &archQueued.Revision,
+		Archived:         boolPtr(false),
+	})
+	require.NoError(t, err)
+	_, err = svc.UpdatePSP(ctx, alpha, archDone.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &archDone.Revision,
+		Archived:         boolPtr(false),
+	})
+	require.NoError(t, err)
+
+	var resumedQueued, resumedDone bool
+	for _, j := range spyJobs.snapshot() {
+		a, ok := j.(jobargs.PSPVaultHydrationArgs)
+		if !ok {
+			continue
+		}
+		if a.PSPID == queuedPSP.ID.UUID() {
+			resumedQueued = true
+		}
+		if a.PSPID == donePSP.ID.UUID() {
+			resumedDone = true
+		}
+	}
+	require.True(t, resumedQueued, "unarchiving NMI PSP with incomplete vault hydration must enqueue PSPVaultHydrationArgs")
+	require.False(t, resumedDone, "unarchiving NMI PSP with completed vault hydration must NOT re-enqueue PSPVaultHydrationArgs")
+}

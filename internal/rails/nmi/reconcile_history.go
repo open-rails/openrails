@@ -29,17 +29,136 @@ import (
 )
 
 const (
-	// nmiHistoryWindow is one history read: NMI's transaction search over a
-	// week of last changes, paged a thousand at a time.
+	// nmiHistoryWindow is the starting history window width: a week of last
+	// changes, streamed a thousand transactions per page.
 	nmiHistoryWindow = 7 * 24 * time.Hour
-	// nmiHistoryRunWindows bounds the windows one run reads.
+	// nmiHistoryHotMaxWindow caps window width inside reconcile.HotHistoryWindow
+	// so Phase 2a stays responsive and crosses the 60-day boundary cleanly.
+	nmiHistoryHotMaxWindow = 7 * 24 * time.Hour
+	// nmiHistoryColdMaxWindow caps adaptive window growth during Phase 2b
+	// historical backfill on sparse or empty ranges.
+	nmiHistoryColdMaxWindow = 30 * 24 * time.Hour
+	// nmiHistoryMinWindow is the floor for density-driven adaptive shrinking.
+	nmiHistoryMinWindow = 6 * time.Hour
+	// nmiHistoryMinSplitWindow is the minimum sub-window when bisecting after
+	// an XML syntax error, per-request timeout, or oversized query response.
+	nmiHistoryMinSplitWindow = time.Hour
+	// nmiHistoryDensePages and nmiHistoryDenseTxns mark a saturated window
+	// that triggers adaptive shrinking.
+	nmiHistoryDensePages = 3
+	nmiHistoryDenseTxns  = 2 * nmiint.QueryPageLimit
+	// nmiHistorySparseTxns is the ceiling below which a full unsplit window
+	// grows toward its phase cap.
+	nmiHistorySparseTxns = nmiint.QueryPageLimit / 4
+	// nmiHistoryRunWindows bounds the completed windows one run reads.
 	nmiHistoryRunWindows = 12
+	// nmiHistoryMaxSplitsPerRun bounds total bisection splits in a single run
+	// so persistently failing windows cannot spin indefinitely.
+	nmiHistoryMaxSplitsPerRun = 32
 )
 
-// StepNMIHistory reads the PSP's next windows of NMI history back from its
-// cursor and records them; the cursor moves only past a window read and
-// recorded. It reads back until NMI answers nothing for reconcile.HistoryQuiet before
-// the earliest window holding a transaction, or to reconcile.HistoryFloor.
+type nmiWindowStats struct {
+	pages       int
+	txns        int
+	maxPageSize int
+}
+
+type historySegment struct {
+	from     time.Time
+	to       time.Time
+	wasSplit bool
+}
+
+// shouldSplitHistoryWindow reports whether a provider read failure over a date
+// window should bisect the window in half rather than aborting immediately.
+// Caller cancellations, rejected credentials, and pacing backoffs never split.
+func shouldSplitHistoryWindow(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if reconcile.IsCredentialsRefused(err) {
+		return false
+	}
+	if _, backoff := reconcile.BackoffUntil(err); backoff {
+		return false
+	}
+	return isXMLSyntaxError(err) ||
+		errors.Is(err, nmiint.ErrResponseTooLarge) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
+func maxHistoryWindowFor(inCold bool) time.Duration {
+	if inCold {
+		return nmiHistoryColdMaxWindow
+	}
+	return nmiHistoryHotMaxWindow
+}
+
+// adaptHistoryWindow adjusts the next window width based on observed volume:
+// dense/saturated windows halve down to nmiHistoryMinWindow, while sparse
+// unsplit full windows double up to nmiHistoryHotMaxWindow (Phase 2a) or
+// nmiHistoryColdMaxWindow (Phase 2b).
+func adaptHistoryWindow(current, span time.Duration, stats nmiWindowStats, inCold, wasSplit bool) time.Duration {
+	maxWindow := maxHistoryWindowFor(inCold)
+	if stats.pages >= nmiHistoryDensePages || stats.txns >= nmiHistoryDenseTxns {
+		next := (span / 2).Truncate(time.Second)
+		if next < nmiHistoryMinWindow {
+			next = nmiHistoryMinWindow
+		}
+		if next < current {
+			return next
+		}
+		return min(current, maxWindow)
+	}
+	if !wasSplit && span >= current && stats.txns <= nmiHistorySparseTxns {
+		next := current * 2
+		if next > maxWindow {
+			next = maxWindow
+		}
+		return next
+	}
+	if current > maxWindow {
+		return maxWindow
+	}
+	return current
+}
+
+// streamNMITransactions streams NMI's transaction report for [from, to) page
+// by page, processing each page through recordNMIHistory immediately so peak
+// memory stays O(QueryPageLimit). recordErr distinguishes local persistence
+// errors from provider read errors so callers never bisect local failures.
+func streamNMITransactions(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmiint.NMIClient, merchantID, psp uuid.UUID, from, to time.Time, skipRecorded bool, now time.Time) (stats nmiWindowStats, recordErr error, err error) {
+	from, to = from.UTC().Truncate(time.Second), to.UTC().Truncate(time.Second)
+	if !from.Before(to) {
+		return nmiWindowStats{}, nil, nil
+	}
+	filter := nmiint.QueryFilter{
+		StartDate: from.Format(nmiint.QueryTimeFormat),
+		EndDate:   to.Add(-time.Second).Format(nmiint.QueryTimeFormat),
+	}
+	err = client.PageTransactions(nmiint.Bulk(ctx), filter, time.Time{}, func(page []nmiint.QueryTransaction) error {
+		stats.pages++
+		stats.txns += len(page)
+		if len(page) > stats.maxPageSize {
+			stats.maxPageSize = len(page)
+		}
+		if len(page) == 0 {
+			return nil
+		}
+		if rerr := recordNMIHistory(ctx, d, lc, client, merchantID, psp, page, skipRecorded, now); rerr != nil {
+			recordErr = rerr
+			return rerr
+		}
+		return nil
+	})
+	return stats, recordErr, err
+}
+
+// StepHistory reads the PSP's next windows of NMI history back from its cursor
+// and streams each page through recordNMIHistory; the cursor moves only past a
+// window (or newest contiguous split half) whose pages all read and recorded
+// cleanly. It reads back until NMI answers nothing for reconcile.HistoryQuiet
+// before the earliest window holding a transaction, or to reconcile.HistoryFloor.
 func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmiint.NMIClient, merchantID, psp uuid.UUID, now time.Time) (time.Duration, error) {
 	q := d.Gen(ctx)
 	now = now.Truncate(time.Second)
@@ -64,39 +183,74 @@ func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 				return 0, err
 			}
 		}
+	} else {
+		cursor = cursor.UTC().Truncate(time.Second)
 	}
 	hotCutoff := now.Add(-reconcile.HotHistoryWindow)
-	for range nmiHistoryRunWindows {
-		answered, _, err := reconcile.HistoryMark(ctx, q, merchantID, psp, reconcile.HistoryRows)
+	window := nmiHistoryWindow
+	var pending []historySegment
+	completed, splits := 0, 0
+	for completed < nmiHistoryRunWindows {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		var seg historySegment
+		if len(pending) > 0 {
+			seg = pending[len(pending)-1]
+			pending = pending[:len(pending)-1]
+		} else {
+			answered, _, err := reconcile.HistoryMark(ctx, q, merchantID, psp, reconcile.HistoryRows)
+			if err != nil {
+				return 0, err
+			}
+			answered = answered.UTC().Truncate(time.Second)
+			floor := maxTime(reconcile.HistoryFloor, answered.Add(-reconcile.HistoryQuiet))
+			if !cursor.After(floor) {
+				return 0, nil
+			}
+			from := maxTime(cursor.Add(-window), floor)
+			if cursor.After(hotCutoff) && from.Before(hotCutoff) {
+				// Land cleanly on the 60-day hot-window boundary so Phase 2a
+				// settles live subscriptions without pulling extra cold days.
+				from = hotCutoff
+			}
+			seg = historySegment{from: from, to: cursor}
+		}
+		stats, recordErr, err := streamNMITransactions(ctx, d, lc, client, merchantID, psp, seg.from, seg.to, true, now)
 		if err != nil {
-			return 0, err
+			span := seg.to.Sub(seg.from)
+			if recordErr == nil && shouldSplitHistoryWindow(ctx, err) && span >= 2*nmiHistoryMinSplitWindow && splits < nmiHistoryMaxSplitsPerRun {
+				mid := seg.from.Add(span / 2).Truncate(time.Second)
+				if mid.After(seg.from) && mid.Before(seg.to) {
+					splits++
+					// Push older half first so the newest contiguous half
+					// [mid, seg.to) runs first and HistoryCursor advances
+					// strictly monotonically.
+					pending = append(pending,
+						historySegment{from: seg.from, to: mid, wasSplit: true},
+						historySegment{from: mid, to: seg.to, wasSplit: true},
+					)
+					shrunk := max(seg.to.Sub(mid), nmiHistoryMinWindow)
+					if shrunk < window {
+						window = shrunk
+					}
+					continue
+				}
+			}
+			return 0, fmt.Errorf("nmi history [%s, %s): %w", seg.from.Format(time.RFC3339), seg.to.Format(time.RFC3339), err)
 		}
-		floor := maxTime(reconcile.HistoryFloor, answered.Add(-reconcile.HistoryQuiet))
-		if !cursor.After(floor) {
-			return 0, nil
-		}
-		from := maxTime(cursor.Add(-nmiHistoryWindow), floor)
-		filter := nmiint.QueryFilter{StartDate: from.Format(nmiint.QueryTimeFormat), EndDate: cursor.Add(-time.Second).Format(nmiint.QueryTimeFormat)}
-		var txns []nmiint.QueryTransaction
-		if err := client.PageTransactions(nmiint.Bulk(ctx), filter, time.Time{}, func(page []nmiint.QueryTransaction) error {
-			txns = append(txns, page...)
-			return nil
-		}); err != nil {
-			return 0, fmt.Errorf("nmi history [%s, %s): %w", from.Format(time.RFC3339), cursor.Format(time.RFC3339), err)
-		}
-		if err := recordNMIHistory(ctx, d, lc, client, merchantID, psp, txns, true, now); err != nil {
-			return 0, err
-		}
-		if len(txns) > 0 {
-			if err := setMark(reconcile.HistoryRows, from); err != nil {
+		completed++
+		if stats.txns > 0 {
+			if err := setMark(reconcile.HistoryRows, seg.from); err != nil {
 				return 0, err
 			}
 		}
-		if err := setMark(reconcile.HistoryCursor, from); err != nil {
+		if err := setMark(reconcile.HistoryCursor, seg.from); err != nil {
 			return 0, err
 		}
-		crossedHotWindow := cursor.After(hotCutoff) && !from.After(hotCutoff)
-		cursor = from
+		crossedHotWindow := seg.to.After(hotCutoff) && !seg.from.After(hotCutoff)
+		window = adaptHistoryWindow(window, seg.to.Sub(seg.from), stats, !seg.from.After(hotCutoff), seg.wasSplit)
+		cursor = seg.from
 		if crossedHotWindow {
 			// Yield right after crossing the 60-day hot window so Phase 2a
 			// settles live periods and completes initial catch-up immediately

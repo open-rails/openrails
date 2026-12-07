@@ -208,6 +208,11 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.PSPHistoryWorker{Verifier: r.Verifier, Rails: r.Rails}); err != nil {
 		return fmt.Errorf("add psp history worker: %w", err)
 	}
+	// One PSP's customer vaults, streamed page-by-page in the background for
+	// additive card metadata hydration and unambiguous payment method linking.
+	if err := addWorker(workers, &riverjobs.PSPVaultHydrationWorker{Verifier: r.Verifier, Rails: r.Rails}); err != nil {
+		return fmt.Errorf("add psp vault hydration worker: %w", err)
+	}
 	// One PSP's queued subscription reads, in its rail's batches.
 	if err := addWorker(workers, &riverjobs.PSPReadsWorker{Verifier: r.Verifier, Rails: r.Rails}); err != nil {
 		return fmt.Errorf("add psp reads worker: %w", err)
