@@ -1926,6 +1926,12 @@ export const billingAdminMessages = {
   "Unarchive PSP": "Unarchive PSP",
   "PSP archived": "PSP archived",
   "PSP unarchived": "PSP unarchived",
+  "Clear credentials": "Clear credentials",
+  "Clearing…": "Clearing…",
+  "PSP credentials cleared": "PSP credentials cleared",
+  "Credentials to clear: ": "Credentials to clear: ",
+  "Removes the stored Vault credentials for this PSP. Reads, writes, and new payments pause until new credentials are saved, and the PSP stays unarchived.":
+    "Removes the stored Vault credentials for this PSP. Reads, writes, and new payments pause until new credentials are saved, and the PSP stays unarchived.",
   "Historical only: reads and writes are paused.":
     "Historical only: reads and writes are paused.",
   "Stops all reads and writes to this PSP immediately while keeping historical records. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.":

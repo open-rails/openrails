@@ -163,6 +163,9 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 					return err
 				}
 			}
+			if err := s.reconcileWebhookEndpointBinding(ctx, q, id, row, p, previous); err != nil {
+				return err
+			}
 			if err := s.fingerprint(ctx, tx, id, row, p, previous); err != nil {
 				return err
 			}
@@ -542,6 +545,37 @@ func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.Merchan
 	return row, "", nil
 }
 
+// reconcileWebhookEndpointBinding clears billing.psps.webhook_endpoint_id
+// inside SyncConfig's transaction (before followStripeWebhooks queues managed
+// webhook reconciliation) whenever a rail's primary webhook secret is absent
+// or changed relative to the previously served document.
+func (s *Service) reconcileWebhookEndpointBinding(ctx context.Context, q *gen.Queries, id billing.MerchantID, row gen.BillingPsp, p merchantdocs.PSP, previous merchantdocs.Set) error {
+	if row.WebhookEndpointID == nil {
+		return nil
+	}
+	webhookKey, _ := webhookSecretKey(p.Rail)
+	if webhookKey == "" {
+		return nil
+	}
+	cur := strings.TrimSpace(p.Secrets[webhookKey])
+	unbind := cur == ""
+	if !unbind {
+		want := docIdentity(p)
+		for _, prevDoc := range previous.PSPs {
+			if docIdentity(prevDoc.Value) == want {
+				if prev := strings.TrimSpace(prevDoc.Value.Secrets[webhookKey]); prev != "" && prev != cur {
+					unbind = true
+				}
+				break
+			}
+		}
+	}
+	if !unbind {
+		return nil
+	}
+	return q.SetPSPWebhookEndpoint(ctx, gen.SetPSPWebhookEndpointParams{MerchantID: id.UUID(), ID: row.ID})
+}
+
 // fingerprint keeps the PSP's account-credential fingerprint current: none
 // while archived or without a credential, recomputed when the credential changed.
 func (s *Service) fingerprint(ctx context.Context, tx pgx.Tx, id billing.MerchantID, row gen.BillingPsp, p merchantdocs.PSP, previous merchantdocs.Set) error {
@@ -599,6 +633,13 @@ func validatePSPDocument(key string, p merchantdocs.PSP, set merchantdocs.Set) e
 			if err := config.ValidateStripePublishableKeyEnvironment(p.Environment, value); err != nil {
 				return fmt.Errorf("publishable_key: %w", err)
 			}
+		}
+	}
+	if rail == string(models.RailCCBill) {
+		dlUser := strings.TrimSpace(p.Secrets["datalink_username"])
+		dlPass := strings.TrimSpace(p.Secrets["datalink_password"])
+		if (dlUser == "") != (dlPass == "") {
+			return fmt.Errorf("datalink_username and datalink_password must be set together")
 		}
 	}
 	if custodian != "" && custodian != config.PlatformCustodianKey {

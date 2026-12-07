@@ -4112,6 +4112,7 @@ export type UpdatePSPParams = {
   tokenization_key?: string
   publishable_key?: string
   credentials?: Record<string, string> | null
+  clear_credentials?: string[]
   card_vault?: string
   takes_new_payments?: boolean
   retire_webhook_overlap?: boolean

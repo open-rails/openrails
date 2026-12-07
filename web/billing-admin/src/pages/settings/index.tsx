@@ -14,6 +14,16 @@ import { FormFieldErrors } from "#orba/components/form-field-errors"
 import { useConfirm } from "#orba/lib/confirm"
 import { Button } from "#orba/components/ui/button"
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "#orba/components/ui/alert-dialog"
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -682,10 +692,7 @@ export function PSPsTab() {
           </Table>
         )}
       </section>
-      <CustodySettings
-        psps={psps.data?.data ?? []}
-        pspsLoading={pspsLoading}
-      />
+      <CustodySettings psps={psps.data?.data ?? []} pspsLoading={pspsLoading} />
     </div>
   )
 }
@@ -1202,7 +1209,9 @@ export function railSupportsCardVaultSelection(rail: string): boolean {
   return rail === "nmi" || rail === "stripe"
 }
 
-export function editPSPCardVaultOptions(psp: Pick<PSP, "rail" | "card_storage_options">): string[] {
+export function editPSPCardVaultOptions(
+  psp: Pick<PSP, "rail" | "card_storage_options">
+): string[] {
   if (!railSupportsCardVaultSelection(psp.rail)) return []
   const storageOptions = psp.card_storage_options ?? []
   return storageOptions.length > 0 ? storageOptions : [""]
@@ -1239,14 +1248,14 @@ export function PSPCardVaultSelectField({
       <select
         id={adminId(id)}
         className="w-full rounded-md border bg-background p-2 text-sm"
-        value={
-          archivedCurrentVault || options.includes(value) ? value : ""
-        }
+        value={archivedCurrentVault || options.includes(value) ? value : ""}
         onChange={(event) => onChange(event.target.value)}
       >
         {archivedCurrentVault && (
           <option value={archivedCurrentVault}>
-            {adminText(cardStorageLabel(rail, archivedCurrentVault, vaultKinds))}{" "}
+            {adminText(
+              cardStorageLabel(rail, archivedCurrentVault, vaultKinds)
+            )}{" "}
             ({adminText("Archived")})
           </option>
         )}
@@ -1290,6 +1299,116 @@ function addCardVaultOptions(
   return options
 }
 
+export function configuredClearableCredentialKeys(
+  psp: Pick<PSP, "credentials"> & { archived?: boolean },
+  credentialKeys?: string[]
+): string[] {
+  if (psp.archived) return []
+  const credentials = psp.credentials ?? {}
+  const keys = credentialKeys ?? Object.keys(credentials)
+  return keys.filter(
+    (name) => !overlapSlot(name) && Boolean(credentials[name]?.configured)
+  )
+}
+
+export interface ClearPSPCredentialsRequest {
+  confirm: {
+    title: string
+    description: string
+    credentialLabels: string[]
+    confirmLabel: string
+    tone: "destructive"
+  }
+  mutation: { id: string; psp: UpdatePSPParams }
+}
+
+export function buildClearPSPCredentialsRequest(
+  psp: Pick<PSP, "id" | "key" | "revision" | "credentials"> & {
+    archived?: boolean
+  },
+  credentialKeys?: string[]
+): ClearPSPCredentialsRequest | null {
+  const clearCredentials = configuredClearableCredentialKeys(
+    psp,
+    credentialKeys
+  )
+  if (clearCredentials.length === 0) return null
+  return {
+    confirm: {
+      title: `Clear credentials for ${psp.key}?`,
+      description:
+        "Removes the stored Vault credentials for this PSP. Reads, writes, and new payments pause until new credentials are saved, and the PSP stays unarchived.",
+      credentialLabels: clearCredentials.map((name) => credentialLabel(name)),
+      confirmLabel: "Clear credentials",
+      tone: "destructive",
+    },
+    mutation: {
+      id: psp.id,
+      psp: {
+        expected_revision: psp.revision,
+        clear_credentials: clearCredentials,
+      },
+    },
+  }
+}
+
+export function ClearPSPCredentialsDescription({
+  confirm,
+}: {
+  confirm: ClearPSPCredentialsRequest["confirm"]
+}) {
+  const { text } = useAdminUI()
+  return (
+    <>
+      {text(confirm.description)}{" "}
+      <span data-testid="psp-clear-credentials-list">
+        {text("Credentials to clear: ")}
+        {confirm.credentialLabels.map((label) => text(label)).join(", ")}.
+      </span>
+    </>
+  )
+}
+
+export function EditPSPDialogFooter({
+  showClearCredentials,
+  clearDisabled,
+  onClearCredentials,
+  saveDisabled,
+  saving,
+  hasEditableCredentials,
+}: {
+  showClearCredentials: boolean
+  clearDisabled: boolean
+  onClearCredentials: () => void
+  saveDisabled: boolean
+  saving: boolean
+  hasEditableCredentials: boolean
+}) {
+  const { text } = useAdminUI()
+  return (
+    <DialogFooter
+      className={showClearCredentials ? "sm:justify-between" : undefined}
+    >
+      {showClearCredentials && (
+        <Button
+          type="button"
+          variant="destructive"
+          data-testid="psp-clear-credentials"
+          disabled={clearDisabled}
+          onClick={onClearCredentials}
+        >
+          {text("Clear credentials")}
+        </Button>
+      )}
+      <Button type="submit" disabled={saveDisabled}>
+        {saving
+          ? text(hasEditableCredentials ? "Checking…" : "Saving…")
+          : text("Save")}
+      </Button>
+    </DialogFooter>
+  )
+}
+
 // EditPSPDialog edits one PSP: on card rails its account is fixed, on Solana
 // its treasury wallet address is editable, its public settings are shown and
 // editable, and its secrets are write-only. The provider checks new
@@ -1320,6 +1439,9 @@ export function EditPSPDialog({
   const { id: adminId, text } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
+  const [confirmClearOpen, setConfirmClearOpen] = React.useState(false)
+  const [clearingCredentials, setClearingCredentials] = React.useState(false)
+  const clearingRef = React.useRef(false)
   const [merchant] = React.useState(() => selectedMerchant() ?? "")
   const revision = React.useRef(psp.revision)
   const queryClient = useQueryClient()
@@ -1327,6 +1449,10 @@ export function EditPSPDialog({
   const credentials = psp.credentials ?? {}
   const editableCredentialKeys = credentialKeys.filter(
     (name) => !overlapSlot(name)
+  )
+  const clearRequest = buildClearPSPCredentialsRequest(
+    psp,
+    editableCredentialKeys
   )
   const isSolana = psp.rail === "solana"
   const isCCBill = psp.rail === "ccbill"
@@ -1381,9 +1507,41 @@ export function EditPSPDialog({
   })
 
   const close = (next: boolean) => {
+    if (!next) setConfirmClearOpen(false)
     form.reset(currentValues())
     if (next) revision.current = psp.revision
     setOpen(next)
+  }
+
+  const handleConfirmClearCredentials = async () => {
+    if (clearingRef.current) return
+    const req = buildClearPSPCredentialsRequest(
+      { ...psp, revision: revision.current },
+      editableCredentialKeys
+    )
+    if (!req) return
+    clearingRef.current = true
+    setClearingCredentials(true)
+    try {
+      if ((selectedMerchant() ?? "") !== merchant)
+        throw new Error("Merchant changed; reopen this form")
+      await updatePSP.mutateAsync(req.mutation)
+      toast.success(text("PSP credentials cleared"))
+      setConfirmClearOpen(false)
+      close(false)
+    } catch (err) {
+      setConfirmClearOpen(false)
+      if (err instanceof ApiError && err.revisionMismatch) {
+        toastStaleEdit(`PSP ${psp.key}`)
+        close(false)
+        return
+      }
+      toastApiError(err, text("Clear credentials"))
+    } finally {
+      clearingRef.current = false
+      setClearingCredentials(false)
+      updatePSP.reset()
+    }
   }
   const identity: [string, string][] = [
     ["Provider", railName(psp.rail)],
@@ -1399,7 +1557,13 @@ export function EditPSPDialog({
   ]
 
   return (
-    <Dialog open={open} onOpenChange={close}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && clearingRef.current) return
+        close(next)
+      }}
+    >
       <DialogTrigger
         render={
           <Button variant="outline" size="sm">
@@ -1572,52 +1736,89 @@ export function EditPSPDialog({
               )}
             </form.Field>
           )}
-          <DialogFooter>
-            <form.Subscribe
-              selector={(state) =>
-                [
-                  state.values.treasury,
-                  state.values.credentials,
-                  state.values.setting,
-                  state.values.storage,
-                  state.isSubmitting,
-                ] as const
-              }
-            >
-              {([
-                treasuryValue,
-                values,
-                settingValue,
-                storageValue,
-                isSubmitting,
-              ]) => {
-                const treasuryTrimmed = treasuryValue.trim()
-                const treasuryInvalid = isSolana && !treasuryTrimmed
-                const treasuryDirty =
-                  isSolana && treasuryTrimmed !== currentTreasury
-                const dirty =
-                  treasuryDirty ||
-                  Object.values(values).some((value) => value.trim()) ||
-                  settingValue.trim() !== current ||
-                  (!isCCBill && storageValue !== storage)
-                return (
-                  <Button
-                    type="submit"
-                    disabled={isSubmitting || treasuryInvalid || !dirty}
-                  >
-                    {isSubmitting
-                      ? text(
-                          editableCredentialKeys.length > 0
-                            ? "Checking…"
-                            : "Saving…"
-                        )
-                      : text("Save")}
-                  </Button>
-                )
-              }}
-            </form.Subscribe>
-          </DialogFooter>
+          <form.Subscribe
+            selector={(state) =>
+              [
+                state.values.treasury,
+                state.values.credentials,
+                state.values.setting,
+                state.values.storage,
+                state.isSubmitting,
+              ] as const
+            }
+          >
+            {([
+              treasuryValue,
+              values,
+              settingValue,
+              storageValue,
+              isSubmitting,
+            ]) => {
+              const treasuryTrimmed = treasuryValue.trim()
+              const treasuryInvalid = isSolana && !treasuryTrimmed
+              const treasuryDirty =
+                isSolana && treasuryTrimmed !== currentTreasury
+              const dirty =
+                treasuryDirty ||
+                Object.values(values).some((value) => value.trim()) ||
+                settingValue.trim() !== current ||
+                (!isCCBill && storageValue !== storage)
+              return (
+                <EditPSPDialogFooter
+                  showClearCredentials={clearRequest !== null}
+                  clearDisabled={
+                    isSubmitting || clearingCredentials || updatePSP.isPending
+                  }
+                  onClearCredentials={() => setConfirmClearOpen(true)}
+                  saveDisabled={
+                    isSubmitting ||
+                    clearingCredentials ||
+                    treasuryInvalid ||
+                    !dirty
+                  }
+                  saving={isSubmitting}
+                  hasEditableCredentials={editableCredentialKeys.length > 0}
+                />
+              )
+            }}
+          </form.Subscribe>
         </form>
+        {clearRequest && (
+          <AlertDialog
+            open={confirmClearOpen}
+            onOpenChange={(next) => {
+              if (!clearingRef.current && !clearingCredentials)
+                setConfirmClearOpen(next)
+            }}
+          >
+            <AlertDialogContent data-testid="psp-clear-credentials-dialog">
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {clearRequest.confirm.title}
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  <ClearPSPCredentialsDescription
+                    confirm={clearRequest.confirm}
+                  />
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={clearingCredentials}>
+                  {text("Cancel")}
+                </AlertDialogCancel>
+                <AlertDialogAction
+                  variant="destructive"
+                  disabled={clearingCredentials}
+                  onClick={() => void handleConfirmClearCredentials()}
+                >
+                  {clearingCredentials
+                    ? text("Clearing…")
+                    : text(clearRequest.confirm.confirmLabel)}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        )}
       </DialogContent>
     </Dialog>
   )
