@@ -282,7 +282,7 @@ func Catalog() []Route { return allRoutes }
 var allRoutes, index = func() ([]Route, map[string]Route) {
 	var all []Route
 	for _, resource := range [][]Route{
-		metaRoutes, configRoutes, invoicesRoutes, creditNotesRoutes, checkoutSessionRoutes, catalogRoutes, discountRoutes, taxRateRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes, customerSessionsRoutes,
+		metaRoutes, configRoutes, invoicesRoutes, creditNotesRoutes, checkoutSessionRoutes, catalogRoutes, discountRoutes, taxRateRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes, customerAddressesRoutes, customerSessionsRoutes,
 		creditsRoutes, meteringRoutes, allowancesRoutes, paymentsRoutes, paymentMethodsRoutes, mandatesRoutes, pspsRoutes,
 		webhookEndpointsRoutes, merchantRoutes, opsRoutes, pendingActionsRoutes,
 	} {

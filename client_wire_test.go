@@ -92,6 +92,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 	webhookEndpoint := billing.WebhookEndpointID(uuid.New())
 	webhookDelivery := billing.WebhookDeliveryID(uuid.New())
 	customerSession := billing.CustomerSessionID(uuid.New())
+	address := billing.AddressID(uuid.New())
 	discount := billing.DiscountID(uuid.New())
 	discountCode := billing.DiscountCodeID(uuid.New())
 	taxRate := billing.TaxRateID(uuid.New())
@@ -506,6 +507,29 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.customerAllowances(ctx, customer)
 			return err
 		}},
+		{"GET /v1/customers/{customer_id}/addresses", "/v1/customers/" + customer.String() + "/addresses", "", nil, func(c *Client) error {
+			return drain(c.Customers().ListAddresses(ctx, customer))
+		}},
+		{"POST /v1/customers/{customer_id}/addresses", "/v1/customers/" + customer.String() + "/addresses", "", billing.CreateCustomerAddressParams{RecipientName: "Alice", Address: billing.PostalAddress{Line1: "123 Main St", Country: "US"}}, func(c *Client) error {
+			_, err := c.Customers().CreateAddress(ctx, customer, billing.CreateCustomerAddressParams{RecipientName: "Alice", Address: billing.PostalAddress{Line1: "123 Main St", Country: "US"}})
+			return err
+		}},
+		{"GET /v1/customers/{customer_id}/addresses/{address_id}", "/v1/customers/" + customer.String() + "/addresses/" + address.String(), "", nil, func(c *Client) error {
+			_, err := c.Customers().GetAddress(ctx, customer, address)
+			return err
+		}},
+		{"PATCH /v1/customers/{customer_id}/addresses/{address_id}", "/v1/customers/" + customer.String() + "/addresses/" + address.String(), "", billing.UpdateCustomerAddressParams{Label: catalog.Value("Home")}, func(c *Client) error {
+			_, err := c.Customers().UpdateAddress(ctx, customer, address, billing.UpdateCustomerAddressParams{Label: catalog.Value("Home")})
+			return err
+		}},
+		{"DELETE /v1/customers/{customer_id}/addresses/{address_id}", "/v1/customers/" + customer.String() + "/addresses/" + address.String(), "", nil, func(c *Client) error {
+			_, err := c.Customers().DeleteAddress(ctx, customer, address)
+			return err
+		}},
+		{"POST /v1/customers/{customer_id}/addresses/{address_id}/default", "/v1/customers/" + customer.String() + "/addresses/" + address.String() + "/default", "", nil, func(c *Client) error {
+			_, err := c.Customers().UpdateDefaultAddress(ctx, customer, address)
+			return err
+		}},
 	} {
 		t.Run(c.route, func(t *testing.T) {
 			w := &wire{}
@@ -643,6 +667,7 @@ func TestOperationTypesSurviveTheWire(t *testing.T) {
 		&billing.BillingImportResult{}, &billing.CreatePriceMigrationParams{}, &billing.PriceMigration{}, &billing.PriceMigrationPreview{},
 		&billing.Product{}, &billing.Price{}, &billing.CatalogApplicationReceipt{}, &billing.AdmitParams{}, &billing.Reservation{},
 		&billing.CreateCustomerSessionParams{}, &billing.CustomerSession{}, &billing.PublicPricingTable{},
+		&billing.CustomerAddress{}, &billing.CustomerAddressList{}, &billing.CreateCustomerAddressParams{}, &billing.UpdateCustomerAddressParams{},
 	} {
 		t.Run(reflect.TypeOf(v).Elem().Name(), func(t *testing.T) {
 			mirror.Fill(v)

@@ -74,6 +74,7 @@ var columnShapes = func() map[string]shape {
 		"payment_methods.capture": keys("merchant_id customer_id psp_id custodian_id account_id environment profile_id public_api_key api_base_url sdk_url " +
 			"vendor_customer_id vendor_session_id expires_at payment_method_id vendor_method_id request_fingerprint:digest accepted_token_hash:digest"),
 		"payment_methods.billing_details":         open("phone:phone"),
+		"customer_addresses.address":              keys("line1 line2 city state postal_code country"),
 		"payment_collections.rail_state":          open("plan_id:plan checkout_url:link token_amount:amount amount_base_units:amount"),
 		"merchant_config_changes.changes":         open("").with(map[string]shape{"fields": open("").with(map[string]shape{"plans": open("").with(map[string]shape{"before": plans, "after": plans})})}),
 		"customers.low_balance_amounts":           open("*:amount"),

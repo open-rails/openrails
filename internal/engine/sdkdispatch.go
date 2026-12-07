@@ -373,6 +373,72 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.RevokeCustomerSession(ctx, id)
 	},
+	"GET /v1/customers/{customer_id}/addresses": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.ListCustomerAddresses(ctx, cid)
+	},
+	"POST /v1/customers/{customer_id}/addresses": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.CreateCustomerAddressParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.CreateCustomerAddress(ctx, cid, p)
+	},
+	"GET /v1/customers/{customer_id}/addresses/{address_id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		aid, err := billing.ParseAddressID(req.Args[1])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.GetCustomerAddress(ctx, cid, aid)
+	},
+	"PATCH /v1/customers/{customer_id}/addresses/{address_id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		aid, err := billing.ParseAddressID(req.Args[1])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.UpdateCustomerAddressParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.UpdateCustomerAddress(ctx, cid, aid, p)
+	},
+	"DELETE /v1/customers/{customer_id}/addresses/{address_id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		aid, err := billing.ParseAddressID(req.Args[1])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.DeleteCustomerAddress(ctx, cid, aid)
+	},
+	"POST /v1/customers/{customer_id}/addresses/{address_id}/default": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		aid, err := billing.ParseAddressID(req.Args[1])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.SetDefaultCustomerAddress(ctx, cid, aid)
+	},
 	"POST /v1/credit-grants": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateCreditGrantParams](req.In)
 		if err != nil {

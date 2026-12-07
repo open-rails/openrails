@@ -6,6 +6,8 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 
 | Code | Status | Type | Meaning |
 |---|---|---|---|
+| `address_limit_exceeded` | 409 | `invalid_request_error` | The customer has reached the maximum number of saved addresses. |
+| `address_not_found` | 404 | `invalid_request_error` | No saved address with that id exists for this customer. |
 | `allowance_not_granted` | 409 | `invalid_request_error` | The customer holds no metered entitlement on the allowance's meter. |
 | `already_owned` | 409 | `invalid_request_error` | The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume. |
 | `application_required` | 403 | `authorization_error` | The route is your backend's: it takes an application's credential, never a person's. |

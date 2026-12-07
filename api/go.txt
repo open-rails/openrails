@@ -66,20 +66,26 @@ pkg openrails, method (CreditNotes) Get(context.Context, billing.CreditNoteID) (
 pkg openrails, method (CreditNotes) List(context.Context, billing.CreditNoteListParams) iter.Seq2[billing.CreditNote, error]
 pkg openrails, method (CreditNotes) Preview(context.Context, billing.CreateCreditNoteParams) (*billing.CreditNotePreview, error)
 pkg openrails, method (Customers) Create(context.Context, billing.CreateCustomerParams) (*billing.Customer, error)
+pkg openrails, method (Customers) CreateAddress(context.Context, billing.CustomerID, billing.CreateCustomerAddressParams) (*billing.CustomerAddress, error)
 pkg openrails, method (Customers) CreateCreditGrant(context.Context, billing.CreateCreditGrantParams) (*billing.CreditGrant, error)
 pkg openrails, method (Customers) CreateSession(context.Context, billing.CreateCustomerSessionParams) (*billing.CustomerSession, error)
 pkg openrails, method (Customers) CreateToken(context.Context, billing.CustomerTokenParams) (*billing.CustomerToken, error)
 pkg openrails, method (Customers) Credit(context.Context, []billing.CreateCreditGrantParams) ([]billing.CreditGrant, error)
 pkg openrails, method (Customers) Delete(context.Context, billing.CustomerID) (*billing.DeleteResult, error)
+pkg openrails, method (Customers) DeleteAddress(context.Context, billing.CustomerID, billing.AddressID) (*billing.DeleteResult, error)
 pkg openrails, method (Customers) Ensure(context.Context, []billing.CustomerID) error
 pkg openrails, method (Customers) Get(context.Context, billing.CustomerID) (*billing.Customer, error)
+pkg openrails, method (Customers) GetAddress(context.Context, billing.CustomerID, billing.AddressID) (*billing.CustomerAddress, error)
 pkg openrails, method (Customers) GetCreditBalance(context.Context, billing.CustomerID, billing.GetCreditBalanceParams) (*billing.CreditBalance, error)
 pkg openrails, method (Customers) GetCreditGrant(context.Context, billing.CreditGrantID) (*billing.CreditGrant, error)
 pkg openrails, method (Customers) List(context.Context, billing.CustomerListParams) iter.Seq2[billing.Customer, error]
+pkg openrails, method (Customers) ListAddresses(context.Context, billing.CustomerID) iter.Seq2[billing.CustomerAddress, error]
 pkg openrails, method (Customers) ListCreditGrants(context.Context, billing.CreditGrantListParams) iter.Seq2[billing.CreditGrant, error]
 pkg openrails, method (Customers) ListCreditTransactions(context.Context, billing.CustomerID, billing.CreditTransactionListParams) iter.Seq2[billing.CreditTransaction, error]
 pkg openrails, method (Customers) RevokeSession(context.Context, billing.CustomerSessionID) (*billing.DeleteResult, error)
 pkg openrails, method (Customers) Update(context.Context, billing.CustomerID, billing.UpdateCustomerParams) (*billing.CustomerSettingsResult, error)
+pkg openrails, method (Customers) UpdateAddress(context.Context, billing.CustomerID, billing.AddressID, billing.UpdateCustomerAddressParams) (*billing.CustomerAddress, error)
+pkg openrails, method (Customers) UpdateDefaultAddress(context.Context, billing.CustomerID, billing.AddressID) (*billing.CustomerAddress, error)
 pkg openrails, method (Discounts) Create(context.Context, billing.CreateDiscountParams) (*billing.Discount, error)
 pkg openrails, method (Discounts) CreateCode(context.Context, billing.CreateDiscountCodeParams) (*billing.DiscountCode, error)
 pkg openrails, method (Discounts) Get(context.Context, billing.DiscountID) (*billing.Discount, error)
@@ -262,6 +268,8 @@ pkg openrails/billing, const CheckoutSessionExpired CheckoutSessionStatus = "exp
 pkg openrails/billing, const CheckoutSessionOpen CheckoutSessionStatus = "open"
 pkg openrails/billing, const CheckoutSessionOriginCustomer CheckoutSessionOrigin = "customer"
 pkg openrails/billing, const CheckoutSessionOriginMerchant CheckoutSessionOrigin = "merchant"
+pkg openrails/billing, const CodeAddressLimitExceeded ErrorCode = "address_limit_exceeded"
+pkg openrails/billing, const CodeAddressNotFound ErrorCode = "address_not_found"
 pkg openrails/billing, const CodeAllowanceNotGranted ErrorCode = "allowance_not_granted"
 pkg openrails/billing, const CodeAlreadyOwned ErrorCode = "already_owned"
 pkg openrails/billing, const CodeApplicationRequired ErrorCode = "application_required"
@@ -768,6 +776,7 @@ pkg openrails/billing, const MandateRequiresReconsent MandateStatus = "requires_
 pkg openrails/billing, const MandateRevoked MandateStatus = "revoked"
 pkg openrails/billing, const MandateUnscheduled MandateKind = "unscheduled"
 pkg openrails/billing, const MaxBatchItems untyped int = 100
+pkg openrails/billing, const MaxCustomerAddresses untyped int = 50
 pkg openrails/billing, const MaxCustomerKeyBytes untyped int = 255
 pkg openrails/billing, const MaxCustomerSessionTTLSeconds untyped int = 3600
 pkg openrails/billing, const MaxEntitlementChecks untyped int = 100
@@ -1097,6 +1106,7 @@ pkg openrails/billing, func NewCard(string, int, int, string) (*Card, error)
 pkg openrails/billing, func NewPriceID(string, string, int64) (PriceID, error)
 pkg openrails/billing, func NewRenewalID(SubscriptionID, time.Time) RenewalID
 pkg openrails/billing, func NormalizeMerchantSlug(string) string
+pkg openrails/billing, func ParseAddressID(string) (AddressID, error)
 pkg openrails/billing, func ParseCheckoutSessionID(string) (CheckoutSessionID, error)
 pkg openrails/billing, func ParseCreditGrantID(string) (CreditGrantID, error)
 pkg openrails/billing, func ParseCreditNoteID(string) (CreditNoteID, error)
@@ -1152,6 +1162,7 @@ pkg openrails/billing, func SubscriptionSorts() []SubscriptionSort
 pkg openrails/billing, func SubscriptionStatuses() []SubscriptionStatus
 pkg openrails/billing, func TeamRoles() []TeamRole
 pkg openrails/billing, func ValidateMerchantSlug(string) error
+pkg openrails/billing, method (*AddressID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*Card) BIN() string
 pkg openrails/billing, method (*Card) Brand() string
 pkg openrails/billing, method (*Card) Expiry() string
@@ -1211,6 +1222,10 @@ pkg openrails/billing, method (*UsageProperties) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*UsageSessionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*WebhookDeliveryID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*WebhookEndpointID) UnmarshalText([]byte) error
+pkg openrails/billing, method (AddressID) IsZero() bool
+pkg openrails/billing, method (AddressID) MarshalText() ([]byte, error)
+pkg openrails/billing, method (AddressID) String() string
+pkg openrails/billing, method (AddressID) UUID() uuid.UUID
 pkg openrails/billing, method (Card) Format(fmt.State, rune)
 pkg openrails/billing, method (Card) GoString() string
 pkg openrails/billing, method (Card) LogValue() slog.Value
@@ -1442,6 +1457,7 @@ pkg openrails/billing, type AddSubscriptionItemParams struct, PriceID PriceID `j
 pkg openrails/billing, type AddSubscriptionItemParams struct, ProrationBehavior string `json:"proration_behavior,omitempty"`
 pkg openrails/billing, type AddSubscriptionItemParams struct, Quantity *int `json:"quantity,omitempty"`
 pkg openrails/billing, type AddSubscriptionItemParams struct, Reason string `json:"reason,omitempty"`
+pkg openrails/billing, type AddressID [16]byte
 pkg openrails/billing, type AdminAccess struct
 pkg openrails/billing, type AdminAccess struct, Admin AccessLevel `json:"admin"`
 pkg openrails/billing, type AdminAccess struct, ApplicationPermissions []Permission `json:"application_permissions"`
@@ -1818,6 +1834,12 @@ pkg openrails/billing, type CreateCreditNoteParams struct, Memo *string `json:"m
 pkg openrails/billing, type CreateCreditNoteParams struct, OutOfBandAmount *catalog.Decimal `json:"out_of_band_amount,omitempty"`
 pkg openrails/billing, type CreateCreditNoteParams struct, Reason CreditNoteReason `json:"reason"`
 pkg openrails/billing, type CreateCreditNoteParams struct, RefundAmount *catalog.Decimal `json:"refund_amount,omitempty"`
+pkg openrails/billing, type CreateCustomerAddressParams struct
+pkg openrails/billing, type CreateCustomerAddressParams struct, Address PostalAddress `json:"address"`
+pkg openrails/billing, type CreateCustomerAddressParams struct, Label *string `json:"label,omitempty"`
+pkg openrails/billing, type CreateCustomerAddressParams struct, Phone *string `json:"phone,omitempty"`
+pkg openrails/billing, type CreateCustomerAddressParams struct, RecipientName string `json:"recipient_name"`
+pkg openrails/billing, type CreateCustomerAddressParams struct, SetDefault bool `json:"set_default,omitempty"`
 pkg openrails/billing, type CreateCustomerParams struct
 pkg openrails/billing, type CreateCustomerParams struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type CreateCustomerSessionParams struct
@@ -2148,6 +2170,7 @@ pkg openrails/billing, type Customer struct
 pkg openrails/billing, type Customer struct, Contact *CustomerContact `json:"contact"`
 pkg openrails/billing, type Customer struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type Customer struct, CreditBalances []CreditBalance `json:"credit_balances"`
+pkg openrails/billing, type Customer struct, DefaultAddressID *AddressID `json:"default_address_id"`
 pkg openrails/billing, type Customer struct, DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id"`
 pkg openrails/billing, type Customer struct, ID CustomerID `json:"id"`
 pkg openrails/billing, type Customer struct, Key *string `json:"key"`
@@ -2158,9 +2181,23 @@ pkg openrails/billing, type Customer struct, TaxExempt TaxExempt `json:"tax_exem
 pkg openrails/billing, type Customer struct, TaxID *TaxID `json:"tax_id"`
 pkg openrails/billing, type CustomerAccount struct
 pkg openrails/billing, type CustomerAccount struct, CreditBalances []CreditBalance `json:"credit_balances"`
+pkg openrails/billing, type CustomerAccount struct, DefaultAddressID *AddressID `json:"default_address_id"`
 pkg openrails/billing, type CustomerAccount struct, DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id"`
 pkg openrails/billing, type CustomerAccount struct, ID CustomerID `json:"id"`
 pkg openrails/billing, type CustomerAccount struct, LowBalanceLines []EffectiveLowBalanceLine `json:"low_balance_lines"`
+pkg openrails/billing, type CustomerAddress struct
+pkg openrails/billing, type CustomerAddress struct, Address PostalAddress `json:"address"`
+pkg openrails/billing, type CustomerAddress struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type CustomerAddress struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type CustomerAddress struct, Default bool `json:"default"`
+pkg openrails/billing, type CustomerAddress struct, ID AddressID `json:"id"`
+pkg openrails/billing, type CustomerAddress struct, Label *string `json:"label"`
+pkg openrails/billing, type CustomerAddress struct, Phone *string `json:"phone"`
+pkg openrails/billing, type CustomerAddress struct, RecipientName string `json:"recipient_name"`
+pkg openrails/billing, type CustomerAddress struct, UpdatedAt time.Time `json:"updated_at"`
+pkg openrails/billing, type CustomerAddressList struct
+pkg openrails/billing, type CustomerAddressList struct, DefaultAddressID *AddressID `json:"default_address_id"`
+pkg openrails/billing, type CustomerAddressList struct, Items []CustomerAddress `json:"items"`
 pkg openrails/billing, type CustomerAllowance struct
 pkg openrails/billing, type CustomerAllowance struct, Allowance string `json:"allowance"`
 pkg openrails/billing, type CustomerAllowance struct, Capacity catalog.Decimal `json:"capacity"`
@@ -3864,6 +3901,13 @@ pkg openrails/billing, type Permission string
 pkg openrails/billing, type PortalFailureDriver string
 pkg openrails/billing, type PortalFailureReason string
 pkg openrails/billing, type PortalFailureSurface string
+pkg openrails/billing, type PostalAddress struct
+pkg openrails/billing, type PostalAddress struct, City string `json:"city,omitempty"`
+pkg openrails/billing, type PostalAddress struct, Country string `json:"country"`
+pkg openrails/billing, type PostalAddress struct, Line1 string `json:"line1"`
+pkg openrails/billing, type PostalAddress struct, Line2 string `json:"line2,omitempty"`
+pkg openrails/billing, type PostalAddress struct, PostalCode string `json:"postal_code,omitempty"`
+pkg openrails/billing, type PostalAddress struct, State string `json:"state,omitempty"`
 pkg openrails/billing, type Preview struct
 pkg openrails/billing, type Preview struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type Preview struct, Discount *DiscountSnapshot `json:"discount"`
@@ -4860,6 +4904,12 @@ pkg openrails/billing, type UnusedMerchantPage struct, Merchants []UnusedMerchan
 pkg openrails/billing, type UnusedMerchantPage struct, Next *UnusedMerchantCursor
 pkg openrails/billing, type UnusedMerchantRefusal string
 pkg openrails/billing, type UnverifiedReason string
+pkg openrails/billing, type UpdateCustomerAddressParams struct
+pkg openrails/billing, type UpdateCustomerAddressParams struct, Address *PostalAddress `json:"address,omitempty"`
+pkg openrails/billing, type UpdateCustomerAddressParams struct, Label catalog.Field[string] `json:"label,omitzero"`
+pkg openrails/billing, type UpdateCustomerAddressParams struct, Phone catalog.Field[string] `json:"phone,omitzero"`
+pkg openrails/billing, type UpdateCustomerAddressParams struct, RecipientName *string `json:"recipient_name,omitempty"`
+pkg openrails/billing, type UpdateCustomerAddressParams struct, SetDefault *bool `json:"set_default,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct
 pkg openrails/billing, type UpdateCustomerParams struct, AmountDueLines []AmountDueLine `json:"amount_due_lines,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, CreditLimits []CreditLimit `json:"credit_limits,omitempty"`

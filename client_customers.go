@@ -113,6 +113,52 @@ func (g Customers) RevokeSession(ctx context.Context, id billing.CustomerSession
 	return call[*billing.DeleteResult](ctx, g.c, "DELETE /v1/customer-sessions/{id}", []string{id.String()}, "", nil)
 }
 
+// ListAddresses lists a customer's saved addresses in creation order.
+func (g Customers) ListAddresses(ctx context.Context, id billing.CustomerID) iter.Seq2[billing.CustomerAddress, error] {
+	return func(yield func(billing.CustomerAddress, error) bool) {
+		list, err := call[*billing.CustomerAddressList](ctx, g.c, "GET /v1/customers/{customer_id}/addresses", []string{id.String()}, "", nil)
+		if err != nil {
+			yield(billing.CustomerAddress{}, err)
+			return
+		}
+		if list == nil {
+			return
+		}
+		for _, item := range list.Items {
+			if !yield(item, nil) {
+				return
+			}
+		}
+	}
+}
+
+// CreateAddress saves a new postal/shipping address for a customer.
+func (g Customers) CreateAddress(ctx context.Context, id billing.CustomerID, params billing.CreateCustomerAddressParams) (*billing.CustomerAddress, error) {
+	return call[*billing.CustomerAddress](ctx, g.c, "POST /v1/customers/{customer_id}/addresses", []string{id.String()}, "", params)
+}
+
+// GetAddress reads one saved address of a customer.
+func (g Customers) GetAddress(ctx context.Context, id billing.CustomerID, addressID billing.AddressID) (*billing.CustomerAddress, error) {
+	return call[*billing.CustomerAddress](ctx, g.c, "GET /v1/customers/{customer_id}/addresses/{address_id}", []string{id.String(), addressID.String()}, "", nil)
+}
+
+// UpdateAddress updates a saved address of a customer.
+func (g Customers) UpdateAddress(ctx context.Context, id billing.CustomerID, addressID billing.AddressID, params billing.UpdateCustomerAddressParams) (*billing.CustomerAddress, error) {
+	return call[*billing.CustomerAddress](ctx, g.c, "PATCH /v1/customers/{customer_id}/addresses/{address_id}", []string{id.String(), addressID.String()}, "", params)
+}
+
+// DeleteAddress deletes a saved address of a customer. Deleting the default
+// address clears the customer's default_address_id pointer.
+func (g Customers) DeleteAddress(ctx context.Context, id billing.CustomerID, addressID billing.AddressID) (*billing.DeleteResult, error) {
+	return call[*billing.DeleteResult](ctx, g.c, "DELETE /v1/customers/{customer_id}/addresses/{address_id}", []string{id.String(), addressID.String()}, "", nil)
+}
+
+// UpdateDefaultAddress promotes an existing saved address to be the customer's
+// default address.
+func (g Customers) UpdateDefaultAddress(ctx context.Context, id billing.CustomerID, addressID billing.AddressID) (*billing.CustomerAddress, error) {
+	return call[*billing.CustomerAddress](ctx, g.c, "POST /v1/customers/{customer_id}/addresses/{address_id}/default", []string{id.String(), addressID.String()}, "", nil)
+}
+
 // CreateCreditGrant grants prepaid credit to one customer. SourceID makes its
 // retry answer the same grant.
 func (g Customers) CreateCreditGrant(ctx context.Context, params billing.CreateCreditGrantParams) (*billing.CreditGrant, error) {

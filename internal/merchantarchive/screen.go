@@ -212,6 +212,12 @@ var identifiers = map[string]func(r row, v string) string{
 	"actions.idempotency_key":           operationKey,
 	"payment_methods.rail_customer_ref": withoutVaultID,
 	"payment_methods.rail_method_ref":   withoutVaultID,
+	"customer_addresses.phone": func(_ row, v string) string {
+		if e164.MatchString(v) && !cardguard.ContainsPhonePAN(v) {
+			return ""
+		}
+		return v
+	},
 }
 
 func withoutVaultID(r row, v string) string {
