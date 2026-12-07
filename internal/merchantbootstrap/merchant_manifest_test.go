@@ -62,3 +62,15 @@ merchants:
 	require.Contains(t, refused["merchant"], "rebills_held")
 	require.Contains(t, refused["merchant"], "openrails merchant writes limited")
 }
+
+func TestManifestScopesTaxProviderTypoToTaxProviderDocument(t *testing.T) {
+	refused := RefusedDocuments([]configdocument.Ignored{
+		{
+			Path:  "tax_providers.primary.endpointurl",
+			Meant: "endpoint_url",
+		},
+	})
+	require.Contains(t, refused, "tax_providers/primary")
+	require.NotContains(t, refused, "merchant")
+	require.Contains(t, refused["tax_providers/primary"], "endpoint_url")
+}

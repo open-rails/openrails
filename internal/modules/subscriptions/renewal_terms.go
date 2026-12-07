@@ -53,6 +53,7 @@ type RenewalItemTerms struct {
 	PendingAction         string                      `json:"pending_action,omitempty"`
 	ScheduledChangeAt     *time.Time                  `json:"scheduled_change_at,omitempty"`
 	PriceMigrationID      *uuid.UUID                  `json:"price_migration_id,omitempty"`
+	ProductKey            string                      `json:"product_key,omitempty"`
 	TaxCode               string                      `json:"tax_code,omitempty"`
 }
 
@@ -87,6 +88,9 @@ type RenewalTerms struct {
 	DiscountCodeID          *uuid.UUID               `json:"discount_code_id,omitempty"`
 	DiscountSnapshot        *models.DiscountSnapshot `json:"discount_snapshot,omitempty"`
 	TaxProvider             billing.TaxProvider      `json:"tax_provider,omitempty"`
+	TaxProviderKey          *string                  `json:"tax_provider_key,omitempty"`
+	TaxBehavior             *billing.TaxBehavior     `json:"tax_behavior,omitempty"`
+	TaxValuation            *billing.TaxValuation    `json:"tax_valuation,omitempty"`
 	TaxCalculationID        *string                  `json:"tax_calculation_id,omitempty"`
 	TaxAddress              *billing.TaxAddress      `json:"tax_address,omitempty"`
 	TaxExempt               billing.TaxExempt        `json:"tax_exempt,omitempty"`
@@ -250,7 +254,7 @@ func PrecomputeRenewalExternalTax(ctx context.Context, d *db.DB, sub *models.Sub
 	if err != nil {
 		return nil, nil
 	}
-	taxInput, err := buildRenewalTaxInput(ctx, d.Gen(ctx), sub, price, product, &terms)
+	taxInput, err := buildRenewalTaxInput(ctx, d, d.Gen(ctx), sub, price, product, &terms)
 	if err != nil {
 		return nil, err
 	}
@@ -365,11 +369,16 @@ func preparePreTaxRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 	}
 	if len(liveItems) > 0 {
 		primaryTaxCode := ""
+		primaryProductKey := ""
 		if product != nil {
 			primaryTaxCode = models.DerefStr(product.TaxCode)
-		} else if prodRow, perr := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: sub.MerchantID, ID: terms.ProductID}); perr == nil && prodRow.TaxCode != nil {
-			primaryTaxCode = *prodRow.TaxCode
-		} else if perr != nil && !db.IsNotFound(perr) {
+			primaryProductKey = product.Key
+		} else if prodRow, perr := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: sub.MerchantID, ID: terms.ProductID}); perr == nil {
+			primaryProductKey = prodRow.Key
+			if prodRow.TaxCode != nil {
+				primaryTaxCode = *prodRow.TaxCode
+			}
+		} else if !db.IsNotFound(perr) {
 			return terms, nil, nil, fmt.Errorf("prepare renewal primary product tax code: %w", perr)
 		}
 		var primaryID uuid.UUID
@@ -405,6 +414,7 @@ func preparePreTaxRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 				PendingAction:         primaryPendingAction,
 				ScheduledChangeAt:     terms.ScheduledChangeAt,
 				PriceMigrationID:      terms.PriceMigrationID,
+				ProductKey:            primaryProductKey,
 				TaxCode:               primaryTaxCode,
 			})
 			for i := range liveItems {
@@ -478,6 +488,7 @@ func preparePreTaxRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 					ProviderAccessDefault: providerDefault,
 					PendingAction:         pendingAction,
 					ScheduledChangeAt:     scheduledAt,
+					ProductKey:            itemProd.Key,
 					TaxCode:               models.DerefStr(itemProd.TaxCode),
 				})
 			}
@@ -503,7 +514,7 @@ func preparePreTaxRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 	return terms, price, product, nil
 }
 
-func buildRenewalTaxInput(ctx context.Context, q *gen.Queries, sub *models.Subscription, price *models.Price, product *models.Product, terms *RenewalTerms) (tax.Input, error) {
+func buildRenewalTaxInput(ctx context.Context, d *db.DB, q *gen.Queries, sub *models.Subscription, price *models.Price, product *models.Product, terms *RenewalTerms) (tax.Input, error) {
 	var (
 		custAddr  *billing.TaxAddress
 		custTaxID *billing.TaxID
@@ -543,6 +554,7 @@ func buildRenewalTaxInput(ctx context.Context, q *gen.Queries, sub *models.Subsc
 			lines = append(lines, tax.LineInput{
 				Position:      i,
 				ProductID:     item.ProductID,
+				ProductKey:    item.ProductKey,
 				PriceID:       item.PublicPriceID,
 				TaxCode:       item.TaxCode,
 				Description:   desc,
@@ -551,12 +563,16 @@ func buildRenewalTaxInput(ctx context.Context, q *gen.Queries, sub *models.Subsc
 			})
 		}
 	} else {
-		var taxCode string
+		var taxCode, productKey string
 		if product != nil {
 			taxCode = models.DerefStr(product.TaxCode)
-		} else if prod, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: sub.MerchantID, ID: terms.ProductID}); err == nil && prod.TaxCode != nil {
-			taxCode = *prod.TaxCode
-		} else if err != nil && !db.IsNotFound(err) {
+			productKey = product.Key
+		} else if prod, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: sub.MerchantID, ID: terms.ProductID}); err == nil {
+			productKey = prod.Key
+			if prod.TaxCode != nil {
+				taxCode = *prod.TaxCode
+			}
+		} else if !db.IsNotFound(err) {
 			return tax.Input{}, err
 		}
 		taxable := max(terms.GrossAmount()-terms.DiscountAmount, 0)
@@ -564,6 +580,7 @@ func buildRenewalTaxInput(ctx context.Context, q *gen.Queries, sub *models.Subsc
 			{
 				Position:      0,
 				ProductID:     terms.ProductID,
+				ProductKey:    productKey,
 				PriceID:       price.PublicID,
 				TaxCode:       taxCode,
 				Description:   terms.ProductName,
@@ -572,10 +589,18 @@ func buildRenewalTaxInput(ctx context.Context, q *gen.Queries, sub *models.Subsc
 			},
 		}
 	}
+	custName, custEmail := tax.LoadCustomerContact(ctx, q, sub.MerchantID, sub.CustomerID)
+	var valuator tax.AssetValuator
+	if d != nil {
+		valuator = tax.ValuatorFrom(d.TaxValuator())
+	}
 	return tax.Input{
 		MerchantID:    sub.MerchantID,
 		CustomerID:    sub.CustomerID,
 		Currency:      terms.Currency,
+		CustomerName:  custName,
+		CustomerEmail: custEmail,
+		Valuator:      valuator,
 		Address:       custAddr,
 		CustomerTaxID: custTaxID,
 		TaxExempt:     exempt,
@@ -596,7 +621,7 @@ func applySubscriptionRenewalTax(ctx context.Context, d *db.DB, sub *models.Subs
 		return nil
 	}
 	q := d.Gen(ctx)
-	taxInput, err := buildRenewalTaxInput(ctx, q, sub, price, product, terms)
+	taxInput, err := buildRenewalTaxInput(ctx, d, q, sub, price, product, terms)
 	if err != nil {
 		return err
 	}
@@ -607,6 +632,9 @@ func applySubscriptionRenewalTax(ctx context.Context, d *db.DB, sub *models.Subs
 	terms.TaxAmount = calc.TaxAmount
 	terms.TaxInclusiveAmount = calc.TaxInclusiveAmount
 	terms.TaxProvider = calc.Provider
+	terms.TaxProviderKey = calc.ProviderKey
+	terms.TaxBehavior = calc.Behavior
+	terms.TaxValuation = calc.Valuation
 	terms.TaxCalculationID = calc.CalculationID
 	terms.TaxAddress = calc.Address
 	terms.TaxExempt = calc.TaxExempt

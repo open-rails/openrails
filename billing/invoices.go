@@ -175,6 +175,9 @@ type Invoice struct {
 	ShippingProvider   ShippingProvider  `json:"shipping_provider,omitempty"`
 	TaxAmount          catalog.Decimal   `json:"tax_amount"`
 	TaxInclusiveAmount catalog.Decimal   `json:"tax_inclusive_amount"`
+	TaxProviderKey     *string           `json:"tax_provider_key,omitempty"`
+	TaxBehavior        *TaxBehavior      `json:"tax_behavior,omitempty"`
+	TaxValuation       *TaxValuation     `json:"tax_valuation,omitempty"`
 	Total              catalog.Decimal   `json:"total"`
 	// CreditedAmount is the cumulative applied_to_invoice_amount from credit
 	// notes reducing what is due on this invoice without mutating Total.

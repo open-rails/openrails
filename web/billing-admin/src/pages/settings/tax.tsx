@@ -3,9 +3,7 @@ import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
-import { useSearchParams } from "#orba/router"
 
-import { CursorPager } from "#orba/components/cursor-pager"
 import { DataTable } from "#orba/components/data-table"
 import { StatusBadge } from "#orba/components/status-badge"
 import { Badge } from "#orba/components/ui/badge"
@@ -27,22 +25,20 @@ import {
 } from "#orba/components/ui/dialog"
 import { Input } from "#orba/components/ui/input"
 import { Label } from "#orba/components/ui/label"
+import { Skeleton } from "#orba/components/ui/skeleton"
 import { Switch } from "#orba/components/ui/switch"
+import { ApiError } from "#orba/lib/api/client"
 import {
   useMerchantConfig,
   useMerchantConfigEdits,
-  useMerchantConfigUpdates,
 } from "#orba/lib/capabilities"
-import { useUrlCursor } from "#orba/lib/cursor-pages"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import { errorText } from "#orba/lib/error-text"
-import { formatDate, shortId } from "#orba/lib/format"
 import type {
-  CreateTaxRateParams,
   MerchantConfigurationState,
-  TaxRate,
+  SetTaxProviderParams,
+  TaxProviderConfig,
   TaxSettings,
-  UpdateTaxRateParams,
 } from "@openrails/billing-ui/wire"
 import { useConfigurationEdit } from "./configuration-edit"
 import {
@@ -52,59 +48,35 @@ import {
   SettingEditField,
 } from "./setting-fields"
 
-type TaxType = TaxRate["tax_type"]
 type TaxMode = NonNullable<TaxSettings["mode"]>
 type TaxBehavior = NonNullable<TaxSettings["default_behavior"]>
 type TaxFallback = NonNullable<TaxSettings["fallback_on_error"]>
-type ActiveFilter = "" | "true" | "false"
-
-const TAX_TYPES: { value: TaxType; label: string }[] = [
-  { value: "sales_tax", label: "Sales tax" },
-  { value: "vat", label: "VAT" },
-  { value: "gst", label: "GST" },
-  { value: "hst", label: "HST" },
-  { value: "pst", label: "PST" },
-  { value: "qst", label: "QST" },
-  { value: "other", label: "Other" },
-]
-
-function taxTypeLabel(type: TaxType): string {
-  return TAX_TYPES.find((t) => t.value === type)?.label ?? type
-}
+type TaxProviderEnvironment = "live" | "test"
 
 function taxModeLabel(mode: TaxMode): string {
   switch (mode) {
-    case "manual":
-      return "Manual rates"
     case "external":
-      return "External calculator"
+      return "External provider"
     default:
       return "Disabled (none)"
   }
 }
 
-// rate_ppm is parts per million (0..1_000_000): 88_750 -> "8.875%", 200_000 -> "20%".
-function formatRatePpm(ppm: number): string {
-  const whole = Math.floor(ppm / 10000)
-  const frac = ppm % 10000
-  if (frac === 0) return `${whole}%`
-  return `${whole}.${String(frac).padStart(4, "0").replace(/0+$/, "")}%`
+function providerEndpoint(provider: TaxProviderConfig): string {
+  const val = provider.settings?.endpoint_url
+  return typeof val === "string" && val.trim() ? val.trim() : "—"
 }
 
-function parsePercentToPpm(input: string): number | null {
-  const trimmed = input.trim()
-  const match = /^(\d{1,3})(?:\.(\d{1,4}))?$/.exec(trimmed)
-  if (!match) return null
-  const ppm =
-    Number(match[1]) * 10000 + Number((match[2] ?? "").padEnd(4, "0"))
-  return ppm >= 0 && ppm <= 1000000 ? ppm : null
+function providerApiKeyConfigured(provider: TaxProviderConfig): boolean {
+  return Boolean(provider.credentials?.api_key?.configured)
 }
 
-function formatScope(rate: TaxRate): string {
-  const parts = [rate.country]
-  if (rate.state) parts.push(rate.state)
-  if (rate.postal_code_prefix) parts.push(`${rate.postal_code_prefix}*`)
-  return parts.join(" · ")
+function providerStatus(
+  provider: TaxProviderConfig
+): "active" | "inactive" | "archived" {
+  if (provider.archived) return "archived"
+  if (provider.active) return "active"
+  return "inactive"
 }
 
 export function TaxSettingsPage() {
@@ -112,260 +84,192 @@ export function TaxSettingsPage() {
 }
 
 function TaxSettingsView() {
-  const { adminQueries, adminMutations, toast, toastApiError } =
-    useAdminServices()
+  const { adminQueries } = useAdminServices()
   const { text } = useAdminUI()
   const canEditConfig = useMerchantConfigEdits()
-  const canUpdateRates = useMerchantConfigUpdates()
-  const queryClient = useQueryClient()
 
   const configQuery = useQuery(
     adminQueries.merchantConfiguration("Load tax settings")
   )
-
-  const [params, setParams] = useSearchParams()
-  const countryParam = (params.get("country") ?? "").toUpperCase()
-  const rawActive = params.get("active") ?? ""
-  const activeFilter: ActiveFilter =
-    rawActive === "true" || rawActive === "false" ? rawActive : ""
-
-  const paging = useUrlCursor(25)
-  const ratesQuery = useQuery(
-    adminQueries.taxRates(
-      {
-        country: countryParam || undefined,
-        active:
-          activeFilter === "true"
-            ? true
-            : activeFilter === "false"
-              ? false
-              : undefined,
-      },
-      paging.size,
-      paging.cursor
-    )
-  )
+  const providersQuery = useQuery(adminQueries.taxProviders())
 
   const [createOpen, setCreateOpen] = React.useState(false)
-  const [editingRate, setEditingRate] = React.useState<TaxRate | null>(null)
-  const updateRate = useMutation(adminMutations.updateTaxRate(queryClient))
+  const [editingProvider, setEditingProvider] =
+    React.useState<TaxProviderConfig | null>(null)
 
-  const handleToggleActive = async (rate: TaxRate, nextActive: boolean) => {
-    try {
-      await updateRate.mutateAsync({
-        id: rate.id,
-        body: { active: nextActive },
-      })
-      toast.success(
-        nextActive
-          ? `${rate.display_name} activated`
-          : `${rate.display_name} deactivated`
-      )
-    } catch (err) {
-      toastApiError(err, "Update tax rate")
-    }
-  }
+  const configLoading =
+    configQuery.isPending ||
+    configQuery.isLoading ||
+    (!configQuery.data && configQuery.isFetching) ||
+    (!configQuery.data && !configQuery.error)
+  const taxMode: TaxMode | undefined = configQuery.data?.tax?.mode
+  const providers = providersQuery.data?.data ?? []
 
-  const taxMode: TaxMode = configQuery.data?.tax?.mode ?? "none"
-
-  const columns: ColumnDef<TaxRate, unknown>[] = [
+  const columns: ColumnDef<TaxProviderConfig, unknown>[] = [
     {
-      header: "Display name",
+      header: "Key",
       cell: ({ row }) => (
         <div className="grid gap-0.5">
-          <span className="font-medium">{row.original.display_name}</span>
-          <span className="font-mono text-xs text-muted-foreground">
-            {shortId(row.original.id, 16)}
+          <span className="font-mono text-sm font-medium">
+            {row.original.key}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {row.original.kind} · {row.original.environment}
           </span>
         </div>
       ),
     },
     {
-      header: "Jurisdiction",
-      cell: ({ row }) => row.original.jurisdiction || "—",
-    },
-    {
-      header: "Scope",
+      header: "Endpoint",
       cell: ({ row }) => (
-        <span className="font-mono text-xs">{formatScope(row.original)}</span>
-      ),
-    },
-    {
-      header: "Tax type",
-      cell: ({ row }) => text(taxTypeLabel(row.original.tax_type)),
-    },
-    {
-      header: "Rate",
-      cell: ({ row }) => (
-        <span className="font-medium tabular-nums">
-          {formatRatePpm(row.original.rate_ppm)}
+        <span className="font-mono text-xs break-all">
+          {providerEndpoint(row.original)}
         </span>
       ),
     },
     {
-      header: "Pricing",
-      cell: ({ row }) => (
-        <Badge variant="outline">
-          <AdminMessage
-            id={row.original.inclusive ? "Inclusive" : "Exclusive"}
-          />
-        </Badge>
-      ),
+      header: "Credentials",
+      cell: ({ row }) =>
+        providerApiKeyConfigured(row.original) ? (
+          <Badge variant="outline">{text("Configured")}</Badge>
+        ) : (
+          <Badge variant="secondary">{text("Not set")}</Badge>
+        ),
     },
     {
       header: "Status",
-      cell: ({ row }) => (
-        <div className="flex items-center gap-2">
-          <StatusBadge status={row.original.active ? "active" : "inactive"} />
-          {canUpdateRates && (
-            <Switch
-              aria-label={`${row.original.display_name} active`}
-              checked={row.original.active}
-              disabled={updateRate.isPending}
-              onCheckedChange={(checked) =>
-                void handleToggleActive(row.original, checked)
-              }
-            />
-          )}
-        </div>
-      ),
+      cell: ({ row }) => <StatusBadge status={providerStatus(row.original)} />,
     },
     {
-      header: "Updated",
-      cell: ({ row }) => formatDate(row.original.updated_at),
+      header: "Revision",
+      cell: ({ row }) => (
+        <span className="font-mono text-xs tabular-nums">
+          v{row.original.revision}
+        </span>
+      ),
     },
-    ...(canUpdateRates
+    ...(canEditConfig
       ? [
           {
-            header: "Actions",
+            id: "actions",
+            header: "",
             cell: ({ row }) => (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setEditingRate(row.original)}
-              >
-                <AdminMessage id="Edit" />
-              </Button>
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setEditingProvider(row.original)}
+                >
+                  <AdminMessage id="Edit" />
+                </Button>
+              </div>
             ),
-          } satisfies ColumnDef<TaxRate, unknown>,
+          } satisfies ColumnDef<TaxProviderConfig, unknown>,
         ]
       : []),
   ]
 
   return (
-    <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">
-          <AdminMessage id="Tax" />
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          <AdminMessage id="Configure merchant tax calculation mode and manage manual jurisdiction tax rates." />
-        </p>
-      </div>
-
-      <ReadOnlyNotice />
+    <div className="grid gap-6">
+      {!canEditConfig && <ReadOnlyNotice />}
 
       {configQuery.error ? (
-        <p role="alert" className="text-sm text-destructive">
-          {errorText(configQuery.error).text}
-        </p>
+        <Card>
+          <CardContent className="flex flex-wrap items-center justify-between gap-2 pt-6 text-sm text-destructive">
+            <span>{text(errorText(configQuery.error).text)}</span>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={configQuery.isFetching}
+              onClick={() => void configQuery.refetch()}
+            >
+              <AdminMessage id="Retry" />
+            </Button>
+          </CardContent>
+        </Card>
+      ) : configLoading ? (
+        <Card>
+          <CardContent
+            className="grid gap-3 pt-6"
+            role="status"
+            data-skeleton="tax-settings"
+          >
+            <Skeleton className="h-5 w-44" />
+            <Skeleton className="h-4 w-72" />
+            <Skeleton className="h-4 w-56" />
+          </CardContent>
+        </Card>
       ) : configQuery.data ? (
         <MerchantTaxConfigCard
           configuration={configQuery.data}
           edits={canEditConfig}
         />
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          <AdminMessage id="Loading…" />
-        </p>
-      )}
+      ) : null}
 
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
           <div className="grid gap-1">
             <CardTitle>
-              <AdminMessage id="Manual tax rates" />
+              <AdminMessage id="External tax providers" />
             </CardTitle>
             <CardDescription>
-              <AdminMessage id="Evaluated by jurisdiction specificity (postal prefix, state, country) when tax mode is set to manual." />
+              {configLoading ? (
+                <Skeleton className="h-4 w-80" />
+              ) : taxMode === "external" ? (
+                <AdminMessage id="Per-merchant external tax providers stored in Vault. At most one non-archived provider may be active; archived keys remain available for historical commit and reversal jobs." />
+              ) : (
+                <AdminMessage id="Configure an external tax remittance provider (such as Anrok, Sphere, Numeral, or Avalara AvaTax) and enable External provider mode above to calculate, commit, and reverse tax." />
+              )}
             </CardDescription>
           </div>
-          {canUpdateRates && (
-            <Button type="button" onClick={() => setCreateOpen(true)}>
-              <AdminMessage id="Create tax rate" />
+          {canEditConfig && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setCreateOpen(true)}
+            >
+              <AdminMessage id="Add tax provider" />
             </Button>
           )}
         </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          {configQuery.data && taxMode !== "manual" && (
-            <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-              <AdminMessage id="Manual tax rates are currently inactive because merchant tax mode is " />
-              <span className="font-medium text-foreground">
-                {text(taxModeLabel(taxMode))}
-              </span>
-              .
-            </p>
-          )}
-
-          <TaxRatesFilterForm
-            key={countryParam}
-            country={countryParam}
-            activeFilter={activeFilter}
-            onApplyCountry={(nextCountry) => {
-              const p = new URLSearchParams(params)
-              if (nextCountry) p.set("country", nextCountry)
-              else p.delete("country")
-              p.delete("cursor")
-              setParams(p, { replace: true, state: { cursors: {} } })
-            }}
-            onChangeActive={(nextActive) => {
-              const p = new URLSearchParams(params)
-              if (nextActive) p.set("active", nextActive)
-              else p.delete("active")
-              p.delete("cursor")
-              setParams(p, { replace: true, state: { cursors: {} } })
-            }}
-            onClear={() =>
-              setParams(new URLSearchParams(), {
-                replace: true,
-                state: { cursors: {} },
-              })
-            }
-          />
-
-          {ratesQuery.error ? (
-            <p role="alert" className="text-sm text-destructive">
-              {errorText(ratesQuery.error).text}
-            </p>
+        <CardContent className="grid gap-4">
+          {providersQuery.error ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-destructive">
+              <span>{text(errorText(providersQuery.error).text)}</span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={providersQuery.isFetching}
+                onClick={() => void providersQuery.refetch()}
+              >
+                <AdminMessage id="Retry" />
+              </Button>
+            </div>
           ) : (
-            <>
-              <DataTable
-                columns={columns}
-                data={ratesQuery.data?.data ?? []}
-                loading={ratesQuery.isPending}
-                emptyMessage="No tax rates match these filters."
-              />
-              <CursorPager
-                pages={paging}
-                rows={ratesQuery.data?.data?.length ?? 0}
-                nextCursor={ratesQuery.data?.next_cursor}
-                busy={ratesQuery.isFetching}
-              />
-            </>
+            <DataTable
+              columns={columns}
+              data={providers}
+              loading={providersQuery.isPending}
+              emptyMessage={text("No external tax providers configured yet.")}
+            />
           )}
         </CardContent>
       </Card>
 
-      {canUpdateRates && (
+      {canEditConfig && (
         <>
-          <CreateTaxRateDialog
+          <TaxProviderDialog
             open={createOpen}
             onOpenChange={setCreateOpen}
+            provider={null}
           />
-          <EditTaxRateDialog
-            rate={editingRate}
-            onClose={() => setEditingRate(null)}
+          <TaxProviderDialog
+            open={editingProvider !== null}
+            onOpenChange={(open) => {
+              if (!open) setEditingProvider(null)
+            }}
+            provider={editingProvider}
           />
         </>
       )}
@@ -470,8 +374,7 @@ function MerchantTaxConfigCard({
                 onChange={(e) => setMode(e.target.value as TaxMode)}
               >
                 <option value="none">{text("Disabled (none)")}</option>
-                <option value="manual">{text("Manual rates")}</option>
-                <option value="external">{text("External calculator")}</option>
+                <option value="external">{text("External provider")}</option>
               </select>
             </SettingEditField>
 
@@ -577,411 +480,109 @@ function MerchantTaxConfigCard({
   )
 }
 
-function CreateTaxRateDialog({
+function TaxProviderDialog({
   open,
   onOpenChange,
+  provider,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  provider: TaxProviderConfig | null
 }) {
-  const { adminMutations, toast } = useAdminServices()
-  const { id: adminId, text } = useAdminUI()
-  const queryClient = useQueryClient()
-  const mutation = useMutation(adminMutations.createTaxRate(queryClient))
-
-  const [displayName, setDisplayName] = React.useState("")
-  const [jurisdiction, setJurisdiction] = React.useState("")
-  const [country, setCountry] = React.useState("US")
-  const [stateCode, setStateCode] = React.useState("")
-  const [postalPrefix, setPostalPrefix] = React.useState("")
-  const [taxType, setTaxType] = React.useState<TaxType>("sales_tax")
-  const [ratePercent, setRatePercent] = React.useState("")
-  const [inclusive, setInclusive] = React.useState(false)
-  const [active, setActive] = React.useState(true)
-  const [error, setError] = React.useState<string | null>(null)
-
-  const submittingRef = React.useRef(false)
-  const idempotencyRef = React.useRef<{ payload: string; key: string } | null>(
-    null
-  )
-
-  const reset = () => {
-    setDisplayName("")
-    setJurisdiction("")
-    setCountry("US")
-    setStateCode("")
-    setPostalPrefix("")
-    setTaxType("sales_tax")
-    setRatePercent("")
-    setInclusive(false)
-    setActive(true)
-    setError(null)
-    idempotencyRef.current = null
-  }
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (submittingRef.current || mutation.isPending) return
-    setError(null)
-
-    const trimmedName = displayName.trim()
-    if (!trimmedName) {
-      setError("Enter a display name.")
-      return
-    }
-    const isoCountry = country.trim().toUpperCase()
-    if (!/^[A-Z]{2}$/.test(isoCountry)) {
-      setError("Enter a 2-letter ISO country code (e.g. US, DE).")
-      return
-    }
-    const ppm = parsePercentToPpm(ratePercent)
-    if (ppm === null) {
-      setError("Enter a percentage between 0 and 100 (up to 4 decimals).")
-      return
-    }
-
-    const body: CreateTaxRateParams = {
-      display_name: trimmedName,
-      country: isoCountry,
-      tax_type: taxType,
-      rate_ppm: ppm,
-      inclusive,
-      active,
-      ...(jurisdiction.trim() ? { jurisdiction: jurisdiction.trim() } : {}),
-      ...(stateCode.trim() ? { state: stateCode.trim().toUpperCase() } : {}),
-      ...(postalPrefix.trim()
-        ? { postal_code_prefix: postalPrefix.trim() }
-        : {}),
-    }
-
-    const serialized = JSON.stringify(body)
-    if (
-      !idempotencyRef.current ||
-      idempotencyRef.current.payload !== serialized
-    ) {
-      idempotencyRef.current = {
-        payload: serialized,
-        key: crypto.randomUUID(),
-      }
-    }
-
-    submittingRef.current = true
-    try {
-      await mutation.mutateAsync({
-        body,
-        idempotencyKey: idempotencyRef.current.key,
-      })
-      toast.success("Tax rate created")
-      reset()
-      onOpenChange(false)
-    } catch (err) {
-      setError(errorText(err).text)
-    } finally {
-      submittingRef.current = false
-    }
-  }
-
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next && !mutation.isPending) {
-          reset()
-          onOpenChange(false)
-        }
-      }}
-    >
-      <DialogContent className={DIALOG_FORM}>
-        <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id="Create tax rate" />
-          </DialogTitle>
-          <DialogDescription>
-            <AdminMessage id="Jurisdiction, tax type, rate, and inclusive mode are immutable after creation." />
-          </DialogDescription>
-        </DialogHeader>
-        <form onSubmit={handleSubmit} className="grid gap-4">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor={adminId("create-tax-name")}>
-                <AdminMessage id="Display name" />
-              </Label>
-              <Input
-                id={adminId("create-tax-name")}
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="CA Sales Tax"
-                required
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor={adminId("create-tax-jurisdiction")}>
-                <AdminMessage id="Jurisdiction (optional)" />
-              </Label>
-              <Input
-                id={adminId("create-tax-jurisdiction")}
-                value={jurisdiction}
-                onChange={(e) => setJurisdiction(e.target.value)}
-                placeholder="California"
-              />
-            </div>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="grid gap-1.5">
-              <Label htmlFor={adminId("create-tax-country")}>
-                <AdminMessage id="Country (ISO-2)" />
-              </Label>
-              <Input
-                id={adminId("create-tax-country")}
-                value={country}
-                onChange={(e) => setCountry(e.target.value.toUpperCase())}
-                maxLength={2}
-                placeholder="US"
-                className="font-mono uppercase"
-                required
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor={adminId("create-tax-state")}>
-                <AdminMessage id="State (optional)" />
-              </Label>
-              <Input
-                id={adminId("create-tax-state")}
-                value={stateCode}
-                onChange={(e) => setStateCode(e.target.value.toUpperCase())}
-                placeholder="CA"
-                className="font-mono uppercase"
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor={adminId("create-tax-postal")}>
-                <AdminMessage id="Postal prefix (opt.)" />
-              </Label>
-              <Input
-                id={adminId("create-tax-postal")}
-                value={postalPrefix}
-                onChange={(e) => setPostalPrefix(e.target.value)}
-                placeholder="941"
-                className="font-mono"
-              />
-            </div>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor={adminId("create-tax-type")}>
-                <AdminMessage id="Tax type" />
-              </Label>
-              <select
-                id={adminId("create-tax-type")}
-                className="h-9 rounded-md border bg-background px-2 text-sm"
-                value={taxType}
-                onChange={(e) => setTaxType(e.target.value as TaxType)}
-              >
-                {TAX_TYPES.map((t) => (
-                  <option key={t.value} value={t.value}>
-                    {text(t.label)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor={adminId("create-tax-rate")}>
-                <AdminMessage id="Rate (%)" />
-              </Label>
-              <Input
-                id={adminId("create-tax-rate")}
-                inputMode="decimal"
-                value={ratePercent}
-                onChange={(e) => setRatePercent(e.target.value)}
-                placeholder="8.875"
-                required
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-5 text-sm">
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={inclusive}
-                onChange={(e) => setInclusive(e.target.checked)}
-              />
-              <AdminMessage id="Tax inclusive" />
-            </label>
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={active}
-                onChange={(e) => setActive(e.target.checked)}
-              />
-              <AdminMessage id="Active" />
-            </label>
-          </div>
-
-          {error && (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          )}
-
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={mutation.isPending}
-              onClick={() => {
-                reset()
-                onOpenChange(false)
-              }}
-            >
-              <AdminMessage id="Cancel" />
-            </Button>
-            <Button type="submit" disabled={mutation.isPending}>
-              {mutation.isPending ? text("Saving…") : text("Create tax rate")}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function TaxRatesFilterForm({
-  country,
-  activeFilter,
-  onApplyCountry,
-  onChangeActive,
-  onClear,
-}: {
-  country: string
-  activeFilter: ActiveFilter
-  onApplyCountry: (nextCountry: string) => void
-  onChangeActive: (nextActive: string) => void
-  onClear: () => void
-}) {
-  const { id: adminId, text } = useAdminUI()
-  const [countryDraft, setCountryDraft] = React.useState(country)
-
-  return (
-    <form
-      className="flex flex-wrap items-end gap-3"
-      onSubmit={(e) => {
-        e.preventDefault()
-        onApplyCountry(countryDraft.trim().toUpperCase())
-      }}
-    >
-      <div className="grid gap-1.5">
-        <Label htmlFor={adminId("tax-filter-country")}>
-          <AdminMessage id="Country (ISO-2)" />
-        </Label>
-        <Input
-          id={adminId("tax-filter-country")}
-          value={countryDraft}
-          onChange={(e) => setCountryDraft(e.target.value.toUpperCase())}
-          placeholder="US"
-          maxLength={2}
-          className="w-28 font-mono uppercase"
-        />
-      </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor={adminId("tax-filter-active")}>
-          <AdminMessage id="Status" />
-        </Label>
-        <select
-          id={adminId("tax-filter-active")}
-          className="h-9 rounded-md border bg-background px-2 text-sm"
-          value={activeFilter}
-          onChange={(e) => onChangeActive(e.target.value)}
-        >
-          <option value="">{text("All statuses")}</option>
-          <option value="true">{text("Active")}</option>
-          <option value="false">{text("Inactive")}</option>
-        </select>
-      </div>
-      <Button type="submit" size="sm" variant="outline">
-        <AdminMessage id="Apply filters" />
-      </Button>
-      {(country || activeFilter) && (
-        <Button type="button" size="sm" variant="ghost" onClick={onClear}>
-          <AdminMessage id="Clear filters" />
-        </Button>
-      )}
-    </form>
-  )
-}
-
-function EditTaxRateDialog({
-  rate,
-  onClose,
-}: {
-  rate: TaxRate | null
-  onClose: () => void
-}) {
-  const busyRef = React.useRef(false)
-  return (
-    <Dialog
-      open={rate !== null}
-      onOpenChange={(open) => {
-        if (!open && !busyRef.current) onClose()
-      }}
-    >
-      {rate && (
-        <EditTaxRateDialogContent
-          key={`${rate.id}:${rate.updated_at}`}
-          rate={rate}
-          busyRef={busyRef}
-          onClose={onClose}
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      {open && (
+        <TaxProviderDialogContent
+          key={provider ? `${provider.key}:${provider.revision}` : "new"}
+          provider={provider}
+          onClose={() => onOpenChange(false)}
         />
       )}
     </Dialog>
   )
 }
 
-function EditTaxRateDialogContent({
-  rate,
-  busyRef,
+function TaxProviderDialogContent({
+  provider,
   onClose,
 }: {
-  rate: TaxRate
-  busyRef: React.MutableRefObject<boolean>
+  provider: TaxProviderConfig | null
   onClose: () => void
 }) {
-  const { adminMutations, toast } = useAdminServices()
+  const { adminMutations, toast, toastApiError, toastStaleEdit } =
+    useAdminServices()
   const { id: adminId, text } = useAdminUI()
   const queryClient = useQueryClient()
-  const mutation = useMutation(adminMutations.updateTaxRate(queryClient))
+  const mutation = useMutation(adminMutations.setTaxProvider(queryClient))
 
-  const [displayName, setDisplayName] = React.useState(rate.display_name)
-  const [active, setActive] = React.useState(rate.active)
+  const isEdit = provider !== null
+  const [providerKey, setProviderKey] = React.useState(provider?.key ?? "")
+  const [environment, setEnvironment] = React.useState<TaxProviderEnvironment>(
+    provider?.environment === "test" ? "test" : "live"
+  )
+  const [endpointUrl, setEndpointUrl] = React.useState(
+    typeof provider?.settings?.endpoint_url === "string"
+      ? provider.settings.endpoint_url
+      : ""
+  )
+  const [apiKey, setApiKey] = React.useState("")
+  const [active, setActive] = React.useState(provider ? provider.active : true)
+  const [archived, setArchived] = React.useState(provider?.archived ?? false)
   const [error, setError] = React.useState<string | null>(null)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (busyRef.current || mutation.isPending) return
     setError(null)
 
-    const trimmed = displayName.trim()
-    if (!trimmed) {
-      setError("Enter a display name.")
+    const cleanKey = providerKey.trim().toLowerCase()
+    if (!cleanKey || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(cleanKey)) {
+      setError(
+        text(
+          "Provider key must be 1–63 characters using lowercase letters, digits, hyphens, or underscores."
+        )
+      )
+      return
+    }
+    const cleanEndpoint = endpointUrl.trim()
+    if (!cleanEndpoint || !cleanEndpoint.startsWith("https://")) {
+      setError(text("Endpoint URL must start with https://."))
+      return
+    }
+    if (!isEdit && !apiKey.trim()) {
+      setError(text("API key is required when adding a tax provider."))
       return
     }
 
-    const body: UpdateTaxRateParams = {
-      display_name: trimmed,
-      active,
+    const body: SetTaxProviderParams = {
+      expected_revision: provider ? provider.revision : 0,
+      kind: provider ? provider.kind : "http",
+      environment,
+      settings: {
+        ...(provider?.settings ?? {}),
+        endpoint_url: cleanEndpoint,
+      },
+      active: archived ? false : active,
+      archived,
+      ...(apiKey.trim() ? { credentials: { api_key: apiKey.trim() } } : {}),
     }
 
-    busyRef.current = true
     try {
-      await mutation.mutateAsync({ id: rate.id, body })
-      toast.success("Tax rate updated")
+      await mutation.mutateAsync({ key: cleanKey, body })
+      toast.success(
+        isEdit
+          ? text("Tax provider updated")
+          : text("Tax provider configured")
+      )
       onClose()
     } catch (err) {
-      setError(errorText(err).text)
-    } finally {
-      busyRef.current = false
+      if (err instanceof ApiError && err.revisionMismatch) {
+        toastStaleEdit(
+          provider ? `Tax provider ${provider.key}` : "Tax provider"
+        )
+        onClose()
+        return
+      }
+      toastApiError(err, isEdit ? "Update tax provider" : "Add tax provider")
     }
   }
 
@@ -989,51 +590,130 @@ function EditTaxRateDialogContent({
     <DialogContent className={DIALOG_FORM}>
       <DialogHeader>
         <DialogTitle>
-          <AdminMessage id="Edit tax rate" />
+          <AdminMessage
+            id={isEdit ? "Edit tax provider" : "Add tax provider"}
+          />
         </DialogTitle>
         <DialogDescription>
-          {`${formatScope(rate)} · ${taxTypeLabel(rate.tax_type)} · ${formatRatePpm(rate.rate_ppm)} (${rate.inclusive ? "inclusive" : "exclusive"})`}
+          <AdminMessage id="Credentials are stored write-only in Vault and never echoed back." />
         </DialogDescription>
       </DialogHeader>
-      <form onSubmit={handleSubmit} className="grid gap-4">
+      <form
+        id={adminId("tax-provider-form")}
+        onSubmit={handleSubmit}
+        className="grid gap-4"
+      >
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("edit-tax-name")}>
-            <AdminMessage id="Display name" />
+          <Label htmlFor={adminId("tp-key")}>
+            <AdminMessage id="Provider key" />
           </Label>
           <Input
-            id={adminId("edit-tax-name")}
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
+            id={adminId("tp-key")}
+            value={providerKey}
+            onChange={(e) => setProviderKey(e.target.value)}
+            disabled={isEdit}
+            placeholder="anrok-prod"
             required
           />
         </div>
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={active}
-            onChange={(e) => setActive(e.target.checked)}
-          />
-          <AdminMessage id="Active" />
-        </label>
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={mutation.isPending}
-            onClick={onClose}
+
+        <div className="grid gap-1.5">
+          <Label htmlFor={adminId("tp-env")}>
+            <AdminMessage id="Environment" />
+          </Label>
+          <select
+            id={adminId("tp-env")}
+            className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60"
+            value={environment}
+            disabled={isEdit}
+            onChange={(e) =>
+              setEnvironment(e.target.value as TaxProviderEnvironment)
+            }
           >
-            <AdminMessage id="Cancel" />
-          </Button>
-          <Button type="submit" disabled={mutation.isPending}>
-            {mutation.isPending ? text("Saving…") : text("Save changes")}
-          </Button>
-        </DialogFooter>
+            <option value="live">{text("Live")}</option>
+            <option value="test">{text("Test")}</option>
+          </select>
+        </div>
+
+        <div className="grid gap-1.5">
+          <Label htmlFor={adminId("tp-endpoint")}>
+            <AdminMessage id="HTTPS endpoint URL" />
+          </Label>
+          <Input
+            id={adminId("tp-endpoint")}
+            value={endpointUrl}
+            onChange={(e) => setEndpointUrl(e.target.value)}
+            placeholder="https://tax-bridge.example.com"
+            required
+          />
+        </div>
+
+        <div className="grid gap-1.5">
+          <Label htmlFor={adminId("tp-api-key")}>
+            <AdminMessage id="API key (write-only)" />
+          </Label>
+          <Input
+            id={adminId("tp-api-key")}
+            type="password"
+            autoComplete="new-password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            required={!isEdit}
+            placeholder={
+              isEdit && provider && providerApiKeyConfigured(provider)
+                ? text("Leave blank to keep stored API key")
+                : "sk_..."
+            }
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor={adminId("tp-active")}>
+            <AdminMessage id="Active for new tax calculations" />
+          </Label>
+          <Switch
+            id={adminId("tp-active")}
+            checked={archived ? false : active}
+            disabled={archived}
+            onCheckedChange={setActive}
+          />
+        </div>
+
+        {isEdit && (
+          <div className="flex items-center justify-between gap-2">
+            <div className="grid gap-0.5">
+              <Label htmlFor={adminId("tp-archived")}>
+                <AdminMessage id="Archived" />
+              </Label>
+              <span className="text-xs text-muted-foreground">
+                <AdminMessage id="Stops new calculations while keeping Vault credentials for historical commit and reversal jobs." />
+              </span>
+            </div>
+            <Switch
+              id={adminId("tp-archived")}
+              checked={archived}
+              onCheckedChange={(next) => {
+                setArchived(next)
+                if (next) setActive(false)
+              }}
+            />
+          </div>
+        )}
+
+        {error && <p className="text-sm text-destructive">{error}</p>}
       </form>
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose}>
+          <AdminMessage id="Cancel" />
+        </Button>
+        <Button
+          type="submit"
+          form={adminId("tax-provider-form")}
+          disabled={mutation.isPending}
+        >
+          <AdminMessage id={isEdit ? "Save" : "Add tax provider"} />
+        </Button>
+      </DialogFooter>
     </DialogContent>
   )
 }

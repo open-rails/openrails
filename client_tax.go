@@ -2,33 +2,28 @@ package openrails
 
 import (
 	"context"
-	"iter"
 
 	"github.com/open-rails/openrails/billing"
 )
 
-// TaxRates manages built-in manual tax rates for merchants using tax.mode="manual".
-type TaxRates struct{ c *Client }
+// TaxProviders manages per-merchant Vault-backed external tax providers.
+type TaxProviders struct{ c *Client }
 
-// TaxRates is the handle's manual tax rate operations.
-func (c *Client) TaxRates() TaxRates { return TaxRates{c} }
+// TaxProviders is the handle's external tax provider operations.
+func (c *Client) TaxProviders() TaxProviders { return TaxProviders{c} }
 
-// Create creates a manual tax rate for a jurisdiction scope.
-func (g TaxRates) Create(ctx context.Context, params billing.CreateTaxRateParams) (*billing.TaxRate, error) {
-	return call[*billing.TaxRate](ctx, g.c, "POST /v1/tax-rates", nil, "", params)
+// List reads the merchant's Vault-backed external tax provider configurations
+// without returning secret values.
+func (g TaxProviders) List(ctx context.Context) ([]billing.TaxProviderConfig, error) {
+	page, err := call[billing.ListPage[billing.TaxProviderConfig]](ctx, g.c, "GET /v1/tax-providers", nil, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	return page.Items, nil
 }
 
-// Get reads one manual tax rate.
-func (g TaxRates) Get(ctx context.Context, id billing.TaxRateID) (*billing.TaxRate, error) {
-	return call[*billing.TaxRate](ctx, g.c, "GET /v1/tax-rates/{id}", []string{id.String()}, "", nil)
-}
-
-// List lists the merchant's manual tax rates, newest first.
-func (g TaxRates) List(ctx context.Context, params billing.TaxRateListParams) iter.Seq2[billing.TaxRate, error] {
-	return paged[billing.TaxRateListParams, billing.TaxRate](ctx, g.c, "GET /v1/tax-rates", &params, &params.Cursor)
-}
-
-// Update updates mutable fields (display_name, active) on a manual tax rate.
-func (g TaxRates) Update(ctx context.Context, id billing.TaxRateID, params billing.UpdateTaxRateParams) (*billing.TaxRate, error) {
-	return call[*billing.TaxRate](ctx, g.c, "PATCH /v1/tax-rates/{id}", []string{id.String()}, "", params)
+// Set creates or updates one merchant external tax provider in Vault at its
+// explicit CAS expected_revision.
+func (g TaxProviders) Set(ctx context.Context, key string, params billing.SetTaxProviderParams) (*billing.TaxProviderConfig, error) {
+	return call[*billing.TaxProviderConfig](ctx, g.c, "PUT /v1/tax-providers/{key}", []string{key}, "", params)
 }

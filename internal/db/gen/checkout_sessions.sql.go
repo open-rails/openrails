@@ -23,7 +23,7 @@ WHERE merchant_id = $5::uuid AND id = $6::uuid
   AND origin = 'merchant' AND status = 'open'
   AND payment_status = 'requires_payment_method'
   AND customer_id IS NULL
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at, tax_provider_key, tax_behavior, tax_valuation
 `
 
 type BindCheckoutSessionCustomerParams struct {
@@ -110,6 +110,9 @@ func (q *Queries) BindCheckoutSessionCustomer(ctx context.Context, arg BindCheck
 		&i.ShippingProvider,
 		&i.ShippingQuoteID,
 		&i.ShippingQuoteExpiresAt,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
 	)
 	return i, err
 }
@@ -186,7 +189,7 @@ INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency,
     subtotal, discount_amount,
     shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider,
-    tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id,
+    tax_amount, tax_inclusive_amount, tax_provider, tax_provider_key, tax_behavior, tax_valuation, tax_calculation_id,
     tax_address, tax_exempt, customer_tax_id, total, discount_id, discount_code_id, discount_snapshot,
     number, finalized_at, checkout_session_id, created_at, updated_at, collection_method
 )
@@ -194,7 +197,7 @@ SELECT cs.merchant_id, $1::uuid, cs.customer_id, 'checkout',
     'open', 'requires_payment_method', cs.currency,
     cs.subtotal, cs.discount_amount,
     cs.shipping_address, cs.billing_address, cs.shipping_option, cs.shipping_amount, cs.shipping_provider,
-    cs.tax_amount, cs.tax_inclusive_amount, cs.tax_provider, cs.tax_calculation_id,
+    cs.tax_amount, cs.tax_inclusive_amount, cs.tax_provider, cs.tax_provider_key, cs.tax_behavior, cs.tax_valuation, cs.tax_calculation_id,
     cs.tax_address, cs.tax_exempt, cs.customer_tax_id,
     cs.total, cs.discount_id, cs.discount_code_id, $2::jsonb,
     $3::bigint, $4::timestamptz, cs.id,
@@ -235,7 +238,7 @@ INSERT INTO billing.checkout_sessions (
     merchant_id, customer_id, origin, status, currency, subtotal, discount_amount,
     collect_shipping, shipping_address, billing_address, shipping_options, shipping_option,
     shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at,
-    tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, total,
+    tax_amount, tax_inclusive_amount, tax_provider, tax_provider_key, tax_behavior, tax_valuation, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, total,
     discount_id, discount_code_id, idempotency_key,
     request_digest, lines_digest, expires_at, created_at, updated_at, payment_status,
     customer_type, purchase_number, ip_country, language,
@@ -250,19 +253,20 @@ VALUES (
     $12::bigint, $13::text,
     $14::text, $15::timestamptz,
     $16::bigint, $17::bigint, $18::text,
-    $19::text, $20::jsonb, $21::text, $22::jsonb, $23::bigint,
-    $24::uuid, $25::uuid,
-    $26::text, $27::bytea,
-    $28::bytea, $29::timestamptz, $30::timestamptz,
-    $30::timestamptz, 'requires_payment_method',
-    $31::text, $32::int,
-    $33::text, $34::text,
-    $35::text, $36::text,
-    $37::text, $38::text,
-    $39::text, $40::text, $41::text
+    $19::text, $20::text, $21::jsonb,
+    $22::text, $23::jsonb, $24::text, $25::jsonb, $26::bigint,
+    $27::uuid, $28::uuid,
+    $29::text, $30::bytea,
+    $31::bytea, $32::timestamptz, $33::timestamptz,
+    $33::timestamptz, 'requires_payment_method',
+    $34::text, $35::int,
+    $36::text, $37::text,
+    $38::text, $39::text,
+    $40::text, $41::text,
+    $42::text, $43::text, $44::text
 )
 ON CONFLICT DO NOTHING
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at, tax_provider_key, tax_behavior, tax_valuation
 `
 
 type CreateCheckoutSessionParams struct {
@@ -284,6 +288,9 @@ type CreateCheckoutSessionParams struct {
 	TaxAmount              int64
 	TaxInclusiveAmount     int64
 	TaxProvider            string
+	TaxProviderKey         *string
+	TaxBehavior            *string
+	TaxValuation           []byte
 	TaxCalculationID       *string
 	TaxAddress             []byte
 	TaxExempt              string
@@ -330,6 +337,9 @@ func (q *Queries) CreateCheckoutSession(ctx context.Context, arg CreateCheckoutS
 		arg.TaxAmount,
 		arg.TaxInclusiveAmount,
 		arg.TaxProvider,
+		arg.TaxProviderKey,
+		arg.TaxBehavior,
+		arg.TaxValuation,
 		arg.TaxCalculationID,
 		arg.TaxAddress,
 		arg.TaxExempt,
@@ -420,6 +430,9 @@ func (q *Queries) CreateCheckoutSession(ctx context.Context, arg CreateCheckoutS
 		&i.ShippingProvider,
 		&i.ShippingQuoteID,
 		&i.ShippingQuoteExpiresAt,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
 	)
 	return i, err
 }
@@ -648,20 +661,22 @@ SET status = 'open', draft_lines = NULL, draft_discount_code = NULL, currency = 
     shipping_quote_id = $11::text,
     shipping_quote_expires_at = $12::timestamptz,
     tax_amount = $13::bigint, tax_inclusive_amount = $14::bigint,
-    tax_provider = $15::text, tax_calculation_id = $16::text,
-    tax_address = $17::jsonb, tax_exempt = $18::text,
-    customer_tax_id = $19::jsonb, total = $20::bigint,
-    discount_id = $21::uuid, discount_code_id = $22::uuid,
-    idempotency_key = $23::text, request_digest = $24::bytea,
-    expires_at = $25::timestamptz, created_at = $26::timestamptz, updated_at = $26::timestamptz,
-    customer_type = $27::text, purchase_number = $28::int,
-    ip_country = $29::text, language = $30::text,
-    attribution_source = $31::text, attribution_medium = $32::text,
-    attribution_campaign = $33::text, attribution_term = $34::text,
-    attribution_content = $35::text, attribution_referrer = $36::text,
-    attribution_affiliate = $37::text
-WHERE merchant_id = $38::uuid AND id = $39::uuid AND status = 'draft'
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at
+    tax_provider = $15::text, tax_provider_key = $16::text,
+    tax_behavior = $17::text, tax_valuation = $18::jsonb,
+    tax_calculation_id = $19::text,
+    tax_address = $20::jsonb, tax_exempt = $21::text,
+    customer_tax_id = $22::jsonb, total = $23::bigint,
+    discount_id = $24::uuid, discount_code_id = $25::uuid,
+    idempotency_key = $26::text, request_digest = $27::bytea,
+    expires_at = $28::timestamptz, created_at = $29::timestamptz, updated_at = $29::timestamptz,
+    customer_type = $30::text, purchase_number = $31::int,
+    ip_country = $32::text, language = $33::text,
+    attribution_source = $34::text, attribution_medium = $35::text,
+    attribution_campaign = $36::text, attribution_term = $37::text,
+    attribution_content = $38::text, attribution_referrer = $39::text,
+    attribution_affiliate = $40::text
+WHERE merchant_id = $41::uuid AND id = $42::uuid AND status = 'draft'
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at, tax_provider_key, tax_behavior, tax_valuation
 `
 
 type FreezeCheckoutDraftParams struct {
@@ -680,6 +695,9 @@ type FreezeCheckoutDraftParams struct {
 	TaxAmount              int64
 	TaxInclusiveAmount     int64
 	TaxProvider            string
+	TaxProviderKey         *string
+	TaxBehavior            *string
+	TaxValuation           []byte
 	TaxCalculationID       *string
 	TaxAddress             []byte
 	TaxExempt              string
@@ -725,6 +743,9 @@ func (q *Queries) FreezeCheckoutDraft(ctx context.Context, arg FreezeCheckoutDra
 		arg.TaxAmount,
 		arg.TaxInclusiveAmount,
 		arg.TaxProvider,
+		arg.TaxProviderKey,
+		arg.TaxBehavior,
+		arg.TaxValuation,
 		arg.TaxCalculationID,
 		arg.TaxAddress,
 		arg.TaxExempt,
@@ -816,13 +837,16 @@ func (q *Queries) FreezeCheckoutDraft(ctx context.Context, arg FreezeCheckoutDra
 		&i.ShippingProvider,
 		&i.ShippingQuoteID,
 		&i.ShippingQuoteExpiresAt,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
 	)
 	return i, err
 }
 
 const getCheckoutDraft = `-- name: GetCheckoutDraft :one
 
-SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at, tax_provider_key, tax_behavior, tax_valuation FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND status = 'draft'
 `
 
@@ -901,12 +925,15 @@ func (q *Queries) GetCheckoutDraft(ctx context.Context, arg GetCheckoutDraftPara
 		&i.ShippingProvider,
 		&i.ShippingQuoteID,
 		&i.ShippingQuoteExpiresAt,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
 	)
 	return i, err
 }
 
 const getCheckoutSession = `-- name: GetCheckoutSession :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at, tax_provider_key, tax_behavior, tax_valuation FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -983,12 +1010,15 @@ func (q *Queries) GetCheckoutSession(ctx context.Context, arg GetCheckoutSession
 		&i.ShippingProvider,
 		&i.ShippingQuoteID,
 		&i.ShippingQuoteExpiresAt,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
 	)
 	return i, err
 }
 
 const getCheckoutSessionByKey = `-- name: GetCheckoutSessionByKey :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at, tax_provider_key, tax_behavior, tax_valuation FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND idempotency_key = $2::text
 `
 
@@ -1065,6 +1095,9 @@ func (q *Queries) GetCheckoutSessionByKey(ctx context.Context, arg GetCheckoutSe
 		&i.ShippingProvider,
 		&i.ShippingQuoteID,
 		&i.ShippingQuoteExpiresAt,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
 	)
 	return i, err
 }
@@ -1098,7 +1131,7 @@ func (q *Queries) GetCheckoutSessionMerchant(ctx context.Context, id uuid.UUID) 
 }
 
 const getOpenCheckoutSessionByLines = `-- name: GetOpenCheckoutSessionByLines :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at, tax_provider_key, tax_behavior, tax_valuation FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND lines_digest = $3::bytea AND status = 'open'
 `
@@ -1177,6 +1210,9 @@ func (q *Queries) GetOpenCheckoutSessionByLines(ctx context.Context, arg GetOpen
 		&i.ShippingProvider,
 		&i.ShippingQuoteID,
 		&i.ShippingQuoteExpiresAt,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
 	)
 	return i, err
 }
@@ -1285,7 +1321,7 @@ func (q *Queries) ListCheckoutSessionLinesByIDs(ctx context.Context, arg ListChe
 }
 
 const listCheckoutSessions = `-- name: ListCheckoutSessions :many
-SELECT s.merchant_id, s.id, s.customer_id, s.origin, s.status, s.currency, s.total, s.draft_lines, s.revision, s.idempotency_key, s.request_digest, s.lines_digest, s.invoice_id, s.collection_id, s.payment_id, s.payment_method_id, s.psp_id, s.payment_status, s.last_payment_error, s.expires_at, s.completed_at, s.expired_at, s.created_at, s.updated_at, s.pay_url_secret_hash, s.success_url, s.cancel_url, s.saved_payment_methods, s.embedded, s.customer_type, s.purchase_number, s.opened_at, s.submitted_at, s.billing_country, s.ip_country, s.language, s.attribution_source, s.attribution_medium, s.attribution_campaign, s.attribution_term, s.attribution_content, s.attribution_referrer, s.attribution_affiliate, s.subtotal, s.discount_amount, s.discount_id, s.discount_code_id, s.draft_discount_code, s.tax_amount, s.tax_inclusive_amount, s.tax_provider, s.tax_calculation_id, s.tax_address, s.tax_exempt, s.customer_tax_id, s.collect_shipping, s.shipping_address, s.billing_address, s.shipping_options, s.shipping_option, s.shipping_amount, s.shipping_provider, s.shipping_quote_id, s.shipping_quote_expires_at
+SELECT s.merchant_id, s.id, s.customer_id, s.origin, s.status, s.currency, s.total, s.draft_lines, s.revision, s.idempotency_key, s.request_digest, s.lines_digest, s.invoice_id, s.collection_id, s.payment_id, s.payment_method_id, s.psp_id, s.payment_status, s.last_payment_error, s.expires_at, s.completed_at, s.expired_at, s.created_at, s.updated_at, s.pay_url_secret_hash, s.success_url, s.cancel_url, s.saved_payment_methods, s.embedded, s.customer_type, s.purchase_number, s.opened_at, s.submitted_at, s.billing_country, s.ip_country, s.language, s.attribution_source, s.attribution_medium, s.attribution_campaign, s.attribution_term, s.attribution_content, s.attribution_referrer, s.attribution_affiliate, s.subtotal, s.discount_amount, s.discount_id, s.discount_code_id, s.draft_discount_code, s.tax_amount, s.tax_inclusive_amount, s.tax_provider, s.tax_calculation_id, s.tax_address, s.tax_exempt, s.customer_tax_id, s.collect_shipping, s.shipping_address, s.billing_address, s.shipping_options, s.shipping_option, s.shipping_amount, s.shipping_provider, s.shipping_quote_id, s.shipping_quote_expires_at, s.tax_provider_key, s.tax_behavior, s.tax_valuation
 FROM billing.checkout_sessions s
 WHERE s.merchant_id = $1::uuid AND s.status <> 'draft'
   AND ($2::uuid IS NULL OR s.customer_id = $2::uuid)
@@ -1393,6 +1429,9 @@ func (q *Queries) ListCheckoutSessions(ctx context.Context, arg ListCheckoutSess
 			&i.ShippingProvider,
 			&i.ShippingQuoteID,
 			&i.ShippingQuoteExpiresAt,
+			&i.TaxProviderKey,
+			&i.TaxBehavior,
+			&i.TaxValuation,
 		); err != nil {
 			return nil, err
 		}
@@ -1439,7 +1478,7 @@ func (q *Queries) ListDueCheckoutSessions(ctx context.Context, arg ListDueChecko
 }
 
 const lockCheckoutDraft = `-- name: LockCheckoutDraft :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at, tax_provider_key, tax_behavior, tax_valuation FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND status = 'draft'
 FOR UPDATE
 `
@@ -1517,12 +1556,15 @@ func (q *Queries) LockCheckoutDraft(ctx context.Context, arg LockCheckoutDraftPa
 		&i.ShippingProvider,
 		&i.ShippingQuoteID,
 		&i.ShippingQuoteExpiresAt,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
 	)
 	return i, err
 }
 
 const lockCheckoutSession = `-- name: LockCheckoutSession :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at, tax_provider_key, tax_behavior, tax_valuation FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -1600,6 +1642,9 @@ func (q *Queries) LockCheckoutSession(ctx context.Context, arg LockCheckoutSessi
 		&i.ShippingProvider,
 		&i.ShippingQuoteID,
 		&i.ShippingQuoteExpiresAt,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
 	)
 	return i, err
 }
@@ -1614,7 +1659,7 @@ VALUES (
 )
 ON CONFLICT (merchant_id, customer_id) WHERE status = 'draft'
 DO UPDATE SET draft_lines = billing.checkout_sessions.draft_lines
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at, tax_provider_key, tax_behavior, tax_valuation
 `
 
 type LockOrCreateCheckoutDraftParams struct {
@@ -1701,6 +1746,9 @@ func (q *Queries) LockOrCreateCheckoutDraft(ctx context.Context, arg LockOrCreat
 		&i.ShippingProvider,
 		&i.ShippingQuoteID,
 		&i.ShippingQuoteExpiresAt,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
 	)
 	return i, err
 }
@@ -2070,16 +2118,19 @@ SET shipping_address = $1::jsonb,
     tax_amount = $9::bigint,
     tax_inclusive_amount = $10::bigint,
     tax_provider = $11::text,
-    tax_calculation_id = $12::text,
-    tax_address = $13::jsonb,
-    tax_exempt = $14::text,
-    customer_tax_id = $15::jsonb,
-    total = $16::bigint,
+    tax_provider_key = $12::text,
+    tax_behavior = $13::text,
+    tax_valuation = $14::jsonb,
+    tax_calculation_id = $15::text,
+    tax_address = $16::jsonb,
+    tax_exempt = $17::text,
+    customer_tax_id = $18::jsonb,
+    total = $19::bigint,
     revision = revision + 1,
-    updated_at = $17::timestamptz
-WHERE merchant_id = $18::uuid AND id = $19::uuid
+    updated_at = $20::timestamptz
+WHERE merchant_id = $21::uuid AND id = $22::uuid
   AND status = 'open' AND payment_status = 'requires_payment_method'
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at, tax_provider_key, tax_behavior, tax_valuation
 `
 
 type UpdateOpenCheckoutSessionShippingParams struct {
@@ -2094,6 +2145,9 @@ type UpdateOpenCheckoutSessionShippingParams struct {
 	TaxAmount              int64
 	TaxInclusiveAmount     int64
 	TaxProvider            string
+	TaxProviderKey         *string
+	TaxBehavior            *string
+	TaxValuation           []byte
 	TaxCalculationID       *string
 	TaxAddress             []byte
 	TaxExempt              string
@@ -2117,6 +2171,9 @@ func (q *Queries) UpdateOpenCheckoutSessionShipping(ctx context.Context, arg Upd
 		arg.TaxAmount,
 		arg.TaxInclusiveAmount,
 		arg.TaxProvider,
+		arg.TaxProviderKey,
+		arg.TaxBehavior,
+		arg.TaxValuation,
 		arg.TaxCalculationID,
 		arg.TaxAddress,
 		arg.TaxExempt,
@@ -2192,6 +2249,9 @@ func (q *Queries) UpdateOpenCheckoutSessionShipping(ctx context.Context, arg Upd
 		&i.ShippingProvider,
 		&i.ShippingQuoteID,
 		&i.ShippingQuoteExpiresAt,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
 	)
 	return i, err
 }

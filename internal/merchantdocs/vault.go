@@ -134,6 +134,26 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 		}
 		set.Custodians[key] = Doc[Custodian]{Value: c, Revision: doc.Version, UpdatedAt: doc.Updated}
 	}
+	keys, err = v.keys(ctx, base+taxProviderDir)
+	if err != nil {
+		return Set{}, err
+	}
+	for _, key := range keys {
+		doc, err := v.kv.ReadDocument(ctx, base+taxProviderDir+key)
+		if err != nil {
+			return Set{}, unavailable(err)
+		}
+		if !doc.Found {
+			continue
+		}
+		var tp TaxProvider
+		if err := set.decode(taxProviderDir+key, documentWalker, doc.Data, &tp); err != nil {
+			set.Rejected[taxProviderDir+key] = err.Error()
+			set.RefusedRevisions[taxProviderDir+key] = doc.Version
+			continue
+		}
+		set.TaxProviders[key] = Doc[TaxProvider]{Value: tp, Revision: doc.Version, UpdatedAt: doc.Updated}
+	}
 	if len(set.Rejected) == 0 {
 		set.Rejected, set.RefusedRevisions = nil, nil
 	}
@@ -188,6 +208,14 @@ func (v *VaultSource) PutCustodian(ctx context.Context, id billing.MerchantID, k
 	return Doc[Custodian]{Value: doc, Revision: written.Version, UpdatedAt: written.Updated}, err
 }
 
+func (v *VaultSource) PutTaxProvider(ctx context.Context, id billing.MerchantID, key string, doc TaxProvider, cas int64) (Doc[TaxProvider], error) {
+	if !KeyShape.MatchString(key) {
+		return Doc[TaxProvider]{}, fmt.Errorf("merchantdocs: invalid tax provider key %q", key)
+	}
+	written, err := v.put(ctx, v.MerchantPath(id)+"/"+taxProviderDir+key, doc, cas)
+	return Doc[TaxProvider]{Value: doc, Revision: written.Version, UpdatedAt: written.Updated}, err
+}
+
 func (v *VaultSource) put(ctx context.Context, rel string, doc any, cas int64) (vault.Document, error) {
 	var data []byte
 	var err error
@@ -214,7 +242,7 @@ func (v *VaultSource) Delete(ctx context.Context, id billing.MerchantID) error {
 	base := v.MerchantPath(id) + "/"
 	// Include "webhook_endpoints/" to sweep any legacy pre-0025 outbound webhook
 	// signing secrets on merchant purge; ListDocuments returns (nil, nil) when absent.
-	for _, dir := range []string{pspDir, custodianDir, "webhook_endpoints/"} {
+	for _, dir := range []string{pspDir, custodianDir, taxProviderDir, "webhook_endpoints/"} {
 		names, err := v.kv.ListDocuments(ctx, base+dir)
 		if err != nil {
 			return unavailable(err)
@@ -292,13 +320,15 @@ var (
 	}
 )
 
-// flatDocument are the keys a PSP or custodian document takes.
+// flatDocument are the keys a PSP, custodian, or tax provider document takes.
 func flatDocument(t reflect.Type, object map[string]any) ([]string, bool) {
 	switch t {
 	case reflect.TypeFor[PSP]():
 		return config.PSPKeys(object)
 	case reflect.TypeFor[Custodian]():
 		return config.CustodianKeys(object)
+	case reflect.TypeFor[TaxProvider]():
+		return config.TaxProviderKeys(object)
 	}
 	return nil, false
 }

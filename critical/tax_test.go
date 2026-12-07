@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -20,9 +21,12 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	internalconfig "github.com/open-rails/openrails/internal/config"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/tax"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -32,14 +36,30 @@ type mockExternalTaxCalculator struct {
 	calcCalls    atomic.Int32
 	commitCalls  atomic.Int32
 	reverseCalls atomic.Int32
+	lastCalc     billing.TaxCalculationRequest
 	lastCommit   billing.TaxCommitRequest
 	reversals    []billing.TaxReversalRequest
 	ratePPM      int
+	displayName  string
+	providerKey  string
+	calcFn       func(ctx context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error)
 	onCalc       func(ctx context.Context, req billing.TaxCalculationRequest) error
+}
+
+func formatCentsDecimal(cents int64) catalog.Decimal {
+	neg := ""
+	if cents < 0 {
+		neg = "-"
+		cents = -cents
+	}
+	return catalog.Decimal(fmt.Sprintf("%s%d.%02d", neg, cents/100, cents%100))
 }
 
 func (m *mockExternalTaxCalculator) Calculate(ctx context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
 	m.calcCalls.Add(1)
+	m.mu.Lock()
+	m.lastCalc = req
+	m.mu.Unlock()
 	if m.onCalc != nil {
 		if err := m.onCalc(ctx, req); err != nil {
 			return billing.TaxCalculationResult{}, err
@@ -48,12 +68,19 @@ func (m *mockExternalTaxCalculator) Calculate(ctx context.Context, req billing.T
 	if m.failCalc.Load() {
 		return billing.TaxCalculationResult{}, errors.New("tax provider unreachable")
 	}
+	if m.calcFn != nil {
+		return m.calcFn(ctx, req)
+	}
 	rate := m.ratePPM
 	if rate == 0 {
 		rate = 100_000 // 10%
 	}
+	displayName := m.displayName
+	if displayName == "" {
+		displayName = "External Sales Tax"
+	}
 	lines := make([]billing.TaxCalculatedLine, 0, len(req.Lines))
-	var totalTax string = "0"
+	var totalTaxCents int64
 	for _, l := range req.Lines {
 		if req.TaxExempt == billing.TaxExemptExempt || req.TaxExempt == billing.TaxExemptReverse {
 			pos := l.Position
@@ -63,7 +90,7 @@ func (m *mockExternalTaxCalculator) Calculate(ctx context.Context, req billing.T
 			}
 			lines = append(lines, billing.TaxCalculatedLine{
 				LinePosition:     &pos,
-				DisplayName:      "External Sales Tax",
+				DisplayName:      displayName,
 				Jurisdiction:     "US-NY",
 				TaxType:          billing.TaxTypeSalesTax,
 				RatePPM:          0,
@@ -75,36 +102,30 @@ func (m *mockExternalTaxCalculator) Calculate(ctx context.Context, req billing.T
 			})
 			continue
 		}
-		// Simple 10% calculation in USD major decimals for test verification.
-		var taxAmt catalog.Decimal
-		switch string(l.Amount) {
-		case "100":
-			taxAmt = "10"
-		case "80":
-			taxAmt = "8"
-		case "50":
-			taxAmt = "5"
-		default:
-			taxAmt = "1"
+		amtCents, err := moneyutil.DecimalToRailMinor(string(req.Currency), string(l.Amount))
+		if err != nil {
+			return billing.TaxCalculationResult{}, err
 		}
-		totalTax = string(taxAmt)
+		taxCents := (int64(amtCents)*int64(rate) + 500_000) / 1_000_000
+		totalTaxCents += taxCents
 		pos := l.Position
 		lines = append(lines, billing.TaxCalculatedLine{
 			LinePosition:     &pos,
-			DisplayName:      "External Sales Tax",
+			DisplayName:      displayName,
 			Jurisdiction:     "US-NY",
 			TaxType:          billing.TaxTypeSalesTax,
 			RatePPM:          rate,
 			Inclusive:        false,
 			TaxableAmount:    l.Amount,
-			TaxAmount:        taxAmt,
+			TaxAmount:        formatCentsDecimal(taxCents),
 			TaxabilityReason: billing.TaxabilityStandard,
 			ProviderRef:      "ext_line_" + l.PriceID.String(),
 		})
 	}
 	return billing.TaxCalculationResult{
 		CalculationID:      "ext_calc_" + uuid.NewString()[:8],
-		TaxAmount:          catalog.Decimal(totalTax),
+		ProviderKey:        m.providerKey,
+		TaxAmount:          formatCentsDecimal(totalTaxCents),
 		TaxInclusiveAmount: "0",
 		Lines:              lines,
 	}, nil
@@ -170,84 +191,86 @@ func TestTax(t *testing.T) {
 		require.Empty(t, inv.TaxLines)
 	})
 
-	t.Run("OR-J08-S131/manual-tax-rate-crud-specificity-draft-address-and-exemptions", func(t *testing.T) {
+	t.Run("OR-J08-S131/tax-provider-config-draft-address-require-address-and-exemptions", func(t *testing.T) {
+		// Owner decision (2026-12-06): built-in manual tax rates were retired;
+		// preserve draft-address, require_address, jurisdiction resolution, and
+		// exemption/reverse-charge invariants via external TaxCalculator and
+		// verify loud refusal of retired tax.mode = "manual".
+		calc := &mockExternalTaxCalculator{
+			calcFn: func(_ context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
+				ratePPM := 50_000
+				display := "US Base Tax"
+				jurisdiction := "US"
+				if req.Address != nil && req.Address.Country == "US" && req.Address.State == "NY" {
+					if len(req.Address.PostalCode) >= 3 && req.Address.PostalCode[:3] == "100" {
+						ratePPM = 88_750
+						display = "New York City Sales Tax"
+						jurisdiction = "US-NY-NYC"
+					} else {
+						ratePPM = 80_000
+						display = "NY State Sales Tax"
+						jurisdiction = "US-NY"
+					}
+				}
+				var (
+					lines         []billing.TaxCalculatedLine
+					totalTaxCents int64
+				)
+				for _, l := range req.Lines {
+					pos := l.Position
+					if req.TaxExempt == billing.TaxExemptExempt || req.TaxExempt == billing.TaxExemptReverse {
+						reason := billing.TaxabilityExempt
+						if req.TaxExempt == billing.TaxExemptReverse {
+							reason = billing.TaxabilityReverseCharge
+						}
+						lines = append(lines, billing.TaxCalculatedLine{
+							LinePosition:     &pos,
+							DisplayName:      display,
+							Jurisdiction:     jurisdiction,
+							TaxType:          billing.TaxTypeSalesTax,
+							RatePPM:          0,
+							TaxableAmount:    l.Amount,
+							TaxAmount:        "0",
+							TaxabilityReason: reason,
+						})
+						continue
+					}
+					amtCents, err := moneyutil.DecimalToRailMinor(string(req.Currency), string(l.Amount))
+					if err != nil {
+						return billing.TaxCalculationResult{}, err
+					}
+					taxCents := (int64(amtCents)*int64(ratePPM) + 500_000) / 1_000_000
+					totalTaxCents += taxCents
+					lines = append(lines, billing.TaxCalculatedLine{
+						LinePosition:     &pos,
+						DisplayName:      display,
+						Jurisdiction:     jurisdiction,
+						TaxType:          billing.TaxTypeSalesTax,
+						RatePPM:          ratePPM,
+						TaxableAmount:    l.Amount,
+						TaxAmount:        formatCentsDecimal(taxCents),
+						TaxabilityReason: billing.TaxabilityStandard,
+					})
+				}
+				return billing.TaxCalculationResult{
+					CalculationID:      "ext_s131_" + uuid.NewString()[:8],
+					ProviderKey:        "embedded-stub",
+					TaxAmount:          formatCentsDecimal(totalTaxCents),
+					TaxInclusiveAmount: "0",
+					Lines:              lines,
+				}, nil
+			},
+		}
 		a, p := newPaymentWorld(t, func(w *world) {
 			w.cfg.Merchants[0].Tax = &billing.TaxSettings{
-				Mode:           billing.TaxModeManual,
+				Mode:           billing.TaxModeExternal,
 				RequireAddress: true,
 			}
+			w.deps.TaxCalculator = calc
 		})
-		_, price := publicSale(t, a, "tax-manual-item", amount("100 USD"), nil)
+		_, price := publicSale(t, a, "tax-ext-s131-item", amount("100 USD"), nil)
 		aliceID, err := billing.ParseCustomerID(a.alice.ID)
 		require.NoError(t, err)
-
-		// Create country-wide (5%), state NY (8%), and postal prefix 100 (8.875%) rates.
-		usRate, err := a.alphaRemote.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-			DisplayName:  "US Base Tax",
-			Jurisdiction: ptr("US"),
-			Country:      "us",
-			TaxType:      billing.TaxTypeSalesTax,
-			RatePPM:      50_000,
-		})
-		require.NoError(t, err)
-		require.Equal(t, "US", usRate.Country)
-		require.Equal(t, 50_000, usRate.RatePPM)
-		require.True(t, usRate.Active)
-
-		nyRate, err := a.alphaRemote.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-			DisplayName:  "NY State Sales Tax",
-			Jurisdiction: ptr("US-NY"),
-			Country:      "US",
-			State:        ptr("ny"),
-			TaxType:      billing.TaxTypeSalesTax,
-			RatePPM:      80_000,
-		})
-		require.NoError(t, err)
-		require.Equal(t, ptr("NY"), nyRate.State)
-
-		nycRate, err := a.alphaRemote.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-			DisplayName:      "NYC Sales Tax",
-			Jurisdiction:     ptr("US-NY-NYC"),
-			Country:          "US",
-			State:            ptr("NY"),
-			PostalCodePrefix: ptr("100"),
-			TaxType:          billing.TaxTypeSalesTax,
-			RatePPM:          88_750,
-		})
-		require.NoError(t, err)
-		require.Equal(t, ptr("100"), nycRate.PostalCodePrefix)
-
-		// Duplicate active scope must fail with 409 tax_rate_conflict.
-		_, err = a.alphaRemote.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-			DisplayName:      "Duplicate NYC",
-			Country:          "US",
-			State:            ptr("NY"),
-			PostalCodePrefix: ptr("100"),
-			TaxType:          billing.TaxTypeSalesTax,
-			RatePPM:          90_000,
-		})
-		require.Error(t, err)
-		code, ok := billing.ErrorCodeFrom(err)
-		require.True(t, ok)
-		require.Equal(t, billing.CodeTaxRateConflict, code)
-
-		// Get, List, and Update display_name.
-		got, err := a.alphaRemote.TaxRates().Get(t.Context(), nycRate.ID)
-		require.NoError(t, err)
-		require.Equal(t, nycRate.ID, got.ID)
-
-		var listed []billing.TaxRate
-		for r, err := range a.alphaRemote.TaxRates().List(t.Context(), billing.TaxRateListParams{Country: "US", Active: ptr(true)}) {
-			require.NoError(t, err)
-			listed = append(listed, r)
-		}
-		require.Len(t, listed, 3)
-
-		renamed, err := a.alphaRemote.TaxRates().Update(t.Context(), nycRate.ID, billing.UpdateTaxRateParams{
-			DisplayName: ptr("New York City Sales Tax"),
-		})
-		require.NoError(t, err)
-		require.Equal(t, "New York City Sales Tax", renamed.DisplayName)
 
 		// RequireAddress=true refuses preview without an address.
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", a.aliceToken, billing.PreviewMyCheckoutSessionParams{
@@ -256,14 +279,14 @@ func TestTax(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), string(billing.CodeTaxAddressRequired))
 
-		// Specificity resolution: NYC postal 10001 -> 8.875% ($8.88), Albany 12207 -> 8% ($8), Beverly Hills 90210 -> 5% ($5).
+		// Jurisdiction resolution: NYC postal 10001 -> 8.875% ($8.88), Albany 12207 -> 8% ($8), Beverly Hills 90210 -> 5% ($5).
 		for _, tc := range []struct {
 			name     string
 			addr     billing.TaxAddress
 			wantTax  catalog.Decimal
 			wantRate int
 		}{
-			{"postal-prefix", billing.TaxAddress{Country: "US", State: "NY", PostalCode: "10001"}, decUSD(8_880_000), 88_750},
+			{"postal-prefix", billing.TaxAddress{Country: "US", State: "NY", PostalCode: "10001", Line1: "350 5th Ave", Line2: "Suite 400"}, decUSD(8_880_000), 88_750},
 			{"state", billing.TaxAddress{Country: "US", State: "NY", PostalCode: "12207"}, decUSD(8_000_000), 80_000},
 			{"country", billing.TaxAddress{Country: "US", State: "CA", PostalCode: "90210"}, decUSD(5_000_000), 50_000},
 		} {
@@ -277,6 +300,15 @@ func TestTax(t *testing.T) {
 			require.Equal(t, tc.wantTax, prev.TaxAmount, tc.name)
 			require.Len(t, prev.TaxLines, 1, tc.name)
 			require.Equal(t, tc.wantRate, prev.TaxLines[0].RatePPM, tc.name)
+			if tc.name == "postal-prefix" {
+				calc.mu.Lock()
+				require.NotNil(t, calc.lastCalc.Address)
+				require.Equal(t, "Suite 400", calc.lastCalc.Address.Line2)
+				require.False(t, calc.lastCalc.CalculatedAt.IsZero())
+				require.Len(t, calc.lastCalc.Lines, 1)
+				require.Equal(t, "tax-ext-s131-item", calc.lastCalc.Lines[0].ProductKey)
+				calc.mu.Unlock()
+			}
 		}
 
 		// Give customer a default address first so draft view can render, then override via draft tax-address endpoint!
@@ -348,22 +380,69 @@ func TestTax(t *testing.T) {
 	})
 
 	t.Run("OR-J08-S132/exclusive-vs-inclusive-discount-before-tax-and-draft-invoice-finalization", func(t *testing.T) {
+		// Owner decision (2026-12-06): built-in manual tax rates were retired;
+		// preserve exclusive 10% US + inclusive 20% DE VAT discount-before-tax
+		// and draft-finalization invariants via external TaxCalculator.
+		calc := &mockExternalTaxCalculator{
+			calcFn: func(_ context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
+				var (
+					lines         []billing.TaxCalculatedLine
+					totalExcl     int64
+					totalIncl     int64
+					isDEInclusive = req.Address != nil && req.Address.Country == "DE"
+				)
+				for _, l := range req.Lines {
+					pos := l.Position
+					amtCentsMinor, err := moneyutil.DecimalToRailMinor(string(req.Currency), string(l.Amount))
+					if err != nil {
+						return billing.TaxCalculationResult{}, err
+					}
+					amtCents := int64(amtCentsMinor)
+					if isDEInclusive {
+						inclTax := (amtCents*200_000 + 600_000) / 1_200_000
+						totalIncl += inclTax
+						lines = append(lines, billing.TaxCalculatedLine{
+							LinePosition:     &pos,
+							DisplayName:      "DE 20% VAT",
+							Jurisdiction:     "DE",
+							TaxType:          billing.TaxTypeVAT,
+							RatePPM:          200_000,
+							Inclusive:        true,
+							TaxableAmount:    formatCentsDecimal(amtCents - inclTax),
+							TaxAmount:        formatCentsDecimal(inclTax),
+							TaxabilityReason: billing.TaxabilityStandard,
+						})
+					} else {
+						exclTax := (amtCents*100_000 + 500_000) / 1_000_000
+						totalExcl += exclTax
+						lines = append(lines, billing.TaxCalculatedLine{
+							LinePosition:     &pos,
+							DisplayName:      "US 10% Sales Tax",
+							Jurisdiction:     "US",
+							TaxType:          billing.TaxTypeSalesTax,
+							RatePPM:          100_000,
+							Inclusive:        false,
+							TaxableAmount:    l.Amount,
+							TaxAmount:        formatCentsDecimal(exclTax),
+							TaxabilityReason: billing.TaxabilityStandard,
+						})
+					}
+				}
+				return billing.TaxCalculationResult{
+					CalculationID:      "ext_s132_" + uuid.NewString()[:8],
+					TaxAmount:          formatCentsDecimal(totalExcl),
+					TaxInclusiveAmount: formatCentsDecimal(totalIncl),
+					Lines:              lines,
+				}, nil
+			},
+		}
 		a, p := newPaymentWorld(t, func(w *world) {
-			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeManual}
+			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeExternal}
+			w.deps.TaxCalculator = calc
 		})
 		_, usdPrice := publicSale(t, a, "tax-comp-usd", amount("100 USD"), nil)
 		_, eurPrice := publicSale(t, a, "tax-comp-eur", amount("120 EUR"), nil)
 		aliceID, err := billing.ParseCustomerID(a.alice.ID)
-		require.NoError(t, err)
-
-		// Exclusive 10% US sales tax + Inclusive 20% DE VAT.
-		_, err = a.alphaRemote.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-			DisplayName: "US 10% Sales Tax", Country: "US", TaxType: billing.TaxTypeSalesTax, RatePPM: 100_000, Inclusive: false,
-		})
-		require.NoError(t, err)
-		_, err = a.alphaRemote.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-			DisplayName: "DE 20% VAT", Country: "DE", TaxType: billing.TaxTypeVAT, RatePPM: 200_000, Inclusive: true,
-		})
 		require.NoError(t, err)
 
 		// 20% discount promo code.
@@ -450,15 +529,14 @@ func TestTax(t *testing.T) {
 	})
 
 	t.Run("OR-J08-S133/renewal-tax-calculation-on-engine-subscription", func(t *testing.T) {
+		// Owner decision (2026-12-06): built-in manual tax rates were retired;
+		// preserve NY 8.875% renewal tax invariant via external TaxCalculator.
+		calc := &mockExternalTaxCalculator{ratePPM: 88_750, displayName: "NY Renewal Tax"}
 		a, provider := newPaymentWorld(t, func(w *world) {
-			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeManual}
+			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeExternal}
+			w.deps.TaxCalculator = calc
 		})
 		aliceID, err := billing.ParseCustomerID(a.alice.ID)
-		require.NoError(t, err)
-
-		_, err = a.alphaRemote.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-			DisplayName: "NY Renewal Tax", Country: "US", State: ptr("NY"), TaxType: billing.TaxTypeSalesTax, RatePPM: 88_750,
-		})
 		require.NoError(t, err)
 
 		_, err = a.alphaRemote.Customers().Update(t.Context(), aliceID, billing.UpdateCustomerParams{
@@ -525,16 +603,16 @@ func TestTax(t *testing.T) {
 	})
 
 	t.Run("OR-J08-S134/pro-rata-tax-reversals-credit-notes-and-refunds-zero-penny-drift", func(t *testing.T) {
+		// Owner decision (2026-12-06): built-in manual tax rates were retired;
+		// preserve exact 8.875% pro-rata credit-note & refund zero-penny-drift
+		// invariants via external TaxCalculator.
+		calc := &mockExternalTaxCalculator{ratePPM: 88_750, displayName: "NY 8.875%"}
 		a, p := newPaymentWorld(t, func(w *world) {
-			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeManual}
+			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeExternal}
+			w.deps.TaxCalculator = calc
 		})
 		_, priceA := publicSale(t, a, "tax-rev-cn-item", amount("100 USD"), nil)
 		_, priceB := publicSale(t, a, "tax-rev-ref-item", amount("100 USD"), nil)
-
-		_, err := a.alphaRemote.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-			DisplayName: "NY 8.875%", Country: "US", State: ptr("NY"), TaxType: billing.TaxTypeSalesTax, RatePPM: 88_750,
-		})
-		require.NoError(t, err)
 
 		// Part A: 3 partial credit notes across a $100 + $8.88 = $108.88 invoice -> exact $8.88 tax sum, 0 penny drift.
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
@@ -746,17 +824,17 @@ func TestTax(t *testing.T) {
 		require.Equal(t, decUSD(50_000_000), zeroPrev.Total)
 	})
 
-	t.Run("OR-J08-S136/merchant-archive-roundtrip-with-tax-rates-and-invoice-tax-lines", func(t *testing.T) {
+	t.Run("OR-J08-S136/merchant-archive-roundtrip-with-invoice-tax-lines-and-metadata", func(t *testing.T) {
+		// Owner decision (2026-12-06): built-in manual tax rates were retired;
+		// preserve merchant archive roundtrip of invoice_tax_lines, tax metadata,
+		// and customer tax metadata via external TaxCalculator.
+		calc := &mockExternalTaxCalculator{ratePPM: 88_750, displayName: "NY Archive Tax", providerKey: "archive-tax"}
 		a, p := newPaymentWorld(t, func(w *world) {
-			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeManual}
+			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeExternal}
+			w.deps.TaxCalculator = calc
 		})
 		_, price := publicSale(t, a, "tax-archive-item", amount("100 USD"), nil)
 		aliceID, err := billing.ParseCustomerID(a.alice.ID)
-		require.NoError(t, err)
-
-		rate, err := a.alphaRemote.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-			DisplayName: "NY Archive Tax", Jurisdiction: ptr("US-NY"), Country: "US", State: ptr("NY"), TaxType: billing.TaxTypeSalesTax, RatePPM: 88_750,
-		})
 		require.NoError(t, err)
 
 		_, err = a.alphaRemote.Customers().Update(t.Context(), aliceID, billing.UpdateCustomerParams{
@@ -794,12 +872,7 @@ func TestTax(t *testing.T) {
 		_, err = importArchive(t.Context(), restoredClient, bytes.NewReader(archive))
 		require.NoError(t, err)
 
-		// Verify restored tax rate, invoice tax lines, and customer tax metadata.
-		gotRate, err := restoredClient.TaxRates().Get(t.Context(), rate.ID)
-		require.NoError(t, err)
-		require.Equal(t, "NY Archive Tax", gotRate.DisplayName)
-		require.Equal(t, 88_750, gotRate.RatePPM)
-
+		// Verify restored invoice tax lines and customer tax metadata.
 		gotInv, err := restoredClient.Invoices().Get(t.Context(), invID)
 		require.NoError(t, err)
 		require.Equal(t, decUSD(8_880_000), gotInv.TaxAmount)
@@ -984,14 +1057,110 @@ func TestTax(t *testing.T) {
 		calc.mu.Lock()
 		require.Len(t, calc.reversals, 1)
 		require.Equal(t, "invoice_void", calc.reversals[0].Reason)
+		require.True(t, calc.reversals[0].IsVoid)
+		require.True(t, calc.reversals[0].IsFull)
 		require.Equal(t, decUSD(10_000_000), calc.reversals[0].TaxAmount)
+		require.NotEmpty(t, calc.reversals[0].Lines)
+		require.False(t, calc.reversals[0].OriginalInvoiceDate.IsZero())
+		require.Equal(t, decUSD(100_000_000), calc.reversals[0].Subtotal)
+		require.Equal(t, decUSD(110_000_000), calc.reversals[0].OriginalTotal)
+		require.Equal(t, decUSD(10_000_000), calc.reversals[0].OriginalTaxAmount)
+		require.NotEmpty(t, calc.reversals[0].InvoiceNumber)
+		require.NotNil(t, calc.reversals[0].Address)
 		calc.mu.Unlock()
 		require.GreaterOrEqual(t, calcLockChecked.Load(), int32(3), "B1 lock-free external Calculate check must have executed across create/finalize flows")
 	})
 
 	t.Run("OR-J08-S138/hardening-inclusive-reversals-stacked-rates-erasure-and-renewal-address-fallback", func(t *testing.T) {
+		// Owner decision (2026-12-06): built-in manual tax rates were retired;
+		// preserve stacked CA-BC inclusive lines, 3 partial inclusive GB CNs,
+		// mixed CN+refund+CN, M11 renewal address fallback, and H6 GDPR erasure
+		// invariants via external TaxCalculator.
+		calc := &mockExternalTaxCalculator{
+			calcFn: func(_ context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
+				var (
+					lines     []billing.TaxCalculatedLine
+					totalExcl int64
+					totalIncl int64
+				)
+				for _, l := range req.Lines {
+					pos := l.Position
+					amtCentsMinor, err := moneyutil.DecimalToRailMinor(string(req.Currency), string(l.Amount))
+					if err != nil {
+						return billing.TaxCalculationResult{}, err
+					}
+					amtCents := int64(amtCentsMinor)
+					switch {
+					case req.Address != nil && req.Address.Country == "CA" && req.Address.State == "BC":
+						gstCents := (amtCents*50_000 + 560_000) / 1_120_000
+						pstCents := (amtCents*70_000 + 560_000) / 1_120_000
+						totalIncl += gstCents + pstCents
+						taxable := formatCentsDecimal(amtCents - gstCents - pstCents)
+						lines = append(lines,
+							billing.TaxCalculatedLine{
+								LinePosition:     &pos,
+								DisplayName:      "BC GST 5%",
+								Jurisdiction:     "CA-BC",
+								TaxType:          billing.TaxTypeGST,
+								RatePPM:          50_000,
+								Inclusive:        true,
+								TaxableAmount:    taxable,
+								TaxAmount:        formatCentsDecimal(gstCents),
+								TaxabilityReason: billing.TaxabilityStandard,
+							},
+							billing.TaxCalculatedLine{
+								LinePosition:     &pos,
+								DisplayName:      "BC PST 7%",
+								Jurisdiction:     "CA-BC",
+								TaxType:          billing.TaxTypePST,
+								RatePPM:          70_000,
+								Inclusive:        true,
+								TaxableAmount:    taxable,
+								TaxAmount:        formatCentsDecimal(pstCents),
+								TaxabilityReason: billing.TaxabilityStandard,
+							},
+						)
+					case req.Address != nil && req.Address.Country == "GB":
+						vatCents := (amtCents*200_000 + 600_000) / 1_200_000
+						totalIncl += vatCents
+						lines = append(lines, billing.TaxCalculatedLine{
+							LinePosition:     &pos,
+							DisplayName:      "UK VAT 20%",
+							Jurisdiction:     "GB",
+							TaxType:          billing.TaxTypeVAT,
+							RatePPM:          200_000,
+							Inclusive:        true,
+							TaxableAmount:    formatCentsDecimal(amtCents - vatCents),
+							TaxAmount:        formatCentsDecimal(vatCents),
+							TaxabilityReason: billing.TaxabilityStandard,
+						})
+					case req.Address != nil && req.Address.Country == "US" && req.Address.State == "NY":
+						taxCents := (amtCents*88_750 + 500_000) / 1_000_000
+						totalExcl += taxCents
+						lines = append(lines, billing.TaxCalculatedLine{
+							LinePosition:     &pos,
+							DisplayName:      "NY 8.875%",
+							Jurisdiction:     "US-NY",
+							TaxType:          billing.TaxTypeSalesTax,
+							RatePPM:          88_750,
+							Inclusive:        false,
+							TaxableAmount:    l.Amount,
+							TaxAmount:        formatCentsDecimal(taxCents),
+							TaxabilityReason: billing.TaxabilityStandard,
+						})
+					}
+				}
+				return billing.TaxCalculationResult{
+					CalculationID:      "ext_s138_" + uuid.NewString()[:8],
+					TaxAmount:          formatCentsDecimal(totalExcl),
+					TaxInclusiveAmount: formatCentsDecimal(totalIncl),
+					Lines:              lines,
+				}, nil
+			},
+		}
 		a, p := newPaymentWorld(t, func(w *world) {
-			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeManual}
+			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeExternal}
+			w.deps.TaxCalculator = calc
 		})
 		_, price112 := publicSale(t, a, "tax-stack-112", amount("112 USD"), nil)
 		_, price100A := publicSale(t, a, "tax-incl-cn-100", amount("100 USD"), nil)
@@ -1005,25 +1174,6 @@ func TestTax(t *testing.T) {
 			FixedPriceTerms: &billing.FixedPriceTerms{
 				UnitAmount: decUSD(100_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24),
 			},
-		})
-		require.NoError(t, err)
-
-		// H3: Stacked 5% GST + 7% PST inclusive on $112.00 -> $5.00 + $7.00 = $12.00.
-		_, err = a.alphaRemote.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-			DisplayName: "BC GST 5%", Country: "CA", State: ptr("BC"), TaxType: billing.TaxTypeGST, RatePPM: 50_000, Inclusive: true,
-		})
-		require.NoError(t, err)
-		_, err = a.alphaRemote.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-			DisplayName: "BC PST 7%", Country: "CA", State: ptr("BC"), TaxType: billing.TaxTypePST, RatePPM: 70_000, Inclusive: true,
-		})
-		require.NoError(t, err)
-		// 20% inclusive VAT for GB (for B2) and 8.875% exclusive NY sales tax (for M11).
-		_, err = a.alphaRemote.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-			DisplayName: "UK VAT 20%", Country: "GB", TaxType: billing.TaxTypeVAT, RatePPM: 200_000, Inclusive: true,
-		})
-		require.NoError(t, err)
-		_, err = a.alphaRemote.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-			DisplayName: "NY 8.875%", Country: "US", State: ptr("NY"), TaxType: billing.TaxTypeSalesTax, RatePPM: 88_750,
 		})
 		require.NoError(t, err)
 
@@ -1189,4 +1339,229 @@ func TestTax(t *testing.T) {
 			a.alpha.MerchantID().UUID(), invA.ID.UUID()).Scan(&invTaxLineCount))
 		require.Equal(t, 1, invTaxLineCount, "immutable invoice_tax_lines must remain intact after customer erasure")
 	})
+
+	t.Run("OR-J08-S139/vault-tax-providers-loud-retirement-contract-fields-and-sol-valuation", func(t *testing.T) {
+		// Part A: Vault-backed merchant config: loud refusal of tax.mode = "manual"
+		// across YAML and PATCH /v1/configuration, retired "tax_rates" key refusal,
+		// and per-merchant Vault-backed GET/PUT /v1/tax-providers/{key}.
+		va, _ := newPSPWorld(t)
+
+		// 1. Loud refusal of retired tax.mode = "manual" in YAML declaration, PATCH /v1/configuration, and retired "tax_rates" key.
+		_, _, err := internalconfig.ParseMerchantDocument([]byte("slug: retired-tax\ntax:\n  mode: manual\n"))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "retired")
+		_, _, err = internalconfig.ParseMerchantDocument([]byte("slug: retired-rates\ntax_rates: []\n"))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "retired")
+		status, raw := va.request(t, http.MethodPatch, "/v1/configuration", va.alphaKey.Secret, map[string]any{
+			"tax": map[string]any{"mode": "manual"},
+		}, nil)
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), "retired")
+
+		// Enable external tax mode in Vault via PATCH /v1/configuration.
+		status, raw = va.request(t, http.MethodPatch, "/v1/configuration", va.alphaKey.Secret, map[string]any{
+			"tax": map[string]any{
+				"mode":              "external",
+				"default_behavior":  "exclusive",
+				"fallback_on_error": "fail_closed",
+			},
+		}, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+
+		// 2. Per-merchant Vault-backed tax_providers CRUD: create, list, write-only secret redaction, CAS, single-active conflict, archive.
+		created, err := va.alphaRemote.TaxProviders().Set(t.Context(), "primary", billing.SetTaxProviderParams{
+			Kind:        billing.TaxProviderHTTP,
+			Environment: billing.EnvironmentTest,
+			Settings:    map[string]any{"endpoint_url": "https://tax.example.test"},
+			Credentials: map[string]string{"api_key": "sk_super_secret_tax_key"},
+			Active:      ptr(true),
+		})
+		require.NoError(t, err)
+		require.Equal(t, "primary", created.Key)
+		require.Equal(t, billing.TaxProviderHTTP, created.Kind)
+		require.Equal(t, "https://tax.example.test", created.Settings["endpoint_url"])
+		require.True(t, created.Active)
+		require.False(t, created.Archived)
+		require.True(t, created.Credentials["api_key"].Configured)
+		require.Equal(t, int64(1), created.Revision)
+
+		// Verify raw HTTP response never echoes the secret API key.
+		status, raw = va.request(t, http.MethodGet, "/v1/tax-providers", va.alphaKey.Secret, nil, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NotContains(t, string(raw), "sk_super_secret_tax_key")
+
+		listed, err := va.alphaRemote.TaxProviders().List(t.Context())
+		require.NoError(t, err)
+		require.Len(t, listed, 1)
+		require.Equal(t, "primary", listed[0].Key)
+		require.True(t, listed[0].Credentials["api_key"].Configured)
+
+		// Second active provider must fail cleanly (single active per merchant).
+		_, err = va.alphaRemote.TaxProviders().Set(t.Context(), "secondary", billing.SetTaxProviderParams{
+			Kind:        billing.TaxProviderHTTP,
+			Environment: billing.EnvironmentTest,
+			Settings:    map[string]any{"endpoint_url": "https://tax2.example.test"},
+			Credentials: map[string]string{"api_key": "sk_second"},
+			Active:      ptr(true),
+		})
+		require.Error(t, err)
+
+		// Stale expected_revision must fail with CAS conflict.
+		_, err = va.alphaRemote.TaxProviders().Set(t.Context(), "primary", billing.SetTaxProviderParams{
+			ExpectedRevision: 99,
+			Kind:             billing.TaxProviderHTTP,
+			Environment:      billing.EnvironmentTest,
+			Active:           ptr(false),
+		})
+		require.Error(t, err)
+
+		// Archive primary with matching expected_revision (preserves secret + config for historical Commit/Reverse).
+		archived, err := va.alphaRemote.TaxProviders().Set(t.Context(), "primary", billing.SetTaxProviderParams{
+			ExpectedRevision: created.Revision,
+			Kind:             billing.TaxProviderHTTP,
+			Environment:      billing.EnvironmentTest,
+			Active:           ptr(false),
+			Archived:         ptr(true),
+		})
+		require.NoError(t, err)
+		require.False(t, archived.Active)
+		require.True(t, archived.Archived)
+		require.True(t, archived.Credentials["api_key"].Configured, "archiving without rotating api_key must preserve stored secret")
+		require.Equal(t, int64(2), archived.Revision)
+
+		// Part B: Payment world verifying closed billing.TaxCalculator contract fields
+		// across Calculate -> Commit -> Reverse and SOL -> USD valuation bridge.
+		calc := &mockExternalTaxCalculator{ratePPM: 100_000, providerKey: "stub-tax-v1"}
+		a, p := newPaymentWorld(t, func(w *world) {
+			w.cfg.Merchants[0].Tax = &billing.TaxSettings{
+				Mode:            billing.TaxModeExternal,
+				DefaultBehavior: billing.TaxBehaviorExclusive,
+				FallbackOnError: billing.TaxFallbackFailClosed,
+			}
+			w.deps.TaxCalculator = calc
+		})
+
+		// 3. Verify closed billing.TaxCalculator contract fields across Calculate -> Commit -> Reverse.
+		_ = startFleet(t, a.world)
+		_, usdPrice := publicSale(t, a, "contract-gap-item", amount("100 USD"), nil)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: usdPrice.ID}},
+			TaxAddress: &billing.TaxAddress{
+				Country:    "US",
+				State:      "NY",
+				PostalCode: "10001",
+				Line1:      "350 5th Ave",
+				Line2:      "Floor 20",
+			},
+			ExpectedTotal: ptr(decUSD(110_000_000)),
+			Payment:       ptr(newCard(p)),
+		}, map[string]string{"Idempotency-Key": "tax-s139-contract"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		sess := readCheckout(t, raw)
+		require.NotNil(t, sess.InvoiceID)
+		require.Equal(t, ptr("stub-tax-v1"), sess.TaxProviderKey)
+		require.Equal(t, ptr(billing.TaxBehaviorExclusive), sess.TaxBehavior)
+
+		eventually(t, func() bool {
+			return calc.commitCalls.Load() >= 1
+		}, 15*time.Second, 25*time.Millisecond, "tax_commit must run for s139 invoice")
+		calc.mu.Lock()
+		commitReq := calc.lastCommit
+		calc.mu.Unlock()
+		require.Equal(t, "stub-tax-v1", commitReq.ProviderKey)
+		require.Equal(t, billing.TaxBehaviorExclusive, commitReq.Behavior)
+		require.Len(t, commitReq.Lines, 1)
+		require.Equal(t, "contract-gap-item", commitReq.Lines[0].ProductKey)
+		require.NotNil(t, commitReq.Address)
+		require.Equal(t, "Floor 20", commitReq.Address.Line2)
+
+		// Full refund populates all new TaxReversalRequest fields.
+		_, err = a.alphaRemote.Payments().Refund(t.Context(), *sess.Payment.PaymentID, billing.RefundPaymentParams{
+			Full: true, Reason: "contract verification",
+		}, openrails.WithIdempotencyKey("tax-s139-refund"))
+		require.NoError(t, err)
+		eventually(t, func() bool {
+			return calc.reverseCalls.Load() >= 1
+		}, 15*time.Second, 25*time.Millisecond, "tax_reverse must run for s139 refund")
+		calc.mu.Lock()
+		require.NotEmpty(t, calc.reversals)
+		revReq := calc.reversals[len(calc.reversals)-1]
+		calc.mu.Unlock()
+		require.False(t, revReq.IsVoid)
+		require.True(t, revReq.IsFull)
+		require.Equal(t, "stub-tax-v1", revReq.ProviderKey)
+		require.Equal(t, billing.TaxBehaviorExclusive, revReq.Behavior)
+		require.False(t, revReq.OriginalInvoiceDate.IsZero())
+		require.Equal(t, decUSD(100_000_000), revReq.Subtotal)
+		require.Equal(t, decUSD(110_000_000), revReq.OriginalTotal)
+		require.Equal(t, decUSD(10_000_000), revReq.OriginalTaxAmount)
+		require.NotEmpty(t, revReq.InvoiceNumber)
+		require.NotNil(t, revReq.Address)
+		require.Equal(t, "Floor 20", revReq.Address.Line2)
+
+		// 4. Verify SOL -> USD valuation bridge stores frozen tax_valuation JSONB on invoice and commits in exact sale-time USD.
+		rt := internalengine.Graph(a.engine).Runtime
+		quotedAt := a.clock.Now().UTC()
+		rt.DB.SetTaxValuator(fixedSOLValuator{usd: 200.0, quotedAt: quotedAt})
+
+		aliceID, err := billing.ParseCustomerID(a.alice.ID)
+		require.NoError(t, err)
+		solProd, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{
+			Key: "sol-tax-item", DisplayName: "SOL Taxed Item", Ownership: catalog.OwnershipConsumable,
+		})
+		require.NoError(t, err)
+		solPrice, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{
+			ProductID: solProd.ID, Key: "sol-once", Currency: "SOL", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: "1"},
+		})
+		require.NoError(t, err)
+
+		// 1 SOL @ $200/SOL -> $200 USD taxable -> 10% tax = $20 USD -> 0.1 SOL tax -> total 1.1 SOL.
+		solInv, err := a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
+			CustomerID: aliceID,
+			Lines:      []billing.LineParams{{PriceID: solPrice.ID}},
+			TaxAddress: &billing.TaxAddress{Country: "US", State: "NY"},
+		}, openrails.WithIdempotencyKey("tax-s139-sol-inv"))
+		require.NoError(t, err)
+		require.Equal(t, catalog.Currency("SOL"), solInv.Currency)
+		require.Equal(t, catalog.Decimal("0.1"), solInv.TaxAmount)
+		require.Equal(t, catalog.Decimal("1.1"), solInv.Total)
+		require.NotNil(t, solInv.TaxValuation)
+		require.Equal(t, catalog.Currency("SOL"), solInv.TaxValuation.SourceCurrency)
+		require.Equal(t, catalog.Currency("USD"), solInv.TaxValuation.TargetCurrency)
+		require.Equal(t, catalog.Decimal("200"), solInv.TaxValuation.Rate)
+
+		// Wait for TaxCommitWorker to commit the SOL invoice in exact sale-time USD ($200 subtotal + $20 tax = $220 total).
+		prevCommits := calc.commitCalls.Load()
+		eventually(t, func() bool {
+			return calc.commitCalls.Load() > prevCommits
+		}, 15*time.Second, 25*time.Millisecond, "SOL invoice must commit in exact sale-time USD")
+		calc.mu.Lock()
+		solCommit := calc.lastCommit
+		calc.mu.Unlock()
+		require.Equal(t, solInv.ID, solCommit.InvoiceID)
+		require.Equal(t, catalog.Currency("USD"), solCommit.Currency)
+		require.Equal(t, catalog.Currency("SOL"), solCommit.SettlementCurrency)
+		require.Equal(t, decUSD(200_000_000), solCommit.Subtotal)
+		require.Equal(t, decUSD(20_000_000), solCommit.TaxAmount)
+		require.Equal(t, decUSD(220_000_000), solCommit.Total)
+	})
+}
+
+type fixedSOLValuator struct {
+	usd      float64
+	quotedAt time.Time
+}
+
+func (v fixedSOLValuator) QuoteUSD(_ context.Context, symbol string) (tax.ValuationQuote, error) {
+	at := v.quotedAt
+	return tax.ValuationQuote{
+		Symbol:        symbol,
+		USD:           v.usd,
+		Source:        "pyth",
+		FeedID:        "sol_usd_test_feed",
+		ConfidenceBPS: 5,
+		PublishedAt:   &at,
+	}, nil
 }

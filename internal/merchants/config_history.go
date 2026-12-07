@@ -329,6 +329,9 @@ func configObject(id billing.MerchantID, name string) (billing.LogObjectType, st
 	case merchantdocs.MessagesDoc:
 		return billing.LogObjectMessages, id.String()
 	}
+	if tpKey, ok := merchantdocs.ParseTaxProviderDoc(name); ok {
+		return billing.LogObjectTaxProvider, tpKey
+	}
 	psp, custodian := merchantdocs.ParseDoc(name)
 	if psp != "" {
 		return billing.LogObjectPSP, psp
@@ -347,6 +350,8 @@ func configDocumentName(objectType billing.LogObjectType, objectID string) (stri
 		return merchantdocs.PSPDoc(objectID), nil
 	case billing.LogObjectCustodian:
 		return merchantdocs.CustodianDoc(objectID), nil
+	case billing.LogObjectTaxProvider:
+		return merchantdocs.TaxProviderDoc(objectID), nil
 	}
 	return "", fmt.Errorf("merchants: %s is not a configuration document", objectType)
 }

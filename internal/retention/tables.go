@@ -91,7 +91,6 @@ var Tables = map[string]Table{
 	"merchant_document_sequences": {Class: State},
 	"credit_notes":                {Permanent, permanent},
 	"credit_note_lines":           {Permanent, permanent},
-	"tax_rates":                   {Permanent, permanent},
 	"shipping_rates":              {Permanent, permanent},
 	"invoice_tax_lines":           {Permanent, permanent},
 	"usage_event_corrections":     {Permanent, permanent},

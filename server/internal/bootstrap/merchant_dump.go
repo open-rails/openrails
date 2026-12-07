@@ -64,6 +64,19 @@ func dumpDeclaration(set merchantdocs.Set, slug string) billing.MerchantDocument
 		}
 		out.CardVaults[key] = billing.CardVaultDeclaration{Kind: billing.CardVaultKind(c.Kind), Environment: billing.Environment(c.Environment), AccountID: c.AccountID, Archived: c.Archived, Settings: maps.Clone(c.Settings)}
 	}
+	for _, key := range set.TaxProviderKeys() {
+		tp := set.TaxProviders[key].Value
+		if out.TaxProviders == nil {
+			out.TaxProviders = map[string]billing.TaxProviderDeclaration{}
+		}
+		out.TaxProviders[key] = billing.TaxProviderDeclaration{
+			Kind:        billing.TaxProviderKind(tp.Kind),
+			Environment: billing.Environment(tp.Environment),
+			Active:      tp.Active,
+			Archived:    tp.Archived,
+			Settings:    maps.Clone(tp.Settings),
+		}
+	}
 	for _, key := range set.PSPKeys() {
 		p := set.PSPs[key].Value
 		if out.PSPs == nil {

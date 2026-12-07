@@ -238,6 +238,8 @@ func RefusedDocuments(ignored []configdocument.Ignored) map[string]string {
 			doc = merchantdocs.PSPDoc(strings.ToLower(strings.TrimSpace(parts[1])))
 		case len(parts) == 3 && parts[0] == "custodians":
 			doc = merchantdocs.CustodianDoc(strings.ToLower(strings.TrimSpace(parts[1])))
+		case len(parts) == 3 && parts[0] == "tax_providers":
+			doc = merchantdocs.TaxProviderDoc(strings.ToLower(strings.TrimSpace(parts[1])))
 		case parts[0] == "messages":
 			doc = merchantdocs.MessagesDoc
 		}
@@ -258,7 +260,7 @@ func withoutRefused(mt billing.MerchantDocument, refused map[string]string) (bil
 	if len(out) == 0 {
 		return mt, map[string]string{}
 	}
-	mt.PSPs, mt.CardVaults = maps.Clone(mt.PSPs), maps.Clone(mt.CardVaults)
+	mt.PSPs, mt.CardVaults, mt.TaxProviders = maps.Clone(mt.PSPs), maps.Clone(mt.CardVaults), maps.Clone(mt.TaxProviders)
 	_, merchantRefused := out[merchantdocs.MerchantDoc]
 	for key := range mt.PSPs {
 		doc := merchantdocs.PSPDoc(strings.ToLower(strings.TrimSpace(key)))
@@ -276,6 +278,15 @@ func withoutRefused(mt billing.MerchantDocument, refused map[string]string) (bil
 				out[doc] = "the merchant document is not served"
 			}
 			delete(mt.CardVaults, key)
+		}
+	}
+	for key := range mt.TaxProviders {
+		doc := merchantdocs.TaxProviderDoc(strings.ToLower(strings.TrimSpace(key)))
+		if _, ok := out[doc]; ok || merchantRefused {
+			if !ok {
+				out[doc] = "the merchant document is not served"
+			}
+			delete(mt.TaxProviders, key)
 		}
 	}
 	if _, ok := out[merchantdocs.MessagesDoc]; ok {
@@ -409,7 +420,7 @@ func logIgnoredPreviousWebhookSecrets(ctx context.Context, logger *slog.Logger, 
 // custodian, which never serve without their merchant's settings.
 func ScopeDeclaration(cfg *billing.Config, mt billing.MerchantDocument) (billing.MerchantDocument, map[string]string) {
 	refused := map[string]string{}
-	mt.PSPs, mt.CardVaults = maps.Clone(mt.PSPs), maps.Clone(mt.CardVaults)
+	mt.PSPs, mt.CardVaults, mt.TaxProviders = maps.Clone(mt.PSPs), maps.Clone(mt.CardVaults), maps.Clone(mt.TaxProviders)
 	if mt.Messages != nil {
 		if err := messages.Check(*mt.Messages); err != nil {
 			refused[merchantdocs.MessagesDoc] = err.Error()
@@ -424,7 +435,10 @@ func ScopeDeclaration(cfg *billing.Config, mt billing.MerchantDocument) (billing
 		for key := range mt.CardVaults {
 			refused[merchantdocs.CustodianDoc(strings.ToLower(strings.TrimSpace(key)))] = "the merchant document is not served"
 		}
-		mt.PSPs, mt.CardVaults = nil, nil
+		for key := range mt.TaxProviders {
+			refused[merchantdocs.TaxProviderDoc(strings.ToLower(strings.TrimSpace(key)))] = "the merchant document is not served"
+		}
+		mt.PSPs, mt.CardVaults, mt.TaxProviders = nil, nil, nil
 		return mt, refused
 	}
 	for key, account := range mt.PSPs {

@@ -57,6 +57,13 @@ func Declared(id billing.MerchantID, m billing.MerchantDocument, loaded time.Tim
 			Archived: c.Archived, Settings: maps.Clone(c.Settings), Secrets: normalizedSecrets(c.Secrets),
 		}, UpdatedAt: loaded}
 	}
+	for key, tp := range m.TaxProviders {
+		key = strings.ToLower(strings.TrimSpace(key))
+		set.TaxProviders[key] = Doc[TaxProvider]{Value: TaxProvider{
+			Kind: strings.ToLower(strings.TrimSpace(string(tp.Kind))), Environment: DeclaredCustodianEnvironment(string(tp.Environment)),
+			Active: tp.Active, Archived: tp.Archived, Settings: maps.Clone(tp.Settings), Secrets: normalizedSecrets(tp.Secrets),
+		}, UpdatedAt: loaded}
+	}
 	return set
 }
 

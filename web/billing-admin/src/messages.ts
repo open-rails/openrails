@@ -1861,9 +1861,34 @@ export const billingAdminMessages = {
   General: "General",
   Tax: "Tax",
   "Merchant tax settings": "Merchant tax settings",
-  "Manual tax rates": "Manual tax rates",
-  "Create tax rate": "Create tax rate",
-  "Edit tax rate": "Edit tax rate",
+  "External tax providers": "External tax providers",
+  "Add tax provider": "Add tax provider",
+  "Edit tax provider": "Edit tax provider",
+  "External provider": "External provider",
+  "Per-merchant external tax providers stored in Vault. At most one non-archived provider may be active; archived keys remain available for historical commit and reversal jobs.":
+    "Per-merchant external tax providers stored in Vault. At most one non-archived provider may be active; archived keys remain available for historical commit and reversal jobs.",
+  "Configure an external tax remittance provider (such as Anrok, Sphere, Numeral, or Avalara AvaTax) and enable External provider mode above to calculate, commit, and reverse tax.":
+    "Configure an external tax remittance provider (such as Anrok, Sphere, Numeral, or Avalara AvaTax) and enable External provider mode above to calculate, commit, and reverse tax.",
+  "No external tax providers configured yet.":
+    "No external tax providers configured yet.",
+  "Credentials are stored write-only in Vault and never echoed back.":
+    "Credentials are stored write-only in Vault and never echoed back.",
+  "Provider key": "Provider key",
+  "HTTPS endpoint URL": "HTTPS endpoint URL",
+  "API key (write-only)": "API key (write-only)",
+  "Active for new tax calculations": "Active for new tax calculations",
+  "Stops new calculations while keeping Vault credentials for historical commit and reversal jobs.":
+    "Stops new calculations while keeping Vault credentials for historical commit and reversal jobs.",
+  "Provider key must be 1–63 characters using lowercase letters, digits, hyphens, or underscores.":
+    "Provider key must be 1–63 characters using lowercase letters, digits, hyphens, or underscores.",
+  "Endpoint URL must start with https://.":
+    "Endpoint URL must start with https://.",
+  "API key is required when adding a tax provider.":
+    "API key is required when adding a tax provider.",
+  "Leave blank to keep stored API key": "Leave blank to keep stored API key",
+  "Tax provider updated": "Tax provider updated",
+  "Tax provider configured": "Tax provider configured",
+  "Load tax providers": "Load tax providers",
   Unarchive: "Unarchive",
   "Archive PSP": "Archive PSP",
   "Unarchive PSP": "Unarchive PSP",

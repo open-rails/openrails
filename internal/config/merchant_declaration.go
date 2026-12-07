@@ -209,6 +209,15 @@ func ParseMerchantDocument(raw []byte) (_ billing.MerchantDocument, ignored []st
 	if err := ValidateEventNotices(m.EventNotices); err != nil {
 		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 	}
+	if m.Tax != nil {
+		mode := billing.TaxMode(strings.ToLower(strings.TrimSpace(string(m.Tax.Mode))))
+		if mode == "manual" {
+			return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: tax.mode %q was retired; OpenRails no longer supports built-in manual tax rates — configure %q or %q with an external tax provider", mode, billing.TaxModeNone, billing.TaxModeExternal)
+		}
+		if mode != "" && !mode.Valid() {
+			return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: tax.mode must be %q or %q", billing.TaxModeNone, billing.TaxModeExternal)
+		}
+	}
 	m.Slug = billing.NormalizeMerchantSlug(m.Slug)
 	m.SourceDigest = digest
 	return m, ignored, nil
@@ -263,6 +272,9 @@ func ConfigurationFields(m billing.MerchantDocument) []string {
 	}
 	if len(m.CardVaults) > 0 {
 		out = append(out, "card_vaults")
+	}
+	if len(m.TaxProviders) > 0 {
+		out = append(out, "tax_providers")
 	}
 	settings := reflect.ValueOf(m.MerchantSettings)
 	for i := range settings.NumField() {

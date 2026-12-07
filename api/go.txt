@@ -23,7 +23,7 @@ pkg openrails, method (*Client) MerchantID() billing.MerchantID
 pkg openrails, method (*Client) Payments() Payments
 pkg openrails, method (*Client) ShippingRates() ShippingRates
 pkg openrails, method (*Client) Subscriptions() Subscriptions
-pkg openrails, method (*Client) TaxRates() TaxRates
+pkg openrails, method (*Client) TaxProviders() TaxProviders
 pkg openrails, method (*Client) Uncached() *Client
 pkg openrails, method (*Client) Usage() Usage
 pkg openrails, method (*Client) UsageSessions() UsageSessions
@@ -133,10 +133,8 @@ pkg openrails, method (Subscriptions) List(context.Context, billing.Subscription
 pkg openrails, method (Subscriptions) ListItems(context.Context, billing.SubscriptionID) iter.Seq2[billing.SubscriptionItem, error]
 pkg openrails, method (Subscriptions) PreviewItemChange(context.Context, billing.SubscriptionID, billing.PreviewSubscriptionItemChangeParams) (*billing.SubscriptionItemChangePreview, error)
 pkg openrails, method (Subscriptions) UpdateItem(context.Context, billing.SubscriptionID, billing.SubscriptionItemID, billing.UpdateSubscriptionItemParams, ...CallOption) (*billing.SubscriptionItemChange, error)
-pkg openrails, method (TaxRates) Create(context.Context, billing.CreateTaxRateParams) (*billing.TaxRate, error)
-pkg openrails, method (TaxRates) Get(context.Context, billing.TaxRateID) (*billing.TaxRate, error)
-pkg openrails, method (TaxRates) List(context.Context, billing.TaxRateListParams) iter.Seq2[billing.TaxRate, error]
-pkg openrails, method (TaxRates) Update(context.Context, billing.TaxRateID, billing.UpdateTaxRateParams) (*billing.TaxRate, error)
+pkg openrails, method (TaxProviders) List(context.Context) ([]billing.TaxProviderConfig, error)
+pkg openrails, method (TaxProviders) Set(context.Context, string, billing.SetTaxProviderParams) (*billing.TaxProviderConfig, error)
 pkg openrails, method (Usage) AmendEvent(context.Context, string, billing.AmendUsageEventParams, ...CallOption) (*billing.UsageEventCorrection, error)
 pkg openrails, method (Usage) Create(context.Context, billing.CreateUsageEventsParams) (*billing.CreateUsageEventsResult, error)
 pkg openrails, method (Usage) CreateBackfill(context.Context, billing.CreateUsageBackfillParams, ...CallOption) (*billing.UsageBackfill, error)
@@ -196,7 +194,7 @@ pkg openrails, type RemoteOptions struct, ReadCache billing.ReadCache
 pkg openrails, type RemoteOptions struct, Timeout time.Duration
 pkg openrails, type ShippingRates struct
 pkg openrails, type Subscriptions struct
-pkg openrails, type TaxRates struct
+pkg openrails, type TaxProviders struct
 pkg openrails, type Ticket struct
 pkg openrails, type Usage struct
 pkg openrails, type UsageOutbox interface
@@ -470,7 +468,6 @@ pkg openrails/billing, const CodeSubscriptionPaidThrough ErrorCode = "subscripti
 pkg openrails/billing, const CodeSubscriptionResumable ErrorCode = "subscription_resumable"
 pkg openrails/billing, const CodeTaxAddressRequired ErrorCode = "tax_address_required"
 pkg openrails/billing, const CodeTaxCalculationFailed ErrorCode = "tax_calculation_failed"
-pkg openrails/billing, const CodeTaxRateConflict ErrorCode = "tax_rate_conflict"
 pkg openrails/billing, const CodeTooManyBuckets ErrorCode = "too_many_buckets"
 pkg openrails/billing, const CodeTotalChanged ErrorCode = "total_changed"
 pkg openrails/billing, const CodeUnknownField ErrorCode = "unknown_field"
@@ -759,7 +756,7 @@ pkg openrails/billing, const LogObjectPSP LogObjectType = "psp"
 pkg openrails/billing, const LogObjectPrice LogObjectType = "price"
 pkg openrails/billing, const LogObjectProduct LogObjectType = "product"
 pkg openrails/billing, const LogObjectShippingRate LogObjectType = "shipping_rate"
-pkg openrails/billing, const LogObjectTaxRate LogObjectType = "tax_rate"
+pkg openrails/billing, const LogObjectTaxProvider LogObjectType = "tax_provider"
 pkg openrails/billing, const LogSourceAPI LogSource = "api"
 pkg openrails/billing, const LogSourceCLI LogSource = "cli"
 pkg openrails/billing, const LogSourceCatalogApply LogSource = "catalog_apply"
@@ -1068,10 +1065,9 @@ pkg openrails/billing, const TaxExemptReverse TaxExempt = "reverse"
 pkg openrails/billing, const TaxFallbackFailClosed TaxFallback = "fail_closed"
 pkg openrails/billing, const TaxFallbackZero TaxFallback = "zero"
 pkg openrails/billing, const TaxModeExternal TaxMode = "external"
-pkg openrails/billing, const TaxModeManual TaxMode = "manual"
 pkg openrails/billing, const TaxModeNone TaxMode = "none"
 pkg openrails/billing, const TaxProviderExternal TaxProvider = "external"
-pkg openrails/billing, const TaxProviderManual TaxProvider = "manual"
+pkg openrails/billing, const TaxProviderHTTP TaxProviderKind = "http"
 pkg openrails/billing, const TaxProviderNone TaxProvider = "none"
 pkg openrails/billing, const TaxTypeGST TaxType = "gst"
 pkg openrails/billing, const TaxTypeHST TaxType = "hst"
@@ -1168,7 +1164,6 @@ pkg openrails/billing, func ParseShippingRateID(string) (ShippingRateID, error)
 pkg openrails/billing, func ParseSubscriptionDiscountID(string) (SubscriptionDiscountID, error)
 pkg openrails/billing, func ParseSubscriptionID(string) (SubscriptionID, error)
 pkg openrails/billing, func ParseSubscriptionItemID(string) (SubscriptionItemID, error)
-pkg openrails/billing, func ParseTaxRateID(string) (TaxRateID, error)
 pkg openrails/billing, func ParseUsageBackfillID(string) (UsageBackfillID, error)
 pkg openrails/billing, func ParseUsageCorrectionID(string) (UsageCorrectionID, error)
 pkg openrails/billing, func ParseUsageSessionID(string) (UsageSessionID, error)
@@ -1234,7 +1229,6 @@ pkg openrails/billing, method (*StatusError) Is(error) bool
 pkg openrails/billing, method (*SubscriptionDiscountID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*SubscriptionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*SubscriptionItemID) UnmarshalText([]byte) error
-pkg openrails/billing, method (*TaxRateID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*UsageBackfillID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*UsageCorrectionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*UsageEvent) UnmarshalJSON([]byte) error
@@ -1444,10 +1438,6 @@ pkg openrails/billing, method (TaxBehavior) Valid() bool
 pkg openrails/billing, method (TaxExempt) Valid() bool
 pkg openrails/billing, method (TaxFallback) Valid() bool
 pkg openrails/billing, method (TaxMode) Valid() bool
-pkg openrails/billing, method (TaxRateID) IsZero() bool
-pkg openrails/billing, method (TaxRateID) MarshalText() ([]byte, error)
-pkg openrails/billing, method (TaxRateID) String() string
-pkg openrails/billing, method (TaxRateID) UUID() uuid.UUID
 pkg openrails/billing, method (TaxType) Valid() bool
 pkg openrails/billing, method (TaxabilityReason) Valid() bool
 pkg openrails/billing, method (UpdateMerchantConfigurationParams) MarshalJSON() ([]byte, error)
@@ -1779,8 +1769,11 @@ pkg openrails/billing, type CheckoutSession struct, Subtotal catalog.Decimal `js
 pkg openrails/billing, type CheckoutSession struct, SuccessURL *string `json:"success_url"`
 pkg openrails/billing, type CheckoutSession struct, TaxAddress *TaxAddress `json:"tax_address"`
 pkg openrails/billing, type CheckoutSession struct, TaxAmount catalog.Decimal `json:"tax_amount"`
+pkg openrails/billing, type CheckoutSession struct, TaxBehavior *TaxBehavior `json:"tax_behavior,omitempty"`
 pkg openrails/billing, type CheckoutSession struct, TaxInclusiveAmount catalog.Decimal `json:"tax_inclusive_amount"`
 pkg openrails/billing, type CheckoutSession struct, TaxLines []TaxLine `json:"tax_lines"`
+pkg openrails/billing, type CheckoutSession struct, TaxProviderKey *string `json:"tax_provider_key,omitempty"`
+pkg openrails/billing, type CheckoutSession struct, TaxValuation *TaxValuation `json:"tax_valuation,omitempty"`
 pkg openrails/billing, type CheckoutSession struct, Total catalog.Decimal `json:"total"`
 pkg openrails/billing, type CheckoutSessionHostEvent struct
 pkg openrails/billing, type CheckoutSessionHostEvent struct, Amount catalog.Decimal `json:"amount"`
@@ -2060,16 +2053,6 @@ pkg openrails/billing, type CreateShippingRateParams struct, ShippingProfile *st
 pkg openrails/billing, type CreateShippingRateParams struct, State *string `json:"state,omitempty"`
 pkg openrails/billing, type CreateShippingRateParams struct, TransitDaysMax *int `json:"transit_days_max,omitempty"`
 pkg openrails/billing, type CreateShippingRateParams struct, TransitDaysMin *int `json:"transit_days_min,omitempty"`
-pkg openrails/billing, type CreateTaxRateParams struct
-pkg openrails/billing, type CreateTaxRateParams struct, Active *bool `json:"active,omitempty"`
-pkg openrails/billing, type CreateTaxRateParams struct, Country string `json:"country"`
-pkg openrails/billing, type CreateTaxRateParams struct, DisplayName string `json:"display_name"`
-pkg openrails/billing, type CreateTaxRateParams struct, Inclusive bool `json:"inclusive,omitempty"`
-pkg openrails/billing, type CreateTaxRateParams struct, Jurisdiction *string `json:"jurisdiction,omitempty"`
-pkg openrails/billing, type CreateTaxRateParams struct, PostalCodePrefix *string `json:"postal_code_prefix,omitempty"`
-pkg openrails/billing, type CreateTaxRateParams struct, RatePPM int `json:"rate_ppm"`
-pkg openrails/billing, type CreateTaxRateParams struct, State *string `json:"state,omitempty"`
-pkg openrails/billing, type CreateTaxRateParams struct, TaxType TaxType `json:"tax_type"`
 pkg openrails/billing, type CreateUsageBackfillParams struct
 pkg openrails/billing, type CreateUsageBackfillParams struct, Events []UsageEvent `json:"events"`
 pkg openrails/billing, type CreateUsageBackfillParams struct, Reason string `json:"reason"`
@@ -3072,9 +3055,12 @@ pkg openrails/billing, type Invoice struct, Subtotal catalog.Decimal `json:"subt
 pkg openrails/billing, type Invoice struct, SuccessURL *string `json:"success_url"`
 pkg openrails/billing, type Invoice struct, TaxAddress *TaxAddress `json:"tax_address"`
 pkg openrails/billing, type Invoice struct, TaxAmount catalog.Decimal `json:"tax_amount"`
+pkg openrails/billing, type Invoice struct, TaxBehavior *TaxBehavior `json:"tax_behavior,omitempty"`
 pkg openrails/billing, type Invoice struct, TaxExempt TaxExempt `json:"tax_exempt"`
 pkg openrails/billing, type Invoice struct, TaxInclusiveAmount catalog.Decimal `json:"tax_inclusive_amount"`
 pkg openrails/billing, type Invoice struct, TaxLines []TaxLine `json:"tax_lines"`
+pkg openrails/billing, type Invoice struct, TaxProviderKey *string `json:"tax_provider_key,omitempty"`
+pkg openrails/billing, type Invoice struct, TaxValuation *TaxValuation `json:"tax_valuation,omitempty"`
 pkg openrails/billing, type Invoice struct, Total catalog.Decimal `json:"total"`
 pkg openrails/billing, type Invoice struct, UncollectibleAt *time.Time `json:"uncollectible_at"`
 pkg openrails/billing, type Invoice struct, Usage *InvoiceUsage `json:"usage"`
@@ -3301,6 +3287,7 @@ pkg openrails/billing, type MerchantDocument struct, Notifications *Notification
 pkg openrails/billing, type MerchantDocument struct, PSPs PSPs `yaml:"psps,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, Slug string `yaml:"slug,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, SourceDigest string `yaml:"-"`
+pkg openrails/billing, type MerchantDocument struct, TaxProviders TaxProviders `yaml:"tax_providers,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, embedded MerchantSettings
 pkg openrails/billing, type MerchantID [16]byte
 pkg openrails/billing, type MerchantListParams struct
@@ -4615,6 +4602,14 @@ pkg openrails/billing, type SetMeterParams struct, Unit string `json:"unit,omite
 pkg openrails/billing, type SetMeterParams struct, ValueProperty string `json:"value_property,omitempty"`
 pkg openrails/billing, type SetSubscriptionPaymentMethodParams struct
 pkg openrails/billing, type SetSubscriptionPaymentMethodParams struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
+pkg openrails/billing, type SetTaxProviderParams struct
+pkg openrails/billing, type SetTaxProviderParams struct, Active *bool `json:"active,omitempty"`
+pkg openrails/billing, type SetTaxProviderParams struct, Archived *bool `json:"archived,omitempty"`
+pkg openrails/billing, type SetTaxProviderParams struct, Credentials map[string]string `json:"credentials,omitempty"`
+pkg openrails/billing, type SetTaxProviderParams struct, Environment Environment `json:"environment"`
+pkg openrails/billing, type SetTaxProviderParams struct, ExpectedRevision int64 `json:"expected_revision"`
+pkg openrails/billing, type SetTaxProviderParams struct, Kind TaxProviderKind `json:"kind"`
+pkg openrails/billing, type SetTaxProviderParams struct, Settings map[string]any `json:"settings,omitempty"`
 pkg openrails/billing, type SharedCard struct
 pkg openrails/billing, type SharedCard struct, Card CardDetails `json:"card"`
 pkg openrails/billing, type SharedCard struct, CustomerCount int `json:"customer_count"`
@@ -5075,6 +5070,7 @@ pkg openrails/billing, type TaxAddress struct
 pkg openrails/billing, type TaxAddress struct, City string `json:"city,omitempty"`
 pkg openrails/billing, type TaxAddress struct, Country string `json:"country"`
 pkg openrails/billing, type TaxAddress struct, Line1 string `json:"line1,omitempty"`
+pkg openrails/billing, type TaxAddress struct, Line2 string `json:"line2,omitempty"`
 pkg openrails/billing, type TaxAddress struct, PostalCode string `json:"postal_code,omitempty"`
 pkg openrails/billing, type TaxAddress struct, State string `json:"state,omitempty"`
 pkg openrails/billing, type TaxBehavior string
@@ -5095,39 +5091,67 @@ pkg openrails/billing, type TaxCalculationLine struct, Description string `json:
 pkg openrails/billing, type TaxCalculationLine struct, Position int `json:"position"`
 pkg openrails/billing, type TaxCalculationLine struct, PriceID PriceID `json:"price_id"`
 pkg openrails/billing, type TaxCalculationLine struct, ProductID ProductID `json:"product_id"`
+pkg openrails/billing, type TaxCalculationLine struct, ProductKey string `json:"product_key,omitempty"`
 pkg openrails/billing, type TaxCalculationLine struct, Quantity int `json:"quantity"`
 pkg openrails/billing, type TaxCalculationLine struct, TaxCode string `json:"tax_code,omitempty"`
 pkg openrails/billing, type TaxCalculationRequest struct
 pkg openrails/billing, type TaxCalculationRequest struct, Address *TaxAddress `json:"address,omitempty"`
 pkg openrails/billing, type TaxCalculationRequest struct, Behavior TaxBehavior `json:"behavior"`
+pkg openrails/billing, type TaxCalculationRequest struct, CalculatedAt time.Time `json:"calculated_at,omitempty"`
 pkg openrails/billing, type TaxCalculationRequest struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type TaxCalculationRequest struct, CustomerEmail string `json:"customer_email,omitempty"`
 pkg openrails/billing, type TaxCalculationRequest struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type TaxCalculationRequest struct, CustomerIP string `json:"customer_ip,omitempty"`
+pkg openrails/billing, type TaxCalculationRequest struct, CustomerName string `json:"customer_name,omitempty"`
 pkg openrails/billing, type TaxCalculationRequest struct, CustomerTaxID *TaxID `json:"customer_tax_id,omitempty"`
 pkg openrails/billing, type TaxCalculationRequest struct, Lines []TaxCalculationLine `json:"lines"`
 pkg openrails/billing, type TaxCalculationRequest struct, MerchantID MerchantID `json:"merchant_id"`
+pkg openrails/billing, type TaxCalculationRequest struct, SettlementCurrency catalog.Currency `json:"settlement_currency,omitempty"`
 pkg openrails/billing, type TaxCalculationRequest struct, ShippingAmount catalog.Decimal `json:"shipping_amount,omitempty"`
 pkg openrails/billing, type TaxCalculationRequest struct, ShippingTaxCode string `json:"shipping_tax_code,omitempty"`
 pkg openrails/billing, type TaxCalculationRequest struct, TaxExempt TaxExempt `json:"tax_exempt"`
+pkg openrails/billing, type TaxCalculationRequest struct, Valuation *TaxValuation `json:"valuation,omitempty"`
 pkg openrails/billing, type TaxCalculationResult struct
 pkg openrails/billing, type TaxCalculationResult struct, CalculationID string `json:"calculation_id,omitempty"`
 pkg openrails/billing, type TaxCalculationResult struct, Lines []TaxCalculatedLine `json:"lines"`
+pkg openrails/billing, type TaxCalculationResult struct, ProviderKey string `json:"provider_key,omitempty"`
 pkg openrails/billing, type TaxCalculationResult struct, TaxAmount catalog.Decimal `json:"tax_amount"`
 pkg openrails/billing, type TaxCalculationResult struct, TaxInclusiveAmount catalog.Decimal `json:"tax_inclusive_amount"`
 pkg openrails/billing, type TaxCalculator interface
 pkg openrails/billing, type TaxCalculator interface, Calculate(context.Context, TaxCalculationRequest) (TaxCalculationResult, error)
 pkg openrails/billing, type TaxCalculator interface, Commit(context.Context, TaxCommitRequest) (TaxCommitResult, error)
 pkg openrails/billing, type TaxCalculator interface, Reverse(context.Context, TaxReversalRequest) (TaxReversalResult, error)
+pkg openrails/billing, type TaxCommitLine struct
+pkg openrails/billing, type TaxCommitLine struct, Description string `json:"description"`
+pkg openrails/billing, type TaxCommitLine struct, DiscountAmount catalog.Decimal `json:"discount_amount"`
+pkg openrails/billing, type TaxCommitLine struct, InvoiceLineID InvoiceLineID `json:"invoice_line_id"`
+pkg openrails/billing, type TaxCommitLine struct, Position int `json:"position"`
+pkg openrails/billing, type TaxCommitLine struct, PriceID *PriceID `json:"price_id,omitempty"`
+pkg openrails/billing, type TaxCommitLine struct, ProductID *ProductID `json:"product_id,omitempty"`
+pkg openrails/billing, type TaxCommitLine struct, ProductKey string `json:"product_key,omitempty"`
+pkg openrails/billing, type TaxCommitLine struct, Quantity int `json:"quantity"`
+pkg openrails/billing, type TaxCommitLine struct, Subtotal catalog.Decimal `json:"subtotal"`
+pkg openrails/billing, type TaxCommitLine struct, TaxAmount catalog.Decimal `json:"tax_amount"`
+pkg openrails/billing, type TaxCommitLine struct, TaxCode string `json:"tax_code,omitempty"`
+pkg openrails/billing, type TaxCommitLine struct, TaxInclusiveAmount catalog.Decimal `json:"tax_inclusive_amount"`
+pkg openrails/billing, type TaxCommitLine struct, TaxableAmount catalog.Decimal `json:"taxable_amount"`
 pkg openrails/billing, type TaxCommitRequest struct
 pkg openrails/billing, type TaxCommitRequest struct, Address *TaxAddress `json:"address,omitempty"`
+pkg openrails/billing, type TaxCommitRequest struct, Behavior TaxBehavior `json:"behavior,omitempty"`
 pkg openrails/billing, type TaxCommitRequest struct, CalculationID string `json:"calculation_id,omitempty"`
 pkg openrails/billing, type TaxCommitRequest struct, CommittedAt time.Time `json:"committed_at"`
 pkg openrails/billing, type TaxCommitRequest struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type TaxCommitRequest struct, CustomerEmail string `json:"customer_email,omitempty"`
 pkg openrails/billing, type TaxCommitRequest struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type TaxCommitRequest struct, CustomerName string `json:"customer_name,omitempty"`
 pkg openrails/billing, type TaxCommitRequest struct, CustomerTaxID *TaxID `json:"customer_tax_id,omitempty"`
 pkg openrails/billing, type TaxCommitRequest struct, DiscountAmount catalog.Decimal `json:"discount_amount"`
 pkg openrails/billing, type TaxCommitRequest struct, InvoiceID InvoiceID `json:"invoice_id"`
 pkg openrails/billing, type TaxCommitRequest struct, InvoiceNumber int64 `json:"invoice_number"`
+pkg openrails/billing, type TaxCommitRequest struct, Lines []TaxCommitLine `json:"lines,omitempty"`
 pkg openrails/billing, type TaxCommitRequest struct, MerchantID MerchantID `json:"merchant_id"`
+pkg openrails/billing, type TaxCommitRequest struct, ProviderKey string `json:"provider_key,omitempty"`
+pkg openrails/billing, type TaxCommitRequest struct, SettlementCurrency catalog.Currency `json:"settlement_currency,omitempty"`
 pkg openrails/billing, type TaxCommitRequest struct, ShippingAmount catalog.Decimal `json:"shipping_amount,omitempty"`
 pkg openrails/billing, type TaxCommitRequest struct, Subtotal catalog.Decimal `json:"subtotal"`
 pkg openrails/billing, type TaxCommitRequest struct, TaxAmount catalog.Decimal `json:"tax_amount"`
@@ -5135,6 +5159,7 @@ pkg openrails/billing, type TaxCommitRequest struct, TaxExempt TaxExempt `json:"
 pkg openrails/billing, type TaxCommitRequest struct, TaxInclusiveAmount catalog.Decimal `json:"tax_inclusive_amount"`
 pkg openrails/billing, type TaxCommitRequest struct, TaxLines []TaxLine `json:"tax_lines"`
 pkg openrails/billing, type TaxCommitRequest struct, Total catalog.Decimal `json:"total"`
+pkg openrails/billing, type TaxCommitRequest struct, Valuation *TaxValuation `json:"valuation,omitempty"`
 pkg openrails/billing, type TaxCommitResult struct
 pkg openrails/billing, type TaxCommitResult struct, TransactionID string `json:"transaction_id"`
 pkg openrails/billing, type TaxExempt string
@@ -5153,42 +5178,69 @@ pkg openrails/billing, type TaxLine struct, Position int `json:"position"`
 pkg openrails/billing, type TaxLine struct, ProviderRef *string `json:"provider_ref,omitempty"`
 pkg openrails/billing, type TaxLine struct, RatePPM int `json:"rate_ppm"`
 pkg openrails/billing, type TaxLine struct, TaxAmount catalog.Decimal `json:"tax_amount"`
-pkg openrails/billing, type TaxLine struct, TaxRateID *TaxRateID `json:"tax_rate_id"`
 pkg openrails/billing, type TaxLine struct, TaxType TaxType `json:"tax_type"`
 pkg openrails/billing, type TaxLine struct, TaxabilityReason TaxabilityReason `json:"taxability_reason"`
 pkg openrails/billing, type TaxLine struct, TaxableAmount catalog.Decimal `json:"taxable_amount"`
 pkg openrails/billing, type TaxMode string
 pkg openrails/billing, type TaxProvider string
-pkg openrails/billing, type TaxRate struct
-pkg openrails/billing, type TaxRate struct, Active bool `json:"active"`
-pkg openrails/billing, type TaxRate struct, Country string `json:"country"`
-pkg openrails/billing, type TaxRate struct, CreatedAt time.Time `json:"created_at"`
-pkg openrails/billing, type TaxRate struct, DisplayName string `json:"display_name"`
-pkg openrails/billing, type TaxRate struct, ID TaxRateID `json:"id"`
-pkg openrails/billing, type TaxRate struct, Inclusive bool `json:"inclusive"`
-pkg openrails/billing, type TaxRate struct, Jurisdiction *string `json:"jurisdiction"`
-pkg openrails/billing, type TaxRate struct, PostalCodePrefix *string `json:"postal_code_prefix"`
-pkg openrails/billing, type TaxRate struct, RatePPM int `json:"rate_ppm"`
-pkg openrails/billing, type TaxRate struct, State *string `json:"state"`
-pkg openrails/billing, type TaxRate struct, TaxType TaxType `json:"tax_type"`
-pkg openrails/billing, type TaxRate struct, UpdatedAt time.Time `json:"updated_at"`
-pkg openrails/billing, type TaxRateID [16]byte
-pkg openrails/billing, type TaxRateListParams struct
-pkg openrails/billing, type TaxRateListParams struct, Active *bool `form:"active"`
-pkg openrails/billing, type TaxRateListParams struct, Country string `form:"country"`
-pkg openrails/billing, type TaxRateListParams struct, embedded PageRequest
+pkg openrails/billing, type TaxProviderConfig struct
+pkg openrails/billing, type TaxProviderConfig struct, Active bool `json:"active"`
+pkg openrails/billing, type TaxProviderConfig struct, Archived bool `json:"archived"`
+pkg openrails/billing, type TaxProviderConfig struct, Credentials map[string]PSPCredential `json:"credentials"`
+pkg openrails/billing, type TaxProviderConfig struct, Environment Environment `json:"environment"`
+pkg openrails/billing, type TaxProviderConfig struct, Key string `json:"key"`
+pkg openrails/billing, type TaxProviderConfig struct, Kind TaxProviderKind `json:"kind"`
+pkg openrails/billing, type TaxProviderConfig struct, Revision int64 `json:"revision"`
+pkg openrails/billing, type TaxProviderConfig struct, Settings map[string]any `json:"settings"`
+pkg openrails/billing, type TaxProviderDeclaration struct
+pkg openrails/billing, type TaxProviderDeclaration struct, Active bool `yaml:"active,omitempty"`
+pkg openrails/billing, type TaxProviderDeclaration struct, Archived bool `yaml:"archived,omitempty"`
+pkg openrails/billing, type TaxProviderDeclaration struct, Environment Environment `yaml:"environment,omitempty"`
+pkg openrails/billing, type TaxProviderDeclaration struct, Kind TaxProviderKind `yaml:"kind"`
+pkg openrails/billing, type TaxProviderDeclaration struct, Secrets map[string]string `yaml:"secrets,omitempty"`
+pkg openrails/billing, type TaxProviderDeclaration struct, Settings map[string]any `yaml:"settings,omitempty"`
+pkg openrails/billing, type TaxProviderKind string
+pkg openrails/billing, type TaxProviders map[string]TaxProviderDeclaration
+pkg openrails/billing, type TaxReversalLine struct
+pkg openrails/billing, type TaxReversalLine struct, Description string `json:"description"`
+pkg openrails/billing, type TaxReversalLine struct, InvoiceLineID *InvoiceLineID `json:"invoice_line_id,omitempty"`
+pkg openrails/billing, type TaxReversalLine struct, Position int `json:"position"`
+pkg openrails/billing, type TaxReversalLine struct, ProductID *ProductID `json:"product_id,omitempty"`
+pkg openrails/billing, type TaxReversalLine struct, ProductKey string `json:"product_key,omitempty"`
+pkg openrails/billing, type TaxReversalLine struct, Quantity int `json:"quantity"`
+pkg openrails/billing, type TaxReversalLine struct, Subtotal catalog.Decimal `json:"subtotal"`
+pkg openrails/billing, type TaxReversalLine struct, TaxAmount catalog.Decimal `json:"tax_amount"`
+pkg openrails/billing, type TaxReversalLine struct, TaxCode string `json:"tax_code,omitempty"`
+pkg openrails/billing, type TaxReversalLine struct, TaxInclusiveAmount catalog.Decimal `json:"tax_inclusive_amount"`
 pkg openrails/billing, type TaxReversalRequest struct
+pkg openrails/billing, type TaxReversalRequest struct, Address *TaxAddress `json:"address,omitempty"`
 pkg openrails/billing, type TaxReversalRequest struct, Amount catalog.Decimal `json:"amount"`
+pkg openrails/billing, type TaxReversalRequest struct, Behavior TaxBehavior `json:"behavior,omitempty"`
 pkg openrails/billing, type TaxReversalRequest struct, CreditNoteID *CreditNoteID `json:"credit_note_id,omitempty"`
 pkg openrails/billing, type TaxReversalRequest struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type TaxReversalRequest struct, CustomerID CustomerID `json:"customer_id,omitempty"`
+pkg openrails/billing, type TaxReversalRequest struct, CustomerTaxID *TaxID `json:"customer_tax_id,omitempty"`
 pkg openrails/billing, type TaxReversalRequest struct, ExternalTransactionID string `json:"external_transaction_id"`
 pkg openrails/billing, type TaxReversalRequest struct, InvoiceID InvoiceID `json:"invoice_id"`
+pkg openrails/billing, type TaxReversalRequest struct, InvoiceNumber int64 `json:"invoice_number,omitempty"`
+pkg openrails/billing, type TaxReversalRequest struct, IsFull bool `json:"is_full,omitempty"`
+pkg openrails/billing, type TaxReversalRequest struct, IsVoid bool `json:"is_void,omitempty"`
+pkg openrails/billing, type TaxReversalRequest struct, Lines []TaxReversalLine `json:"lines,omitempty"`
 pkg openrails/billing, type TaxReversalRequest struct, MerchantID MerchantID `json:"merchant_id"`
+pkg openrails/billing, type TaxReversalRequest struct, OriginalInvoiceDate time.Time `json:"original_invoice_date,omitempty"`
+pkg openrails/billing, type TaxReversalRequest struct, OriginalTaxAmount catalog.Decimal `json:"original_tax_amount,omitempty"`
+pkg openrails/billing, type TaxReversalRequest struct, OriginalTotal catalog.Decimal `json:"original_total,omitempty"`
 pkg openrails/billing, type TaxReversalRequest struct, PaymentID *PaymentID `json:"payment_id,omitempty"`
+pkg openrails/billing, type TaxReversalRequest struct, ProviderKey string `json:"provider_key,omitempty"`
 pkg openrails/billing, type TaxReversalRequest struct, Reason string `json:"reason,omitempty"`
 pkg openrails/billing, type TaxReversalRequest struct, Reference string `json:"reference"`
 pkg openrails/billing, type TaxReversalRequest struct, ReversedAt time.Time `json:"reversed_at"`
+pkg openrails/billing, type TaxReversalRequest struct, SettlementCurrency catalog.Currency `json:"settlement_currency,omitempty"`
+pkg openrails/billing, type TaxReversalRequest struct, Subtotal catalog.Decimal `json:"subtotal,omitempty"`
 pkg openrails/billing, type TaxReversalRequest struct, TaxAmount catalog.Decimal `json:"tax_amount"`
+pkg openrails/billing, type TaxReversalRequest struct, TaxExempt TaxExempt `json:"tax_exempt,omitempty"`
+pkg openrails/billing, type TaxReversalRequest struct, TaxInclusiveAmount catalog.Decimal `json:"tax_inclusive_amount,omitempty"`
+pkg openrails/billing, type TaxReversalRequest struct, Valuation *TaxValuation `json:"valuation,omitempty"`
 pkg openrails/billing, type TaxReversalResult struct
 pkg openrails/billing, type TaxReversalResult struct, ReversalID string `json:"reversal_id"`
 pkg openrails/billing, type TaxSettings struct
@@ -5198,6 +5250,15 @@ pkg openrails/billing, type TaxSettings struct, FallbackOnError TaxFallback `jso
 pkg openrails/billing, type TaxSettings struct, Mode TaxMode `json:"mode,omitempty" yaml:"mode,omitempty"`
 pkg openrails/billing, type TaxSettings struct, RequireAddress bool `json:"require_address,omitempty" yaml:"require_address,omitempty"`
 pkg openrails/billing, type TaxType string
+pkg openrails/billing, type TaxValuation struct
+pkg openrails/billing, type TaxValuation struct, ConfidenceBPS float64 `json:"confidence_bps,omitempty"`
+pkg openrails/billing, type TaxValuation struct, FeedID string `json:"feed_id,omitempty"`
+pkg openrails/billing, type TaxValuation struct, PublishedAt *time.Time `json:"published_at,omitempty"`
+pkg openrails/billing, type TaxValuation struct, Rate catalog.Decimal `json:"rate"`
+pkg openrails/billing, type TaxValuation struct, Source string `json:"source"`
+pkg openrails/billing, type TaxValuation struct, SourceCurrency catalog.Currency `json:"source_currency"`
+pkg openrails/billing, type TaxValuation struct, TargetCurrency catalog.Currency `json:"target_currency"`
+pkg openrails/billing, type TaxValuation struct, ValuedAt time.Time `json:"valued_at"`
 pkg openrails/billing, type TaxabilityReason string
 pkg openrails/billing, type TeamRole struct
 pkg openrails/billing, type TeamRole struct, Name string
@@ -5335,9 +5396,6 @@ pkg openrails/billing, type UpdateSubscriptionItemParams struct, PriceID *PriceI
 pkg openrails/billing, type UpdateSubscriptionItemParams struct, ProrationBehavior string `json:"proration_behavior,omitempty"`
 pkg openrails/billing, type UpdateSubscriptionItemParams struct, Quantity *int `json:"quantity,omitempty"`
 pkg openrails/billing, type UpdateSubscriptionItemParams struct, Reason string `json:"reason,omitempty"`
-pkg openrails/billing, type UpdateTaxRateParams struct
-pkg openrails/billing, type UpdateTaxRateParams struct, Active *bool `json:"active,omitempty"`
-pkg openrails/billing, type UpdateTaxRateParams struct, DisplayName *string `json:"display_name,omitempty"`
 pkg openrails/billing, type Usage struct
 pkg openrails/billing, type Usage struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type Usage struct, CustomerID CustomerID `json:"customer_id"`

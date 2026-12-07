@@ -2942,4 +2942,62 @@ describe("billing-admin unit checks (browser-free)", () => {
       false
     )
   })
+
+  it("renders TaxSettingsPage skeleton while loading and external providers without manual rates", async () => {
+    const { TaxSettingsPage } = await ssr.ssrLoadModule(
+      "/src/pages/settings/tax.tsx"
+    )
+    // Pending configuration shows skeleton instead of flashing Disabled (none) copy.
+    const loadingHtml = renderWithServices(React.createElement(TaxSettingsPage), {
+      pathname: "/admin/billing/settings/tax",
+      access: { merchant_config: "update" },
+    })
+    assert.ok(loadingHtml.includes('data-skeleton="tax-settings"'))
+    assert.equal(loadingHtml.includes("Manual rates"), false)
+
+    // Loaded external mode shows External provider and Vault-backed provider row.
+    const loadedHtml = renderWithServices(React.createElement(TaxSettingsPage), {
+      pathname: "/admin/billing/settings/tax",
+      access: { merchant_config: "update" },
+      seed: (qc, services) => {
+        qc.setQueryData(
+          services.adminQueries.merchantConfiguration("Load tax settings")
+            .queryKey,
+          {
+            display_name: "Shop",
+            revision: 3,
+            tax: {
+              mode: "external",
+              default_behavior: "exclusive",
+              require_address: true,
+              fallback_on_error: "fail_closed",
+            },
+          }
+        )
+        qc.setQueryData(services.adminQueries.taxProviders().queryKey, {
+          data: [
+            {
+              key: "anrok-prod",
+              kind: "http",
+              environment: "live",
+              settings: {
+                endpoint_url: "https://tax-bridge.example.com",
+                timeout_seconds: 10,
+              },
+              credentials: { api_key: { configured: true, required: true } },
+              active: true,
+              archived: false,
+              revision: 2,
+            },
+          ],
+          has_more: false,
+        })
+      },
+    })
+    assert.ok(loadedHtml.includes("External provider"))
+    assert.ok(loadedHtml.includes("anrok-prod"))
+    assert.ok(loadedHtml.includes("https://tax-bridge.example.com"))
+    assert.equal(loadedHtml.includes("Manual rates"), false)
+    assert.equal(loadedHtml.includes("Manual tax rates"), false)
+  })
 })

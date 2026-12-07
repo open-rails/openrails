@@ -55,6 +55,9 @@ type Bill struct {
 	TaxAmount                     int64                   `json:"tax_amount,omitempty"`
 	TaxInclusiveAmount            int64                   `json:"tax_inclusive_amount,omitempty"`
 	TaxProvider                   billing.TaxProvider     `json:"tax_provider,omitempty"`
+	TaxProviderKey                *string                 `json:"tax_provider_key,omitempty"`
+	TaxBehavior                   *billing.TaxBehavior    `json:"tax_behavior,omitempty"`
+	TaxValuation                  *billing.TaxValuation   `json:"tax_valuation,omitempty"`
 	TaxCalculationID              *string                 `json:"tax_calculation_id,omitempty"`
 	TaxAddress                    *billing.TaxAddress     `json:"tax_address,omitempty"`
 	TaxExempt                     billing.TaxExempt       `json:"tax_exempt,omitempty"`

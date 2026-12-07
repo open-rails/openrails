@@ -64,6 +64,7 @@ import (
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -72,6 +73,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/signals"
+	"github.com/open-rails/openrails/internal/taxproviders"
 	"github.com/open-rails/openrails/network"
 	netpostgres "github.com/open-rails/openrails/network/postgres"
 )
@@ -116,7 +118,7 @@ func (p devnetParityPriceProvider) PriceUSD(ctx context.Context, symbol string) 
 	return 1.0, nil
 }
 
-func createPythPriceProvider(logger *slog.Logger, network func(context.Context) string) (solanamodule.TokenPriceProvider, error) {
+func createPythClients(logger *slog.Logger, network func(context.Context) string) (solanamodule.TokenPriceProvider, *pyth.Client, error) {
 	// Always constructed: whether a merchant's Solana rail is armed is
 	// per-merchant runtime state, not boot config; the client is a cheap
 	// lazily-used HTTP wrapper.
@@ -128,7 +130,7 @@ func createPythPriceProvider(logger *slog.Logger, network func(context.Context) 
 	priceFeeds := solanatokens.DefaultPythPriceFeeds()
 	maxPriceAge, err := time.ParseDuration(strings.TrimSpace(maxPriceAgeText))
 	if err != nil {
-		return nil, fmt.Errorf("parse pyth max price age: %w", err)
+		return nil, nil, fmt.Errorf("parse pyth max price age: %w", err)
 	}
 	client, err := pyth.NewClient(pyth.Config{
 		HermesURL:        hermesURL,
@@ -137,9 +139,9 @@ func createPythPriceProvider(logger *slog.Logger, network func(context.Context) 
 		PriceFeeds:       priceFeeds,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("create pyth client: %w", err)
+		return nil, nil, fmt.Errorf("create pyth client: %w", err)
 	}
-	return devnetParityPriceProvider{inner: client, network: network, Log: logger}, nil
+	return devnetParityPriceProvider{inner: client, network: network, Log: logger}, client, nil
 }
 
 func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opts *BootstrapOptions) (_ *Runtime, buildErr error) {
@@ -248,10 +250,26 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		Postures:    postures,
 		Log:         logger,
 	}
-	solanaPriceProvider, err := createPythPriceProvider(logger, solanaRPCResolver.Network)
+	solanaPriceProvider, pythClient, err := createPythClients(logger, solanaRPCResolver.Network)
 	if err != nil {
 		return nil, err
 	}
+	taxValuator := tax.PythValuator{
+		Client:  pythClient,
+		Network: solanaRPCResolver.Network,
+	}
+	taxRegistry := taxproviders.DefaultRegistry()
+	taxRouter := taxproviders.NewRouter(taxproviders.RouterOptions{
+		Registry: taxRegistry,
+		Config: func(ctx context.Context, mid billing.MerchantID) (map[string]taxproviders.ProviderDoc, error) {
+			if m := merchantsFn(); m != nil {
+				return m.TaxProviderDocs(ctx, mid)
+			}
+			return nil, nil
+		},
+		Fallback: opts.TaxCalculator,
+		Log:      logger,
+	})
 
 	// Who customers are: the host's directory in process, with the kept copy
 	// behind it for the customers it does not name; else the kept copy alone.
@@ -341,10 +359,13 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		CaptchaStore:       captchaStore,
 		CardFailureLedger:  cardFailureLedger,
 		MoneyCharger:       moneyCharger,
-		TaxCalculator:      opts.TaxCalculator,
+		TaxProviders:       taxRegistry,
+		TaxCalculator:      taxRouter,
+		TaxValuator:        taxValuator,
 		ShippingCalculator: opts.ShippingCalculator,
 	}
-	database.SetTaxCalculator(opts.TaxCalculator)
+	database.SetTaxCalculator(taxRouter)
+	database.SetTaxValuator(taxValuator)
 	database.SetShippingCalculator(opts.ShippingCalculator)
 	// Arm the late-bound resolvers built above: they close over
 	// runtimeRef, so every post-boot Merchants bind is visible immediately.

@@ -20,13 +20,13 @@ ORDER BY period_starts_at DESC LIMIT 1;
 -- The invoice of a provider bill, keyed by its source. A subscription's bill
 -- names the checkout that bought it.
 INSERT INTO billing.invoices (merchant_id, id, customer_id, origin, status, payment_status, currency, subtotal, discount_amount,
-    tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id,
+    tax_amount, tax_inclusive_amount, tax_provider, tax_provider_key, tax_behavior, tax_valuation, tax_calculation_id, tax_address, tax_exempt, customer_tax_id,
     total, number, finalized_at,
     psp_id, collection_owner, subscription_bill_kind, subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at,
     source_kind, source_key, checkout_session_id, dunning_declines, dunning_transient_declines, collection_method)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(origin)::text,
     'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(subtotal)::bigint, sqlc.arg(discount_amount)::bigint,
-    sqlc.arg(tax_amount)::bigint, sqlc.arg(tax_inclusive_amount)::bigint, sqlc.arg(tax_provider)::text, sqlc.narg(tax_calculation_id)::text,
+    sqlc.arg(tax_amount)::bigint, sqlc.arg(tax_inclusive_amount)::bigint, sqlc.arg(tax_provider)::text, sqlc.narg(tax_provider_key)::text, sqlc.narg(tax_behavior)::text, sqlc.narg(tax_valuation)::jsonb, sqlc.narg(tax_calculation_id)::text,
     sqlc.narg(tax_address)::jsonb, sqlc.arg(tax_exempt)::text, sqlc.narg(customer_tax_id)::jsonb,
     sqlc.arg(total)::bigint, sqlc.arg(number)::bigint, sqlc.arg(now)::timestamptz, sqlc.arg(psp_id)::uuid,
     sqlc.arg(collection_owner)::text, sqlc.narg(subscription_bill_kind)::text, sqlc.narg(subscription_id)::uuid,

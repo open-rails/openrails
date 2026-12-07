@@ -1,0 +1,196 @@
+package taxhttp
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/internal/shared/httpx"
+)
+
+func allowLoopbackPolicy() httpx.Policy {
+	return httpx.Policy{Allow: func(ip net.IP) bool { return ip != nil && ip.IsLoopback() }}
+}
+
+func TestValidateBaseURLRefusesSSRFAndHTTP(t *testing.T) {
+	strict := httpx.Policy{}
+	for _, bad := range []string{
+		"",
+		"http://tax.example.com",
+		"https://127.0.0.1/api",
+		"https://169.254.169.254/latest/meta-data",
+		"https://10.0.0.1/tax",
+		"https://localhost/tax",
+		"https://user:secret@tax.example.com",
+		"https://tax.example.com?api_key=leak",
+		"ftp://tax.example.com",
+	} {
+		_, err := ValidateBaseURL(bad, strict, false)
+		require.Error(t, err, "expected URL %q to be refused", bad)
+	}
+
+	u, err := ValidateBaseURL("https://tax.example.com/v1/", strict, false)
+	require.NoError(t, err)
+	require.Equal(t, "https://tax.example.com/v1", u.String())
+}
+
+func TestClientRetryableAndNonRetryableClassificationAndNoSecretLeak(t *testing.T) {
+	const secretToken = "sk_live_super_secret_token_99999"
+
+	var statusToReturn int
+	var bodyToReturn string
+	var retryAfterHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "Bearer "+secretToken, r.Header.Get("Authorization"))
+		if retryAfterHeader != "" {
+			w.Header().Set("Retry-After", retryAfterHeader)
+		}
+		if statusToReturn >= 300 && statusToReturn < 400 {
+			w.Header().Set("Location", "https://evil.example.com/steal")
+			w.WriteHeader(statusToReturn)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(statusToReturn)
+		_, _ = w.Write([]byte(bodyToReturn))
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{
+		Provider:              "http",
+		BaseURL:               srv.URL,
+		Policy:                allowLoopbackPolicy(),
+		AllowInsecureLoopback: true,
+		Timeout:               2 * time.Second,
+	})
+	require.NoError(t, err)
+
+	// 200 OK
+	statusToReturn = http.StatusOK
+	bodyToReturn = `{"ok":true}`
+	var out map[string]bool
+	err = client.DoJSON(context.Background(), Request{
+		Operation: "calculate",
+		Method:    http.MethodPost,
+		Path:      "/calculate",
+		Body:      map[string]string{"currency": "USD"},
+		Headers:   map[string]string{"Authorization": "Bearer " + secretToken},
+	}, &out)
+	require.NoError(t, err)
+	require.True(t, out["ok"])
+
+	// 429 Too Many Requests -> retryable with Retry-After
+	statusToReturn = http.StatusTooManyRequests
+	retryAfterHeader = "12"
+	bodyToReturn = `{"code":"rate_limited","message":"Bearer ` + secretToken + ` exceeded"}`
+	err = client.DoJSON(context.Background(), Request{
+		Operation: "commit",
+		Method:    http.MethodPost,
+		Path:      "/commit",
+		Headers:   map[string]string{"Authorization": "Bearer " + secretToken},
+	}, nil)
+	require.Error(t, err)
+	require.True(t, IsRetryable(err))
+	require.False(t, IsNonRetryable(err))
+	require.NotContains(t, err.Error(), secretToken)
+	var te *Error
+	require.ErrorAs(t, err, &te)
+	require.Equal(t, 12*time.Second, te.RetryAfter)
+	require.NotContains(t, te.Message, secretToken)
+
+	// 503 -> retryable
+	statusToReturn = http.StatusServiceUnavailable
+	retryAfterHeader = ""
+	bodyToReturn = `{"code":"upstream_down"}`
+	err = client.DoJSON(context.Background(), Request{
+		Operation: "calculate",
+		Method:    http.MethodPost,
+		Path:      "/calculate",
+		Headers:   map[string]string{"Authorization": "Bearer " + secretToken},
+	}, nil)
+	require.Error(t, err)
+	require.True(t, IsRetryable(err))
+
+	// 401 -> non-retryable, zero secret leak
+	statusToReturn = http.StatusUnauthorized
+	bodyToReturn = `{"code":"unauthorized","message":"invalid api_key ` + secretToken + `"}`
+	err = client.DoJSON(context.Background(), Request{
+		Operation: "calculate",
+		Method:    http.MethodPost,
+		Path:      "/calculate",
+		Headers:   map[string]string{"Authorization": "Bearer " + secretToken},
+	}, nil)
+	require.Error(t, err)
+	require.True(t, IsNonRetryable(err))
+	require.False(t, IsRetryable(err))
+	require.NotContains(t, err.Error(), secretToken)
+
+	// 302 Redirect -> refused (never follows redirect with Authorization header)
+	statusToReturn = http.StatusFound
+	bodyToReturn = ""
+	err = client.DoJSON(context.Background(), Request{
+		Operation: "calculate",
+		Method:    http.MethodPost,
+		Path:      "/calculate",
+		Headers:   map[string]string{"Authorization": "Bearer " + secretToken},
+	}, nil)
+	require.Error(t, err)
+	require.True(t, IsNonRetryable(err))
+	require.Contains(t, err.Error(), "redirect_refused")
+}
+
+func TestClientTimeoutClassification(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(500 * time.Millisecond):
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{
+		Provider:              "http",
+		BaseURL:               srv.URL,
+		Policy:                allowLoopbackPolicy(),
+		AllowInsecureLoopback: true,
+		Timeout:               50 * time.Millisecond,
+	})
+	require.NoError(t, err)
+
+	err = client.DoJSON(context.Background(), Request{
+		Operation: "calculate",
+		Method:    http.MethodPost,
+		Path:      "/calculate",
+	}, nil)
+	require.Error(t, err)
+	require.True(t, IsRetryable(err))
+}
+
+func TestSanitizeTokenStripsControlCharsAndDoJSONRejectsHostHijack(t *testing.T) {
+	require.Equal(t, "bad_input", sanitizeToken("bad_\r\n\tinput\x00", 64))
+	require.Equal(t, "", sanitizeToken("Bearer \x07sk_secret", 64))
+
+	client, err := NewClient(Config{
+		Provider:              "http",
+		BaseURL:               "http://127.0.0.1:9999",
+		Policy:                allowLoopbackPolicy(),
+		AllowInsecureLoopback: true,
+	})
+	require.NoError(t, err)
+
+	// Malformed path that would alter host/authority must be refused before sending.
+	err = client.DoJSON(context.Background(), Request{
+		Operation: "calculate",
+		Method:    http.MethodPost,
+		Path:      "http://evil.example/steal",
+	}, nil)
+	require.Error(t, err)
+	require.True(t, IsNonRetryable(err))
+}

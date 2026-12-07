@@ -29,6 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 type stubMerchantConfig struct {
@@ -298,27 +299,75 @@ func TestCheckoutShippingEndToEndPipeline(t *testing.T) {
 				TaxCode:          "txcd_shipping",
 				QuoteTTLSeconds:  900,
 			},
-			billing.TaxSettings{Mode: billing.TaxModeManual},
+			billing.TaxSettings{Mode: billing.TaxModeExternal},
 		)
 
-		// Seed 10% CA sales tax rate.
-		ca := "CA"
-		ny := "NY"
-		err := env.db.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
-			q := env.db.NewWithPgxTx(tx).Gen(ctx)
-			if _, err := q.CreateTaxRate(ctx, gen.CreateTaxRateParams{
-				MerchantID: env.mid.UUID(), ID: uuid.New(), DisplayName: "CA Tax",
-				Country: "US", State: &ca, TaxType: "sales_tax", RatePpm: 100_000, Active: true, Now: env.clock.Now(),
-			}); err != nil {
-				return err
+		// Owner decision (2026-12-06): built-in manual tax rates were retired;
+		// preserve the exact 10% CA / 8% NY sales-tax + shipping-taxability invariant
+		// via the external TaxCalculator stub.
+		env.taxCal.fn = func(_ context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
+			ratePPM := 0
+			display := "Tax"
+			jurisdiction := "US"
+			if req.Address != nil && req.Address.Country == "US" {
+				switch req.Address.State {
+				case "CA":
+					ratePPM = 100_000
+					display = "CA Tax"
+					jurisdiction = "US-CA"
+				case "NY":
+					ratePPM = 80_000
+					display = "NY Tax"
+					jurisdiction = "US-NY"
+				}
 			}
-			_, err := q.CreateTaxRate(ctx, gen.CreateTaxRateParams{
-				MerchantID: env.mid.UUID(), ID: uuid.New(), DisplayName: "NY Tax",
-				Country: "US", State: &ny, TaxType: "sales_tax", RatePpm: 80_000, Active: true, Now: env.clock.Now(),
-			})
-			return err
-		})
-		require.NoError(t, err)
+			var (
+				lines         []billing.TaxCalculatedLine
+				totalTaxMinor int64
+			)
+			for _, ln := range req.Lines {
+				amt, err := moneyutil.DecimalToRailMinor(string(req.Currency), string(ln.Amount))
+				if err != nil {
+					return billing.TaxCalculationResult{}, err
+				}
+				taxMinor := (int64(amt)*int64(ratePPM) + 500_000) / 1_000_000
+				totalTaxMinor += taxMinor
+				pos := ln.Position
+				lines = append(lines, billing.TaxCalculatedLine{
+					LinePosition:     &pos,
+					DisplayName:      display,
+					Jurisdiction:     jurisdiction,
+					TaxType:          billing.TaxTypeSalesTax,
+					RatePPM:          ratePPM,
+					TaxableAmount:    ln.Amount,
+					TaxAmount:        catalog.Decimal(fmt.Sprintf("%d.%02d", taxMinor/100, taxMinor%100)),
+					TaxabilityReason: billing.TaxabilityStandard,
+				})
+			}
+			if req.ShippingAmount != "" && req.ShippingAmount != "0.00" {
+				shipAmt, err := moneyutil.DecimalToRailMinor(string(req.Currency), string(req.ShippingAmount))
+				if err != nil {
+					return billing.TaxCalculationResult{}, err
+				}
+				shipTax := (int64(shipAmt)*int64(ratePPM) + 500_000) / 1_000_000
+				totalTaxMinor += shipTax
+				lines = append(lines, billing.TaxCalculatedLine{
+					DisplayName:      display,
+					Jurisdiction:     jurisdiction,
+					TaxType:          billing.TaxTypeSalesTax,
+					RatePPM:          ratePPM,
+					TaxableAmount:    req.ShippingAmount,
+					TaxAmount:        catalog.Decimal(fmt.Sprintf("%d.%02d", shipTax/100, shipTax%100)),
+					TaxabilityReason: billing.TaxabilityStandard,
+				})
+			}
+			return billing.TaxCalculationResult{
+				CalculationID:      "calc_ship_test",
+				TaxAmount:          catalog.Decimal(fmt.Sprintf("%d.%02d", totalTaxMinor/100, totalTaxMinor%100)),
+				TaxInclusiveAmount: "0.00",
+				Lines:              lines,
+			}, nil
+		}
 
 		quoteSeq := 0
 		priceMultiplier := int64(1)

@@ -424,8 +424,8 @@ type MerchantSettings struct {
 	// Accounting is how the merchant's books are dated; a patch replaces it
 	// whole.
 	Accounting *AccountingSettings `json:"accounting,omitempty"`
-	// Tax configures tax calculation (none, manual tax_rates, or external
-	// TaxCalculator); a patch replaces it whole.
+	// Tax configures tax calculation (none or external TaxCalculator); a patch
+	// replaces it whole.
 	Tax *TaxSettings `json:"tax,omitempty"`
 	// Shipping configures shipping cost and delivery-time calculation (none,
 	// manual shipping_rates, or external ShippingCalculator / webhook); a patch

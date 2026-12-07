@@ -5678,104 +5678,14 @@
         ]
       }
     },
-    "/v1/tax-rates": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "CreateTaxRate",
-        "description": "CreateTaxRate creates a manual tax rate for a jurisdiction scope; rate_ppm and jurisdiction fields are immutable after creation.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateTaxRateParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaxRate"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-errors": [
-          "invalid_param",
-          "resource_not_found",
-          "service_unavailable",
-          "tax_rate_conflict"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      },
+    "/v1/tax-providers": {
       "get": {
         "tags": [
           "merchant_config"
         ],
-        "operationId": "ListTaxRates",
-        "description": "ListTaxRates lists the merchant's manual tax rates, newest first.",
+        "operationId": "ListTaxProviders",
+        "description": "ListTaxProviders lists the merchant's Vault-backed external tax provider configurations without secret values.",
         "parameters": [
-          {
-            "name": "active",
-            "in": "query",
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
-            "name": "country",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            }
-          },
           {
             "name": "OpenRails-Expected-Merchant",
             "in": "header",
@@ -5797,7 +5707,7 @@
                     "data": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/TaxRate"
+                        "$ref": "#/components/schemas/TaxProviderConfig"
                       }
                     },
                     "has_more": {
@@ -5834,89 +5744,23 @@
           "root": "root:config:read"
         },
         "x-openrails-errors": [
-          "invalid_cursor",
-          "invalid_param",
-          "invalid_query",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/tax-rates/{id}": {
-      "get": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "GetTaxRate",
-        "description": "GetTaxRate reads one manual tax rate.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaxRate"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:read",
-          "root": "root:config:read"
-        },
-        "x-openrails-errors": [
-          "invalid_cursor",
-          "invalid_param",
-          "invalid_query",
-          "resource_not_found",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
         ]
-      },
-      "patch": {
+      }
+    },
+    "/v1/tax-providers/{key}": {
+      "put": {
         "tags": [
           "merchant_config"
         ],
-        "operationId": "UpdateTaxRate",
-        "description": "UpdateTaxRate updates mutable display_name or active status on a manual tax rate.",
+        "operationId": "SetTaxProvider",
+        "description": "SetTaxProvider creates or updates one merchant external tax provider in Vault at its explicit CAS revision. Credentials are write-only and never returned.",
         "parameters": [
           {
-            "name": "id",
+            "name": "key",
             "in": "path",
             "required": true,
             "schema": {
@@ -5937,7 +5781,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/UpdateTaxRateParams"
+                "$ref": "#/components/schemas/SetTaxProviderParams"
               }
             }
           }
@@ -5948,7 +5792,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TaxRate"
+                  "$ref": "#/components/schemas/TaxProviderConfig"
                 }
               }
             }
@@ -5967,11 +5811,12 @@
           "merchant": "merchant:config:manage",
           "root": "root:config:manage"
         },
+        "x-openrails-mounted-when": "merchant_config_edits",
         "x-openrails-errors": [
           "invalid_param",
-          "resource_not_found",
-          "service_unavailable",
-          "tax_rate_conflict"
+          "resource_conflict",
+          "revision_mismatch",
+          "service_unavailable"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -17836,7 +17681,7 @@
                 "product",
                 "psp",
                 "shipping_rate",
-                "tax_rate"
+                "tax_provider"
               ]
             }
           },
@@ -24112,6 +23957,19 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "tax_provider_key": {
+            "type": "string"
+          },
+          "tax_behavior": {
+            "type": "string",
+            "enum": [
+              "exclusive",
+              "inclusive"
+            ]
+          },
+          "tax_valuation": {
+            "$ref": "#/components/schemas/TaxValuation"
+          },
           "total": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
@@ -25324,47 +25182,6 @@
           },
           "transit_days_max": {
             "type": "integer"
-          },
-          "active": {
-            "type": "boolean"
-          }
-        }
-      },
-      "CreateTaxRateParams": {
-        "type": "object",
-        "properties": {
-          "display_name": {
-            "type": "string"
-          },
-          "jurisdiction": {
-            "type": "string"
-          },
-          "country": {
-            "type": "string"
-          },
-          "state": {
-            "type": "string"
-          },
-          "postal_code_prefix": {
-            "type": "string"
-          },
-          "tax_type": {
-            "type": "string",
-            "enum": [
-              "gst",
-              "hst",
-              "other",
-              "pst",
-              "qst",
-              "sales_tax",
-              "vat"
-            ]
-          },
-          "rate_ppm": {
-            "type": "integer"
-          },
-          "inclusive": {
-            "type": "boolean"
           },
           "active": {
             "type": "boolean"
@@ -29439,7 +29256,6 @@
               "subscription_resumable",
               "tax_address_required",
               "tax_calculation_failed",
-              "tax_rate_conflict",
               "too_many_buckets",
               "total_changed",
               "unknown_field",
@@ -30345,6 +30161,19 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "tax_provider_key": {
+            "type": "string"
+          },
+          "tax_behavior": {
+            "type": "string",
+            "enum": [
+              "exclusive",
+              "inclusive"
+            ]
+          },
+          "tax_valuation": {
+            "$ref": "#/components/schemas/TaxValuation"
+          },
           "total": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
@@ -31214,7 +31043,7 @@
               "product",
               "psp",
               "shipping_rate",
-              "tax_rate"
+              "tax_provider"
             ]
           },
           "object_id": {
@@ -38798,6 +38627,47 @@
           }
         }
       },
+      "SetTaxProviderParams": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "http"
+            ]
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "devnet",
+              "live",
+              "mainnet",
+              "sandbox",
+              "test",
+              "testnet"
+            ]
+          },
+          "settings": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "credentials": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "archived": {
+            "type": "boolean"
+          }
+        }
+      },
       "SharedCard": {
         "type": "object",
         "properties": {
@@ -40919,6 +40789,9 @@
           },
           "line1": {
             "type": "string"
+          },
+          "line2": {
+            "type": "string"
           }
         },
         "required": [
@@ -40961,16 +40834,6 @@
           },
           "invoice_line_id": {
             "type": "string"
-          },
-          "tax_rate_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "display_name": {
             "type": "string"
@@ -41028,7 +40891,6 @@
         "required": [
           "position",
           "line_position",
-          "tax_rate_id",
           "display_name",
           "jurisdiction",
           "tax_type",
@@ -41039,91 +40901,72 @@
           "taxability_reason"
         ]
       },
-      "TaxRate": {
+      "TaxProviderConfig": {
         "type": "object",
         "properties": {
-          "id": {
+          "key": {
             "type": "string"
           },
-          "display_name": {
-            "type": "string"
-          },
-          "jurisdiction": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "country": {
-            "type": "string"
-          },
-          "state": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "postal_code_prefix": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "tax_type": {
+          "kind": {
             "type": "string",
             "enum": [
-              "gst",
-              "hst",
-              "other",
-              "pst",
-              "qst",
-              "sales_tax",
-              "vat"
+              "http"
             ]
           },
-          "rate_ppm": {
-            "type": "integer"
+          "environment": {
+            "type": "string",
+            "enum": [
+              "devnet",
+              "live",
+              "mainnet",
+              "sandbox",
+              "test",
+              "testnet"
+            ]
           },
-          "inclusive": {
-            "type": "boolean"
+          "settings": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credentials": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/PSPCredential"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "active": {
             "type": "boolean"
           },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
+          "archived": {
+            "type": "boolean"
           },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
+          "revision": {
+            "type": "integer"
           }
         },
         "required": [
-          "id",
-          "display_name",
-          "jurisdiction",
-          "country",
-          "state",
-          "postal_code_prefix",
-          "tax_type",
-          "rate_ppm",
-          "inclusive",
+          "key",
+          "kind",
+          "environment",
+          "settings",
+          "credentials",
           "active",
-          "created_at",
-          "updated_at"
+          "archived",
+          "revision"
         ]
       },
       "TaxSettings": {
@@ -41133,7 +40976,6 @@
             "type": "string",
             "enum": [
               "external",
-              "manual",
               "none"
             ]
           },
@@ -41158,6 +41000,45 @@
             "type": "string"
           }
         }
+      },
+      "TaxValuation": {
+        "type": "object",
+        "properties": {
+          "source_currency": {
+            "type": "string"
+          },
+          "target_currency": {
+            "type": "string"
+          },
+          "rate": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "source": {
+            "type": "string"
+          },
+          "feed_id": {
+            "type": "string"
+          },
+          "confidence_bps": {
+            "type": "number"
+          },
+          "published_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "valued_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "source_currency",
+          "target_currency",
+          "rate",
+          "source",
+          "valued_at"
+        ]
       },
       "TieredPrice": {
         "type": "object",
@@ -41946,17 +41827,6 @@
           },
           "reason": {
             "type": "string"
-          }
-        }
-      },
-      "UpdateTaxRateParams": {
-        "type": "object",
-        "properties": {
-          "display_name": {
-            "type": "string"
-          },
-          "active": {
-            "type": "boolean"
           }
         }
       },
@@ -42777,7 +42647,6 @@
               "subscription_resumable",
               "tax_address_required",
               "tax_calculation_failed",
-              "tax_rate_conflict",
               "too_many_buckets",
               "total_changed",
               "unknown_field",
@@ -43693,7 +43562,6 @@
               "subscription_resumable",
               "tax_address_required",
               "tax_calculation_failed",
-              "tax_rate_conflict",
               "too_many_buckets",
               "total_changed",
               "unknown_field",
@@ -44897,11 +44765,6 @@
       "status": 503,
       "type": "api_error",
       "meaning": "External tax calculation failed and the merchant's tax fallback policy is fail_closed."
-    },
-    "tax_rate_conflict": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "An active manual tax rate already exists for this country, state, postal code prefix, and tax type."
     },
     "too_many_buckets": {
       "status": 400,

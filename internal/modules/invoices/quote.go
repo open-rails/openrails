@@ -44,6 +44,9 @@ type Quote struct {
 	TaxAmount              int64
 	TaxInclusiveAmount     int64
 	TaxProvider            billing.TaxProvider
+	TaxProviderKey         *string
+	TaxBehavior            *billing.TaxBehavior
+	TaxValuation           *billing.TaxValuation
 	TaxCalculationID       *string
 	TaxAddress             *billing.TaxAddress
 	TaxExempt              billing.TaxExempt
@@ -137,6 +140,9 @@ func (q *Quote) ApplyTax(calc *tax.Calculation) {
 		return
 	}
 	q.TaxProvider = calc.Provider
+	q.TaxProviderKey = calc.ProviderKey
+	q.TaxBehavior = calc.Behavior
+	q.TaxValuation = calc.Valuation
 	q.TaxCalculationID = calc.CalculationID
 	q.TaxAddress = calc.Address
 	q.TaxExempt = calc.TaxExempt
@@ -389,7 +395,7 @@ func CalculateQuoteTaxWithOptions(ctx context.Context, d *db.DB, q *gen.Queries,
 		})
 		return nil
 	}
-	taxInput, err := buildQuoteTaxInput(ctx, q, merchantID, customerID, quote, normOverride, cfg.Shipping, opts.AllowMissingAddress)
+	taxInput, err := buildQuoteTaxInput(ctx, d, q, merchantID, customerID, quote, normOverride, cfg.Shipping, opts.AllowMissingAddress)
 	if err != nil {
 		return err
 	}
@@ -434,7 +440,7 @@ func PrecomputeQuoteExternalTax(ctx context.Context, d *db.DB, merchantID, custo
 	if err != nil {
 		return nil, err
 	}
-	taxInput, err := buildQuoteTaxInput(ctx, d.Gen(ctx), merchantID, customerID, quote, normOverride, cfg.Shipping, false)
+	taxInput, err := buildQuoteTaxInput(ctx, d, d.Gen(ctx), merchantID, customerID, quote, normOverride, cfg.Shipping, false)
 	if err != nil {
 		return nil, err
 	}
@@ -478,11 +484,13 @@ func loadMerchantPricingConfig(ctx context.Context, d *db.DB) (*models.MerchantC
 	return &cfg, nil
 }
 
-func buildQuoteTaxInput(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, quote *Quote, normOverride *billing.TaxAddress, shipSettings billing.ShippingSettings, allowMissingAddress bool) (tax.Input, error) {
+func buildQuoteTaxInput(ctx context.Context, d *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, quote *Quote, normOverride *billing.TaxAddress, shipSettings billing.ShippingSettings, allowMissingAddress bool) (tax.Input, error) {
 	var (
 		custAddr  *billing.TaxAddress
 		custTaxID *billing.TaxID
 		exempt    = billing.TaxExemptNone
+		custName  string
+		custEmail string
 	)
 	if customerID != uuid.Nil {
 		if cust, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: customerID}); err == nil {
@@ -494,6 +502,7 @@ func buildQuoteTaxInput(ctx context.Context, q *gen.Queries, merchantID, custome
 		} else if !db.IsNotFound(err) {
 			return tax.Input{}, err
 		}
+		custName, custEmail = tax.LoadCustomerContact(ctx, q, merchantID, customerID)
 	}
 	effectiveAddr := normOverride
 	if effectiveAddr == nil {
@@ -518,6 +527,7 @@ func buildQuoteTaxInput(ctx context.Context, q *gen.Queries, merchantID, custome
 		lines = append(lines, tax.LineInput{
 			Position:      i,
 			ProductID:     l.Product.ID,
+			ProductKey:    l.Product.Key,
 			PriceID:       l.Price.PublicID,
 			TaxCode:       models.DerefStr(l.Product.TaxCode),
 			Description:   l.Product.DisplayName,
@@ -525,10 +535,18 @@ func buildQuoteTaxInput(ctx context.Context, q *gen.Queries, merchantID, custome
 			TaxableAmount: taxable,
 		})
 	}
+	var valuator tax.AssetValuator
+	if d != nil {
+		valuator = tax.ValuatorFrom(d.TaxValuator())
+	}
 	return tax.Input{
 		MerchantID:          merchantID,
 		CustomerID:          customerID,
 		Currency:            quote.Currency,
+		CustomerIP:          tax.CustomerIPFromContext(ctx),
+		CustomerName:        custName,
+		CustomerEmail:       custEmail,
+		Valuator:            valuator,
 		Address:             effectiveAddr,
 		CustomerTaxID:       custTaxID,
 		TaxExempt:           exempt,

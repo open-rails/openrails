@@ -204,13 +204,19 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 			if err != nil {
 				return err
 			}
+			taxValRaw, err := tax.MarshalOptionalJSON(quote.TaxValuation)
+			if err != nil {
+				return err
+			}
+			taxBeh := tax.BehaviorStringPtr(quote.TaxBehavior)
 			if in.Draft {
 				if err := q.CreateDraftInvoice(ctx, gen.CreateDraftInvoiceParams{
 					MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID,
 					Currency: quote.Currency, Subtotal: quote.Subtotal, DiscountAmount: quote.DiscountAmount,
 					TaxAmount: quote.TaxAmount, TaxInclusiveAmount: quote.TaxInclusiveAmount,
-					TaxProvider: taxProvider, TaxCalculationID: quote.TaxCalculationID,
-					TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
+					TaxProvider: taxProvider, TaxProviderKey: quote.TaxProviderKey, TaxBehavior: taxBeh, TaxValuation: taxValRaw,
+					TaxCalculationID: quote.TaxCalculationID,
+					TaxAddress:       taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
 					Total: quote.Total,
 					Memo:  memo, DueAt: dueAt, Metadata: metaJSON,
 					IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method),
@@ -239,8 +245,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 				MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID, Origin: string(in.Origin),
 				Currency: quote.Currency, Subtotal: quote.Subtotal,
 				TaxAmount: quote.TaxAmount, TaxInclusiveAmount: quote.TaxInclusiveAmount,
-				TaxProvider: taxProvider, TaxCalculationID: quote.TaxCalculationID,
-				TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
+				TaxProvider: taxProvider, TaxProviderKey: quote.TaxProviderKey, TaxBehavior: taxBeh, TaxValuation: taxValRaw,
+				TaxCalculationID: quote.TaxCalculationID,
+				TaxAddress:       taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
 				Total: quote.Total, Number: number, Memo: memo, DueAt: dueAt, Metadata: metaJSON,
 				IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method),
 			}
@@ -396,7 +403,6 @@ func insertInvoiceTaxLines(ctx context.Context, q *gen.Queries, merchantID, invo
 			InvoiceID:        invoiceID,
 			Position:         position,
 			InvoiceLineID:    invLineID,
-			TaxRateID:        tl.TaxRateID,
 			DisplayName:      tl.DisplayName,
 			Jurisdiction:     tl.Jurisdiction,
 			TaxType:          string(tl.TaxType),
@@ -478,6 +484,9 @@ func (s *Service) UpdateDraft(ctx context.Context, id uuid.UUID, in UpdateDraftI
 			taxAmount := invoice.TaxAmount
 			taxInclusiveAmount := invoice.TaxInclusiveAmount
 			taxProvider := invoice.TaxProvider
+			taxProviderKey := invoice.TaxProviderKey
+			taxBehavior := invoice.TaxBehavior
+			taxValuation := invoice.TaxValuation
 			taxCalculationID := invoice.TaxCalculationID
 			taxAddress := invoice.TaxAddress
 			taxExempt := invoice.TaxExempt
@@ -518,6 +527,12 @@ func (s *Service) UpdateDraft(ctx context.Context, id uuid.UUID, in UpdateDraftI
 				if taxProvider == "" {
 					taxProvider = string(billing.TaxProviderNone)
 				}
+				taxProviderKey = quote.TaxProviderKey
+				taxBehavior = tax.BehaviorStringPtr(quote.TaxBehavior)
+				taxValuation, err = tax.MarshalOptionalJSON(quote.TaxValuation)
+				if err != nil {
+					return err
+				}
 				taxCalculationID = quote.TaxCalculationID
 				taxAddress, err = tax.MarshalOptionalJSON(quote.TaxAddress)
 				if err != nil {
@@ -550,8 +565,9 @@ func (s *Service) UpdateDraft(ctx context.Context, id uuid.UUID, in UpdateDraftI
 				MerchantID: mid.UUID(), ID: id,
 				Currency: currencyCode, Subtotal: subtotal, DiscountAmount: discountAmount,
 				TaxAmount: taxAmount, TaxInclusiveAmount: taxInclusiveAmount,
-				TaxProvider: taxProvider, TaxCalculationID: taxCalculationID,
-				TaxAddress: taxAddress, TaxExempt: taxExempt, CustomerTaxID: customerTaxID,
+				TaxProvider: taxProvider, TaxProviderKey: taxProviderKey, TaxBehavior: taxBehavior, TaxValuation: taxValuation,
+				TaxCalculationID: taxCalculationID,
+				TaxAddress:       taxAddress, TaxExempt: taxExempt, CustomerTaxID: customerTaxID,
 				Total: total,
 				Memo:  memo, DueAt: dueAt, Metadata: meta, Now: now,
 			})
@@ -776,7 +792,7 @@ func (s *Service) precomputeDraftFinalizeExternalTax(ctx context.Context, mercha
 	if invoice.Origin != string(billing.InvoiceOriginMerchant) || invoice.Status != string(billing.InvoiceDraft) || len(invoice.Lines) == 0 || InMerchantUnit(invoice.Currency) {
 		return nil, nil
 	}
-	taxInput, err := buildDraftTaxInput(ctx, q, merchantID, invoice)
+	taxInput, err := buildDraftTaxInput(ctx, s.DB, q, merchantID, invoice)
 	if err != nil {
 		return nil, err
 	}
@@ -790,7 +806,7 @@ func (s *Service) precomputeDraftFinalizeExternalTax(ctx context.Context, mercha
 	}, nil
 }
 
-func buildDraftTaxInput(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, invoice *Invoice) (tax.Input, error) {
+func buildDraftTaxInput(ctx context.Context, d *db.DB, q *gen.Queries, merchantID uuid.UUID, invoice *Invoice) (tax.Input, error) {
 	var (
 		custAddr  *billing.TaxAddress
 		custTaxID *billing.TaxID
@@ -805,17 +821,21 @@ func buildDraftTaxInput(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 	} else if !db.IsNotFound(err) {
 		return tax.Input{}, err
 	}
+	custName, custEmail := tax.LoadCustomerContact(ctx, q, merchantID, invoice.CustomerID)
 	effectiveAddr := tax.ParseStoredAddress(invoice.TaxAddress)
 	if effectiveAddr == nil {
 		effectiveAddr = custAddr
 	}
 	lineInputs := make([]tax.LineInput, 0, len(invoice.Lines))
 	for i, l := range invoice.Lines {
-		var taxCode string
+		var taxCode, productKey string
 		if l.ProductID != nil {
-			if prod, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: *l.ProductID}); err == nil && prod.TaxCode != nil {
-				taxCode = *prod.TaxCode
-			} else if err != nil && !db.IsNotFound(err) {
+			if prod, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: *l.ProductID}); err == nil {
+				productKey = prod.Key
+				if prod.TaxCode != nil {
+					taxCode = *prod.TaxCode
+				}
+			} else if !db.IsNotFound(err) {
 				return tax.Input{}, err
 			}
 		}
@@ -838,6 +858,7 @@ func buildDraftTaxInput(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 		lineInputs = append(lineInputs, tax.LineInput{
 			Position:      i,
 			ProductID:     prodID,
+			ProductKey:    productKey,
 			PriceID:       priceRef,
 			TaxCode:       taxCode,
 			Description:   l.Description,
@@ -845,10 +866,18 @@ func buildDraftTaxInput(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 			TaxableAmount: taxable,
 		})
 	}
+	var valuator tax.AssetValuator
+	if d != nil {
+		valuator = tax.ValuatorFrom(d.TaxValuator())
+	}
 	return tax.Input{
 		MerchantID:    merchantID,
 		CustomerID:    invoice.CustomerID,
 		Currency:      invoice.Currency,
+		CustomerIP:    tax.CustomerIPFromContext(ctx),
+		CustomerName:  custName,
+		CustomerEmail: custEmail,
+		Valuator:      valuator,
 		Address:       effectiveAddr,
 		CustomerTaxID: custTaxID,
 		TaxExempt:     exempt,
@@ -871,7 +900,7 @@ func (s *Service) finalizeDraftTax(ctx context.Context, d *db.DB, q *gen.Queries
 	if mode == billing.TaxModeNone && invoice.TaxAmount == 0 && invoice.TaxInclusiveAmount == 0 && invoice.TaxProvider == string(billing.TaxProviderNone) {
 		return nil, nil
 	}
-	taxInput, err := buildDraftTaxInput(ctx, q, merchantID, invoice)
+	taxInput, err := buildDraftTaxInput(ctx, d, q, merchantID, invoice)
 	if err != nil {
 		return nil, err
 	}
@@ -895,6 +924,10 @@ func (s *Service) finalizeDraftTax(ctx context.Context, d *db.DB, q *gen.Queries
 	if err != nil {
 		return nil, err
 	}
+	taxValRaw, err := tax.MarshalOptionalJSON(calc.Valuation)
+	if err != nil {
+		return nil, err
+	}
 	newTotal := invoice.Subtotal - invoice.DiscountAmount + calc.TaxAmount
 	lineChanged := false
 	for i, l := range invoice.Lines {
@@ -910,8 +943,9 @@ func (s *Service) finalizeDraftTax(ctx context.Context, d *db.DB, q *gen.Queries
 		MerchantID: merchantID, ID: invoice.ID,
 		Currency: invoice.Currency, Subtotal: invoice.Subtotal, DiscountAmount: invoice.DiscountAmount,
 		TaxAmount: calc.TaxAmount, TaxInclusiveAmount: calc.TaxInclusiveAmount,
-		TaxProvider: taxProvider, TaxCalculationID: calc.CalculationID,
-		TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
+		TaxProvider: taxProvider, TaxProviderKey: calc.ProviderKey, TaxBehavior: tax.BehaviorStringPtr(calc.Behavior), TaxValuation: taxValRaw,
+		TaxCalculationID: calc.CalculationID,
+		TaxAddress:       taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
 		Total: newTotal, Memo: invoice.Memo, DueAt: invoice.DueAt, Metadata: invoice.Metadata, Now: now,
 	}); err != nil {
 		return nil, err

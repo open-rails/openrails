@@ -7,7 +7,7 @@ import { createInvoiceProfileEndpoints } from "./invoice-profile-endpoints"
 import { createImportEndpoints } from "./import-endpoints"
 import { createDiscountEndpoints } from "./discount-endpoints"
 import { createCreditNoteEndpoints } from "./credit-note-endpoints"
-import { createTaxRateEndpoints } from "./tax-rate-endpoints"
+import { createTaxProviderEndpoints } from "./tax-provider-endpoints"
 
 export function createAdminAPI(client: AdminClient) {
   const endpoints = createEndpoints(client)
@@ -20,7 +20,7 @@ export function createAdminAPI(client: AdminClient) {
     ...createImportEndpoints(client),
     ...createDiscountEndpoints(client),
     ...createCreditNoteEndpoints(client),
-    ...createTaxRateEndpoints(client),
+    ...createTaxProviderEndpoints(client),
   }
 }
 

@@ -152,6 +152,24 @@ card_vaults:
     secrets:
       # Required.
       api_key: ""
+# TaxProviders is the operator-declared external tax provider catalog, keyed by tax provider key (for example "primary-tax").
+tax_providers:
+  http:
+    # Kind is the registered external tax provider driver (for example "http").
+    kind: http
+    # Environment is the provider's money class: live (the default) or test.
+    environment: ""
+    # Active selects this provider for new tax calculations when tax.mode is external.
+    active: false
+    # Archived stops new calculations on this key while retaining credentials in Vault so historical Commit and Reverse jobs referencing this key still succeed.
+    archived: false
+    # Required.
+    endpoint_url: ""
+    timeout_seconds: 0
+    # Secrets are the kind's write-only credential slots (for example api_key).
+    secrets:
+      # Required.
+      api_key: ""
 # UsageBilling is automatic usage billing on credit, per currency.
 usage_billing:
   # BillingDay is the day of the month usage is invoiced.
@@ -259,13 +277,13 @@ accounting:
   timezone: ""
   # Basis is which view of revenue leads the overview's Revenue charts: accrual (recognised revenue, the default) or cash (cash collected).
   basis: ""
-# Tax configures tax calculation (none, manual tax_rates, or external TaxCalculator); a patch replaces it whole.
+# Tax configures tax calculation (none or external TaxCalculator); a patch replaces it whole.
 tax:
-  # Mode selects none (default), manual, or external.
+  # Mode selects none (default) or external.
   mode: ""
   # DefaultBehavior selects exclusive (default) or inclusive.
   default_behavior: ""
-  # RequireAddress refuses checkouts when no tax address is supplied (either on the checkout or stored on the customer) while Mode is not none.
+  # RequireAddress refuses checkouts when no tax address is supplied (either on the checkout or stored on the customer) while Mode is external.
   require_address: false
   # FallbackOnError selects fail_closed (default) or zero for external mode.
   fallback_on_error: ""
@@ -281,7 +299,7 @@ shipping:
   free_shipping_basis: ""
   # DefaultSelection selects cheapest (default), first, or none when no option has been selected yet.
   default_selection: ""
-  # Taxable controls whether manual tax mode taxes the shipping charge.
+  # Taxable controls whether shipping charges are marked taxable for tax calculation.
   taxable: false
   # TaxCode is an optional vendor-neutral tax category code passed to external tax calculators for the shipping charge.
   tax_code: ""

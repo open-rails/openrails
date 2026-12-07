@@ -215,9 +215,12 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 	}
 	if in.Tax != nil {
 		mode := billing.TaxMode(strings.ToLower(strings.TrimSpace(string(in.Tax.Mode))))
+		if mode == "manual" {
+			return Settings{}, fmt.Errorf("tax.mode %q was retired; OpenRails no longer supports built-in manual tax rates — configure %q or %q with an external tax provider", mode, billing.TaxModeNone, billing.TaxModeExternal)
+		}
 		if mode != "" {
 			if !mode.Valid() {
-				return Settings{}, fmt.Errorf("tax.mode must be %q, %q, or %q", billing.TaxModeNone, billing.TaxModeManual, billing.TaxModeExternal)
+				return Settings{}, fmt.Errorf("tax.mode must be %q or %q", billing.TaxModeNone, billing.TaxModeExternal)
 			}
 			cfg.Tax.Mode = mode
 		}

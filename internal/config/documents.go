@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/taxproviders"
 )
 
 // A PSP or custodian document is flat: its rail's (or kind's) own fields sit
@@ -136,10 +137,13 @@ func (d PSPDocument) Fields() map[string]any {
 func init() {
 	yaml.RegisterCustomUnmarshaler(decodePSPs)
 	yaml.RegisterCustomUnmarshaler(decodeCustodians)
+	yaml.RegisterCustomUnmarshaler(decodeTaxProviders)
 	yaml.RegisterCustomUnmarshaler(decodePSPConfig)
 	yaml.RegisterCustomUnmarshaler(decodeCustodianConfig)
+	yaml.RegisterCustomUnmarshaler(decodeTaxProviderConfig)
 	yaml.RegisterCustomMarshaler(encodePSPConfig)
 	yaml.RegisterCustomMarshaler(encodeCustodianConfig)
+	yaml.RegisterCustomMarshaler(encodeTaxProviderConfig)
 }
 
 // decodePSPs reads each PSP's flat document, naming the PSP a refusal is
@@ -314,6 +318,144 @@ func decodeCustodianConfig(c *billing.CardVaultDeclaration, raw []byte) error {
 // encodeCustodianConfig writes a card vault's flat document.
 func encodeCustodianConfig(c billing.CardVaultDeclaration) ([]byte, error) {
 	return yaml.Marshal(orderedFields(CustodianDocument{Kind: string(c.Kind), Environment: string(c.Environment), AccountID: c.AccountID, Archived: c.Archived, Settings: c.Settings, Secrets: c.Secrets}.Fields(), "kind", "environment", "account_id"))
+}
+
+// TaxProviderDocument is an external tax provider as its flat document spells it.
+type TaxProviderDocument struct {
+	Kind        string
+	Environment string
+	Active      bool
+	Archived    bool
+	Settings    map[string]any
+	Secrets     map[string]string
+}
+
+// TaxProviderDocumentFields are the fields a tax provider document of kind takes.
+func TaxProviderDocumentFields(kind string) []string {
+	out := []string{"kind", "environment", "active", "archived"}
+	if d, ok := taxproviders.GetDescriptor(kind); ok {
+		out = append(out, d.SettingNames()...)
+	}
+	return append(out, "secrets")
+}
+
+// DecodeTaxProviderDocument reads a flat tax provider document, refusing any
+// field its kind does not take.
+func DecodeTaxProviderDocument(fields map[string]any) (TaxProviderDocument, error) {
+	var d TaxProviderDocument
+	kind, err := documentString(fields, "kind")
+	if err != nil {
+		return d, err
+	}
+	desc, err := taxproviders.RequireDescriptor(kind)
+	if err != nil {
+		return d, err
+	}
+	d.Kind = desc.Kind
+	var unknown []string
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		value := fields[key]
+		_, setting := desc.Setting(key)
+		switch {
+		case key == "kind":
+		case key == "environment":
+			d.Environment, err = documentString(fields, key)
+		case key == "active":
+			d.Active, err = documentBool(key, value)
+		case key == "archived":
+			d.Archived, err = documentBool(key, value)
+		case key == "secrets":
+			d.Secrets, err = documentSecrets(value)
+		case setting && key == strings.ToLower(key):
+			if d.Settings == nil {
+				d.Settings = map[string]any{}
+			}
+			d.Settings[key] = value
+		default:
+			unknown = append(unknown, strconv.Quote(key))
+		}
+		if err != nil {
+			return d, err
+		}
+	}
+	if len(unknown) > 0 {
+		return d, fmt.Errorf("a %s tax provider has no %s (%s takes %s)", d.Kind, strings.Join(unknown, ", "), d.Kind, strings.Join(TaxProviderDocumentFields(d.Kind), ", "))
+	}
+	return d, nil
+}
+
+// Fields is the flat tax provider document's fields.
+func (d TaxProviderDocument) Fields() map[string]any {
+	out := map[string]any{"kind": d.Kind}
+	maps.Copy(out, d.Settings)
+	if d.Environment != "" {
+		out["environment"] = d.Environment
+	}
+	if d.Active {
+		out["active"] = true
+	}
+	if d.Archived {
+		out["archived"] = true
+	}
+	if len(d.Secrets) > 0 {
+		out["secrets"] = d.Secrets
+	}
+	return out
+}
+
+func decodeTaxProviders(tp *billing.TaxProviders, raw []byte) error {
+	var docs map[string]map[string]any
+	if err := yaml.Unmarshal(raw, &docs); err != nil {
+		return err
+	}
+	out := make(billing.TaxProviders, len(docs))
+	for _, key := range slices.Sorted(maps.Keys(docs)) {
+		d, err := DecodeTaxProviderDocument(docs[key])
+		if err != nil {
+			return fmt.Errorf("tax_providers.%s: %w", key, err)
+		}
+		out[key] = billing.TaxProviderDeclaration{
+			Kind:        billing.TaxProviderKind(d.Kind),
+			Environment: billing.Environment(d.Environment),
+			Active:      d.Active,
+			Archived:    d.Archived,
+			Settings:    d.Settings,
+			Secrets:     d.Secrets,
+		}
+	}
+	*tp = out
+	return nil
+}
+
+func decodeTaxProviderConfig(t *billing.TaxProviderDeclaration, raw []byte) error {
+	var fields map[string]any
+	if err := yaml.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	d, err := DecodeTaxProviderDocument(fields)
+	if err != nil {
+		return err
+	}
+	*t = billing.TaxProviderDeclaration{
+		Kind:        billing.TaxProviderKind(d.Kind),
+		Environment: billing.Environment(d.Environment),
+		Active:      d.Active,
+		Archived:    d.Archived,
+		Settings:    d.Settings,
+		Secrets:     d.Secrets,
+	}
+	return nil
+}
+
+func encodeTaxProviderConfig(t billing.TaxProviderDeclaration) ([]byte, error) {
+	return yaml.Marshal(orderedFields(TaxProviderDocument{
+		Kind:        string(t.Kind),
+		Environment: string(t.Environment),
+		Active:      t.Active,
+		Archived:    t.Archived,
+		Settings:    t.Settings,
+		Secrets:     t.Secrets,
+	}.Fields(), "kind", "environment", "active", "archived"))
 }
 
 // orderedFields renders fields with first leading, the rest sorted and

@@ -122,27 +122,30 @@ var operationShapes = func() map[string]shape {
 	nonexecution := keys("submitted_at code reason").with(map[string]shape{"binding": binding})
 	rebillDecline := keys("declined_at response_code provider_reference issuer_code issuer_text card_bin response_text").with(map[string]shape{"binding": binding})
 	creditGrant := keys("amount:amount currency expires_after_days starts_at expires_at")
-	taxAddress := keys("country state postal_code city line1")
+	taxAddress := keys("country state postal_code city line1 line2")
 	customerTaxID := keys("type value")
-	taxLines := keys("position line_position tax_rate_id display_name jurisdiction tax_type rate_ppm inclusive taxable_amount:amount tax_amount:amount taxability_reason provider_ref")
-	renewalItem := keys("subscription_item_id position is_primary from_price_id from_product_id from_quantity price_id public_price_id product_id product_name description quantity " +
+	taxValuation := keys("source_currency target_currency rate source feed_id confidence_bps published_at valued_at")
+	taxLines := keys("position line_position display_name jurisdiction tax_type rate_ppm inclusive taxable_amount:amount tax_amount:amount taxability_reason provider_ref")
+	renewalItem := keys("subscription_item_id position is_primary from_price_id from_product_id from_quantity price_id public_price_id product_id product_key product_name description quantity " +
 		"unit_amount:amount amount:amount discount_amount:amount tax_amount:amount tax_inclusive_amount:amount access_duration_hours provider_access_default " +
 		"pending_action scheduled_change_at price_migration_id tax_code").with(map[string]shape{
 		"credit_grant": creditGrant,
 	})
 	renewal := keys("rail psp_id subscription_id customer_id from_price_id from_product_id price_id product_id product_name quantity amount:amount subtotal:amount discount_amount:amount tax_amount:amount tax_inclusive_amount:amount currency " +
 		"period_start period_end access_duration_hours provider_access_default scheduled_change_at price_migration_id recurring_interval_months calendar_anchor " +
-		"calendar_access_default subscription_discount_id discount_id discount_code_id tax_provider tax_calculation_id tax_exempt removed_item_ids").with(map[string]shape{
+		"calendar_access_default subscription_discount_id discount_id discount_code_id tax_provider tax_provider_key tax_behavior tax_calculation_id tax_exempt removed_item_ids").with(map[string]shape{
 		"credit_grant":      creditGrant,
 		"discount_snapshot": keys("discount_id discount_code_id code name kind percent_bps amount:amount currency duration duration_cycles"),
 		"tax_address":       taxAddress,
+		"tax_valuation":     taxValuation,
 		"customer_tax_id":   customerTaxID,
 		"tax_lines":         taxLines,
 		"items":             renewalItem,
 	})
 	itemChange := keys("action item_id is_primary from_price_id from_product_id from_quantity tier_group subtotal:amount tax_amount:amount tax_inclusive_amount:amount " +
-		"tax_provider tax_calculation_id tax_exempt reason").with(map[string]shape{
+		"tax_provider tax_provider_key tax_behavior tax_calculation_id tax_exempt reason").with(map[string]shape{
 		"tax_address":     taxAddress,
+		"tax_valuation":   taxValuation,
 		"customer_tax_id": customerTaxID,
 		"tax_lines":       taxLines,
 	})

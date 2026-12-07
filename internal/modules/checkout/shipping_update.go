@@ -256,7 +256,7 @@ func (s *Service) planSessionUpdate(
 	}
 
 	if cfg.Tax.Mode == billing.TaxModeExternal && !currency.IsUnitCode(models.DerefStr(row.Currency)) {
-		taxIn, err := buildSessionTaxInput(ctx, q, merchantID, custID, row, lines, prodMap, refs, dest, shipAmount, cfg.Shipping, !forceRequote && dest == nil)
+		taxIn, err := buildSessionTaxInput(ctx, s.deps.db, q, merchantID, custID, row, lines, prodMap, refs, dest, shipAmount, cfg.Shipping, !forceRequote && dest == nil)
 		if err != nil {
 			return sessionUpdatePlan{}, err
 		}
@@ -410,7 +410,7 @@ func (s *Service) commitSessionUpdate(
 			}
 		}
 
-		taxIn, err := buildSessionTaxInput(ctx, q, merchantID, custID, row, lines, prodMap, refs, dest, shipCalc.ShippingAmount, cfg.Shipping, !forceRequote && dest == nil)
+		taxIn, err := buildSessionTaxInput(ctx, txDB, q, merchantID, custID, row, lines, prodMap, refs, dest, shipCalc.ShippingAmount, cfg.Shipping, !forceRequote && dest == nil)
 		if err != nil {
 			return err
 		}
@@ -464,6 +464,10 @@ func (s *Service) commitSessionUpdate(
 		if err != nil {
 			return err
 		}
+		taxValRaw, err := tax.MarshalOptionalJSON(taxCalc.Valuation)
+		if err != nil {
+			return err
+		}
 
 		updated, err := q.UpdateOpenCheckoutSessionShipping(ctx, gen.UpdateOpenCheckoutSessionShippingParams{
 			MerchantID:             merchantID,
@@ -479,6 +483,9 @@ func (s *Service) commitSessionUpdate(
 			TaxAmount:              taxCalc.TaxAmount,
 			TaxInclusiveAmount:     taxCalc.TaxInclusiveAmount,
 			TaxProvider:            taxProvider,
+			TaxProviderKey:         taxCalc.ProviderKey,
+			TaxBehavior:            tax.BehaviorStringPtr(taxCalc.Behavior),
+			TaxValuation:           taxValRaw,
 			TaxCalculationID:       taxCalc.CalculationID,
 			TaxAddress:             taxAddrRaw,
 			TaxExempt:              taxExempt,
@@ -526,7 +533,6 @@ func (s *Service) commitSessionUpdate(
 				CheckoutSessionID: row.ID,
 				Position:          position,
 				LinePosition:      lp,
-				TaxRateID:         tl.TaxRateID,
 				DisplayName:       tl.DisplayName,
 				Jurisdiction:      tl.Jurisdiction,
 				TaxType:           string(tl.TaxType),
@@ -977,6 +983,7 @@ func buildSessionShippingInput(
 
 func buildSessionTaxInput(
 	ctx context.Context,
+	d *db.DB,
 	q *gen.Queries,
 	merchantID, customerID uuid.UUID,
 	row gen.BillingCheckoutSession,
@@ -992,6 +999,8 @@ func buildSessionTaxInput(
 		custAddr  *billing.TaxAddress
 		custTaxID *billing.TaxID
 		exempt    = billing.TaxExemptNone
+		custName  string
+		custEmail string
 	)
 	if customerID != uuid.Nil {
 		if cust, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: customerID}); err == nil {
@@ -1003,6 +1012,7 @@ func buildSessionTaxInput(
 		} else if !db.IsNotFound(err) {
 			return tax.Input{}, err
 		}
+		custName, custEmail = tax.LoadCustomerContact(ctx, q, merchantID, customerID)
 	}
 	effectiveAddr := tax.AddressFromShipping(shipAddr)
 	if effectiveAddr == nil {
@@ -1021,13 +1031,15 @@ func buildSessionTaxInput(
 		if l.Quantity != nil && *l.Quantity > 0 {
 			qty = int(*l.Quantity)
 		}
-		var taxCode string
+		var taxCode, productKey string
 		if prod := prodMap[l.ProductID]; prod != nil {
 			taxCode = models.DerefStr(prod.TaxCode)
+			productKey = prod.Key
 		}
 		taxLines = append(taxLines, tax.LineInput{
 			Position:      int(l.Position),
 			ProductID:     l.ProductID,
+			ProductKey:    productKey,
 			PriceID:       refs[l.PriceID],
 			TaxCode:       taxCode,
 			Description:   l.Description,
@@ -1035,10 +1047,18 @@ func buildSessionTaxInput(
 			TaxableAmount: taxable,
 		})
 	}
+	var valuator tax.AssetValuator
+	if d != nil {
+		valuator = tax.ValuatorFrom(d.TaxValuator())
+	}
 	return tax.Input{
 		MerchantID:          merchantID,
 		CustomerID:          customerID,
 		Currency:            models.DerefStr(row.Currency),
+		CustomerIP:          tax.CustomerIPFromContext(ctx),
+		CustomerName:        custName,
+		CustomerEmail:       custEmail,
+		Valuator:            valuator,
 		Address:             effectiveAddr,
 		CustomerTaxID:       custTaxID,
 		TaxExempt:           exempt,

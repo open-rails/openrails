@@ -39,6 +39,9 @@ func (s Set) Documents() map[string]Document {
 	for key, d := range s.Custodians {
 		out[CustodianDoc(key)] = DocumentOf(CustodianDoc(key), d.Value, d.Revision)
 	}
+	for key, d := range s.TaxProviders {
+		out[TaxProviderDoc(key)] = DocumentOf(TaxProviderDoc(key), d.Value, d.Revision)
+	}
 	return out
 }
 
@@ -93,6 +96,8 @@ func DocumentOf(name string, value any, revision int64) Document {
 		fields, secrets = config.PSPDocument(v).Fields(), v.Secrets
 	case Custodian:
 		fields, secrets = config.CustodianDocument(v).Fields(), v.Secrets
+	case TaxProvider:
+		fields, secrets = config.TaxProviderDocument(v).Fields(), v.Secrets
 	default:
 		panic(fmt.Sprintf("merchantdocs: %s is not a document (%T)", name, value))
 	}

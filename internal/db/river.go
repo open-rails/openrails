@@ -40,6 +40,7 @@ type runtimeBinding struct {
 	events       *eventstore.Store
 	usage        UsageLedger
 	taxCalc      billing.TaxCalculator
+	taxValuator  any
 	shippingCalc billing.ShippingCalculator
 }
 
@@ -186,6 +187,30 @@ func (d *DB) TaxCalculator() billing.TaxCalculator {
 	d.river.mu.RLock()
 	defer d.river.mu.RUnlock()
 	return d.river.taxCalc
+}
+
+// SetTaxValuator binds the sale-time asset valuator (e.g. SOL->USD Pyth bridge)
+// to d and every transaction handle derived from it.
+func (d *DB) SetTaxValuator(v any) {
+	if d == nil {
+		return
+	}
+	if d.river == nil {
+		d.river = &runtimeBinding{}
+	}
+	d.river.mu.Lock()
+	defer d.river.mu.Unlock()
+	d.river.taxValuator = v
+}
+
+// TaxValuator returns the bound sale-time asset valuator, or nil when unset.
+func (d *DB) TaxValuator() any {
+	if d == nil || d.river == nil {
+		return nil
+	}
+	d.river.mu.RLock()
+	defer d.river.mu.RUnlock()
+	return d.river.taxValuator
 }
 
 // SetShippingCalculator binds the host-supplied external ShippingCalculator to

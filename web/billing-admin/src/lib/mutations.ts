@@ -10,7 +10,7 @@ import type {
   CreateDiscountParams,
   CreatePSPParams,
   CreatePriceParams,
-  CreateTaxRateParams,
+  SetTaxProviderParams,
   DiscardPendingActionsParams,
   DismissIncidentParams,
   IncidentActionParams,
@@ -21,7 +21,6 @@ import type {
   UpdateMerchantControlsParams,
   UpdatePSPParams,
   UpdateProductParams,
-  UpdateTaxRateParams,
 } from "@openrails/billing-ui/wire"
 
 import {
@@ -139,8 +138,7 @@ export function createMutations(
     createDiscountCode,
     updateDiscountCode,
     createCreditNote,
-    createTaxRate,
-    updateTaxRate,
+    setTaxProvider,
   } = api
 
   const { adminQueries, merchantQueryKeys } = queries
@@ -870,32 +868,24 @@ export function createMutations(
         },
       })
     },
-    createTaxRate: (queryClient: QueryClient) => {
+    setTaxProvider: (queryClient: QueryClient) => {
       const keys = merchantQueryKeys()
+      const reload = reloadIfMoved(queryClient, keys.taxProviders())
+      const readOnly = readOnlyNow(queryClient)
       return mutationOptions({
-        mutationKey: [...keys.taxRates(), "create"],
+        mutationKey: [...keys.taxProviders(), "set"],
         mutationFn: ({
-          body,
-          idempotencyKey,
-        }: {
-          body: CreateTaxRateParams
-          idempotencyKey?: string
-        }) => createTaxRate(body, idempotencyKey),
-        onSuccess: invalidateTreeOnSuccess(queryClient, keys.taxRates()),
-      })
-    },
-    updateTaxRate: (queryClient: QueryClient) => {
-      const keys = merchantQueryKeys()
-      return mutationOptions({
-        mutationKey: [...keys.taxRates(), "update"],
-        mutationFn: ({
-          id,
+          key,
           body,
         }: {
-          id: string
-          body: UpdateTaxRateParams
-        }) => updateTaxRate(id, body),
-        onSuccess: invalidateTreeOnSuccess(queryClient, keys.taxRates()),
+          key: string
+          body: SetTaxProviderParams
+        }) => setTaxProvider(key, body),
+        onSuccess: invalidateTreeOnSuccess(queryClient, keys.taxProviders()),
+        onError: (err: Error) => {
+          reload(err)
+          readOnly(err)
+        },
       })
     },
   }

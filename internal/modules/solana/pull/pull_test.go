@@ -13,10 +13,14 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/tax"
 )
 
 type fakeFenceTx struct {
@@ -66,4 +70,83 @@ func TestFencePullSubmissionExpiredLeaseReturnsAmbiguousNotTerminal(t *testing.T
 	// Active claim updating 1 row succeeds cleanly.
 	oneTxDB := db.NewWithPgxTx(logger, &fakeFenceTx{rowsAffected: "UPDATE 1"})
 	require.NoError(t, h.fencePullSubmissionTx(t.Context(), oneTxDB, intent, exec.Signature, exec))
+}
+
+func TestApplyPullTaxPreservesInclusiveTotal(t *testing.T) {
+	providerKey := "anrok-prod"
+	behavior := billing.TaxBehaviorInclusive
+	calcID := "calc_sol_pull_1"
+	pos := 0
+	calc := &tax.Calculation{
+		Provider:           billing.TaxProviderExternal,
+		ProviderKey:        &providerKey,
+		Behavior:           &behavior,
+		CalculationID:      &calcID,
+		Address:            &billing.TaxAddress{Country: "GB", PostalCode: "SW1A 1AA"},
+		TaxExempt:          billing.TaxExemptNone,
+		TaxAmount:          0,
+		TaxInclusiveAmount: 16_670_000,
+		LineTaxAmounts:     map[int]int64{0: 0},
+		LineInclusiveTax:   map[int]int64{0: 16_670_000},
+		Lines: []tax.CalculatedTaxLine{{
+			Position:         0,
+			LinePosition:     &pos,
+			DisplayName:      "UK VAT 20%",
+			TaxType:          billing.TaxTypeVAT,
+			RatePPM:          200_000,
+			Inclusive:        true,
+			TaxableAmount:    83_330_000,
+			TaxAmount:        16_670_000,
+			TaxabilityReason: billing.TaxabilityStandard,
+		}},
+	}
+
+	bill := &observed.Bill{
+		Currency: "USD",
+		Total:    100_000_000,
+		Lines:    []observed.Line{{Amount: 100_000_000}},
+	}
+	applyPullTaxToBill(bill, calc)
+	require.Equal(t, int64(100_000_000), bill.Total, "inclusive tax must never alter fixed on-chain pull total")
+	require.Equal(t, int64(0), bill.TaxAmount)
+	require.Equal(t, int64(16_670_000), bill.TaxInclusiveAmount)
+	require.Equal(t, billing.TaxProviderExternal, bill.TaxProvider)
+	require.Equal(t, &providerKey, bill.TaxProviderKey)
+	require.Equal(t, &behavior, bill.TaxBehavior)
+	require.Equal(t, int64(16_670_000), bill.Lines[0].TaxInclusiveAmount)
+	require.Len(t, bill.TaxLines, 1)
+
+	renewal := &invoices.Renewal{Amount: 100_000_000, Currency: "USD"}
+	applyPullTaxToRenewal(renewal, calc)
+	require.Equal(t, int64(100_000_000), renewal.Amount)
+	require.Equal(t, int64(0), renewal.TaxAmount)
+	require.Equal(t, int64(16_670_000), renewal.TaxInclusiveAmount)
+	require.Equal(t, billing.TaxProviderExternal, renewal.TaxProvider)
+	require.Equal(t, &providerKey, renewal.TaxProviderKey)
+	require.Len(t, renewal.TaxLines, 1)
+}
+
+func TestResolvePullTaxFallbackAndIncoherentInclusiveGuard(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	subID := uuid.New()
+
+	// H3: Incoherent inclusive tax exceeding pull total degrades to zero tax (never deadlocks settled pull).
+	got, err := resolvePullTaxWithFallback(t.Context(), logger, subID, 10_000_000, func() (*tax.Calculation, error) {
+		return &tax.Calculation{TaxInclusiveAmount: 12_000_000}, nil
+	})
+	require.NoError(t, err)
+	require.Nil(t, got)
+
+	// H3: Permanent non-retryable taxhttp error degrades to zero tax so settled pull finishes cleanly.
+	got, err = resolvePullTaxWithFallback(t.Context(), logger, subID, 10_000_000, func() (*tax.Calculation, error) {
+		return nil, &taxhttp.Error{Provider: "http", Operation: "calculate", StatusCode: 400, Message: "bad address", Retryable: false}
+	})
+	require.NoError(t, err)
+	require.Nil(t, got)
+
+	// Retryable transient error still propagates so the worker retries.
+	_, err = resolvePullTaxWithFallback(t.Context(), logger, subID, 10_000_000, func() (*tax.Calculation, error) {
+		return nil, &taxhttp.Error{Provider: "http", Operation: "calculate", StatusCode: 503, Message: "upstream unavailable", Retryable: true}
+	})
+	require.Error(t, err)
 }

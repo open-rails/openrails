@@ -17,6 +17,9 @@ type MerchantDocument struct {
 	// it. Declared once here and referenced by every PSP whose gateway those
 	// cards are charged through.
 	CardVaults CardVaults `yaml:"card_vaults,omitempty"`
+	// TaxProviders is the operator-declared external tax provider catalog,
+	// keyed by tax provider key (for example "primary-tax").
+	TaxProviders TaxProviders `yaml:"tax_providers,omitempty"`
 	// MerchantSettings are the merchant's settings, beside display_name: the
 	// same fields the configuration API reads and applies, validated the same
 	// way. Omitted fields keep their stored values; a declared list replaces
@@ -183,5 +186,29 @@ type CardVaultDeclaration struct {
 	// Secrets are the kind's credential slots (Basis Theory: api_key, the
 	// private application key), named in-process
 	// custodians/<kind>/<environment>/<account_id>/<key>.
+	Secrets map[string]string `yaml:"secrets,omitempty"`
+}
+
+// TaxProviders are a merchant's declared external tax providers by key.
+type TaxProviders map[string]TaxProviderDeclaration
+
+// TaxProviderDeclaration is one declared external tax provider: the merchant's
+// account with an external tax calculation and remittance provider.
+type TaxProviderDeclaration struct {
+	// Kind is the registered external tax provider driver (for example "http").
+	Kind TaxProviderKind `yaml:"kind"`
+	// Environment is the provider's money class: live (the default) or test.
+	Environment Environment `yaml:"environment,omitempty"`
+	// Active selects this provider for new tax calculations when tax.mode is
+	// external. At most one non-archived provider may be active per merchant.
+	Active bool `yaml:"active,omitempty"`
+	// Archived stops new calculations on this key while retaining credentials
+	// in Vault so historical Commit and Reverse jobs referencing this key still
+	// succeed.
+	Archived bool `yaml:"archived,omitempty"`
+	// Settings are the declared non-secret knobs validated against the kind's
+	// descriptor (for example endpoint_url).
+	Settings map[string]any `yaml:"settings,omitempty"`
+	// Secrets are the kind's write-only credential slots (for example api_key).
 	Secrets map[string]string `yaml:"secrets,omitempty"`
 }
