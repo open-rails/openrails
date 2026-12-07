@@ -163,7 +163,7 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 					return err
 				}
 			}
-			if err := s.reconcileWebhookEndpointBinding(ctx, q, id, row, p, previous); err != nil {
+			if err := s.reconcileWebhookEndpointBinding(ctx, q, id, row, p); err != nil {
 				return err
 			}
 			if err := s.fingerprint(ctx, tx, id, row, p, previous); err != nil {
@@ -548,8 +548,11 @@ func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.Merchan
 // reconcileWebhookEndpointBinding clears billing.psps.webhook_endpoint_id
 // inside SyncConfig's transaction (before followStripeWebhooks queues managed
 // webhook reconciliation) whenever a rail's primary webhook secret is absent
-// or changed relative to the previously served document.
-func (s *Service) reconcileWebhookEndpointBinding(ctx context.Context, q *gen.Queries, id billing.MerchantID, row gen.BillingPsp, p merchantdocs.PSP, previous merchantdocs.Set) error {
+// from the current document. Non-empty secret rotations are unbound on the
+// write path (RecordConfigWrite / afterWrite) so another replica reloading a
+// managed StripeWebhookPublication from a stale cached document never wipes
+// the published webhook_endpoint_id.
+func (s *Service) reconcileWebhookEndpointBinding(ctx context.Context, q *gen.Queries, id billing.MerchantID, row gen.BillingPsp, p merchantdocs.PSP) error {
 	if row.WebhookEndpointID == nil {
 		return nil
 	}
@@ -557,23 +560,39 @@ func (s *Service) reconcileWebhookEndpointBinding(ctx context.Context, q *gen.Qu
 	if webhookKey == "" {
 		return nil
 	}
-	cur := strings.TrimSpace(p.Secrets[webhookKey])
-	unbind := cur == ""
-	if !unbind {
-		want := docIdentity(p)
-		for _, prevDoc := range previous.PSPs {
-			if docIdentity(prevDoc.Value) == want {
-				if prev := strings.TrimSpace(prevDoc.Value.Secrets[webhookKey]); prev != "" && prev != cur {
-					unbind = true
-				}
-				break
-			}
-		}
-	}
-	if !unbind {
+	if strings.TrimSpace(p.Secrets[webhookKey]) != "" {
 		return nil
 	}
 	return q.SetPSPWebhookEndpoint(ctx, gen.SetPSPWebhookEndpointParams{MerchantID: id.UUID(), ID: row.ID})
+}
+
+// unbindRotatedWebhookEndpoint clears billing.psps.webhook_endpoint_id when an
+// operator/API PutPSP replaces a rail's primary webhook signing secret. It runs
+// inside RecordConfigWrite (before Reload/SyncConfig/followStripeWebhooks) using
+// the fresh pre-write document from Vault rather than a replica's local cache.
+func unbindRotatedWebhookEndpoint(ctx context.Context, q *gen.Queries, id billing.MerchantID, before merchantdocs.Set, next merchantdocs.PSP) error {
+	webhookKey, _ := webhookSecretKey(next.Rail)
+	if webhookKey == "" {
+		return nil
+	}
+	cur := strings.TrimSpace(next.Secrets[webhookKey])
+	want := docIdentity(next)
+	rotated := false
+	for _, prevDoc := range before.PSPs {
+		if docIdentity(prevDoc.Value) == want {
+			if prev := strings.TrimSpace(prevDoc.Value.Secrets[webhookKey]); prev != "" && prev != cur {
+				rotated = true
+			}
+			break
+		}
+	}
+	if !rotated {
+		return nil
+	}
+	return q.SetPSPWebhookEndpoint(ctx, gen.SetPSPWebhookEndpointParams{
+		MerchantID: id.UUID(),
+		ID:         PspID(next.Rail, next.Environment, next.AccountID),
+	})
 }
 
 // fingerprint keeps the PSP's account-credential fingerprint current: none

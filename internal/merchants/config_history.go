@@ -62,7 +62,13 @@ func (s *Service) RecordConfigWrite(ctx context.Context, id billing.MerchantID, 
 			}
 		}
 		written := map[string]merchantdocs.Document{name: merchantdocs.DocumentOf(name, next, revision)}
-		return s.recordDocuments(ctx, tx, id, recorded, prior, written, []string{name}, history.ProvenanceAt(ctx, s.now()))
+		if err := s.recordDocuments(ctx, tx, id, recorded, prior, written, []string{name}, history.ProvenanceAt(ctx, s.now())); err != nil {
+			return err
+		}
+		if nextPSP, ok := next.(merchantdocs.PSP); ok && !isManagedWebhookPublication(ctx) {
+			return unbindRotatedWebhookEndpoint(ctx, q, id, before, nextPSP)
+		}
+		return nil
 	})
 	if putErr != nil {
 		return putErr

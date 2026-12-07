@@ -1088,14 +1088,19 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		case read.Err != nil:
 		case mode != readFull:
 			// A decision read states no terms: a schedule its provider says
-			// it never held is a finding, and nothing is decided of it. Only an
-			// already-ended row is stamped as read; stamping a live unheld row
-			// would falsely mark an unresolved import_record as read and clear
-			// its import.review (unreadable:absent) incident.
+			// it never held is a finding, and nothing is decided of it.
+			// Already-ended rows settle normally; live unheld rows stamp
+			// provider_read_at and evidence-based started_at without marking
+			// their unresolved import_record as read so import.review
+			// (unreadable:absent) stays open.
 			if read.Unheld {
 				read.Err = recordProviderRecordAbsent(ctx, q, sub)
-				if read.Err == nil && !liveStatus(sub.Status) {
-					read.Err = subscriptions.StampProviderRead(ctx, q, sub.MerchantID, sub.ID, now)
+				if read.Err == nil {
+					if liveStatus(sub.Status) {
+						read.Err = subscriptions.StampUnheldProviderRead(ctx, q, sub.MerchantID, sub.ID, now)
+					} else {
+						read.Err = subscriptions.StampProviderRead(ctx, q, sub.MerchantID, sub.ID, now)
+					}
 				}
 			}
 		case TraitsFor(provider).SettlesFullRead:

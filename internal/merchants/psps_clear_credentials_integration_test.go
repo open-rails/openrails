@@ -9,12 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -356,4 +359,82 @@ func TestUpdatePSPClearCredentialsLifecycleAndGuards(t *testing.T) {
 	require.False(t, clearedCCBillAll.TakesNewPayments, "clearing required salt must turn takes_new_payments off")
 	require.False(t, clearedCCBillAll.Credentials["salt"].Configured)
 	require.False(t, clearedCCBillAll.Archived)
+}
+
+func TestStripeWebhookEndpointBindingAcrossReplicasAndManualRotation(t *testing.T) {
+	svcA, database, src, alpha, _ := testSolanaPostgres(t)
+	svcA.config.SetRecord(svcA.RecordConfigWrite)
+
+	// Second replica sharing the same Vault source and Postgres DB.
+	cacheB := merchantdocs.NewCache(svcA.Log, src)
+	t.Cleanup(cacheB.Close)
+	fpKey := make([]byte, 32)
+	for i := range fpKey {
+		fpKey[i] = byte(i + 1)
+	}
+	require.NoError(t, cacheB.SetDestructiveAdmissions(destructive.NewAdmissions(database, clockwork.NewRealClock(), destructive.ProviderOperations{}), fpKey))
+	svcB, err := NewService(svcA.Log, database.DataPool(), cacheB, &billing.Config{})
+	require.NoError(t, err)
+	svcB.WithRails(rails.DefaultStatic())
+	cacheB.SetSync(svcB.SyncConfig)
+	cacheB.SetRecord(svcB.RecordConfigWrite)
+
+	ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")
+	_, err = src.PutPSP(ctx, alpha, "stripe-multi", merchantdocs.PSP{
+		Rail:             "stripe",
+		Environment:      "test",
+		AccountID:        "acct_multi_1",
+		TakesNewPayments: true,
+		Secrets: map[string]string{
+			"secret_key":             "sk_test_multi_11111",
+			"webhook_signing_secret": "whsec_initial_11111",
+		},
+	}, 0)
+	require.NoError(t, err)
+
+	// Both replicas load the initial revision with whsec_initial_11111.
+	_, err = svcA.config.Reload(ctx, alpha)
+	require.NoError(t, err)
+	_, err = svcB.config.Reload(ctx, alpha)
+	require.NoError(t, err)
+
+	psp, err := svcB.pspByKey(ctx, alpha, "stripe-multi")
+	require.NoError(t, err)
+
+	// Replica B publishes a managed Stripe webhook endpoint with a new signing secret.
+	pub := svcB.StripeWebhookPublication(alpha, psp.ID.UUID())
+	_, err = pub.Load(ctx)
+	require.NoError(t, err)
+	require.NoError(t, pub.Publish(ctx, "we_managed_replica_b", "whsec_managed_22222"))
+
+	// Replica A reloads from its stale cached secret (whsec_initial_11111 -> whsec_managed_22222):
+	// it must preserve Replica B's managed webhook_endpoint_id.
+	_, err = svcA.config.Reload(ctx, alpha)
+	require.NoError(t, err)
+
+	var row gen.BillingPsp
+	require.NoError(t, database.RunInMerchantConn(merchant.WithID(ctx, alpha), func(ctx context.Context) error {
+		var getErr error
+		row, getErr = database.Gen(ctx).GetPSP(ctx, gen.GetPSPParams{MerchantID: alpha.UUID(), ID: psp.ID.UUID()})
+		return getErr
+	}))
+	require.NotNil(t, row.WebhookEndpointID, "peer replica reload must preserve managed webhook_endpoint_id")
+	require.Equal(t, "we_managed_replica_b", *row.WebhookEndpointID)
+
+	// An operator manually rotating webhook_signing_secret via UpdatePSP must unbind webhook_endpoint_id
+	// synchronously before Reload/followStripeWebhooks runs.
+	loaded, err := svcA.pspByKey(ctx, alpha, "stripe-multi")
+	require.NoError(t, err)
+	_, err = svcA.UpdatePSP(ctx, alpha, loaded.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &loaded.Revision,
+		Credentials:      map[string]string{"webhook_signing_secret": "whsec_manual_33333"},
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, database.RunInMerchantConn(merchant.WithID(ctx, alpha), func(ctx context.Context) error {
+		var getErr error
+		row, getErr = database.Gen(ctx).GetPSP(ctx, gen.GetPSPParams{MerchantID: alpha.UUID(), ID: psp.ID.UUID()})
+		return getErr
+	}))
+	require.Nil(t, row.WebhookEndpointID, "manual webhook_signing_secret rotation must unbind managed webhook_endpoint_id")
 }

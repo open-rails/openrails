@@ -291,7 +291,7 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 	if why, rejected := set.Rejected[merchantdocs.PSPDoc(key)]; rejected {
 		return billing.PSP{}, apperr.Invalidf("the PSP was written but is not served: %s", why)
 	}
-	return s.afterWrite(ctx, id, key, probed, false, false)
+	return s.afterWrite(ctx, id, key, probed, false, false, false)
 }
 
 // pspAccount is the account a PSP's rail names it by, refusing another
@@ -374,6 +374,7 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 			cas = *req.ExpectedRevision
 		}
 		next := clonePSP(held.Value)
+		rotated := false
 		clearedValidation := false
 		restored := false
 		treasuryChanged := false
@@ -435,7 +436,7 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 					return billing.PSP{}, apperr.Invalidf("credential %q cannot be both set and cleared in the same request", key).WithParam("clear_credentials")
 				}
 			}
-			if _, err = s.applyCredentials(&next, credentials, req.RetireWebhookOverlap); err != nil {
+			if rotated, err = s.applyCredentials(&next, credentials, req.RetireWebhookOverlap); err != nil {
 				return billing.PSP{}, err
 			}
 			var clearedAccount bool
@@ -501,7 +502,7 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 			}
 			return billing.PSP{}, apperr.Invalidf("the PSP was written but is not served: %s", why)
 		}
-		return s.afterWrite(ctx, id, scope.Key, probed, clearedValidation, restored)
+		return s.afterWrite(ctx, id, scope.Key, probed, rotated, clearedValidation, restored)
 	}
 }
 
@@ -745,14 +746,15 @@ func clearCredentials(p *merchantdocs.PSP, clearKeys []string) (clearedAccount, 
 
 // afterWrite records what a write proved, wakes catch-up when an archived PSP
 // is unarchived, and answers the PSP as written. Managed webhook endpoint
-// unbinding runs inside SyncConfig before followStripeWebhooks fires so
-// afterWrite never races with StripeWebhookReconcileWorker.
-func (s *Service) afterWrite(ctx context.Context, id billing.MerchantID, key string, probed, clearedValidation, restored bool) (billing.PSP, error) {
+// unbinding runs synchronously before followStripeWebhooks fires (in
+// RecordConfigWrite for secret rotations and in SyncConfig when the secret is
+// cleared); rotatedWebhook remains a fallback when no recorder is wired.
+func (s *Service) afterWrite(ctx context.Context, id billing.MerchantID, key string, probed, rotatedWebhook, clearedValidation, restored bool) (billing.PSP, error) {
 	scope, j, err := s.pspScopeByKeyAny(ctx, id, key)
 	if err != nil {
 		return billing.PSP{}, err
 	}
-	if probed || clearedValidation {
+	if probed || clearedValidation || (rotatedWebhook && scope.WebhookEndpointID != "") {
 		if err := s.database.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
 			q := s.database.Gen(ctx)
 			if probed {
@@ -766,6 +768,12 @@ func (s *Service) afterWrite(ctx context.Context, id billing.MerchantID, key str
 					return err
 				}
 				scope.ValidatedAt = nil
+			}
+			if rotatedWebhook && scope.WebhookEndpointID != "" {
+				scope.WebhookEndpointID = ""
+				if err := q.SetPSPWebhookEndpoint(ctx, gen.SetPSPWebhookEndpointParams{MerchantID: id.UUID(), ID: scope.ID}); err != nil {
+					return err
+				}
 			}
 			return nil
 		}); err != nil {
