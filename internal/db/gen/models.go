@@ -1119,6 +1119,8 @@ type BillingMerchant struct {
 	CancelsInWindow int32
 	// Where the allowance fold job read ended allowance windows through: its next pass reads those that ended since. NULL before its first pass.
 	AllowancesFoldedThrough *time.Time
+	// Per-merchant customer account isolation mode: isolated (default, strictly merchant-firewalled) or shared (opts into deployment-global network profiles when network.enabled is true).
+	CustomerAccountMode string
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.

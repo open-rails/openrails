@@ -53,6 +53,12 @@ type PublicMerchant struct {
 	StatementDescriptor *string `json:"statement_descriptor"`
 	// EmbedOrigins are the origins that may frame its embedded payment pages.
 	EmbedOrigins []string `json:"embed_origins"`
+	// NetworkEnabled is true only when deployment network profiles are enabled
+	// and this merchant opts into customer_account_mode = "shared".
+	NetworkEnabled bool `json:"network_enabled,omitempty"`
+	// CustomerAccountMode is "shared" when deployment network profiles are
+	// active for this merchant; omitted for isolated merchants.
+	CustomerAccountMode CustomerAccountMode `json:"customer_account_mode,omitempty"`
 }
 
 // CaptchaConfig is how a browser solves the deployment's captcha: load

@@ -431,6 +431,10 @@ type MerchantSettings struct {
 	// manual shipping_rates, or external ShippingCalculator / webhook); a patch
 	// replaces it whole.
 	Shipping *ShippingSettings `json:"shipping,omitempty"`
+	// CustomerAccountMode controls whether customers are isolated to this
+	// merchant ("isolated", the default) or may opt into deployment-global
+	// network profiles ("shared", requires deployment network.enabled: true).
+	CustomerAccountMode CustomerAccountMode `json:"customer_account_mode,omitempty" yaml:"customer_account_mode,omitempty"`
 	// PricingUnits are the merchant's own units (PricingUnit), at most 32.
 	// They join the currency registry for this merchant alone: credit balances,
 	// credit grants and prices may count them; receivables and the money

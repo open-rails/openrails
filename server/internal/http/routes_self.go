@@ -13,6 +13,11 @@ func (s *Server) registerSelfServiceRoutes(mux router.Registrar) {
 	httproutes.RegisterCustomerRoutes(
 		router.NewMuxRecorded(mux, StandaloneV1Prefix+httproutes.SelfRoutePrefix, s.runtime, s.recordBrowserRoute),
 		s.runtime, httproutes.CustomerMount{Auth: s.auth, AdmissionPolicy: s.customerAdmissionPolicy, Providers: embedhttp.ProviderRoutesForRuntime(s.runtime, nil)})
+	if s.runtime != nil && s.runtime.NetworkEnabled() {
+		httproutes.RegisterNetworkRoutes(
+			router.NewMuxRecorded(mux, StandaloneV1Prefix+"/network", s.runtime, s.recordBrowserRoute),
+			s.runtime)
+	}
 
 	s.Log.Debug("self-service API routes registered on public handler", "prefix", StandaloneV1Prefix+httproutes.SelfRoutePrefix)
 }

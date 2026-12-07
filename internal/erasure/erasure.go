@@ -49,10 +49,11 @@ const DirectoryLate = 24 * time.Hour
 // (identity.Notifier: Deps.Contacts, then the kept contact): the email it
 // holds finds, with the kept one, the import records that name it.
 type Eraser struct {
-	DB         *db.DB
-	Admissions *destructive.Admissions
-	Recipients identity.Notifier
-	Clock      clockwork.Clock
+	DB               *db.DB
+	Admissions       *destructive.Admissions
+	Recipients       identity.Notifier
+	Clock            clockwork.Clock
+	OnCustomerErased func(ctx context.Context, merchantID billing.MerchantID, customerID billing.CustomerID) error
 }
 
 // Customer erases the customer's personal data and keeps its billing. A
@@ -175,8 +176,16 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 		}
 		return billingfact.EraseCustomer(ctx, q, action.MerchantID, customer, hostevents.ID(erased.DedupeKey))
 	})
-	if err != nil || !eraseNow {
+	if err != nil {
 		return err
+	}
+	if e.OnCustomerErased != nil {
+		if err := e.OnCustomerErased(ctx, billing.MerchantID(action.MerchantID), billing.CustomerID(customer)); err != nil {
+			return err
+		}
+	}
+	if !eraseNow {
+		return nil
 	}
 	return usageerasure.EraseWithKey(ctx, d.EventStore(), customer, customerKey)
 }

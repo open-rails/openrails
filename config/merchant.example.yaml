@@ -317,6 +317,8 @@ shipping:
     signing_secret: ""
     # TimeoutSeconds overrides the default 5-second request timeout (1..15).
     timeout_seconds: 0
+# CustomerAccountMode controls whether customers are isolated to this merchant ("isolated", the default) or may opt into deployment-global network profiles ("shared", requires deployment network.enabled: true).
+customer_account_mode: ""
 # PricingUnits are the merchant's own units (PricingUnit), at most 32.
 pricing_units:
     # Code is the unit's code: up to twelve upper-case letters or digits, starting with a letter.

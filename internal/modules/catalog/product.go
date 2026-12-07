@@ -139,6 +139,8 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product) er
 			TierRank:             tierRank32,
 			Ownership:            ownershipColumn(product.Ownership),
 			TaxCode:              product.TaxCode,
+			ShippingProfile:      product.ShippingProfile,
+			ShippingSpec:         shipSpec,
 			Archived:             product.Archived,
 			RequiredEntitlements: required,
 			Entitlements:         entitlements,

@@ -96,6 +96,12 @@ const (
 	CodeShippingNotConfigured     ErrorCode = "shipping_not_configured"
 	CodeShippingCalculationFailed ErrorCode = "shipping_calculation_failed"
 	CodeShippingRateConflict      ErrorCode = "shipping_rate_conflict"
+	// Opt-in deployment-global network profiles ("Shop Pay" model).
+	CodeNetworkCheckoutNotEnabled ErrorCode = "network_checkout_not_enabled"
+	CodeNetworkProfileUnclaimed   ErrorCode = "network_profile_unclaimed"
+	CodeNetworkProfileDeleting    ErrorCode = "network_profile_deleting"
+	CodeNetworkTermsRequired      ErrorCode = "network_terms_required"
+	CodeNetworkVaultUnavailable   ErrorCode = "network_vault_unavailable"
 )
 
 // Refusals of buying a product again while a canceled subscription to it is
@@ -600,6 +606,13 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeShippingNotConfigured, 400, invalid, "The merchant's shipping mode is none, so products requiring shipping cannot be priced."},
 	{CodeShippingCalculationFailed, 503, fault, "External shipping calculation failed and the merchant's shipping fallback policy is fail_closed."},
 	{CodeShippingRateConflict, 409, invalid, "An active manual shipping rate already exists for this code, shipping profile, currency, country, state, and postal code prefix."},
+
+	// Opt-in deployment-global network profiles ("Shop Pay" model).
+	{CodeNetworkCheckoutNotEnabled, 403, authz, "The merchant has not opted into shared customer accounts (customer_account_mode = shared) for network checkout."},
+	{CodeNetworkProfileUnclaimed, 403, authz, "This network operation requires a claimed profile with a verified subject."},
+	{CodeNetworkProfileDeleting, 409, invalid, "The network profile is currently being deleted."},
+	{CodeNetworkTermsRequired, 403, authz, "The actor must accept the required network terms version before continuing."},
+	{CodeNetworkVaultUnavailable, 503, fault, "Network card vault operations require a configured VaultProvider."},
 
 	// Customer links (openrails.app).
 }

@@ -20818,6 +20818,878 @@
           "request"
         ]
       }
+    },
+    "/v1/network/profile": {
+      "get": {
+        "tags": [
+          "network"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkProfile"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "network"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNetworkProfileParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkProfile"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_conflict",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network",
+          "request"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "network"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-sensitive": true,
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "network_vault_unavailable",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/addresses": {
+      "get": {
+        "tags": [
+          "network"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkAddressList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      },
+      "post": {
+        "tags": [
+          "network"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateNetworkAddressParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network",
+          "request"
+        ]
+      }
+    },
+    "/v1/network/addresses/{address_id}": {
+      "get": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNetworkAddressParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network",
+          "request"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/addresses/{address_id}/default": {
+      "put": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "address_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkAddress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "address_limit_exceeded",
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/payment-methods": {
+      "get": {
+        "tags": [
+          "network"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPaymentMethodList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      },
+      "post": {
+        "tags": [
+          "network"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveNetworkPaymentMethodParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPaymentMethod"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "network_terms_required",
+          "network_vault_unavailable",
+          "resource_conflict",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network",
+          "request"
+        ]
+      }
+    },
+    "/v1/network/payment-methods/{payment_method_id}": {
+      "delete": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "payment_method_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPaymentMethod"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "network_terms_required",
+          "network_vault_unavailable",
+          "resource_conflict",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/payment-methods/{payment_method_id}/default": {
+      "put": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "payment_method_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkPaymentMethod"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "invalid_param",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "network_terms_required",
+          "network_vault_unavailable",
+          "resource_conflict",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/links": {
+      "get": {
+        "tags": [
+          "network"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkLinkList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/links/{link_id}": {
+      "delete": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "link_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkCustomerLink"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "network_profile_deleting",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network"
+        ]
+      }
+    },
+    "/v1/network/checkout-sessions/{checkout_session_id}/prepare": {
+      "post": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "checkout_session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrepareNetworkCheckoutParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrepareNetworkCheckoutResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "checkout_session_not_payable",
+          "invalid_param",
+          "network_checkout_not_enabled",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "resource_conflict",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network",
+          "request"
+        ]
+      }
+    },
+    "/v1/network/checkout-sessions/{checkout_session_id}/pay": {
+      "post": {
+        "tags": [
+          "network"
+        ],
+        "parameters": [
+          {
+            "name": "checkout_session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PayNetworkCheckoutParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayNetworkCheckoutResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "network",
+        "x-openrails-mounted-when": "network",
+        "x-openrails-errors": [
+          "already_owned",
+          "billing_details_required",
+          "card_attempts_blocked",
+          "card_declined",
+          "card_requires_https",
+          "checkout_session_not_payable",
+          "customer_action_required",
+          "customer_email_required",
+          "direct_card_not_enabled",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "invoice_not_payable",
+          "network_checkout_not_enabled",
+          "network_profile_deleting",
+          "network_profile_unclaimed",
+          "network_terms_required",
+          "network_vault_unavailable",
+          "payment_failed",
+          "payment_in_progress",
+          "payment_method_psp_mismatch",
+          "payment_method_stale",
+          "payment_option_unavailable",
+          "payment_provider_rejected",
+          "resource_conflict",
+          "resource_not_found",
+          "route_not_found",
+          "service_unavailable",
+          "shipping_address_required",
+          "shipping_calculation_failed",
+          "shipping_not_configured",
+          "shipping_option_required",
+          "shipping_option_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed",
+          "total_changed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:network",
+          "request"
+        ]
+      }
     }
   },
   "components": {
@@ -23910,6 +24782,26 @@
           },
           "attribution": {
             "$ref": "#/components/schemas/Attribution"
+          }
+        }
+      },
+      "CreateNetworkAddressParams": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "recipient_name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "address": {
+            "$ref": "#/components/schemas/BillingAddress"
+          },
+          "set_default": {
+            "type": "boolean"
           }
         }
       },
@@ -28293,6 +29185,11 @@
               "metered_price_overlap",
               "method_not_allowed",
               "metrics_query_invalid",
+              "network_checkout_not_enabled",
+              "network_profile_deleting",
+              "network_profile_unclaimed",
+              "network_terms_required",
+              "network_vault_unavailable",
               "pay_url_attempts_exhausted",
               "pay_url_expired",
               "pay_url_not_found",
@@ -30764,6 +31661,13 @@
           "shipping": {
             "$ref": "#/components/schemas/ShippingSettings"
           },
+          "customer_account_mode": {
+            "type": "string",
+            "enum": [
+              "isolated",
+              "shared"
+            ]
+          },
           "pricing_units": {
             "type": "array",
             "items": {
@@ -31686,6 +32590,274 @@
             "type": "boolean"
           }
         }
+      },
+      "NetworkAddress": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "recipient_name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "address": {
+            "$ref": "#/components/schemas/BillingAddress"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "profile_id",
+          "address",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "NetworkAddressList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkAddress"
+            }
+          },
+          "default_address_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "NetworkCustomerLink": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "merchant_id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "checkout",
+              "connect",
+              "sign_in"
+            ]
+          },
+          "terms_version": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "revoked"
+            ]
+          },
+          "linked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revoked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revoked_by": {
+            "type": "string",
+            "enum": [
+              "account_deleted",
+              "customer",
+              "merchant_erased",
+              "merchant_left"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "profile_id",
+          "merchant_id",
+          "customer_id",
+          "method",
+          "status",
+          "linked_at"
+        ]
+      },
+      "NetworkLinkList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkCustomerLink"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "NetworkPaymentMethod": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "vault_namespace": {
+            "type": "string"
+          },
+          "card_brand": {
+            "type": "string"
+          },
+          "card_last4": {
+            "type": "string"
+          },
+          "card_exp_month": {
+            "type": "integer"
+          },
+          "card_exp_year": {
+            "type": "integer"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "billing_details": {
+            "$ref": "#/components/schemas/BillingDetails"
+          },
+          "terms_version": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "removed",
+              "removing"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "removed_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "profile_id",
+          "vault_namespace",
+          "status",
+          "created_at"
+        ]
+      },
+      "NetworkPaymentMethodList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkPaymentMethod"
+            }
+          },
+          "default_payment_method_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "NetworkProfile": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "full_name": {
+            "type": "string"
+          },
+          "default_address_id": {
+            "type": "string"
+          },
+          "default_payment_method_id": {
+            "type": "string"
+          },
+          "terms_version": {
+            "type": "string"
+          },
+          "claimed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "deleted",
+              "deleting"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "issuer",
+          "tenant_id",
+          "status",
+          "created_at",
+          "updated_at"
+        ]
       },
       "NextAction": {
         "type": "object",
@@ -32888,6 +34060,64 @@
             ]
           }
         }
+      },
+      "PayNetworkCheckoutParams": {
+        "type": "object",
+        "properties": {
+          "expected_total": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "payment_method_id": {
+            "type": "string"
+          },
+          "address_id": {
+            "type": "string"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
+          },
+          "psp_id": {
+            "type": "string"
+          },
+          "reusable": {
+            "type": "boolean"
+          },
+          "terms_version": {
+            "type": "string"
+          }
+        }
+      },
+      "PayNetworkCheckoutResponse": {
+        "type": "object",
+        "properties": {
+          "checkout_session": {
+            "$ref": "#/components/schemas/CheckoutSession"
+          },
+          "link": {
+            "$ref": "#/components/schemas/NetworkCustomerLink"
+          },
+          "payment_method_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkout_session",
+          "link",
+          "payment_method_id"
+        ]
       },
       "PayParams": {
         "type": "object",
@@ -34499,6 +35729,76 @@
           "country"
         ]
       },
+      "PrepareNetworkCheckoutParams": {
+        "type": "object",
+        "properties": {
+          "address_id": {
+            "type": "string"
+          },
+          "shipping_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "billing_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "shipping_option_id": {
+            "type": "string"
+          },
+          "shipping_option_code": {
+            "type": "string"
+          },
+          "payment_method_id": {
+            "type": "string"
+          },
+          "terms_version": {
+            "type": "string"
+          }
+        }
+      },
+      "PrepareNetworkCheckoutResponse": {
+        "type": "object",
+        "properties": {
+          "checkout_session": {
+            "$ref": "#/components/schemas/CheckoutSession"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/NetworkProfile"
+          },
+          "link": {
+            "$ref": "#/components/schemas/NetworkCustomerLink"
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkAddress"
+            }
+          },
+          "default_address_id": {
+            "type": "string"
+          },
+          "selected_address_id": {
+            "type": "string"
+          },
+          "payment_methods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkPaymentMethod"
+            }
+          },
+          "default_payment_method_id": {
+            "type": "string"
+          },
+          "selected_payment_method_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkout_session",
+          "profile",
+          "addresses",
+          "payment_methods"
+        ]
+      },
       "Preview": {
         "type": "object",
         "properties": {
@@ -35951,6 +37251,16 @@
             "items": {
               "type": "string"
             }
+          },
+          "network_enabled": {
+            "type": "boolean"
+          },
+          "customer_account_mode": {
+            "type": "string",
+            "enum": [
+              "isolated",
+              "shared"
+            ]
           }
         },
         "required": [
@@ -36934,6 +38244,41 @@
         "properties": {
           "reason": {
             "type": "string"
+          }
+        }
+      },
+      "SaveNetworkPaymentMethodParams": {
+        "type": "object",
+        "properties": {
+          "vault_namespace": {
+            "type": "string"
+          },
+          "vault_token_ref": {
+            "type": "string"
+          },
+          "card_brand": {
+            "type": "string"
+          },
+          "card_last4": {
+            "type": "string"
+          },
+          "card_exp_month": {
+            "type": "integer"
+          },
+          "card_exp_year": {
+            "type": "integer"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "billing_details": {
+            "$ref": "#/components/schemas/BillingDetails"
+          },
+          "terms_version": {
+            "type": "string"
+          },
+          "set_default": {
+            "type": "boolean"
           }
         }
       },
@@ -40058,6 +41403,13 @@
           "shipping": {
             "$ref": "#/components/schemas/ShippingSettings"
           },
+          "customer_account_mode": {
+            "type": "string",
+            "enum": [
+              "isolated",
+              "shared"
+            ]
+          },
           "pricing_units": {
             "type": "array",
             "items": {
@@ -40115,6 +41467,49 @@
             ]
           },
           "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateNetworkAddressParams": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "recipient_name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "address": {
+            "$ref": "#/components/schemas/BillingAddress"
+          },
+          "set_default": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UpdateNetworkProfileParams": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "full_name": {
+            "type": "string"
+          },
+          "terms_version": {
+            "type": "string"
+          },
+          "default_address_id": {
+            "type": "string"
+          },
+          "default_payment_method_id": {
             "type": "string"
           }
         }
@@ -41128,6 +42523,11 @@
               "metered_price_overlap",
               "method_not_allowed",
               "metrics_query_invalid",
+              "network_checkout_not_enabled",
+              "network_profile_deleting",
+              "network_profile_unclaimed",
+              "network_terms_required",
+              "network_vault_unavailable",
               "pay_url_attempts_exhausted",
               "pay_url_expired",
               "pay_url_not_found",
@@ -42039,6 +43439,11 @@
               "metered_price_overlap",
               "method_not_allowed",
               "metrics_query_invalid",
+              "network_checkout_not_enabled",
+              "network_profile_deleting",
+              "network_profile_unclaimed",
+              "network_terms_required",
+              "network_vault_unavailable",
               "pay_url_attempts_exhausted",
               "pay_url_expired",
               "pay_url_not_found",
@@ -42274,6 +43679,19 @@
       "merchant_mismatch",
       "merchant_unresolved",
       "permission_required",
+      "rate_limit_exceeded"
+    ],
+    "tier:network": [
+      "authentication_required",
+      "authentication_unavailable",
+      "captcha_invalid",
+      "captcha_required",
+      "credential_expired",
+      "credential_revoked",
+      "database_busy",
+      "internal_error",
+      "invalid_param",
+      "invoker_scoped_principal",
       "rate_limit_exceeded"
     ],
     "tier:provider_signature": [
@@ -42813,6 +44231,31 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "The metrics query is invalid; metadata.errors lists why."
+    },
+    "network_checkout_not_enabled": {
+      "status": 403,
+      "type": "authorization_error",
+      "meaning": "The merchant has not opted into shared customer accounts (customer_account_mode = shared) for network checkout."
+    },
+    "network_profile_deleting": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The network profile is currently being deleted."
+    },
+    "network_profile_unclaimed": {
+      "status": 403,
+      "type": "authorization_error",
+      "meaning": "This network operation requires a claimed profile with a verified subject."
+    },
+    "network_terms_required": {
+      "status": 403,
+      "type": "authorization_error",
+      "meaning": "The actor must accept the required network terms version before continuing."
+    },
+    "network_vault_unavailable": {
+      "status": 503,
+      "type": "api_error",
+      "meaning": "Network card vault operations require a configured VaultProvider."
     },
     "pay_url_attempts_exhausted": {
       "status": 409,

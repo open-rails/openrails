@@ -104,6 +104,11 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `metered_price_overlap` | 409 | `invalid_request_error` | A customer could hold two metered prices on one meter: plans that price a meter share one tier group at distinct tier ranks, and one product outside any tier group may price it. |
 | `method_not_allowed` | 405 | `invalid_request_error` | The path exists but not for this method; Allow lists its methods. |
 | `metrics_query_invalid` | 400 | `invalid_request_error` | The metrics query is invalid; metadata.errors lists why. |
+| `network_checkout_not_enabled` | 403 | `authorization_error` | The merchant has not opted into shared customer accounts (customer_account_mode = shared) for network checkout. |
+| `network_profile_deleting` | 409 | `invalid_request_error` | The network profile is currently being deleted. |
+| `network_profile_unclaimed` | 403 | `authorization_error` | This network operation requires a claimed profile with a verified subject. |
+| `network_terms_required` | 403 | `authorization_error` | The actor must accept the required network terms version before continuing. |
+| `network_vault_unavailable` | 503 | `api_error` | Network card vault operations require a configured VaultProvider. |
 | `pay_url_attempts_exhausted` | 409 | `invalid_request_error` | The pay URL took its most card attempts; the merchant creates a new invoice. |
 | `pay_url_expired` | 410 | `invalid_request_error` | The pay URL expired; the merchant creates a new invoice. |
 | `pay_url_not_found` | 404 | `invalid_request_error` | The pay URL is unknown or no longer valid. |

@@ -143,6 +143,18 @@ const MigratekitApp = "openrails"
 // schema plus "_river".
 func RiverSchemaName(c *billing.Config) string { return SchemaName(c) + "_river" }
 
+// NetworkSchemaName is the sibling schema holding opt-in deployment-global
+// network tables when Network.Enabled is true: Network.Schema if configured,
+// else the core billing schema plus "_network".
+func NetworkSchemaName(c *billing.Config) string {
+	if c != nil {
+		if s := strings.ToLower(strings.TrimSpace(c.Network.Schema)); s != "" {
+			return s
+		}
+	}
+	return SchemaName(c) + "_network"
+}
+
 // schemaIdentRe restricts the OpenRails schema to a safe SQL identifier: it must
 // start with a letter or underscore and contain only letters, digits, and
 // underscores. This forbids quotes, spaces, and dots, so the value can be used to
@@ -538,7 +550,33 @@ func Validate(cfg *billing.Config) error {
 	if err := ValidateClickHouse(cfg.ClickHouse); err != nil {
 		return err
 	}
+	if err := ValidateNetwork(cfg.Network, cfg.Database); err != nil {
+		return fmt.Errorf("network config validation failed: %w", err)
+	}
 	return ValidatePCICompliance(cfg.PCICompliance)
+}
+
+// ValidateNetwork validates the opt-in network schema identifier when enabled
+// (or explicitly set). The sibling schema must be a valid Postgres identifier
+// distinct from the core billing and River schemas.
+func ValidateNetwork(n billing.NetworkConfig, d billing.DatabaseConfig) error {
+	if !n.Enabled && strings.TrimSpace(n.Schema) == "" {
+		return nil
+	}
+	if err := validateSchema(n.Schema); err != nil {
+		return err
+	}
+	cfg := &billing.Config{Database: d, Network: n}
+	netSchema := NetworkSchemaName(cfg)
+	if len(netSchema) > 63 {
+		return fmt.Errorf("network.schema %q exceeds PostgreSQL's 63-byte identifier limit", netSchema)
+	}
+	coreSchema := SchemaName(cfg)
+	riverSchema := RiverSchemaName(cfg)
+	if netSchema == coreSchema || netSchema == riverSchema {
+		return fmt.Errorf("network.schema %q must be distinct from the core schema (%q) and River schema (%q)", netSchema, coreSchema, riverSchema)
+	}
+	return nil
 }
 
 // ValidateClickHouse refuses a database name that is not a plain identifier,

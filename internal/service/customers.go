@@ -450,7 +450,13 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID) err
 			return err
 		}
 	}
-	err = erasure.Eraser{DB: s.rt.DB, Admissions: s.rt.DestructiveAdmissions, Recipients: s.rt.Recipients, Clock: s.rt.Clock}.Customer(ctx, mid, id.UUID())
+	err = erasure.Eraser{
+		DB:               s.rt.DB,
+		Admissions:       s.rt.DestructiveAdmissions,
+		Recipients:       s.rt.Recipients,
+		Clock:            s.rt.Clock,
+		OnCustomerErased: s.rt.OnCustomerErased,
+	}.Customer(ctx, mid, id.UUID())
 	switch {
 	case errors.Is(err, destructive.ErrDrainsBusy):
 		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the erasure drains are busy; retry later")

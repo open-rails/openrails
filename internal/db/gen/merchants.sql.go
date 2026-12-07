@@ -39,7 +39,7 @@ func (q *Queries) CountMatchingPurgeInventories(ctx context.Context, arg CountMa
 }
 
 const getLiveMerchant = `-- name: GetLiveMerchant :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, cancel_window_started_at, cancels_in_window, allowances_folded_through FROM billing.merchants
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, cancel_window_started_at, cancels_in_window, allowances_folded_through, customer_account_mode FROM billing.merchants
 WHERE id = $1::uuid AND deleted_at IS NULL
 `
 
@@ -64,6 +64,7 @@ func (q *Queries) GetLiveMerchant(ctx context.Context, id uuid.UUID) (BillingMer
 		&i.CancelWindowStartedAt,
 		&i.CancelsInWindow,
 		&i.AllowancesFoldedThrough,
+		&i.CustomerAccountMode,
 	)
 	return i, err
 }
@@ -94,7 +95,7 @@ func (q *Queries) GetLiveMerchantBySlug(ctx context.Context, slug string) (GetLi
 }
 
 const getMerchantByGroupID = `-- name: GetMerchantByGroupID :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, cancel_window_started_at, cancels_in_window, allowances_folded_through FROM billing.merchants WHERE permission_group_id = $1::text
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, cancel_window_started_at, cancels_in_window, allowances_folded_through, customer_account_mode FROM billing.merchants WHERE permission_group_id = $1::text
 `
 
 // Includes deleted rows so a group cannot silently acquire a new identity.
@@ -119,8 +120,22 @@ func (q *Queries) GetMerchantByGroupID(ctx context.Context, groupID string) (Bil
 		&i.CancelWindowStartedAt,
 		&i.CancelsInWindow,
 		&i.AllowancesFoldedThrough,
+		&i.CustomerAccountMode,
 	)
 	return i, err
+}
+
+const getMerchantCustomerAccountMode = `-- name: GetMerchantCustomerAccountMode :one
+SELECT customer_account_mode
+FROM billing.merchants
+WHERE id = $1::uuid AND deleted_at IS NULL
+`
+
+func (q *Queries) GetMerchantCustomerAccountMode(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getMerchantCustomerAccountMode, id)
+	var customer_account_mode string
+	err := row.Scan(&customer_account_mode)
+	return customer_account_mode, err
 }
 
 const insertMerchant = `-- name: InsertMerchant :exec
@@ -248,6 +263,23 @@ type RenameMerchantParams struct {
 
 func (q *Queries) RenameMerchant(ctx context.Context, arg RenameMerchantParams) error {
 	_, err := q.db.Exec(ctx, renameMerchant, arg.Slug, arg.ID)
+	return err
+}
+
+const setMerchantCustomerAccountMode = `-- name: SetMerchantCustomerAccountMode :exec
+UPDATE billing.merchants
+SET customer_account_mode = $1::text,
+    updated_at = now()
+WHERE id = $2::uuid
+`
+
+type SetMerchantCustomerAccountModeParams struct {
+	CustomerAccountMode string
+	ID                  uuid.UUID
+}
+
+func (q *Queries) SetMerchantCustomerAccountMode(ctx context.Context, arg SetMerchantCustomerAccountModeParams) error {
+	_, err := q.db.Exec(ctx, setMerchantCustomerAccountMode, arg.CustomerAccountMode, arg.ID)
 	return err
 }
 

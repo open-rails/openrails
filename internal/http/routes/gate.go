@@ -1103,8 +1103,57 @@ func recheck(route Route, h router.Handler) router.Handler {
 			}
 			h(r)
 		}
+	case AuthNetwork:
+		return func(r *httprequest.Request) {
+			id, ok := billingauth.IdentityFromContext(r.Request.Context())
+			if !ok || !billingauth.Interactive(id) {
+				refuseCode(r, route, nil, billing.CodeAuthenticationRequired, "a network handler ran without the route gate's verified user")
+				return
+			}
+			h(r)
+		}
 	}
 	return h
+}
+
+// networkGates authenticates a self-acting user via Deps.Network.Auth for
+// opt-in /v1/network/* routes without binding any merchant connection.
+func (e *Env) networkGates(route Route) []router.Middleware {
+	a := e.NetworkAuth
+	if IsNilAuth(a) && e.Runtime != nil {
+		a = e.Runtime.NetworkAuth
+	}
+	if IsNilAuth(a) {
+		panic(MountError{Route: route.Key(), Reason: "a network route needs Deps.Network.Auth"})
+	}
+	return []router.Middleware{verify(route, a), e.networkCheck(route, a)}
+}
+
+func (e *Env) networkCheck(route Route, a billingauth.Authenticator) router.Middleware {
+	return func(next router.Handler) router.Handler {
+		return func(r *httprequest.Request) {
+			if e.Runtime == nil || !e.Runtime.NetworkEnabled() {
+				refuseCode(r, route, a, billing.CodeRouteNotFound, "network profiles are not enabled")
+				return
+			}
+			v, id, ok := subject(r, route, a)
+			if !ok {
+				return
+			}
+			if !billingauth.Interactive(id) {
+				refuseCode(r, route, a, billing.CodeInvokerScopedPrincipal, "")
+				return
+			}
+			if route.Sensitive {
+				if err := recentSignIn(r.Request.Context(), v); err != nil {
+					refuse(r, route, a, stepRecentSignIn, err)
+					return
+				}
+			}
+			r.Request = r.Request.WithContext(billingauth.BindIdentity(r.Request.Context(), id))
+			next(r)
+		}
+	}
 }
 
 // Guarded is route's handler as the mount registers it, with its re-check.

@@ -13,18 +13,19 @@ import (
 )
 
 const getPlatformMerchant = `-- name: GetPlatformMerchant :one
-SELECT id, slug, status, created_at, updated_at, deleted_at
+SELECT id, slug, status, customer_account_mode, created_at, updated_at, deleted_at
 FROM billing.merchants
 WHERE id = $1
 `
 
 type GetPlatformMerchantRow struct {
-	ID        uuid.UUID
-	Slug      string
-	Status    string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	DeletedAt *time.Time
+	ID                  uuid.UUID
+	Slug                string
+	Status              string
+	CustomerAccountMode string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	DeletedAt           *time.Time
 }
 
 func (q *Queries) GetPlatformMerchant(ctx context.Context, id uuid.UUID) (GetPlatformMerchantRow, error) {
@@ -34,6 +35,7 @@ func (q *Queries) GetPlatformMerchant(ctx context.Context, id uuid.UUID) (GetPla
 		&i.ID,
 		&i.Slug,
 		&i.Status,
+		&i.CustomerAccountMode,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
@@ -125,7 +127,7 @@ func (q *Queries) ListPlatformMerchantRailsArmed(ctx context.Context, merchantID
 
 const listPlatformMerchants = `-- name: ListPlatformMerchants :many
 
-SELECT id, slug, status, created_at, updated_at, deleted_at
+SELECT id, slug, status, customer_account_mode, created_at, updated_at, deleted_at
 FROM billing.merchants
 WHERE ($1::text IS NULL OR status = $1::text)
   AND ($2::text IS NULL OR strpos(slug, lower($2::text)) > 0)
@@ -143,12 +145,13 @@ type ListPlatformMerchantsParams struct {
 }
 
 type ListPlatformMerchantsRow struct {
-	ID        uuid.UUID
-	Slug      string
-	Status    string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	DeletedAt *time.Time
+	ID                  uuid.UUID
+	Slug                string
+	Status              string
+	CustomerAccountMode string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	DeletedAt           *time.Time
 }
 
 // Platform merchant directory: cross-merchant operator reads over the
@@ -177,6 +180,7 @@ func (q *Queries) ListPlatformMerchants(ctx context.Context, arg ListPlatformMer
 			&i.ID,
 			&i.Slug,
 			&i.Status,
+			&i.CustomerAccountMode,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
@@ -234,16 +238,17 @@ UPDATE billing.merchants m
  WHERE m.id = $1 AND m.permission_group_deleted_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM billing.maintenance_runs r
                    WHERE r.merchant_id = m.id AND r.kind = 'merchant_purge' AND r.affected->>'database_purged' = 'true')
-RETURNING m.id, m.slug, m.status, m.created_at, m.updated_at, m.deleted_at
+RETURNING m.id, m.slug, m.status, m.customer_account_mode, m.created_at, m.updated_at, m.deleted_at
 `
 
 type RestorePlatformMerchantRow struct {
-	ID        uuid.UUID
-	Slug      string
-	Status    string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	DeletedAt *time.Time
+	ID                  uuid.UUID
+	Slug                string
+	Status              string
+	CustomerAccountMode string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	DeletedAt           *time.Time
 }
 
 // A merchant whose permission group is deleted, or whose rows a purge
@@ -255,6 +260,7 @@ func (q *Queries) RestorePlatformMerchant(ctx context.Context, id uuid.UUID) (Re
 		&i.ID,
 		&i.Slug,
 		&i.Status,
+		&i.CustomerAccountMode,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
@@ -268,16 +274,17 @@ UPDATE billing.merchants
        deleted_at = COALESCE(deleted_at, current_timestamp),
        updated_at = current_timestamp
  WHERE id = $1
-RETURNING id, slug, status, created_at, updated_at, deleted_at
+RETURNING id, slug, status, customer_account_mode, created_at, updated_at, deleted_at
 `
 
 type SoftDeletePlatformMerchantRow struct {
-	ID        uuid.UUID
-	Slug      string
-	Status    string
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	DeletedAt *time.Time
+	ID                  uuid.UUID
+	Slug                string
+	Status              string
+	CustomerAccountMode string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	DeletedAt           *time.Time
 }
 
 func (q *Queries) SoftDeletePlatformMerchant(ctx context.Context, id uuid.UUID) (SoftDeletePlatformMerchantRow, error) {
@@ -287,6 +294,7 @@ func (q *Queries) SoftDeletePlatformMerchant(ctx context.Context, id uuid.UUID) 
 		&i.ID,
 		&i.Slug,
 		&i.Status,
+		&i.CustomerAccountMode,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,

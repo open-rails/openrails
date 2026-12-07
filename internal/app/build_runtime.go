@@ -72,6 +72,8 @@ import (
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/signals"
+	"github.com/open-rails/openrails/network"
+	netpostgres "github.com/open-rails/openrails/network/postgres"
 )
 
 const (
@@ -162,6 +164,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	database.WarnUnlessUTC(ctx, logger)
 	database.SetBusinessClock(clock.Now)
 	// OpenRails' and River's tables, before anything else touches the database.
+	// The sibling <schema>_network schema is migrated ONLY when Network.Enabled is true.
 	migrationPool, releaseMigrationPool, err := database.MigrationPool(ctx)
 	if err == nil {
 		mopts := migrate.Options{Schema: config.SchemaName(cfg), RiverSchema: config.RiverSchemaName(cfg), Chain: opts.Migrations, Logger: logger}
@@ -169,6 +172,14 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 			err = migrate.Validate(ctx, migrationPool, mopts)
 		} else {
 			err = migrate.Apply(ctx, migrationPool, mopts)
+		}
+		if err == nil && cfg.Network.Enabled {
+			netSchema := config.NetworkSchemaName(cfg)
+			if cfg.Database.SkipMigrations {
+				err = netpostgres.Validate(ctx, migrationPool, netSchema)
+			} else {
+				err = netpostgres.Migrate(ctx, migrationPool, netSchema)
+			}
 		}
 		releaseMigrationPool()
 	}
@@ -452,6 +463,29 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	runtime.Recipients = identity.Notifier{Host: opts.Contacts, Kept: kept}
 	runtime.Messages = &messages.Service{DB: database, Email: sender, Destinations: noticeChannels, Recipients: runtime.Recipients,
 		Profiles: merchantconfig.NewStore(database), Abuse: abuseState, Clock: clock, Log: logger}
+
+	// Initialize the opt-in deployment-global network service ONLY when enabled.
+	if cfg.Network.Enabled {
+		netStore, err := netpostgres.NewStore(opts.PGXPool, netpostgres.Options{
+			Schema: config.NetworkSchemaName(cfg),
+			Vault:  opts.Network.Vault,
+			Now:    clock.Now,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("initialise network store: %w", err)
+		}
+		netSvc, err := network.NewService(network.ServiceOptions{
+			Store: netStore,
+			Vault: opts.Network.Vault,
+			Terms: opts.Network.Terms,
+			Now:   clock.Now,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("initialise network service: %w", err)
+		}
+		runtime.Network = netSvc
+		runtime.NetworkAuth = opts.Network.Auth
+	}
 
 	// Every instance paces each NMI account on one schedule in Redis, and
 	// shares NMI/Stripe/Solana 429/301 backoff windows (plus NMI bulk throttle

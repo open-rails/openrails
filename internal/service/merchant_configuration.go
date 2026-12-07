@@ -163,6 +163,9 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if err := merchantconfig.CheckCheckoutFallbackPSPs(settings.Config.CheckoutFallbacks, set.DeclaredPSPKeys()); err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings.checkout.fallbacks")
 		}
+		if settings.Config.CustomerAccountMode == billing.CustomerAccountModeShared && !s.rt.NetworkEnabled() {
+			return nil, apperr.Invalidf("customer_account_mode %q requires deployment network.enabled: true", billing.CustomerAccountModeShared).WithParam("settings.customer_account_mode")
+		}
 		if err := s.refuseUndeclaredLimitMeters(ctx, mid, settings.Limits); err != nil {
 			return nil, err
 		}
@@ -350,6 +353,9 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	}
 	if patch.PricingUnits != nil {
 		current.PricingUnits = patch.PricingUnits
+	}
+	if patch.CustomerAccountMode != "" {
+		current.CustomerAccountMode = patch.CustomerAccountMode
 	}
 	return current
 }

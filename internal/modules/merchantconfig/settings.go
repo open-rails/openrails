@@ -312,6 +312,13 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 			cfg.Shipping.Webhook = wh
 		}
 	}
+	cfg.CustomerAccountMode = billing.CustomerAccountModeIsolated
+	if mode := billing.CustomerAccountMode(strings.ToLower(strings.TrimSpace(string(in.CustomerAccountMode)))); mode != "" {
+		if !mode.Valid() {
+			return Settings{}, fmt.Errorf("customer_account_mode must be %q or %q", billing.CustomerAccountModeIsolated, billing.CustomerAccountModeShared)
+		}
+		cfg.CustomerAccountMode = mode
+	}
 	return out, nil
 }
 

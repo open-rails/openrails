@@ -69,6 +69,11 @@ type MerchantConfiguration struct {
 	// Shipping configures shipping calculation (none, manual shipping_rates, or
 	// external ShippingCalculator / webhook), defaults filled in.
 	Shipping billing.ShippingSettings `json:"shipping"`
+
+	// CustomerAccountMode controls whether customers are strictly isolated to
+	// this merchant ("isolated", default) or may opt into deployment-global
+	// network profiles ("shared").
+	CustomerAccountMode billing.CustomerAccountMode `json:"customer_account_mode"`
 }
 
 // UsageBillingConfiguration is a merchant's validated monthly/threshold usage

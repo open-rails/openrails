@@ -84,6 +84,9 @@ type Config struct {
 	// default, raw card input refused) or saq_d (enables ephemeral direct-card
 	// pass-through on supported non-custodial card gateways).
 	PCICompliance PCICompliance `yaml:"pci_compliance"`
+	// Network configures the opt-in deployment-global customer profile layer
+	// ("Shop Pay" model) in <database.schema>_network. Off by default.
+	Network NetworkConfig `yaml:"network"`
 	// ReadCache overrides how long the engine's handles serve catalog and
 	// configuration reads from memory. Set in code: the standalone server
 	// reads through no handle.
@@ -244,6 +247,7 @@ func DefaultConfig() Config {
 // DefaultConfig's value.
 func (c Config) WithDefaults() Config {
 	c.Database.Schema = strings.ToLower(strings.TrimSpace(c.Database.Schema))
+	c.Network.Schema = strings.ToLower(strings.TrimSpace(c.Network.Schema))
 	c.PCICompliance = PCICompliance(strings.ToLower(strings.TrimSpace(string(c.PCICompliance))))
 	fill(reflect.ValueOf(&c).Elem(), reflect.ValueOf(DefaultConfig()))
 	return c

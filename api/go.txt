@@ -362,6 +362,11 @@ pkg openrails/billing, const CodeMeterPriced ErrorCode = "meter_priced"
 pkg openrails/billing, const CodeMeteredPriceOverlap ErrorCode = "metered_price_overlap"
 pkg openrails/billing, const CodeMethodNotAllowed ErrorCode = "method_not_allowed"
 pkg openrails/billing, const CodeMetricsQueryInvalid ErrorCode = "metrics_query_invalid"
+pkg openrails/billing, const CodeNetworkCheckoutNotEnabled ErrorCode = "network_checkout_not_enabled"
+pkg openrails/billing, const CodeNetworkProfileDeleting ErrorCode = "network_profile_deleting"
+pkg openrails/billing, const CodeNetworkProfileUnclaimed ErrorCode = "network_profile_unclaimed"
+pkg openrails/billing, const CodeNetworkTermsRequired ErrorCode = "network_terms_required"
+pkg openrails/billing, const CodeNetworkVaultUnavailable ErrorCode = "network_vault_unavailable"
 pkg openrails/billing, const CodePSPClaimRequiresProof ErrorCode = "psp_claim_requires_proof"
 pkg openrails/billing, const CodePSPCredentialsRejected ErrorCode = "psp_credentials_rejected"
 pkg openrails/billing, const CodePSPEnvironmentRefused ErrorCode = "psp_environment_refused"
@@ -507,6 +512,8 @@ pkg openrails/billing, const CreditTransactionDeposit CreditTransactionType = "d
 pkg openrails/billing, const CreditTransactionExpire CreditTransactionType = "expire"
 pkg openrails/billing, const CreditTransactionRefund CreditTransactionType = "refund"
 pkg openrails/billing, const CreditTransactionSpend CreditTransactionType = "spend"
+pkg openrails/billing, const CustomerAccountModeIsolated CustomerAccountMode = "isolated"
+pkg openrails/billing, const CustomerAccountModeShared CustomerAccountMode = "shared"
 pkg openrails/billing, const CustomerGroupPersona untyped string = "customer"
 pkg openrails/billing, const CustomerSessionScopeCheckout CustomerSessionScope = "checkout"
 pkg openrails/billing, const CustomerSessionScopePortal CustomerSessionScope = "portal"
@@ -1266,6 +1273,7 @@ pkg openrails/billing, method (CreditTransactionID) IsZero() bool
 pkg openrails/billing, method (CreditTransactionID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (CreditTransactionID) String() string
 pkg openrails/billing, method (CreditTransactionID) UUID() uuid.UUID
+pkg openrails/billing, method (CustomerAccountMode) Valid() bool
 pkg openrails/billing, method (CustomerID) IsZero() bool
 pkg openrails/billing, method (CustomerID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (CustomerID) String() string
@@ -1802,6 +1810,7 @@ pkg openrails/billing, type Config struct, ClickHouse ClickHouseConfig `yaml:"-"
 pkg openrails/billing, type Config struct, Database DatabaseConfig `yaml:"database"`
 pkg openrails/billing, type Config struct, HyperSwitch HyperSwitchConfig `yaml:"hyperswitch"`
 pkg openrails/billing, type Config struct, Merchants []MerchantDeclaration `yaml:"-"`
+pkg openrails/billing, type Config struct, Network NetworkConfig `yaml:"network"`
 pkg openrails/billing, type Config struct, PCICompliance PCICompliance `yaml:"pci_compliance"`
 pkg openrails/billing, type Config struct, PublicURL string `yaml:"public_url"`
 pkg openrails/billing, type Config struct, RateLimits RateLimitsConfig `yaml:"rate_limits"`
@@ -2235,6 +2244,7 @@ pkg openrails/billing, type CustomerAccount struct, DefaultAddressID *AddressID 
 pkg openrails/billing, type CustomerAccount struct, DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id"`
 pkg openrails/billing, type CustomerAccount struct, ID CustomerID `json:"id"`
 pkg openrails/billing, type CustomerAccount struct, LowBalanceLines []EffectiveLowBalanceLine `json:"low_balance_lines"`
+pkg openrails/billing, type CustomerAccountMode string
 pkg openrails/billing, type CustomerAddress struct
 pkg openrails/billing, type CustomerAddress struct, Address PostalAddress `json:"address"`
 pkg openrails/billing, type CustomerAddress struct, CreatedAt time.Time `json:"created_at"`
@@ -3242,6 +3252,7 @@ pkg openrails/billing, type MandateSubscription struct, NextChargeAt *time.Time 
 pkg openrails/billing, type MandateSubscription struct, Product string `json:"product"`
 pkg openrails/billing, type Merchant struct
 pkg openrails/billing, type Merchant struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type Merchant struct, CustomerAccountMode CustomerAccountMode `json:"customer_account_mode,omitempty"`
 pkg openrails/billing, type Merchant struct, DeletedAt *time.Time `json:"deleted_at"`
 pkg openrails/billing, type Merchant struct, DisplayName *string `json:"display_name"`
 pkg openrails/billing, type Merchant struct, ID MerchantID `json:"id"`
@@ -3312,6 +3323,7 @@ pkg openrails/billing, type MerchantSettings struct, Accounting *AccountingSetti
 pkg openrails/billing, type MerchantSettings struct, BalanceNotices *BalanceNoticeSettings `json:"balance_notices,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, BillingPeriodBoundary string `json:"billing_period_boundary,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, Checkout *MerchantCheckoutSettings `json:"checkout,omitempty"`
+pkg openrails/billing, type MerchantSettings struct, CustomerAccountMode CustomerAccountMode `json:"customer_account_mode,omitempty" yaml:"customer_account_mode,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, DunningPolicy *DunningPolicy `json:"dunning_policy,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, FraudWarningRefund *FraudWarningRefund `json:"fraud_warning_refund,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, Limits map[string]Limit `json:"limits,omitempty"`
@@ -3465,6 +3477,9 @@ pkg openrails/billing, type MyCheckoutPayURLParams struct
 pkg openrails/billing, type MyCheckoutPayURLParams struct, Embedded bool `json:"embedded"`
 pkg openrails/billing, type NamingConfig struct
 pkg openrails/billing, type NamingConfig struct, Enabled *bool `yaml:"enabled"`
+pkg openrails/billing, type NetworkConfig struct
+pkg openrails/billing, type NetworkConfig struct, Enabled bool `yaml:"enabled"`
+pkg openrails/billing, type NetworkConfig struct, Schema string `yaml:"schema"`
 pkg openrails/billing, type NextAction struct
 pkg openrails/billing, type NextAction struct, PSPID *PSPID `json:"psp_id"`
 pkg openrails/billing, type NextAction struct, Payload map[string]string `json:"payload"`
@@ -4320,9 +4335,11 @@ pkg openrails/billing, type PublicConfig struct, PublicURL string `json:"public_
 pkg openrails/billing, type PublicConfig struct, Rails []RailDefinition `json:"rails"`
 pkg openrails/billing, type PublicConfig struct, Usage bool `json:"usage"`
 pkg openrails/billing, type PublicMerchant struct
+pkg openrails/billing, type PublicMerchant struct, CustomerAccountMode CustomerAccountMode `json:"customer_account_mode,omitempty"`
 pkg openrails/billing, type PublicMerchant struct, DisplayName string `json:"display_name"`
 pkg openrails/billing, type PublicMerchant struct, EmbedOrigins []string `json:"embed_origins"`
 pkg openrails/billing, type PublicMerchant struct, LogoURL *string `json:"logo_url"`
+pkg openrails/billing, type PublicMerchant struct, NetworkEnabled bool `json:"network_enabled,omitempty"`
 pkg openrails/billing, type PublicMerchant struct, PrivacyURL *string `json:"privacy_url"`
 pkg openrails/billing, type PublicMerchant struct, StatementDescriptor *string `json:"statement_descriptor"`
 pkg openrails/billing, type PublicMerchant struct, SupportURL *string `json:"support_url"`
@@ -5980,6 +5997,7 @@ pkg openrails/embedded, type Deps struct, FXTransport http.RoundTripper
 pkg openrails/embedded, type Deps struct, Logger *slog.Logger
 pkg openrails/embedded, type Deps struct, Meter metric.MeterProvider
 pkg openrails/embedded, type Deps struct, NMITransport http.RoundTripper
+pkg openrails/embedded, type Deps struct, Network NetworkDeps
 pkg openrails/embedded, type Deps struct, Notifications NotificationChannels
 pkg openrails/embedded, type Deps struct, Postgres *pgxpool.Pool
 pkg openrails/embedded, type Deps struct, PostgresSession *pgxpool.Config
@@ -6004,6 +6022,10 @@ pkg openrails/embedded, type NMIPSP struct, TokenizationURL string `psp:"tokeniz
 pkg openrails/embedded, type NMIPSP struct, WebhookOverlapExpiresAt time.Time `psp:"webhook_overlap_expires_at"`
 pkg openrails/embedded, type NMIPSP struct, WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
 pkg openrails/embedded, type NMIPSP struct, WebhookSigningSecretPrevious string `psp:"secrets.webhook_signing_secret_previous"`
+pkg openrails/embedded, type NetworkDeps struct
+pkg openrails/embedded, type NetworkDeps struct, Auth auth.Authenticator
+pkg openrails/embedded, type NetworkDeps struct, Terms network.TermsGate
+pkg openrails/embedded, type NetworkDeps struct, Vault network.VaultProvider
 pkg openrails/embedded, type NotificationChannel struct
 pkg openrails/embedded, type NotificationChannel struct, Issuers []string
 pkg openrails/embedded, type NotificationChannel struct, Merchant billing.MerchantID

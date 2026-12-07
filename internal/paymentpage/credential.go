@@ -48,6 +48,10 @@ func ResolveHTTP(logger *slog.Logger, store *Store, now func() time.Time) func(h
 				return
 			}
 			w = noStore{w}
+			if strings.HasPrefix(r.URL.Path, "/v1/network/") {
+				next.ServeHTTP(w, r)
+				return
+			}
 			c, err := store.Resolve(r.Context(), bearer(r.Header.Get("Authorization")), now())
 			switch {
 			case errors.Is(err, ErrNotFound):

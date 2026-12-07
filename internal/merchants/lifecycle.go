@@ -71,6 +71,10 @@ type Service struct {
 	database            *db.DB
 	// Changed hears each committed change to a merchant's directory entry.
 	Changed func(billing.MerchantID)
+	// Retired hears each committed merchant retirement/deletion (SoftDelete,
+	// Purge, DeleteUnused) so opt-in cross-merchant subscribers (such as the
+	// network schema) can revoke links and mark provisioned cards removed.
+	Retired func(context.Context, billing.MerchantID) error
 	// config is the merchants' configuration: their documents in a file or
 	// Vault.
 	config *merchantdocs.Cache
@@ -285,6 +289,13 @@ func (s *Service) changed(id billing.MerchantID) {
 	if s.Changed != nil {
 		s.Changed(id)
 	}
+}
+
+func (s *Service) retired(ctx context.Context, id billing.MerchantID) error {
+	if s == nil || s.Retired == nil {
+		return nil
+	}
+	return s.Retired(ctx, id)
 }
 
 // Get returns the merchant directory row by id.
