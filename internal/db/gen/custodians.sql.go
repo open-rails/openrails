@@ -86,6 +86,53 @@ func (q *Queries) GetCustodianByKey(ctx context.Context, arg GetCustodianByKeyPa
 	return i, err
 }
 
+const listActiveCardVaultUsage = `-- name: ListActiveCardVaultUsage :many
+SELECT pm.custodian_id,
+       pm.psp_id,
+       COUNT(*)::bigint AS payment_methods_count,
+       COUNT(DISTINCT pm.customer_id)::bigint AS unique_customers_count
+FROM billing.payment_methods pm
+WHERE pm.merchant_id = $1::uuid
+  AND pm.status = 'active'
+GROUP BY pm.custodian_id, pm.psp_id
+ORDER BY pm.custodian_id
+`
+
+type ListActiveCardVaultUsageRow struct {
+	CustodianID          uuid.UUID
+	PspID                *uuid.UUID
+	PaymentMethodsCount  int64
+	UniqueCustomersCount int64
+}
+
+// Active vaulted cards and distinct customers per card vault for a merchant.
+// custodian_id names every vault (external, hosted platform, or PSP-bound);
+// psp_id is set for NMI/Stripe PSPs' own built-in vaults and NULL otherwise.
+func (q *Queries) ListActiveCardVaultUsage(ctx context.Context, merchantID uuid.UUID) ([]ListActiveCardVaultUsageRow, error) {
+	rows, err := q.db.Query(ctx, listActiveCardVaultUsage, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveCardVaultUsageRow
+	for rows.Next() {
+		var i ListActiveCardVaultUsageRow
+		if err := rows.Scan(
+			&i.CustodianID,
+			&i.PspID,
+			&i.PaymentMethodsCount,
+			&i.UniqueCustomersCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustodiansForMerchant = `-- name: ListCustodiansForMerchant :many
 SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
 WHERE merchant_id = $1::uuid AND psp_id IS NULL

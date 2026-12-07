@@ -9,6 +9,9 @@ type Connection struct {
 	PSP      PSP                `json:"psp"`
 	Webhooks ConnectionWebhooks `json:"webhooks"`
 	Reads    ConnectionReads    `json:"reads"`
+	// ActiveSubscriptions counts non-deleted subscriptions currently active on
+	// this PSP.
+	ActiveSubscriptions int64 `json:"active_subscriptions"`
 }
 
 // ConnectionWebhooks is how the provider's webhooks arrive.

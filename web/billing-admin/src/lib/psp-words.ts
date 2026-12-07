@@ -1,6 +1,6 @@
 // A payment account in the merchant's words: its provider and account as the
 // provider names them, its credentials, environment and status.
-import type { PSP } from "@openrails/billing-ui/wire"
+import type { CardVaultStats, PSP } from "@openrails/billing-ui/wire"
 
 export const RAIL_NAMES: Record<string, string> = {
   nmi: "NMI",
@@ -122,6 +122,45 @@ export const vaultKindLabel = (kind: string) => VAULT_KINDS[kind] ?? kind
 
 export const selfVaultedLabel = (rail: string) =>
   `Self-vaulted (${railName(rail)})`
+
+// hasBuiltInCardVault reports whether a PSP rail maintains its own built-in
+// self-scoped card vault (NMI and Stripe; never CCBill or Solana).
+export const hasBuiltInCardVault = (psp: Pick<PSP, "rail">): boolean =>
+  psp.rail === "nmi" || psp.rail === "stripe"
+
+// vaultStatsKindLabel names a card vault's type in operational stats tables.
+export const vaultStatsKindLabel = (kind: string, builtIn: boolean): string =>
+  builtIn ? `Built-in (${railName(kind)})` : vaultKindLabel(kind)
+
+// vaultStatsAccountLabel formats the translatable account/gateway prefix and
+// raw identifier for a vault row so callers translate only the static prefix.
+export function vaultStatsAccountLabel(
+  stats: Pick<CardVaultStats, "kind" | "account_id">
+): { prefix: string; value?: string } | null {
+  switch (stats.kind) {
+    case "nmi":
+      return stats.account_id
+        ? { prefix: "Gateway ID", value: stats.account_id }
+        : null
+    case "stripe":
+      return stats.account_id
+        ? { prefix: "Account", value: stats.account_id }
+        : null
+    case "basis_theory":
+      return stats.account_id
+        ? { prefix: "Tenant", value: stats.account_id }
+        : null
+    case "hyperswitch":
+      return stats.account_id
+        ? { prefix: "Merchant", value: stats.account_id }
+        : null
+    case "platform":
+      return { prefix: "Hosted vault" }
+  }
+  return stats.account_id
+    ? { prefix: "Account", value: stats.account_id }
+    : null
+}
 
 // vaultEnvironmentClass maps a PSP environment (live/test/sandbox/mainnet/...)
 // to the custodian environment class (live or test) used by the backend.

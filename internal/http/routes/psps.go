@@ -19,6 +19,10 @@ var pspsRoutes = []Route{
 	{Method: GET, Path: "/v1/card-vaults", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListCardVaults",
 		Doc:       "ListCardVaults reads the merchant's declared card vault accounts without secrets.",
 		Responses: []Reply{{200, billing.ListPage[billing.CardVault]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListCustodians)},
+	{Method: GET, Path: "/v1/card-vaults/stats", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListCardVaultStats",
+		Doc: "ListCardVaultStats summarizes active vaulted cards and distinct customers for each merchant card vault, " +
+			"including declared external vaults, the hosted platform vault when registered, and each direct-card PSP's built-in self-scoped vault.",
+		Responses: []Reply{{200, billing.ListPage[billing.CardVaultStats]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListCardVaultStats)},
 	{Method: GET, Path: "/v1/psps", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListPSPs",
 		Doc:   "ListPSPs lists the merchant's PSPs, newest first. Credential values are never returned.",
 		Query: billing.PSPListParams{}, Responses: []Reply{{200, billing.ListPage[billing.PSP]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListPSPs)},

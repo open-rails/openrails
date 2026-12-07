@@ -256,16 +256,27 @@ FROM billing.psps p
 LEFT JOIN billing.psp_sync_state f ON f.merchant_id = p.merchant_id AND f.psp_id = p.id
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(psp_id)::uuid;
 
--- Each PSP's webhooks and the subscriptions waiting for a read of it: the
--- Connections page. Errors are the refused and out-of-step webhooks of the
--- hours from errors_since (counted signals, added every few seconds).
+-- Each PSP's webhooks, active subscriptions, and subscriptions waiting for a
+-- read of it: the Connections page. Errors are the refused and out-of-step
+-- webhooks of the hours from errors_since (counted signals, added every few
+-- seconds).
 -- name: ListPSPConnections :many
+WITH active_subs AS MATERIALIZED (
+    SELECT s.psp_id, COUNT(*)::bigint AS active_subscriptions
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND s.deleted_at IS NULL
+      AND s.status = 'active'
+    GROUP BY s.psp_id
+)
 SELECT p.id AS psp_id, w.last_webhook_at,
        COALESCE((SELECT sum(c.count) FROM billing.signal_counts c
                  WHERE c.merchant_id = p.merchant_id AND c.signal IN ('webhook.rejected', 'webhook.drift') AND c.subject = 'psp_' || p.id::text
                    AND c.hour_at >= sqlc.arg(errors_since)::timestamptz), 0)::bigint AS webhook_errors,
-       (SELECT count(*) FROM billing.psp_reads r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id)::bigint AS queued_reads
+       (SELECT count(*) FROM billing.psp_reads r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id)::bigint AS queued_reads,
+       COALESCE(a.active_subscriptions, 0)::bigint AS active_subscriptions
 FROM billing.psps p
 LEFT JOIN billing.psp_sync_state w ON w.merchant_id = p.merchant_id AND w.psp_id = p.id
+LEFT JOIN active_subs a ON a.psp_id = p.id
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY p.created_at, p.id;

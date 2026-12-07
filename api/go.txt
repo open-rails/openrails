@@ -246,6 +246,11 @@ pkg openrails/billing, const CardFieldNumber CardField = "number"
 pkg openrails/billing, const CardFieldPostalCode CardField = "postal_code"
 pkg openrails/billing, const CardVaultBasisTheory CardVaultKind = "basis_theory"
 pkg openrails/billing, const CardVaultHyperSwitch CardVaultKind = "hyperswitch"
+pkg openrails/billing, const CardVaultStatsBasisTheory CardVaultStatsKind = "basis_theory"
+pkg openrails/billing, const CardVaultStatsHyperSwitch CardVaultStatsKind = "hyperswitch"
+pkg openrails/billing, const CardVaultStatsNMI CardVaultStatsKind = "nmi"
+pkg openrails/billing, const CardVaultStatsPlatform CardVaultStatsKind = "platform"
+pkg openrails/billing, const CardVaultStatsStripe CardVaultStatsKind = "stripe"
 pkg openrails/billing, const CatalogObjectAllowance CatalogObjectKind = "allowance"
 pkg openrails/billing, const CatalogObjectEntitlementReplacements CatalogObjectKind = "entitlement_replacements"
 pkg openrails/billing, const CatalogObjectGrant CatalogObjectKind = "grant"
@@ -1666,6 +1671,18 @@ pkg openrails/billing, type CardVaultKind string
 pkg openrails/billing, type CardVaultPatch struct
 pkg openrails/billing, type CardVaultPatch struct, KVMount *string `json:"kv_mount,omitempty"`
 pkg openrails/billing, type CardVaultPatch struct, TenantID *string `json:"tenant_id,omitempty"`
+pkg openrails/billing, type CardVaultStats struct
+pkg openrails/billing, type CardVaultStats struct, AccountID string `json:"account_id"`
+pkg openrails/billing, type CardVaultStats struct, Archived bool `json:"archived"`
+pkg openrails/billing, type CardVaultStats struct, BuiltIn bool `json:"built_in"`
+pkg openrails/billing, type CardVaultStats struct, Environment Environment `json:"environment"`
+pkg openrails/billing, type CardVaultStats struct, Key string `json:"key"`
+pkg openrails/billing, type CardVaultStats struct, Kind CardVaultStatsKind `json:"kind"`
+pkg openrails/billing, type CardVaultStats struct, PSPID *PSPID `json:"psp_id"`
+pkg openrails/billing, type CardVaultStats struct, PaymentMethodsCount int64 `json:"payment_methods_count"`
+pkg openrails/billing, type CardVaultStats struct, Rail Rail `json:"rail,omitempty"`
+pkg openrails/billing, type CardVaultStats struct, UniqueCustomersCount int64 `json:"unique_customers_count"`
+pkg openrails/billing, type CardVaultStatsKind string
 pkg openrails/billing, type CardVaults map[string]CardVaultDeclaration
 pkg openrails/billing, type CatalogApplicationReceipt struct
 pkg openrails/billing, type CatalogApplicationReceipt struct, ApplicationID string `json:"application_id"`
@@ -1823,6 +1840,7 @@ pkg openrails/billing, type ConfirmParams struct, Signature *string `json:"signa
 pkg openrails/billing, type ConfirmPaymentMethodParams struct
 pkg openrails/billing, type ConfirmPaymentMethodParams struct, Capture *CardVaultCaptureReference `json:"capture,omitempty"`
 pkg openrails/billing, type Connection struct
+pkg openrails/billing, type Connection struct, ActiveSubscriptions int64 `json:"active_subscriptions"`
 pkg openrails/billing, type Connection struct, PSP PSP `json:"psp"`
 pkg openrails/billing, type Connection struct, Reads ConnectionReads `json:"reads"`
 pkg openrails/billing, type Connection struct, Webhooks ConnectionWebhooks `json:"webhooks"`

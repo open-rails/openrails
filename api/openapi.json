@@ -16732,6 +16732,79 @@
         ]
       }
     },
+    "/v1/card-vaults/stats": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListCardVaultStats",
+        "description": "ListCardVaultStats summarizes active vaulted cards and distinct customers for each merchant card vault, including declared external vaults, the hosted platform vault when registered, and each direct-card PSP's built-in self-scoped vault.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CardVaultStats"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
     "/v1/psps": {
       "get": {
         "tags": [
@@ -23532,6 +23605,80 @@
           }
         }
       },
+      "CardVaultStats": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "basis_theory",
+              "hyperswitch",
+              "nmi",
+              "platform",
+              "stripe"
+            ]
+          },
+          "built_in": {
+            "type": "boolean"
+          },
+          "psp_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rail": {
+            "type": "string",
+            "enum": [
+              "ccbill",
+              "nmi",
+              "solana",
+              "stripe"
+            ]
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "devnet",
+              "live",
+              "mainnet",
+              "sandbox",
+              "test",
+              "testnet"
+            ]
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "payment_methods_count": {
+            "type": "integer"
+          },
+          "unique_customers_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "built_in",
+          "psp_id",
+          "environment",
+          "account_id",
+          "archived",
+          "payment_methods_count",
+          "unique_customers_count"
+        ]
+      },
       "CatalogApplicationReceipt": {
         "type": "object",
         "properties": {
@@ -24253,12 +24400,16 @@
           },
           "reads": {
             "$ref": "#/components/schemas/ConnectionReads"
+          },
+          "active_subscriptions": {
+            "type": "integer"
           }
         },
         "required": [
           "psp",
           "webhooks",
-          "reads"
+          "reads",
+          "active_subscriptions"
         ]
       },
       "ConnectionReads": {

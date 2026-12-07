@@ -334,6 +334,19 @@ export type CardVaultPatch = {
   kv_mount?: string
 }
 
+export type CardVaultStats = {
+  key: string
+  kind: "basis_theory" | "hyperswitch" | "nmi" | "platform" | "stripe"
+  built_in: boolean
+  psp_id: string | null
+  rail?: "ccbill" | "nmi" | "solana" | "stripe"
+  environment: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
+  account_id: string
+  archived: boolean
+  payment_methods_count: number
+  unique_customers_count: number
+}
+
 export type CatalogApplicationReceipt = {
   application_id: string
   base_revision: number
@@ -477,6 +490,7 @@ export type Connection = {
   psp: PSP
   webhooks: ConnectionWebhooks
   reads: ConnectionReads
+  active_subscriptions: number
 }
 
 export type ConnectionReads = {

@@ -8,14 +8,97 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
+
+// CardVaultStats summarizes active vaulted cards and distinct customers for
+// every card vault of the merchant: declared external vaults, the hosted
+// platform vault when registered, and each direct-card PSP's built-in
+// self-scoped vault (never CCBill or Solana).
+func (s *Service) CardVaultStats(ctx context.Context, mid billing.MerchantID) ([]billing.CardVaultStats, error) {
+	j, err := s.load(ctx, mid)
+	if err != nil {
+		return nil, err
+	}
+	var usageRows []gen.ListActiveCardVaultUsageRow
+	if err := s.database.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
+		var err error
+		usageRows, err = s.database.Gen(ctx).ListActiveCardVaultUsage(ctx, mid.UUID())
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	byCustodian := make(map[uuid.UUID]gen.ListActiveCardVaultUsageRow, len(usageRows))
+	byPSP := make(map[uuid.UUID]gen.ListActiveCardVaultUsageRow, len(usageRows))
+	for _, row := range usageRows {
+		byCustodian[row.CustodianID] = row
+		if row.PspID != nil {
+			byPSP[*row.PspID] = row
+		}
+	}
+	out := make([]billing.CardVaultStats, 0, len(j.custodians)+len(j.psps))
+	for _, c := range j.custodians {
+		u := byCustodian[c.ID]
+		accountID := c.AccountID
+		if desc, ok := custodians.DescriptorOf(c.Kind); ok && desc.Hosted {
+			accountID = ""
+		}
+		out = append(out, billing.CardVaultStats{
+			Key:                  c.Key,
+			Kind:                 billing.CardVaultStatsKind(c.Kind),
+			BuiltIn:              false,
+			Environment:          billing.Environment(c.Environment),
+			AccountID:            accountID,
+			Archived:             c.Archived,
+			PaymentMethodsCount:  u.PaymentMethodsCount,
+			UniqueCustomersCount: u.UniqueCustomersCount,
+		})
+	}
+	for _, p := range j.psps {
+		if !storesCards(p.Rail) {
+			continue
+		}
+		u := byPSP[p.ID]
+		pspID := billing.PSPID(p.ID)
+		out = append(out, billing.CardVaultStats{
+			Key:                  p.Key,
+			Kind:                 billing.CardVaultStatsKind(p.Rail),
+			BuiltIn:              true,
+			PSPID:                &pspID,
+			Rail:                 billing.Rail(p.Rail),
+			Environment:          billing.Environment(p.Environment),
+			AccountID:            p.AccountID,
+			Archived:             p.Archived,
+			PaymentMethodsCount:  u.PaymentMethodsCount,
+			UniqueCustomersCount: u.UniqueCustomersCount,
+		})
+	}
+	slices.SortFunc(out, func(a, b billing.CardVaultStats) int {
+		if a.BuiltIn != b.BuiltIn {
+			if !a.BuiltIn {
+				return -1
+			}
+			return 1
+		}
+		if c := strings.Compare(a.Key, b.Key); c != 0 {
+			return c
+		}
+		if c := strings.Compare(string(a.Kind), string(b.Kind)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.AccountID, b.AccountID)
+	})
+	return out, nil
+}
 
 // CustodianConfigurations projects only the selected merchant's own vaults;
 // platform custody has a separate deployment-owned configuration boundary.

@@ -50,8 +50,9 @@ func ListConnections(r *httprequest.Request) {
 			received = new(row.LastWebhookAt.UTC())
 		}
 		out.Items = append(out.Items, billing.Connection{PSP: p,
-			Webhooks: billing.ConnectionWebhooks{LastReceivedAt: received, Errors: row.WebhookErrors, ErrorsSince: since},
-			Reads:    billing.ConnectionReads{Queued: row.QueuedReads}})
+			Webhooks:            billing.ConnectionWebhooks{LastReceivedAt: received, Errors: row.WebhookErrors, ErrorsSince: since},
+			Reads:               billing.ConnectionReads{Queued: row.QueuedReads},
+			ActiveSubscriptions: row.ActiveSubscriptions})
 	}
 	r.JSON(http.StatusOK, out)
 }
