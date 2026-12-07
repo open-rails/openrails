@@ -242,6 +242,14 @@ type NMIWebhookSecrets struct {
 	Current, Previous string
 }
 
+func (s *Service) nmiWebhookSecrets(scope PSPScope) NMIWebhookSecrets {
+	out := NMIWebhookSecrets{Current: scope.Secret("webhook_signing_secret")}
+	if s.overlapOpen(scope) {
+		out.Previous = scope.Secret("webhook_signing_secret_previous")
+	}
+	return out
+}
+
 // LoadNMIWebhookSecrets loads an NMI PSP's webhook secrets; none when no
 // document declares it.
 func (s *Service) LoadNMIWebhookSecrets(ctx context.Context, id billing.MerchantID, pspID uuid.UUID) (NMIWebhookSecrets, error) {
@@ -249,11 +257,7 @@ func (s *Service) LoadNMIWebhookSecrets(ctx context.Context, id billing.Merchant
 	if err != nil || !ok || scope.Rail != string(models.RailNMI) {
 		return NMIWebhookSecrets{}, err
 	}
-	out := NMIWebhookSecrets{Current: scope.Secret("webhook_signing_secret")}
-	if s.overlapOpen(scope) {
-		out.Previous = scope.Secret("webhook_signing_secret_previous")
-	}
-	return out, nil
+	return s.nmiWebhookSecrets(scope), nil
 }
 
 // CCBillWebhookTokens are the tokens a CCBill webhook URL may end in: the
@@ -267,6 +271,15 @@ type CCBillWebhookTokens struct {
 	Declared, Duplicate bool
 }
 
+func (s *Service) ccbillWebhookTokens(scope PSPScope) CCBillWebhookTokens {
+	required, set := scope.Settings[config.RequireWebhookTokenKey].(bool)
+	out := CCBillWebhookTokens{Current: scope.Secret("webhook_token"), Required: required || !set, Declared: scope.Declared, Duplicate: scope.DuplicateAccount}
+	if s.overlapOpen(scope) {
+		out.Previous = scope.Secret("webhook_token_previous")
+	}
+	return out
+}
+
 // LoadCCBillWebhookTokens loads a CCBill PSP's webhook tokens; none when no
 // document declares it.
 func (s *Service) LoadCCBillWebhookTokens(ctx context.Context, id billing.MerchantID, pspID uuid.UUID) (CCBillWebhookTokens, error) {
@@ -274,12 +287,7 @@ func (s *Service) LoadCCBillWebhookTokens(ctx context.Context, id billing.Mercha
 	if err != nil || !ok || scope.Rail != string(models.RailCCBill) {
 		return CCBillWebhookTokens{}, err
 	}
-	required, set := scope.Settings[config.RequireWebhookTokenKey].(bool)
-	out := CCBillWebhookTokens{Current: scope.Secret("webhook_token"), Required: required || !set, Declared: scope.Declared, Duplicate: scope.DuplicateAccount}
-	if s.overlapOpen(scope) {
-		out.Previous = scope.Secret("webhook_token_previous")
-	}
-	return out, nil
+	return s.ccbillWebhookTokens(scope), nil
 }
 
 // LoadStripeCredentialsForPSP loads a Stripe PSP's credentials; none when no

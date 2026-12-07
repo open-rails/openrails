@@ -20,6 +20,9 @@ type PublicConfig struct {
 	// Usage is whether the deployment has the event store usage needs:
 	// false answers usage, allowances and admissions with event_store_required.
 	Usage bool `json:"usage"`
+	// PublicURL is the deployment's externally reachable billing base URL
+	// (excluding /v1), or omitted when unset.
+	PublicURL string `json:"public_url,omitempty"`
 }
 
 // CustomerConfig is what a customer's browser needs to know about the

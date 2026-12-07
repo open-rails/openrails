@@ -4151,6 +4151,7 @@ pkg openrails/billing, type PublicConfig struct
 pkg openrails/billing, type PublicConfig struct, Capabilities Capabilities `json:"capabilities"`
 pkg openrails/billing, type PublicConfig struct, Captcha *CaptchaConfig `json:"captcha"`
 pkg openrails/billing, type PublicConfig struct, Currencies []catalog.CurrencyUnits `json:"currencies"`
+pkg openrails/billing, type PublicConfig struct, PublicURL string `json:"public_url,omitempty"`
 pkg openrails/billing, type PublicConfig struct, Rails []RailDefinition `json:"rails"`
 pkg openrails/billing, type PublicConfig struct, Usage bool `json:"usage"`
 pkg openrails/billing, type PublicMerchant struct

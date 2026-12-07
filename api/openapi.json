@@ -35095,6 +35095,9 @@
           },
           "usage": {
             "type": "boolean"
+          },
+          "public_url": {
+            "type": "string"
           }
         },
         "required": [

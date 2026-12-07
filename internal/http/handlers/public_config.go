@@ -87,14 +87,27 @@ func GetCustomerConfig(r *httprequest.Request) {
 // the configuration every merchant of the deployment shares.
 func PublicConfigDocument(rt *app.Runtime, capabilities billing.Capabilities) billing.PublicConfig {
 	doc := billing.PublicConfig{Capabilities: capabilities, Currencies: catalog.Currencies(), Rails: merchants.RailDefinitions(), Usage: rt != nil && rt.EventStore != nil}
-	if rt != nil && rt.Config != nil && config.CaptchaEnabled(rt.Config.Captcha) {
-		cfg := rt.Config.Captcha
-		doc.Captcha = &billing.CaptchaConfig{
-			Provider: config.CaptchaProvider(cfg), SiteKey: strings.TrimSpace(cfg.SiteKey), ScriptURL: config.CaptchaScriptURL(cfg),
-			Action: config.CaptchaAction, TokenHeader: captcha.TokenHeader,
+	if rt != nil && rt.Config != nil {
+		doc.PublicURL = sanitizePublicURL(rt.Config.PublicURL)
+		if config.CaptchaEnabled(rt.Config.Captcha) {
+			cfg := rt.Config.Captcha
+			doc.Captcha = &billing.CaptchaConfig{
+				Provider: config.CaptchaProvider(cfg), SiteKey: strings.TrimSpace(cfg.SiteKey), ScriptURL: config.CaptchaScriptURL(cfg),
+				Action: config.CaptchaAction, TokenHeader: captcha.TokenHeader,
+			}
 		}
 	}
 	return doc
+}
+
+func sanitizePublicURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return ""
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = strings.TrimRight(u.RawPath, "/")
+	return u.String()
 }
 
 // loadPaymentConfig projects the merchant's armed PSPs and Solana acceptance

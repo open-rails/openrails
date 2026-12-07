@@ -91,6 +91,7 @@ import {
 import { CustodySettings, cardVaultSupportsRail } from "./custody"
 import { UsageBillingTab, useUsageBillingShown } from "./usage-billing"
 import { ControlsCard } from "./controls"
+import { PSPWebhookSetup } from "./psp-webhook-setup"
 
 // Base UI marks a tab's orientation with data-orientation, which tabs.tsx's
 // data-horizontal indicator rules never match, so the indicator is placed here.
@@ -538,6 +539,8 @@ export function PSPsTab() {
   const psps = useQuery(adminQueries.psps())
   const rails = useQuery(adminQueries.rails())
   const vaults = useQuery(adminQueries.cardVaults())
+  const publicConfig = useQuery(adminQueries.config())
+  const publicUrl = publicConfig.data?.public_url
   const edits = useMerchantConfigEdits()
   const error = psps.error ?? rails.error
   const pspsLoading =
@@ -598,6 +601,8 @@ export function PSPsTab() {
               cardVaults={cardVaultList}
               vaultKinds={vaultKinds}
               platformVaultClasses={platformVaultClasses}
+              publicUrl={publicUrl}
+              publicUrlLoading={publicConfig.isPending}
             />
           )}
         </div>
@@ -666,6 +671,8 @@ export function PSPsTab() {
                   railDefinitions={railDefinitions}
                   vaultKinds={vaultKinds}
                   edits={edits}
+                  publicUrl={publicUrl}
+                  publicUrlLoading={publicConfig.isPending}
                 />
               ))}
             </TableBody>
@@ -689,11 +696,15 @@ function PSPRow({
   railDefinitions,
   vaultKinds,
   edits,
+  publicUrl,
+  publicUrlLoading,
 }: {
   psp: PSP
   railDefinitions: RailDefinition[]
   vaultKinds: Record<string, string>
   edits: boolean
+  publicUrl?: string
+  publicUrlLoading?: boolean
 }) {
   const {
     toast,
@@ -847,7 +858,11 @@ function PSPRow({
         {overlap && (
           <p className="mt-1 text-xs text-muted-foreground">
             <AdminMessage
-              id={"The previous webhook secret is still accepted until "}
+              id={
+                psp.rail === "ccbill"
+                  ? "The previous webhook token is still accepted until "
+                  : "The previous webhook secret is still accepted until "
+              }
             />
             {formatDate(psp.webhook_overlap_expires_at)}
           </p>
@@ -903,6 +918,8 @@ function PSPRow({
                   definition?.credential_keys ??
                   Object.keys(psp.credentials ?? {})
                 ).filter((name) => !overlapSlot(name))}
+                publicUrl={publicUrl}
+                publicUrlLoading={publicUrlLoading}
               />
               <Button
                 variant="outline"
@@ -964,7 +981,7 @@ const CREDENTIAL_INFO: Record<string, string> = {
   secret_key:
     "Your private Stripe secret API key (sk_live_ or sk_test_) used on the server to process payments, subscriptions, and refunds. Stored write-only and never displayed again.",
   webhook_signing_secret:
-    "Shared secret used to cryptographically verify that incoming webhook events actually came from this payment provider and were not forged.",
+    "Shared secret used to cryptographically verify that incoming webhook events actually came from this payment provider and were not forged. Updating it automatically keeps the previous secret accepted for 24 hours.",
   webhook_signing_secret_thin:
     "Separate Stripe signing secret used to cryptographically verify incoming Stripe thin webhook events.",
   salt: "CCBill dynamic pricing and webhook verification salt from your CCBill subaccount settings. Used to sign checkout links and verify CCBill notifications.",
@@ -973,7 +990,111 @@ const CREDENTIAL_INFO: Record<string, string> = {
   datalink_password:
     "Password for CCBill's DataLink reporting service. Stored write-only and never displayed again.",
   webhook_token:
-    "Shared token used to verify that incoming webhook notifications came from this provider.",
+    "Shared token used to verify that incoming webhook notifications came from this provider. Updating it automatically keeps the previous token accepted for 24 hours.",
+}
+
+const ROTATED_WEBHOOK_SLOTS = new Set([
+  "webhook_signing_secret",
+  "webhook_token",
+])
+
+export function PSPCredentialInputs({
+  idPrefix,
+  credentialKeys,
+  existing,
+  webhookOverlapExpiresAt,
+  values,
+  onChange,
+  showNeverShownNote = false,
+}: {
+  idPrefix: string
+  credentialKeys: string[]
+  existing?: Record<string, PSPCredential>
+  webhookOverlapExpiresAt?: string
+  values: Record<string, string>
+  onChange: (next: Record<string, string>) => void
+  showNeverShownNote?: boolean
+}) {
+  const { id: adminId, text } = useAdminUI()
+  const [now] = React.useState(() => Date.now())
+  const editableKeys = credentialKeys.filter((name) => !overlapSlot(name))
+  const overlapActive = Boolean(
+    webhookOverlapExpiresAt && new Date(webhookOverlapExpiresAt).getTime() > now
+  )
+  if (editableKeys.length === 0) return null
+  return (
+    <div className="grid gap-3" data-testid="psp-secrets">
+      {editableKeys.map((name) => {
+        const slot = existing?.[name]
+        const set = !!slot?.configured
+        const infoText = CREDENTIAL_INFO[name]
+        const isRotatedWebhookSlot = ROTATED_WEBHOOK_SLOTS.has(name)
+        return (
+          <Field
+            key={name}
+            label={text(credentialLabel(name))}
+            info={infoText ? <p>{text(infoText)}</p> : undefined}
+            id={`${idPrefix}-${name}`}
+          >
+            {existing && (
+              <p className="text-xs text-muted-foreground">
+                {text(
+                  set ? "Set" : slot?.required ? "Not set: required" : "Not set"
+                )}
+                {slot?.validated_at &&
+                  `${text("; the provider last accepted it ")}${formatDate(slot.validated_at)}`}
+              </p>
+            )}
+            <SecretInput
+              id={adminId(`${idPrefix}-${name}`)}
+              name={name}
+              placeholder={
+                existing ? text(set ? "Leave blank to keep" : "") : undefined
+              }
+              value={values[name] ?? ""}
+              onChange={(event) =>
+                onChange({
+                  ...values,
+                  [name]: event.target.value,
+                })
+              }
+            />
+            {existing && isRotatedWebhookSlot && set && (
+              <p className="text-xs text-muted-foreground">
+                <AdminMessage
+                  id={
+                    name === "webhook_token"
+                      ? "Replacing this token automatically keeps the previous one accepted for 24 hours."
+                      : "Replacing this secret automatically keeps the previous one accepted for 24 hours."
+                  }
+                />
+              </p>
+            )}
+            {existing && isRotatedWebhookSlot && overlapActive && (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="psp-webhook-overlap-status"
+              >
+                <AdminMessage
+                  id={
+                    name === "webhook_token"
+                      ? "The previous webhook token is still accepted until "
+                      : "The previous webhook secret is still accepted until "
+                  }
+                />
+                {formatDate(webhookOverlapExpiresAt)}
+              </p>
+            )}
+          </Field>
+        )
+      })}
+      {showNeverShownNote && (
+        <p className="text-xs text-muted-foreground">
+          <AdminMessage id={"Saved values are never shown."} />
+        </p>
+      )}
+    </div>
+  )
 }
 
 function CardVaultInfoContent() {
@@ -1039,10 +1160,14 @@ export function EditPSPDialog({
   psp,
   vaultKinds,
   credentialKeys,
+  publicUrl,
+  publicUrlLoading,
 }: {
   psp: PSP
   vaultKinds: Record<string, string>
   credentialKeys: string[]
+  publicUrl?: string
+  publicUrlLoading?: boolean
 }) {
   const {
     toast,
@@ -1060,6 +1185,9 @@ export function EditPSPDialog({
   const queryClient = useQueryClient()
   const updatePSP = useMutation(adminMutations.updatePSP(queryClient))
   const credentials = psp.credentials ?? {}
+  const editableCredentialKeys = credentialKeys.filter(
+    (name) => !overlapSlot(name)
+  )
   const isSolana = psp.rail === "solana"
   const isCCBill = psp.rail === "ccbill"
   const currentTreasury = psp.treasury ?? ""
@@ -1154,7 +1282,7 @@ export function EditPSPDialog({
           <DialogDescription>
             <AdminMessage
               id={
-                credentialKeys.length > 0
+                editableCredentialKeys.length > 0
                   ? "New credentials are checked with the provider before anything is saved; if the check fails, nothing changes."
                   : isSolana
                     ? "Update the Solana wallet address where customer payments are received."
@@ -1301,50 +1429,29 @@ export function EditPSPDialog({
               )}
             </form.Field>
           )}
-          {credentialKeys.length > 0 && (
+          <PSPWebhookSetup
+            rail={psp.rail}
+            publicUrl={publicUrl}
+            publicUrlLoading={publicUrlLoading}
+            account={{
+              gateway_id: psp.gateway_id,
+              account_id: psp.account_id,
+              client_accnum: psp.client_accnum,
+              client_subacc: psp.client_subacc,
+            }}
+          />
+          {editableCredentialKeys.length > 0 && (
             <form.Field name="credentials">
               {(field) => (
-                <div className="grid gap-3" data-testid="psp-secrets">
-                  {credentialKeys.map((name) => {
-                    const slot = credentials[name]
-                    const set = !!slot?.configured
-                    const infoText = CREDENTIAL_INFO[name]
-                    return (
-                      <Field
-                        key={name}
-                        label={text(credentialLabel(name))}
-                        info={infoText ? <p>{text(infoText)}</p> : undefined}
-                        id={`edit-${psp.id}-${name}`}
-                      >
-                        <p className="text-xs text-muted-foreground">
-                          {text(
-                            set
-                              ? "Set"
-                              : slot?.required
-                                ? "Not set: required"
-                                : "Not set"
-                          )}
-                          {slot?.validated_at &&
-                            `${text("; the provider last accepted it ")}${formatDate(slot.validated_at)}`}
-                        </p>
-                        <SecretInput
-                          id={adminId(`edit-${psp.id}-${name}`)}
-                          placeholder={text(set ? "Leave blank to keep" : "")}
-                          value={field.state.value[name] ?? ""}
-                          onChange={(event) =>
-                            field.handleChange({
-                              ...field.state.value,
-                              [name]: event.target.value,
-                            })
-                          }
-                        />
-                      </Field>
-                    )
-                  })}
-                  <p className="text-xs text-muted-foreground">
-                    <AdminMessage id={"Saved values are never shown."} />
-                  </p>
-                </div>
+                <PSPCredentialInputs
+                  idPrefix={`edit-${psp.id}`}
+                  credentialKeys={editableCredentialKeys}
+                  existing={credentials}
+                  webhookOverlapExpiresAt={psp.webhook_overlap_expires_at}
+                  values={field.state.value}
+                  onChange={field.handleChange}
+                  showNeverShownNote
+                />
               )}
             </form.Field>
           )}
@@ -1383,7 +1490,9 @@ export function EditPSPDialog({
                   >
                     {isSubmitting
                       ? text(
-                          credentialKeys.length > 0 ? "Checking…" : "Saving…"
+                          editableCredentialKeys.length > 0
+                            ? "Checking…"
+                            : "Saving…"
                         )
                       : text("Save")}
                   </Button>
@@ -1451,11 +1560,15 @@ function PSPDialog({
   cardVaults,
   vaultKinds,
   platformVaultClasses,
+  publicUrl,
+  publicUrlLoading,
 }: {
   railDefinitions: RailDefinition[]
   cardVaults: CardVault[]
   vaultKinds: Record<string, string>
   platformVaultClasses: Set<"live" | "test">
+  publicUrl?: string
+  publicUrlLoading?: boolean
 }) {
   const { toast, toastApiError, adminMutations, selectedMerchant } =
     useAdminServices()
@@ -1871,6 +1984,20 @@ function PSPDialog({
                 )
               }}
             </form.Subscribe>
+            <form.Subscribe
+              selector={(state) =>
+                [state.values.rail, state.values.account] as const
+              }
+            >
+              {([rail, account]) => (
+                <PSPWebhookSetup
+                  rail={rail}
+                  publicUrl={publicUrl}
+                  publicUrlLoading={publicUrlLoading}
+                  account={account}
+                />
+              )}
+            </form.Subscribe>
             <form.Subscribe selector={(state) => state.values.rail}>
               {(rail) => {
                 const selectedProvider = railDefinitions.find(
@@ -1879,34 +2006,12 @@ function PSPDialog({
                 return (
                   <form.Field name="credentials">
                     {(field) => (
-                      <>
-                        {selectedProvider?.credential_keys.map((name) => {
-                          const infoText = CREDENTIAL_INFO[name]
-                          return (
-                            <Field
-                              key={name}
-                              label={adminText(credentialLabel(name))}
-                              info={
-                                infoText ? (
-                                  <p>{adminText(infoText)}</p>
-                                ) : undefined
-                              }
-                              id={`pv-credential-${name}`}
-                            >
-                              <SecretInput
-                                id={adminId(`pv-credential-${name}`)}
-                                value={field.state.value[name] ?? ""}
-                                onChange={(event) =>
-                                  field.handleChange({
-                                    ...field.state.value,
-                                    [name]: event.target.value,
-                                  })
-                                }
-                              />
-                            </Field>
-                          )
-                        })}
-                      </>
+                      <PSPCredentialInputs
+                        idPrefix="pv-credential"
+                        credentialKeys={selectedProvider?.credential_keys ?? []}
+                        values={field.state.value}
+                        onChange={field.handleChange}
+                      />
                     )}
                   </form.Field>
                 )

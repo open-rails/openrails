@@ -2758,6 +2758,7 @@ export type PublicConfig = {
   rails: RailDefinition[]
   captcha: CaptchaConfig | null
   usage: boolean
+  public_url?: string
 }
 
 export type PublicMerchant = {

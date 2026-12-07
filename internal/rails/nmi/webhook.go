@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -56,20 +57,25 @@ func (r *Rail) CheckCandidate(ctx context.Context, req rails.WebhookRequest, can
 	if err != nil {
 		return rails.WebhookCheckResult{}, err
 	}
-	key := keys.Current
-	verified, err := verifyDelivery(req.Body, key, header)
-	// The rotated-out secret verifies only inside its bounded overlap.
-	if errors.Is(err, errSignatureInvalid) && strings.TrimSpace(keys.Previous) != "" {
-		if again, againErr := verifyDelivery(req.Body, keys.Previous, header); againErr == nil {
-			verified, err, key = again, nil, keys.Previous
-		}
-	}
+	signed, err := verifyWithOverlap(req.Body, keys, header)
 	return rails.WebhookCheckResult{
-		Verified: signedDelivery{delivery: verified, key: key},
+		Verified: signed,
 		Keyed:    strings.TrimSpace(keys.Current) != "",
 		Mismatch: errors.Is(err, errSignatureInvalid),
 		Err:      err,
 	}, nil
+}
+
+func verifyWithOverlap(body []byte, keys merchants.NMIWebhookSecrets, header string) (signedDelivery, error) {
+	key := keys.Current
+	verified, err := verifyDelivery(body, key, header)
+	// The rotated-out secret verifies only inside its bounded overlap.
+	if errors.Is(err, errSignatureInvalid) && strings.TrimSpace(keys.Previous) != "" {
+		if again, againErr := verifyDelivery(body, keys.Previous, header); againErr == nil {
+			verified, err, key = again, nil, keys.Previous
+		}
+	}
+	return signedDelivery{delivery: verified, key: key}, err
 }
 
 func (r *Rail) TieBreak(rails.WebhookCandidate, any) bool { return true }

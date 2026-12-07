@@ -87,7 +87,9 @@ func RailDefinitions() []billing.RailDefinition {
 		if !descriptor.HasPSPs {
 			continue
 		}
-		credentialKeys := rails.MerchantCredentialKeyNames(descriptor.Rail)
+		credentialKeys := slices.DeleteFunc(rails.MerchantCredentialKeyNames(descriptor.Rail), func(key string) bool {
+			return slices.Contains(PreviousWebhookSecretKeys, key)
+		})
 		if credentialKeys == nil {
 			credentialKeys = []string{}
 		}
@@ -557,12 +559,13 @@ func (s *Service) applyCredentials(p *merchantdocs.PSP, credentials map[string]s
 	rotated := false
 	key, previousKey := webhookSecretKey(p.Rail)
 	if next, ok := credentials[key]; ok && key != "" {
+		next = strings.TrimSpace(next)
 		current := strings.TrimSpace(p.Secrets[key])
-		if current != "" && current != next {
+		if next != "" && current != "" && current != next {
 			rotated = true
 			if !retire && previousKey != "" {
 				p.Secrets[previousKey] = current
-				p.Settings[WebhookOverlapExpiresKey] = s.now().Add(webhookSecretOverlap).Format(time.RFC3339)
+				p.Settings[WebhookOverlapExpiresKey] = s.now().UTC().Add(webhookSecretOverlap).Truncate(time.Microsecond).Format(time.RFC3339Nano)
 			}
 		}
 	}
@@ -571,8 +574,17 @@ func (s *Service) applyCredentials(p *merchantdocs.PSP, credentials map[string]s
 			delete(p.Secrets, previousKey)
 		}
 		delete(p.Settings, WebhookOverlapExpiresKey)
+	} else if !rotated && previousKey != "" {
+		if expires := overlapUntil(p.Settings); !expires.IsZero() && !s.now().Before(expires) {
+			delete(p.Secrets, previousKey)
+			delete(p.Settings, WebhookOverlapExpiresKey)
+		}
 	}
-	maps.Copy(p.Secrets, credentials)
+	for k, v := range credentials {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			p.Secrets[k] = trimmed
+		}
+	}
 	return rotated, nil
 }
 
