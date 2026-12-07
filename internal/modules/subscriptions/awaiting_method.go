@@ -35,6 +35,9 @@ const (
 	// already spend the merchant's current, lowered policy; it ends then,
 	// uncharged.
 	EndPolicySpent
+	// EndPeriodElapsed: a dunned engine renewal's retry came due after its
+	// period can no longer be collected; the case ends then, uncharged.
+	EndPeriodElapsed
 )
 
 // waitEnded reports locked's case waiting for wait with its end come.
@@ -82,6 +85,17 @@ func (e DueEnd) decision(now time.Time) (lifecycle.Event, EffectOptions, Premise
 			}
 			return c.Spent(policy)
 		}
+	case EndPeriodElapsed:
+		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
+			if locked.CollectionPolicy != models.CollectionPolicyEngine || locked.Status != models.StatusPastDue {
+				return false, nil
+			}
+			c, ok, err := LockCase(ctx, d, locked)
+			if err != nil || !ok || c.NextAttemptAt == nil || c.NextAttemptAt.After(now) {
+				return false, err
+			}
+			return EngineRenewalElapsed(locked.Status, c, now)
+		}
 	}
 	return ev, opts, func(context.Context, *db.DB, *models.Subscription) (bool, error) { return false, nil }
 }
@@ -93,6 +107,8 @@ func (e DueEnd) heldAction(sub *models.Subscription, blocked string) string {
 		return fmt.Sprintf("subscription %s waited for a new payment method past its dunning window but ending it was refused (%s); it keeps access. %s", sub.ID, blocked, SwitchRemedy)
 	case EndAdviceDeferred:
 		return fmt.Sprintf("the issuer deferred every retry of subscription %s past its next renewal, but ending it there was refused (%s); it keeps access. %s", sub.ID, blocked, SwitchRemedy)
+	case EndPeriodElapsed:
+		return fmt.Sprintf("the retry of subscription %s came due after its period could be collected, but ending it was refused (%s); it keeps access. %s", sub.ID, blocked, SwitchRemedy)
 	}
 	return fmt.Sprintf("subscription %s reached a held terminal outcome but ending it was refused (%s); it keeps access. %s", sub.ID, blocked, SwitchRemedy)
 }

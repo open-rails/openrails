@@ -217,6 +217,43 @@ func TestRenewalAgreements(t *testing.T) {
 		require.NoError(t, err)
 		sameInstant(t, next, *after.CurrentPeriodEndsAt)
 	})
+
+	t.Run("OR-J14-S206/a-late-renewals-retry-past-its-period-ends-the-case-without-stalling", func(t *testing.T) {
+		// The merchant retries a transient decline 20 minutes later.
+		retryTransient := func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{Tiers: []billing.DunningTier{
+				{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: []int{24, 48}}, {RetryAfterHours: []int{48, 96, 144, 216}},
+			}, TransientRetryMinutes: ptr([]int{20})}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		}
+		a, p, sub := purchasedMembershipWith(t, 1, retryTransient)
+		due := *sub.CurrentPeriodEndsAt
+		armDestructive(t, a, true)
+		fleet := quietFleet(t, a.world)
+		p.core.SetDecline("4242", "processing_error")
+		// Admitted late inside the grace, the renewal declines: its retry falls
+		// after the period it pays for ends, when it can no longer be sent.
+		a.clock.advanceTo(due.Add(time.Hour + 5*time.Minute))
+		require.False(t, runPass(t, fleet))
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && current.Status == billing.SubscriptionStatus("past_due")
+		}, 20*time.Second, 20*time.Millisecond, "the declined renewal is past due")
+		charges := len(p.effects(t))
+
+		// Its retry's pass ends the case, uncharged, once and for all.
+		for _, at := range []time.Time{due.Add(time.Hour + 26*time.Minute), due.Add(2*time.Hour + 26*time.Minute)} {
+			a.clock.advanceTo(at)
+			require.False(t, runPass(t, fleet))
+			require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, ""), "no stalled renewal at %s", at)
+		}
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && current.Status == billing.SubscriptionStatus("canceled")
+		}, 20*time.Second, 20*time.Millisecond, "the case ends the subscription")
+		require.Len(t, p.effects(t), charges, "the retry is not charged")
+	})
 }
 
 // boughtSeats is alice buying seats of a $10-a-seat daily team price in a

@@ -729,8 +729,11 @@ func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *
 			return err
 		}
 		// A late renewal's next period may be due already: collect it now.
+		// Never holds up the receipt: the hourly pass collects it otherwise.
 		if !p.Renewal.PeriodEnd.After(h.now()) {
-			return controls.QueueDue(ctx, d.Gen(ctx), in.MerchantID)
+			if err := controls.QueueDue(ctx, d.Gen(ctx), in.MerchantID); err != nil {
+				h.Log.WarnContext(ctx, "renewal: could not queue the catch-up of the next due period", logx.Err(err), "subscription_id", p.Renewal.SubscriptionID)
+			}
 		}
 		return nil
 	}
