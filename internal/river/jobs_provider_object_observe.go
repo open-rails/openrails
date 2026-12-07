@@ -78,8 +78,8 @@ func (w *ProviderObjectObserveWorker) Work(ctx context.Context, job *river.Job[j
 		if err != nil {
 			return err
 		}
-		if !found {
-			w.Log.InfoContext(ctx, "provider object observe: PSP no longer declared; dropping job", "psp_id", args.PSPID)
+		if !found || psp.Archived {
+			w.Log.InfoContext(ctx, "provider object observe: PSP archived or no longer declared; dropping job", "psp_id", args.PSPID)
 			return nil
 		}
 		reader, err := catalogs.Reader(ctx, psp)

@@ -365,7 +365,7 @@ func TestSignalRules(t *testing.T) {
 		runRegistered(t, fleet, "openrails.signal_rules", 1)
 		require.Len(t, silent(""), 1, "a busy PSP silent for a day raises it")
 
-		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Archived: true, AllowLast: true})
+		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Archived: ptr(true), AllowLast: true})
 		require.NoError(t, err)
 		runRegistered(t, fleet, "openrails.signal_rules", 1)
 		require.Empty(t, silent(""), "an archived PSP's silence resolves")

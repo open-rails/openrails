@@ -124,6 +124,13 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 				reject(merchantdocs.PSPDoc(key), why)
 				continue
 			}
+			if p.Archived {
+				if err := q.MarkPSPArchivedStale(ctx, gen.MarkPSPArchivedStaleParams{
+					MerchantID: id.UUID(), PspID: row.ID, ArchivedAt: s.now().UTC(),
+				}); err != nil {
+					return err
+				}
+			}
 			if err := s.fingerprint(ctx, tx, id, row, p, previous); err != nil {
 				return err
 			}

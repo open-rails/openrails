@@ -129,17 +129,15 @@ func (s *Service) viewPSPs(ctx context.Context, mid billing.MerchantID, psps []b
 	return nil
 }
 
-// pspStatus is what the PSP's configuration lets it do: draining or archived
-// once archived; not configured while a credential it needs is not set (its
+// pspStatus is what the PSP's configuration lets it do: archived once archived
+// (historical-only; reads and writes are paused regardless of open
+// obligations); not configured while a credential it needs is not set (its
 // name the reason) or its configuration does not resolve; credentials
 // rejected when its provider's check, or its last read, refused them; else
 // active.
 func (s *Service) pspStatus(p billing.PSP) (billing.PSPStatus, *string) {
-	switch {
-	case p.Archived && p.OpenObligations == 0:
+	if p.Archived {
 		return billing.PSPStatusArchived, nil
-	case p.Archived:
-		return billing.PSPStatusDraining, nil
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.Credentials)) {
 		if c := p.Credentials[name]; c.Required && !c.Configured {

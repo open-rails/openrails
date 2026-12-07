@@ -139,6 +139,9 @@ func (im *Importer) Create(ctx context.Context, p billing.CreatePSPImportParams)
 	if err != nil {
 		return nil, err
 	}
+	if scope.Archived {
+		return nil, apperr.Invalidf("PSP %q is archived; unarchive it first", scope.Key).WithParam("psp")
+	}
 	if _, ok := rails.As[rails.ImportSourceProvider](im.Rails, models.Rail(scope.Rail)); !ok {
 		return nil, apperr.Invalidf("PSP %q is on %s, which has no import yet", scope.Key, scope.Rail).WithParam("psp")
 	}
@@ -204,6 +207,11 @@ func (im *Importer) psp(ctx context.Context, mid billing.MerchantID, ref billing
 		return scope, err
 	}
 	if !found {
+		if ref.ID == nil || ref.ID.IsZero() {
+			if archived, archErr := im.Merchants.PSPKeyArchived(ctx, mid, ref.Key); archErr == nil && archived {
+				return scope, apperr.Invalidf("PSP %q is archived; unarchive it first", ref.Key).WithParam("psp")
+			}
+		}
 		return scope, apperr.New(404, billing.CodeResourceNotFound, fmt.Sprintf("PSP %s not found", ref.String())).WithParam("psp")
 	}
 	return scope, nil

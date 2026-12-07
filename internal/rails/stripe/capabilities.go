@@ -89,7 +89,11 @@ func (r *Rail) CheckArmed(ctx context.Context, target rails.PSPTarget) (bool, er
 	if target.ID == uuid.Nil {
 		return false, nil
 	}
-	if scope, err := r.resolveScope(ctx, target); err == nil && scope.Rail != "" && scope.Rail != string(models.RailStripe) {
+	scope, err := r.resolveScope(ctx, target)
+	if err != nil {
+		return false, err
+	}
+	if scope.Rail != "" && scope.Rail != string(models.RailStripe) {
 		return false, nil
 	}
 	svc, err := r.accountService(ctx, target)

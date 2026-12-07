@@ -8,13 +8,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/rails"
@@ -30,7 +29,7 @@ import (
 
 // KindPSPTransactions reads one PSP's new transactions; with no PSP it is the
 // daily pass that queues every armed TransactionsProvider PSP's read.
-const KindPSPTransactions = "openrails.psp_transactions"
+const KindPSPTransactions = jobargs.KindPSPTransactions
 
 // PSPTransactionsInterval is the daily read's cadence.
 const PSPTransactionsInterval = 24 * time.Hour
@@ -41,21 +40,7 @@ const TransactionsOverlap = time.Hour
 
 // PSPTransactionsArgs names one PSP; none is the daily pass. From and To,
 // when set, are a window a person asked to read again (ReadTransactionsWindow).
-type PSPTransactionsArgs struct {
-	MerchantID uuid.UUID `json:"merchant_id,omitzero"`
-	PSPID      uuid.UUID `json:"psp_id,omitzero"`
-	From       time.Time `json:"from,omitzero"`
-	To         time.Time `json:"to,omitzero"`
-}
-
-func (PSPTransactionsArgs) Kind() string { return KindPSPTransactions }
-
-// InsertOpts: one read of a PSP at a time.
-func (PSPTransactionsArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: "billing", UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
-		rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
-		rivertype.JobStateRetryable, rivertype.JobStateScheduled}}}
-}
+type PSPTransactionsArgs = jobargs.PSPTransactionsArgs
 
 // QueuePSPTransactions queues the read of each of the merchant's PSPs, in
 // d's transaction.

@@ -91,7 +91,7 @@ func (b *MerchantRPCBuilder) ResolvePSP(ctx context.Context, mid billing.Merchan
 	if err != nil {
 		return nil, "", err
 	}
-	if !ok || scope.Rail != "solana" {
+	if !ok || scope.Archived || scope.Rail != "solana" {
 		return nil, "", fmt.Errorf("solana: PSP %s unavailable for merchant %s", pspID, mid)
 	}
 	rpcURL, err := svc.OptionalPSPSecret(ctx, mid, scope, config.SolanaSecretRPCURL)

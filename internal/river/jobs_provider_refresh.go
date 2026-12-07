@@ -268,6 +268,8 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 			armed, provider, arming := builder.ArmPSP(tctx, billing.MerchantID(mid), account.ID)
 			fetcher, ok := armed.Fetchers[provider]
 			switch {
+			case arming == reconcile.PSPDisabled:
+				continue
 			case arming == reconcile.PSPArmingUnavailable:
 				// Configuration unreadable is not "not armed": read it again.
 				stats.ProviderErrors++

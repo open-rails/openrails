@@ -31,10 +31,9 @@ func (r *ScopeResolver) merchants() *merchants.Service {
 	return r.MerchantsFn()
 }
 
-// ResolveScope picks the account a write settles through: the stamped
-// provenance account when present (archived stays chargeable for existing
-// obligations), else the pull scope (active for new work, else newest archived
-// for drain).
+// ResolveScope picks the active account a write settles through: the stamped
+// provenance account when present, else the active pull scope. Archived PSPs
+// are historical-only and refused with ErrPSPArchived.
 func (r *ScopeResolver) ResolveScope(ctx context.Context, mid billing.MerchantID, rail string, stamped *uuid.UUID) (merchants.PSPScope, bool, error) {
 	svc := r.merchants()
 	if svc == nil || r.DB == nil {
@@ -50,6 +49,9 @@ func (r *ScopeResolver) ResolveScope(ctx context.Context, mid billing.MerchantID
 		}
 		if !rails.SameRail(models.Rail(scope.Rail), models.Rail(rail)) {
 			return merchants.PSPScope{}, false, fmt.Errorf("stamped PSP %s is on rail %s, not %s", scope.ID, scope.Rail, rail)
+		}
+		if scope.Archived {
+			return merchants.PSPScope{}, false, fmt.Errorf("stamped PSP %s (%s): %w: %w", scope.ID, scope.Rail, ErrPSPArchived, ErrRailNotArmed)
 		}
 		return scope, true, nil
 	}

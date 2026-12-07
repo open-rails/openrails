@@ -152,11 +152,11 @@ func TestServerOperations(t *testing.T) {
 		require.Empty(t, code)
 		require.Empty(t, foreign.Items)
 
-		code, status = w.serverCall(t, "server-update-psp", "alpha", created.ID.String(), billing.UpdatePSPParams{Archived: true}, nil)
+		code, status = w.serverCall(t, "server-update-psp", "alpha", created.ID.String(), billing.UpdatePSPParams{Archived: ptr(true)}, nil)
 		require.Equal(t, billing.CodePSPLastActive, code, "the rail's last active PSP archives only with allow_last")
 		require.Equal(t, http.StatusConflict, status)
 		var archived billing.PSP
-		code, _ = w.serverCall(t, "server-update-psp", "alpha", created.ID.String(), billing.UpdatePSPParams{Archived: true, AllowLast: true}, &archived)
+		code, _ = w.serverCall(t, "server-update-psp", "alpha", created.ID.String(), billing.UpdatePSPParams{Archived: ptr(true), AllowLast: true}, &archived)
 		require.Empty(t, code)
 		require.True(t, archived.Archived)
 		require.Equal(t, billing.PSPStatusArchived, archived.Status)

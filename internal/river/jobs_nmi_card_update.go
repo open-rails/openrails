@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
+	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -51,7 +52,7 @@ func (w *NMICardUpdateWorker) Work(ctx context.Context, job *river.Job[webhooks.
 }
 
 func nmiCardUpdateOutcome(err error) error {
-	if err == nil {
+	if err == nil || errors.Is(err, railresolve.ErrPSPArchived) {
 		return nil
 	}
 	if reconcile.IsCredentialsRefused(err) {

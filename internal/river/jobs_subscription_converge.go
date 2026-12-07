@@ -142,7 +142,7 @@ func (w *SubscriptionConvergeWorker) Work(ctx context.Context, job *river.Job[Su
 }
 
 func subscriptionConvergeOutcome(ctx context.Context, log *slog.Logger, err error, now time.Time) error {
-	if err == nil {
+	if err == nil || errors.Is(err, railresolve.ErrPSPArchived) {
 		return nil
 	}
 	// A held PSP waits for its configuration to change, which wakes it.

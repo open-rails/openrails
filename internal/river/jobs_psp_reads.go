@@ -132,6 +132,9 @@ func checkPSPHeldInScope(ctx context.Context, v *reconcile.Verifier, reg *rails.
 	}
 	if v != nil && v.Builder.Merchants != nil {
 		if scope, ok, err := v.Builder.Merchants.PSPScopeByID(ctx, mid, psp); err == nil && ok && scope.Rail != "" {
+			if scope.Archived {
+				return nil
+			}
 			rail := models.Rail(scope.Rail)
 			if checker, ok := rails.As[rails.WriteReadinessChecker](reg, rail); ok {
 				_, err := checker.CheckArmed(ctx, rails.PSPTarget{MerchantID: mid, ID: psp, Rail: rail})

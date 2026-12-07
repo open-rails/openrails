@@ -4907,7 +4907,7 @@ pkg openrails/billing, type UpdatePSPImportParams struct
 pkg openrails/billing, type UpdatePSPImportParams struct, Rules *[]PSPImportRule `json:"rules,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct
 pkg openrails/billing, type UpdatePSPParams struct, AllowLast bool `json:"allow_last"`
-pkg openrails/billing, type UpdatePSPParams struct, Archived bool `json:"archived"`
+pkg openrails/billing, type UpdatePSPParams struct, Archived *bool `json:"archived,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, CardVault *string `json:"card_vault,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, Credentials map[string]string `json:"credentials"`
 pkg openrails/billing, type UpdatePSPParams struct, ExpectedRevision *int64 `json:"expected_revision"`

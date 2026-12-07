@@ -10,8 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -19,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -111,25 +110,12 @@ func RenewalDeadline(rail string) time.Duration {
 }
 
 // KindPSPCatchUp is the job that catches a stale PSP up.
-const KindPSPCatchUp = "openrails.psp_catch_up"
+const KindPSPCatchUp = jobargs.KindPSPCatchUp
 
 // CatchUpArgs asks whether a PSP can be read and, if it is stale and can,
-// reads its gap. Queued by a read that succeeds while the PSP is stale, and
-// every hour for each stale PSP.
-type CatchUpArgs struct {
-	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
-	PSPID      uuid.UUID `json:"psp_id" river:"unique"`
-}
-
-func (CatchUpArgs) Kind() string { return KindPSPCatchUp }
-
-// InsertOpts coalesces a PSP's catch-ups while one is outstanding, on the
-// billing queue.
-func (CatchUpArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: "billing", MaxAttempts: 3, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
-		rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
-		rivertype.JobStateRetryable, rivertype.JobStateScheduled}}}
-}
+// reads its gap. Queued by a read that succeeds while the PSP is stale, when
+// an archived PSP is unarchived, and every hour for each stale PSP.
+type CatchUpArgs = jobargs.PSPCatchUpArgs
 
 // RecordPSPRead records one provider read of psp at `at`; readErr nil is a
 // success. A failure opens a stale episode; a success clears the failure

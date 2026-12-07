@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/psphold"
+	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
@@ -83,6 +84,9 @@ func (r *Rail) resolveScope(ctx context.Context, target rails.PSPTarget) (mercha
 			Declared:    target.Declared,
 			Settings:    target.Settings,
 		}, nil
+	}
+	if scope.Archived {
+		return merchants.PSPScope{}, fmt.Errorf("NMI PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
 	}
 	return scope, nil
 }

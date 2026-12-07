@@ -2,8 +2,11 @@ package jobargs
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
@@ -13,6 +16,117 @@ import (
 
 // KindPSPReads reads one PSP's due rows in billing.psp_reads.
 const KindPSPReads = "openrails.psp_reads"
+
+// KindPSPCatchUp is the job that catches a stale PSP up.
+const KindPSPCatchUp = "openrails.psp_catch_up"
+
+// KindPSPTransactions reads one PSP's new transactions; with no PSP it is the
+// daily pass that queues every armed TransactionsProvider PSP's read.
+const KindPSPTransactions = "openrails.psp_transactions"
+
+// KindPSPHistory reads one PSP's transaction history back.
+const KindPSPHistory = "openrails.psp_history"
+
+// KindCCBillHistory reads a CCBill PSP's DataLink history back for what its
+// subscriptions did not record.
+const KindCCBillHistory = "openrails.ccbill_history"
+
+// PSPTransactionsArgs names one PSP; none is the daily pass. From and To,
+// when set, are a window a person asked to read again (ReadTransactionsWindow).
+type PSPTransactionsArgs struct {
+	MerchantID uuid.UUID `json:"merchant_id,omitzero"`
+	PSPID      uuid.UUID `json:"psp_id,omitzero"`
+	From       time.Time `json:"from,omitzero"`
+	To         time.Time `json:"to,omitzero"`
+}
+
+func (PSPTransactionsArgs) Kind() string { return KindPSPTransactions }
+
+// InsertOpts: one read of a PSP at a time.
+func (PSPTransactionsArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: Queue, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
+}
+
+// PSPHistoryArgs names the PSP whose history a job reads.
+type PSPHistoryArgs struct {
+	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
+	PSPID      uuid.UUID `json:"psp_id" river:"unique"`
+}
+
+func (PSPHistoryArgs) Kind() string { return KindPSPHistory }
+
+// InsertOpts: one job per PSP.
+func (PSPHistoryArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: Queue, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
+}
+
+// CCBillHistoryArgs names the PSP; one is outstanding per PSP.
+type CCBillHistoryArgs struct {
+	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
+	PSPID      uuid.UUID `json:"psp_id" river:"unique"`
+}
+
+func (CCBillHistoryArgs) Kind() string { return KindCCBillHistory }
+
+// InsertOpts: one job per PSP.
+func (CCBillHistoryArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: Queue, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
+}
+
+const (
+	historyCursorDomain = "history"
+	historyRowsDomain   = "history_rows"
+	historyQuiet        = 400 * 24 * time.Hour
+)
+
+var historyFloor = time.Date(2006, time.September, 13, 0, 0, 0, 0, time.UTC)
+
+// IncompleteHistoryMark reports whether a PSP has a started backward history
+// backfill whose cursor has not yet reached the history floor or quiet window.
+func IncompleteHistoryMark(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID) (bool, error) {
+	cursor, err := q.GetPSPHistoryMark(ctx, gen.GetPSPHistoryMarkParams{
+		MerchantID:  merchantID,
+		PspID:       psp,
+		EventDomain: historyCursorDomain,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	answered, err := q.GetPSPHistoryMark(ctx, gen.GetPSPHistoryMarkParams{
+		MerchantID:  merchantID,
+		PspID:       psp,
+		EventDomain: historyRowsDomain,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		answered = cursor
+	} else if err != nil {
+		return false, err
+	}
+	floor := historyFloor
+	if quiet := answered.UTC().Add(-historyQuiet); quiet.After(floor) {
+		floor = quiet
+	}
+	return cursor.UTC().After(floor), nil
+}
+
+// PSPCatchUpArgs asks whether a PSP can be read and, if it is stale and can,
+// reads its gap. Queued by a read that succeeds while the PSP is stale, when
+// an archived PSP is unarchived, and every hour for each stale PSP.
+type PSPCatchUpArgs struct {
+	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
+	PSPID      uuid.UUID `json:"psp_id" river:"unique"`
+}
+
+func (PSPCatchUpArgs) Kind() string { return KindPSPCatchUp }
+
+// InsertOpts coalesces a PSP's catch-ups while one is outstanding, on the
+// billing queue.
+func (PSPCatchUpArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: Queue, MaxAttempts: 3, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
+}
 
 // PSPReadsArgs names the PSP whose due rows a job reads.
 type PSPReadsArgs struct {

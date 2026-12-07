@@ -99,9 +99,11 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		// Manifest-owned credentials change through a deployment, not the
 		// merchant API (which requires managed Vault configuration).
 		require.NoError(t, a.engine.Close(t.Context()))
+		// Owner decision (2026-12-06): Disabled (archived) PSPs stop all reads
+		// and writes immediately; takes_new_payments=false is the draining control.
 		m := cfgMerchant(a.cfg, "alpha")
 		psp := m.PSPs["stripe"]
-		psp.Archived = true
+		psp.TakesNewPayments = ptr(false)
 		m.PSPs["stripe"] = psp
 		setCfgMerchant(&a.cfg, "alpha", m)
 		a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
@@ -117,7 +119,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		require.True(t, current.Archived)
 		retired, err := invoke[*billing.PSP](t.Context(), a.alpha, "GetPSP", psps.Items[0].ID)
 		require.NoError(t, err)
-		require.True(t, retired.Archived)
+		require.False(t, retired.TakesNewPayments)
 		require.Len(t, p.effects(t), 1)
 	})
 	t.Run("OR-J29-S06/retention-and-export-cannot-discard-unknown-money", func(t *testing.T) {

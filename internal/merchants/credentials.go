@@ -190,27 +190,16 @@ func (s *Service) LivePSPScopes(ctx context.Context, id billing.MerchantID) ([]P
 	return live, nil
 }
 
-// PullPSPScope resolves the PSP the pull plane (provider refresh,
-// unknown-cohort resolution, probes) reads with: the active PSP for new
-// work when one exists, else the newest archived one, which stays
-// pull-addressable so its obligations drain. ok=false when the merchant
-// has no PSP on the rail at all.
+// PullPSPScope resolves the active PSP the pull plane (provider refresh,
+// unknown-cohort resolution, probes) reads with. Archived PSPs are
+// historical-only and never pulled: ok=false when the merchant has no active
+// PSP on the rail.
 func (s *Service) PullPSPScope(ctx context.Context, id billing.MerchantID, rail string) (PSPScope, bool, error) {
 	scope, ok, err := s.ActivePSPScope(ctx, id, rail)
-	if !errors.Is(err, ErrNoActivePSP) {
-		return scope, ok, err
+	if errors.Is(err, ErrNoActivePSP) {
+		return PSPScope{}, false, nil
 	}
-	j, err := s.load(ctx, id)
-	if err != nil {
-		return PSPScope{}, false, err
-	}
-	rail = normalizeProviderSecretType(rail)
-	for _, p := range slices.Backward(j.psps) {
-		if p.Rail == rail {
-			return p, true, nil
-		}
-	}
-	return PSPScope{}, false, nil
+	return scope, ok, err
 }
 
 // PSPScopeByAccountID resolves a PSP by its rail-native account_id:

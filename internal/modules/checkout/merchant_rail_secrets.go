@@ -274,6 +274,9 @@ func (s *Collector) capturedPSPScope(ctx context.Context, pspID uuid.UUID) (merc
 	if !ok {
 		return scope, errors.New("captured PSP no longer exists")
 	}
+	if scope.Archived {
+		return merchants.PSPScope{}, fmt.Errorf("PSP %q (%s) is archived: %w: %w", scope.Key, scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
+	}
 	return scope, nil
 }
 
