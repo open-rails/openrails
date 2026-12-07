@@ -436,7 +436,7 @@ function Connections() {
             ) : !allConnections.length ? (
               <TableRow>
                 <TableCell colSpan={5} className="text-muted-foreground">
-                  <AdminMessage id="No payment account yet: add one in Settings › PSPs." />
+                  <AdminMessage id="No payment account yet: add one in Settings › Payment providers." />
                 </TableCell>
               </TableRow>
             ) : !visibleConnections.length ? (

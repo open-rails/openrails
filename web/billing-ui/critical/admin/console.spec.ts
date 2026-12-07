@@ -523,8 +523,8 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
   const failure = page.getByRole("alert")
   await expect(failure).toContainText("psp_credentials_rejected")
   await expect(
-    failure.getByRole("link", { name: "Settings › PSPs" })
-  ).toHaveAttribute("href", "/console/settings?tab=psps")
+    failure.getByRole("link", { name: "Settings › Payment providers" })
+  ).toHaveAttribute("href", "/console/settings/psps")
   await expect(page.locator("tr[data-kind] a")).toHaveCount(0)
   await expect(page.getByRole("button", { name: /Apply|Re-link/ })).toHaveCount(
     0
@@ -661,7 +661,7 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
   await setup
     .getByRole("button", { name: "Connect a payment provider" })
     .click()
-  await expect(page).toHaveURL(/\/console\/settings\?tab=psps$/)
+  await expect(page).toHaveURL(/\/console\/settings\/psps$/)
   await expect(page.getByText("No PSPs configured.")).toBeVisible()
 
   // A PSP is armed (as another staff member adds one): the step is gone.
@@ -682,7 +682,7 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
   await expect(newPayments).toContainText(
     "Turn on a payment provider for new payments"
   )
-  await open(page, "/settings?tab=psps")
+  await open(page, "/settings/psps")
   // The row in the provider's words: its account, environment, which
   // credentials are set, and what its configuration lets it do.
   const row = page.locator('tr[data-psp="stripe"]')

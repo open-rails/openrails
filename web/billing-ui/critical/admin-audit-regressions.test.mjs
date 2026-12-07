@@ -294,7 +294,7 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
     }
   })
 
-  it("shows an error alert with Retry on Settings > PSPs, recovers on retry, and masks PSP & Card Vault secret inputs without type=password", async () => {
+  it("shows an error alert with Retry on Settings > Payment providers, recovers on retry, and masks PSP & Card Vault secret inputs without type=password", async () => {
     let attempts = 0
     const stripeRail = {
       rail: "stripe",
@@ -305,7 +305,7 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
       environments: ["live", "test"],
     }
     const { context, page } = await openHarness(
-      "/admin/billing/settings?tab=psps",
+      "/admin/billing/settings/psps",
       {
         handlers: {
           "GET /config": async (route) => {
@@ -841,7 +841,7 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
       })
       await page
         .getByText(
-          "Configure or enable a payment provider under Settings › PSPs, or update this price's selling methods."
+          "Configure or enable a payment provider under Settings › Payment providers, or update this price's selling methods."
         )
         .waitFor()
       assert.equal(await page.getByText("Not sent to provider").count(), 0)
@@ -1308,6 +1308,130 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
       )
     } finally {
       await context.close()
+    }
+  })
+
+  it("exposes Payment providers in Settings sidebar and redirects /settings?tab=psps to /settings/psps", async () => {
+    let configFetches = 0
+    const handlers = {
+      "GET /configuration": async (route) => {
+        configFetches += 1
+        await route.fulfill({ json: baseMerchantConfiguration })
+      },
+      "GET /psps": async (route) => {
+        await route.fulfill({ json: { data: [] } })
+      },
+      "GET /card-vaults": async (route) => {
+        await route.fulfill({ json: { data: [] } })
+      },
+    }
+
+    // 1. Legacy bookmark /settings?tab=psps redirects cleanly to /settings/psps
+    // without fetching General merchant configuration first.
+    const redirected = await openHarness("/admin/billing/settings?tab=psps", {
+      handlers,
+    })
+    try {
+      await redirected.page.waitForURL(/\/admin\/billing\/settings\/psps$/)
+      await redirected.page
+        .getByRole("heading", { name: "PSPs", exact: true })
+        .waitFor()
+      await redirected.page
+        .getByRole("heading", { name: "Card vaults", exact: true })
+        .waitFor()
+      assert.equal(
+        configFetches,
+        0,
+        "Legacy /settings?tab=psps redirect must short-circuit before fetching /configuration"
+      )
+      assert.equal(
+        await redirected.page
+          .locator('nav[aria-label="breadcrumb"]')
+          .textContent()
+          .then((t) => t?.includes("Payment providers")),
+        true,
+        "Breadcrumb must show Payment providers on /settings/psps"
+      )
+      const pspSubLink = redirected.page.locator(
+        'a[data-sidebar="menu-sub-button"][href="/admin/billing/settings/psps"]'
+      )
+      const generalSubLink = redirected.page.locator(
+        'a[data-sidebar="menu-sub-button"][href="/admin/billing/settings"]'
+      )
+      await pspSubLink.waitFor()
+      assert.notEqual(
+        await pspSubLink.getAttribute("data-active"),
+        null,
+        "Payment providers sidebar sub-link must be active on /settings/psps"
+      )
+      assert.equal(
+        await generalSubLink.getAttribute("data-active"),
+        null,
+        "General sidebar sub-link must not be active on /settings/psps"
+      )
+    } finally {
+      await redirected.context.close()
+    }
+
+    // 2. Settings sidebar lists General, Payment providers, and Tax; Settings > General has no PSPs tab.
+    const general = await openHarness("/admin/billing/settings", { handlers })
+    try {
+      await general.page
+        .getByRole("heading", { name: "Merchant profile" })
+        .waitFor()
+      assert.equal(
+        await general.page.getByRole("tab", { name: "PSPs" }).count(),
+        0,
+        "Settings > General must not render a PSPs tab"
+      )
+      const generalSubLink = general.page.locator(
+        'a[data-sidebar="menu-sub-button"][href="/admin/billing/settings"]'
+      )
+      const pspLink = general.page.locator(
+        'a[data-sidebar="menu-sub-button"][href="/admin/billing/settings/psps"]'
+      )
+      await generalSubLink.waitFor()
+      await pspLink.waitFor()
+      assert.equal((await pspLink.textContent())?.trim(), "Payment providers")
+      await general.page
+        .locator(
+          'a[data-sidebar="menu-sub-button"][href="/admin/billing/settings/tax"]'
+        )
+        .waitFor()
+
+      await pspLink.click()
+      await general.page.waitForURL(/\/admin\/billing\/settings\/psps$/)
+      await general.page
+        .getByRole("heading", { name: "PSPs", exact: true })
+        .waitFor()
+      assert.notEqual(
+        await pspLink.getAttribute("data-active"),
+        null,
+        "Payment providers sidebar sub-link must be active after clicking it"
+      )
+      assert.equal(
+        await generalSubLink.getAttribute("data-active"),
+        null,
+        "General sidebar sub-link must not be active after navigating to /settings/psps"
+      )
+    } finally {
+      await general.context.close()
+    }
+
+    // 3. Denied-access caller visiting legacy /settings?tab=psps lands on NoAccess.
+    const denied = await openHarness("/admin/billing/settings?tab=psps", {
+      access: { ...emptyAccess, admin: "read", merchant_config: "none" },
+      handlers,
+    })
+    try {
+      await denied.page.waitForURL(/\/admin\/billing\/settings\/psps$/)
+      await denied.page
+        .getByRole("heading", {
+          name: "You don't have access to merchant configuration",
+        })
+        .waitFor()
+    } finally {
+      await denied.context.close()
     }
   })
 })

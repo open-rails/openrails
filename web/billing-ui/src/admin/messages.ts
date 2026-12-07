@@ -22,8 +22,8 @@ export const billingAdminMessages = {
     "Turn on a payment provider for new payments",
   "Every PSP is off for new payments, so no new checkout can pay yet. ":
     "Every PSP is off for new payments, so no new checkout can pay yet. ",
-  "Turn on Takes new payments for one in Settings › PSPs.":
-    "Turn on Takes new payments for one in Settings › PSPs.",
+  "Turn on Takes new payments for one in Settings › Payment providers.":
+    "Turn on Takes new payments for one in Settings › Payment providers.",
   "Open PSPs": "Open PSPs",
   "Usage billing": "Usage billing",
   "Default credit limit": "Default credit limit",
@@ -243,8 +243,8 @@ export const billingAdminMessages = {
   " · exp ": " · exp ",
   " · owed": " · owed",
   " · theirs": " · theirs",
-  "Configure or enable a payment provider under Settings › PSPs, or update this price's selling methods.":
-    "Configure or enable a payment provider under Settings › PSPs, or update this price's selling methods.",
+  "Configure or enable a payment provider under Settings › Payment providers, or update this price's selling methods.":
+    "Configure or enable a payment provider under Settings › Payment providers, or update this price's selling methods.",
   ", an edit set": ", an edit set",
   ", before another action.": ", before another action.",
   ", deleted: ": ", deleted: ",
@@ -791,7 +791,9 @@ export const billingAdminMessages = {
   "Select all ": "Select all ",
   "Sent in ": "Sent in ",
   "Set price": "Set price",
-  "Settings › PSPs": "Settings › PSPs",
+  "Settings › Payment providers": "Settings › Payment providers",
+  "No payment account yet: add one in Settings › Payment providers.":
+    "No payment account yet: add one in Settings › Payment providers.",
   Show: "Show",
   "Show released": "Show released",
   "Since a date": "Since a date",
@@ -1860,6 +1862,7 @@ export const billingAdminMessages = {
   "Remaining creditable": "Remaining creditable",
   "Refundable remaining": "Refundable remaining",
   General: "General",
+  "Payment providers": "Payment providers",
   Tax: "Tax",
   "Merchant tax settings": "Merchant tax settings",
   "External tax providers": "External tax providers",

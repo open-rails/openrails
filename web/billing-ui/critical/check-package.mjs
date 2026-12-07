@@ -1853,12 +1853,14 @@ try {
     false,
     "Data nav section must remain absent"
   )
-  assert.ok(
-    fullNav.settings.items?.some(
-      (item) =>
-        item.title === "Tax" && item.href === "/admin/billing/settings/tax"
-    ),
-    "Settings nav must expose Tax at /settings/tax when merchant_config is granted"
+  assert.deepEqual(
+    fullNav.settings.items,
+    [
+      { title: "General", href: "/admin/billing/settings" },
+      { title: "Payment providers", href: "/admin/billing/settings/psps" },
+      { title: "Tax", href: "/admin/billing/settings/tax" },
+    ],
+    "Settings nav must expose General, Payment providers, and Tax when merchant_config is granted"
   )
   const noConfigNav = admin.billingNav(
     {
@@ -1984,6 +1986,26 @@ try {
         metrics: false,
       },
       deniedArea: "customer support",
+    },
+    {
+      route: "/admin/billing/settings/psps",
+      allowAccess: {
+        admin: "none",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "merchant configuration",
     },
     {
       route: "/admin/billing/settings/tax",

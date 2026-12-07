@@ -157,6 +157,7 @@ export function billingNav(
         ? {
             items: [
               { title: "General", href: href("/settings") },
+              { title: "Payment providers", href: href("/settings/psps") },
               { title: "Tax", href: href("/settings/tax") },
             ],
           }

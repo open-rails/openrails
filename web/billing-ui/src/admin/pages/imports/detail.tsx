@@ -186,8 +186,8 @@ function Progress({ imp }: { imp: PSPImport }) {
         {imp.error_code === "psp_credentials_rejected" && (
           <p className="mt-1">
             <AdminMessage id="The provider refused this PSP's credentials. Correct them in " />
-            <Link className="underline" to="/settings?tab=psps">
-              <AdminMessage id="Settings › PSPs" />
+            <Link className="underline" to="/settings/psps">
+              <AdminMessage id="Settings › Payment providers" />
             </Link>
             <AdminMessage id=", then pull again." />
           </p>
