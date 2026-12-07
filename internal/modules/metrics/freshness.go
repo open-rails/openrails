@@ -38,36 +38,121 @@ type known struct {
 }
 
 // heldSQL is the PSPs among $2 holding a subscription live in [$3, $4) or a
-// payment in it. One whose start no read has stated may have been live in any
-// range: unknown, never absent.
+// payment in it. One whose start or canceled end no read has stated may have
+// been live in any range: unknown, never absent.
 const heldSQL = `SELECT p.id FROM billing.psps p
 WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[]) AND (
     EXISTS (SELECT 1 FROM billing.subscriptions s
-             WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL AND (s.started_at IS NULL OR s.started_at < $4)
-               AND (s.status <> 'canceled' OR COALESCE(s.ended_at, s.canceled_at) > $3))
+             WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
+               AND (s.started_at IS NULL OR s.started_at < $4)
+               AND (s.status <> 'canceled' OR s.ended_at IS NULL OR s.ended_at >= $3))
     OR EXISTS (SELECT 1 FROM billing.payments y
                 WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL
                   AND y.occurred_at >= $3 AND y.occurred_at < $4))`
 
-// bookThroughSQL finds, among stale held PSPs with no provider evidence yet,
-// those holding imported MRR level rows from a landed book import, capped at
-// the query's as-of instant.
-const bookThroughSQL = `SELECT p.id, LEAST(bk.as_of, $3::timestamptz)
-FROM billing.psps p
-CROSS JOIN LATERAL (
-    SELECT i.as_of
-    FROM billing.imports i
-    WHERE i.merchant_id = p.merchant_id AND i.kind = 'book' AND i.status = 'landed'
-    ORDER BY i.as_of DESC
+// bookThroughSQL evaluates held undated PSPs ($2) for book-reconstructed MRR
+// history (fromBookMRR) over [$4, $5) as of $3. A PSP is returned only when no
+// unread/queued subscription overlapping [$4, $5) is missing price_id,
+// started_at, or (for canceled rows) ended_at — preventing survivorship bias
+// when historical canceled subscriptions have not yet been provider-read.
+// For each eligible PSP it reports:
+//   - book_as_of: LEAST(latest landed book import as_of, $3), NULL if none
+//   - has_imported_mrr: whether imported MRR level rows exist on the PSP
+//   - window_verified: whether every subscription overlapping [$4, $5) is
+//     already provider-read, not queued in psp_reads, not in a catch-up status
+//     (past_due/awaiting_method/unverified), and not overdue at $3 (used only
+//     for initial-import catching_up PSPs with KnownThrough == nil so ancient
+//     canceled rows still draining in psp_reads do not blank recent MRR windows
+//     while non-MRR cash/payment/health metrics stay held until CatchUp finishes).
+const bookThroughSQL = `WITH base AS MATERIALIZED (
+    SELECT p.id, p.merchant_id, bk.as_of AS raw_book_as_of, st.stale_since
+    FROM billing.psps p
+    LEFT JOIN billing.psp_sync_state st ON st.merchant_id = p.merchant_id AND st.psp_id = p.id
+    LEFT JOIN LATERAL (
+        SELECT i.as_of
+        FROM billing.imports i
+        WHERE i.merchant_id = p.merchant_id AND i.kind = 'book' AND i.status = 'landed'
+        ORDER BY i.as_of DESC
+        LIMIT 1
+    ) bk ON true
+    LEFT JOIN LATERAL (
+        SELECT 1 AS hit
+        FROM billing.subscriptions s
+        WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
+          AND (s.price_id IS NULL OR s.started_at IS NULL)
+          AND (s.started_at IS NULL OR s.started_at < $5)
+          AND (s.status <> 'canceled' OR s.ended_at IS NULL OR s.ended_at >= $4)
+          AND (s.provider_read_at IS NULL
+               OR EXISTS (SELECT 1 FROM billing.psp_reads r
+                           WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id))
+        LIMIT 1
+    ) unk ON true
+    WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[])
+      AND unk.hit IS NULL
+),
+complete AS MATERIALIZED (
+    SELECT b.id, b.merchant_id, b.raw_book_as_of, b.stale_since
+    FROM base b
+    LEFT JOIN LATERAL (
+        SELECT 1 AS hit
+        FROM billing.subscriptions s
+        WHERE s.merchant_id = b.merchant_id AND s.psp_id = b.id AND s.deleted_at IS NULL
+          AND s.status = 'canceled' AND s.ended_at IS NULL
+          AND (s.started_at IS NULL OR s.started_at < $5)
+          AND (s.provider_read_at IS NULL
+               OR EXISTS (SELECT 1 FROM billing.psp_reads r
+                           WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id))
+        LIMIT 1
+    ) null_end ON true
+    WHERE null_end.hit IS NULL
+)
+SELECT c.id,
+       CASE WHEN c.raw_book_as_of IS NOT NULL THEN LEAST(c.raw_book_as_of, $3::timestamptz) END AS book_as_of,
+       (imp.hit IS NOT NULL) AS has_imported_mrr,
+       (draining.hit IS NOT NULL AND live_pending.hit IS NULL AND cancel_pending.hit IS NULL) AS window_verified
+FROM complete c
+LEFT JOIN LATERAL (
+    SELECT 1 AS hit
+    FROM billing.mrr_log ml
+    JOIN billing.subscriptions s ON s.merchant_id = ml.merchant_id AND s.id = ml.subscription_id
+    WHERE ml.merchant_id = c.merchant_id AND ml.kind = 'level' AND ml.imported IS TRUE
+      AND s.psp_id = c.id AND s.deleted_at IS NULL
     LIMIT 1
-) bk
-WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[])
-  AND EXISTS (
-      SELECT 1 FROM billing.mrr_log ml
-      JOIN billing.subscriptions s ON s.merchant_id = ml.merchant_id AND s.id = ml.subscription_id
-      WHERE ml.merchant_id = p.merchant_id AND ml.kind = 'level' AND ml.imported IS TRUE
-        AND s.psp_id = p.id AND s.deleted_at IS NULL
-  )`
+) imp ON true
+LEFT JOIN LATERAL (
+    SELECT 1 AS hit
+    FROM billing.psp_reads r
+    WHERE r.merchant_id = c.merchant_id AND r.psp_id = c.id
+    ORDER BY r.due_at
+    LIMIT 1
+) draining ON true
+LEFT JOIN LATERAL (
+    SELECT 1 AS hit
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = c.merchant_id AND s.psp_id = c.id AND s.deleted_at IS NULL
+      AND s.status <> 'canceled'
+      AND (s.started_at IS NULL OR s.started_at < $5)
+      AND (s.provider_read_at IS NULL
+           OR (c.stale_since IS NOT NULL AND s.provider_read_at < c.stale_since)
+           OR s.status IN ('past_due', 'awaiting_method', 'unverified')
+           OR (s.status = 'active' AND NOT s.cancel_at_period_end AND s.collection_policy <> 'engine'
+               AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at <= $3)
+           OR EXISTS (SELECT 1 FROM billing.psp_reads r
+                       WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id))
+    LIMIT 1
+) live_pending ON true
+LEFT JOIN LATERAL (
+    SELECT 1 AS hit
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = c.merchant_id AND s.psp_id = c.id AND s.deleted_at IS NULL
+      AND s.ended_at IS NOT NULL AND s.ended_at >= $4
+      AND (s.started_at IS NULL OR s.started_at < $5)
+      AND (s.provider_read_at IS NULL
+           OR (c.stale_since IS NOT NULL AND s.provider_read_at < c.stale_since)
+           OR EXISTS (SELECT 1 FROM billing.psp_reads r
+                       WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id))
+    LIMIT 1
+) cancel_pending ON true`
 
 // knownAt reads the merchant's known-throughs at plan.AsOf and which stale
 // PSPs hold records in the plan's range.
@@ -104,32 +189,52 @@ func (s *Service) knownAt(ctx context.Context, plan *Plan) (*known, error) {
 			return fmt.Errorf("known-through: records in range: %w", err)
 		}
 		var undated []uuid.UUID
+		catchingUp := map[billing.PSPID]bool{}
 		for _, f := range list {
 			if slices.Contains(ids, f.PSPID.UUID()) {
 				k.held = append(k.held, f)
 				if f.KnownThrough == nil {
 					undated = append(undated, f.PSPID.UUID())
+					if f.Cause == billing.PSPCatchingUp {
+						catchingUp[f.PSPID] = true
+					}
 				}
 			}
 		}
 		if len(undated) == 0 {
 			return nil
 		}
-		brows, err := tx.Query(ctx, bookThroughSQL, mid.UUID(), undated, plan.AsOf)
+		brows, err := tx.Query(ctx, bookThroughSQL, mid.UUID(), undated, plan.AsOf, plan.From, plan.To)
 		if err != nil {
 			return fmt.Errorf("known-through: book MRR history: %w", err)
 		}
 		defer brows.Close()
 		for brows.Next() {
 			var pspID uuid.UUID
-			var at time.Time
-			if err := brows.Scan(&pspID, &at); err != nil {
+			var bookAsOf *time.Time
+			var hasImportedMRR, windowVerified bool
+			if err := brows.Scan(&pspID, &bookAsOf, &hasImportedMRR, &windowVerified); err != nil {
 				return fmt.Errorf("known-through: book MRR history: %w", err)
 			}
-			if k.bookThrough == nil {
-				k.bookThrough = map[billing.PSPID]time.Time{}
+			pid := billing.PSPID(pspID)
+			var through *time.Time
+			switch {
+			case catchingUp[pid] && windowVerified:
+				at := plan.To.UTC()
+				if plan.AsOf.After(at) {
+					at = plan.AsOf.UTC()
+				}
+				through = &at
+			case hasImportedMRR && bookAsOf != nil:
+				at := bookAsOf.UTC()
+				through = &at
 			}
-			k.bookThrough[billing.PSPID(pspID)] = at.UTC()
+			if through != nil {
+				if k.bookThrough == nil {
+					k.bookThrough = map[billing.PSPID]time.Time{}
+				}
+				k.bookThrough[pid] = *through
+			}
 		}
 		if err := brows.Err(); err != nil {
 			return fmt.Errorf("known-through: book MRR history: %w", err)
@@ -408,7 +513,7 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 				switch {
 				case !held || at != nil && !at.Before(plan.To):
 					out = append(out, row)
-				case at == nil:
+				case at == nil || (!at.After(plan.From) && len(cols) == len(flows)):
 					for _, c := range cols {
 						row[c] = nil
 					}
@@ -443,7 +548,7 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 				switch {
 				case !held || at != nil && !at.Before(plan.To):
 					kept = true
-				case at == nil:
+				case at == nil || (!at.After(plan.From) && len(cols) == len(flows)):
 					for _, c := range cols {
 						merged[c] = nil
 					}
@@ -494,12 +599,15 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 			}
 		}
 		// A row whose figures the range's end no longer holds, such as MRR
-		// ended since, is still the last known value.
+		// ended since, is still the last known value. Skip cut reads at or
+		// before plan.From for pure-flow groups (e.g. cohort_retention) so we
+		// never shift From backwards and emit out-of-range rows.
 		for _, f := range k.held {
 			if !plan.admits(f) {
 				continue
 			}
-			if len(pspCols) > 0 && f.KnownThrough != nil && f.KnownThrough.Before(plan.To) {
+			if len(pspCols) > 0 && f.KnownThrough != nil && f.KnownThrough.Before(plan.To) &&
+				(f.KnownThrough.After(plan.From) || len(pspCols) != len(pspFlows)) {
 				cut, err := read(*f.KnownThrough)
 				if err != nil {
 					return nil, err
@@ -520,7 +628,8 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 						mkt = &v
 					}
 				}
-				if mkt != nil && mkt.Before(plan.To) {
+				if mkt != nil && mkt.Before(plan.To) &&
+					(mkt.After(plan.From) || len(mrrCols) != len(mrrFlows)) {
 					cut, err := read(*mkt)
 					if err != nil {
 						return nil, err
@@ -609,6 +718,13 @@ func plannedCutPlans(plan *Plan, k *known) []*Plan {
 		}
 	}
 	if !plan.HasTime {
+		hasSnapshot := false
+		for _, m := range plan.Measures {
+			if fromPSPs(m) && snapshot(m) {
+				hasSnapshot = true
+				break
+			}
+		}
 		for _, f := range k.held {
 			if !plan.admits(f) {
 				continue
@@ -631,7 +747,7 @@ func plannedCutPlans(plan *Plan, k *known) []*Plan {
 		}
 		var out []*Plan
 		for _, at := range ats {
-			if at.Before(plan.To) {
+			if at.Before(plan.To) && (at.After(plan.From) || hasSnapshot) {
 				out = append(out, plan.cutAt(at))
 			}
 		}
@@ -676,8 +792,8 @@ func snapshot(m *Measure) bool {
 // fromPSPs reports a measure any of whose facts PSPs report: usage, limits,
 // findings and webhook health are OpenRails' or the host's own, as are who
 // holds access and what awaits a provider (members, unconfirmed MRR);
-// scheduled MRR, runoff, renewals due and their forecast look ahead, cohorts read by cohort,
-// and a forecast's rates read the months before its range.
+// scheduled MRR, runoff, renewals due and their forecast look ahead, and a
+// forecast's rates read the months before its range.
 func fromPSPs(m *Measure) bool {
 	for _, leaf := range m.components() {
 		if leaf.Prior {
@@ -685,7 +801,7 @@ func fromPSPs(m *Measure) bool {
 		}
 		switch leaf.Family {
 		case FamUsage, FamUsageCharged, FamIncidents, FamWebhookHealth, FamSignals, FamDepletion,
-			FamScheduled, FamRunoff, FamCohort, FamCheckouts, FamRenewalsDue, FamForecast, FamMembers, FamMemberMoves, FamUnconfirmed:
+			FamScheduled, FamRunoff, FamCheckouts, FamRenewalsDue, FamForecast, FamMembers, FamMemberMoves, FamUnconfirmed:
 		default:
 			return true
 		}
@@ -706,7 +822,7 @@ func fromBookMRR(m *Measure) bool {
 			continue
 		}
 		switch leaf.Family {
-		case FamMRR, FamMRRFlows, FamMRRBase, FamMRRTrailing, FamExpansion, FamPlanMoves, FamEntries, FamCommitted, FamCancellations:
+		case FamMRR, FamMRRFlows, FamMRRBase, FamMRRTrailing, FamExpansion, FamPlanMoves, FamEntries, FamCommitted, FamCancellations, FamCohort:
 		default:
 			return false
 		}

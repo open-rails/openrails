@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ func TestFromBookMRRClassification(t *testing.T) {
 		"entry_mrr",
 		"net_expansion_mrr",
 		"plan_moves",
+		"cohort_retention",
 	} {
 		m := measureByName[name]
 		require.NotNil(t, m, "measure %s must exist", name)
@@ -215,5 +217,126 @@ func TestBookMRRFreshnessScoping(t *testing.T) {
 		kt := k.knownThrough(plan)
 		require.NotNil(t, kt)
 		require.True(t, kt.Equal(providerReadAt))
+	})
+}
+
+func TestCohortRetentionFreshnessGating(t *testing.T) {
+	now := time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC)
+	bookAsOf := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	pspID := billing.PSPID(uuid.New())
+
+	unreadPSP := billing.PSPKnownThrough{
+		PSPID: pspID,
+		Key:   "nmi-legacy",
+		Rail:  billing.RailNMI,
+		PSPFreshness: billing.PSPFreshness{
+			Current:      false,
+			KnownThrough: nil,
+			Source:       billing.KnownThroughNone,
+			Cause:        billing.PSPCatchingUp,
+			HasData:      true,
+		},
+	}
+
+	plan, verr := ValidateAt(&Query{
+		Measures: []string{"cohort_retention"},
+		By:       []string{"cohort", "months_since_start", "basis"},
+		Range:    &QueryRange{Last: "12m"},
+	}, now)
+	require.Nil(t, verr)
+
+	var svc Service
+
+	t.Run("undated held PSP without complete bookThrough nulls all cohort retention cells", func(t *testing.T) {
+		k := &known{
+			list: []billing.PSPKnownThrough{unreadPSP},
+			held: []billing.PSPKnownThrough{unreadPSP},
+		}
+		res := &Result{
+			Columns: columns(plan),
+			Rows: [][]any{
+				{"2026-01", "0", "subscribers", "USD", 1.0},
+				{"2026-01", "1", "subscribers", "USD", 0.99},
+				{"2026-02", "0", "subscribers", "USD", 1.0},
+			},
+		}
+		out, err := svc.lastKnownWith(t.Context(), plan, k, res, func(context.Context, *Plan) (*Result, error) {
+			t.Fatal("undated PSP with no bookThrough must not issue cut query")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Len(t, out.Rows, 3)
+		for i, row := range out.Rows {
+			require.Nil(t, row[len(row)-1], "row %d cohort_retention must be nulled while unread subs remain", i)
+		}
+		require.Nil(t, k.knownThrough(plan))
+	})
+
+	t.Run("undated held PSP with complete bookThrough cuts cohort retention at bookThrough", func(t *testing.T) {
+		k := &known{
+			list:        []billing.PSPKnownThrough{unreadPSP},
+			held:        []billing.PSPKnownThrough{unreadPSP},
+			bookThrough: map[billing.PSPID]time.Time{pspID: bookAsOf},
+		}
+		res := &Result{
+			Columns: columns(plan),
+			Rows: [][]any{
+				{"2026-01", "0", "subscribers", "USD", 1.0},
+				{"2026-01", "1", "subscribers", "USD", 0.85},
+				{"2026-05", "0", "subscribers", "USD", 1.0},
+			},
+		}
+		var cutTo time.Time
+		out, err := svc.lastKnownWith(t.Context(), plan, k, res, func(_ context.Context, cutPlan *Plan) (*Result, error) {
+			cutTo = cutPlan.To
+			return &Result{
+				Columns: columns(cutPlan),
+				Rows: [][]any{
+					{"2026-01", "0", "subscribers", "USD", 1.0},
+					{"2026-01", "1", "subscribers", "USD", 0.82},
+				},
+			}, nil
+		})
+		require.NoError(t, err)
+		require.True(t, cutTo.Equal(bookAsOf), "cut query must end at bookThrough")
+		require.Len(t, out.Rows, 2, "cohorts past bookThrough must be dropped")
+		require.Equal(t, 0.82, out.Rows[1][4])
+		kt := k.knownThrough(plan)
+		require.NotNil(t, kt)
+		require.True(t, kt.Equal(bookAsOf))
+	})
+
+	t.Run("knownThrough at or before plan.From nulls in-range cohort rows without emitting out-of-range cohorts", func(t *testing.T) {
+		staleAt := plan.From.Add(-24 * time.Hour)
+		datedPSP := unreadPSP
+		datedPSP.KnownThrough = &staleAt
+		datedPSP.Source = billing.KnownThroughRead
+
+		k := &known{
+			list: []billing.PSPKnownThrough{datedPSP},
+			held: []billing.PSPKnownThrough{datedPSP},
+		}
+		require.Empty(t, plannedCutPlans(plan, k), "pure-flow cohort query with knownThrough <= plan.From must not pre-plan cutAt")
+
+		res := &Result{
+			Columns: columns(plan),
+			Rows: [][]any{
+				{"2026-01", "0", "subscribers", "USD", 1.0},
+				{"2026-01", "1", "subscribers", "USD", 0.9},
+			},
+		}
+		out, err := svc.lastKnownWith(t.Context(), plan, k, res, func(context.Context, *Plan) (*Result, error) {
+			t.Fatal("must not call cutAt when knownThrough <= plan.From for pure-flow cohort query")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Len(t, out.Rows, 2)
+		for i, row := range out.Rows {
+			require.Equal(t, "2026-01", row[0], "must keep only in-range cohorts")
+			require.Nil(t, row[len(row)-1], "row %d cohort_retention must be nulled", i)
+		}
+		kt := k.knownThrough(plan)
+		require.NotNil(t, kt)
+		require.True(t, kt.Equal(staleAt))
 	})
 }

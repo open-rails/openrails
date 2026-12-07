@@ -200,15 +200,22 @@ export function buildChartConfig(
 // exactKey, falling back to the plotted Number.
 export function MetricTooltip({
   series,
+  swatchFillOpacity,
   ...props
-}: ComponentProps<typeof ChartTooltipContent> & { series: PivotSeries[] }) {
+}: ComponentProps<typeof ChartTooltipContent> & {
+  series: PivotSeries[]
+  swatchFillOpacity?: number
+}) {
   const units = useUnits()
   return (
     <ChartTooltipContent
       {...props}
       formatter={(value, name, item) => {
-        const found = series.find((s) => s.key === String(name))
+        const foundIndex = series.findIndex((s) => s.key === String(name))
+        const found = foundIndex >= 0 ? series[foundIndex] : undefined
         const matched = found ?? series[0]
+        const swatchColor =
+          item.color ?? (found ? seriesColor(found, foundIndex) : undefined)
         const row = (item as { payload?: unknown }).payload
         const exact =
           row && typeof row === "object"
@@ -220,8 +227,33 @@ export function MetricTooltip({
             : Number(value)
         return (
           <div className="flex w-full items-center justify-between gap-3">
-            <span className="text-muted-foreground">
-              {seriesLabel(found) ?? name}
+            <span className="flex items-center gap-1.5 text-muted-foreground">
+              {swatchColor ? (
+                swatchFillOpacity !== undefined ? (
+                  <span
+                    aria-hidden
+                    data-tooltip-swatch="area"
+                    className="relative h-2.5 w-2.5 shrink-0 overflow-hidden rounded-[2px] border-[1.5px] border-solid"
+                    style={{ borderColor: swatchColor }}
+                  >
+                    <span
+                      className="absolute inset-0"
+                      style={{
+                        backgroundColor: swatchColor,
+                        opacity: swatchFillOpacity,
+                      }}
+                    />
+                  </span>
+                ) : (
+                  <span
+                    aria-hidden
+                    data-tooltip-swatch="solid"
+                    className="h-2 w-2 shrink-0 rounded-[2px]"
+                    style={{ backgroundColor: swatchColor }}
+                  />
+                )
+              ) : null}
+              <span>{seriesLabel(found) ?? name}</span>
             </span>
             <span className="font-mono font-medium tabular-nums">
               {formatMeasure(cell, matched?.unit, matched?.currency, units)}
