@@ -165,7 +165,8 @@ func credentialsGone(t *testing.T) (*heldWorld, *river.Client[pgx.Tx], []string,
 	for _, sub := range subs {
 		canceled, err := c.a.alphaRemote.Subscriptions().Cancel(t.Context(), sub, billing.CancelSubscriptionParams{Reason: "support request"})
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+		require.Equal(t, billing.SubscriptionActive, canceled.Status)
+		require.True(t, canceled.CancelAtPeriodEnd)
 	}
 	fleet := quietFleet(t, c.a.world, 1)
 	var held billing.IncidentID
@@ -310,7 +311,8 @@ func TestBlocks(t *testing.T) {
 		schedule := *sub.RailSubscriptionID
 		canceled, err := a.alphaRemote.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
 		require.NoError(t, err, "a staff cancel is never refused for the arming")
-		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+		require.Equal(t, billing.SubscriptionActive, canceled.Status)
+		require.True(t, canceled.CancelAtPeriodEnd)
 
 		// Its NMI delete waits on the arming, sending nothing.
 		fleet := quietFleet(t, a.world)

@@ -48,6 +48,9 @@ func CheckDeletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid
 		return err
 	}
 	for _, row := range paid {
+		if row.BillingSubscription.CancelAtPeriodEnd {
+			continue
+		}
 		if status := models.SubscriptionStatus(row.BillingSubscription.Status); status.Live() || status == models.StatusPending {
 			return payments.ErrPaymentMethodInUse
 		}

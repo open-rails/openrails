@@ -381,12 +381,14 @@ test("OR-UI-02: bank challenges, saved cards and subscription changes", async ({
     (id) => window.billing.cancelSubscription(id),
     subscriptionID
   )
-  expect(canceled.status).toBe("canceled")
+  expect(canceled.status).toBe("active")
+  expect(canceled.cancel_at_period_end).toBe(true)
   const resumed = await page.evaluate(
     (id) => window.billing.resumeSubscription(id),
     subscriptionID
   )
   expect(resumed.status).toBe("active")
+  expect(resumed.cancel_at_period_end).toBe(false)
   expect(resumed.current_period_ends_at).toBe(original.current_period_ends_at)
   const disposable = await card(page)
   const extra = await page.evaluate(
@@ -529,7 +531,8 @@ test("OR-UI-08: the account's cancel dialog asks no reason and still cancels", a
     (id) => window.billing.getSubscription(id),
     (changes[0] as { subscriptionId: string }).subscriptionId
   )
-  expect(canceled.status).toBe("canceled")
+  expect(canceled.status).toBe("active")
+  expect(canceled.cancel_at_period_end).toBe(true)
 })
 
 test("OR-UI-09: an OpenRails notice renders from its kind, keyed fields and link", async ({

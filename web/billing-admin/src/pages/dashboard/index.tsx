@@ -616,7 +616,7 @@ function MetricsDashboard() {
     <div className="flex flex-col gap-4">
       {header}
       <PaymentSetup />
-      <PaymentHealthAlert />
+      <PaymentHealthAlert page={page} enabled={mounted && registry.loaded} />
       {empty ? (
         <p className="text-sm text-muted-foreground">
           <AdminMessage id={"Nothing to show yet. Add products in "} />

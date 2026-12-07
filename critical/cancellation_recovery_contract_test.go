@@ -137,9 +137,14 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(time.Hour))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-		require.NoError(t, err)
+		var current *billing.Subscription
+		eventually(t, func() bool {
+			var err error
+			current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && current.Status == billing.SubscriptionCanceled && !current.CancelAtPeriodEnd
+		}, 20*time.Second, 20*time.Millisecond, "period-end sweeper finalizes subscription")
 		require.Equal(t, billing.SubscriptionCanceled, current.Status)
+		require.False(t, current.CancelAtPeriodEnd)
 		same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)

@@ -62,8 +62,12 @@ type LocalSubscription struct {
 }
 
 // IsLive reports whether the subscription occupies a "billing relationship
-// exists" state locally.
+// exists" state locally. A subscription with cancel_at_period_end set is no
+// longer renewing — its billing relationship is already scheduled to end.
 func (s *LocalSubscription) IsLive() bool {
+	if s.CancelAtPeriodEnd {
+		return false
+	}
 	switch s.Status {
 	case "active", "past_due", "pending":
 		return true

@@ -175,8 +175,8 @@ func TestReleasePacesWavePerMerchant(t *testing.T) {
 		require.True(t, args.Released)
 		byID[args.IntentID] = job.InsertOpts.ScheduledAt
 	}
-	require.True(t, byID[a0].IsZero(), "merchant A first action wakes immediately")
-	require.True(t, byID[b0].IsZero(), "merchant B first action wakes immediately")
+	require.True(t, byID[a0].Equal(releasedAt), "merchant A first action wakes immediately at release time")
+	require.True(t, byID[b0].Equal(releasedAt), "merchant B first action wakes immediately at release time")
 	require.True(t, byID[a1].Equal(releasedAt.Add(WaveDelay(1, a1, interval))))
 	require.True(t, byID[a2].Equal(releasedAt.Add(WaveDelay(2, a2, interval))))
 	require.True(t, byID[b1].Equal(releasedAt.Add(WaveDelay(1, b1, interval))))

@@ -1933,7 +1933,7 @@ test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
   // A lost answer: the refund reaches the server, its answer never the page.
   const keys: string[] = []
   let lose = false
-  await page.route(/\/v1\/admin\/payments\/[^/]+\/refunds$/, async (route) => {
+  await page.route(/\/v1\/payments\/[^/]+\/refunds$/, async (route) => {
     keys.push(route.request().headers()["idempotency-key"])
     const answer = await route.fetch()
     if (lose) {
@@ -2047,7 +2047,7 @@ test("console-refund-still-processing-keeps-its-key", async ({ page }) => {
   const keys: string[] = []
   let detach = false
   let first: Promise<unknown> | undefined
-  await page.route(/\/v1\/admin\/payments\/[^/]+\/refunds$/, async (route) => {
+  await page.route(/\/v1\/payments\/[^/]+\/refunds$/, async (route) => {
     const request = route.request()
     keys.push(request.headers()["idempotency-key"])
     if (detach) {

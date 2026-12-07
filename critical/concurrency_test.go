@@ -533,7 +533,8 @@ func resumeWaitsOutDelete(t *testing.T) {
 	}
 	status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 	require.Equal(t, http.StatusBadRequest, status, "a resume waits out a delete that may have reached NMI: %s", raw)
-	subscriptionState(t, a, sub.ID, "canceled")
+	inFlight := subscriptionState(t, a, sub.ID, "active")
+	require.True(t, inFlight.CancelAtPeriodEnd)
 
 	held.Release()
 	select {
@@ -543,11 +544,14 @@ func resumeWaitsOutDelete(t *testing.T) {
 		t.Fatal("the delete never finished")
 	}
 	require.False(t, p.core.ScheduleLive(schedule), "NMI deleted the schedule")
-	ended := subscriptionState(t, a, sub.ID, "canceled")
+	ended := subscriptionState(t, a, sub.ID, "active")
+	require.True(t, ended.CancelAtPeriodEnd)
 	require.False(t, ended.Resumable, "its cancellation is final")
 	status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	subscriptionState(t, a, sub.ID, "canceled")
+	stillEnded := subscriptionState(t, a, sub.ID, "active")
+	require.True(t, stillEnded.CancelAtPeriodEnd)
+	require.False(t, stillEnded.Resumable)
 }
 
 // An ahead-of-renewal account update is throttled by the vault, then held by

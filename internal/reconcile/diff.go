@@ -1830,12 +1830,20 @@ func mappedPrice(planIdx map[string][]planLink, plan string) *LocalPrice {
 // the roster contradicts: it cut paid access short, or the roster still lists
 // the member 48 hours after it.
 func ccbillLapseInDoubt(provider Provider, s *LocalSubscription, now time.Time) bool {
-	if !TraitsFor(provider).ChecksLapseInDoubt || s.Status != string(models.StatusCanceled) || s.EndedAt == nil ||
+	if !TraitsFor(provider).ChecksLapseInDoubt ||
+		(s.Status != string(models.StatusCanceled) && !s.CancelAtPeriodEnd) ||
 		s.CancelType != string(models.CancelTypeExpired) && s.CancelType != string(models.CancelTypeUser) && s.CancelType != string(models.CancelTypeUnknown) {
 		return false
 	}
-	cutShort := s.CurrentPeriodEndsAt != nil && s.EndedAt.Before(*s.CurrentPeriodEndsAt)
-	return cutShort || now.Sub(*s.EndedAt) > 48*time.Hour
+	end := s.EndedAt
+	if end == nil && s.CancelAtPeriodEnd {
+		end = s.CurrentPeriodEndsAt
+	}
+	if end == nil {
+		return false
+	}
+	cutShort := s.CurrentPeriodEndsAt != nil && end.Before(*s.CurrentPeriodEndsAt)
+	return cutShort || now.Sub(*end) > 48*time.Hour
 }
 
 // stoppedRebillingOnly reports a canceled remote whose provider only stopped

@@ -100,9 +100,11 @@ func release(ctx context.Context, q *gen.Queries, id uuid.UUID) error {
 			// Pace drain via River ScheduledAt on wall clock (released_at + offset)
 			// while keeping actions.next_attempt_at on business clock (LEAST with
 			// now() in ReleaseHeldOperations) so frozen-clock tests never stall.
+			// Pin idx=0 to r.ReleasedAt too (not zero) so idx=0 stays <= idx>=1
+			// even when River's clock is ahead of Postgres now().
 			var scheduledAt time.Time
-			if offset := WaveDelay(idx, r.ID, interval); offset > 0 {
-				scheduledAt = r.ReleasedAt.UTC().Add(offset)
+			if !r.ReleasedAt.IsZero() {
+				scheduledAt = r.ReleasedAt.UTC().Add(WaveDelay(idx, r.ID, interval))
 			}
 			jobs = append(jobs, river.InsertManyParams{
 				Args:       jobargs.ProviderOperationArgs{MerchantID: r.MerchantID, IntentID: r.ID, Released: true},

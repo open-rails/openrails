@@ -987,7 +987,7 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 			}
 			return fmt.Errorf("load subscription for reactivation: %w", err)
 		}
-		if sub.Status != models.StatusCanceled {
+		if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd {
 			s.Log.InfoContext(ctx, "CCBill UserReactivation on a live subscription; access follows payments", "subscription_id", sub.ID, "status", sub.Status)
 			return nil
 		}

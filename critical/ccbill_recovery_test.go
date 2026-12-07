@@ -433,10 +433,16 @@ func TestCCBillRecovery(t *testing.T) {
 			status, body := ccbillNotice(t, a, event, fields)
 			require.Equal(t, http.StatusOK, status, body)
 		}
-		kind := func(customer billing.CustomerID) string {
+		kind := func(customer billing.CustomerID, periodEnd bool) string {
 			t.Helper()
 			sub := onlySubscription(t, a.alpha, customer)
-			require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+			if periodEnd {
+				require.Equal(t, billing.SubscriptionActive, sub.Status)
+				require.True(t, sub.CancelAtPeriodEnd)
+			} else {
+				require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+				require.False(t, sub.CancelAtPeriodEnd)
+			}
 			require.NotNil(t, sub.CancelType)
 			return string(*sub.CancelType)
 		}
@@ -445,12 +451,12 @@ func TestCCBillRecovery(t *testing.T) {
 		notice("Cancellation", "0223344556600000702", map[string]any{"reason": "user", "source": "webAdmin", "timestamp": now.Format(time.DateTime)})
 		notice("Cancellation", "0223344556600000703", map[string]any{"reason": "Failed Rebill", "source": "webAdmin", "timestamp": now.Format(time.DateTime)})
 		notice("Expiration", "0223344556600000704", map[string]any{"timestamp": now.Format(time.DateTime)})
-		require.Equal(t, "user", kind(inside), "CCBill dates it before the paid time ran out: no rebill was due")
+		require.Equal(t, "user", kind(inside, true), "CCBill dates it before the paid time ran out: no rebill was due")
 		require.True(t, entitledTo(t, a.alpha, inside, "ccbill:member"), "the member keeps the paid period")
-		require.Equal(t, "unknown", kind(after), "dated after the paid time ran out, it may be CCBill's failed-rebill cancel")
-		require.Equal(t, "expired", kind(failed), "CCBill states a failed rebill")
+		require.Equal(t, "unknown", kind(after, false), "dated after the paid time ran out, it may be CCBill's failed-rebill cancel")
+		require.Equal(t, "expired", kind(failed, false), "CCBill states a failed rebill")
 		require.False(t, entitledTo(t, a.alpha, failed, "ccbill:member"))
-		require.Equal(t, "unknown", kind(expired), "an expiry names no cause")
+		require.Equal(t, "unknown", kind(expired, false), "an expiry names no cause")
 
 		// An end of unknown reason is no member's: CCBill's rebill restores it.
 		status, body := ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": "0223344556600000702", "transactionId": "0912233445500000702",

@@ -206,7 +206,10 @@ func TestFindingAlerts(t *testing.T) {
 		for i := range 6 {
 			code, raw := cancel(i)
 			require.Equal(t, http.StatusOK, code, string(raw))
-			require.Equal(t, billing.SubscriptionCanceled, statusOf(t, a.alpha, subs[i].ID))
+			got, err := a.alpha.Subscriptions().Get(t.Context(), subs[i].ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.SubscriptionActive, got.Status)
+			require.True(t, got.CancelAtPeriodEnd)
 		}
 		require.Empty(t, trips(t, a.alpha), "six cancels are under the merchant's quota")
 

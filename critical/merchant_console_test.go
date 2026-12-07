@@ -76,16 +76,23 @@ func consoleStaff(t *testing.T, a *authorityWorld, name string, perms ...billing
 	return consoleStaffIn(t, a, a.alphaGroup, name, perms...)
 }
 
-// consoleStaffIn is consoleStaff of the merchant group names.
+// consoleStaffIn is consoleStaff of the merchant group names. In authorityWorld
+// only alpha is bound to the test issuer, so non-alpha groups mint a group-bound
+// API key whose BoundScope routes requests to that merchant instead of alpha.
 func consoleStaffIn(t *testing.T, a *authorityWorld, group iam.GroupRef, name string, perms ...billing.Permission) string {
 	t.Helper()
-	user := authtest.NewUser(t, a.auth)
 	granted := make([]iam.Perm, 0, len(perms))
 	for _, p := range perms {
 		granted = append(granted, mustPermission(t, string(p)))
 	}
 	role, err := a.auth.CreateGroupRole(t.Context(), iam.SystemIdentity(), group, iam.NewGroupRole{Name: name, Permissions: granted})
 	require.NoError(t, err)
+	if group != a.alphaGroup {
+		key, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: name, Role: role.Name})
+		require.NoError(t, err)
+		return key.Secret
+	}
+	user := authtest.NewUser(t, a.auth)
 	_, err = a.auth.SetGroupRole(t.Context(), iam.SystemIdentity(), group, iam.UserSubject(user.ID), role.Name)
 	require.NoError(t, err)
 	return signIn(t, a.auth, user).AccessToken

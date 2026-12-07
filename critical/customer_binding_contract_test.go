@@ -410,7 +410,8 @@ func TestCustomerBindingContracts(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))
-		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+		require.Equal(t, billing.SubscriptionActive, canceled.Status)
+		require.True(t, canceled.CancelAtPeriodEnd)
 		require.True(t, canceled.Resumable)
 		same(t, subscription.CurrentPeriodEndsAt, canceled.CurrentPeriodEndsAt)
 		require.Len(t, provider.effects(t), 1)

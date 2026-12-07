@@ -652,11 +652,14 @@ func TestCCBillIdentity(t *testing.T) {
 		// Inside its paid period, a reactivation resumes it.
 		cancel("0223344556677889900", now)
 		canceled := onlySubscription(t, a.alpha, bob)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
+		require.Equal(t, billing.SubscriptionActive, canceled.Status)
+		require.True(t, canceled.CancelAtPeriodEnd)
 		require.Equal(t, "user", string(*canceled.CancelType), "a CCBill cancellation is its member's")
 		status, body := ccbillNotice(t, a, "UserReactivation", map[string]any{"subscriptionId": "0223344556677889900", "transactionId": "0912233445566778802"})
 		require.Equal(t, http.StatusOK, status, body)
-		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, bob).Status, "the reactivation resumes it")
+		resumed := onlySubscription(t, a.alpha, bob)
+		require.Equal(t, billing.SubscriptionActive, resumed.Status, "the reactivation resumes it")
+		require.False(t, resumed.CancelAtPeriodEnd, "the reactivation clears period-end cancel")
 		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
 		// CCBill dates the member's cancel a day before the paid time ran
 		// out, its callback arriving after: past it, the member's cancel

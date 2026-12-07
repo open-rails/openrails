@@ -616,7 +616,7 @@ func (s *RailPaymentMethodService) countLiveSubscriptionsUsingPaymentMethod(ctx 
 		if err != nil {
 			return 0, err
 		}
-		if sub.Status.Live() || sub.Status == models.StatusPending {
+		if !sub.CancelAtPeriodEnd && (sub.Status.Live() || sub.Status == models.StatusPending) {
 			liveCount++
 		}
 	}

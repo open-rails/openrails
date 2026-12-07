@@ -254,23 +254,8 @@ function CollectionPayment<T extends Payable>({
   })
 
   React.useEffect(() => {
-    const preloaded = supplied.current
-    if (preloaded?.id === payableId) {
+    if (supplied.current?.id === payableId) {
       supplied.current = undefined
-      // Inline direct checkouts receive the session returned by POST
-      // /v1/me/checkout-sessions so the modal renders immediately without a
-      // loading flash, but the server only records opened_at on the customer's
-      // first GET /v1/me/checkout-sessions/{id}. Refresh in the background so
-      // opened_at is recorded for inline checkouts too.
-      if (
-        surface === "direct" &&
-        "invoice_id" in preloaded &&
-        preloaded.status === "open"
-      ) {
-        const abort = new AbortController()
-        commands.read(client, payableId, abort.signal).then(setPayable, () => undefined)
-        return () => abort.abort()
-      }
       return
     }
     const abort = new AbortController()
@@ -278,7 +263,7 @@ function CollectionPayment<T extends Payable>({
       if (!abort.signal.aborted) setError(m.error(cause))
     })
     return () => abort.abort()
-  }, [client, commands, payableId, surface, m])
+  }, [client, commands, payableId, m])
 
   React.useEffect(() => {
     if (!savedPaymentMethods || !collectible) return

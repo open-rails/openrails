@@ -5,6 +5,7 @@ import { Link } from "#orba/router"
 import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import type {
   DisputeStanding,
+  MetricsPage,
   MetricsResult,
   QueryMetricsParams,
 } from "#orba/lib/api/metrics"
@@ -72,7 +73,13 @@ function isSevere(standing: DisputeStanding): boolean {
 // suspected card testing occurred in the trailing 7 days, or the trailing 24h
 // processing error rate exceeds 2% with non-zero volume. Renders null when
 // healthy, loading, or empty.
-export function PaymentHealthAlert() {
+export function PaymentHealthAlert({
+  page,
+  enabled = true,
+}: {
+  page?: MetricsPage
+  enabled?: boolean
+} = {}) {
   const { adminQueries } = useAdminServices()
   const { text: adminText } = useAdminUI()
   const programs = useQuery({
@@ -80,11 +87,13 @@ export function PaymentHealthAlert() {
     meta: undefined,
   })
   const testers = useQuery({
-    ...adminQueries.widgetMetrics(CARD_TESTERS_QUERY),
+    ...adminQueries.widgetMetrics(CARD_TESTERS_QUERY, page),
+    enabled,
     meta: undefined,
   })
   const processingErrorsQuery = useQuery({
-    ...adminQueries.widgetMetrics(PROCESSING_ERRORS_24H_QUERY),
+    ...adminQueries.widgetMetrics(PROCESSING_ERRORS_24H_QUERY, page),
+    enabled,
     meta: undefined,
   })
   const tripped = (programs.data?.data ?? []).filter((s) => s.level !== "none")

@@ -190,7 +190,8 @@ func (q *Queries) MarkPermissionGroupDeleted(ctx context.Context, arg MarkPermis
 const merchantLiveBilling = `-- name: MerchantLiveBilling :one
 SELECT
   EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = $1::uuid AND deleted_at IS NULL
-          AND status IN ('pending', 'active', 'past_due', 'awaiting_method', 'unverified'))::boolean AS subscriptions,
+          AND status IN ('pending', 'active', 'past_due', 'awaiting_method', 'unverified')
+          AND NOT cancel_at_period_end)::boolean AS subscriptions,
   EXISTS (SELECT 1 FROM billing.product_access WHERE merchant_id = $1::uuid
           AND source_type IN ('subscription', 'grace') AND revoked_at IS NULL AND deleted_at IS NULL
           AND (ends_at IS NULL OR ends_at > $2::timestamptz))::boolean AS paid_access,
