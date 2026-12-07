@@ -19,3 +19,11 @@ func TestSubscription(merchant, subscription string) string {
 	return `EXISTS (SELECT 1 FROM billing.subscriptions lm_s WHERE lm_s.merchant_id = ` + merchant + ` AND lm_s.id = ` + subscription + `
 		AND ` + Test("lm_s.merchant_id", "lm_s.psp_id") + `)`
 }
+
+// TestGrant is SQL true when payment, the payment id of a wallet grant of
+// merchant, is money Test names: the credit it bought counts nowhere. A NULL
+// payment (a grant no one paid for here) is false.
+func TestGrant(merchant, payment string) string {
+	return `EXISTS (SELECT 1 FROM billing.payments lm_p WHERE lm_p.merchant_id = ` + merchant + ` AND lm_p.id = ` + payment + `
+		AND ` + Test("lm_p.merchant_id", "lm_p.psp_id") + `)`
+}

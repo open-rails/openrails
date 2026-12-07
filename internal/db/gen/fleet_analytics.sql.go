@@ -121,6 +121,7 @@ WITH charges AS (
       FROM billing.payments p
      WHERE p.occurred_at >= $1::timestamptz AND p.reversal_kind = 'chargeback' AND p.status = 'succeeded'
        AND p.deleted_at IS NULL
+       AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live)
        AND ($2::uuid IS NULL OR p.merchant_id <> $2::uuid)
      GROUP BY p.rail
 )
@@ -257,6 +258,7 @@ const fleetWeeklyCanceledSubscriptions = `-- name: FleetWeeklyCanceledSubscripti
 SELECT date_trunc('week', s.canceled_at, 'UTC')::timestamptz AS week_start, count(*)::bigint AS cancellations
 FROM billing.subscriptions s
 WHERE s.canceled_at IS NOT NULL AND s.deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = s.merchant_id AND lp.id = s.psp_id AND lp.live)
   AND s.canceled_at >= date_trunc('week', $1::timestamptz, 'UTC')
   AND ($2::uuid IS NULL OR s.merchant_id <> $2::uuid)
 GROUP BY 1

@@ -46,6 +46,7 @@ WITH charges AS (
       FROM billing.payments p
      WHERE p.occurred_at >= sqlc.arg(since)::timestamptz AND p.reversal_kind = 'chargeback' AND p.status = 'succeeded'
        AND p.deleted_at IS NULL
+       AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live)
        AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR p.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
      GROUP BY p.rail
 )
@@ -104,6 +105,7 @@ GROUP BY 1;
 SELECT date_trunc('week', s.canceled_at, 'UTC')::timestamptz AS week_start, count(*)::bigint AS cancellations
 FROM billing.subscriptions s
 WHERE s.canceled_at IS NOT NULL AND s.deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = s.merchant_id AND lp.id = s.psp_id AND lp.live)
   AND s.canceled_at >= date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC')
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR s.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
 GROUP BY 1;

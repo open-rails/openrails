@@ -65,9 +65,8 @@ const paymentAccount = `CASE WHEN EXISTS (SELECT 1 FROM billing.invoices ui WHER
 
 // revenueScope is the invoices a range's revenue reads: those with a line
 // still earning from $2 (the earliest instant read), and those with a payment
-// or reversal dated in [$3, $4). A bill a test PSP took counts nowhere
-// (livemoney).
-var revenueScope = `WITH scope AS (
+// or reversal dated in [$3, $4).
+const revenueScope = `WITH scope AS (
     SELECT l.invoice_id FROM billing.invoice_lines l
     WHERE l.merchant_id = $1 AND l.service_starts_at IS NOT NULL AND l.service_ends_at >= $2
     UNION
@@ -76,9 +75,6 @@ var revenueScope = `WITH scope AS (
 ), bills AS (
     SELECT i.* FROM scope s JOIN billing.invoices i ON i.merchant_id = $1 AND i.id = s.invoice_id
     WHERE i.status = 'paid' AND i.completed_at IS NOT NULL AND i.origin <> 'usage' AND i.total > 0
-      AND NOT ` + livemoney.Test("i.merchant_id", "i.psp_id") + `
-      AND NOT EXISTS (SELECT 1 FROM billing.payments tm WHERE tm.merchant_id = i.merchant_id AND tm.invoice_id = i.id
-        AND ` + livemoney.Test("tm.merchant_id", "tm.psp_id") + `)
 )
 `
 
@@ -86,7 +82,7 @@ var revenueScope = `WITH scope AS (
 // sell, plus the bill's total, own payment and provider-bill flag so
 // loadRevenueLines evaluates revenueScope once and derives non-cash
 // settlements in memory from the loaded payments.
-var revenueLinesSQL = revenueScope + `SELECT b.id, b.currency, b.completed_at, b.total, b.payment_id,
+const revenueLinesSQL = revenueScope + `SELECT b.id, b.currency, b.completed_at, b.total, b.payment_id,
        (b.source_kind IS NOT NULL OR (b.psp_id IS NOT NULL AND b.collection_owner <> 'engine')),
        l.id, (l.amount - l.discount_amount - l.tax_inclusive_amount), COALESCE('prod_' || l.product_id::text, ''),
        l.service_starts_at, l.service_ends_at, l.service_ended_at, COALESCE(l.billing_interval_months, 0),
@@ -98,14 +94,17 @@ JOIN billing.invoice_lines l ON l.merchant_id = b.merchant_id AND l.invoice_id =
 LEFT JOIN billing.products pr ON pr.merchant_id = l.merchant_id AND pr.id = l.product_id
 ORDER BY b.id, l.position`
 
-// The loaders, each a self-contained statement.
-const (
+// The loaders, each a self-contained statement. Money a test PSP moved
+// counts nowhere (livemoney): its payments and reversals, the credit it
+// bought, and usage billed on a test PSP.
+var (
 	// revenuePaymentsSQL: the payments that brought each scoped bill money and
 	// their settled reversals, keyed directly by the scoped bill IDs.
 	revenuePaymentsSQL = `SELECT p.invoice_id, p.id, p.amount, p.occurred_at, p.created_at, COALESCE(p.reversal_kind, ''), p.refunded_payment_id,
        COALESCE(p.metadata ->> 'reverses_payment_id', ''),
        (p.amount > 0 AND p.reversal_kind IS NULL),
-       (p.refunded_payment_id IS NOT NULL AND p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0)
+       (p.refunded_payment_id IS NOT NULL AND p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0),
+       ` + livemoney.Test("p.merchant_id", "p.psp_id") + `
 FROM billing.payments p
 WHERE p.merchant_id = $1 AND p.invoice_id = ANY($2::uuid[]) AND p.deleted_at IS NULL
 ORDER BY p.occurred_at, p.id`
@@ -165,6 +164,7 @@ FROM unit_spends x
 JOIN grant_tx gt ON gt.merchant_id = x.merchant_id AND gt.id = x.id
 JOIN billing.wallet_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id
 ` + grantOrigin + `
+WHERE NOT ` + livemoney.TestGrant("g.merchant_id", "g.payment_id") + `
 ORDER BY x.created_at, x.id`
 
 	// grantPaid is what a grant g's units were paid, its origin o joined
@@ -202,7 +202,8 @@ FROM window_tx x
 JOIN grant_tx gt ON gt.merchant_id = x.merchant_id AND gt.id = x.id
 LEFT JOIN billing.invoices xi ON xi.merchant_id = x.merchant_id AND xi.id = x.invoice_id
 JOIN billing.wallet_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id
-` + grantOrigin
+` + grantOrigin + `
+WHERE NOT ` + livemoney.TestGrant("g.merchant_id", "g.payment_id")
 
 	// usageLineAt is when what a write added to a usage invoice line (p, a
 	// usage_line_postings row) accrued: by its line's period end, never after
@@ -221,7 +222,7 @@ FROM billing.usage_line_postings p
 JOIN billing.invoice_lines l ON l.merchant_id = p.merchant_id AND l.id = p.line_id
 JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
 WHERE p.merchant_id = $1 AND p.posted_at >= $2 AND l.source IS DISTINCT FROM 'chargeback' AND COALESCE(l.source, '') NOT LIKE 'units:%'
-  AND l.source IS DISTINCT FROM 'price_drop' AND p.amount <> 0
+  AND l.source IS DISTINCT FROM 'price_drop' AND p.amount <> 0 AND NOT ` + livemoney.Test("i.merchant_id", "i.psp_id") + `
   AND ` + usageLineAt + ` >= $2 AND ` + usageLineAt + ` < $3`
 
 	// revenueUsageVoidsSQL: what the usage invoices voided in [$2, $3) still
@@ -230,7 +231,7 @@ WHERE p.merchant_id = $1 AND p.posted_at >= $2 AND l.source IS DISTINCT FROM 'ch
 	revenueUsageVoidsSQL = `SELECT i.currency, i.total - i.amount_paid - i.credited_amount, i.voided_at
 FROM billing.invoices i
 WHERE i.merchant_id = $1 AND i.origin = 'usage' AND i.status = 'void' AND i.total > i.amount_paid + i.credited_amount
-  AND i.voided_at >= $2 AND i.voided_at < $3
+  AND i.voided_at >= $2 AND i.voided_at < $3 AND NOT ` + livemoney.Test("i.merchant_id", "i.psp_id") + `
   AND NOT EXISTS (SELECT 1 FROM billing.payments d WHERE d.merchant_id = i.merchant_id AND d.reversal_kind = 'dispute_reversal'
     AND d.receivable_change < 0 AND d.receivable_change_at = i.voided_at AND d.metadata ->> 'reverses_payment_id' = i.reopens_payment_id::text)`
 
@@ -269,7 +270,7 @@ SELECT r.refunded_payment_id, r.id, r.currency, r.reversal_kind, r.amount, ` + r
        ELSE 0 END::bigint
 FROM hit JOIN billing.payments r ON r.merchant_id = $1 AND r.refunded_payment_id = hit.id
 WHERE r.reversal_kind IS NOT NULL AND r.status = 'succeeded' AND r.deleted_at IS NULL AND r.amount <> 0
-  AND (r.reversal_kind <> 'dispute_reversal' OR r.receivable_change IS NOT NULL)
+  AND (r.reversal_kind <> 'dispute_reversal' OR r.receivable_change IS NOT NULL) AND NOT ` + livemoney.Test("r.merchant_id", "r.psp_id") + `
 ORDER BY r.refunded_payment_id, r.created_at, r.reversal_kind = 'dispute_reversal', r.id`
 
 	// revenueGrantsSQL: the grants with money (bought, or usage given back in
@@ -279,7 +280,7 @@ FROM billing.wallet_grants g
 JOIN billing.wallet_transactions x ON x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.occurred_at < $3
 ` + grantOrigin + `
 WHERE g.merchant_id = $1 AND COALESCE(g.emptied_at, 'infinity'::timestamptz) > $2
-  AND (g.paid_amount > 0 OR g.source = 'usage_reversal')
+  AND (g.paid_amount > 0 OR g.source = 'usage_reversal') AND NOT ` + livemoney.TestGrant("g.merchant_id", "g.payment_id") + `
 ORDER BY g.id, x.created_at, x.id`
 
 	// revenueHeldSQL: credit held in each currency as each edge passes:
@@ -975,9 +976,17 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 	for rows.Next() {
 		var invoice uuid.UUID
 		var p paymentRow
-		if err := rows.Scan(&invoice, &p.id, &p.amount, &p.at, &p.recorded, &p.kind, &p.refunded, &p.reverses, &p.receipt, &p.settledReverse); err != nil {
+		var test bool
+		if err := rows.Scan(&invoice, &p.id, &p.amount, &p.at, &p.recorded, &p.kind, &p.refunded, &p.reverses, &p.receipt, &p.settledReverse, &test); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if test {
+			// Paid, but no revenue: never a non-cash settlement either.
+			if p.receipt {
+				captured[invoice] += p.amount
+			}
+			continue
 		}
 		if b := bills[invoice]; b != nil && b.paymentID != nil && *b.paymentID == p.id {
 			p.own = true
