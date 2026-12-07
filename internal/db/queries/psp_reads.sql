@@ -102,6 +102,17 @@ SET due_at = sqlc.arg(due_at)::timestamptz, attempts = attempts + 1, last_read_a
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[])
   AND (sqlc.arg(full_read)::boolean OR reasons = '{unverified}');
 
+-- name: CooldownPSPReads :exec
+-- When a provider-wide outage aborts a pass early, push remaining due unblocked
+-- rows for that PSP forward to due_at without charging them an attempt so
+-- RetryDue and due-count checks agree with unreadRetryCooldown.
+UPDATE billing.psp_reads
+SET due_at = GREATEST(due_at, sqlc.arg(due_at)::timestamptz), updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND blocked_by IS NULL
+  AND due_at <= sqlc.arg(now)::timestamptz;
+
 -- name: ExpeditePSPReads :many
 -- An operator refresh makes the merchant's unblocked queued reads due now, a
 -- failed one's backoff included, leaving reads parked on a holding incident

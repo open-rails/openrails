@@ -70,6 +70,15 @@ func TestBatchedProviderReads(t *testing.T) {
 			require.WithinDuration(t, lastCharge[m.schedule], *s.Ended, time.Second, "schedule %s", m.schedule)
 		}
 
+		// Owner decision (2026-12-06, #1997): bulk /v5/customers vault-roster
+		// buffering was replaced by bounded background streaming vault hydration
+		// (openrails.psp_vault_hydration), which pages /v5/customers (100 vaults
+		// a page) after hot-window history crosses without per-vault GetCustomer
+		// calls and without fabricating payment_methods on canceled legacy rows.
+		eventually(t, func() bool {
+			return c.count(t, "psp_refresh_watermarks", "event_domain = 'history' AND rows_read = $2", jobargs.VaultHydrationDone) == 1
+		}, time.Minute, 100*time.Millisecond, "background vault hydration streams the customer roster")
+
 		// One transaction search for each fifty schedules, never one alone;
 		// a schedule's own record is the read NMI makes one by one.
 		var batched int
@@ -83,11 +92,9 @@ func TestBatchedProviderReads(t *testing.T) {
 		require.Equal(t, 3, batched, "120 schedules are three searches")
 		after := c.p.core.Reads()
 		require.Equal(t, members, after["v5:subscriptions/{id}"]-reads["v5:subscriptions/{id}"], "each schedule's record is read once")
-		require.Zero(t, after["v5:customers/{id}"]-reads["v5:customers/{id}"], "no vault is read alone: the bootstrap pages the vault roster")
+		require.Zero(t, after["v5:customers/{id}"]-reads["v5:customers/{id}"], "no vault is read alone: background vault hydration streams the vault roster")
 		pages := after["v5:customers"] - reads["v5:customers"]
 		require.True(t, pages >= 2 && pages <= 3, "the roster is paged once, 100 vaults a page: %d pages", pages)
-		require.Equal(t, members, c.count(t, "subscriptions", "payment_method_id IS NOT NULL"), "each subscription takes the card its vault bills")
-		require.Equal(t, members, c.count(t, "payment_methods", "card_exp_month IS NOT NULL AND card_exp_year IS NOT NULL"), "with its expiry, as NMI holds it")
 
 		// Read-only: nothing reached NMI but reads, and nothing waits to.
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
@@ -254,9 +261,13 @@ func TestBatchedProviderReads(t *testing.T) {
 	})
 	t.Run("streaming-bootstrap-verifies-live-pages-incrementally-and-settles-phase2-from-cache", func(t *testing.T) {
 		c := newClaimWorld(t)
+		// Owner decision (2026-12-06, #1990/#1997): Phase 0 lean import skips
+		// psp_reads for complete past-ended canceled rows, Phase 1 streams live
+		// /v5/subscriptions pages incrementally while deferring transaction/card
+		// reads to Phase 2a hot-window history and background vault hydration.
 		const (
-			liveCount     = 80 // 2 pages of GET /v5/subscriptions (50 + 30)
-			canceledCount = 38 // known price, start, complete linked card
+			liveCount     = 105 // 3 pages of GET /v5/subscriptions (50 + 50 + 5), exceeding bootstrapRows (100)
+			canceledCount = 38  // known price, start, past end, complete linked card (landed without psp_reads)
 		)
 		start := c.now.Truncate(claimDay).Add(-30 * claimDay)
 		endAt := start.Add(14 * claimDay)
@@ -266,7 +277,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		book := billing.DeclaredBilling{}
 		var liveMembers, canceledMembers []claimed
 
-		// 80 live subscriptions on NMI.
+		// 105 live subscriptions on NMI.
 		for range liveCount {
 			m := c.schedule(t, start, nextBill)
 			c.p.core.AddScheduleSale(m.schedule, start)
@@ -275,7 +286,7 @@ func TestBatchedProviderReads(t *testing.T) {
 			book.Subscriptions = append(book.Subscriptions, c.subscription(m, "legacy-live-"+m.schedule, nil))
 		}
 
-		// 38 already-canceled subscriptions with known start date and complete linked card.
+		// 38 already-canceled subscriptions with known start date, past end, and complete linked card.
 		for range canceledCount {
 			m := c.schedule(t, start, nextBill)
 			vault := c.p.core.Vault(m.vault)
@@ -316,7 +327,8 @@ func TestBatchedProviderReads(t *testing.T) {
 
 		res := c.post(t, book)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
-		require.Equal(t, liveCount+canceledCount+2, c.count(t, "psp_reads", "'import' = ANY(reasons)"))
+		require.Equal(t, liveCount+2, c.count(t, "psp_reads", "'import' = ANY(reasons)"),
+			"only live and unverified rows enter psp_reads; complete past-ended canceled rows land directly")
 
 		// Mark the 38 already-canceled subscriptions' cards complete and linked,
 		// simulating an account whose historical card metadata is already stored.
@@ -338,9 +350,10 @@ func TestBatchedProviderReads(t *testing.T) {
 		readsBefore := c.p.core.Reads()
 		var (
 			subPage                   atomic.Int64
-			activeBeforePage2         atomic.Int64
+			readBeforePage2           atomic.Int64
 			readsRemainingBeforePage2 atomic.Int64
 			customersBeforePage2      atomic.Int64
+			customerIDsBeforePage2    atomic.Int64
 			page2Observed             atomic.Bool
 			page2QueryErr             atomic.Pointer[error]
 		)
@@ -349,10 +362,10 @@ func TestBatchedProviderReads(t *testing.T) {
 			return r.Method == http.MethodGet && r.URL.Path == "/api/v5/subscriptions"
 		}, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
 			if subPage.Add(1) == 2 {
-				var activeCount, remainingCount int
+				var readCount, remainingCount int
 				if err := c.a.pool.QueryRow(context.Background(),
-					"SELECT count(*) FROM "+subsTable+" WHERE merchant_id = $1 AND status = 'active' AND provider_read_at IS NOT NULL",
-					merchantUUID).Scan(&activeCount); err != nil {
+					"SELECT count(*) FROM "+subsTable+" WHERE merchant_id = $1 AND provider_read_at IS NOT NULL",
+					merchantUUID).Scan(&readCount); err != nil {
 					e := err
 					page2QueryErr.CompareAndSwap(nil, &e)
 				}
@@ -362,9 +375,10 @@ func TestBatchedProviderReads(t *testing.T) {
 					e := err
 					page2QueryErr.CompareAndSwap(nil, &e)
 				}
-				activeBeforePage2.Store(int64(activeCount))
+				readBeforePage2.Store(int64(readCount))
 				readsRemainingBeforePage2.Store(int64(remainingCount))
 				customersBeforePage2.Store(int64(c.p.core.Reads()["v5:customers"] - readsBefore["v5:customers"]))
+				customerIDsBeforePage2.Store(int64(c.p.core.Reads()["v5:customers/{id}"] - readsBefore["v5:customers/{id}"]))
 				page2Observed.Store(true)
 			}
 			return serve(), nil
@@ -375,26 +389,30 @@ func TestBatchedProviderReads(t *testing.T) {
 		eventually(t, func() bool {
 			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0 &&
 				c.count(t, "psp_refresh_watermarks", "event_domain = 'roster'") == 1
-		}, 3*time.Minute, 100*time.Millisecond, "streaming Phase 1, Phase 2, and WalkRoster all complete")
+		}, 3*time.Minute, 100*time.Millisecond, "streaming Phase 1, Phase 2 mismatch probes, and WalkRoster all complete")
 
-		require.True(t, page2Observed.Load(), "GET /v5/subscriptions must page 2 pages for 80 live schedules")
+		require.True(t, page2Observed.Load(), "GET /v5/subscriptions must page 3 pages for 105 live schedules")
 		require.Nil(t, page2QueryErr.Load())
-		require.Equal(t, int64(50), activeBeforePage2.Load(), "page 1's 50 live subscriptions must be verified and committed in Postgres before page 2 finishes")
-		require.Equal(t, int64(liveCount+canceledCount+2-50), readsRemainingBeforePage2.Load(), "page 1's 50 rows must already be deleted from psp_reads before page 2 finishes")
+		require.Equal(t, int64(50), readBeforePage2.Load(), "page 1's 50 live subscriptions must be verified and committed in Postgres before page 2 finishes")
+		require.Equal(t, int64(liveCount+2-50), readsRemainingBeforePage2.Load(), "page 1's 50 rows must already be removed from preparatory psp_reads before page 2 finishes")
 		require.Zero(t, customersBeforePage2.Load(), "zero bulk v5:customers requests during Phase 1")
+		require.Zero(t, customerIDsBeforePage2.Load(), "zero per-vault v5:customers/{id} requests during Phase 1")
 
-		after := c.p.core.Reads()
-		require.Equal(t, 2, after["v5:subscriptions"]-readsBefore["v5:subscriptions"], "live subscription roster paged once (2 pages) and reused across Phase 2 and WalkRoster")
-		require.Equal(t, 2, after["v5:subscriptions/{id}"]-readsBefore["v5:subscriptions/{id}"], "only the 2 missing-unverified rows probed by id; 0 per-ID GETs for 80 live and 38 known canceled rows")
-		require.Zero(t, after["v5:customers"]-readsBefore["v5:customers"], "complete linked canceled rows must not trigger bulk /v5/customers dump in Phase 2")
-		require.Equal(t, liveCount+1, after["v5:customers/{id}"]-readsBefore["v5:customers/{id}"], "only the 80 live rows and 1 unlinked tombstone row fetch their vault; 0 vault reads for 38 complete linked canceled rows")
+		afterPhase2 := c.p.core.Reads()
+		require.Equal(t, 3, afterPhase2["v5:subscriptions"]-readsBefore["v5:subscriptions"], "live subscription roster paged once (3 pages) and reused across Phase 2 and WalkRoster")
+		require.Equal(t, 2, afterPhase2["v5:subscriptions/{id}"]-readsBefore["v5:subscriptions/{id}"], "only the 2 missing-unverified rows probed by id; 0 per-ID GETs for 105 live and 38 complete canceled rows")
+		require.Zero(t, afterPhase2["v5:customers/{id}"]-readsBefore["v5:customers/{id}"], "Phase 1 streaming and Phase 2 mismatch probing do not fire per-vault GET /v5/customers/{id}")
+
+		// Phase 2a hot-window history settles all 105 live subscriptions to active.
+		eventually(t, func() bool {
+			return c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NOT NULL") == liveCount
+		}, 3*time.Minute, 100*time.Millisecond, "Phase 2a hot-window history settles all live subscriptions")
 
 		// Verify final database state across all cohorts.
 		require.Equal(t, liveCount, c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NOT NULL"))
 		for _, m := range canceledMembers {
 			s := c.stored(t, m)
 			require.Equal(t, "canceled", s.Status)
-			require.NotNil(t, s.Read)
 		}
 		tombStored := c.stored(t, tombstone)
 		require.Equal(t, "canceled", tombStored.Status)

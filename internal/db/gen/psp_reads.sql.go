@@ -33,6 +33,35 @@ func (q *Queries) BlockPSPReads(ctx context.Context, arg BlockPSPReadsParams) (i
 	return result.RowsAffected(), nil
 }
 
+const cooldownPSPReads = `-- name: CooldownPSPReads :exec
+UPDATE billing.psp_reads
+SET due_at = GREATEST(due_at, $1::timestamptz), updated_at = now()
+WHERE merchant_id = $2::uuid
+  AND psp_id = $3::uuid
+  AND blocked_by IS NULL
+  AND due_at <= $4::timestamptz
+`
+
+type CooldownPSPReadsParams struct {
+	DueAt      time.Time
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Now        time.Time
+}
+
+// When a provider-wide outage aborts a pass early, push remaining due unblocked
+// rows for that PSP forward to due_at without charging them an attempt so
+// RetryDue and due-count checks agree with unreadRetryCooldown.
+func (q *Queries) CooldownPSPReads(ctx context.Context, arg CooldownPSPReadsParams) error {
+	_, err := q.db.Exec(ctx, cooldownPSPReads,
+		arg.DueAt,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Now,
+	)
+	return err
+}
+
 const deferPSPReads = `-- name: DeferPSPReads :exec
 UPDATE billing.psp_reads
 SET due_at = $1::timestamptz, attempts = attempts + 1, last_read_at = $2::timestamptz, last_error = $3::text, updated_at = now()
