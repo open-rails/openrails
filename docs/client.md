@@ -13,7 +13,7 @@ Import `github.com/open-rails/openrails` and its types from `github.com/open-rai
 | `*Remote` | `openrails.NewRemote(url, opts)` | the HTTP transport for one or more merchants, each with its credential |
 | `*Gate`, `*Ticket` | `openrails.NewGate` | admission against allowances ([the Gate](#allowances-and-the-gate)) |
 
-The groups are `Catalog`, `Discounts`, `Entitlements`, `Customers`, `Subscriptions`, `Checkouts`, `Invoices`, `CreditNotes`, `Payments`, `UsageSessions`, `Usage`, `Merchant`, and `WebhookEndpoints`, each from the `*Client` method of the same name; `Events` is the event log's reader. `openrails.Version()` and `openrails.BuildInfo()` report the running build's version and commit metadata. A group holds only its handle, so it costs nothing to make, and it is the capability to pass on: a content gate takes `shop.Entitlements()`, a sell page `shop.Catalog()`.
+The groups are `Catalog`, `Discounts`, `Entitlements`, `Customers`, `Subscriptions`, `Checkouts`, `Invoices`, `CreditNotes`, `Payments`, `UsageSessions`, `Usage`, and `Merchant`, each from the `*Client` method of the same name; `Events` is the event log's reader. `openrails.Version()` and `openrails.BuildInfo()` report the running build's version and commit metadata. A group holds only its handle, so it costs nothing to make, and it is the capability to pass on: a content gate takes `shop.Entitlements()`, a sell page `shop.Catalog()`.
 
 - `Engine.Merchant(id)` reads the merchant directory on each call: a merchant provisioned while running is served at once, a deleted one is `403 merchant_unresolved`. `Engine.DeclaredMerchant(slug)` returns the id of a merchant `Config.Merchants` declares.
 - `NewRemote(url, RemoteOptions{Credentials: …})` takes the service origin without `/v1` and one `RemoteCredential` per merchant id. Every request sends `OpenRails-Expected-Merchant`, so a credential bound to another merchant is refused (`412 merchant_mismatch`) before the operation, and every answer must name the merchant (`BoundMerchantError` otherwise). `Remote.Ready(ctx)` checks reachability; any operation proves the credential. `Remote.Close` stops its background work. A remote handle never follows a redirect and never retries.
@@ -262,9 +262,9 @@ A merchant's configuration is its display name, settings, notification operators
 | `Import` | land a legacy book declared as facts at one `AsOf`, keyed by source ids; a re-post reports `skipped` ([imports](#imports-and-archives)) |
 | `GetControls` | read the operator controls live: `writes` (`readonly`, `limited`, `full`), `destructive_armed` and the last change |
 | `UpdateControls` | change them at once, with a `Reason` recorded in the history; the next operation runs under them |
-| `GetPendingActions` | list concrete staged/held actions (`billing.actions`, plus held webhooks and customer notices while `readonly`), with blockers and totals |
+| `GetPendingActions` | list concrete staged/held actions (`billing.actions`, plus held customer notices while `readonly`), with blockers and totals |
 | `ApprovePendingActions` | approve named waiting system actions with a `Reason` (records pre-approval under `readonly`, wakes immediately under `limited`, and optionally confirms single-action destructive admission) |
-| `DiscardPendingActions` | permanently discard named unsubmitted staged actions, held webhooks, or held customer notices under any write posture including `readonly` |
+| `DiscardPendingActions` | permanently discard named unsubmitted staged actions or held customer notices under any write posture including `readonly` |
 
 A new merchant is `readonly` and destructive actions disarmed until its controls change ([standalone.md](standalone.md#merchant-controls)). `UpdateControls` takes the host in process, or the person `embedded.ActingFor` names; over HTTP a person's credential (`403 person_required` for an API key), so a hosted product lets its merchants toggle them with their own sign-in. PSPs, custodians and the configuration history are the console's and the `openrails` CLI's ([HTTP-only](#http-only-operations)).
 
@@ -743,22 +743,6 @@ Manage built-in manual tax rates for merchants configured with `tax.mode: "manua
 | `List` | list manual tax rates, newest first, with optional `Country` and `Active` filters (`GET /v1/tax-rates`) |
 | `Get` | read one manual tax rate (`GET /v1/tax-rates/{id}`) |
 | `Update` | update a tax rate's mutable `DisplayName` or `Active` status (`PATCH /v1/tax-rates/{id}`) |
-
-### WebhookEndpoints
-
-Manage typed outbound webhook destinations and their Vault-backed Standard Webhooks signing secrets (`Client.WebhookEndpoints()`, `/v1/webhook-endpoints`). Signing secrets (`whsec_…`) are stored exclusively in Vault KV and returned only on `Create` and `RotateSecret`; subsequent reads carry only `SecretHint` (last 4 characters) and rotation metadata. Each merchant may hold up to 16 active endpoints (`billing.MaxWebhookEndpoints`), subscribing to `["*"]` or specific `billing.HostEventTypes()` entries.
-
-| Method | Use it to |
-|---|---|
-| `Create` | register an outbound webhook endpoint (`POST /v1/webhook-endpoints`) and return its `whsec_` signing secret once |
-| `List` | list active endpoints, newest first, with optional `Status` filter and keyset pagination (`GET /v1/webhook-endpoints`) |
-| `Get` | read one active endpoint without secret material (`GET /v1/webhook-endpoints/{id}`) |
-| `Update` | edit an endpoint's `URL`, `Description`, `Status`, or `EventTypes` (`PATCH /v1/webhook-endpoints/{id}`) |
-| `Delete` | soft-delete an endpoint and remove its signing secret from Vault (`DELETE /v1/webhook-endpoints/{id}`) |
-| `RotateSecret` | mint a new signing secret and retain the previous secret for dual-key signing during `GracePeriodSeconds` (`POST /v1/webhook-endpoints/{id}/rotate-secret`) |
-| `Test` | enqueue a single-attempt `webhook.test` delivery to an enabled endpoint (`POST /v1/webhook-endpoints/{id}/test`) |
-| `ListDeliveries` | list delivery attempts for an active endpoint, newest first, with optional `Status` and `EventType` filters (`GET /v1/webhook-endpoints/{id}/deliveries`) |
-| `ReplayDelivery` | enqueue a new delivery attempt for an existing delivery on an enabled endpoint (`POST /v1/webhook-endpoints/{id}/deliveries/{delivery_id}/replay`) |
 
 The envelope: `id` (`evt_` for new host events; retained `hev_` ids may appear during retention), `merchant_id`, `source` (`host`), `type`, `version`, `occurred_at`, `recorded_at`, `subject` and `data`, money as decimal strings. External `GET /v1/events` reads and `event_log.updated` notices emit host events only; internal customer notices (`ntf_`) are delivered through the customer-notice publisher and do not appear in `/v1/events`. A `type` filter names host event types; any other (a customer notice's type such as `balance_low`, now `balance.low`) is `400 invalid_query`. Host events are the `billing.HostEventType` constants: `payment.{settled,refunded,failed}`, `subscription.{created,updated,renewed,canceled,past_due,resumed,ended}`, `dispute.{created,updated,closed}`, `invoice.{created,finalized,paid,requires_action,payment_failed,voided,marked_uncollectible}`, `customer.{created,updated,erased}`, `payment_method.{attached,detached,updated}`, `credit_grant.{created,revoked,expired}`, `checkout.session.{completed,expired}`, `mandate.revoked`, `delinquency.*`, `balance.{low,depleted}`, `receivable.high`, `product.entitlements_changed`, `psp.{stale,recovered}`, and `incident.{opened,updated,resolved}`. In `data`, `customer_id` is a bare UUID (paired with `account_issuer`) while object ids carry their prefix (`in_`, `cs_`, `pay_`, `att_`, `pm_`, `sub_`, `dsp_`, `wgr_`, `prod_`, `mdt_`); an invoice event names the invoice's number `number`.
 

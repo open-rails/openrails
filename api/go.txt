@@ -26,7 +26,6 @@ pkg openrails, method (*Client) TaxRates() TaxRates
 pkg openrails, method (*Client) Uncached() *Client
 pkg openrails, method (*Client) Usage() Usage
 pkg openrails, method (*Client) UsageSessions() UsageSessions
-pkg openrails, method (*Client) WebhookEndpoints() WebhookEndpoints
 pkg openrails, method (*Gate) Admit(context.Context, billing.AdmitParams) (*Ticket, error)
 pkg openrails, method (*Gate) Allowances(context.Context, billing.CustomerID) ([]billing.CustomerAllowance, error)
 pkg openrails, method (*Gate) Close(context.Context) error
@@ -144,15 +143,6 @@ pkg openrails, method (UsageSessions) Get(context.Context, string) (*billing.Usa
 pkg openrails, method (UsageSessions) List(context.Context, billing.UsageSessionListParams) iter.Seq2[billing.UsageSession, error]
 pkg openrails, method (UsageSessions) Start(context.Context, billing.StartUsageSessionParams) (*billing.UsageSession, error)
 pkg openrails, method (UsageSessions) Stop(context.Context, string, billing.StopUsageSessionParams) (*billing.UsageSession, error)
-pkg openrails, method (WebhookEndpoints) Create(context.Context, billing.CreateWebhookEndpointParams) (*billing.WebhookEndpointWithSecret, error)
-pkg openrails, method (WebhookEndpoints) Delete(context.Context, billing.WebhookEndpointID) (*billing.DeleteResult, error)
-pkg openrails, method (WebhookEndpoints) Get(context.Context, billing.WebhookEndpointID) (*billing.WebhookEndpoint, error)
-pkg openrails, method (WebhookEndpoints) List(context.Context, billing.WebhookEndpointListParams) iter.Seq2[billing.WebhookEndpoint, error]
-pkg openrails, method (WebhookEndpoints) ListDeliveries(context.Context, billing.WebhookEndpointID, billing.WebhookDeliveryListParams) iter.Seq2[billing.WebhookDelivery, error]
-pkg openrails, method (WebhookEndpoints) ReplayDelivery(context.Context, billing.WebhookEndpointID, billing.WebhookDeliveryID) (*billing.WebhookDelivery, error)
-pkg openrails, method (WebhookEndpoints) RotateSecret(context.Context, billing.WebhookEndpointID, billing.RotateWebhookSecretParams) (*billing.WebhookEndpointWithSecret, error)
-pkg openrails, method (WebhookEndpoints) Test(context.Context, billing.WebhookEndpointID) (*billing.WebhookDelivery, error)
-pkg openrails, method (WebhookEndpoints) Update(context.Context, billing.WebhookEndpointID, billing.UpdateWebhookEndpointParams) (*billing.WebhookEndpoint, error)
 pkg openrails, type AssertionKey struct
 pkg openrails, type AssertionKey struct, Issuer string
 pkg openrails, type AssertionKey struct, KeyID string
@@ -207,7 +197,6 @@ pkg openrails, type UsageOutbox interface, Ack(context.Context, []billing.UsageE
 pkg openrails, type UsageOutbox interface, Pending(context.Context) ([]billing.OutboxItem, error)
 pkg openrails, type UsageOutbox interface, Put(context.Context, []billing.OutboxItem) error
 pkg openrails, type UsageSessions struct
-pkg openrails, type WebhookEndpoints struct
 pkg openrails, var ErrUnavailable error
 pkg openrails/adapters/gin, func CheckoutOrigin(string, http.Handler) (gin.HandlerFunc, error)
 pkg openrails/adapters/gin, func Mount(*gin.Engine, *embedded.Engine, embedded.Routes) error
@@ -471,8 +460,6 @@ pkg openrails/billing, const CodeUsageNotPriced ErrorCode = "usage_not_priced"
 pkg openrails/billing, const CodeUsagePeriodClosed ErrorCode = "usage_period_closed"
 pkg openrails/billing, const CodeUsageValueMissing ErrorCode = "usage_value_missing"
 pkg openrails/billing, const CodeWebhookAccountMismatch ErrorCode = "webhook_account_mismatch"
-pkg openrails/billing, const CodeWebhookEndpointLimitReached ErrorCode = "webhook_endpoint_limit_reached"
-pkg openrails/billing, const CodeWebhookInvalid ErrorCode = "webhook_invalid"
 pkg openrails/billing, const CollectChargeAutomatically InvoiceCollectionMethod = "charge_automatically"
 pkg openrails/billing, const CollectSendInvoice InvoiceCollectionMethod = "send_invoice"
 pkg openrails/billing, const CountrySourceBillingAddress CountrySource = "billing_address"
@@ -563,7 +550,6 @@ pkg openrails/billing, const DefaultHeldEntitlements untyped int = 1000
 pkg openrails/billing, const DefaultMeterQueryLimit untyped int = 100
 pkg openrails/billing, const DefaultPageLimit untyped int = 50
 pkg openrails/billing, const DefaultUsagePageLimit untyped int = 100
-pkg openrails/billing, const DefaultWebhookSecretGracePeriodSeconds untyped int = 86400
 pkg openrails/billing, const DenyAllowanceExhausted DenyCode = "allowance_exhausted"
 pkg openrails/billing, const DenyAllowanceNotGranted DenyCode = "allowance_not_granted"
 pkg openrails/billing, const DenyDelinquentUnpaidInvoice DenyCode = "delinquent_unpaid_invoice"
@@ -743,7 +729,6 @@ pkg openrails/billing, const LogObjectPSP LogObjectType = "psp"
 pkg openrails/billing, const LogObjectPrice LogObjectType = "price"
 pkg openrails/billing, const LogObjectProduct LogObjectType = "product"
 pkg openrails/billing, const LogObjectTaxRate LogObjectType = "tax_rate"
-pkg openrails/billing, const LogObjectWebhookEndpoint LogObjectType = "webhook_endpoint"
 pkg openrails/billing, const LogSourceAPI LogSource = "api"
 pkg openrails/billing, const LogSourceCLI LogSource = "cli"
 pkg openrails/billing, const LogSourceCatalogApply LogSource = "catalog_apply"
@@ -802,8 +787,6 @@ pkg openrails/billing, const MaxUsagePageLimit untyped int = 1000
 pkg openrails/billing, const MaxUsagePropertiesBytes untyped int = 4096
 pkg openrails/billing, const MaxUsageSessionRatePerHour untyped int = 1000000000000
 pkg openrails/billing, const MaxUsageValue int64 = 9007199254740992
-pkg openrails/billing, const MaxWebhookEndpoints untyped int = 16
-pkg openrails/billing, const MaxWebhookSecretGracePeriodSeconds untyped int = 604800
 pkg openrails/billing, const MerchantActive MerchantStatus = "active"
 pkg openrails/billing, const MerchantCatalogManage Permission = "merchant:catalog:manage"
 pkg openrails/billing, const MerchantCatalogRead Permission = "merchant:catalog:read"
@@ -909,8 +892,6 @@ pkg openrails/billing, const PendingActionProviderWrite PendingActionCategory = 
 pkg openrails/billing, const PendingActionReconcile PendingActionCategory = "reconcile"
 pkg openrails/billing, const PendingActionSourceAction PendingActionSource = "action"
 pkg openrails/billing, const PendingActionSourceMessage PendingActionSource = "message"
-pkg openrails/billing, const PendingActionSourceWebhook PendingActionSource = "webhook"
-pkg openrails/billing, const PendingActionWebhook PendingActionCategory = "webhook"
 pkg openrails/billing, const PlatformCardVault untyped string = "platform"
 pkg openrails/billing, const PortalFailureCSPBlocked PortalFailureReason = "csp_blocked"
 pkg openrails/billing, const PortalFailureCaptchaFailed PortalFailureReason = "captcha_failed"
@@ -1082,11 +1063,6 @@ pkg openrails/billing, const UsageCorrectionAmend UsageCorrectionAction = "amend
 pkg openrails/billing, const UsageCorrectionVoid UsageCorrectionAction = "void"
 pkg openrails/billing, const UsageSessionRunning UsageSessionStatus = "running"
 pkg openrails/billing, const UsageSessionStopped UsageSessionStatus = "stopped"
-pkg openrails/billing, const WebhookDeliveryStatusFailed WebhookDeliveryStatus = "failed"
-pkg openrails/billing, const WebhookDeliveryStatusPending WebhookDeliveryStatus = "pending"
-pkg openrails/billing, const WebhookDeliveryStatusSucceeded WebhookDeliveryStatus = "succeeded"
-pkg openrails/billing, const WebhookEndpointStatusDisabled WebhookEndpointStatus = "disabled"
-pkg openrails/billing, const WebhookEndpointStatusEnabled WebhookEndpointStatus = "enabled"
 pkg openrails/billing, func AttemptOutcomes() []AttemptOutcome
 pkg openrails/billing, func BuyerPrices([]Price) []Price
 pkg openrails/billing, func CustomerNotificationActionRequested(string) bool
@@ -1151,8 +1127,6 @@ pkg openrails/billing, func ParseTaxRateID(string) (TaxRateID, error)
 pkg openrails/billing, func ParseUsageBackfillID(string) (UsageBackfillID, error)
 pkg openrails/billing, func ParseUsageCorrectionID(string) (UsageCorrectionID, error)
 pkg openrails/billing, func ParseUsageSessionID(string) (UsageSessionID, error)
-pkg openrails/billing, func ParseWebhookDeliveryID(string) (WebhookDeliveryID, error)
-pkg openrails/billing, func ParseWebhookEndpointID(string) (WebhookEndpointID, error)
 pkg openrails/billing, func PaymentFailureFrom(error) (*PaymentFailure, bool)
 pkg openrails/billing, func PendingActionCategories() []PendingActionCategory
 pkg openrails/billing, func Permissions() []Permission
@@ -1220,8 +1194,6 @@ pkg openrails/billing, method (*UsageCorrectionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*UsageEvent) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*UsageProperties) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*UsageSessionID) UnmarshalText([]byte) error
-pkg openrails/billing, method (*WebhookDeliveryID) UnmarshalText([]byte) error
-pkg openrails/billing, method (*WebhookEndpointID) UnmarshalText([]byte) error
 pkg openrails/billing, method (AddressID) IsZero() bool
 pkg openrails/billing, method (AddressID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (AddressID) String() string
@@ -1436,14 +1408,6 @@ pkg openrails/billing, method (UsageSessionID) IsZero() bool
 pkg openrails/billing, method (UsageSessionID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (UsageSessionID) String() string
 pkg openrails/billing, method (UsageSessionID) UUID() uuid.UUID
-pkg openrails/billing, method (WebhookDeliveryID) IsZero() bool
-pkg openrails/billing, method (WebhookDeliveryID) MarshalText() ([]byte, error)
-pkg openrails/billing, method (WebhookDeliveryID) String() string
-pkg openrails/billing, method (WebhookDeliveryID) UUID() uuid.UUID
-pkg openrails/billing, method (WebhookEndpointID) IsZero() bool
-pkg openrails/billing, method (WebhookEndpointID) MarshalText() ([]byte, error)
-pkg openrails/billing, method (WebhookEndpointID) String() string
-pkg openrails/billing, method (WebhookEndpointID) UUID() uuid.UUID
 pkg openrails/billing, type AccessLevel string
 pkg openrails/billing, type AccessTenure struct
 pkg openrails/billing, type AccessTenure struct, AsOf time.Time `json:"as_of"`
@@ -1996,10 +1960,6 @@ pkg openrails/billing, type CreateUsageEventsParams struct
 pkg openrails/billing, type CreateUsageEventsParams struct, Events []UsageEvent `json:"events"`
 pkg openrails/billing, type CreateUsageEventsResult struct
 pkg openrails/billing, type CreateUsageEventsResult struct, Refused []UsageEventRefusal `json:"refused"`
-pkg openrails/billing, type CreateWebhookEndpointParams struct
-pkg openrails/billing, type CreateWebhookEndpointParams struct, Description *string `json:"description,omitempty"`
-pkg openrails/billing, type CreateWebhookEndpointParams struct, EventTypes []string `json:"event_types"`
-pkg openrails/billing, type CreateWebhookEndpointParams struct, URL string `json:"url"`
 pkg openrails/billing, type CreditBalance struct
 pkg openrails/billing, type CreditBalance struct, AccrualRatePerHour catalog.Decimal `json:"accrual_rate_per_hour"`
 pkg openrails/billing, type CreditBalance struct, AccruedAmount catalog.Decimal `json:"accrued_amount"`
@@ -4350,8 +4310,6 @@ pkg openrails/billing, type RevenueReportLine struct, Figure RevenueFigure `json
 pkg openrails/billing, type RevenueReportLine struct, ProductID *ProductID `json:"product_id"`
 pkg openrails/billing, type RevokeEntitlementGrantParams struct
 pkg openrails/billing, type RevokeEntitlementGrantParams struct, Reason string `json:"reason"`
-pkg openrails/billing, type RotateWebhookSecretParams struct
-pkg openrails/billing, type RotateWebhookSecretParams struct, GracePeriodSeconds *int `json:"grace_period_seconds,omitempty"`
 pkg openrails/billing, type RunID [16]byte
 pkg openrails/billing, type ScheduledChange struct
 pkg openrails/billing, type ScheduledChange struct, CreatedAt time.Time `json:"created_at"`
@@ -4988,11 +4946,6 @@ pkg openrails/billing, type UpdateSubscriptionItemParams struct, Reason string `
 pkg openrails/billing, type UpdateTaxRateParams struct
 pkg openrails/billing, type UpdateTaxRateParams struct, Active *bool `json:"active,omitempty"`
 pkg openrails/billing, type UpdateTaxRateParams struct, DisplayName *string `json:"display_name,omitempty"`
-pkg openrails/billing, type UpdateWebhookEndpointParams struct
-pkg openrails/billing, type UpdateWebhookEndpointParams struct, Description *string `json:"description,omitempty"`
-pkg openrails/billing, type UpdateWebhookEndpointParams struct, EventTypes *[]string `json:"event_types,omitempty"`
-pkg openrails/billing, type UpdateWebhookEndpointParams struct, Status *WebhookEndpointStatus `json:"status,omitempty"`
-pkg openrails/billing, type UpdateWebhookEndpointParams struct, URL *string `json:"url,omitempty"`
 pkg openrails/billing, type Usage struct
 pkg openrails/billing, type Usage struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type Usage struct, CustomerID CustomerID `json:"customer_id"`
@@ -5241,50 +5194,6 @@ pkg openrails/billing, type ViewWindow struct, StartsAt *time.Time `json:"starts
 pkg openrails/billing, type VoidUsageEventParams struct
 pkg openrails/billing, type VoidUsageEventParams struct, Reason string `json:"reason"`
 pkg openrails/billing, type VoidUsageEventParams struct, Source string `json:"source,omitempty"`
-pkg openrails/billing, type WebhookDelivery struct
-pkg openrails/billing, type WebhookDelivery struct, Attempts int32 `json:"attempts"`
-pkg openrails/billing, type WebhookDelivery struct, CreatedAt time.Time `json:"created_at"`
-pkg openrails/billing, type WebhookDelivery struct, DeliveredAt *time.Time `json:"delivered_at,omitempty"`
-pkg openrails/billing, type WebhookDelivery struct, EndpointID WebhookEndpointID `json:"endpoint_id"`
-pkg openrails/billing, type WebhookDelivery struct, EventID string `json:"event_id"`
-pkg openrails/billing, type WebhookDelivery struct, EventType string `json:"event_type"`
-pkg openrails/billing, type WebhookDelivery struct, ID WebhookDeliveryID `json:"id"`
-pkg openrails/billing, type WebhookDelivery struct, IsTest bool `json:"is_test"`
-pkg openrails/billing, type WebhookDelivery struct, LastAttemptAt *time.Time `json:"last_attempt_at,omitempty"`
-pkg openrails/billing, type WebhookDelivery struct, LastErrorDetail *string `json:"last_error_detail,omitempty"`
-pkg openrails/billing, type WebhookDelivery struct, LastResponseExcerpt *string `json:"last_response_excerpt,omitempty"`
-pkg openrails/billing, type WebhookDelivery struct, LastStatusCode *int32 `json:"last_status_code,omitempty"`
-pkg openrails/billing, type WebhookDelivery struct, NextRetryAt *time.Time `json:"next_retry_at,omitempty"`
-pkg openrails/billing, type WebhookDelivery struct, Status WebhookDeliveryStatus `json:"status"`
-pkg openrails/billing, type WebhookDeliveryID [16]byte
-pkg openrails/billing, type WebhookDeliveryListParams struct
-pkg openrails/billing, type WebhookDeliveryListParams struct, EventType *string `form:"event_type"`
-pkg openrails/billing, type WebhookDeliveryListParams struct, Status *WebhookDeliveryStatus `form:"status"`
-pkg openrails/billing, type WebhookDeliveryListParams struct, embedded PageRequest
-pkg openrails/billing, type WebhookDeliveryStatus string
-pkg openrails/billing, type WebhookEndpoint struct
-pkg openrails/billing, type WebhookEndpoint struct, ConsecutiveFailures int32 `json:"consecutive_failures"`
-pkg openrails/billing, type WebhookEndpoint struct, CreatedAt time.Time `json:"created_at"`
-pkg openrails/billing, type WebhookEndpoint struct, Description *string `json:"description,omitempty"`
-pkg openrails/billing, type WebhookEndpoint struct, EventTypes []string `json:"event_types"`
-pkg openrails/billing, type WebhookEndpoint struct, ID WebhookEndpointID `json:"id"`
-pkg openrails/billing, type WebhookEndpoint struct, LastDeliveryAt *time.Time `json:"last_delivery_at,omitempty"`
-pkg openrails/billing, type WebhookEndpoint struct, LastFailureAt *time.Time `json:"last_failure_at,omitempty"`
-pkg openrails/billing, type WebhookEndpoint struct, PreviousSecretExpiresAt *time.Time `json:"previous_secret_expires_at,omitempty"`
-pkg openrails/billing, type WebhookEndpoint struct, SecretHint string `json:"secret_hint"`
-pkg openrails/billing, type WebhookEndpoint struct, SecretRotatedAt *time.Time `json:"secret_rotated_at,omitempty"`
-pkg openrails/billing, type WebhookEndpoint struct, SecretVersion int32 `json:"secret_version"`
-pkg openrails/billing, type WebhookEndpoint struct, Status WebhookEndpointStatus `json:"status"`
-pkg openrails/billing, type WebhookEndpoint struct, URL string `json:"url"`
-pkg openrails/billing, type WebhookEndpoint struct, UpdatedAt time.Time `json:"updated_at"`
-pkg openrails/billing, type WebhookEndpointID [16]byte
-pkg openrails/billing, type WebhookEndpointListParams struct
-pkg openrails/billing, type WebhookEndpointListParams struct, Status *WebhookEndpointStatus `form:"status"`
-pkg openrails/billing, type WebhookEndpointListParams struct, embedded PageRequest
-pkg openrails/billing, type WebhookEndpointStatus string
-pkg openrails/billing, type WebhookEndpointWithSecret struct
-pkg openrails/billing, type WebhookEndpointWithSecret struct, SigningSecret string `json:"signing_secret"`
-pkg openrails/billing, type WebhookEndpointWithSecret struct, embedded WebhookEndpoint
 pkg openrails/billing, type WorkerHealth struct
 pkg openrails/billing, type WorkerHealth struct, Discarded int64 `json:"discarded"`
 pkg openrails/billing, type WorkerHealth struct, Kind string `json:"kind"`

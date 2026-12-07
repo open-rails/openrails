@@ -158,7 +158,6 @@ export function billingNav(
             items: [
               { title: "General", href: href("/settings") },
               { title: "Tax", href: href("/settings/tax") },
-              { title: "Webhooks", href: href("/settings/webhooks") },
             ],
           }
         : {}),

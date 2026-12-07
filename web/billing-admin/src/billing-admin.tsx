@@ -328,7 +328,7 @@ export function areaOf(
         access.merchant_config === "read" ||
         access.merchant_config === "update",
     }
-  if (under("/settings/tax") || under("/settings/webhooks"))
+  if (under("/settings/tax"))
     return {
       name: "merchant configuration",
       allowed:

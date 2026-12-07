@@ -81,7 +81,7 @@ func inprocessToken(context.Context) (string, error) { return "inprocess", nil }
 
 // Client is a handle on one merchant: its operations, grouped by task
 // (Catalog, Entitlements, Customers, Subscriptions, Checkouts, Invoices,
-// Payments, UsageSessions, Usage, Merchant, WebhookEndpoints, Events).
+// Payments, UsageSessions, Usage, Merchant, Events).
 // embedded.Engine.Merchant makes one that calls OpenRails' services in this
 // process; Remote.Merchant one that calls a server over HTTP. Each operation
 // runs its route's checks in both. A handle is cheap, safe for concurrent use

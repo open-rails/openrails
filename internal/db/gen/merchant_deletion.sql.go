@@ -61,7 +61,6 @@ WHERE m.deleted_at IS NULL AND m.status = 'active' AND m.permission_group_id IS 
   AND NOT EXISTS (SELECT 1 FROM billing.psps x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.custodians x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.webhook_events x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.webhook_endpoints x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.actions x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.payment_collections x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events x WHERE x.merchant_id = m.id)

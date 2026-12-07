@@ -27,6 +27,7 @@ sql:
       - "internal/migrate/postgres/0022_sql_query_plan_indexes.up.sql"
       - "internal/migrate/postgres/0023_mrr_derived_and_rollups.up.sql"
       - "internal/migrate/postgres/0024_customer_addresses.up.sql"
+      - "internal/migrate/postgres/0025_drop_webhook_endpoints_contract.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

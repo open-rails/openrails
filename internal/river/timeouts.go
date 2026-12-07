@@ -48,8 +48,6 @@ var kinds = map[string]time.Duration{
 	incidents.NoticeKind:                 DefaultTimeout,
 	notice.JobKind:                       DefaultTimeout,
 	eventnotice.Kind:                     DefaultTimeout,
-	jobargs.KindWebhookDispatch:          DefaultTimeout,
-	jobargs.KindWebhookDeliver:           DefaultTimeout,
 	jobargs.KindTaxCommit:                DefaultTimeout,
 	jobargs.KindTaxReverse:               DefaultTimeout,
 	jobargs.KindUsageBackfill:            time.Hour,

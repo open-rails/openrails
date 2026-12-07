@@ -55,8 +55,8 @@ const (
 	MerchantMetricsRead Permission = "merchant:metrics:read"
 	RootMetricsRead     Permission = "root:metrics:read"
 	// Pending actions: the merchant's concrete staged/held action queue, read;
-	// and approving or discarding individual staged actions, held webhooks, or
-	// held customer notices.
+	// and approving or discarding individual staged actions or held customer
+	// notices.
 	MerchantPendingActionsRead   Permission = "merchant:pending-actions:read"
 	RootPendingActionsRead       Permission = "root:pending-actions:read"
 	MerchantPendingActionsManage Permission = "merchant:pending-actions:manage"

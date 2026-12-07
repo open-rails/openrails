@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"iter"
 	"net/http"
 	"strconv"
 	"strings"
@@ -110,66 +109,6 @@ func validStandardWebhookID(id string) bool {
 		}
 	}
 	return true
-}
-
-// WebhookEndpoints manages a merchant's typed outbound webhook endpoints and
-// their Vault-backed signing secrets.
-type WebhookEndpoints struct{ c *Client }
-
-// WebhookEndpoints is the handle's outbound webhook endpoint operations.
-func (c *Client) WebhookEndpoints() WebhookEndpoints { return WebhookEndpoints{c} }
-
-// Create registers a new outbound webhook endpoint and returns its signing
-// secret once.
-func (g WebhookEndpoints) Create(ctx context.Context, params billing.CreateWebhookEndpointParams) (*billing.WebhookEndpointWithSecret, error) {
-	return call[*billing.WebhookEndpointWithSecret](ctx, g.c, "POST /v1/webhook-endpoints", nil, "", params)
-}
-
-// List lists the merchant's active outbound webhook endpoints, newest first.
-func (g WebhookEndpoints) List(ctx context.Context, params billing.WebhookEndpointListParams) iter.Seq2[billing.WebhookEndpoint, error] {
-	return paged[billing.WebhookEndpointListParams, billing.WebhookEndpoint](ctx, g.c, "GET /v1/webhook-endpoints", &params, &params.Cursor)
-}
-
-// Get reads one active outbound webhook endpoint without secret material.
-func (g WebhookEndpoints) Get(ctx context.Context, id billing.WebhookEndpointID) (*billing.WebhookEndpoint, error) {
-	return call[*billing.WebhookEndpoint](ctx, g.c, "GET /v1/webhook-endpoints/{id}", []string{id.String()}, "", nil)
-}
-
-// Update changes mutable fields on an outbound webhook endpoint.
-func (g WebhookEndpoints) Update(ctx context.Context, id billing.WebhookEndpointID, params billing.UpdateWebhookEndpointParams) (*billing.WebhookEndpoint, error) {
-	return call[*billing.WebhookEndpoint](ctx, g.c, "PATCH /v1/webhook-endpoints/{id}", []string{id.String()}, "", params)
-}
-
-// Delete soft-deletes an outbound webhook endpoint and deletes its signing
-// secret from Vault.
-func (g WebhookEndpoints) Delete(ctx context.Context, id billing.WebhookEndpointID) (*billing.DeleteResult, error) {
-	return call[*billing.DeleteResult](ctx, g.c, "DELETE /v1/webhook-endpoints/{id}", []string{id.String()}, "", nil)
-}
-
-// RotateSecret mints a new signing secret and returns it once, keeping the
-// previous secret valid for dual-key signing during the configured grace period.
-func (g WebhookEndpoints) RotateSecret(ctx context.Context, id billing.WebhookEndpointID, params billing.RotateWebhookSecretParams) (*billing.WebhookEndpointWithSecret, error) {
-	return call[*billing.WebhookEndpointWithSecret](ctx, g.c, "POST /v1/webhook-endpoints/{id}/rotate-secret", []string{id.String()}, "", params)
-}
-
-// Test enqueues a single-attempt webhook.test delivery for an enabled outbound
-// webhook endpoint.
-func (g WebhookEndpoints) Test(ctx context.Context, id billing.WebhookEndpointID) (*billing.WebhookDelivery, error) {
-	return call[*billing.WebhookDelivery](ctx, g.c, "POST /v1/webhook-endpoints/{id}/test", []string{id.String()}, "", nil)
-}
-
-// ListDeliveries lists outbound webhook deliveries for an active endpoint,
-// newest first.
-func (g WebhookEndpoints) ListDeliveries(ctx context.Context, id billing.WebhookEndpointID, params billing.WebhookDeliveryListParams) iter.Seq2[billing.WebhookDelivery, error] {
-	return pages(&params.Cursor, func() (billing.ListPage[billing.WebhookDelivery], error) {
-		return call[billing.ListPage[billing.WebhookDelivery]](ctx, g.c, "GET /v1/webhook-endpoints/{id}/deliveries", []string{id.String()}, "", params)
-	})
-}
-
-// ReplayDelivery creates a new pending delivery for the same event as an
-// existing delivery on an enabled outbound webhook endpoint.
-func (g WebhookEndpoints) ReplayDelivery(ctx context.Context, id billing.WebhookEndpointID, deliveryID billing.WebhookDeliveryID) (*billing.WebhookDelivery, error) {
-	return call[*billing.WebhookDelivery](ctx, g.c, "POST /v1/webhook-endpoints/{id}/deliveries/{delivery_id}/replay", []string{id.String(), deliveryID.String()}, "", nil)
 }
 
 // Events is the merchant's event log, read by cursor: fulfillment and sync.

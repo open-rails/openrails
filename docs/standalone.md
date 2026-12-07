@@ -808,15 +808,15 @@ Before opening a merchant's controls, inspect, approve, or discard what is stage
 ```sh
 openrails merchant pending-actions --merchant shop [--format table|json] [--category CAT]
 openrails merchant pending-actions --merchant shop --approve <ids> --by you --reason "..." [--destructive-confirmed]
-openrails merchant pending-actions --merchant shop --discard <ids> --by you --reason "..." [--source action|webhook|message]
+openrails merchant pending-actions --merchant shop --discard <ids> --by you --reason "..." [--source action|message]
 ```
 
-Every side-effecting billing operation — charges, renewals, dunning retries, usage invoice collections, subscription endings (`subscription_end`, `period_end_cancel`), reconcile mutations (`reconcile_apply`), account-updater refreshes, and dispute actions — stages into `billing.actions` first and parks on `hold.controls` when controls hold it. `GET /v1/pending-actions`, `openrails merchant pending-actions`, and the console's **Ops › Pending actions** page read directly from `billing.actions` (unioned with pending `billing.webhook_deliveries` and scheduled `openrails.customer_notice` jobs while `writes = readonly`), showing each item's category, customer, subscription, amount, payment method, blockers (`writes_readonly`, `writes_limited`, `destructive_disarmed`), approval state, and totals per category and currency.
+Every side-effecting billing operation — charges, renewals, dunning retries, usage invoice collections, subscription endings (`subscription_end`, `period_end_cancel`), reconcile mutations (`reconcile_apply`), account-updater refreshes, and dispute actions — stages into `billing.actions` first and parks on `hold.controls` when controls hold it. `GET /v1/pending-actions`, `openrails merchant pending-actions`, and the console's **Ops › Pending actions** page read directly from `billing.actions` (unioned with scheduled `openrails.customer_notice` jobs while `writes = readonly`), showing each item's category, customer, subscription, amount, payment method, blockers (`writes_readonly`, `writes_limited`, `destructive_disarmed`), approval state, and totals per category and currency.
 
 Operators act directly on individual items via `POST /v1/pending-actions/approve` and `POST /v1/pending-actions/discard` (with a required reason):
 
 - **Approve** (`POST /v1/pending-actions/approve`): records approval on named waiting system actions. Per-action approval **never** bypasses `writes = readonly` or `book_armed = false` (under `readonly` it records pre-approval only). Under `writes = limited`, it wakes only the approved actions immediately; passing `destructive_confirmed: true` records a single-action `destructive_actions` admission to clear `disarmed` for that action alone.
-- **Discard** (`POST /v1/pending-actions/discard`): works under any write posture (including `readonly`) to permanently discard unsubmitted staged actions (including held charges before execution binds `payment_collections`), pending webhook deliveries, or held customer notices, and suppresses re-staging on subsequent worker passes.
+- **Discard** (`POST /v1/pending-actions/discard`): works under any write posture (including `readonly`) to permanently discard unsubmitted staged actions (including held charges before execution binds `payment_collections`) or held customer notices, and suppresses re-staging on subsequent worker passes.
 
 Reading pending actions needs `merchant:pending-actions:read`; approving and discarding need `merchant:pending-actions:manage` (or their `root:` twins); the merchant's owner holds them.
 
