@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"maps"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 )
 
@@ -31,7 +33,9 @@ func TestLiveMoneyOnly(t *testing.T) {
 // bank transfer (no PSP). The merchant then declares a live CCBill account. From then on
 // only the $5 counts: the plan's MRR leaves the projected rollups, a refund
 // of the pack moves no cash, and the credit it bought earns no revenue when
-// spent. The fleet tiles count live money only, before launch too.
+// spent, given back or not. Usage owed on the test account is no receivable
+// and its credit no liability. The fleet tiles count live money only, before
+// launch too.
 func liveMoneyOnly(t *testing.T) {
 	s := newCreditShop(t)
 	a := s.a
@@ -80,19 +84,47 @@ func liveMoneyOnly(t *testing.T) {
 		}
 		return out
 	}
+	// held is a balance account at the end of the last days, in currency; a
+	// different days each time, as a result is cached.
+	held := func(account, currency, last string) int64 {
+		var n int64
+		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"balance"}, Range: &billing.MetricsRange{Last: last},
+			Filters: map[string][]string{"account": {account}, "currency": {currency}}}) {
+			if row["balance"] != nil {
+				n += whole(t, row["balance"])
+			}
+		}
+		return n
+	}
+	// railHealth is the fleet's rail health: each rail's attempts and chargebacks.
+	railHealth := func() map[string][3]int64 {
+		rows, err := database.GenDirectory().FleetRailHealth(t.Context(), gen.FleetRailHealthParams{Since: start})
+		require.NoError(t, err)
+		out := map[string][3]int64{}
+		for _, r := range rows {
+			out[r.Rail] = [3]int64{r.Succeeded, r.Failed, r.Chargebacks}
+		}
+		return out
+	}
 	span := func() *billing.MetricsRange {
 		return &billing.MetricsRange{From: start.Format(time.RFC3339), To: a.clock.Now().Add(time.Minute).Format(time.RFC3339)}
 	}
 
 	plan := mrrPlan(t, a.alpha, "live-plan", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(20_000_000), BillingIntervalMonths: ptr(1)}})
 	buyMRRPlan(t, a, s.p, plan, 20_000_000, "live-plan")
-	pack, _ := s.buy(t, s.pack(t, "live-pack", 10_000_000, 10_000_000, 30), 10_000_000, "live-pack")
+	pack, packGrant := s.buy(t, s.pack(t, "live-pack", 10_000_000, 10_000_000, 30), 10_000_000, "live-pack")
 	invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: s.customer, Lines: []billing.LineParams{{PriceID: oneTimePrice(t, a, "transfer", 5_000_000)}}},
 		openrails.WithIdempotencyKey("live-transfer"))
 	require.NoError(t, err)
 	_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(5_000_000), TransactionID: "live-transfer"})
 	require.NoError(t, err)
 	s.spend(t, 1_000_000, "live-spend-before")
+	// $3 of usage owed on a usage invoice whose collection was tried on the
+	// test account and failed, as a decline leaves it.
+	s.owe(t, 3_000_000, "live-owe")
+	_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" SET psp_id = $2 WHERE merchant_id = $1 AND origin = 'usage' AND currency = 'USD'",
+		a.alpha.MerchantID().UUID(), testPSP)
+	require.NoError(t, err)
 	project()
 
 	// Before launch the test account's money is the books.
@@ -102,6 +134,9 @@ func liveMoneyOnly(t *testing.T) {
 	assert.Positive(t, before["usage_revenue"], "the credit spent: %v", before)
 	assert.EqualValues(t, 20_000_000, rolled(), "the plan's MRR is projected")
 	assert.EqualValues(t, 5_000_000, fleetUSD(), "a fleet tile counts no test money, before launch either")
+	assert.Empty(t, railHealth(), "nor rail health its attempts")
+	assert.EqualValues(t, 3_000_000, held("usage_receivable", "USD", "1d"), "the usage owed")
+	assert.EqualValues(t, 9_000_000, held("customer_units", walletUnit, "1d"), "the pack's nine credits left")
 
 	// Go live: the declaration registers a live CCBill account. A live PSP
 	// is refused beside a test seam, so the engine boots once without them.
@@ -131,8 +166,32 @@ func liveMoneyOnly(t *testing.T) {
 	_, err = a.alpha.Payments().Refund(t.Context(), pack, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Part of the pack"}, openrails.WithIdempotencyKey("live-pack-refund"))
 	require.NoError(t, err)
 	s.spend(t, 1_000_000, "live-spend-after")
+	// Two credits of the pack's given back, one spent again: the given-back
+	// grant is worth what the pack was.
+	require.NoError(t, booksTx(t, a.world, func(ctx context.Context, q *gen.Queries) error {
+		_, err := ledger.NewBook(q, a.alpha.MerchantID().UUID(), a.clock.Now).GiveBack(ctx, s.customer.UUID(), walletUnit, 2_000_000,
+			ledger.Coord{Operation: ledger.OpCapture, Source: "critical"}, "live-given-back:"+packGrant.UUID().String(), nil, nil)
+		return err
+	}))
+	s.spend(t, 1_000_000, "live-spend-given-back")
+	// $10 of dollar credit bought on the test account: $4 spent, $2 of it
+	// given back and $1 of that spent again.
+	usdGrant := s.issue(t, "USD", 10_000_000, 10_000_000, s.cardPayment(t, 10_000_000, "live-usd-credit"))
+	require.NoError(t, booksTx(t, a.world, func(ctx context.Context, q *gen.Queries) error {
+		book := ledger.NewBook(q, a.alpha.MerchantID().UUID(), a.clock.Now)
+		if _, err := book.Spend(ctx, s.customer.UUID(), "USD", 4_000_000, s.customer.String(), "critical", ledger.Coord{Operation: ledger.OpCapture, Source: "critical", SourceID: "live-usd-spend"}); err != nil {
+			return err
+		}
+		if _, err := book.GiveBack(ctx, s.customer.UUID(), "USD", 2_000_000, ledger.Coord{Operation: ledger.OpCapture, Source: "critical"}, "live-usd-given-back:"+usdGrant.String(), nil, nil); err != nil {
+			return err
+		}
+		_, err := book.Spend(ctx, s.customer.UUID(), "USD", 1_000_000, s.customer.String(), "critical", ledger.Coord{Operation: ledger.OpCapture, Source: "critical", SourceID: "live-usd-spend-again"})
+		return err
+	}))
 
 	assert.Equal(t, map[string]int64{"cash": 5_000_000, "mrr": 0, "credits_sold": 0}, money("credits_sold", "mrr", "cash"), "the transfer alone: no test sale, refund, MRR or credit sold")
-	assert.Equal(t, map[string]int64{"one_time_revenue": 5_000_000}, revenueIn(t, a.alpha, span(), "USD"), "the transfer alone: no credit the test money bought earns any")
+	assert.Equal(t, map[string]int64{"one_time_revenue": 5_000_000}, revenueIn(t, a.alpha, span(), "USD"), "the transfer alone: no credit the test money bought earns any, given back or not")
 	assert.EqualValues(t, 5_000_000, fleetUSD())
+	assert.Zero(t, held("usage_receivable", "USD", "2d"), "the test account's usage owed is no receivable")
+	assert.Zero(t, held("customer_units", walletUnit, "2d"), "credit the test money bought, given back or not, is no liability")
 }

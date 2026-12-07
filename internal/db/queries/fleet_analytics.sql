@@ -39,6 +39,7 @@ WITH charges AS (
            count(*) FILTER (WHERE a.outcome <> 'approved') AS refused
       FROM billing.payment_attempts a
      WHERE a.attempted_at >= sqlc.arg(since)::timestamptz AND a.kind <> 'verify'
+       AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = a.merchant_id AND lp.id = a.psp_id AND lp.live)
        AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR a.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
      GROUP BY a.rail
 ), disputes AS (
