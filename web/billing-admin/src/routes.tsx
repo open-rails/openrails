@@ -5,8 +5,52 @@ import { RouteParams, useLocation } from "./router"
 
 // A page's code loads when it is opened, or earlier when preloaded.
 function page(path: string, load: () => Promise<ComponentType>) {
-  const module = () => load().then((Component) => ({ default: Component }))
+  let pending: Promise<{ default: ComponentType }> | undefined
+  const module = () =>
+    (pending ??= load().then(
+      (Component) => ({ default: Component }),
+      (error) => {
+        pending = undefined
+        throw error
+      }
+    ))
   return { path, load: module, Component: lazy(module) }
+}
+
+/** Top sidebar routes warmed during idle time after initial mount. */
+export const WARM_ADMIN_ROUTES = [
+  "/",
+  "/customers",
+  "/subscriptions",
+  "/payments",
+  "/invoices",
+  "/catalog",
+  "/settings",
+  "/ops/connections",
+  "/ops/incidents",
+] as const
+
+function stripQueryAndHash(pathname: string): string {
+  const cut = pathname.search(/[?#]/)
+  return cut === -1 ? pathname : pathname.slice(0, cut)
+}
+
+/**
+ * Resolves a host href (e.g. `/admin/billing/customers`) into a billing-admin
+ * route pathname (e.g. `/customers`), or `null` when outside `basePath`.
+ */
+export function toAdminRelativePath(
+  href: string,
+  basePath?: string
+): string | null {
+  if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) return null
+  const path = stripQueryAndHash(href)
+  if (!basePath) return path || "/"
+  const base = basePath.replace(/\/$/, "")
+  if (!base) return path || "/"
+  if (path === base || path === base + "/") return "/"
+  if (path.startsWith(base + "/")) return path.slice(base.length)
+  return null
 }
 
 const routes = [
@@ -132,7 +176,9 @@ export function matchAdminRoute(pathname: string) {
 
 /** Starts loading the code of the page at pathname. */
 export function preloadAdminPage(pathname: string) {
-  void matchAdminRoute(pathname)?.load()
+  const clean = stripQueryAndHash(pathname)
+  if (!clean) return
+  void matchAdminRoute(clean)?.load().catch(() => {})
 }
 
 export function AdminPages() {
@@ -147,7 +193,7 @@ export function AdminPages() {
   return (
     <RouteParams params={match.params}>
       <Suspense fallback={<PageSkeleton path={pathname} />}>
-        <match.Component />
+        <match.Component key={pathname} />
       </Suspense>
     </RouteParams>
   )

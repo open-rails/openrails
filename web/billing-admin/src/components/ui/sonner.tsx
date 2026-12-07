@@ -2,13 +2,14 @@
 
 import { useAdminContext } from "#orba/context"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
+import { HugeiconsIcon } from "@hugeicons/react"
 import {
-  CircleCheckIcon,
-  InfoIcon,
-  TriangleAlertIcon,
-  OctagonXIcon,
-  Loader2Icon,
-} from "lucide-react"
+  Alert01Icon,
+  CancelCircleIcon,
+  CheckmarkCircle02Icon,
+  InformationCircleIcon,
+  Loading02Icon,
+} from "@hugeicons/core-free-icons"
 
 const Toaster = ({ ...props }: ToasterProps) => {
   const theme = useAdminContext().host.theme ?? "system"
@@ -19,11 +20,18 @@ const Toaster = ({ ...props }: ToasterProps) => {
       theme={(theme === "inherit" ? "system" : theme) as ToasterProps["theme"]}
       className="toaster group"
       icons={{
-        success: <CircleCheckIcon className="size-4" />,
-        info: <InfoIcon className="size-4" />,
-        warning: <TriangleAlertIcon className="size-4" />,
-        error: <OctagonXIcon className="size-4" />,
-        loading: <Loader2Icon className="size-4 animate-spin" />,
+        success: (
+          <HugeiconsIcon icon={CheckmarkCircle02Icon} className="size-4" />
+        ),
+        info: <HugeiconsIcon icon={InformationCircleIcon} className="size-4" />,
+        warning: <HugeiconsIcon icon={Alert01Icon} className="size-4" />,
+        error: <HugeiconsIcon icon={CancelCircleIcon} className="size-4" />,
+        loading: (
+          <HugeiconsIcon
+            icon={Loading02Icon}
+            className="size-4 animate-spin"
+          />
+        ),
       }}
       style={
         {

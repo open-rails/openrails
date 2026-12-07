@@ -24,7 +24,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "#orba/components/ui/tooltip"
-import { PanelLeftIcon } from "lucide-react"
+import { HugeiconsIcon } from "@hugeicons/react"
+import { PanelLeftIcon } from "@hugeicons/core-free-icons"
 
 const SIDEBAR_WIDTH = "16rem"
 const SIDEBAR_WIDTH_MOBILE = "18rem"
@@ -266,7 +267,7 @@ function SidebarTrigger({
       }}
       {...props}
     >
-      <PanelLeftIcon />
+      <HugeiconsIcon icon={PanelLeftIcon} />
       <span className="sr-only">
         <AdminMessage id={"Toggle Sidebar"} />
       </span>

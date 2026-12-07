@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
 import path from "node:path"
 import { after, before, describe, it } from "node:test"
 import React from "react"
@@ -31,6 +32,10 @@ let areaOf
 let firstArea
 let billingNav
 let AdminConsole
+let WARM_ADMIN_ROUTES
+let toAdminRelativePath
+let createAdminQueryClient
+let createAdminServices
 
 before(async () => {
   ssr = await createServer({
@@ -44,6 +49,12 @@ before(async () => {
   ;({ firstArea } = await ssr.ssrLoadModule("/src/pages/dashboard/index.tsx"))
   ;({ billingNav } = await ssr.ssrLoadModule("/src/navigation.tsx"))
   ;({ AdminConsole } = await ssr.ssrLoadModule("/src/console.tsx"))
+  ;({ WARM_ADMIN_ROUTES, toAdminRelativePath } =
+    await ssr.ssrLoadModule("/src/routes.tsx"))
+  ;({ createAdminQueryClient } = await ssr.ssrLoadModule(
+    "/src/lib/query-client.ts"
+  ))
+  ;({ createAdminServices } = await ssr.ssrLoadModule("/src/context.tsx"))
 })
 
 after(async () => {
@@ -174,5 +185,95 @@ describe("billing-admin unit checks (browser-free)", () => {
       }
     )
     assert.ok(hostTabsHtml.includes('href="/admin/billing/settings"'))
+  })
+
+  it("resolves host paths for route preloading and warms core sidebar routes", () => {
+    assert.equal(
+      toAdminRelativePath("/admin/billing", "/admin/billing"),
+      "/"
+    )
+    assert.equal(
+      toAdminRelativePath("/admin/billing/customers?page=2#top", "/admin/billing"),
+      "/customers"
+    )
+    assert.equal(
+      toAdminRelativePath("/admin/access/members", "/admin/billing"),
+      null
+    )
+    assert.equal(
+      toAdminRelativePath("https://example.test/customers", "/admin/billing"),
+      null
+    )
+    assert.equal(toAdminRelativePath("/payments?status=paid"), "/payments")
+
+    for (const route of [
+      "/",
+      "/customers",
+      "/subscriptions",
+      "/payments",
+      "/invoices",
+      "/catalog",
+      "/settings",
+      "/ops/connections",
+      "/ops/incidents",
+    ]) {
+      assert.ok(
+        WARM_ADMIN_ROUTES.includes(route),
+        `expected ${route} in WARM_ADMIN_ROUTES`
+      )
+    }
+  })
+
+  it("configures tuned TanStack Query staleTime tiers and drops lucide-react", () => {
+    const qc = createAdminQueryClient("unit-test")
+    assert.equal(qc.getDefaultOptions().queries?.staleTime, 30_000)
+
+    const services = createAdminServices({
+      namespace: "unit-test",
+      isCurrent: () => true,
+      baseUrl: "https://example.test/v1",
+      auth: stubAuth,
+      merchant: { id: "m_1", slug: "acme" },
+    })
+    const { adminQueries } = services
+
+    for (const opts of [
+      adminQueries.psps(),
+      adminQueries.cardVaults(),
+      adminQueries.merchantConfiguration(),
+      adminQueries.merchantControls(),
+      adminQueries.dashboard(),
+    ]) {
+      assert.ok(
+        typeof opts.staleTime === "number" && opts.staleTime >= 5 * 60_000,
+        `expected >= 5m staleTime for ${JSON.stringify(opts.queryKey)}`
+      )
+    }
+
+    for (const opts of [
+      adminQueries.allProducts(),
+      adminQueries.allPrices(),
+      adminQueries.allUsageMeters(),
+    ]) {
+      assert.ok(
+        typeof opts.staleTime === "number" && opts.staleTime >= 2 * 60_000,
+        `expected >= 2m staleTime for ${JSON.stringify(opts.queryKey)}`
+      )
+    }
+
+    const bellOpts = adminQueries.notifications(true)
+    assert.ok(
+      typeof bellOpts.staleTime === "number" && bellOpts.staleTime >= 60_000
+    )
+    assert.equal(
+      bellOpts.placeholderData,
+      undefined,
+      "notifications must not use keepPreviousData to prevent cross-merchant incident leaks"
+    )
+
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(root, "package.json"), "utf8")
+    )
+    assert.equal("lucide-react" in (manifest.dependencies ?? {}), false)
   })
 })

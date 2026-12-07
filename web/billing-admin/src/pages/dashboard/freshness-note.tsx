@@ -1,5 +1,6 @@
 import * as React from "react"
-import { AlertCircle, AlertTriangle } from "lucide-react"
+import { HugeiconsIcon } from "@hugeicons/react"
+import { Alert01Icon, AlertCircleIcon } from "@hugeicons/core-free-icons"
 import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { Link } from "#orba/router"
 import type { PSPKnownThrough } from "#orba/lib/api/metrics"
@@ -68,7 +69,7 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
     : shown.some((f) => f.severity === "warning")
       ? "warning"
       : "info"
-  const TriggerIcon = worst === "warning" ? AlertTriangle : AlertCircle
+  const triggerIcon = worst === "warning" ? Alert01Icon : AlertCircleIcon
   const iconTone =
     worst === "critical"
       ? "text-destructive"
@@ -86,9 +87,10 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
             data-freshness-note
             data-severity={worst}
           >
-            <TriggerIcon
+            <HugeiconsIcon
+              icon={triggerIcon}
               className={cn("size-3.5 shrink-0", iconTone)}
-              aria-hidden
+              aria-hidden="true"
             />
             <span className="truncate">
               <AdminMessage id={"Out of date: "} />

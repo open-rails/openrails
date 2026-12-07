@@ -1,6 +1,7 @@
 import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useRef, useState } from "react"
-import { CalendarIcon } from "lucide-react"
+import { HugeiconsIcon } from "@hugeicons/react"
+import { Calendar01Icon } from "@hugeicons/core-free-icons"
 // Range picker for the dashboard and its reports: the presets, or a custom
 // start and end date. The choice lives in the URL, so a link shows the same
 // range.
@@ -99,9 +100,10 @@ export function RangePicker({ dates }: { dates?: CalendarRange }) {
                 className="gap-1.5 font-normal tabular-nums"
                 aria-label={adminText("Custom range")}
               >
-                <CalendarIcon
+                <HugeiconsIcon
+                  icon={Calendar01Icon}
                   className="size-3.5 text-muted-foreground"
-                  aria-hidden
+                  aria-hidden="true"
                 />
                 <span>{rangeLabel(range)}</span>
               </Button>

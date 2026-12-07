@@ -1,5 +1,6 @@
 import * as React from "react"
-import { Info } from "lucide-react"
+import { HugeiconsIcon } from "@hugeicons/react"
+import { InformationCircleIcon } from "@hugeicons/core-free-icons"
 
 import {
   Popover,
@@ -28,7 +29,11 @@ export function InfoPopover({
         type="button"
         className="-m-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
-        <Info className="size-3.5" aria-hidden="true" />
+        <HugeiconsIcon
+          icon={InformationCircleIcon}
+          className="size-3.5"
+          aria-hidden="true"
+        />
         <span className="sr-only">{`${text("About")} ${label}`}</span>
       </PopoverTrigger>
       <PopoverContent className="w-80 space-y-1.5 leading-relaxed">

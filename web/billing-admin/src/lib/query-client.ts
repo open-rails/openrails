@@ -21,7 +21,7 @@ export const createAdminQueryClient = (namespace?: string) => {
     }),
     defaultOptions: {
       queries: {
-        staleTime: 20_000,
+        staleTime: 30_000,
         gcTime: 5 * 60_000,
         retry: shouldRetry,
       },

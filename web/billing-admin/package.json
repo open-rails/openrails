@@ -67,7 +67,6 @@
     "@tanstack/react-table": "^8.21.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "lucide-react": "^1.23.0",
     "react-grid-layout": "^2.2.3",
     "recharts": "^3.9.2",
     "sonner": "^2.0.7",

@@ -22,7 +22,12 @@ import {
   type AdminContextValue,
 } from "./context"
 import { AdminRouter, useLocation } from "./router"
-import { AdminPages, matchAdminRoute, preloadAdminPage } from "./routes"
+import {
+  AdminPages,
+  WARM_ADMIN_ROUTES,
+  matchAdminRoute,
+  preloadAdminPage,
+} from "./routes"
 import { ConfirmProvider } from "./components/confirm"
 import { NoAccess } from "./components/no-access"
 import { PageSkeleton } from "./components/page-skeleton"
@@ -177,7 +182,11 @@ function ProviderInstance(
     <AdminUIContext.Provider value={ui}>
       <AdminContext.Provider value={value}>
         <QueryClientProvider client={queryClient}>
-          <AdminRouter basePath={basePath} navigation={props.navigation}>
+          <AdminRouter
+            basePath={basePath}
+            navigation={props.navigation}
+            onPreload={preloadAdminPage}
+          >
             <PortalContext.Provider value={portal}>
               <ConfirmProvider>{props.children}</ConfirmProvider>
               <div
@@ -203,6 +212,32 @@ export const BillingAdminPages = memo(function BillingAdminPages() {
   const permission = useQuery(services.adminQueries.access())
   // The page's code loads beside the access read.
   useEffect(() => preloadAdminPage(pathname), [pathname])
+  // Warm top sidebar route chunks once idle so subsequent clicks are instant.
+  const grantedAccess = permission.data
+  const hasHostSettings = (host.settingsTabs?.length ?? 0) > 0
+  useEffect(() => {
+    if (!grantedAccess) return
+    const warm = () => {
+      for (const route of WARM_ADMIN_ROUTES) {
+        if (route === "/" && !grantedAccess.metrics) continue
+        if (
+          route === "/settings" &&
+          grantedAccess.merchant_config === "none" &&
+          !hasHostSettings
+        )
+          continue
+        const routeArea = areaOf(route, grantedAccess)
+        if (routeArea?.allowed === false) continue
+        preloadAdminPage(route)
+      }
+    }
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(warm, { timeout: 2000 })
+      return () => window.cancelIdleCallback(id)
+    }
+    const timer = window.setTimeout(warm, 1500)
+    return () => window.clearTimeout(timer)
+  }, [grantedAccess, hasHostSettings])
   if (permission.isPending) return <PageSkeleton path={pathname} />
   if (permission.error)
     return (
@@ -308,25 +343,33 @@ export function areaOf(
   return null
 }
 
-class Boundary extends Component<{ children: ReactNode }, { error?: unknown }> {
-  state: { error?: unknown } = {}
+class Boundary extends Component<
+  { pathname: string; children: ReactNode },
+  { hasError: boolean; error?: unknown }
+> {
+  state: { hasError: boolean; error?: unknown } = { hasError: false }
   static getDerivedStateFromError(error: unknown) {
-    return { error }
+    return { hasError: true, error }
+  }
+  componentDidUpdate(prevProps: { pathname: string }) {
+    if (prevProps.pathname !== this.props.pathname && this.state.hasError) {
+      this.setState({ hasError: false, error: undefined })
+    }
   }
   render() {
-    return this.state.error ? (
+    return this.state.hasError ? (
       <RouteError error={this.state.error} />
     ) : (
       this.props.children
     )
   }
 }
-function PageBoundary({
+export function PageBoundary({
   pathname,
   children,
 }: {
   pathname: string
   children: ReactNode
 }) {
-  return <Boundary key={pathname}>{children}</Boundary>
+  return <Boundary pathname={pathname}>{children}</Boundary>
 }
