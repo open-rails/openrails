@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -44,7 +45,12 @@ func (s *Service) runForecastInSession(ctx context.Context, sess *mrrSession, pl
 	}
 	n := len(st.args)
 	st.args = append(st.args, currencies, cancel, paid)
-	st.sql = fmt.Sprintf("WITH forecast_rates AS (SELECT * FROM unnest($%d::text[], $%d::float8[], $%d::float8[]) AS r(currency, cancel, paid))\n", n+1, n+2, n+3) + st.sql
+	cte := fmt.Sprintf("forecast_rates AS (SELECT * FROM unnest($%d::text[], $%d::float8[], $%d::float8[]) AS r(currency, cancel, paid))", n+1, n+2, n+3)
+	if rest, ok := strings.CutPrefix(st.sql, "WITH "); ok {
+		st.sql = "WITH " + cte + ",\n" + rest
+	} else {
+		st.sql = "WITH " + cte + "\n" + st.sql
+	}
 	st.unknownNull = true
 	if sess.matches(mid.UUID(), plan.AsOf) {
 		st, err = sess.wrap(ctx, st)
