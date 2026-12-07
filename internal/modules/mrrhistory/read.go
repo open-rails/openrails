@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/open-rails/openrails/internal/shared/livemoney"
 )
 
 // Every MRR figure is computed from the log when read. A statement reads a
@@ -63,12 +65,16 @@ func With(sql, merchant, asOf string) string {
 const mrrRowsCols = `r.merchant_id, r.subscription_id, r.subscription_item_id, r.customer_id, r.kind, r.occurred_at, r.id, r.change_id, r.currency, r.product_id, r.price_id,
          r.mrr_before, r.mrr, r.cause, r.imported, r.returned, r.action, r.cancel_type, r.decided_at, r.ends_at, r.risk_reason`
 
+// notTest leaves out the rows of a subscription on a test PSP of a merchant
+// that has a live one: its MRR counts nowhere (livemoney).
+var notTest = " AND NOT " + livemoney.TestSubscription("r.merchant_id", "r.subscription_id")
+
 // Rows is the CTE mrr_rows: merchant's rows by asOf, read once.
 func Rows(merchant, asOf string) string {
 	return `mrr_rows AS MATERIALIZED (
   SELECT ` + mrrRowsCols + `
   FROM billing.mrr_log r
-  WHERE r.merchant_id = ` + merchant + ` AND r.occurred_at <= ` + asOf + `
+  WHERE r.merchant_id = ` + merchant + ` AND r.occurred_at <= ` + asOf + notTest + `
 )`
 }
 
@@ -445,7 +451,7 @@ func (t *TempTables) ensureOne(ctx context.Context, name string) error {
 		if err := t.exec(ctx, ddl); err != nil {
 			return classifyTempErr("mrr temp mrr_rows ddl", err)
 		}
-		ins := "INSERT INTO " + t.pgTemp("mrr_rows") + "\nSELECT " + mrrRowsCols + "\nFROM billing.mrr_log r\nWHERE r.merchant_id = $1::uuid AND r.occurred_at <= $2::timestamptz"
+		ins := "INSERT INTO " + t.pgTemp("mrr_rows") + "\nSELECT " + mrrRowsCols + "\nFROM billing.mrr_log r\nWHERE r.merchant_id = $1::uuid AND r.occurred_at <= $2::timestamptz" + notTest
 		if err := t.exec(ctx, ins, t.merchantID, t.asOf); err != nil {
 			return classifyTempErr("mrr temp mrr_rows insert", err)
 		}

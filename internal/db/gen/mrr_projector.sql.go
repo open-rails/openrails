@@ -396,6 +396,28 @@ func (q *Queries) EnqueueMRRRecompute(ctx context.Context, arg EnqueueMRRRecompu
 	return err
 }
 
+const enqueueTestPSPMRRRecompute = `-- name: EnqueueTestPSPMRRRecompute :exec
+INSERT INTO billing.mrr_recompute_queue (merchant_id, customer_id)
+SELECT DISTINCT s.merchant_id, s.customer_id
+FROM billing.subscriptions s
+JOIN billing.psps t ON t.merchant_id = s.merchant_id AND t.id = s.psp_id AND NOT t.live
+WHERE s.merchant_id = $1::uuid
+  AND EXISTS (SELECT 1 FROM billing.psps n WHERE n.merchant_id = s.merchant_id AND n.id = $2::uuid AND n.live AND n.created_at = now())
+  AND NOT EXISTS (SELECT 1 FROM billing.psps o WHERE o.merchant_id = s.merchant_id AND o.id <> $2::uuid AND o.live)
+`
+
+type EnqueueTestPSPMRRRecomputeParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// A merchant's first live PSP, registered in this transaction, takes its
+// test PSPs' subscriptions out of MRR: their customers project again.
+func (q *Queries) EnqueueTestPSPMRRRecompute(ctx context.Context, arg EnqueueTestPSPMRRRecomputeParams) error {
+	_, err := q.db.Exec(ctx, enqueueTestPSPMRRRecompute, arg.MerchantID, arg.PspID)
+	return err
+}
+
 const getMRRCheckpointWatermark = `-- name: GetMRRCheckpointWatermark :one
 SELECT merchant_id, dirty_from, checkpoint_through, projected_through_id,
        max_log_occurred_at, backfill_cursor, backfilled_at, updated_at
@@ -556,6 +578,11 @@ SELECT r.merchant_id, r.id, r.subscription_id, r.subscription_item_id, r.custome
 FROM billing.mrr_log r
 WHERE r.merchant_id = $1::uuid
   AND r.customer_id = ANY($2::uuid[])
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.subscriptions s
+      JOIN billing.psps t ON t.merchant_id = s.merchant_id AND t.id = s.psp_id AND NOT t.live
+      WHERE s.merchant_id = r.merchant_id AND s.id = r.subscription_id
+        AND EXISTS (SELECT 1 FROM billing.psps l WHERE l.merchant_id = s.merchant_id AND l.live))
 ORDER BY r.customer_id, r.occurred_at, r.id
 `
 
@@ -588,6 +615,8 @@ type ListCustomerMRRLogsRow struct {
 	RiskReason         *string
 }
 
+// A subscription on a test PSP of a merchant that has a live one projects
+// nothing (internal/shared/livemoney).
 func (q *Queries) ListCustomerMRRLogs(ctx context.Context, arg ListCustomerMRRLogsParams) ([]ListCustomerMRRLogsRow, error) {
 	rows, err := q.db.Query(ctx, listCustomerMRRLogs, arg.MerchantID, arg.CustomerIds)
 	if err != nil {

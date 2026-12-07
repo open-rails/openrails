@@ -33,6 +33,7 @@ sql:
       - "internal/migrate/postgres/0028_merchant_customer_account_mode.up.sql"
       - "internal/migrate/postgres/0029_subscription_change_reactivation.up.sql"
       - "internal/migrate/postgres/0030_retire_manual_tax_rates.up.sql"
+      - "internal/migrate/postgres/0031_test_psp_mrr_recompute.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

@@ -476,6 +476,11 @@ func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.Merchan
 		if err != nil {
 			return err
 		}
+		if row.Live {
+			if err := q.EnqueueTestPSPMRRRecompute(ctx, gen.EnqueueTestPSPMRRRecomputeParams{MerchantID: id.UUID(), PspID: row.ID}); err != nil {
+				return err
+			}
+		}
 		return q.EnsurePSPVault(ctx, gen.EnsurePSPVaultParams{MerchantID: id.UUID(), PspID: row.ID})
 	})
 	var pgErr *pgconn.PgError

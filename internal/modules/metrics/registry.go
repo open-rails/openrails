@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/shared/cadence"
+	"github.com/open-rails/openrails/internal/shared/livemoney"
 )
 
 // The registry is the single source of truth for the metrics vocabulary:
@@ -674,6 +675,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      `billing.payments p`,
 		TimeExpr:  `p.occurred_at`,
+		BaseWhere: `NOT ` + livemoney.Test("p.merchant_id", "p.psp_id"),
 		DimJoins:  paymentJoins(),
 		DimExprs:  paymentDimExprs(),
 		DimValues: map[string][]string{"kind": {"initial", "renewal", "unknown"}, "account": paymentAccounts},
@@ -682,7 +684,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      `billing.disputes d`,
 		TimeExpr:  `COALESCE(d.chargeback_at, d.disputed_at)`,
-		BaseWhere: `d.kind <> 'fraud_warning'`,
+		BaseWhere: `d.kind <> 'fraud_warning' AND NOT ` + livemoney.Test("d.merchant_id", "d.psp_id"),
 		DimJoins: map[string]string{
 			"kind": `LEFT JOIN billing.payments dp ON dp.merchant_id = d.merchant_id AND dp.id = d.payment_id
 				LEFT JOIN billing.invoices di ON di.merchant_id = dp.merchant_id AND di.id = dp.invoice_id`,
@@ -792,7 +794,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      `billing.wallet_grants cl`,
 		TimeExpr:  `cl.created_at`,
-		BaseWhere: `cl.paid_amount > 0`,
+		BaseWhere: `cl.paid_amount > 0 AND NOT ` + livemoney.TestGrant("cl.merchant_id", "cl.payment_id"),
 		DimExprs: map[string]string{
 			"currency":   `cl.paid_currency`,
 			"product_id": `COALESCE('prod_' || cl.product_id::text, '')`,
@@ -1137,7 +1139,8 @@ const monthSeconds = "2629800.0"
 
 // renewalsWhere admits a subscription adding MRR whose period ends after the
 // query's instant and whose MRR has not ended by it.
-const renewalsWhere = `s.deleted_at IS NULL AND sm.mrr > 0 AND s.current_period_ends_at > @as_of AND (sm.ends_at IS NULL OR sm.ends_at > @as_of)`
+var renewalsWhere = `s.deleted_at IS NULL AND sm.mrr > 0 AND s.current_period_ends_at > @as_of AND (sm.ends_at IS NULL OR sm.ends_at > @as_of)
+		AND NOT ` + livemoney.Test("s.merchant_id", "s.psp_id")
 
 // renewalNet is what a renewal item will charge as scheduled: none at or after
 // a scheduled subscription end or item removal, else a scheduled change's or
