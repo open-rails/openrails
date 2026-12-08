@@ -270,7 +270,7 @@ OpenRails tells customers about their billing. Each notice is a notification [ev
 
 OpenRails keeps no record of what it told.
 
-**On by default:** receipts (`one_off_purchase_completed`, `subscription_started`, `refund_completed`), payment problems (`payment_method_failed`, `payment_method_update_required`, `payment_authentication_required`), the cancellation confirmations (`subscription_canceled`; `subscription_ended` when the customer, staff or failed payments ended it, or when access ended; `invoice_collection_stopped`) and the price-change notice (`subscription_reprice_scheduled`). Every other notification type has an English message and is off. A declined checkout, the failure that ended a subscription and a refund the provider reports more than seven days late send none.
+**On by default:** receipts (`one_off_purchase_completed`, `subscription_started`, `refund_completed`), payment problems (`payment_method_failed`, `payment_method_update_required`, `payment_authentication_required`), the cancellation confirmations (`subscription_canceled`; `subscription_ended` when the customer, staff or failed payments ended it, or when access ended; `invoice_collection_stopped`), the annual renewal reminder (`subscription_renewal_upcoming` for annual-or-longer terms, 30 days ahead; shorter terms opt in via `events.subscription_renewal_upcoming`) and the price-change notice (`subscription_reprice_scheduled`). Every other notification type has an English message and is off. A declined checkout, the failure that ended a subscription and a refund the provider reports more than seven days late send none.
 
 Nothing is emailed about money on a test or sandbox PSP: a publishing destination receives such a notice marked `livemode: false`, as its PSP was when the fact was recorded, and decides. Nothing is told of a one-time fact while the merchant's provider writes are readonly (nor later, once they change), and nothing is emailed to a customer without an address. A customer is emailed at most ten messages an hour; more wait for the next hour, with a `messages.rate_limited` incident. A failed send is retried; a destination the sender refuses for good is not, and a message still waiting 48 hours after its fact is dropped.
 
@@ -278,7 +278,7 @@ Each notice is a `message.Message`: category `openrails.<event type>`, a title, 
 
 `from_email` is checked for syntax only and becomes the From of the deployment's mail account: set it to an address that account may send for (SPF, DKIM), and let only people trusted to send as it edit it. No message sets Reply-To, so replies go to the From address.
 
-**The `messages` document** turns types on or off. It sits beside the merchant document (`MerchantDocument.Messages`; in Vault, `<scope_prefix>/merchants/<merchant-id>/messages`):
+**The `messages` document** turns types on or off, configures reminder lead times (`lead_days` on `subscription_renewal_upcoming`, 1–60 days) and sets an optional merchant `default_locale` (BCP-47 tag; each notice carries the customer's observed checkout language, else `default_locale`, else `en`). It sits beside the merchant document (`MerchantDocument.Messages`; in Vault, `<scope_prefix>/merchants/<merchant-id>/messages`):
 
 ```yaml guide:messages
 messages:

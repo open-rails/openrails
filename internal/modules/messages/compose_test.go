@@ -137,6 +137,43 @@ func TestNotices(t *testing.T) {
 	if auto.Link != nil {
 		t.Error("an invoice charged automatically asks for no payment")
 	}
+	months12 := 12
+	upcoming := alpha(models.NotificationSubscriptionRenewalUpcoming, models.NotificationData{
+		Amount: amount(99_000_000), Currency: "USD", PeriodEndsAt: &from, ProductName: "Pro Annual",
+		BillingIntervalMonths: &months12, Reason: "annual",
+	})
+	requireText(t, upcoming, "Your subscription to Alpha renews soon",
+		"Your Pro Annual subscription will renew automatically on January 1, 2027 for 99.00 USD.",
+		"Plan: Pro Annual",
+		"Renewal amount: 99.00 USD",
+		"Renewal date: January 1, 2027",
+		"Billing interval: Yearly",
+		"Manage or cancel your subscription: https://alpha.example/billing")
+	if upcoming.Value("billing_interval_months") != "12" || upcoming.Value("billing_url") != "https://alpha.example/billing" || upcoming.Value("reason") != "annual" {
+		t.Errorf("upcoming renewal data fields: %+v", upcoming.Fields)
+	}
+}
+
+func TestComposeLocaleResolution(t *testing.T) {
+	at := time.Date(2026, 11, 23, 15, 4, 0, 0, time.UTC)
+	base := fact{EventType: string(models.NotificationSubscriptionRenewalUpcoming), OccurredAt: at, CustomerID: uuid.New(), Profile: alphaProfile}
+
+	if got := compose(base).Locale; got != "en" {
+		t.Fatalf("empty locale fell back to %q, want en", got)
+	}
+	f := base
+	f.DefaultLocale = "pt_br"
+	if got := compose(f).Locale; got != "pt-BR" {
+		t.Fatalf("merchant default locale = %q, want pt-BR", got)
+	}
+	f.Locale = "ja"
+	if got := compose(f).Locale; got != "ja" {
+		t.Fatalf("customer locale = %q, want ja", got)
+	}
+	f.Locale = "not a tag!!!"
+	if got := compose(f).Locale; got != "pt-BR" {
+		t.Fatalf("invalid customer locale fell back to %q, want pt-BR", got)
+	}
 }
 
 // sample is a fact of kind with every field its producers fill.
@@ -155,6 +192,9 @@ func sample(kind string) fact {
 		d.RefundedPaymentID = billing.PaymentID(uuid.MustParse("019a0000-0000-7000-8000-000000000004"))
 	case models.NotificationSubscriptionStarted, models.NotificationSubscriptionRenewed:
 		d.SubscriptionID, d.Amount, d.PeriodStartsAt, d.PeriodEndsAt = sub, amount(9_990_000), &at, &later
+	case models.NotificationSubscriptionRenewalUpcoming:
+		months := 12
+		d.SubscriptionID, d.Amount, d.PeriodEndsAt, d.BillingIntervalMonths, d.Reason = sub, amount(99_000_000), &later, &months, "annual"
 	case models.NotificationSubscriptionEnded:
 		d.SubscriptionID, d.Reason, d.EndedAt, d.AccessEnded = sub, "user_cancel", &at, true
 	case models.NotificationSubscriptionCanceled:

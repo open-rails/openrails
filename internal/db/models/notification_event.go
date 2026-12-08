@@ -77,6 +77,11 @@ const (
 	// Staff changed a subscription at the customer's request: its receipt
 	// (amount charged now, if any) and the plan and seats from effective_at.
 	NotificationSubscriptionChanged NotificationEventType = "subscription_changed"
+
+	// Advance notice that an active subscription will renew at period_ends_at
+	// (data.amount, currency, period_ends_at, billing_interval_months or
+	// billing_interval_hours, reason "annual" or "upcoming"). One per period.
+	NotificationSubscriptionRenewalUpcoming NotificationEventType = "subscription_renewal_upcoming"
 )
 
 // NotificationEvent is a customer billing fact written in the domain transaction.

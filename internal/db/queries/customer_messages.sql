@@ -29,3 +29,21 @@ ELSE COALESCE(
      JOIN billing.payment_methods m ON m.merchant_id = c.merchant_id AND m.id = c.default_payment_method_id
      WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_id)::uuid))
 END, '')::text AS card_last4;
+
+-- name: CustomerMessageLocale :one
+-- The customer's BCP-47 language tag as OpenRails observed it on checkout:
+-- from the fact's subscription's checkout session, else its invoice's, else
+-- the customer's most recent checkout session that recorded one. '' for none.
+SELECT COALESCE(
+    (SELECT cs.language FROM billing.subscriptions s
+     JOIN billing.checkout_sessions cs ON cs.merchant_id = s.merchant_id AND cs.id = s.checkout_session_id
+     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.narg(subscription_id)::uuid AND cs.language IS NOT NULL),
+    (SELECT cs.language FROM billing.checkout_sessions cs
+     WHERE cs.merchant_id = sqlc.arg(merchant_id)::uuid AND cs.invoice_id = sqlc.narg(invoice_id)::uuid AND cs.language IS NOT NULL
+     LIMIT 1),
+    (SELECT cs.language FROM billing.checkout_sessions cs
+     WHERE cs.merchant_id = sqlc.arg(merchant_id)::uuid AND cs.customer_id = sqlc.arg(customer_id)::uuid AND cs.language IS NOT NULL
+     ORDER BY cs.created_at DESC, cs.id DESC
+     LIMIT 1),
+    ''
+)::text AS locale;

@@ -3425,7 +3425,9 @@ pkg openrails/billing, type MerchantSettings struct, UsageBilling *UsageBillingS
 pkg openrails/billing, type MerchantStatus string
 pkg openrails/billing, type MessageEventSettings struct
 pkg openrails/billing, type MessageEventSettings struct, Enabled *bool `json:"enabled,omitempty"`
+pkg openrails/billing, type MessageEventSettings struct, LeadDays *int `json:"lead_days,omitempty" yaml:"lead_days,omitempty"`
 pkg openrails/billing, type MessageSettings struct
+pkg openrails/billing, type MessageSettings struct, DefaultLocale string `json:"default_locale,omitempty" yaml:"default_locale,omitempty"`
 pkg openrails/billing, type MessageSettings struct, Events map[string]MessageEventSettings `json:"events,omitempty"`
 pkg openrails/billing, type Meter struct
 pkg openrails/billing, type Meter struct, Aggregation catalog.Aggregation `json:"aggregation"`
@@ -3578,6 +3580,8 @@ pkg openrails/billing, type NotificationData struct, Amount *catalog.Decimal `js
 pkg openrails/billing, type NotificationData struct, AmountDue *catalog.Decimal `json:"amount_due,omitempty"`
 pkg openrails/billing, type NotificationData struct, AmountDueLine *catalog.Decimal `json:"amount_due_line,omitempty"`
 pkg openrails/billing, type NotificationData struct, AvailableAmount *catalog.Decimal `json:"available_amount,omitempty"`
+pkg openrails/billing, type NotificationData struct, BillingIntervalHours *int `json:"billing_interval_hours,omitempty"`
+pkg openrails/billing, type NotificationData struct, BillingIntervalMonths *int `json:"billing_interval_months,omitempty"`
 pkg openrails/billing, type NotificationData struct, CollectionMethod InvoiceCollectionMethod `json:"collection_method,omitempty"`
 pkg openrails/billing, type NotificationData struct, Currency catalog.Currency `json:"currency,omitempty"`
 pkg openrails/billing, type NotificationData struct, DeclineOutcome string `json:"decline_outcome,omitempty"`

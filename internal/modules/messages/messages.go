@@ -53,6 +53,7 @@ var defaults = map[models.NotificationEventType]bool{
 	models.NotificationSubscriptionRepriceScheduled:  true,
 
 	models.NotificationSubscriptionRenewed:             false,
+	models.NotificationSubscriptionRenewalUpcoming:     false,
 	models.NotificationSubscriptionEnded:               false,
 	models.NotificationPaymentMethodAutoUpdated:        false,
 	models.NotificationAccountDelinquent:               false,
@@ -106,6 +107,8 @@ func byDefault(eventType string, data models.NotificationData) bool {
 	switch {
 	case kind == models.NotificationSubscriptionEnded:
 		return slices.Contains(confirmedEndings, subscriptions.SubscriptionEndReason(data.Reason))
+	case kind == models.NotificationSubscriptionRenewalUpcoming:
+		return data.Reason == subscriptions.RenewalReminderReasonAnnual
 	case notice.IsPaymentIssue(eventType) && slices.Contains(checkoutSources, data.Source):
 		return false
 	case kind == models.NotificationPaymentMethodFailed && data.RecoveryAction == billing.NotificationRecoveryResubscribe:

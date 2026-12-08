@@ -115,6 +115,7 @@ const customerEventTypes = new Set([
   "subscription_changed",
   "subscription_ended",
   "subscription_plan_change_scheduled",
+  "subscription_renewal_upcoming",
   "subscription_renewed",
   "subscription_reprice_scheduled",
   "subscription_started",

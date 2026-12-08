@@ -46,6 +46,44 @@ func (q *Queries) CustomerMessageCard(ctx context.Context, arg CustomerMessageCa
 	return card_last4, err
 }
 
+const customerMessageLocale = `-- name: CustomerMessageLocale :one
+SELECT COALESCE(
+    (SELECT cs.language FROM billing.subscriptions s
+     JOIN billing.checkout_sessions cs ON cs.merchant_id = s.merchant_id AND cs.id = s.checkout_session_id
+     WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND cs.language IS NOT NULL),
+    (SELECT cs.language FROM billing.checkout_sessions cs
+     WHERE cs.merchant_id = $1::uuid AND cs.invoice_id = $3::uuid AND cs.language IS NOT NULL
+     LIMIT 1),
+    (SELECT cs.language FROM billing.checkout_sessions cs
+     WHERE cs.merchant_id = $1::uuid AND cs.customer_id = $4::uuid AND cs.language IS NOT NULL
+     ORDER BY cs.created_at DESC, cs.id DESC
+     LIMIT 1),
+    ''
+)::text AS locale
+`
+
+type CustomerMessageLocaleParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID *uuid.UUID
+	InvoiceID      *uuid.UUID
+	CustomerID     uuid.UUID
+}
+
+// The customer's BCP-47 language tag as OpenRails observed it on checkout:
+// from the fact's subscription's checkout session, else its invoice's, else
+// the customer's most recent checkout session that recorded one. ” for none.
+func (q *Queries) CustomerMessageLocale(ctx context.Context, arg CustomerMessageLocaleParams) (string, error) {
+	row := q.db.QueryRow(ctx, customerMessageLocale,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.InvoiceID,
+		arg.CustomerID,
+	)
+	var locale string
+	err := row.Scan(&locale)
+	return locale, err
+}
+
 const customerMessageOnTestPSP = `-- name: CustomerMessageOnTestPSP :one
 SELECT EXISTS (
     SELECT 1 FROM billing.psps p

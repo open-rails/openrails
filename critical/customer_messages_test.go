@@ -1173,6 +1173,205 @@ func TestCustomerMessageDelivery(t *testing.T) {
 	})
 }
 
+func TestRenewalReminderMessages(t *testing.T) {
+	t.Run("OR-J39-S95/annual-renewal-reminder-emits-once-with-structured-fields-and-locale", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a, provider := newPaymentWorld(t, func(w *world) {
+			w.deps.Email = mail
+			alphaProfile(w)
+			declareMessages(w, billing.MessageSettings{DefaultLocale: "es"})
+		})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "pro-annual", DisplayName: "Pro Annual", Entitlements: []string{"pro:annual"},
+		})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: product.ID, Key: "pro-annual-year", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(99_000_000), BillingIntervalMonths: ptr(12)},
+		})
+		require.NoError(t, err)
+		token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+		input := billing.CreateMyCheckoutSessionParams{
+			Lines:         []billing.LineParams{{PriceID: price.ID}},
+			ExpectedTotal: ptr(decUSD(99_000_000)),
+			Reusable:      ptr(true),
+			Payment:       &billing.PaymentParams{Token: token},
+		}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{
+			"Idempotency-Key": "annual-reminder-purchase",
+			"Accept-Language": "ja,en;q=0.8",
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		invoice := paidCheckoutInvoiceOf(t, a.alpha, raw)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
+		require.Len(t, invoice.Lines, 1)
+		require.NotNil(t, invoice.Lines[0].SubscriptionID)
+		sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
+		require.NoError(t, err)
+		require.NotNil(t, sub.CurrentPeriodEndsAt)
+		renewalAt := sub.CurrentPeriodEndsAt.UTC()
+
+		liveMoney(t, a.world)
+		fleet := startFleet(t, a.world)
+		sentAbout(t, a, mail, "subscription_started", "Your subscription to Alpha has started")
+
+		// 31 days before renewal: outside the default 30-day annual reminder window.
+		a.clock.advanceTo(renewalAt.Add(-31 * 24 * time.Hour))
+		require.False(t, runPass(t, fleet))
+		messageJobsSettled(t, a.world, -1)
+		require.Empty(t, ofCategory(mail.to(a.alice.Email), "subscription_renewal_upcoming"))
+
+		// 20 days before renewal: inside the 30-day annual reminder window.
+		a.clock.advanceTo(renewalAt.Add(-20 * 24 * time.Hour))
+		require.False(t, runPass(t, fleet))
+		reminder := sentAbout(t, a, mail, "subscription_renewal_upcoming", "Your subscription to Alpha renews soon")
+		day := renewalAt.Format("January 2, 2006")
+		same(t, "ja", reminder.Locale, "customer checkout locale takes precedence over merchant default")
+		require.NotNil(t, reminder.Link)
+		same(t, "Manage or cancel your subscription", reminder.Link.Label)
+		same(t, "https://alpha.example/billing", reminder.Link.URL)
+		same(t, []string{"product_name=Plan", "amount=Renewal amount", "period_ends_at=Renewal date", "billing_interval=Billing interval"}, shownFields(reminder))
+		for key, want := range map[string]string{
+			"product_name":            "Pro Annual",
+			"amount":                  "99.00 USD",
+			"currency":                "USD",
+			"period_ends_at":          day,
+			"billing_interval":        "Yearly",
+			"billing_interval_months": "12",
+			"billing_url":             "https://alpha.example/billing",
+			"reason":                  "annual",
+			"subscription_id":         sub.ID.String(),
+			"card_last4":              "4242",
+		} {
+			same(t, want, reminder.Value(key), key)
+		}
+
+		// Re-running the billing pass later in the same period deduplicates cleanly.
+		a.clock.advanceTo(renewalAt.Add(-10 * 24 * time.Hour))
+		require.False(t, runPass(t, fleet))
+		messageJobsSettled(t, a.world, -1)
+		require.Len(t, ofCategory(mail.to(a.alice.Email), "subscription_renewal_upcoming"), 1, "same period must never notify twice")
+		require.Len(t, scheduledNotices(t, a.alpha, "subscription_renewal_upcoming", sub.CustomerID), 1)
+	})
+
+	t.Run("OR-J39-S96/non-annual-and-canceled-subscriptions-skip-annual-reminders-and-opt-in-lead-time-honors-config", func(t *testing.T) {
+		t.Run("default-skips-monthly-and-canceled-annual", func(t *testing.T) {
+			mail := &alertMailbox{}
+			a, provider := newPaymentWorld(t, func(w *world) {
+				w.deps.Email = mail
+				alphaProfile(w)
+			})
+			monthlyProd, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+				Key: "monthly-plan", DisplayName: "Monthly Plan", Entitlements: []string{"plan:monthly"},
+			})
+			require.NoError(t, err)
+			monthlyPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+				ProductID: monthlyProd.ID, Key: "monthly-30d", Currency: "USD", Kind: "fixed",
+				FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(30 * 24), AccessDurationHours: ptr(30 * 24)},
+			})
+			require.NoError(t, err)
+			annualProd, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+				Key: "annual-plan", DisplayName: "Annual Plan", Entitlements: []string{"plan:annual"},
+			})
+			require.NoError(t, err)
+			annualPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+				ProductID: annualProd.ID, Key: "annual-12m", Currency: "USD", Kind: "fixed",
+				FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(99_000_000), BillingIntervalMonths: ptr(12)},
+			})
+			require.NoError(t, err)
+
+			buy := func(priceID billing.PriceID, amount catalog.Decimal, key string) *billing.Subscription {
+				token := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+				input := billing.CreateMyCheckoutSessionParams{
+					Lines:         []billing.LineParams{{PriceID: priceID}},
+					ExpectedTotal: ptr(amount),
+					Reusable:      ptr(true),
+					Payment:       &billing.PaymentParams{Token: token},
+				}
+				status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+				require.Equal(t, http.StatusCreated, status, string(raw))
+				inv := paidCheckoutInvoiceOf(t, a.alpha, raw)
+				require.NotNil(t, inv.Lines[0].SubscriptionID)
+				s, err := a.alpha.Subscriptions().Get(t.Context(), *inv.Lines[0].SubscriptionID)
+				require.NoError(t, err)
+				return s
+			}
+			monthlySub := buy(monthlyPrice.ID, decUSD(10_000_000), "buy-monthly-default")
+			annualSub := buy(annualPrice.ID, decUSD(99_000_000), "buy-annual-canceled")
+
+			// Cancel the annual subscription at period end so it will not renew.
+			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+annualSub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
+			require.Equal(t, http.StatusOK, status, string(raw))
+
+			liveMoney(t, a.world)
+			fleet := startFleet(t, a.world)
+
+			// 5 days before monthly renewal: monthly reminders are off by default.
+			a.clock.advanceTo(monthlySub.CurrentPeriodEndsAt.UTC().Add(-5 * 24 * time.Hour))
+			require.False(t, runPass(t, fleet))
+			messageJobsSettled(t, a.world, -1)
+			require.Empty(t, ofCategory(mail.to(a.alice.Email), "subscription_renewal_upcoming"))
+
+			// 20 days before canceled annual period end: canceled subscription must not remind.
+			a.clock.advanceTo(annualSub.CurrentPeriodEndsAt.UTC().Add(-20 * 24 * time.Hour))
+			require.False(t, runPass(t, fleet))
+			messageJobsSettled(t, a.world, -1)
+			require.Empty(t, ofCategory(mail.to(a.alice.Email), "subscription_renewal_upcoming"))
+			require.Empty(t, scheduledNotices(t, a.alpha, "subscription_renewal_upcoming", monthlySub.CustomerID))
+		})
+
+		t.Run("opt-in-monthly-emits-at-configured-lead-time-with-default-locale", func(t *testing.T) {
+			mail := &alertMailbox{}
+			on := true
+			leadDays := 10
+			a, _, sub := purchasedMembershipWith(t, 30*24, func(w *world) {
+				w.deps.Email = mail
+				alphaProfile(w)
+				declareMessages(w, billing.MessageSettings{
+					DefaultLocale: "fr",
+					Events: map[string]billing.MessageEventSettings{
+						"subscription_renewal_upcoming": {Enabled: &on, LeadDays: &leadDays},
+					},
+				})
+			})
+			renewalAt := sub.CurrentPeriodEndsAt.UTC()
+			liveMoney(t, a.world)
+			fleet := startFleet(t, a.world)
+			sentAbout(t, a, mail, "subscription_started", "Your subscription to Alpha has started")
+
+			// 12 days before renewal: outside configured 10-day lead window.
+			a.clock.advanceTo(renewalAt.Add(-12 * 24 * time.Hour))
+			require.False(t, runPass(t, fleet))
+			messageJobsSettled(t, a.world, -1)
+			require.Empty(t, ofCategory(mail.to(a.alice.Email), "subscription_renewal_upcoming"))
+
+			// 9 days before renewal: inside configured 10-day lead window.
+			a.clock.advanceTo(renewalAt.Add(-9 * 24 * time.Hour))
+			require.False(t, runPass(t, fleet))
+			reminder := sentAbout(t, a, mail, "subscription_renewal_upcoming", "Your subscription to Alpha renews soon")
+			same(t, "fr", reminder.Locale, "merchant default_locale applies when customer has no checkout language")
+			for key, want := range map[string]string{
+				"product_name":           "Membership",
+				"amount":                 "10.00 USD",
+				"currency":               "USD",
+				"period_ends_at":         renewalAt.Format("January 2, 2006"),
+				"billing_interval":       "Every 30 days",
+				"billing_interval_hours": "720",
+				"reason":                 "upcoming",
+				"subscription_id":        sub.ID.String(),
+			} {
+				same(t, want, reminder.Value(key), key)
+			}
+
+			// Re-running inside the same period emits no second reminder.
+			a.clock.advanceTo(renewalAt.Add(-5 * 24 * time.Hour))
+			require.False(t, runPass(t, fleet))
+			messageJobsSettled(t, a.world, -1)
+			require.Len(t, ofCategory(mail.to(a.alice.Email), "subscription_renewal_upcoming"), 1)
+		})
+	})
+}
+
 // declareMessages gives alpha the messages document s.
 func declareMessages(w *world, s billing.MessageSettings) {
 	declaration := cfgMerchant(w.cfg, "alpha")

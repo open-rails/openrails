@@ -474,11 +474,15 @@ limits:
       kind: ""
 # Messages is the merchant's messages document: which event types send its customers a message.
 messages:
+  # DefaultLocale is the merchant's default BCP-47 language tag (for example "en", "es", "ja", or "pt-BR") carried on customer notices when no customer locale is known.
+  default_locale: ""
   # Events are the settings of each event type, by event type.
   events:
     <key>:
       # Enabled sends the event type's message; nil keeps its default.
       enabled: false
+      # LeadDays is how many days before the scheduled event a reminder is sent (valid for subscription_renewal_upcoming, between 1 and 60; nil keeps the default lead time).
+      lead_days: 0
 # Notifications are the merchant's notice endpoints: User Intelligence's producer routes in the merchant's own applications, where its customers' notices are published over HTTP, in every mode, by the customer's issuer.
 notifications:
   # URL is the default endpoint, where the receiving host mounts its inbox handler: https, or http on a loopback host.
