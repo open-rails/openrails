@@ -61,8 +61,10 @@ func TestDedupedEventsUsesCTEAndLookupIndex(t *testing.T) {
 	require.Contains(t, q, "FROM {database}.usage_events_by_id")
 	require.Contains(t, q, "WHERE "+where+" AND ingested_at < "+timeLiteral(from))
 	require.Contains(t, q, "AND (merchant_id, event_id) IN (SELECT merchant_id, event_id FROM tail)")
-	require.Contains(t, q, "AND (merchant_id, customer_id, event_id) IN (SELECT merchant_id, customer_id, event_id FROM tail)")
-	// The tail scan must appear only once (in the CTE), not duplicated in NOT IN.
+	require.NotContains(t, q, "(merchant_id, customer_id, event_id) IN (SELECT merchant_id, customer_id, event_id FROM tail)")
+	// The tail CTE must be referenced only twice (outer SELECT and primary-key
+	// lookup in usage_events_by_id), and its raw scan must appear only once.
+	require.Equal(t, 2, strings.Count(q, "FROM tail"))
 	require.Equal(t, 1, strings.Count(q, "ingested_at >= "+timeLiteral(from)))
 	require.Equal(t, 1, strings.Count(q, "ingested_at < "+timeLiteral(to)))
 
@@ -215,4 +217,54 @@ func TestBaselineCreatesViewTailTablesAndViews(t *testing.T) {
 	require.Contains(t, joined, "WHERE outcome != 'refused' AND erased = 0")
 	require.Contains(t, joined, "CREATE TABLE IF NOT EXISTS {database}.limit_usage_tail")
 	require.Contains(t, joined, "CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.limit_usage_tail_mv TO {database}.limit_usage_tail")
+}
+
+func TestMigration0002HardensTailTablesTTLAndSkipIndexes(t *testing.T) {
+	migrations, err := Migrations()
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(migrations), 2)
+	m := migrations[1]
+	require.Equal(t, uint32(2), m.Version)
+	require.Equal(t, "0002_usage_indexes_and_ttl.sql", m.Name)
+
+	joined := strings.Join(m.Statements, "\n;\n")
+	require.Contains(t, joined, "ALTER TABLE {database}.raw_usage_events MODIFY SETTING ttl_only_drop_parts = 1")
+
+	// Each tail MV must be dropped before its target table, and the target
+	// table recreated with UTC daily partitioning and ttl_only_drop_parts = 1,
+	// backfilled for unrolled windows, and then its MV recreated.
+	for _, base := range []string{"usage_periods_tail", "limit_usage_tail"} {
+		idxDropMV, idxDropTbl, idxCreateTbl, idxBackfill, idxCreateMV := -1, -1, -1, -1, -1
+		for i, stmt := range m.Statements {
+			switch {
+			case stmt == "DROP VIEW IF EXISTS {database}."+base+"_mv SYNC":
+				idxDropMV = i
+			case stmt == "DROP TABLE IF EXISTS {database}."+base+" SYNC":
+				idxDropTbl = i
+			case strings.HasPrefix(stmt, "CREATE TABLE IF NOT EXISTS {database}."+base+" "):
+				idxCreateTbl = i
+				require.Contains(t, stmt, "PARTITION BY toDate(toDateTime(toUInt64(ingest_window) * 60, 'UTC'))")
+				require.Contains(t, stmt, "ttl_only_drop_parts = 1")
+			case strings.HasPrefix(stmt, "INSERT INTO {database}."+base+"\n"):
+				idxBackfill = i
+				require.Contains(t, stmt, "WHERE outcome != 'refused'")
+				require.Contains(t, stmt, "AND erased = 0")
+				require.Contains(t, stmt, "max(rolled_through)")
+			case strings.HasPrefix(stmt, "CREATE MATERIALIZED VIEW IF NOT EXISTS {database}."+base+"_mv TO {database}."+base):
+				idxCreateMV = i
+			}
+		}
+		require.GreaterOrEqual(t, idxDropMV, 0, base)
+		require.Greater(t, idxDropTbl, idxDropMV, base)
+		require.Greater(t, idxCreateTbl, idxDropTbl, base)
+		require.Greater(t, idxBackfill, idxCreateTbl, base)
+		require.Greater(t, idxCreateMV, idxBackfill, base)
+	}
+
+	require.Contains(t, joined, "ALTER TABLE {database}.usage_events ADD INDEX IF NOT EXISTS by_occurred occurred_at TYPE minmax GRANULARITY 1")
+	require.Contains(t, joined, "ALTER TABLE {database}.usage_events ADD INDEX IF NOT EXISTS by_event_type event_type TYPE set(1000) GRANULARITY 1")
+	require.Contains(t, joined, "ALTER TABLE {database}.usage_history ADD INDEX IF NOT EXISTS by_bucket bucket_at TYPE minmax GRANULARITY 1")
+	require.Contains(t, joined, "ALTER TABLE {database}.usage_history ADD INDEX IF NOT EXISTS by_event_type event_type TYPE set(1000) GRANULARITY 1")
+	require.Contains(t, joined, "ALTER TABLE {database}.raw_usage_events ADD INDEX IF NOT EXISTS by_customer_id customer_id TYPE bloom_filter(0.01) GRANULARITY 4")
+	require.Contains(t, joined, "ALTER TABLE {database}.raw_usage_events ADD INDEX IF NOT EXISTS by_customer_key customer_key TYPE bloom_filter(0.01) GRANULARITY 4")
 }

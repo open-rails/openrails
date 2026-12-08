@@ -333,8 +333,24 @@ func TestBuildMeterQuerySQLIncludesUnratedRawUsageWithAntiJoin(t *testing.T) {
 	require.Contains(t, sql, "FROM {database}.usage_events FINAL WHERE")
 	require.Contains(t, sql, "UNION ALL")
 	require.Contains(t, sql, "FROM {database}.raw_usage_events FINAL WHERE")
+	require.Contains(t, sql, "AND erased = 0")
 	require.Contains(t, sql, "ifNull(toString(customer_id), '"+cust.String()+"') AS c_str")
-	require.Contains(t, sql, "event_id NOT IN (SELECT event_id FROM {database}.usage_events_by_id WHERE merchant_id = "+mid+" AND customer_id = "+uuidLiteral(uuid.UUID(cust))+" AND event_id IN (SELECT event_id FROM raw_tail))")
+	require.Contains(t, sql, "event_id NOT IN (SELECT event_id FROM {database}.usage_events_by_id WHERE merchant_id = "+mid+" AND event_id IN (SELECT event_id FROM raw_tail))")
 	require.Contains(t, sql, "(customer_id = "+uuidLiteral(uuid.UUID(cust))+" OR (isNull(customer_id) AND customer_key = 'acme-1'))")
 	require.Contains(t, sql, "ORDER BY event_id, ingested_at ASC LIMIT 1 BY event_id")
+
+	// Count aggregation has no JSON property predicate, so erased = 0 on
+	// raw_usage_events is essential to keep erased unrated events from inflating
+	// counts.
+	countSQL, err := buildMeterQuerySQL(mid, MeterQuerySpec{
+		EventType:   "tokens",
+		Aggregation: catalog.AggregationCount,
+		From:        from,
+		To:          to,
+		Limit:       10,
+	})
+	require.NoError(t, err)
+	_, rawPart, found := strings.Cut(countSQL, "FROM {database}.raw_usage_events FINAL WHERE ")
+	require.True(t, found)
+	require.Contains(t, rawPart, "AND erased = 0")
 }
