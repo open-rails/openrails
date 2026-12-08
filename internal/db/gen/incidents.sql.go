@@ -496,6 +496,97 @@ func (q *Queries) DismissIncidentItem(ctx context.Context, arg DismissIncidentIt
 	return items, nil
 }
 
+const downgradeBackgroundOrphans = `-- name: DowngradeBackgroundOrphans :many
+UPDATE billing.incidents n
+SET severity = 'low', needs_person = false, updated_at = now()
+FROM (
+    SELECT f.id, f.severity, f.needs_person
+    FROM billing.incidents f
+    WHERE f.id = ANY($1::uuid[])
+      AND f.merchant_id = $2::uuid
+      AND f.type = 'orphan.unplaced'
+      AND f.state = 'open'
+      AND left(f.subject, 18) = 'customer.unlinked:'
+      AND (f.severity <> 'low' OR f.needs_person)
+      AND EXISTS (
+          SELECT 1 FROM billing.incident_items r
+          WHERE r.incident_id = f.id AND r.cleared_at IS NULL
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.incident_items r
+          WHERE r.incident_id = f.id AND r.cleared_at IS NULL
+            AND (COALESCE(r.body->>'orphan', '') <> 'transaction' OR r.body ? 'placement_error')
+      )
+) o
+WHERE n.id = o.id
+RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.expires_at, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.import_id, n.created_at, n.updated_at, o.severity AS previous_severity, o.needs_person AS previous_needs_person
+`
+
+type DowngradeBackgroundOrphansParams struct {
+	Ids        []uuid.UUID
+	MerchantID uuid.UUID
+}
+
+type DowngradeBackgroundOrphansRow struct {
+	BillingIncident     BillingIncident
+	PreviousSeverity    string
+	PreviousNeedsPerson bool
+}
+
+// Reclassifies locked open customer.unlinked orphan.unplaced incidents that
+// hold only kept transaction items (no live subscription, price, event, or
+// placement_error) to low severity and needs_person = false. Returns each
+// row with its prior severity and needs_person so callers can update notices.
+func (q *Queries) DowngradeBackgroundOrphans(ctx context.Context, arg DowngradeBackgroundOrphansParams) ([]DowngradeBackgroundOrphansRow, error) {
+	rows, err := q.db.Query(ctx, downgradeBackgroundOrphans, arg.Ids, arg.MerchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DowngradeBackgroundOrphansRow
+	for rows.Next() {
+		var i DowngradeBackgroundOrphansRow
+		if err := rows.Scan(
+			&i.BillingIncident.ID,
+			&i.BillingIncident.MerchantID,
+			&i.BillingIncident.Type,
+			&i.BillingIncident.Rail,
+			&i.BillingIncident.PspID,
+			&i.BillingIncident.Subject,
+			&i.BillingIncident.Severity,
+			&i.BillingIncident.State,
+			&i.BillingIncident.NeedsPerson,
+			&i.BillingIncident.Episode,
+			&i.BillingIncident.Action,
+			&i.BillingIncident.Evidence,
+			&i.BillingIncident.ItemsDropped,
+			&i.BillingIncident.OpenedAt,
+			&i.BillingIncident.LastSeenAt,
+			&i.BillingIncident.ResolvedAt,
+			&i.BillingIncident.ResolvedBy,
+			&i.BillingIncident.Reason,
+			&i.BillingIncident.ExpiresAt,
+			&i.BillingIncident.AcknowledgedAt,
+			&i.BillingIncident.AcknowledgedBy,
+			&i.BillingIncident.SnoozedUntil,
+			&i.BillingIncident.SnoozedBy,
+			&i.BillingIncident.LastSeenRun,
+			&i.BillingIncident.ImportID,
+			&i.BillingIncident.CreatedAt,
+			&i.BillingIncident.UpdatedAt,
+			&i.PreviousSeverity,
+			&i.PreviousNeedsPerson,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getIncident = `-- name: GetIncident :one
 SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, import_id, created_at, updated_at FROM billing.incidents
 WHERE id = $1::uuid AND merchant_id IS NOT DISTINCT FROM $2::uuid
