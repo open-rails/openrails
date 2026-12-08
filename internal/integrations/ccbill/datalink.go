@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,6 +48,7 @@ const (
 	defaultDataLinkBaseURL       = "https://datalink.ccbill.com"
 	maxDataLinkResponseBytes     = 256 << 20
 	maxDataLinkErrorSnippetBytes = 64 << 10
+	maxDataLinkRetryAfter        = 30 * time.Second
 )
 
 type CCBillRecord struct {
@@ -220,7 +224,7 @@ func (c *DataLinkClient) streamDataLink(ctx context.Context, extra url.Values, p
 			if tries == maxRetries {
 				return fmt.Errorf("failed after %d retries: %w: %w", maxRetries, transient.ErrUnavailable, err)
 			}
-			if err := sleepWithContext(ctx, time.Duration(tries)*time.Second); err != nil {
+			if err := sleepWithContext(ctx, dataLinkRetryDelay(tries, nil, c.now())); err != nil {
 				return err
 			}
 			continue
@@ -248,8 +252,9 @@ func (c *DataLinkClient) streamDataLink(ctx context.Context, extra url.Values, p
 			resp.Body.Close()
 			return fmt.Errorf("failed after %d retries, last status: %d: %w", maxRetries, resp.StatusCode, transient.ErrUnavailable)
 		}
+		delay := dataLinkRetryDelay(tries, resp, c.now())
 		resp.Body.Close()
-		if err := sleepWithContext(ctx, time.Duration(tries)*time.Second); err != nil {
+		if err := sleepWithContext(ctx, delay); err != nil {
 			return err
 		}
 	}
@@ -421,6 +426,44 @@ func activeMemberDate(raw string) (*time.Time, error) {
 	}
 	at, err := ParseTime(raw)
 	return &at, err
+}
+
+func dataLinkRetryDelay(tries int, resp *http.Response, now time.Time) time.Duration {
+	if resp != nil && resp.StatusCode == http.StatusTooManyRequests {
+		if wait := parseDataLinkRetryAfter(resp.Header.Get("Retry-After"), now); wait > 0 {
+			return min(wait, maxDataLinkRetryAfter)
+		}
+	}
+	base := time.Duration(max(tries, 1)) * time.Second
+	half := base / 2
+	return half + time.Duration(rand.Int64N(int64(half)+1)) // #nosec G404 -- retry jitter, not a secret
+}
+
+func parseDataLinkRetryAfter(raw string, now time.Time) time.Duration {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		maxSecs := int64(maxDataLinkRetryAfter / time.Second)
+		if secs >= maxSecs {
+			return maxDataLinkRetryAfter
+		}
+		return time.Duration(secs) * time.Second
+	} else if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(v, "-") {
+		return maxDataLinkRetryAfter
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		d := at.Sub(now)
+		if d <= 0 {
+			return 0
+		}
+		return min(d, maxDataLinkRetryAfter)
+	}
+	return 0
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

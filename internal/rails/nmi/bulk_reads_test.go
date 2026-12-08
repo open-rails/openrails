@@ -1592,3 +1592,42 @@ func TestBatchXMLSyntaxErrorIsolatesSingleCorruptSchedule(t *testing.T) {
 		require.Equal(t, int32(2), calls.Load(), "must abort immediately on mid-bisection 503 instead of masking outage as per-schedule failures")
 	})
 }
+
+func TestScanRemoteSubscriptionsUsesBulkListTimeout(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+	gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+	vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+	sched := gateway.AddSchedule(nmimock.Schedule{
+		Vault:       vault,
+		Plan:        "monthly",
+		Amount:      "10.00",
+		Days:        30,
+		Created:     now.Add(-24 * time.Hour),
+		NextBilling: now.Add(29 * 24 * time.Hour),
+	})
+
+	var mu sync.Mutex
+	var remaining []time.Duration
+	gateway.Intercept(func(r *http.Request) bool {
+		return r.URL.Path == "/api/v5/subscriptions"
+	}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+		dl, ok := r.Context().Deadline()
+		require.True(t, ok, "subscription roster scan must carry a per-request deadline")
+		mu.Lock()
+		remaining = append(remaining, time.Until(dl))
+		mu.Unlock()
+		return serve(), nil
+	})
+
+	client := newMockNMIClient(t, gateway)
+	matches, err := scanRemoteSubscriptions(t.Context(), client, vault, "monthly")
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+	require.Equal(t, sched, matches[0].ID)
+	require.NotEmpty(t, remaining)
+	for _, d := range remaining {
+		require.Greater(t, d, 50*time.Second, "scanRemoteSubscriptions must pass nmi.Bulk(ctx) so full-roster paging gets the 60s bulk list timeout instead of 10s")
+		require.LessOrEqual(t, d, 61*time.Second)
+	}
+}

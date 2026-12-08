@@ -251,6 +251,8 @@ func (m *Mock) Events() []Event {
 	return append([]Event(nil), m.events...)
 }
 
+var webhookHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
 // deliver posts payload to the webhook endpoint with a Stripe-Signature
 // header. Its timestamp is the wall clock, which the receiver checks.
 func (m *Mock) deliver(ctx context.Context, payload []byte) error {
@@ -269,7 +271,7 @@ func (m *Mock) deliver(ctx context.Context, payload []byte) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Stripe-Signature", "t="+ts+",v1="+hex.EncodeToString(mac.Sum(nil)))
-	res, err := http.DefaultClient.Do(req)
+	res, err := webhookHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}

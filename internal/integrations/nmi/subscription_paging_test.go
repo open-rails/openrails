@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -79,15 +81,47 @@ func TestListSubscriptionsPageDefaultsAndCapsPerPageAt50(t *testing.T) {
 }
 
 func TestV5ListTimeoutUsesBulkBoundForBulkAndKeepsSingleReadFast(t *testing.T) {
+	if nmiBulkListTimeout != 60*time.Second {
+		t.Fatalf("nmiBulkListTimeout = %s, want 60s", nmiBulkListTimeout)
+	}
+	if nmiClientBackstopTimeout <= nmiBulkListTimeout || nmiClientBackstopTimeout <= nmiQueryTimeout {
+		t.Fatalf("nmiClientBackstopTimeout (%s) must be strictly greater than nmiBulkListTimeout (%s) and nmiQueryTimeout (%s)",
+			nmiClientBackstopTimeout, nmiBulkListTimeout, nmiQueryTimeout)
+	}
+
+	// Verify production client construction sets backstop > bulk/query timeouts
+	// and configures an explicit DialContext on its custom http.Transport.
+	realClient, err := newClient(slog.New(slog.DiscardHandler), "gateway", &config.NMIProviderSettings{
+		SecurityKey: "test-key",
+		Environment: config.EnvironmentTest,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if realClient.httpClient.Timeout != nmiClientBackstopTimeout {
+		t.Fatalf("httpClient.Timeout = %s, want %s", realClient.httpClient.Timeout, nmiClientBackstopTimeout)
+	}
+	tr, ok := realClient.httpClient.Transport.(*http.Transport)
+	if !ok || tr.DialContext == nil || !tr.ForceAttemptHTTP2 {
+		t.Fatalf("httpClient.Transport must be *http.Transport with explicit DialContext and ForceAttemptHTTP2=true")
+	}
+
+	bare := &NMIClient{}
+	bare.UseTransport(tr)
+	if bare.httpClient.Timeout != nmiClientBackstopTimeout {
+		t.Fatalf("UseTransport httpClient.Timeout = %s, want %s", bare.httpClient.Timeout, nmiClientBackstopTimeout)
+	}
+
 	at := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 	gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return at }})
+	gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
 	ids := seedMockSchedules(gateway, 5, at)
 	client := testBulkClient(t, gateway)
 
 	var mu sync.Mutex
 	var got []time.Duration
 	gateway.Intercept(func(r *http.Request) bool {
-		return strings.HasPrefix(r.URL.Path, "/api/v5/subscriptions")
+		return strings.HasPrefix(r.URL.Path, "/api/v5/subscriptions") || r.URL.Path == "/api/v5/plans"
 	}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
 		dl, ok := r.Context().Deadline()
 		if !ok {
@@ -107,7 +141,7 @@ func TestV5ListTimeoutUsesBulkBoundForBulkAndKeepsSingleReadFast(t *testing.T) {
 	if _, err := client.ListSubscriptionsPage(t.Context(), "", DefaultV5SubscriptionPageLimit); err != nil {
 		t.Fatal(err)
 	}
-	// 2: bulk list read gets nmiBulkListTimeout (15s).
+	// 2: bulk list read gets nmiBulkListTimeout (60s).
 	if _, err := client.ListSubscriptionsPage(Bulk(t.Context()), "", DefaultV5SubscriptionPageLimit); err != nil {
 		t.Fatal(err)
 	}
@@ -117,9 +151,17 @@ func TestV5ListTimeoutUsesBulkBoundForBulkAndKeepsSingleReadFast(t *testing.T) {
 	if _, err := client.ListSubscriptionsPage(shortCtx, "", DefaultV5SubscriptionPageLimit); err != nil {
 		t.Fatal(err)
 	}
+	// 4: non-bulk ListRecurringPlans uses nmiReadTimeout (10s).
+	if _, err := client.ListRecurringPlans(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// 5: bulk ListRecurringPlans uses nmiBulkListTimeout (60s).
+	if _, err := client.ListRecurringPlans(Bulk(t.Context())); err != nil {
+		t.Fatal(err)
+	}
 
-	if len(got) != 4 {
-		t.Fatalf("observed %d requests, want 4", len(got))
+	if len(got) != 6 {
+		t.Fatalf("observed %d requests, want 6", len(got))
 	}
 	if got[0] < 8*time.Second || got[0] > 11*time.Second {
 		t.Fatalf("single-item bulk GetSubscription timeout = %s, want ~%s", got[0], nmiReadTimeout)
@@ -127,11 +169,17 @@ func TestV5ListTimeoutUsesBulkBoundForBulkAndKeepsSingleReadFast(t *testing.T) {
 	if got[1] < 8*time.Second || got[1] > 11*time.Second {
 		t.Fatalf("non-bulk ListSubscriptionsPage timeout = %s, want ~%s", got[1], nmiReadTimeout)
 	}
-	if got[2] < 13*time.Second || got[2] > 16*time.Second {
+	if got[2] < 58*time.Second || got[2] > 61*time.Second {
 		t.Fatalf("bulk ListSubscriptionsPage timeout = %s, want ~%s", got[2], nmiBulkListTimeout)
 	}
 	if got[3] > 5*time.Second {
 		t.Fatalf("shorter caller deadline was not respected: remaining %s", got[3])
+	}
+	if got[4] < 8*time.Second || got[4] > 11*time.Second {
+		t.Fatalf("non-bulk ListRecurringPlans timeout = %s, want ~%s", got[4], nmiReadTimeout)
+	}
+	if got[5] < 58*time.Second || got[5] > 61*time.Second {
+		t.Fatalf("bulk ListRecurringPlans timeout = %s, want ~%s", got[5], nmiBulkListTimeout)
 	}
 }
 

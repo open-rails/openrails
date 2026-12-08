@@ -74,6 +74,7 @@ type viewPending struct {
 	versions priceVersions
 	running  bool
 	closed   bool
+	stop     chan struct{}
 	// refreshing are the merchants and currencies being read again.
 	refreshing map[pendingKey]bool
 	// fetching coalesces concurrent foreground cold reads per account.
@@ -118,6 +119,7 @@ func newViewPending(root *Service) *viewPending {
 		reading:    map[pendingKey]int{},
 		adds:       map[pendingKey][]pendingAdd{},
 		versions:   priceVersions{},
+		stop:       make(chan struct{}),
 		refreshing: map[pendingKey]bool{},
 		fetching:   map[pendingKey]chan struct{}{},
 		postedGen:  map[pendingKey]uint64{},
@@ -531,11 +533,20 @@ func (vp *viewPending) start() {
 
 // run reads again, each viewPendingRefresh, the accounts views used since
 // their last read, each merchant and currency apart from the others, and
-// forgets those idle; it ends when none is left.
+// forgets those idle; it ends when none is left or CloseViews signals stop.
 func (vp *viewPending) run() {
 	slots := make(chan struct{}, viewPendingReads)
+	timer := time.NewTimer(viewPendingRefresh)
+	defer timer.Stop()
 	for {
-		time.Sleep(viewPendingRefresh)
+		select {
+		case <-vp.stop:
+			vp.mu.Lock()
+			vp.running = false
+			vp.mu.Unlock()
+			return
+		case <-timer.C:
+		}
 		due := map[pendingKey][]uuid.UUID{}
 		now := vp.clockNow()
 		vp.mu.Lock()
@@ -567,6 +578,7 @@ func (vp *viewPending) run() {
 				vp.mu.Unlock()
 			}()
 		}
+		timer.Reset(viewPendingRefresh)
 	}
 }
 
@@ -615,7 +627,12 @@ func (vp *viewPending) refresh(merchantID uuid.UUID, currency string, customers 
 func (s *Service) CloseViews() {
 	if vp := s.views; vp != nil {
 		vp.mu.Lock()
-		vp.closed = true
+		if !vp.closed {
+			vp.closed = true
+			if vp.stop != nil {
+				close(vp.stop)
+			}
+		}
 		vp.mu.Unlock()
 	}
 }
