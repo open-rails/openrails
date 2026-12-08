@@ -68,7 +68,7 @@ func cardVault(t *testing.T, a *authorityWorld, card billing.PaymentMethodID) (s
 	var kind string
 	var named, bound *uuid.UUID
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT c.kind, m.psp_id, c.psp_id FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" m JOIN "+
-		pgx.Identifier{a.schema, "card_vaults"}.Sanitize()+" c ON c.merchant_id = m.merchant_id AND c.id = m.custodian_id WHERE m.merchant_id = $1 AND m.id = $2",
+		pgx.Identifier{a.schema, "card_vaults"}.Sanitize()+" c ON c.merchant_id = m.merchant_id AND c.id = m.card_vault_id WHERE m.merchant_id = $1 AND m.id = $2",
 		a.alpha.MerchantID().UUID(), card.UUID()).Scan(&kind, &named, &bound))
 	return kind, named, bound
 }

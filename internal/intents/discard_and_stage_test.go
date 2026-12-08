@@ -66,7 +66,7 @@ func TestDiscardableSemantics(t *testing.T) {
 	// Interactive checkout direct charge types are refused; unsubmitted staged
 	// charges (subscription_collection, invoice_collection, manual_rebill) ARE
 	// discardable while held (no active payment_collections lock).
-	for _, typ := range []string{"nmi_sale", "initial_membership"} {
+	for _, typ := range []string{"card_sale", "initial_membership"} {
 		row := pending
 		row.IntentType = typ
 		require.False(t, Discardable(row), "interactive charge type %s must not be discardable", typ)
@@ -149,7 +149,7 @@ func actionScanValues(a gen.BillingAction) []any {
 		a.PaymentMethodID, a.CustomerID, a.InvoiceID, a.Amount, a.Currency,
 		a.Payload, a.IdempotencyKey, a.Status, a.Attempts, a.NextAttemptAt, a.LeaseExpiresAt,
 		a.Origin, a.OriginReason, a.Actor, a.LastFailureReason, a.ExpiresAt, a.ResultEvidence,
-		a.CreatedAt, a.ExecutedAt, a.UpdatedAt, a.PspID, a.CustodianID, a.Subject, a.Credential,
+		a.CreatedAt, a.ExecutedAt, a.UpdatedAt, a.PspID, a.CardVaultID, a.Subject, a.Credential,
 		a.DestructiveActionID, a.SentAttempt, a.ApprovedAt, a.ApprovedBy, a.ApprovalReason,
 		a.CanceledAt, a.CanceledBy, a.CancelReason, a.AdmittedAt, a.BlockedBy,
 		a.ClaimToken, a.Irreversible, a.Category,
@@ -388,7 +388,7 @@ func (t *fakeActionTx) QueryRow(_ context.Context, sql string, args ...any) pgx.
 			LastFailureReason: args[18].(*string),
 			ExpiresAt:         args[21].(*time.Time),
 			PspID:             args[22].(*uuid.UUID),
-			CustodianID:       args[23].(*uuid.UUID),
+			CardVaultID:       args[23].(*uuid.UUID),
 			BlockedBy:         args[25].(*uuid.UUID),
 			CreatedAt:         now,
 			UpdatedAt:         now,

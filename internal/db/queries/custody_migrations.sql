@@ -36,6 +36,6 @@ WHERE ri.merchant_id = sqlc.arg(merchant_id)::uuid
 -- The instrument a custodian token addresses.
 SELECT * FROM billing.payment_methods
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND custodian_id = sqlc.arg(custodian_id)::uuid
+  AND card_vault_id = sqlc.arg(card_vault_id)::uuid
   AND rail_method_ref = sqlc.arg(rail_method_ref)::text
 LIMIT 1;

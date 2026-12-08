@@ -128,7 +128,7 @@ func (m *dedupMark) params() gen.MarkWebhookEventCompletedParams {
 	return gen.MarkWebhookEventCompletedParams{
 		MerchantID:  m.merchantID.UUID(),
 		PspID:       m.pspID,
-		CustodianID: m.custodianID,
+		CardVaultID: m.custodianID,
 		Op:          m.op,
 		EventID:     m.eventID,
 	}
@@ -164,7 +164,7 @@ func (s *DeduplicationService) markCompleted(ctx context.Context, m *dedupMark) 
 		done, qerr = gen.New(tx).WebhookEventCompleted(ctx, gen.WebhookEventCompletedParams{
 			MerchantID:  m.merchantID.UUID(),
 			PspID:       m.pspID,
-			CustodianID: m.custodianID,
+			CardVaultID: m.custodianID,
 			Op:          m.op,
 			EventID:     m.eventID,
 		})

@@ -13,7 +13,7 @@ import (
 )
 
 const getConflictingInitialEnrollmentOperation = `-- name: GetConflictingInitialEnrollmentOperation :one
-SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payment_method_id, i.customer_id, i.invoice_id, i.amount, i.currency, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.claim_token, i.irreversible, i.category FROM billing.actions i
+SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payment_method_id, i.customer_id, i.invoice_id, i.amount, i.currency, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.card_vault_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.claim_token, i.irreversible, i.category FROM billing.actions i
 JOIN billing.products accepted ON accepted.merchant_id=i.merchant_id AND accepted.id=$1::uuid
 JOIN billing.products existing ON existing.merchant_id=i.merchant_id AND existing.id::text=i.payload->'terms'->>'product_id'
 WHERE i.merchant_id=$2::uuid AND i.intent_type='initial_membership'
@@ -61,7 +61,7 @@ func (q *Queries) GetConflictingInitialEnrollmentOperation(ctx context.Context, 
 		&i.ExecutedAt,
 		&i.UpdatedAt,
 		&i.PspID,
-		&i.CustodianID,
+		&i.CardVaultID,
 		&i.Subject,
 		&i.Credential,
 		&i.DestructiveActionID,
@@ -242,7 +242,7 @@ func (q *Queries) GetPaidRunwaySubscription(ctx context.Context, arg GetPaidRunw
 }
 
 const getUnresolvedSubscriptionInitialMembership = `-- name: GetUnresolvedSubscriptionInitialMembership :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND intent_type = 'initial_membership'
   AND subscription_id = $2::uuid
@@ -291,7 +291,7 @@ func (q *Queries) GetUnresolvedSubscriptionInitialMembership(ctx context.Context
 		&i.ExecutedAt,
 		&i.UpdatedAt,
 		&i.PspID,
-		&i.CustodianID,
+		&i.CardVaultID,
 		&i.Subject,
 		&i.Credential,
 		&i.DestructiveActionID,

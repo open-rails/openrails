@@ -84,7 +84,7 @@ func (b *MerchantCollectionAdapterBuilder) NetworkToken(ctx context.Context, m g
 
 func (b *MerchantCollectionAdapterBuilder) custodianCredentials(ctx context.Context, svc *merchants.Service, m gen.BillingPaymentMethod) (*config.ResolvedCustodian, custodians.Credentials, bool, error) {
 	mid := billing.MerchantID(m.MerchantID)
-	custody, err := svc.CustodianConfig(ctx, mid, m.CustodianID)
+	custody, err := svc.CustodianConfig(ctx, mid, m.CardVaultID)
 	if errors.Is(err, merchants.ErrCustodianNotDeclared) || errors.Is(err, merchants.ErrPlatformVaultUnavailable) {
 		return nil, custodians.Credentials{}, false, nil
 	}

@@ -47,7 +47,7 @@ func (l *Liveness) Accepted(ctx context.Context) {
 	l.Signals.Count(ctx, signals.WebhookAccepted, subject, 1)
 	err = l.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return gen.New(tx).RecordWebhookAccepted(ctx, gen.RecordWebhookAcceptedParams{
-			MerchantID: mid.UUID(), PspID: psp, CustodianID: custodian, At: timeutil.FirstClock(l.Clock).Now(),
+			MerchantID: mid.UUID(), PspID: psp, CardVaultID: custodian, At: timeutil.FirstClock(l.Clock).Now(),
 		})
 	})
 	if err != nil {
@@ -75,7 +75,7 @@ func (l *Liveness) Rejected(ctx context.Context) {
 		return
 	}
 	err = l.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return gen.New(tx).EnsureWebhookSource(ctx, gen.EnsureWebhookSourceParams{MerchantID: mid.UUID(), PspID: psp, CustodianID: custodian})
+		return gen.New(tx).EnsureWebhookSource(ctx, gen.EnsureWebhookSourceParams{MerchantID: mid.UUID(), PspID: psp, CardVaultID: custodian})
 	})
 	if err != nil {
 		l.known.Delete(subject)

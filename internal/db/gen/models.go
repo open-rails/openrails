@@ -55,8 +55,8 @@ type BillingAction struct {
 	ExecutedAt *time.Time
 	UpdatedAt  time.Time
 	PspID      *uuid.UUID
-	// Set for a custodian-addressed action (the batch account updater, hosted-vault deletes).
-	CustodianID *uuid.UUID
+	// Set for a card-vault-addressed action (the batch account updater, hosted-vault deletes).
+	CardVaultID *uuid.UUID
 	// Whose authority produced a user or admin action.
 	Subject *string
 	// How the subject proved itself, as kind:id (session:…, api_key:…).
@@ -1618,7 +1618,7 @@ type BillingPaymentMethod struct {
 	PspID *uuid.UUID
 	// Its custodian's kind: nmi or stripe is a PSP's own vault; a neutral vault proxies the card to the processor at charge time.
 	Custodian   string
-	CustodianID uuid.UUID
+	CardVaultID uuid.UUID
 	// NMI customer_vault_id (one per card); NULL where psp_customers holds the customer (Stripe).
 	RailCustomerRef *string
 	// NMI billing_id, Stripe pm_, or the custodian token.
@@ -1886,7 +1886,7 @@ type BillingPspRefreshWatermark struct {
 type BillingPspSyncState struct {
 	MerchantID   uuid.UUID
 	PspID        *uuid.UUID
-	CustodianID  *uuid.UUID
+	CardVaultID  *uuid.UUID
 	ReadAt       *time.Time
 	FailingSince *time.Time
 	FailedAt     *time.Time
@@ -2346,7 +2346,7 @@ type BillingUsageTotal struct {
 type BillingWebhookEvent struct {
 	MerchantID  uuid.UUID
 	PspID       *uuid.UUID
-	CustodianID *uuid.UUID
+	CardVaultID *uuid.UUID
 	// webhook.<source>.<event_type>.
 	Op          string
 	EventID     string

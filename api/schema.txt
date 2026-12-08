@@ -8,6 +8,7 @@ migration 0004_storage_audit_table_consolidations_contract.up.sql sha256:f9845ff
 migration 0005_align_table_names_contract.up.sql sha256:65edf60bbe225f07ac0754b563ecdb470bbbc341ffba214bf50926e81c24fb89
 migration 0006_storage_audit_retention_and_triggers_contract.up.sql sha256:ad8151240746470e179cb98336deb3f7105ab31f0e5f9d765f773a946d3d9f2e
 migration 0007_storage_audit_wire_locks_and_imports_contract.up.sql sha256:c1bdf7c22414fef0abc3c10e1330494e341557bad11b7cdc63e43381c08d993b
+migration 0008_rename_card_vault_id_and_card_sale_contract.up.sql sha256:5f94a19e62710989e89f778187d8d92e5107c295ec154f4f0afab68ed0f14313
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -38,7 +39,7 @@ table billing.actions
   column executed_at timestamp with time zone
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
   column psp_id uuid
-  column custodian_id uuid
+  column card_vault_id uuid
   column subject text
   column credential text
   column destructive_action_id uuid
@@ -53,8 +54,8 @@ table billing.actions
   column blocked_by uuid
   column claim_token integer NOT NULL DEFAULT 0
   column irreversible boolean NOT NULL GENERATED ALWAYS AS ((intent_type = ANY (ARRAY['method_delete'::text, 'nmi_vault_discard'::text, 'provider_cancel'::text, 'refund'::text]))) STORED
-  column category text NOT NULL GENERATED ALWAYS AS ( CASE WHEN (intent_type = ANY (ARRAY['subscription_collection'::text, 'manual_rebill'::text, 'invoice_collection'::text, 'solana_pull'::text, 'nmi_sale'::text, 'initial_membership'::text])) THEN 'charge'::text WHEN (intent_type = ANY (ARRAY['subscription_end'::text, 'period_end_cancel'::text])) THEN 'end'::text WHEN (intent_type = 'reconcile_apply'::text) THEN 'reconcile'::text ELSE 'provider_write'::text END) STORED
-  constraint actions_addressed_check CHECK ((((rail = 'local'::text) AND (psp_id IS NULL) AND (custodian_id IS NULL)) OR ((rail <> 'local'::text) AND ((psp_id IS NOT NULL) OR (custodian_id IS NOT NULL)))))
+  column category text NOT NULL GENERATED ALWAYS AS ( CASE WHEN (intent_type = ANY (ARRAY['subscription_collection'::text, 'manual_rebill'::text, 'invoice_collection'::text, 'solana_pull'::text, 'card_sale'::text, 'initial_membership'::text])) THEN 'charge'::text WHEN (intent_type = ANY (ARRAY['subscription_end'::text, 'period_end_cancel'::text])) THEN 'end'::text WHEN (intent_type = 'reconcile_apply'::text) THEN 'reconcile'::text ELSE 'provider_write'::text END) STORED
+  constraint actions_addressed_check CHECK ((((rail = 'local'::text) AND (psp_id IS NULL) AND (card_vault_id IS NULL)) OR ((rail <> 'local'::text) AND ((psp_id IS NOT NULL) OR (card_vault_id IS NOT NULL)))))
   constraint actions_amount_check CHECK ((amount >= 0))
   constraint actions_approval_check CHECK ((((approved_at IS NULL) = (approved_by IS NULL)) AND ((approved_at IS NULL) = (approval_reason IS NULL)) AND ((approved_at IS NULL) OR (origin = 'system'::text))))
   constraint actions_approval_reason_check CHECK (((octet_length(approval_reason) >= 1) AND (octet_length(approval_reason) <= 1024)))
@@ -63,9 +64,9 @@ table billing.actions
   constraint actions_cancel_check CHECK ((((canceled_at IS NULL) = (canceled_by IS NULL)) AND ((canceled_at IS NULL) = (cancel_reason IS NULL))))
   constraint actions_cancel_reason_check CHECK (((octet_length(cancel_reason) >= 1) AND (octet_length(cancel_reason) <= 1024)))
   constraint actions_canceled_by_check CHECK ((canceled_by <> ''::text))
+  constraint actions_card_vault_id_fkey FOREIGN KEY (merchant_id, card_vault_id) REFERENCES billing.card_vaults(merchant_id, id) ON DELETE RESTRICT
   constraint actions_credential_check CHECK ((credential <> ''::text))
   constraint actions_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
-  constraint actions_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.card_vaults(merchant_id, id) ON DELETE RESTRICT
   constraint actions_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint actions_destructive_action_fkey FOREIGN KEY (merchant_id, destructive_action_id) REFERENCES billing.destructive_actions(merchant_id, id) ON DELETE RESTRICT
   constraint actions_executed_check CHECK (((status <> 'succeeded'::text) OR (executed_at IS NOT NULL)))
@@ -85,8 +86,8 @@ table billing.actions
   index CREATE INDEX actions_actor_created_at_intent_type_idx ON billing.actions USING btree (actor, created_at, intent_type) WHERE (origin = ANY (ARRAY['user'::text, 'admin'::text]))
   index CREATE INDEX actions_admitted_idx ON billing.actions USING btree (admitted_at, merchant_id) WHERE (admitted_at IS NOT NULL)
   index CREATE INDEX actions_blocked_by_idx ON billing.actions USING btree (blocked_by, merchant_id, id) WHERE (blocked_by IS NOT NULL)
+  index CREATE INDEX actions_card_vault_method_delete_idx ON billing.actions USING btree (merchant_id, card_vault_id, (((payload -> 'instrument'::text) ->> 'rail_method_ref'::text))) WHERE ((intent_type = 'method_delete'::text) AND (card_vault_id IS NOT NULL))
   index CREATE INDEX actions_ccbill_refund_target_idx ON billing.actions USING btree (merchant_id, ltrim((payload ->> 'provider_target'::text), '0'::text)) WHERE ((intent_type = 'refund'::text) AND (rail = 'ccbill'::text))
-  index CREATE INDEX actions_custodian_method_delete_idx ON billing.actions USING btree (merchant_id, custodian_id, (((payload -> 'instrument'::text) ->> 'rail_method_ref'::text))) WHERE ((intent_type = 'method_delete'::text) AND (custodian_id IS NOT NULL))
   index CREATE INDEX actions_customer_id_idx ON billing.actions USING btree (merchant_id, customer_id) WHERE (customer_id IS NOT NULL)
   index CREATE INDEX actions_destructive_action_idx ON billing.actions USING btree (merchant_id, destructive_action_id) WHERE (destructive_action_id IS NOT NULL)
   index CREATE UNIQUE INDEX actions_idempotency_key_key ON billing.actions USING btree (merchant_id, idempotency_key)
@@ -2266,7 +2267,7 @@ table billing.payment_methods
   column rail text NOT NULL
   column psp_id uuid
   column custodian text NOT NULL
-  column custodian_id uuid NOT NULL
+  column card_vault_id uuid NOT NULL
   column rail_customer_ref text
   column rail_method_ref text
   column card_brand text
@@ -2298,10 +2299,10 @@ table billing.payment_methods
   constraint payment_methods_card_exp_year_check CHECK (((card_exp_year >= 2000) AND (card_exp_year <= 2199)))
   constraint payment_methods_card_expiry_pair_check CHECK (((card_exp_month IS NULL) = (card_exp_year IS NULL)))
   constraint payment_methods_card_last4_check CHECK ((card_last4 ~ '^[0-9]{4}$'::text))
+  constraint payment_methods_card_vault_id_custodian_fkey FOREIGN KEY (merchant_id, card_vault_id, custodian) REFERENCES billing.card_vaults(merchant_id, id, kind) ON DELETE RESTRICT
+  constraint payment_methods_card_vault_id_psp_id_fkey FOREIGN KEY (merchant_id, card_vault_id, psp_id) REFERENCES billing.card_vaults(merchant_id, id, psp_id) ON DELETE RESTRICT
   constraint payment_methods_charge_via_check CHECK ((charge_via = ANY (ARRAY['pan_proxy'::text, 'network_token'::text])))
   constraint payment_methods_custodian_check CHECK ((custodian = ANY (ARRAY['nmi'::text, 'stripe'::text, 'basis_theory'::text, 'hyperswitch'::text, 'platform'::text])))
-  constraint payment_methods_custodian_id_custodian_fkey FOREIGN KEY (merchant_id, custodian_id, custodian) REFERENCES billing.card_vaults(merchant_id, id, kind) ON DELETE RESTRICT
-  constraint payment_methods_custodian_id_psp_id_fkey FOREIGN KEY (merchant_id, custodian_id, psp_id) REFERENCES billing.card_vaults(merchant_id, id, psp_id) ON DELETE RESTRICT
   constraint payment_methods_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint payment_methods_customer_id_id_key UNIQUE (merchant_id, customer_id, id)
   constraint payment_methods_fingerprint_check CHECK ((fingerprint <> ''::text))
@@ -2318,9 +2319,9 @@ table billing.payment_methods
   constraint payment_methods_replaced_by_id_fkey FOREIGN KEY (merchant_id, customer_id, replaced_by_id) REFERENCES billing.payment_methods(merchant_id, customer_id, id)
   constraint payment_methods_setup_ref_check CHECK ((((status = 'requires_action'::text) = (setup_ref IS NOT NULL)) AND (setup_ref <> ''::text)))
   constraint payment_methods_status_check CHECK ((status = ANY (ARRAY['requires_action'::text, 'active'::text, 'closed'::text, 'replaced'::text, 'removed'::text, 'disputed'::text])))
-  index CREATE INDEX payment_methods_custodian_id_network_token_id_idx ON billing.payment_methods USING btree (merchant_id, custodian_id, network_token_id) WHERE (network_token_id IS NOT NULL)
-  index CREATE INDEX payment_methods_custodian_id_rail_method_ref_idx ON billing.payment_methods USING btree (merchant_id, custodian_id, rail_method_ref)
-  index CREATE UNIQUE INDEX payment_methods_custodian_instrument_key ON billing.payment_methods USING btree (merchant_id, custodian_id, rail_customer_ref, rail_method_ref) NULLS NOT DISTINCT WHERE ((rail_customer_ref IS NOT NULL) OR (rail_method_ref IS NOT NULL))
+  index CREATE INDEX payment_methods_card_vault_id_network_token_id_idx ON billing.payment_methods USING btree (merchant_id, card_vault_id, network_token_id) WHERE (network_token_id IS NOT NULL)
+  index CREATE INDEX payment_methods_card_vault_id_rail_method_ref_idx ON billing.payment_methods USING btree (merchant_id, card_vault_id, rail_method_ref)
+  index CREATE UNIQUE INDEX payment_methods_card_vault_instrument_key ON billing.payment_methods USING btree (merchant_id, card_vault_id, rail_customer_ref, rail_method_ref) NULLS NOT DISTINCT WHERE ((rail_customer_ref IS NOT NULL) OR (rail_method_ref IS NOT NULL))
   index CREATE INDEX payment_methods_customer_id_created_at_id_idx ON billing.payment_methods USING btree (merchant_id, customer_id, created_at DESC, id DESC)
   index CREATE UNIQUE INDEX payment_methods_customer_id_id_key ON billing.payment_methods USING btree (merchant_id, customer_id, id)
   index CREATE INDEX payment_methods_fingerprint_idx ON billing.payment_methods USING btree (merchant_id, fingerprint) WHERE (fingerprint IS NOT NULL)
@@ -2690,7 +2691,7 @@ table billing.psp_refresh_watermarks
 table billing.psp_sync_state
   column merchant_id uuid NOT NULL
   column psp_id uuid
-  column custodian_id uuid
+  column card_vault_id uuid
   column read_at timestamp with time zone
   column failing_since timestamp with time zone
   column failed_at timestamp with time zone
@@ -2705,20 +2706,20 @@ table billing.psp_sync_state
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
   column vault_hydration_state text
   column residual_sweep_state text
+  constraint psp_sync_state_card_vault_check CHECK (((card_vault_id IS NULL) OR ((read_at IS NULL) AND (failed_at IS NULL) AND (stale_since IS NULL) AND (caught_up_at IS NULL) AND (last_pull_at IS NULL) AND (vault_hydration_state IS NULL) AND (residual_sweep_state IS NULL))))
+  constraint psp_sync_state_card_vault_id_fkey FOREIGN KEY (merchant_id, card_vault_id) REFERENCES billing.card_vaults(merchant_id, id) ON DELETE RESTRICT
   constraint psp_sync_state_catch_up_check CHECK ((jsonb_typeof(catch_up) = 'object'::text))
   constraint psp_sync_state_caught_up_check CHECK (((caught_up_at IS NULL) = (catch_up IS NULL)))
-  constraint psp_sync_state_custodian_check CHECK (((custodian_id IS NULL) OR ((read_at IS NULL) AND (failed_at IS NULL) AND (stale_since IS NULL) AND (caught_up_at IS NULL) AND (last_pull_at IS NULL) AND (vault_hydration_state IS NULL) AND (residual_sweep_state IS NULL))))
-  constraint psp_sync_state_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.card_vaults(merchant_id, id) ON DELETE RESTRICT
   constraint psp_sync_state_failing_check CHECK ((((failing_since IS NULL) = (failure IS NULL)) AND ((failed_at IS NULL) = (failure IS NULL)) AND (failed_at >= failing_since)))
   constraint psp_sync_state_failure_check CHECK ((failure = ANY (ARRAY['not_configured'::text, 'credentials_refused'::text, 'unreachable'::text])))
   constraint psp_sync_state_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint psp_sync_state_notified_check CHECK (((notified_at IS NULL) OR (stale_since IS NOT NULL)))
   constraint psp_sync_state_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE RESTRICT
   constraint psp_sync_state_residual_sweep_state_check CHECK ((residual_sweep_state = ANY (ARRAY['queued'::text, 'completed'::text])))
-  constraint psp_sync_state_source_check CHECK (((psp_id IS NULL) <> (custodian_id IS NULL)))
-  constraint psp_sync_state_source_key UNIQUE NULLS NOT DISTINCT (merchant_id, psp_id, custodian_id)
+  constraint psp_sync_state_source_check CHECK (((psp_id IS NULL) <> (card_vault_id IS NULL)))
+  constraint psp_sync_state_source_key UNIQUE NULLS NOT DISTINCT (merchant_id, psp_id, card_vault_id)
   constraint psp_sync_state_vault_hydration_state_check CHECK ((vault_hydration_state = ANY (ARRAY['queued'::text, 'completed'::text])))
-  index CREATE UNIQUE INDEX psp_sync_state_source_key ON billing.psp_sync_state USING btree (merchant_id, psp_id, custodian_id) NULLS NOT DISTINCT
+  index CREATE UNIQUE INDEX psp_sync_state_source_key ON billing.psp_sync_state USING btree (merchant_id, psp_id, card_vault_id) NULLS NOT DISTINCT
   index CREATE INDEX psp_sync_state_stale_idx ON billing.psp_sync_state USING btree (merchant_id, psp_id) WHERE (stale_since IS NOT NULL)
 
 table billing.psps
@@ -3390,18 +3391,18 @@ table billing.usage_totals
 table billing.webhook_events
   column merchant_id uuid NOT NULL
   column psp_id uuid
-  column custodian_id uuid
+  column card_vault_id uuid
   column op text NOT NULL
   column event_id text NOT NULL
   column completed_at timestamp with time zone NOT NULL DEFAULT now()
-  constraint webhook_events_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.card_vaults(merchant_id, id) ON DELETE RESTRICT
+  constraint webhook_events_card_vault_id_fkey FOREIGN KEY (merchant_id, card_vault_id) REFERENCES billing.card_vaults(merchant_id, id) ON DELETE RESTRICT
   constraint webhook_events_event_id_check CHECK (((octet_length(event_id) >= 1) AND (octet_length(event_id) <= 255)))
   constraint webhook_events_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
-  constraint webhook_events_psp_id_custodian_id_op_event_id_key UNIQUE NULLS NOT DISTINCT (merchant_id, psp_id, custodian_id, op, event_id)
+  constraint webhook_events_psp_id_card_vault_id_op_event_id_key UNIQUE NULLS NOT DISTINCT (merchant_id, psp_id, card_vault_id, op, event_id)
   constraint webhook_events_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE RESTRICT
-  constraint webhook_events_source_check CHECK (((psp_id IS NULL) <> (custodian_id IS NULL)))
+  constraint webhook_events_source_check CHECK (((psp_id IS NULL) <> (card_vault_id IS NULL)))
   index CREATE INDEX webhook_events_completed_at_idx ON billing.webhook_events USING btree (merchant_id, completed_at)
-  index CREATE UNIQUE INDEX webhook_events_psp_id_custodian_id_op_event_id_key ON billing.webhook_events USING btree (merchant_id, psp_id, custodian_id, op, event_id) NULLS NOT DISTINCT
+  index CREATE UNIQUE INDEX webhook_events_psp_id_card_vault_id_op_event_id_key ON billing.webhook_events USING btree (merchant_id, psp_id, card_vault_id, op, event_id) NULLS NOT DISTINCT
   trigger CREATE TRIGGER immutable_webhook_event_content BEFORE UPDATE ON billing.webhook_events FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
 function billing.check_billing_restore_balances(uuid)

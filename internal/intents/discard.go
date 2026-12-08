@@ -44,7 +44,7 @@ type DiscardedAction struct {
 
 // Discardable reports whether an action can be permanently discarded: pending
 // or failed_retryable, never admitted/submitted (sent_attempt IS NULL), not
-// past a submission fence, not an interactive checkout direct charge (nmi_sale,
+// past a submission fence, not an interactive checkout direct charge (card_sale,
 // initial_membership), not a signed Solana pull, and not an in-wallet Solana
 // tier change. Unsubmitted staged charges (subscription_collection,
 // invoice_collection, manual_rebill, solana_pull) CAN be discarded cleanly
@@ -57,7 +57,7 @@ func Discardable(in gen.BillingAction) bool {
 	if in.Status != StatusPending && in.Status != StatusFailedRetryable {
 		return false
 	}
-	if in.IntentType == "nmi_sale" || in.IntentType == "initial_membership" {
+	if in.IntentType == "card_sale" || in.IntentType == "initial_membership" {
 		return false
 	}
 	var evidence map[string]json.RawMessage

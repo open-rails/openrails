@@ -376,7 +376,7 @@ func providerIntentScanValues(i gen.BillingAction) []any {
 		i.PaymentMethodID, i.CustomerID, i.InvoiceID, i.Amount, i.Currency,
 		i.Payload, i.IdempotencyKey, i.Status, i.Attempts, i.NextAttemptAt, i.LeaseExpiresAt,
 		i.Origin, i.OriginReason, i.Actor, i.LastFailureReason, i.ExpiresAt, i.ResultEvidence,
-		i.CreatedAt, i.ExecutedAt, i.UpdatedAt, i.PspID, i.CustodianID, i.Subject, i.Credential,
+		i.CreatedAt, i.ExecutedAt, i.UpdatedAt, i.PspID, i.CardVaultID, i.Subject, i.Credential,
 		i.DestructiveActionID, i.SentAttempt, i.ApprovedAt, i.ApprovedBy, i.ApprovalReason,
 		i.CanceledAt, i.CanceledBy, i.CancelReason, i.AdmittedAt, i.BlockedBy,
 		i.ClaimToken, i.Irreversible, i.Category,

@@ -40,7 +40,7 @@ func RequireCustodianHandleAvailable(ctx context.Context, q *gen.Queries, mercha
 	if h.Custodian == uuid.Nil || h.Method == "" {
 		return nil
 	}
-	state, err := q.CustodianMethodDeletionState(ctx, gen.CustodianMethodDeletionStateParams{MerchantID: merchant, CustodianID: h.Custodian, MethodRef: h.Method})
+	state, err := q.CustodianMethodDeletionState(ctx, gen.CustodianMethodDeletionStateParams{MerchantID: merchant, CardVaultID: h.Custodian, MethodRef: h.Method})
 	if err != nil {
 		return err
 	}

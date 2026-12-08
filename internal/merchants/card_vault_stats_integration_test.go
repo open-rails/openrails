@@ -150,7 +150,7 @@ func TestCardVaultStatsAndConnectionActiveSubscriptions(t *testing.T) {
 			CreatedAt:       now,
 			UpdatedAt:       now,
 			PspID:           pspID,
-			CustodianID:     custodianID,
+			CardVaultID:     custodianID,
 			ChargeVia:       "pan_proxy",
 			SetupRef:        setupRef,
 		})
@@ -169,7 +169,7 @@ func TestCardVaultStatsAndConnectionActiveSubscriptions(t *testing.T) {
 					CreatedAt:       now,
 					UpdatedAt:       now,
 					PspID:           pspID,
-					CustodianID:     custodianID,
+					CardVaultID:     custodianID,
 					ChargeVia:       "pan_proxy",
 				})
 				require.NoError(t, err)

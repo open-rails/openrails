@@ -274,10 +274,10 @@ func platformRenewalAttempt(ctx context.Context, q *gen.Queries, merchantID uuid
 	if err != nil {
 		return err
 	}
-	if act.IntentType != "subscription_collection" || !sameID(act.SubscriptionID, b.SubscriptionID) || act.PspID == nil || *act.PspID != b.PSPID || act.CustodianID == nil {
+	if act.IntentType != "subscription_collection" || !sameID(act.SubscriptionID, b.SubscriptionID) || act.PspID == nil || *act.PspID != b.PSPID || act.CardVaultID == nil {
 		return ErrConflict
 	}
-	custodian, err := q.GetCustodian(ctx, gen.GetCustodianParams{MerchantID: merchantID, ID: *act.CustodianID})
+	custodian, err := q.GetCustodian(ctx, gen.GetCustodianParams{MerchantID: merchantID, ID: *act.CardVaultID})
 	if err != nil {
 		return err
 	}

@@ -38,15 +38,15 @@ func (q *Queries) DeleteCompletedWebhookEventsBefore(ctx context.Context, arg De
 }
 
 const markWebhookEventCompleted = `-- name: MarkWebhookEventCompleted :execrows
-INSERT INTO billing.webhook_events (merchant_id, psp_id, custodian_id, op, event_id)
+INSERT INTO billing.webhook_events (merchant_id, psp_id, card_vault_id, op, event_id)
 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::text, $5::text)
-ON CONFLICT (merchant_id, psp_id, custodian_id, op, event_id) DO NOTHING
+ON CONFLICT (merchant_id, psp_id, card_vault_id, op, event_id) DO NOTHING
 `
 
 type MarkWebhookEventCompletedParams struct {
 	MerchantID  uuid.UUID
 	PspID       *uuid.UUID
-	CustodianID *uuid.UUID
+	CardVaultID *uuid.UUID
 	Op          string
 	EventID     string
 }
@@ -55,7 +55,7 @@ func (q *Queries) MarkWebhookEventCompleted(ctx context.Context, arg MarkWebhook
 	result, err := q.db.Exec(ctx, markWebhookEventCompleted,
 		arg.MerchantID,
 		arg.PspID,
-		arg.CustodianID,
+		arg.CardVaultID,
 		arg.Op,
 		arg.EventID,
 	)
@@ -71,7 +71,7 @@ SELECT EXISTS(
   SELECT 1 FROM billing.webhook_events
   WHERE merchant_id = $1::uuid
     AND psp_id IS NOT DISTINCT FROM $2::uuid
-    AND custodian_id IS NOT DISTINCT FROM $3::uuid
+    AND card_vault_id IS NOT DISTINCT FROM $3::uuid
     AND op = $4::text AND event_id = $5::text
 ) AS completed
 `
@@ -79,7 +79,7 @@ SELECT EXISTS(
 type WebhookEventCompletedParams struct {
 	MerchantID  uuid.UUID
 	PspID       *uuid.UUID
-	CustodianID *uuid.UUID
+	CardVaultID *uuid.UUID
 	Op          string
 	EventID     string
 }
@@ -91,7 +91,7 @@ func (q *Queries) WebhookEventCompleted(ctx context.Context, arg WebhookEventCom
 	row := q.db.QueryRow(ctx, webhookEventCompleted,
 		arg.MerchantID,
 		arg.PspID,
-		arg.CustodianID,
+		arg.CardVaultID,
 		arg.Op,
 		arg.EventID,
 	)

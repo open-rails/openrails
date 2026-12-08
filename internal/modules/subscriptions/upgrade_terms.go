@@ -73,7 +73,7 @@ func DecodeNMIUpgradePayload(in gen.BillingAction) (NMIUpgradePayload, error) {
 	customer, err := uuid.Parse(p.UserID)
 	if err != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil ||
 		in.IntentType != TypeTierChange || in.Rail != "nmi" || in.PspID == nil ||
-		*in.PspID != p.Instrument.PSPID || in.CustodianID != nil ||
+		*in.PspID != p.Instrument.PSPID || in.CardVaultID != nil ||
 		in.SubscriptionID == nil || *in.SubscriptionID != p.OldSubscriptionID ||
 		in.PriceID == nil || *in.PriceID != p.PriceID || p.OldSubscriptionID == uuid.Nil ||
 		p.NewPaymentID == uuid.Nil || p.OldPriceID == uuid.Nil ||

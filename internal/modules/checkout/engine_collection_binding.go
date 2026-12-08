@@ -20,7 +20,7 @@ func engineCustodianID(method gen.BillingPaymentMethod) uuid.UUID {
 	if method.PspID != nil {
 		return uuid.Nil
 	}
-	return method.CustodianID
+	return method.CardVaultID
 }
 
 // engineCollectionBinding checks psp, the account the charge goes through,

@@ -96,7 +96,7 @@ func (t *pspCapTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
 			*dest[25].(**time.Time) = a.ExecutedAt
 			*dest[26].(*time.Time) = a.UpdatedAt
 			*dest[27].(**uuid.UUID) = a.PspID
-			*dest[28].(**uuid.UUID) = a.CustodianID
+			*dest[28].(**uuid.UUID) = a.CardVaultID
 			*dest[29].(**string) = a.Subject
 			*dest[30].(**string) = a.Credential
 			*dest[31].(**uuid.UUID) = a.DestructiveActionID

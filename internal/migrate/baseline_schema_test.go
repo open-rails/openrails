@@ -262,6 +262,67 @@ func TestMigration0007SchemaRewrite(t *testing.T) {
 	}
 }
 
+func TestMigration0008SchemaRewrite(t *testing.T) {
+	upRaw, err := fs.ReadFile(postgresmigrations.FS, "0008_rename_card_vault_id_and_card_sale_contract.up.sql")
+	require.NoError(t, err)
+	downRaw, err := os.ReadFile("postgres/0008_rename_card_vault_id_and_card_sale_contract.down.sql")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		isUp bool
+		raw  []byte
+	}{
+		{isUp: true, raw: upRaw},
+		{isUp: false, raw: downRaw},
+	} {
+		relocated, err := sqlschema.Rewrite(string(tc.raw), "tenant_billing")
+		require.NoError(t, err)
+
+		if tc.isUp {
+			for _, want := range []string{
+				"ALTER TABLE tenant_billing.psp_sync_state RENAME COLUMN custodian_id TO card_vault_id;",
+				"ALTER TABLE tenant_billing.psp_sync_state RENAME CONSTRAINT psp_sync_state_custodian_id_fkey TO psp_sync_state_card_vault_id_fkey;",
+				"ALTER TABLE tenant_billing.psp_sync_state RENAME CONSTRAINT psp_sync_state_custodian_check TO psp_sync_state_card_vault_check;",
+				"ALTER TABLE tenant_billing.payment_methods RENAME COLUMN custodian_id TO card_vault_id;",
+				"ALTER INDEX tenant_billing.payment_methods_custodian_instrument_key RENAME TO payment_methods_card_vault_instrument_key;",
+				"ALTER INDEX tenant_billing.payment_methods_custodian_id_network_token_id_idx RENAME TO payment_methods_card_vault_id_network_token_id_idx;",
+				"ALTER INDEX tenant_billing.payment_methods_custodian_id_rail_method_ref_idx RENAME TO payment_methods_card_vault_id_rail_method_ref_idx;",
+				"ALTER TABLE tenant_billing.actions RENAME COLUMN custodian_id TO card_vault_id;",
+				"ALTER INDEX tenant_billing.actions_custodian_method_delete_idx RENAME TO actions_card_vault_method_delete_idx;",
+				"COMMENT ON COLUMN tenant_billing.actions.card_vault_id",
+				"UPDATE tenant_billing.actions",
+				"ALTER TABLE tenant_billing.actions DROP COLUMN category;",
+				"ALTER TABLE tenant_billing.actions ADD COLUMN category",
+				"COMMENT ON COLUMN tenant_billing.actions.category",
+				"ALTER TABLE tenant_billing.webhook_events RENAME COLUMN custodian_id TO card_vault_id;",
+				"ALTER TABLE tenant_billing.webhook_events RENAME CONSTRAINT webhook_events_psp_id_custodian_id_op_event_id_key TO webhook_events_psp_id_card_vault_id_op_event_id_key;",
+			} {
+				require.Contains(t, relocated, want)
+			}
+		} else {
+			for _, want := range []string{
+				"ALTER TABLE tenant_billing.webhook_events RENAME COLUMN card_vault_id TO custodian_id;",
+				"ALTER TABLE tenant_billing.webhook_events RENAME CONSTRAINT webhook_events_psp_id_card_vault_id_op_event_id_key TO webhook_events_psp_id_custodian_id_op_event_id_key;",
+				"UPDATE tenant_billing.actions",
+				"ALTER TABLE tenant_billing.actions DROP COLUMN category;",
+				"ALTER TABLE tenant_billing.actions ADD COLUMN category",
+				"COMMENT ON COLUMN tenant_billing.actions.category",
+				"ALTER INDEX tenant_billing.actions_card_vault_method_delete_idx RENAME TO actions_custodian_method_delete_idx;",
+				"ALTER TABLE tenant_billing.actions RENAME COLUMN card_vault_id TO custodian_id;",
+				"COMMENT ON COLUMN tenant_billing.actions.custodian_id",
+				"ALTER INDEX tenant_billing.payment_methods_card_vault_instrument_key RENAME TO payment_methods_custodian_instrument_key;",
+				"ALTER TABLE tenant_billing.payment_methods RENAME COLUMN card_vault_id TO custodian_id;",
+				"ALTER TABLE tenant_billing.psp_sync_state RENAME COLUMN card_vault_id TO custodian_id;",
+			} {
+				require.Contains(t, relocated, want)
+			}
+		}
+
+		stripped := stripSQLCommentsAndStrings(relocated)
+		require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+	}
+}
+
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))
@@ -467,7 +528,7 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 	)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx,
-		`INSERT INTO billing.psp_sync_state (merchant_id, custodian_id, vault_hydration_state)
+		`INSERT INTO billing.psp_sync_state (merchant_id, card_vault_id, vault_hydration_state)
 		 VALUES ($1, $2, 'queued')`,
 		merchantID, vaultID,
 	)
@@ -590,4 +651,16 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 		merchantID, uuid.New(), usageInvID, customerID, sessionID,
 	)
 	require.NoError(t, err)
+
+	// Migration 0008: actions.intent_type = 'card_sale' computes category = 'charge',
+	// while legacy 'nmi_sale' falls into 'provider_write'.
+	var cat string
+	require.NoError(t, pool.QueryRow(ctx,
+		`INSERT INTO billing.actions
+			(merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id)
+		 VALUES ($1, 'stripe', 'card_sale', 'card_sale:test-0008', 'pending', now(), 'user', $2)
+		 RETURNING category`,
+		merchantID, pspID,
+	).Scan(&cat))
+	require.Equal(t, "charge", cat)
 }

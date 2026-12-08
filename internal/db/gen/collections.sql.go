@@ -385,7 +385,7 @@ FOR SHARE OF p,c
 `
 
 type GetCardCaptureAccountsForShareParams struct {
-	CustodianID uuid.UUID
+	CardVaultID uuid.UUID
 	MerchantID  uuid.UUID
 	PspID       uuid.UUID
 }
@@ -398,7 +398,7 @@ type GetCardCaptureAccountsForShareRow struct {
 // Recheck the PSP and custodian identities after vendor metadata readback,
 // inside only the short local attachment transaction.
 func (q *Queries) GetCardCaptureAccountsForShare(ctx context.Context, arg GetCardCaptureAccountsForShareParams) (GetCardCaptureAccountsForShareRow, error) {
-	row := q.db.QueryRow(ctx, getCardCaptureAccountsForShare, arg.CustodianID, arg.MerchantID, arg.PspID)
+	row := q.db.QueryRow(ctx, getCardCaptureAccountsForShare, arg.CardVaultID, arg.MerchantID, arg.PspID)
 	var i GetCardCaptureAccountsForShareRow
 	err := row.Scan(
 		&i.BillingPsp.ID,

@@ -578,7 +578,7 @@ products:
 			" (merchant_id, id) VALUES ($1, $3), ($2, $3)", merchant, otherMerchant, customer)
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+`
-			(merchant_id, id, customer_id, rail, psp_id, custodian, custodian_id, charge_via, status, rail_method_ref)
+			(merchant_id, id, customer_id, rail, psp_id, custodian, card_vault_id, charge_via, status, rail_method_ref)
 			SELECT $1, $2, $3, 'stripe', c.psp_id, c.kind, c.id, 'pan_proxy', 'active', 'pm_checkout_purge' FROM `+pgx.Identifier{a.schema, "card_vaults"}.Sanitize()+` c
 			WHERE c.merchant_id = $1 AND c.psp_id = $4`,
 			merchant, method, customer, psp.ID.UUID())

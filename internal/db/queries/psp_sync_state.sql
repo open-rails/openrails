@@ -27,7 +27,7 @@ ORDER BY p.created_at, p.id;
 -- name: RecordPSPReadSucceeded :one
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, read_at)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(read_at)::timestamptz)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     read_at = CASE WHEN psp_sync_state.stale_since IS NULL THEN greatest(psp_sync_state.read_at, EXCLUDED.read_at) ELSE psp_sync_state.read_at END,
     failing_since = NULL, failed_at = NULL, failure = NULL, updated_at = now()
 RETURNING stale_since;
@@ -37,7 +37,7 @@ RETURNING stale_since;
 -- name: RecordPSPReadFailed :one
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, failing_since, failed_at, failure, stale_since)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(failed_at)::timestamptz, sqlc.arg(failed_at)::timestamptz, sqlc.arg(failure)::text, sqlc.arg(failed_at)::timestamptz)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     failing_since = COALESCE(psp_sync_state.failing_since, EXCLUDED.failing_since),
     failed_at = greatest(psp_sync_state.failed_at, EXCLUDED.failed_at),
     failure = EXCLUDED.failure,
@@ -50,7 +50,7 @@ RETURNING stale_since;
 -- name: OpenImportedPSPEpisodes :exec
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
 SELECT sqlc.arg(merchant_id)::uuid, p.psp_id, sqlc.arg(as_of)::timestamptz FROM unnest(sqlc.arg(psp_ids)::uuid[]) AS p (psp_id)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     stale_since = LEAST(COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), EXCLUDED.stale_since), updated_at = now();
 
 -- A restored merchant's PSPs are stale from the restore until the destination
@@ -59,7 +59,7 @@ ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
 SELECT p.merchant_id, p.id, sqlc.arg(restored_at)::timestamptz FROM billing.psps p
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.superseded_at IS NULL
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     stale_since = COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), updated_at = now();
 
 -- An archived PSP stops observing at archived_at: preserve an existing
@@ -67,7 +67,7 @@ ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
 -- name: MarkPSPArchivedStale :exec
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(archived_at)::timestamptz)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     stale_since = COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), updated_at = now();
 
 -- name: LockPSPFreshness :one

@@ -17,7 +17,7 @@ INSERT INTO billing.actions (
     id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id,
     payment_method_id, customer_id, invoice_id, amount, currency,
     payload, idempotency_key, status, next_attempt_at, origin, origin_reason,
-    actor, last_failure_reason, subject, credential, expires_at, psp_id, custodian_id, destructive_action_id,
+    actor, last_failure_reason, subject, credential, expires_at, psp_id, card_vault_id, destructive_action_id,
     blocked_by, lease_expires_at, created_at
 ) VALUES (
     COALESCE(sqlc.narg(id)::uuid, uuidv7()), sqlc.arg(merchant_id), sqlc.arg(rail), sqlc.arg(intent_type),
@@ -27,38 +27,38 @@ INSERT INTO billing.actions (
     sqlc.narg(payload), sqlc.arg(idempotency_key), 'pending',
     sqlc.arg(next_attempt_at)::timestamptz, sqlc.arg(origin),
     sqlc.narg(origin_reason), sqlc.narg(actor), sqlc.narg(last_failure_reason), sqlc.narg(subject), sqlc.narg(credential), sqlc.narg(expires_at),
-    sqlc.narg(psp_id)::uuid, sqlc.narg(custodian_id)::uuid, sqlc.narg(destructive_action_id)::uuid,
+    sqlc.narg(psp_id)::uuid, sqlc.narg(card_vault_id)::uuid, sqlc.narg(destructive_action_id)::uuid,
     sqlc.narg(blocked_by)::uuid,
     clock_timestamp() + make_interval(secs => sqlc.narg(hold_seconds)::float8), clock_timestamp()
 )
 ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
     status = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN 'pending'
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN 'pending'
         ELSE billing.actions.status
     END,
     next_attempt_at = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.next_attempt_at
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.next_attempt_at
         ELSE billing.actions.next_attempt_at
     END,
     payload = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.payload
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.payload
         ELSE billing.actions.payload
     END,
     psp_id = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.psp_id
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.psp_id
         ELSE billing.actions.psp_id
     END,
     origin = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.origin
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.origin
         ELSE billing.actions.origin
     END,
     origin_reason = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.origin_reason
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.origin_reason
         ELSE billing.actions.origin_reason
     END,
     destructive_action_id = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND billing.actions.status IN ('superseded', 'expired') THEN EXCLUDED.destructive_action_id
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND billing.actions.status = 'pending' AND billing.actions.attempts = 0 THEN
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND billing.actions.status IN ('superseded', 'expired') THEN EXCLUDED.destructive_action_id
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND billing.actions.status = 'pending' AND billing.actions.attempts = 0 THEN
             CASE WHEN (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.actions.origin, billing.actions.psp_id, billing.actions.payload)
                  THEN EXCLUDED.destructive_action_id
                  ELSE COALESCE(EXCLUDED.destructive_action_id, billing.actions.destructive_action_id)
@@ -66,56 +66,56 @@ ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
         ELSE billing.actions.destructive_action_id
     END,
     actor = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.actor
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.actor
         ELSE billing.actions.actor
     END,
     subject = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.subject
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.subject
         ELSE billing.actions.subject
     END,
     credential = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.credential
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.credential
         ELSE billing.actions.credential
     END,
     expires_at = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.expires_at
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.expires_at
         ELSE billing.actions.expires_at
     END,
     blocked_by = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.actions.origin, billing.actions.psp_id, billing.actions.payload))) THEN EXCLUDED.blocked_by
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.actions.origin, billing.actions.psp_id, billing.actions.payload))) THEN EXCLUDED.blocked_by
         ELSE billing.actions.blocked_by
     END,
     lease_expires_at = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN COALESCE(EXCLUDED.lease_expires_at, billing.actions.lease_expires_at)
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN COALESCE(EXCLUDED.lease_expires_at, billing.actions.lease_expires_at)
         ELSE billing.actions.lease_expires_at
     END,
     attempts = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND billing.actions.status IN ('superseded', 'expired') THEN 0
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND billing.actions.status IN ('superseded', 'expired') THEN 0
         ELSE billing.actions.attempts
     END,
     -- A revived action's attempts restart, and with them the sent mark.
     sent_attempt = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND billing.actions.status IN ('superseded', 'expired') THEN NULL
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND billing.actions.status IN ('superseded', 'expired') THEN NULL
         ELSE billing.actions.sent_attempt
     END,
     last_failure_reason = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.actions.origin, billing.actions.psp_id, billing.actions.payload))) THEN EXCLUDED.last_failure_reason
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.actions.origin, billing.actions.psp_id, billing.actions.payload))) THEN EXCLUDED.last_failure_reason
         ELSE billing.actions.last_failure_reason
     END,
     approved_at = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.actions.origin, billing.actions.psp_id, billing.actions.payload))) THEN NULL
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.actions.origin, billing.actions.psp_id, billing.actions.payload))) THEN NULL
         ELSE billing.actions.approved_at
     END,
     approved_by = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.actions.origin, billing.actions.psp_id, billing.actions.payload))) THEN NULL
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.actions.origin, billing.actions.psp_id, billing.actions.payload))) THEN NULL
         ELSE billing.actions.approved_by
     END,
     approval_reason = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.actions.origin, billing.actions.psp_id, billing.actions.payload))) THEN NULL
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.actions.origin, billing.actions.psp_id, billing.actions.payload))) THEN NULL
         ELSE billing.actions.approval_reason
     END,
     updated_at = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN now()
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'card_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN now()
         ELSE billing.actions.updated_at
     END
 RETURNING *;
@@ -212,7 +212,7 @@ SET status = 'succeeded',
     updated_at = now()
 WHERE actions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
   AND claim_token = sqlc.arg(claim_token)::int
-  AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_sale','initial_membership','method_delete','subscription_collection')
+  AND intent_type NOT IN ('invoice_collection','manual_rebill','card_sale','initial_membership','method_delete','subscription_collection')
   AND NOT (intent_type = 'tier_change' AND rail <> 'solana');
 
 -- name: MarkActionFailedRetryable :execrows
@@ -226,7 +226,7 @@ WHERE actions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AN
   AND claim_token = sqlc.arg(claim_token)::int
   AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at'
            AND NOT (intent_type = 'subscription_collection' AND coalesce(result_evidence, '{}'::jsonb) ? 'resend_armed'))
-  AND NOT (intent_type = 'nmi_sale' AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'sale_submitted')
+  AND NOT (intent_type = 'card_sale' AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'sale_submitted')
   AND NOT (intent_type = 'initial_membership' AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'initial_submitted');
 
 -- Ambiguous outcome (or a verify that stayed inconclusive): park for the
@@ -262,7 +262,7 @@ SET status = 'failed_terminal',
     updated_at = now()
 WHERE actions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
   AND claim_token = sqlc.arg(claim_token)::int
-  AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_sale','initial_membership','method_delete','subscription_collection')
+  AND intent_type NOT IN ('invoice_collection','manual_rebill','card_sale','initial_membership','method_delete','subscription_collection')
   AND NOT (intent_type = 'tier_change' AND rail <> 'solana');
 
 -- Park: the attempt was deliberately NOT made (mode gate, kill switch,
@@ -285,7 +285,7 @@ WHERE actions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AN
   AND claim_token = sqlc.arg(claim_token)::int
   AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at')
   -- A stale no-send result must not undo another executor's payment fence.
-  AND (intent_type <> 'nmi_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
+  AND (intent_type <> 'card_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
   AND (intent_type <> 'initial_membership' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'initial_submitted'));
 
 -- Block: a holding incident holds the operation (internal/holds). It waits
@@ -309,7 +309,7 @@ SET status = 'pending',
 WHERE actions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
   AND claim_token = sqlc.arg(claim_token)::int
   AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at')
-  AND (intent_type <> 'nmi_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
+  AND (intent_type <> 'card_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
   AND (intent_type <> 'initial_membership' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'initial_submitted'));
 
 -- name: MarkActionSuperseded :execrows
@@ -378,7 +378,7 @@ SET status = 'superseded',
 WHERE actions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
   AND status IN ('pending', 'failed_retryable')
   AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| sqlc.arg(fences)::text[])
-  AND intent_type NOT IN ('subscription_collection', 'invoice_collection', 'nmi_sale', 'initial_membership')
+  AND intent_type NOT IN ('subscription_collection', 'invoice_collection', 'card_sale', 'initial_membership')
   AND NOT EXISTS (
       SELECT 1 FROM billing.payment_collections pc
       WHERE pc.merchant_id = billing.actions.merchant_id AND pc.action_id = billing.actions.id AND pc.status = 'processing'
@@ -511,7 +511,7 @@ WHERE id = sqlc.arg(id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND intent_type = sqlc.arg(intent_type)::text
   AND payload = sqlc.arg(payload)::jsonb
-  AND ((sqlc.arg(evidence_key)::text = 'qualified_receipt' AND (intent_type IN ('invoice_collection','manual_rebill','nmi_sale','initial_membership', 'subscription_collection') OR (intent_type = 'tier_change' AND rail = 'nmi'))
+  AND ((sqlc.arg(evidence_key)::text = 'qualified_receipt' AND (intent_type IN ('invoice_collection','manual_rebill','card_sale','initial_membership', 'subscription_collection') OR (intent_type = 'tier_change' AND rail = 'nmi'))
            AND NOT (COALESCE(result_evidence, '{}'::jsonb) ?| ARRAY['rebill_decline','stripe_recurring_decline','qualified_collection_nonexecution','qualified_initial_refusal']))
        OR (sqlc.arg(evidence_key)::text = 'qualified_enrollment' AND (intent_type = 'initial_membership' OR (intent_type = 'tier_change' AND rail = 'nmi'))
            AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_initial_refusal'))
@@ -695,7 +695,7 @@ WHERE id=sqlc.arg(id)::uuid AND merchant_id=sqlc.arg(merchant_id)::uuid
 
 -- name: LockActionForSaleCompletion :one
 SELECT * FROM billing.actions
-WHERE id=sqlc.arg(id)::uuid AND merchant_id=sqlc.arg(merchant_id)::uuid AND intent_type='nmi_sale'
+WHERE id=sqlc.arg(id)::uuid AND merchant_id=sqlc.arg(merchant_id)::uuid AND intent_type='card_sale'
 FOR UPDATE;
 
 -- name: CompleteSaleOutcome :execrows
@@ -704,12 +704,12 @@ SET status=sqlc.arg(status)::text, result_evidence=sqlc.arg(evidence)::jsonb,
     last_failure_reason=sqlc.narg(reason)::text, executed_at=sqlc.arg(now)::timestamptz,
     lease_expires_at=NULL, updated_at=sqlc.arg(now)::timestamptz
 WHERE id=sqlc.arg(id)::uuid AND merchant_id=sqlc.arg(merchant_id)::uuid
-  AND intent_type='nmi_sale' AND status IN ('in_flight','unknown_needs_verify')
+  AND intent_type='card_sale' AND status IN ('in_flight','unknown_needs_verify')
   AND claim_token=sqlc.arg(claim_token)::int;
 
 -- name: ListRetainedSalesForArchive :many
 SELECT * FROM billing.actions
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND intent_type='nmi_sale'
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND intent_type='card_sale'
   AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid)
 ORDER BY id LIMIT sqlc.arg(page_size)::int;
 
@@ -772,7 +772,7 @@ SET status = 'expired',
     updated_at = now()
 WHERE pi.id = sqlc.arg(id)::uuid AND pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.status IN ('pending', 'failed_retryable')
   AND NOT (pi.intent_type IN ('invoice_collection','subscription_collection') AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'submitted_at')
-  AND NOT (pi.intent_type = 'nmi_sale' AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'sale_submitted')
+  AND NOT (pi.intent_type = 'card_sale' AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'sale_submitted')
   AND NOT (pi.intent_type='initial_membership' AND coalesce(pi.result_evidence,'{}'::jsonb) ? 'initial_submitted')
   AND pi.expires_at IS NOT NULL
   AND pi.expires_at <= sqlc.arg(now)::timestamptz;
@@ -899,7 +899,7 @@ UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || '{"invoice_closed":"true"}'::jsonb,
     updated_at = now()
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
-  AND intent_type IN ('nmi_sale', 'invoice_collection')
+  AND intent_type IN ('card_sale', 'invoice_collection')
   AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
 
 -- Takes back a progress marker the claim holding the operation wrote: its
@@ -1126,7 +1126,7 @@ WHERE billing.actions.merchant_id = sqlc.arg(merchant_id)::uuid
   AND sent_attempt IS NULL
   AND status IN ('pending', 'failed_retryable')
   AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| sqlc.arg(fences)::text[])
-  AND intent_type NOT IN ('nmi_sale', 'initial_membership')
+  AND intent_type NOT IN ('card_sale', 'initial_membership')
   AND NOT EXISTS (
       SELECT 1 FROM billing.payment_collections pc
       WHERE pc.merchant_id = billing.actions.merchant_id AND pc.action_id = billing.actions.id AND pc.status = 'processing'

@@ -136,13 +136,13 @@ func DecodeInitialMembershipPayload(in gen.BillingAction) (InitialMembershipPayl
 		return p, errors.New("staff change requires its staff member, reason and the card's recurring agreement")
 	}
 	if p.Terms.CollectionPolicy == models.CollectionPolicyEngine {
-		if p.NativeSchedule != nil || in.CustodianID != nil || p.Terms.Amount <= 0 || (p.Terms.Amount != p.Terms.RecurringAmount && !change) || !p.Terms.PeriodStart.Equal(p.Terms.AcceptedAt) {
+		if p.NativeSchedule != nil || in.CardVaultID != nil || p.Terms.Amount <= 0 || (p.Terms.Amount != p.Terms.RecurringAmount && !change) || !p.Terms.PeriodStart.Equal(p.Terms.AcceptedAt) {
 			return p, errors.New("engine initial membership requires its positive customer charge and permanent custody, without a native schedule")
 		}
 		return p, payments.ValidateEngineInstrument(in.Rail, p.Instrument, p.CustodianBinding)
 	}
 	schedule := p.NativeSchedule
-	if in.Rail != "nmi" || schedule == nil || !custodians.BindingEmpty(p.CustodianBinding) || in.CustodianID != nil || p.Instrument.Proxied() || p.Instrument.RailCustomerRef == "" || strings.TrimSpace(schedule.PlanID) == "" || schedule.DayFrequency <= 0 || schedule.PlanPayments < 0 {
+	if in.Rail != "nmi" || schedule == nil || !custodians.BindingEmpty(p.CustodianBinding) || in.CardVaultID != nil || p.Instrument.Proxied() || p.Instrument.RailCustomerRef == "" || strings.TrimSpace(schedule.PlanID) == "" || schedule.DayFrequency <= 0 || schedule.PlanPayments < 0 {
 		return p, errors.New("native initial membership requires its accepted provider schedule and instrument")
 	}
 	if int64(schedule.DayFrequency) > math.MaxInt64/int64(24*time.Hour) || p.Terms.PeriodEnd.Sub(p.Terms.PeriodStart) != time.Duration(schedule.DayFrequency)*24*time.Hour || p.Terms.Amount != p.Terms.RecurringAmount || !p.Terms.PeriodStart.Equal(p.Terms.AcceptedAt) {

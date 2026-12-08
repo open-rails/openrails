@@ -155,7 +155,7 @@ func (w *StoredCardRefreshWorker) request(ctx context.Context, method gen.Billin
 	row, err := w.Intents.Store.Enqueue(ctx, intents.EnqueueParams{
 		MerchantID:      method.MerchantID,
 		Provider:        method.Custodian,
-		CustodianID:     method.CustodianID,
+		CustodianID:     method.CardVaultID,
 		IntentType:      TypeAccountUpdater,
 		PaymentMethodID: &pmID,
 		CustomerID:      &custID,
@@ -302,7 +302,7 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingActio
 	case err != nil:
 		return intents.Retryable(err.Error())
 	}
-	if _, err := incidents.Resolve(ctx, h.DB.Gen(ctx), m.MerchantID, incidents.CardUpdater, nil, UpdaterRefused+m.CustodianID.String()); err != nil {
+	if _, err := incidents.Resolve(ctx, h.DB.Gen(ctx), m.MerchantID, incidents.CardUpdater, nil, UpdaterRefused+m.CardVaultID.String()); err != nil {
 		h.Log.WarnContext(ctx, "account updater: could not resolve the vault's refused-key incident", logx.Err(err))
 	}
 	change, err := h.apply(ctx, in, m, update)
@@ -353,13 +353,13 @@ func (h *AccountUpdaterHandler) stamp(ctx context.Context, m gen.BillingPaymentM
 // holdVault raises the vault's one refused-key incident; no card is marked
 // checked, and the pass holds the vault's checks while the incident is open.
 func (h *AccountUpdaterHandler) holdVault(ctx context.Context, m gen.BillingPaymentMethod, cause error) intents.Outcome {
-	evidence, _ := json.Marshal(map[string]any{"custodian_id": m.CustodianID, "custodian": m.Custodian, "error": cause.Error()})
+	evidence, _ := json.Marshal(map[string]any{"custodian_id": m.CardVaultID, "custodian": m.Custodian, "error": cause.Error()})
 	action := "the card vault refused the merchant's key for the Account Updater; fix the key or its account-updater:real-time:invoke permission, then resolve this incident"
-	if err := incidents.RaiseOn(ctx, h.DB, incidents.Incident{Merchant: m.MerchantID, Type: incidents.CardUpdater, Subject: UpdaterRefused + m.CustodianID.String(),
+	if err := incidents.RaiseOn(ctx, h.DB, incidents.Incident{Merchant: m.MerchantID, Type: incidents.CardUpdater, Subject: UpdaterRefused + m.CardVaultID.String(),
 		Severity: incidents.High, Action: action, Evidence: evidence}); err != nil {
 		return intents.Retryable("record refused vault key: " + err.Error())
 	}
-	h.Log.ErrorContext(ctx, "account updater: the vault refused the merchant's key; its checks are held", logx.Err(cause), "custodian_id", m.CustodianID)
+	h.Log.ErrorContext(ctx, "account updater: the vault refused the merchant's key; its checks are held", logx.Err(cause), "custodian_id", m.CardVaultID)
 	return intents.Terminal(cause.Error())
 }
 
@@ -631,10 +631,10 @@ func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid
 			}
 			continue
 		}
-		v, seen := vaults[m.CustodianID]
+		v, seen := vaults[m.CardVaultID]
 		if !seen {
-			v = w.vault(ctx, mid, m.CustodianID, now)
-			vaults[m.CustodianID] = v
+			v = w.vault(ctx, mid, m.CardVaultID, now)
+			vaults[m.CardVaultID] = v
 		}
 		if v.retryAt != nil {
 			if err := plan(id, *v.retryAt); err != nil {

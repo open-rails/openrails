@@ -72,7 +72,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 -- hydration enqueue and state transition execute atomically in one transaction.
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
 SET updated_at = psp_sync_state.updated_at
 RETURNING vault_hydration_state;
 
@@ -81,7 +81,7 @@ RETURNING vault_hydration_state;
 -- the PSP's sync-state row.
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, vault_hydration_state)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(state)::text)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
 SET vault_hydration_state = EXCLUDED.vault_hydration_state,
     updated_at = now()
 WHERE psp_sync_state.vault_hydration_state IS NULL
@@ -99,7 +99,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 -- sweep enqueue and state transition execute atomically in one transaction.
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
 SET updated_at = psp_sync_state.updated_at
 RETURNING residual_sweep_state;
 
@@ -108,7 +108,7 @@ RETURNING residual_sweep_state;
 -- the PSP's sync-state row.
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, residual_sweep_state)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(state)::text)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
 SET residual_sweep_state = EXCLUDED.residual_sweep_state,
     updated_at = now()
 WHERE psp_sync_state.residual_sweep_state IS NULL

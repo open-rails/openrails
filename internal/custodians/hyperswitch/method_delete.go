@@ -46,7 +46,7 @@ func DecodeMethodDelete(in gen.BillingAction) (MethodDeletePayload, error) {
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
 		return p, err
 	}
-	if in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != intents.TypeMethodDelete || in.Rail != models.CustodianHyperSwitch || in.PspID != nil || in.SubscriptionID != nil || in.PaymentID != nil || in.PriceID != nil || (in.Origin != string(intents.OriginUser) && in.Origin != string(intents.OriginAdmin)) || in.CustodianID == nil || p.CustomerID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Instrument.Custodian != models.CustodianHyperSwitch || p.Instrument.CustodianID != *in.CustodianID || p.Instrument.RailCustomerRef == "" || p.Instrument.RailMethodRef == "" || p.Environment != "test" && p.Environment != "live" || !intents.MethodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
+	if in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != intents.TypeMethodDelete || in.Rail != models.CustodianHyperSwitch || in.PspID != nil || in.SubscriptionID != nil || in.PaymentID != nil || in.PriceID != nil || (in.Origin != string(intents.OriginUser) && in.Origin != string(intents.OriginAdmin)) || in.CardVaultID == nil || p.CustomerID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Instrument.Custodian != models.CustodianHyperSwitch || p.Instrument.CustodianID != *in.CardVaultID || p.Instrument.RailCustomerRef == "" || p.Instrument.RailMethodRef == "" || p.Environment != "test" && p.Environment != "live" || !intents.MethodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
 		return p, payments.ErrPaymentMethodDeleteUnsafe
 	}
 	if err := p.Instrument.ValidateCustody(); err != nil {
@@ -212,7 +212,7 @@ func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, p
 		if err := intents.CheckDeletionMethodUnused(ctx, q, mid.UUID(), pm.ID, 0); err != nil {
 			return err
 		}
-		aliases, err := q.CountCustodianMethodAliases(ctx, gen.CountCustodianMethodAliasesParams{MerchantID: mid.UUID(), CustodianID: pm.CustodianID, MethodRef: pm.RailMethodRef, CustomerID: pm.CustomerID})
+		aliases, err := q.CountCustodianMethodAliases(ctx, gen.CountCustodianMethodAliasesParams{MerchantID: mid.UUID(), CardVaultID: pm.CustodianID, MethodRef: pm.RailMethodRef, CustomerID: pm.CustomerID})
 		if err != nil {
 			return err
 		}
@@ -263,7 +263,7 @@ func (h *MethodDeleteAdapter) checkRemoval(ctx context.Context, in gen.BillingAc
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.CustomerID}); err != nil {
 			return err
 		}
-		handle := payments.CustodianHandle{Custodian: *in.CustodianID, Method: p.Instrument.RailMethodRef}
+		handle := payments.CustodianHandle{Custodian: *in.CardVaultID, Method: p.Instrument.RailMethodRef}
 		if err := payments.LockCustodianHandles(ctx, q, in.MerchantID, handle); err != nil {
 			return err
 		}
@@ -274,7 +274,7 @@ func (h *MethodDeleteAdapter) checkRemoval(ctx context.Context, in gen.BillingAc
 		if row.CustomerID != p.CustomerID || !intents.MethodRemovalMatchesCard(in, row) || p.Instrument.Matches(row) != nil {
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
-		aliases, err := q.CountCustodianMethodAliases(ctx, gen.CountCustodianMethodAliasesParams{MerchantID: in.MerchantID, CustodianID: *in.CustodianID, MethodRef: p.Instrument.RailMethodRef, CustomerID: p.CustomerID})
+		aliases, err := q.CountCustodianMethodAliases(ctx, gen.CountCustodianMethodAliasesParams{MerchantID: in.MerchantID, CardVaultID: *in.CardVaultID, MethodRef: p.Instrument.RailMethodRef, CustomerID: p.CustomerID})
 		if err != nil {
 			return err
 		}
@@ -321,7 +321,7 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, in gen.BillingAction)
 	if configuration == nil {
 		return intents.ParkedBeforeEffect("merchant configuration is unavailable")
 	}
-	row, ok, err := configuration.CustodianScopeByID(ctx, billing.MerchantID(current.MerchantID), *current.CustodianID)
+	row, ok, err := configuration.CustodianScopeByID(ctx, billing.MerchantID(current.MerchantID), *current.CardVaultID)
 	if err != nil || !ok || row.Environment != p.Environment {
 		return intents.ParkedBeforeEffect("accepted custodian account is unavailable")
 	}
@@ -357,7 +357,7 @@ func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingAction
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.CustomerID}); err != nil {
 			return err
 		}
-		handle := payments.CustodianHandle{Custodian: *in.CustodianID, Method: p.Instrument.RailMethodRef}
+		handle := payments.CustodianHandle{Custodian: *in.CardVaultID, Method: p.Instrument.RailMethodRef}
 		if err := payments.LockCustodianHandles(ctx, q, in.MerchantID, handle); err != nil {
 			return err
 		}
@@ -365,7 +365,7 @@ func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingAction
 		if err != nil {
 			return err
 		}
-		if !bytes.Equal(current.Payload, in.Payload) || current.CustodianID == nil || *current.CustodianID != *in.CustodianID {
+		if !bytes.Equal(current.Payload, in.Payload) || current.CardVaultID == nil || *current.CardVaultID != *in.CardVaultID {
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
 		if current.Status == intents.StatusSucceeded {

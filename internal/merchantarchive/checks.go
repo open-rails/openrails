@@ -218,7 +218,7 @@ var referenceChecks = []rowCheck{
  SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1
  AND m.id::text=actions.payload->>'payment_method_id'
  AND m.customer_id::text=actions.payload->>'customer_id'
- AND m.custodian=actions.rail AND m.custodian_id=actions.custodian_id
+ AND m.custodian=actions.rail AND m.card_vault_id=actions.card_vault_id
  AND m.rail_method_ref=actions.payload->'instrument'->>'rail_method_ref'
  AND actions.idempotency_key = 'payment_method_delete:' || m.id::text
  AND m.status IN ('removed','closed','replaced'))`, sqlKindList(custodians.KindsByCaptureMode(custodians.CaptureTokenIntent)))},
@@ -226,10 +226,10 @@ var referenceChecks = []rowCheck{
           (NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id::text=actions.payload->>'customer_id') OR
            EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
              (m.id::text=(CASE WHEN actions.intent_type='initial_membership' THEN actions.payload->'terms'->>'payment_method_id' ELSE actions.payload->>'payment_method_id' END) OR
-              (actions.payload->>'detach_only'='false' AND m.custodian_id=actions.custodian_id AND m.rail_method_ref=actions.payload->'instrument'->>'rail_method_ref'))
+              (actions.payload->>'detach_only'='false' AND m.card_vault_id=actions.card_vault_id AND m.rail_method_ref=actions.payload->'instrument'->>'rail_method_ref'))
              AND NOT (m.id::text=actions.payload->>'payment_method_id'
                AND m.customer_id::text=actions.payload->>'customer_id'
-               AND m.custodian=actions.rail AND m.custodian_id=actions.custodian_id
+               AND m.custodian=actions.rail AND m.card_vault_id=actions.card_vault_id
                AND m.rail_method_ref=actions.payload->'instrument'->>'rail_method_ref'
                AND m.rail_customer_ref=actions.payload->'instrument'->>'rail_customer_ref'
                AND m.status IN ('removed','closed','replaced')

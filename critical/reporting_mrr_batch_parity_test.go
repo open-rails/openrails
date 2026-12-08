@@ -258,7 +258,7 @@ func TestMetricsBatchMRRParity(t *testing.T) {
 		_, err := a.pool.Exec(t.Context(), `
 			INSERT INTO `+booksTable(a.world, "psp_sync_state")+` (merchant_id, psp_id, stale_since, read_at)
 			VALUES ($1, $2, $3, $3)
-			ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET stale_since = EXCLUDED.stale_since, read_at = EXCLUDED.read_at, last_webhook_at = NULL, last_pull_at = NULL`,
+			ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET stale_since = EXCLUDED.stale_since, read_at = EXCLUDED.read_at, last_webhook_at = NULL, last_pull_at = NULL`,
 			mid, pspUUID, staleAt)
 		require.NoError(t, err)
 
