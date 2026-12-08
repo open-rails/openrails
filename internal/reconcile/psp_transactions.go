@@ -64,6 +64,7 @@ func QueuePSPTransactions(ctx context.Context, d *db.DB, merchantID uuid.UUID, p
 func (v *Verifier) ReadNewTransactions(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) error {
 	v.init()
 	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
+		ctx = WithUnknownBatchVerifier(ctx, v.VerifyObservedUnknowns)
 		now := v.Clock.Now().Truncate(time.Second)
 		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
 		switch {
@@ -117,6 +118,7 @@ const MaxReadWindow = 92 * 24 * time.Hour
 func (v *Verifier) ReadTransactionsWindow(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, from, to time.Time) error {
 	v.init()
 	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
+		ctx = WithUnknownBatchVerifier(ctx, v.VerifyObservedUnknowns)
 		now := v.Clock.Now().Truncate(time.Second)
 		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
 		switch {

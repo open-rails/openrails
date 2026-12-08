@@ -237,8 +237,19 @@ func (h *NMICancelAdapter) finalize(ctx context.Context, intent gen.BillingActio
 
 // subscriptionPresent reads GET /v5/subscriptions/{id}. NMI drops deleted/
 // canceled subscriptions entirely (the v5 GET answers 404), so "not found"
-// means deleted.
+// means deleted. When a batched recurring report already confirmed the schedule
+// live, avoid a per-operation v5 call; absence still reads v5 because the XML
+// report omits both deleted and paused schedules.
 func (h *NMICancelAdapter) subscriptionPresent(ctx context.Context, client *nmiint.NMIClient, railSubscriptionID string) (bool, error) {
+	owner, account := client.AccountIdentity()
+	if batch := nmiint.OrderBatchFrom(ctx, owner, account); batch != nil {
+		if batch.SchedulePresent(railSubscriptionID) {
+			return true, nil
+		}
+		if err := batch.ScheduleErr(railSubscriptionID); err != nil {
+			return false, err
+		}
+	}
 	_, found, err := client.GetSubscription(ctx, railSubscriptionID)
 	if err != nil {
 		return false, err

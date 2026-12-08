@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -315,7 +316,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		}
 		byID[id] = &nmiCharge{raw: t, txns: txns}
 	}
-	if err := deferOperationCharges(ctx, q, merchantID, byID); err != nil {
+	if err := deferOperationCharges(ctx, d, merchantID, psp, byID, now); err != nil {
 		return err
 	}
 	order = slices.DeleteFunc(order, func(id string) bool { return byID[id] == nil })
@@ -438,8 +439,12 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 // deferOperationCharges drops from byID each charge whose order id names an
 // unresolved operation of the merchant (ListUnresolvedOperationOrders): that
 // operation's completion books it, and a read booking it first as another
-// payment would leave the completion colliding with it.
-func deferOperationCharges(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, byID map[string]*nmiCharge) error {
+// payment would leave the completion colliding with it. Any matching open
+// unknown_needs_verify operation on this PSP is verified directly from the
+// already-fetched batch transactions (or woken immediately when no runner is
+// wired on ctx).
+func deferOperationCharges(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, byID map[string]*nmiCharge, now time.Time) error {
+	q := d.Gen(ctx)
 	refs := map[uuid.UUID][]string{}
 	for id, c := range byID {
 		if ref, ok := operationOrderRef(c.raw.OrderID); ok {
@@ -453,9 +458,51 @@ func deferOperationCharges(ctx context.Context, q *gen.Queries, merchantID uuid.
 	if err != nil {
 		return fmt.Errorf("read the operations NMI orders name: %w", err)
 	}
+	matchedByOrder := map[string][]nmiint.QueryTransaction{}
+	liveTexts := make([]string, 0, len(live))
 	for _, ref := range live {
+		liveTexts = append(liveTexts, ref.String())
 		for _, id := range refs[ref] {
+			if c := byID[id]; c != nil {
+				ord := strings.TrimSpace(c.raw.OrderID)
+				if ord != "" {
+					matchedByOrder[ord] = append(matchedByOrder[ord], c.raw)
+				}
+			}
 			delete(byID, id)
+		}
+	}
+	if len(live) == 0 || psp == uuid.Nil {
+		return nil
+	}
+	unknownIDs, err := q.ListUnknownActionsByOrderRefs(ctx, gen.ListUnknownActionsByOrderRefsParams{
+		MerchantID: merchantID,
+		PspID:      psp,
+		Refs:       live,
+		RefTexts:   liveTexts,
+	})
+	if err != nil {
+		d.Log.WarnContext(ctx, "psp transactions: list unknown operations for observed orders failed", "psp_id", psp, logx.Err(err))
+		return nil
+	}
+	if len(unknownIDs) == 0 {
+		return nil
+	}
+	if verify := reconcile.UnknownBatchVerifierFrom(ctx); verify != nil {
+		batch := &nmiint.OrderBatch{
+			MerchantID: merchantID,
+			PSPID:      psp,
+			ByOrderID:  matchedByOrder,
+		}
+		if verr := verify(nmiint.WithOrderBatch(ctx, batch), billing.MerchantID(merchantID), unknownIDs); verr != nil {
+			d.Log.WarnContext(ctx, "psp transactions: batch verify observed unknown operations failed", "psp_id", psp, "operations", len(unknownIDs), logx.Err(verr))
+		}
+		return nil
+	}
+	store := intents.NewStore(d)
+	for _, id := range unknownIDs {
+		if werr := store.WakeOperation(ctx, id, now); werr != nil {
+			d.Log.WarnContext(ctx, "psp transactions: wake observed unknown operation failed", "psp_id", psp, "intent_id", id, logx.Err(werr))
 		}
 	}
 	return nil

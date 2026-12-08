@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/abuse"
 	"github.com/open-rails/openrails/internal/psphold"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -72,6 +73,9 @@ type Runner struct {
 
 	Store    *Store
 	Registry *Registry
+	// Rails supplies optional rail batch-read capabilities (rails.UnknownBatchReader)
+	// so due unknown_needs_verify operations on one PSP verify in a shared batch read.
+	Rails *rails.Registry
 	// Controls are the merchants' controls every intent's gates read: its
 	// writes for its acting origin and its destructive arming for a
 	// destructive write. Unreadable controls (or none wired) hold every

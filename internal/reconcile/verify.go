@@ -24,12 +24,13 @@ import (
 
 // Verifier wakes the provider-read queue when a subscription becomes unverified.
 type Verifier struct {
-	DB          *db.DB
-	Clock       clockwork.Clock
-	Builder     MerchantFetcherBuilder
-	DeferDelete subscriptions.ProviderCancelScheduler
-	Disputes    DisputeRecorder
-	Log         *slog.Logger
+	DB                     *db.DB
+	Clock                  clockwork.Clock
+	Builder                MerchantFetcherBuilder
+	DeferDelete            subscriptions.ProviderCancelScheduler
+	Disputes               DisputeRecorder
+	VerifyObservedUnknowns UnknownBatchVerifier
+	Log                    *slog.Logger
 
 	once     sync.Once
 	listener sync.WaitGroup

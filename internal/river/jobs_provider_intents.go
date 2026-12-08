@@ -156,7 +156,11 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[jobarg
 			}
 			row, err = runner.ExecuteDueByID(ctx, row.ID)
 		case intents.StatusUnknownNeedsVerify:
-			row, err = runner.VerifyByID(ctx, row.ID)
+			if row.PspID != nil && !intents.ManualPaymentMethodDelete(row) {
+				row, err = runner.VerifyUnknownBatchForPSP(ctx, *row.PspID, row.ID)
+			} else {
+				row, err = runner.VerifyByID(ctx, row.ID)
+			}
 		case intents.StatusInFlight:
 			// A concurrent executor acquired/renewed its claim after PrepareDispatch.
 			delay = operationInfrastructureRetry

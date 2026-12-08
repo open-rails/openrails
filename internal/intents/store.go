@@ -643,6 +643,39 @@ func (s *Store) ClaimUnknownByID(ctx context.Context, id uuid.UUID, lease time.D
 	return row, true, nil
 }
 
+// ClaimDueUnknownForPSP atomically leases up to limit due unknown_needs_verify
+// operations on pspID for one batched provider verification pass.
+func (s *Store) ClaimDueUnknownForPSP(ctx context.Context, pspID uuid.UUID, dueBefore time.Time, lease time.Duration, limit int32) ([]gen.BillingAction, error) {
+	scopeMerchantID, scopeErr := merchant.Require(ctx)
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
+	if pspID == uuid.Nil || limit <= 0 {
+		return nil, nil
+	}
+	var claimed []gen.BillingAction
+	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.db.NewWithPgxTx(tx).Gen(ctx)
+		if err := q.LockUnknownBatchForPSP(ctx, gen.LockUnknownBatchForPSPParams{
+			MerchantID: scopeMerchantID.UUID(),
+			PspID:      pspID,
+		}); err != nil {
+			return err
+		}
+		var err error
+		claimed, err = q.ClaimDueUnknownActionsForPSP(ctx, gen.ClaimDueUnknownActionsForPSPParams{
+			MerchantID:       scopeMerchantID.UUID(),
+			PspID:            pspID,
+			DueBefore:        dueBefore,
+			LeaseSeconds:     lease.Seconds(),
+			RequestOnlyTypes: ManualPaymentMethodDeleteTypes(),
+			RowLimit:         limit,
+		})
+		return err
+	})
+	return claimed, err
+}
+
 // ReleaseUnknownClaim atomically drops the resolver lease claimed holds and
 // wakes verification at the operation's retained due time, without changing
 // its status or evidence.

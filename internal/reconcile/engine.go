@@ -578,6 +578,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		}
 	}
 	findings, deferredCharges := e.deferOperationCharges(ctx, provider, binding.ID, fetcher, snap, findings)
+	e.wakeObservedUnknownOperations(ctx, provider, binding.ID, snap, now)
 	findings = confirmPaymentMethodFindings(ctx, e.Log, provider, fetcher, local, findings)
 	findings = confirmRosterAbsences(ctx, e.Log, provider, fetcher, findings)
 	bindApplyActions(findings, binding.ID)
