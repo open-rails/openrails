@@ -72,7 +72,7 @@ type EnqueueParams struct {
 	PspID uuid.UUID
 	// CustodianID addresses the write to a custodian instead (the batch account
 	// updater uploads to a custodian that backs many PSPs). Per
-	// actions_addressed_check, non-local actions require psp_id or custodian_id.
+	// actions_addressed_check, non-local actions require psp_id or card_vault_id.
 	CustodianID    uuid.UUID
 	Payload        any
 	IdempotencyKey string
@@ -111,7 +111,7 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 		}
 		return gen.BillingAction{}, errors.New("custodian deletion requires owned method admission")
 	}
-	if p.IntentType == "nmi_sale" {
+	if p.IntentType == "card_sale" {
 		return s.enqueueSale(ctx, p)
 	}
 	if p.OperationID != uuid.Nil {
@@ -457,7 +457,7 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 				Payload:        payload,
 				Origin:         string(p.Origin),
 				PspID:          uuidPtrOrNil(p.PspID),
-				CustodianID:    uuidPtrOrNil(p.CustodianID),
+				CardVaultID:    uuidPtrOrNil(p.CustodianID),
 				Actor:          actorPtr,
 			}
 			work := Work(ctx, candidate)
@@ -496,7 +496,7 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 			Credential:          credential,
 			ExpiresAt:           p.ExpiresAt,
 			PspID:               uuidPtrOrNil(p.PspID),
-			CustodianID:         uuidPtrOrNil(p.CustodianID),
+			CardVaultID:         uuidPtrOrNil(p.CustodianID),
 			BlockedBy:           blockedBy,
 			HoldSeconds:         held,
 		})

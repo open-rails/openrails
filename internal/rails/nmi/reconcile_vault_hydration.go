@@ -370,7 +370,7 @@ func resolveLinkableVaultMethod(methods []gen.BillingPaymentMethod, customerID u
 
 func isInstrumentUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "payment_methods_custodian_instrument_key"
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "payment_methods_card_vault_instrument_key"
 }
 
 func linkUnambiguousVaultSubscriptions(ctx context.Context, d *db.DB, merchantID, psp, customerID uuid.UUID, vault string, primary vaultCard, existingID uuid.UUID, subIDs []uuid.UUID, now time.Time) (int, error) {

@@ -185,10 +185,10 @@ func TestScreenExemptsIdentifiersInTheirShape(t *testing.T) {
 		{collections, map[string]string{"collection_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"username": "` + testDigest + `"}`}, false},
 		{operations, map[string]string{"intent_type": "invoice_collection", "rail": "nmi", "customer_id": customer, "invoice_id": invoice, "idempotency_key": key}, true},
 		{operations, map[string]string{"intent_type": "invoice_collection", "rail": "nmi", "idempotency_key": "caller:" + testDigest}, false},
-		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"amount": "` + testCard + `", "request_fingerprint": "` + testDigest + `", "billing": {"phone": "+4915112345678"}}`}, true},
-		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"description": "` + testCard + `"}`}, false},
-		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"billing": {"phone": "+4111111111111111"}}`}, false},
-		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"billing": {"city": "+4915112345678"}}`}, false},
+		{operations, map[string]string{"intent_type": "card_sale", "rail": "nmi", "payload": `{"amount": "` + testCard + `", "request_fingerprint": "` + testDigest + `", "billing": {"phone": "+4915112345678"}}`}, true},
+		{operations, map[string]string{"intent_type": "card_sale", "rail": "nmi", "payload": `{"description": "` + testCard + `"}`}, false},
+		{operations, map[string]string{"intent_type": "card_sale", "rail": "nmi", "payload": `{"billing": {"phone": "+4111111111111111"}}`}, false},
+		{operations, map[string]string{"intent_type": "card_sale", "rail": "nmi", "payload": `{"billing": {"city": "+4915112345678"}}`}, false},
 		{methods, map[string]string{"billing_details": `{"phone": "+4915112345678"}`}, true},
 		{accounts, map[string]string{"low_balance_amounts": `{"USD": ` + testCard + `}`}, true},
 	} {
@@ -220,8 +220,8 @@ func TestScreenExemptsOnlyAtTheirPath(t *testing.T) {
 		`{"card": {"brand": "visa", "last4": "` + testCard + `"}}`,
 		`{"amount": "` + testCard + `.0"}`,
 	} {
-		if err := inspectRow(operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": payload}); err == nil {
-			t.Errorf("nmi_sale payload %s accepted", payload)
+		if err := inspectRow(operations, map[string]string{"intent_type": "card_sale", "rail": "nmi", "payload": payload}); err == nil {
+			t.Errorf("card_sale payload %s accepted", payload)
 		}
 	}
 }
@@ -259,8 +259,8 @@ func TestEngineKeysAreTheRowsOwn(t *testing.T) {
 	}{
 		{map[string]string{"intent_type": "invoice_collection", "customer_id": customer.String(), "idempotency_key": withDigest(payments.CustomerPaymentKey("invoice_collection", customer, "k"))}, true},
 		{map[string]string{"intent_type": "invoice_collection", "customer_id": customer.String(), "idempotency_key": withDigest(payments.CustomerPaymentKey("invoice_collection", other, "k"))}, false},
-		{map[string]string{"intent_type": "invoice_collection", "customer_id": customer.String(), "idempotency_key": withDigest(payments.CustomerPaymentKey("nmi_sale", customer, "k"))}, false},
-		{map[string]string{"intent_type": "nmi_sale", "customer_id": customer.String(), "idempotency_key": withDigest(payments.CustomerPaymentKey("nmi_sale", customer, "k"))}, false},
+		{map[string]string{"intent_type": "invoice_collection", "customer_id": customer.String(), "idempotency_key": withDigest(payments.CustomerPaymentKey("card_sale", customer, "k"))}, false},
+		{map[string]string{"intent_type": "card_sale", "customer_id": customer.String(), "idempotency_key": withDigest(payments.CustomerPaymentKey("card_sale", customer, "k"))}, false},
 		{map[string]string{"intent_type": "subscription_collection", "payload": `{"renewal": {"customer_id": "` + customer.String() + `"}}`, "idempotency_key": withDigest(payments.CustomerPaymentKey("manual_rebill", customer, "k"))}, true},
 		{map[string]string{"intent_type": "subscription_collection", "payload": `{"renewal": {"customer_id": "` + other.String() + `"}}`, "idempotency_key": withDigest(payments.CustomerPaymentKey("manual_rebill", customer, "k"))}, false},
 		{map[string]string{"intent_type": "invoice_collection", "customer_id": customer.String(), "invoice_id": invoice.String(), "idempotency_key": retry}, true},
@@ -346,9 +346,9 @@ func TestRowChecksHoldCustodyToItsWriters(t *testing.T) {
 		row map[string]string
 		ok  bool
 	}{
-		{map[string]string{"intent_type": "nmi_sale", "payload": `{"card": {"brand": "visa", "last4": "4242", "exp_month": 12, "exp_year": 2035}}`}, true},
-		{map[string]string{"intent_type": "nmi_sale", "payload": `{"card": {"brand": "visa", "cvc": "123"}}`}, false},
-		{map[string]string{"intent_type": "nmi_sale", "payload": `{"Card": {"number": "4242"}}`}, false},
+		{map[string]string{"intent_type": "card_sale", "payload": `{"card": {"brand": "visa", "last4": "4242", "exp_month": 12, "exp_year": 2035}}`}, true},
+		{map[string]string{"intent_type": "card_sale", "payload": `{"card": {"brand": "visa", "cvc": "123"}}`}, false},
+		{map[string]string{"intent_type": "card_sale", "payload": `{"Card": {"number": "4242"}}`}, false},
 		{map[string]string{"intent_type": "invoice_collection", "payload": `{"custodian_binding": {"account_id": "a", "api_key": "snd_private"}}`}, false},
 		{map[string]string{"intent_type": "invoice_collection", "result_evidence": `{"qualified_receipt": {"nmi": {"transaction_id": "1", "raw": "x"}}}`}, false},
 		{map[string]string{"intent_type": "refund", "rail": "nmi", "payload": `{"original_payment_id": "01a236c1-2125-7548-9365-6da16ba0a9b9", "refund_reason": "duplicate"}`, "result_evidence": `{"provider_refund_id": "re_1"}`}, true},
@@ -483,7 +483,7 @@ func TestExemptLeavesAreNotWidened(t *testing.T) {
 		{customers, map[string]string{"limits": `{"daily-spend": [` + testCard + `]}`}},
 		{customers, map[string]string{"low_balance_amounts": `{"USD": [` + testCard + `]}`}},
 		{collections, map[string]string{"collection_type": "solana_pay", "rail": "solana", "rail_state": `{"plan_id": ["` + testPlanID + `"]}`}},
-		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"request_fingerprint": ["` + testDigest + `"]}`}},
+		{operations, map[string]string{"intent_type": "card_sale", "rail": "nmi", "payload": `{"request_fingerprint": ["` + testDigest + `"]}`}},
 		{collections, map[string]string{"collection_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"rail": "solana", "plan_id": "` + testPlanID + `"}`}},
 	} {
 		if err := inspectRow(c.t, c.row); err == nil {
@@ -532,7 +532,7 @@ func TestHashTailedKeysAreTheRowsOwn(t *testing.T) {
 	}{
 		{map[string]string{"intent_type": "refund", "idempotency_key": refund, "payload": `{"original_payment_id": "` + payment.String() + `"}`}, true},
 		{map[string]string{"intent_type": "refund", "idempotency_key": refund, "payload": `{"original_payment_id": "` + uuid.NewString() + `"}`}, false},
-		{map[string]string{"intent_type": "nmi_sale", "idempotency_key": refund, "payload": `{"original_payment_id": "` + payment.String() + `"}`}, false},
+		{map[string]string{"intent_type": "card_sale", "idempotency_key": refund, "payload": `{"original_payment_id": "` + payment.String() + `"}`}, false},
 		{map[string]string{"intent_type": "provider_cancel", "rail": "nmi", "subscription_id": subscription.String(), "psp_id": psp.String(),
 			"idempotency_key": intents.NMIDeleteIdempotencyKey(subscription, psp, "100") + ":action:" + uuid.NewString(), "payload": `{"rail_subscription_id": "100"}`}, true},
 	} {

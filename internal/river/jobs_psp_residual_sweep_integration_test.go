@@ -330,7 +330,7 @@ func TestPSPResidualSweepWorkerGuardsAndContinuationHandoff(t *testing.T) {
 		_, err := rawPool.Exec(ctx,
 			`INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, residual_sweep_state)
 			 VALUES ($1, $2, $3)
-			 ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+			 ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
 			 SET residual_sweep_state = EXCLUDED.residual_sweep_state, updated_at = now()`,
 			mid.UUID(), pspID, jobargs.ResidualSweepQueued)
 		require.NoError(t, err)

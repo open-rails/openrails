@@ -232,7 +232,7 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 		return gen.BillingPaymentMethod{}, err
 	}
 	if observed.PspID == nil {
-		handle := payments.CustodianHandle{Custodian: observed.CustodianID, Method: models.DerefStr(observed.RailMethodRef)}
+		handle := payments.CustodianHandle{Custodian: observed.CardVaultID, Method: models.DerefStr(observed.RailMethodRef)}
 		if err := payments.LockCustodianHandles(ctx, q, merchantID, handle); err != nil {
 			return gen.BillingPaymentMethod{}, err
 		}
@@ -282,7 +282,7 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 			return method, err
 		}
 		binding = frozen
-		custodian, ok, err := configuration.CustodianScopeByID(ctx, billing.MerchantID(merchantID), method.CustodianID)
+		custodian, ok, err := configuration.CustodianScopeByID(ctx, billing.MerchantID(merchantID), method.CardVaultID)
 		if err != nil {
 			return method, err
 		}

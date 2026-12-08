@@ -144,7 +144,7 @@ func TestClaimFenceProgressIfAbsent_ActiveIdempotentAndLapsedRejection(t *testin
 
 	// 1. Active claim writes once (written=true, err=nil); second write under the
 	//    SAME active claim is idempotent (written=false, err=nil).
-	saleID := f.seedAction(t, "nmi", f.pspNMI, "nmi_sale", []byte(`{"order":"1"}`))
+	saleID := f.seedAction(t, "nmi", f.pspNMI, "card_sale", []byte(`{"order":"1"}`))
 	claim1, ok, err := f.store.ClaimNowByID(f.ctx, saleID, now, DefaultLease)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -164,7 +164,7 @@ func TestClaimFenceProgressIfAbsent_ActiveIdempotentAndLapsedRejection(t *testin
 
 	// 2. Expired lease BEFORE recovery even runs: Postgres physically rejects
 	//    RecordProgressIfAbsent with ErrClaimLost and leaves result_evidence untouched.
-	sale2ID := f.seedAction(t, "nmi", f.pspNMI, "nmi_sale", []byte(`{"order":"2"}`))
+	sale2ID := f.seedAction(t, "nmi", f.pspNMI, "card_sale", []byte(`{"order":"2"}`))
 	staleClaim, ok, err := f.store.ClaimNowByID(f.ctx, sale2ID, now, DefaultLease)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -223,7 +223,7 @@ func TestClaimFenceProgressIfAbsent_RefusalGuard(t *testing.T) {
 	f := newClaimFencePG(t)
 	now := time.Now().UTC()
 
-	saleID := f.seedAction(t, "nmi", f.pspNMI, "nmi_sale", []byte(`{"order":"refused"}`))
+	saleID := f.seedAction(t, "nmi", f.pspNMI, "card_sale", []byte(`{"order":"refused"}`))
 	claim1, ok, err := f.store.ClaimNowByID(f.ctx, saleID, now, DefaultLease)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -332,7 +332,7 @@ func TestClaimFenceSecondaryAndCompletionQueries_LapsedWorkerRejectedByPostgres(
 	// Verify CompleteSaleOutcome, CompleteTierChangeOutcome, CompleteInitialEnrollmentOutcome,
 	// CompleteCustodianMethodDelete, RetainActionRebillPreparation, FenceSolanaPullSubmission,
 	// and FreezeSolanaPullAgreement all reject a stale claim_token in Postgres.
-	saleID := f.seedAction(t, "nmi", f.pspNMI, "nmi_sale", []byte(`{}`))
+	saleID := f.seedAction(t, "nmi", f.pspNMI, "card_sale", []byte(`{}`))
 	saleClaim, ok, err := f.store.ClaimNowByID(f.ctx, saleID, now, DefaultLease)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -452,8 +452,8 @@ func TestClaimFenceUnclaimedLifecycleAnnotations(t *testing.T) {
 	require.Zero(t, n, "cancel_revoked_access_at must be write-once")
 	require.Equal(t, now.Format(time.RFC3339Nano), f.evidenceMap(t, subCollID)["cancel_revoked_access_at"])
 
-	// 2. Store.MarkInvoiceClosed works without a claim on an unresolved nmi_sale.
-	saleID := f.seedAction(t, "stripe", f.pspStr, "nmi_sale", []byte(`{}`))
+	// 2. Store.MarkInvoiceClosed works without a claim on an unresolved card_sale.
+	saleID := f.seedAction(t, "stripe", f.pspStr, "card_sale", []byte(`{}`))
 	require.NoError(t, f.store.MarkInvoiceClosed(f.ctx, saleID))
 	require.Equal(t, "true", f.evidenceMap(t, saleID)["invoice_closed"])
 }

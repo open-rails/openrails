@@ -229,7 +229,7 @@ func TestCustomerDirectory(t *testing.T) {
 			VALUES ($1, $2, 'send_invoice', 30, '[{"name":"Accounts payable","email":"ap@customer.invalid"}]')`, merchant, customer)
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("payment_methods")+`
-			(merchant_id, id, customer_id, rail, psp_id, custodian, custodian_id, charge_via, status, rail_method_ref, billing_details)
+			(merchant_id, id, customer_id, rail, psp_id, custodian, card_vault_id, charge_via, status, rail_method_ref, billing_details)
 			SELECT $1, $2, $3, 'stripe', c.psp_id, c.kind, c.id, 'pan_proxy', 'active', 'pm_erased_holder', '{"name":"Card Holder","email":"holder@customer.invalid"}'
 			FROM `+table("card_vaults")+` c WHERE c.merchant_id = $1 AND c.psp_id = $4`, merchant, method, customer, psp.ID.UUID())
 		require.NoError(t, err)

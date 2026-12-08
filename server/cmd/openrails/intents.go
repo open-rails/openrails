@@ -427,7 +427,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 					"executed_at":     row.ExecutedAt,
 					"created_at":      row.CreatedAt,
 					"psp_id":          row.PspID,
-					"custodian_id":    row.CustodianID,
+					"card_vault_id":   row.CardVaultID,
 				}
 				if len(row.Payload) > 0 {
 					item["payload"] = json.RawMessage(row.Payload)
@@ -456,7 +456,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 				reason = *row.LastFailureReason
 			}
 			// An intent is addressed to a PSP or to a custodian.
-			account := intentAddress(row.PspID, row.CustodianID)
+			account := intentAddress(row.PspID, row.CardVaultID)
 			if row.Status == intents.StatusPending {
 				byMode[executesUnder(row)]++
 			}

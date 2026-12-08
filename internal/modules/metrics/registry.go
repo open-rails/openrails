@@ -817,7 +817,7 @@ var families = map[Family]familySpec{
 		Kind: "snapshot",
 		From: `billing.psp_sync_state wh
 		LEFT JOIN billing.psps whp ON whp.merchant_id = wh.merchant_id AND whp.id = wh.psp_id
-		LEFT JOIN billing.card_vaults whc ON whc.merchant_id = wh.merchant_id AND whc.id = wh.custodian_id`,
+		LEFT JOIN billing.card_vaults whc ON whc.merchant_id = wh.merchant_id AND whc.id = wh.card_vault_id`,
 		DimExprs: map[string]string{
 			"rail": `COALESCE(whp.rail, whc.kind)`,
 			"psp":  `COALESCE('psp_' || wh.psp_id::text, '')`,

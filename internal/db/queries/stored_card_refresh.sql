@@ -29,7 +29,7 @@ LIMIT sqlc.arg(row_limit)::int;
 INSERT INTO billing.stored_card_checks (merchant_id, payment_method_id, due_at)
 SELECT pm.merchant_id, pm.id, sqlc.arg(due_at)::timestamptz
 FROM billing.card_vaults v
-JOIN billing.payment_methods pm ON pm.merchant_id = v.merchant_id AND pm.custodian_id = v.id
+JOIN billing.payment_methods pm ON pm.merchant_id = v.merchant_id AND pm.card_vault_id = v.id
 WHERE v.merchant_id = sqlc.arg(merchant_id)::uuid AND v.key = sqlc.arg(custodian_key)::text
   AND pm.custodian = ANY(sqlc.arg(custodians)::text[]) AND pm.status = 'active'
   AND pm.id > sqlc.arg(after_payment_method_id)::uuid

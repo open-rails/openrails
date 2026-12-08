@@ -8,7 +8,7 @@ SELECT count(*) AS total,
        count(*) FILTER (WHERE pm.customer_id <> sqlc.arg(customer_id)::uuid) AS foreign_customers
 FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND pm.custodian_id = sqlc.arg(custodian_id)::uuid
+  AND pm.card_vault_id = sqlc.arg(card_vault_id)::uuid
   AND pm.rail_method_ref = sqlc.arg(method_ref)::text
   AND NOT EXISTS (
     SELECT 1 FROM billing.actions d
@@ -22,7 +22,7 @@ SELECT COALESCE(bool_or(status NOT IN ('succeeded','failed_terminal','superseded
        COALESCE(bool_or(status='succeeded' AND payload->>'detach_only' IS DISTINCT FROM 'true'),false)::boolean AS erased
 FROM billing.actions
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid
-  AND custodian_id=sqlc.arg(custodian_id)::uuid AND custodian_id IS NOT NULL
+  AND card_vault_id=sqlc.arg(card_vault_id)::uuid AND card_vault_id IS NOT NULL
   AND intent_type = 'method_delete'
   AND payload->'instrument'->>'rail_method_ref'=sqlc.arg(method_ref)::text;
 
@@ -43,7 +43,7 @@ FOR SHARE;
 -- name: LockCustodianMethodDelete :one
 SELECT * FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND intent_type = 'method_delete' AND custodian_id IS NOT NULL
+  AND intent_type = 'method_delete' AND card_vault_id IS NOT NULL
 FOR UPDATE;
 
 -- name: CompleteCustodianMethodDelete :execrows

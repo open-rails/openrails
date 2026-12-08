@@ -103,9 +103,9 @@ func DecodeSubscriptionCollectionPayload(in gen.BillingAction) (SubscriptionColl
 	}
 	// A renewal through a neutral vault's proxy is addressed to that vault;
 	// one a PSP's own vault holds, to none.
-	sameCustodian := in.CustodianID == nil
+	sameCustodian := in.CardVaultID == nil
 	if p.Instrument.Proxied() {
-		sameCustodian = in.CustodianID != nil && *in.CustodianID == p.Instrument.CustodianID
+		sameCustodian = in.CardVaultID != nil && *in.CardVaultID == p.Instrument.CustodianID
 	}
 	if in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeSubscriptionCollection || in.SubscriptionID == nil || *in.SubscriptionID != p.Renewal.SubscriptionID || in.PriceID == nil || *in.PriceID != p.Renewal.PriceID || in.PspID == nil || *in.PspID != p.Instrument.PSPID || !sameCustodian {
 		return p, errors.New("engine renewal operation contradicts accepted scope")

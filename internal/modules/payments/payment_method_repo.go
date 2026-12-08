@@ -141,7 +141,7 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 			BillingDetails:     details,
 			CreatedAt:          m.CreatedAt,
 			UpdatedAt:          m.UpdatedAt,
-			CustodianID:        vault,
+			CardVaultID:        vault,
 			Fingerprint:        m.Fingerprint,
 			NetworkTokenID:     m.NetworkTokenID,
 			NetworkTokenStatus: m.NetworkTokenStatus,
@@ -155,7 +155,7 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 		if err != nil {
 			return err
 		}
-		m.Custodian, m.CustodianID = held.Custodian, held.CustodianID
+		m.Custodian, m.CustodianID = held.Custodian, held.CardVaultID
 		// The status the row was stored with: active, or requires_action while
 		// its setup awaits the customer.
 		m.Status = CardStatusActive

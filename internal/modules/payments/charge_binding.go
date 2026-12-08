@@ -100,7 +100,7 @@ func FreezeCustodianBinding(ctx context.Context, reg *custodians.Registry, q *ge
 	accounts, err := q.GetCollectionCustodianAccountsForShare(ctx, gen.GetCollectionCustodianAccountsForShareParams{
 		MerchantID:  method.MerchantID,
 		PspID:       psp,
-		CustodianID: method.CustodianID,
+		CardVaultID: method.CardVaultID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrInstrumentChanged

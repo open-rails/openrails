@@ -47,14 +47,14 @@ WHERE kind = lower(sqlc.arg(kind)::text)
 
 -- name: ListActiveCardVaultUsage :many
 -- Active vaulted cards and distinct customers per card vault for a merchant.
--- custodian_id names every vault (external, hosted platform, or PSP-bound);
+-- card_vault_id names every vault (external, hosted platform, or PSP-bound);
 -- psp_id is set for NMI/Stripe PSPs' own built-in vaults and NULL otherwise.
-SELECT pm.custodian_id,
+SELECT pm.card_vault_id,
        pm.psp_id,
        COUNT(*)::bigint AS payment_methods_count,
        COUNT(DISTINCT pm.customer_id)::bigint AS unique_customers_count
 FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pm.status = 'active'
-GROUP BY pm.custodian_id, pm.psp_id
-ORDER BY pm.custodian_id;
+GROUP BY pm.card_vault_id, pm.psp_id
+ORDER BY pm.card_vault_id;

@@ -224,7 +224,7 @@ func TestMethodDeleteHandlerResolveSupportAndHelpers(t *testing.T) {
 		MerchantID:     mid,
 		IntentType:     TypeMethodDelete,
 		Rail:           models.CustodianPlatform,
-		CustodianID:    &custID,
+		CardVaultID:    &custID,
 		Origin:         string(OriginUser),
 		Actor:          &actor,
 		IdempotencyKey: MethodDeleteKey(pmid),

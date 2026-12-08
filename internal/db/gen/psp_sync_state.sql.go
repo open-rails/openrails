@@ -561,7 +561,7 @@ func (q *Queries) ListStalePSPs(ctx context.Context, arg ListStalePSPsParams) ([
 }
 
 const lockPSPFreshness = `-- name: LockPSPFreshness :one
-SELECT merchant_id, psp_id, custodian_id, read_at, failing_since, failed_at, failure, stale_since, notified_at, caught_up_at, catch_up, last_webhook_at, last_pull_at, created_at, updated_at, vault_hydration_state, residual_sweep_state FROM billing.psp_sync_state
+SELECT merchant_id, psp_id, card_vault_id, read_at, failing_since, failed_at, failure, stale_since, notified_at, caught_up_at, catch_up, last_webhook_at, last_pull_at, created_at, updated_at, vault_hydration_state, residual_sweep_state FROM billing.psp_sync_state
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
 FOR UPDATE
 `
@@ -577,7 +577,7 @@ func (q *Queries) LockPSPFreshness(ctx context.Context, arg LockPSPFreshnessPara
 	err := row.Scan(
 		&i.MerchantID,
 		&i.PspID,
-		&i.CustodianID,
+		&i.CardVaultID,
 		&i.ReadAt,
 		&i.FailingSince,
 		&i.FailedAt,
@@ -599,7 +599,7 @@ func (q *Queries) LockPSPFreshness(ctx context.Context, arg LockPSPFreshnessPara
 const markPSPArchivedStale = `-- name: MarkPSPArchivedStale :exec
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     stale_since = COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), updated_at = now()
 `
 
@@ -735,7 +735,7 @@ func (q *Queries) MarkSubscriptionsUnconfirmed(ctx context.Context, arg MarkSubs
 const openImportedPSPEpisodes = `-- name: OpenImportedPSPEpisodes :exec
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
 SELECT $1::uuid, p.psp_id, $2::timestamptz FROM unnest($3::uuid[]) AS p (psp_id)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     stale_since = LEAST(COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), EXCLUDED.stale_since), updated_at = now()
 `
 
@@ -756,7 +756,7 @@ const openRestoredPSPEpisodes = `-- name: OpenRestoredPSPEpisodes :exec
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
 SELECT p.merchant_id, p.id, $1::timestamptz FROM billing.psps p
 WHERE p.merchant_id = $2::uuid AND p.superseded_at IS NULL
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     stale_since = COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), updated_at = now()
 `
 
@@ -827,7 +827,7 @@ func (q *Queries) PSPCatchUpSummary(ctx context.Context, arg PSPCatchUpSummaryPa
 const recordPSPReadFailed = `-- name: RecordPSPReadFailed :one
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, failing_since, failed_at, failure, stale_since)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz, $4::text, $3::timestamptz)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     failing_since = COALESCE(psp_sync_state.failing_since, EXCLUDED.failing_since),
     failed_at = greatest(psp_sync_state.failed_at, EXCLUDED.failed_at),
     failure = EXCLUDED.failure,
@@ -860,7 +860,7 @@ func (q *Queries) RecordPSPReadFailed(ctx context.Context, arg RecordPSPReadFail
 const recordPSPReadSucceeded = `-- name: RecordPSPReadSucceeded :one
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, read_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     read_at = CASE WHEN psp_sync_state.stale_since IS NULL THEN greatest(psp_sync_state.read_at, EXCLUDED.read_at) ELSE psp_sync_state.read_at END,
     failing_since = NULL, failed_at = NULL, failure = NULL, updated_at = now()
 RETURNING stale_since

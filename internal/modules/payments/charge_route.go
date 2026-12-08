@@ -55,7 +55,7 @@ func MayCharge(ctx context.Context, q *gen.Queries, card gen.BillingPaymentMetho
 
 // MayChargeCard is MayCharge for a card already read.
 func MayChargeCard(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, card *models.PaymentMethod, psp uuid.UUID) error {
-	return MayCharge(ctx, q, gen.BillingPaymentMethod{ID: card.ID, MerchantID: merchantID, PspID: card.PspID, Custodian: card.Custodian, CustodianID: card.CustodianID}, psp)
+	return MayCharge(ctx, q, gen.BillingPaymentMethod{ID: card.ID, MerchantID: merchantID, PspID: card.PspID, Custodian: card.Custodian, CardVaultID: card.CustodianID}, psp)
 }
 
 func loadNeutralVault(ctx context.Context, q *gen.Queries, card gen.BillingPaymentMethod) (gen.BillingCardVault, custodians.Custodian, error) {
@@ -63,7 +63,7 @@ func loadNeutralVault(ctx context.Context, q *gen.Queries, card gen.BillingPayme
 	if !ok || custodian.Bound() {
 		return gen.BillingCardVault{}, nil, fmt.Errorf("%w: card %s names no PSP and no neutral vault", ErrPSPCannotCharge, card.ID)
 	}
-	vault, err := q.GetCustodian(ctx, gen.GetCustodianParams{MerchantID: card.MerchantID, ID: card.CustodianID})
+	vault, err := q.GetCustodian(ctx, gen.GetCustodianParams{MerchantID: card.MerchantID, ID: card.CardVaultID})
 	if err != nil {
 		return gen.BillingCardVault{}, nil, err
 	}
@@ -78,7 +78,7 @@ func reaches(vault gen.BillingCardVault, custodian custodians.Custodian, psp gen
 // names one: the PSP whose own vault holds it, else the one live PSP of its
 // rail that names its vault for new cards.
 func RoutePSP(ctx context.Context, custody *merchants.Service, method gen.BillingPaymentMethod) (uuid.UUID, error) {
-	return route(ctx, custody, method.MerchantID, method.Rail, method.PspID, method.CustodianID)
+	return route(ctx, custody, method.MerchantID, method.Rail, method.PspID, method.CardVaultID)
 }
 
 // RouteCard is RoutePSP for a card already read.

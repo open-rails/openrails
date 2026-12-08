@@ -160,7 +160,7 @@ func Cancelable(in gen.BillingAction) bool {
 		return false
 	}
 	switch in.IntentType {
-	case subscriptions.TypeSubscriptionCollection, TypeInvoiceCollection, "nmi_sale", "initial_membership":
+	case subscriptions.TypeSubscriptionCollection, TypeInvoiceCollection, "card_sale", "initial_membership":
 		return false
 	}
 	var evidence map[string]json.RawMessage

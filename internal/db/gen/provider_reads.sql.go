@@ -124,7 +124,7 @@ func (q *Queries) ListReadableSubscriptions(ctx context.Context, arg ListReadabl
 const lockPSPResidualSweepState = `-- name: LockPSPResidualSweepState :one
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id)
 VALUES ($1::uuid, $2::uuid)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
 SET updated_at = psp_sync_state.updated_at
 RETURNING residual_sweep_state
 `
@@ -146,7 +146,7 @@ func (q *Queries) LockPSPResidualSweepState(ctx context.Context, arg LockPSPResi
 const lockPSPVaultHydrationState = `-- name: LockPSPVaultHydrationState :one
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id)
 VALUES ($1::uuid, $2::uuid)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
 SET updated_at = psp_sync_state.updated_at
 RETURNING vault_hydration_state
 `
@@ -246,7 +246,7 @@ func (q *Queries) ProviderReadProgress(ctx context.Context, arg ProviderReadProg
 const setPSPResidualSweepState = `-- name: SetPSPResidualSweepState :execrows
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, residual_sweep_state)
 VALUES ($1::uuid, $2::uuid, $3::text)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
 SET residual_sweep_state = EXCLUDED.residual_sweep_state,
     updated_at = now()
 WHERE psp_sync_state.residual_sweep_state IS NULL
@@ -272,7 +272,7 @@ func (q *Queries) SetPSPResidualSweepState(ctx context.Context, arg SetPSPResidu
 const setPSPVaultHydrationState = `-- name: SetPSPVaultHydrationState :execrows
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, vault_hydration_state)
 VALUES ($1::uuid, $2::uuid, $3::text)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
 SET vault_hydration_state = EXCLUDED.vault_hydration_state,
     updated_at = now()
 WHERE psp_sync_state.vault_hydration_state IS NULL

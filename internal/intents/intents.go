@@ -253,7 +253,7 @@ func hasSubmissionEvidence(in gen.BillingAction) (bool, error) {
 	switch in.IntentType {
 	case "initial_membership":
 		key = "initial_submitted"
-	case "nmi_sale":
+	case "card_sale":
 		key = "sale_submitted"
 	case TypeRefund:
 		key = refundSentKey

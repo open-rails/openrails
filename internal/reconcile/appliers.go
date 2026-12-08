@@ -415,8 +415,8 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 }
 
 // isInstrumentUniqueViolation reports a PostgreSQL unique_violation (23505) on
-// payment_methods_custodian_instrument_key from a concurrent card creation.
+// payment_methods_card_vault_instrument_key from a concurrent card creation.
 func isInstrumentUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "payment_methods_custodian_instrument_key"
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "payment_methods_card_vault_instrument_key"
 }

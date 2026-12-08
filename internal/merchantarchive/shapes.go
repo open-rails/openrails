@@ -195,14 +195,14 @@ var operationShapes = func() map[string]shape {
 			"qualified_receipt": receipt, "operator_resolution": resolution, "rebill_decline": rebillDecline,
 			"rebill_preparation": keys("subscription_id customer_vault_id:vault amount next_billing_date").with(map[string]shape{"binding": binding, "plan": nmiPlan}),
 		}),
-		"nmi_sale.payload": keys("order_captcha_subjects request_fingerprint:digest provider psp amount:amount currency description user_id e2e_run_id " +
+		"card_sale.payload": keys("order_captcha_subjects request_fingerprint:digest provider psp amount:amount currency description user_id e2e_run_id " +
 			"payment_method_id payment_id accepted_at client_network order_id checkout_session_id recurring new_card direct_card token fingerprint reuse purchase_scoped keep_default").
 			with(map[string]shape{
 				"instrument": instrument, "custodian_binding": hyperswitch,
 				"billing": keys("first_name last_name address1 address2 city state zip country phone:phone email"),
 				"card":    keys("brand last4 exp_month exp_year"),
 			}),
-		"nmi_sale.result_evidence": keys("stripe_payment_intent_id authentication_required decline_code sale_submitted submitted_at transaction_id payment_id " +
+		"card_sale.result_evidence": keys("stripe_payment_intent_id authentication_required decline_code sale_submitted submitted_at transaction_id payment_id " +
 			"delayed_start declined not_executed reenter_card request_refused response_code localization_id duplicate_refused gateway_refused failure_code resolved_absent " +
 			"released_unconfirmed release_reason avs_response cvv_response decline_transaction_id card_brand card_last4").
 			with(map[string]shape{"qualified_receipt": receipt, "operator_resolution": resolution}),

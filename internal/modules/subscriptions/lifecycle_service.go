@@ -1205,7 +1205,7 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 			}
 			observedInstrument := payments.FreezeInstrument(method, subscription.PspID)
 			if method.PspID == nil {
-				handle := payments.CustodianHandle{Custodian: method.CustodianID, Method: models.DerefStr(method.RailMethodRef)}
+				handle := payments.CustodianHandle{Custodian: method.CardVaultID, Method: models.DerefStr(method.RailMethodRef)}
 				if err := payments.LockCustodianHandles(ctx, q, subscription.MerchantID, handle); err != nil {
 					return err
 				}

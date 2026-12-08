@@ -1,12 +1,12 @@
 -- A source's last webhook and a PSP's last pull and read watermarks. Every
 -- statement names merchant_id explicitly. A source is a PSP or a custodian:
--- exactly one of psp_id and custodian_id.
+-- exactly one of psp_id and card_vault_id.
 
 -- name: RecordWebhookAccepted :exec
 -- Verified-accepted webhook: stamp the silence watermark.
-INSERT INTO billing.psp_sync_state (merchant_id, psp_id, custodian_id, last_webhook_at)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.narg(psp_id)::uuid, sqlc.narg(custodian_id)::uuid, sqlc.arg(at)::timestamptz)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, card_vault_id, last_webhook_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.narg(psp_id)::uuid, sqlc.narg(card_vault_id)::uuid, sqlc.arg(at)::timestamptz)
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     last_webhook_at = EXCLUDED.last_webhook_at,
     updated_at = now();
 
@@ -25,16 +25,16 @@ SELECT EXISTS (
 -- A source a delivery reached has a sync state row, so one whose deliveries
 -- only ever fail verification still has a created_at its silence is
 -- measured from.
-INSERT INTO billing.psp_sync_state (merchant_id, psp_id, custodian_id)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.narg(psp_id)::uuid, sqlc.narg(custodian_id)::uuid)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO NOTHING;
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, card_vault_id)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.narg(psp_id)::uuid, sqlc.narg(card_vault_id)::uuid)
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO NOTHING;
 
 -- name: StampWebhookPull :exec
 -- Advance the PSP's pull watermark AFTER a refresh pass, so during the next
 -- pass last_pull_at is the PREVIOUS pull the drift gate compares against.
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, last_pull_at)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(at)::timestamptz)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     last_pull_at = EXCLUDED.last_pull_at,
     updated_at = now();
 

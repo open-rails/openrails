@@ -702,7 +702,7 @@ func TestBillingArchive(t *testing.T) {
 			VendorCustomerID: "cus_critical", VendorSessionID: "ses_critical", ExpiresAt: a.clock.Now().Add(15 * time.Minute).UTC().Truncate(time.Microsecond), SecretCiphertext: "sealed-sdk-authorization"})
 		require.NoError(t, err)
 		method := uuid.New()
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("payment_methods")+" (id,merchant_id,customer_id,rail,custodian,custodian_id,charge_via,status,setup_ref,capture,created_at,updated_at) "+
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("payment_methods")+" (id,merchant_id,customer_id,rail,custodian,card_vault_id,charge_via,status,setup_ref,capture,created_at,updated_at) "+
 			"VALUES ($1,$2,$3,'nmi','hyperswitch',$4,'pan_proxy','requires_action','ses_critical',$5,now(),now())", method, mid, customer.UUID(), custodian, capture)
 		require.NoError(t, err)
 		err = exportArchive(t.Context(), a.alpha, io.Discard)
@@ -997,7 +997,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 			require.NoError(t, rows.Err())
 			return out
 		}
-		held := map[string]string{"nmi_sale": "mastercard 5454", "invoice_collection": "visa 4242"}
+		held := map[string]string{"card_sale": "mastercard 5454", "invoice_collection": "visa 4242"}
 		require.Equal(t, held, cards(source.world))
 		// The reporter is done: its stream holds nothing the archive drops.
 		syncUsage(t, source.alpha, billing.SyncUsageParams{SessionID: stream, Close: true})
