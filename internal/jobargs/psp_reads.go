@@ -37,11 +37,10 @@ const KindPSPVaultHydration = "openrails.psp_vault_hydration"
 // chain.
 const MaxVaultHydrationPages = 100_000
 
-// Vault hydration state constants stored on the PSP's history watermark row
-// (billing.psp_refresh_watermarks.rows_read where event_domain = 'history').
+// Vault hydration state constants stored on billing.psp_sync_state.vault_hydration_state.
 const (
-	VaultHydrationQueued int32 = 1
-	VaultHydrationDone   int32 = 2
+	VaultHydrationQueued = "queued"
+	VaultHydrationDone   = "completed"
 )
 
 // KindPSPResidualSweep runs the Phase 3 post-history residual sweep for one
@@ -54,11 +53,10 @@ const KindPSPResidualSweep = "openrails.psp_residual_sweep"
 // looping sweep cannot create an infinite job chain.
 const MaxResidualSweepBatches = 10_000
 
-// Residual sweep state constants stored on the PSP's history_rows watermark row
-// (billing.psp_refresh_watermarks.rows_read where event_domain = 'history_rows').
+// Residual sweep state constants stored on billing.psp_sync_state.residual_sweep_state.
 const (
-	ResidualSweepQueued int32 = 1
-	ResidualSweepDone   int32 = 2
+	ResidualSweepQueued = "queued"
+	ResidualSweepDone   = "completed"
 )
 
 // KindCCBillHistory reads a CCBill PSP's DataLink history back for what its

@@ -6,6 +6,7 @@ migration 0002_customer_discounts_and_free_shipping.up.sql sha256:388e04f1d56b04
 migration 0003_storage_audit_mrr_and_indexes_contract.up.sql sha256:2b4fe7772904c80de4c6f605b7e19e0b0756a358fdff2972f83f673b400d28da
 migration 0004_storage_audit_table_consolidations_contract.up.sql sha256:f9845ff92575a0f318936c714839db489609cbd95a77e09143f1688addd756d8
 migration 0005_align_table_names_contract.up.sql sha256:65edf60bbe225f07ac0754b563ecdb470bbbc341ffba214bf50926e81c24fb89
+migration 0006_storage_audit_retention_and_triggers_contract.up.sql sha256:ad8151240746470e179cb98336deb3f7105ab31f0e5f9d765f773a946d3d9f2e
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -107,7 +108,7 @@ table billing.actions
   index CREATE INDEX actions_subscription_id_idx ON billing.actions USING btree (merchant_id, subscription_id) WHERE (subscription_id IS NOT NULL)
   index CREATE UNIQUE INDEX actions_subscription_id_open_manual_rebill_key ON billing.actions USING btree (merchant_id, subscription_id) WHERE ((intent_type = 'manual_rebill'::text) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
   index CREATE UNIQUE INDEX actions_subscription_id_tier_change_subscription_key ON billing.actions USING btree (merchant_id, subscription_id) WHERE ((intent_type = ANY (ARRAY['tier_change'::text, 'initial_membership'::text])) AND (subscription_id IS NOT NULL) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
-  index CREATE INDEX actions_updated_at_idx ON billing.actions USING btree (merchant_id, updated_at) WHERE ((status = ANY (ARRAY['succeeded'::text, 'failed_terminal'::text, 'superseded'::text, 'discarded'::text, 'expired'::text])) AND (intent_type = ANY (ARRAY['provider_cancel'::text, 'stripe_resume_subscription'::text, 'nmi_payment_source_update'::text, 'nmi_schedule_pause'::text, 'nmi_card_vault'::text, 'account_updater'::text])))
+  index CREATE INDEX actions_updated_at_idx ON billing.actions USING btree (merchant_id, updated_at) WHERE ((status = ANY (ARRAY['succeeded'::text, 'failed_terminal'::text, 'superseded'::text, 'discarded'::text, 'expired'::text])) AND (intent_type = ANY (ARRAY['account_updater'::text, 'nmi_card_vault'::text, 'nmi_payment_source_update'::text, 'nmi_schedule_pause'::text, 'nmi_vault_discard'::text, 'price_migration_release'::text, 'provider_cancel'::text, 'reconcile_apply'::text, 'stripe_resume_subscription'::text])))
 
 table billing.allowance_balances
   column merchant_id uuid NOT NULL
@@ -827,11 +828,13 @@ table billing.customer_discounts
   constraint customer_discounts_source_check CHECK ((source = ANY (ARRAY['staff'::text, 'claim_link'::text])))
   constraint customer_discounts_source_claimed_via_check CHECK ((((source = 'staff'::text) AND (claimed_via IS NULL)) OR ((source = 'claim_link'::text) AND (claimed_via IS NOT NULL))))
   constraint customer_discounts_status_check CHECK ((status = ANY (ARRAY['active'::text, 'redeemed'::text, 'expired'::text, 'revoked'::text])))
+  index CREATE INDEX customer_discounts_active_expires_at_idx ON billing.customer_discounts USING btree (merchant_id, expires_at) WHERE ((status = 'active'::text) AND (checkout_session_id IS NULL) AND (expires_at IS NOT NULL))
   index CREATE UNIQUE INDEX customer_discounts_active_unique_idx ON billing.customer_discounts USING btree (merchant_id, customer_id, discount_id) WHERE (status = 'active'::text)
   index CREATE UNIQUE INDEX customer_discounts_checkout_session_key ON billing.customer_discounts USING btree (merchant_id, checkout_session_id) WHERE (checkout_session_id IS NOT NULL)
   index CREATE INDEX customer_discounts_customer_active_idx ON billing.customer_discounts USING btree (merchant_id, customer_id, created_at, id) WHERE (status = 'active'::text)
   index CREATE INDEX customer_discounts_customer_created_idx ON billing.customer_discounts USING btree (merchant_id, customer_id, created_at DESC, id DESC)
   index CREATE UNIQUE INDEX customer_discounts_pkey ON billing.customer_discounts USING btree (merchant_id, id)
+  index CREATE INDEX customer_discounts_terminal_updated_at_idx ON billing.customer_discounts USING btree (merchant_id, updated_at) WHERE (status = ANY (ARRAY['expired'::text, 'revoked'::text]))
 
 table billing.customer_sessions
   column merchant_id uuid NOT NULL
@@ -2235,6 +2238,7 @@ table billing.payment_collections
   index CREATE INDEX payment_collections_action_id_idx ON billing.payment_collections USING btree (merchant_id, action_id) WHERE (action_id IS NOT NULL)
   index CREATE INDEX payment_collections_checkout_session_id_idx ON billing.payment_collections USING btree (merchant_id, checkout_session_id) WHERE (checkout_session_id IS NOT NULL)
   index CREATE UNIQUE INDEX payment_collections_checkout_session_live_key ON billing.payment_collections USING btree (merchant_id, checkout_session_id) WHERE ((checkout_session_id IS NOT NULL) AND (status = ANY (ARRAY['requires_action'::text, 'processing'::text])))
+  index CREATE INDEX payment_collections_closed_card_charge_idx ON billing.payment_collections USING btree (merchant_id, updated_at) WHERE ((collection_type = 'card_charge'::text) AND (status = ANY (ARRAY['expired'::text, 'failed_terminal'::text])) AND (payment_id IS NULL) AND (transaction_id IS NULL))
   index CREATE INDEX payment_collections_customer_unsettled_idx ON billing.payment_collections USING btree (merchant_id, customer_id, bound_at) WHERE (status = ANY (ARRAY['requires_action'::text, 'processing'::text]))
   index CREATE INDEX payment_collections_invoice_id_idx ON billing.payment_collections USING btree (merchant_id, invoice_id) WHERE (invoice_id IS NOT NULL)
   index CREATE UNIQUE INDEX payment_collections_invoice_live_key ON billing.payment_collections USING btree (merchant_id, invoice_id) WHERE ((invoice_id IS NOT NULL) AND (status = ANY (ARRAY['requires_action'::text, 'processing'::text])))
@@ -2672,6 +2676,7 @@ table billing.psp_refresh_watermarks
   constraint psp_refresh_watermarks_pkey PRIMARY KEY (merchant_id, psp_id, event_domain)
   constraint psp_refresh_watermarks_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE RESTRICT
   constraint psp_refresh_watermarks_rows_read_check CHECK ((rows_read >= 0))
+  constraint psp_refresh_watermarks_rows_read_domain_check CHECK (((rows_read IS NULL) OR (event_domain = 'transactions'::text)))
   index CREATE UNIQUE INDEX psp_refresh_watermarks_pkey ON billing.psp_refresh_watermarks USING btree (merchant_id, psp_id, event_domain)
 
 table billing.psp_sync_state
@@ -2690,17 +2695,21 @@ table billing.psp_sync_state
   column last_pull_at timestamp with time zone
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  column vault_hydration_state text
+  column residual_sweep_state text
   constraint psp_sync_state_catch_up_check CHECK ((jsonb_typeof(catch_up) = 'object'::text))
   constraint psp_sync_state_caught_up_check CHECK (((caught_up_at IS NULL) = (catch_up IS NULL)))
-  constraint psp_sync_state_custodian_check CHECK (((custodian_id IS NULL) OR ((read_at IS NULL) AND (failed_at IS NULL) AND (stale_since IS NULL) AND (caught_up_at IS NULL) AND (last_pull_at IS NULL))))
+  constraint psp_sync_state_custodian_check CHECK (((custodian_id IS NULL) OR ((read_at IS NULL) AND (failed_at IS NULL) AND (stale_since IS NULL) AND (caught_up_at IS NULL) AND (last_pull_at IS NULL) AND (vault_hydration_state IS NULL) AND (residual_sweep_state IS NULL))))
   constraint psp_sync_state_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.card_vaults(merchant_id, id) ON DELETE RESTRICT
   constraint psp_sync_state_failing_check CHECK ((((failing_since IS NULL) = (failure IS NULL)) AND ((failed_at IS NULL) = (failure IS NULL)) AND (failed_at >= failing_since)))
   constraint psp_sync_state_failure_check CHECK ((failure = ANY (ARRAY['not_configured'::text, 'credentials_refused'::text, 'unreachable'::text])))
   constraint psp_sync_state_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint psp_sync_state_notified_check CHECK (((notified_at IS NULL) OR (stale_since IS NOT NULL)))
   constraint psp_sync_state_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE RESTRICT
+  constraint psp_sync_state_residual_sweep_state_check CHECK ((residual_sweep_state = ANY (ARRAY['queued'::text, 'completed'::text])))
   constraint psp_sync_state_source_check CHECK (((psp_id IS NULL) <> (custodian_id IS NULL)))
   constraint psp_sync_state_source_key UNIQUE NULLS NOT DISTINCT (merchant_id, psp_id, custodian_id)
+  constraint psp_sync_state_vault_hydration_state_check CHECK ((vault_hydration_state = ANY (ARRAY['queued'::text, 'completed'::text])))
   index CREATE UNIQUE INDEX psp_sync_state_source_key ON billing.psp_sync_state USING btree (merchant_id, psp_id, custodian_id) NULLS NOT DISTINCT
   index CREATE INDEX psp_sync_state_stale_idx ON billing.psp_sync_state USING btree (merchant_id, psp_id) WHERE (stale_since IS NOT NULL)
 
@@ -3204,6 +3213,7 @@ table billing.usage_backfill_jobs
   constraint usage_backfill_jobs_total_events_check CHECK ((total_events >= 1))
   index CREATE UNIQUE INDEX usage_backfill_jobs_idempotency_key ON billing.usage_backfill_jobs USING btree (merchant_id, idempotency_key) WHERE (idempotency_key IS NOT NULL)
   index CREATE UNIQUE INDEX usage_backfill_jobs_pkey ON billing.usage_backfill_jobs USING btree (merchant_id, id)
+  index CREATE INDEX usage_backfill_jobs_terminal_completed_at_idx ON billing.usage_backfill_jobs USING btree (merchant_id, COALESCE(completed_at, created_at)) WHERE (status = ANY (ARRAY['completed'::text, 'failed'::text]))
 
 table billing.usage_event_corrections
   column merchant_id uuid NOT NULL
@@ -3284,6 +3294,7 @@ table billing.usage_rating_failures
   index CREATE INDEX usage_rating_failures_customer_key_idx ON billing.usage_rating_failures USING btree (merchant_id, customer_key) WHERE (customer_key <> ''::text)
   index CREATE INDEX usage_rating_failures_list_idx ON billing.usage_rating_failures USING btree (merchant_id, last_failed_at DESC, event_id DESC)
   index CREATE UNIQUE INDEX usage_rating_failures_pkey ON billing.usage_rating_failures USING btree (merchant_id, event_id)
+  index CREATE INDEX usage_rating_failures_resolved_idx ON billing.usage_rating_failures USING btree (merchant_id, resolved_at) WHERE (resolved_at IS NOT NULL)
   index CREATE INDEX usage_rating_failures_unresolved_idx ON billing.usage_rating_failures USING btree (merchant_id, last_failed_at DESC, event_id DESC) WHERE (resolved_at IS NULL)
 
 table billing.usage_rating_watermarks
@@ -3759,6 +3770,32 @@ function billing.guard_subscription_item()
       sub record;
       supports_multi boolean;
   BEGIN
+      IF TG_OP = 'UPDATE'
+         AND pg_trigger_depth() > 1
+         AND NEW.subscription_live_engine IS DISTINCT FROM OLD.subscription_live_engine
+         AND NEW.merchant_id IS NOT DISTINCT FROM OLD.merchant_id
+         AND NEW.id IS NOT DISTINCT FROM OLD.id
+         AND NEW.subscription_id IS NOT DISTINCT FROM OLD.subscription_id
+         AND NEW.customer_id IS NOT DISTINCT FROM OLD.customer_id
+         AND NEW."position" IS NOT DISTINCT FROM OLD."position"
+         AND NEW.is_primary IS NOT DISTINCT FROM OLD.is_primary
+         AND NEW.product_id IS NOT DISTINCT FROM OLD.product_id
+         AND NEW.price_id IS NOT DISTINCT FROM OLD.price_id
+         AND NEW.tier_group IS NOT DISTINCT FROM OLD.tier_group
+         AND NEW.quantity IS NOT DISTINCT FROM OLD.quantity
+         AND NEW.access_duration_hours_snapshot IS NOT DISTINCT FROM OLD.access_duration_hours_snapshot
+         AND NEW.provider_access_default_snapshot IS NOT DISTINCT FROM OLD.provider_access_default_snapshot
+         AND NEW.rail_item_id IS NOT DISTINCT FROM OLD.rail_item_id
+         AND NEW.pending_price_id IS NOT DISTINCT FROM OLD.pending_price_id
+         AND NEW.pending_quantity IS NOT DISTINCT FROM OLD.pending_quantity
+         AND NEW.pending_remove IS NOT DISTINCT FROM OLD.pending_remove
+         AND NEW.pending_effective_at IS NOT DISTINCT FROM OLD.pending_effective_at
+         AND NEW.pending_at IS NOT DISTINCT FROM OLD.pending_at
+         AND NEW.created_at IS NOT DISTINCT FROM OLD.created_at
+         AND NEW.updated_at IS NOT DISTINCT FROM OLD.updated_at
+         AND NEW.removed_at IS NOT DISTINCT FROM OLD.removed_at THEN
+          RETURN NEW;
+      END IF;
       SELECT s.collection_policy, s.rail, s.status, s.deleted_at, s.deletion_scheduled_at
       INTO sub
       FROM billing.subscriptions s

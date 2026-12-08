@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// Durable side-effect outbox of operations OpenRails runs against a PSP, card vault, or locally (charge, refund, cancel, update a card, end a subscription, apply reconciliation), each written before it is tried, run once per idempotency key and tracked to a verified result. Retention: finished operations that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an operation that moved or refused money, enrolled a membership or erased a card is permanent.
+// Durable side-effect outbox of operations OpenRails runs against a PSP, card vault, or locally (charge, refund, cancel, update a card, end a subscription, apply reconciliation), each written before it is tried, run once per idempotency key and tracked to a verified result. Retention: finished operational actions that did not move or refuse money, enroll a membership, confirm a recurring mandate, erase a saved card, register a checkout origin, or act as a durable migration/suppression guard (cancel, update, vault, vault discard, account updater, price migration release, reconcile apply) are deleted 25 months (761 days) after they last changed; all other actions are permanent.
 type BillingAction struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -599,7 +599,7 @@ type BillingCustomerContact struct {
 	UpdatedAt time.Time
 }
 
-// Discounts attached directly to a customer (by staff or via a claim-on-click campaign link) for automatic application on their next eligible checkout.
+// Discounts attached directly to a customer (by staff or via a claim-on-click campaign link) for automatic application on their next eligible checkout. Retention: expired and revoked attachments are deleted 90 days after updated_at; active and redeemed attachments are kept.
 type BillingCustomerDiscount struct {
 	MerchantID        uuid.UUID
 	ID                uuid.UUID
@@ -1567,7 +1567,7 @@ type BillingPaymentAttempt struct {
 	ClientNetwork *string
 }
 
-// Interactive customer payment collections (Stripe Checkout, CCBill FlexForm, Solana Pay) and live collection locks for direct card charges paying one invoice or checkout session; each invoice or checkout session has at most one live collection. Retention: a Stripe Checkout page or Solana Pay collection that expired with nothing paid is deleted 90 days after expires_at (a CCBill FlexForm link never expires, so its collection stays); all other collections are permanent.
+// Interactive customer payment collections (Stripe Checkout, CCBill FlexForm, Solana Pay) and live collection locks for direct card charges paying one invoice or checkout session; each invoice or checkout session has at most one live collection. Retention: a Stripe Checkout page or Solana Pay collection that expired with nothing paid is deleted 90 days after expires_at, and a closed unpaid direct card charge collection is deleted 90 days after updated_at (a CCBill FlexForm link never expires, so its collection stays); all other collections are permanent.
 type BillingPaymentCollection struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -1897,6 +1897,10 @@ type BillingPspSyncState struct {
 	LastPullAt *time.Time
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+	// Background vault-card hydration progress for this PSP: NULL before queued, queued while streaming, completed once exhausted.
+	VaultHydrationState *string
+	// Post-history residual sweep progress for this PSP: NULL before queued, queued while sweeping, completed once cleanly exhausted.
+	ResidualSweepState *string
 }
 
 // What a customer owes in one registry currency (never a merchant's unit) and the terms it is billed on: its billing mode and credit line, its arrears billing schedule and its amount-due alert. Any writer opens it with the defaults.
@@ -2193,7 +2197,7 @@ type BillingUsageAccount struct {
 	UpdatedAt     time.Time
 }
 
-// Audit and status ledger of usage event backfill batches, both synchronous and asynchronous. Retention: permanent, never pruned.
+// Audit and status ledger of usage event backfill batches, both synchronous and asynchronous. Retention: completed and failed jobs are deleted 90 days after completed_at.
 type BillingUsageBackfillJob struct {
 	MerchantID    uuid.UUID
 	ID            uuid.UUID
@@ -2249,7 +2253,7 @@ type BillingUsageLinePosting struct {
 	CreatedAt time.Time
 }
 
-// Dead-letter audit ledger of billable raw usage events that failed asynchronous rating. Retention: permanent, never pruned.
+// Dead-letter audit ledger of billable raw usage events that failed asynchronous rating. Retention: resolved or expired failures are deleted 90 days after resolved_at.
 type BillingUsageRatingFailure struct {
 	MerchantID uuid.UUID
 	// Deterministic ClickHouse event_id UUID of the raw_usage_events row that failed rating.

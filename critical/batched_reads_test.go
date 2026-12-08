@@ -76,7 +76,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		// a page) after hot-window history crosses without per-vault GetCustomer
 		// calls and without fabricating payment_methods on canceled legacy rows.
 		eventually(t, func() bool {
-			return c.count(t, "psp_refresh_watermarks", "event_domain = 'history' AND rows_read = $2", jobargs.VaultHydrationDone) == 1
+			return c.count(t, "psp_sync_state", "vault_hydration_state = $2", jobargs.VaultHydrationDone) == 1
 		}, time.Minute, 100*time.Millisecond, "background vault hydration streams the customer roster")
 
 		// One transaction search for each fifty schedules, never one alone;

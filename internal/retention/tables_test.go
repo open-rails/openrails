@@ -153,7 +153,7 @@ func TestDeleteAllowanceLogMatchesPrimaryKey(t *testing.T) {
 }
 
 var (
-	outboxList              = regexp.MustCompile(`pi\.intent_type IN \(([^)]*)\)`)
+	outboxList              = regexp.MustCompile(`a\.intent_type IN \(([^)]*)\)`)
 	outboxIndex             = regexp.MustCompile(`(?s)CREATE INDEX actions_updated_at_idx\b[^;]*?intent_type IN \(([^)]*)\)`)
 	allowanceLogPK          = regexp.MustCompile(`constraint allowance_log_pkey PRIMARY KEY \(([^)]+)\)`)
 	deleteAllowanceLogQuery = regexp.MustCompile(`(?s)-- name: DeleteAllowanceLogBefore :execrows\s+DELETE FROM billing\.allowance_log l\s+WHERE \(([^)]+)\) IN \(\s+SELECT ([^\n]+)`)

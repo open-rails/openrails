@@ -13,10 +13,9 @@ import (
 )
 
 const getPSPResidualSweepState = `-- name: GetPSPResidualSweepState :one
-SELECT rows_read FROM billing.psp_refresh_watermarks
+SELECT residual_sweep_state FROM billing.psp_sync_state
 WHERE merchant_id = $1::uuid
   AND psp_id = $2::uuid
-  AND event_domain = 'history_rows'
 `
 
 type GetPSPResidualSweepStateParams struct {
@@ -24,13 +23,13 @@ type GetPSPResidualSweepStateParams struct {
 	PspID      uuid.UUID
 }
 
-// Phase 3 post-history residual sweep state stored on the PSP's history_rows
-// watermark row: NULL = not yet queued, 1 = queued/in-progress, 2 = completed.
-func (q *Queries) GetPSPResidualSweepState(ctx context.Context, arg GetPSPResidualSweepStateParams) (*int32, error) {
+// Phase 3 post-history residual sweep state on the PSP's sync-state row:
+// NULL = not yet queued, 'queued' = queued/in-progress, 'completed' = done.
+func (q *Queries) GetPSPResidualSweepState(ctx context.Context, arg GetPSPResidualSweepStateParams) (*string, error) {
 	row := q.db.QueryRow(ctx, getPSPResidualSweepState, arg.MerchantID, arg.PspID)
-	var rows_read *int32
-	err := row.Scan(&rows_read)
-	return rows_read, err
+	var residual_sweep_state *string
+	err := row.Scan(&residual_sweep_state)
+	return residual_sweep_state, err
 }
 
 const getPSPTransactionsMark = `-- name: GetPSPTransactionsMark :one
@@ -58,10 +57,9 @@ func (q *Queries) GetPSPTransactionsMark(ctx context.Context, arg GetPSPTransact
 }
 
 const getPSPVaultHydrationState = `-- name: GetPSPVaultHydrationState :one
-SELECT rows_read FROM billing.psp_refresh_watermarks
+SELECT vault_hydration_state FROM billing.psp_sync_state
 WHERE merchant_id = $1::uuid
   AND psp_id = $2::uuid
-  AND event_domain = 'history'
 `
 
 type GetPSPVaultHydrationStateParams struct {
@@ -69,13 +67,13 @@ type GetPSPVaultHydrationStateParams struct {
 	PspID      uuid.UUID
 }
 
-// Background vault-card hydration state stored on the PSP's history watermark
-// row: NULL = not yet queued, 1 = queued/in-progress, 2 = completed.
-func (q *Queries) GetPSPVaultHydrationState(ctx context.Context, arg GetPSPVaultHydrationStateParams) (*int32, error) {
+// Background vault-card hydration state on the PSP's sync-state row:
+// NULL = not yet queued, 'queued' = queued/in-progress, 'completed' = done.
+func (q *Queries) GetPSPVaultHydrationState(ctx context.Context, arg GetPSPVaultHydrationStateParams) (*string, error) {
 	row := q.db.QueryRow(ctx, getPSPVaultHydrationState, arg.MerchantID, arg.PspID)
-	var rows_read *int32
-	err := row.Scan(&rows_read)
-	return rows_read, err
+	var vault_hydration_state *string
+	err := row.Scan(&vault_hydration_state)
+	return vault_hydration_state, err
 }
 
 const listReadableSubscriptions = `-- name: ListReadableSubscriptions :many
@@ -124,11 +122,11 @@ func (q *Queries) ListReadableSubscriptions(ctx context.Context, arg ListReadabl
 }
 
 const lockPSPResidualSweepState = `-- name: LockPSPResidualSweepState :one
-SELECT rows_read FROM billing.psp_refresh_watermarks
-WHERE merchant_id = $1::uuid
-  AND psp_id = $2::uuid
-  AND event_domain = 'history_rows'
-FOR UPDATE
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id)
+VALUES ($1::uuid, $2::uuid)
+ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+SET updated_at = psp_sync_state.updated_at
+RETURNING residual_sweep_state
 `
 
 type LockPSPResidualSweepStateParams struct {
@@ -136,21 +134,21 @@ type LockPSPResidualSweepStateParams struct {
 	PspID      uuid.UUID
 }
 
-// Locks the PSP's history_rows watermark row so residual sweep enqueue and
-// state transition execute atomically in one transaction.
-func (q *Queries) LockPSPResidualSweepState(ctx context.Context, arg LockPSPResidualSweepStateParams) (*int32, error) {
+// Ensures the PSP's sync-state row exists and locks it for update so residual
+// sweep enqueue and state transition execute atomically in one transaction.
+func (q *Queries) LockPSPResidualSweepState(ctx context.Context, arg LockPSPResidualSweepStateParams) (*string, error) {
 	row := q.db.QueryRow(ctx, lockPSPResidualSweepState, arg.MerchantID, arg.PspID)
-	var rows_read *int32
-	err := row.Scan(&rows_read)
-	return rows_read, err
+	var residual_sweep_state *string
+	err := row.Scan(&residual_sweep_state)
+	return residual_sweep_state, err
 }
 
 const lockPSPVaultHydrationState = `-- name: LockPSPVaultHydrationState :one
-SELECT rows_read FROM billing.psp_refresh_watermarks
-WHERE merchant_id = $1::uuid
-  AND psp_id = $2::uuid
-  AND event_domain = 'history'
-FOR UPDATE
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id)
+VALUES ($1::uuid, $2::uuid)
+ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+SET updated_at = psp_sync_state.updated_at
+RETURNING vault_hydration_state
 `
 
 type LockPSPVaultHydrationStateParams struct {
@@ -158,13 +156,13 @@ type LockPSPVaultHydrationStateParams struct {
 	PspID      uuid.UUID
 }
 
-// Locks the PSP's history watermark row so vault hydration enqueue and state
-// transition execute atomically in one transaction.
-func (q *Queries) LockPSPVaultHydrationState(ctx context.Context, arg LockPSPVaultHydrationStateParams) (*int32, error) {
+// Ensures the PSP's sync-state row exists and locks it for update so vault
+// hydration enqueue and state transition execute atomically in one transaction.
+func (q *Queries) LockPSPVaultHydrationState(ctx context.Context, arg LockPSPVaultHydrationStateParams) (*string, error) {
 	row := q.db.QueryRow(ctx, lockPSPVaultHydrationState, arg.MerchantID, arg.PspID)
-	var rows_read *int32
-	err := row.Scan(&rows_read)
-	return rows_read, err
+	var vault_hydration_state *string
+	err := row.Scan(&vault_hydration_state)
+	return vault_hydration_state, err
 }
 
 const providerReadProgress = `-- name: ProviderReadProgress :many
@@ -246,25 +244,25 @@ func (q *Queries) ProviderReadProgress(ctx context.Context, arg ProviderReadProg
 }
 
 const setPSPResidualSweepState = `-- name: SetPSPResidualSweepState :execrows
-UPDATE billing.psp_refresh_watermarks
-SET rows_read = $1::int, updated_at = now()
-WHERE merchant_id = $2::uuid
-  AND psp_id = $3::uuid
-  AND event_domain = 'history_rows'
-  AND (rows_read IS NULL OR rows_read < $1::int)
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, residual_sweep_state)
+VALUES ($1::uuid, $2::uuid, $3::text)
+ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+SET residual_sweep_state = EXCLUDED.residual_sweep_state,
+    updated_at = now()
+WHERE psp_sync_state.residual_sweep_state IS NULL
+   OR (psp_sync_state.residual_sweep_state = 'queued' AND EXCLUDED.residual_sweep_state = 'completed')
 `
 
 type SetPSPResidualSweepStateParams struct {
-	State      int32
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
+	State      string
 }
 
-// Monotonically advances the Phase 3 residual sweep state (1 = queued,
-// 2 = completed) on the PSP's history_rows watermark row without altering
-// watermark_at.
+// Monotonically advances residual_sweep_state ('queued' -> 'completed') on
+// the PSP's sync-state row.
 func (q *Queries) SetPSPResidualSweepState(ctx context.Context, arg SetPSPResidualSweepStateParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setPSPResidualSweepState, arg.State, arg.MerchantID, arg.PspID)
+	result, err := q.db.Exec(ctx, setPSPResidualSweepState, arg.MerchantID, arg.PspID, arg.State)
 	if err != nil {
 		return 0, err
 	}
@@ -272,24 +270,25 @@ func (q *Queries) SetPSPResidualSweepState(ctx context.Context, arg SetPSPResidu
 }
 
 const setPSPVaultHydrationState = `-- name: SetPSPVaultHydrationState :execrows
-UPDATE billing.psp_refresh_watermarks
-SET rows_read = $1::int, updated_at = now()
-WHERE merchant_id = $2::uuid
-  AND psp_id = $3::uuid
-  AND event_domain = 'history'
-  AND (rows_read IS NULL OR rows_read < $1::int)
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, vault_hydration_state)
+VALUES ($1::uuid, $2::uuid, $3::text)
+ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+SET vault_hydration_state = EXCLUDED.vault_hydration_state,
+    updated_at = now()
+WHERE psp_sync_state.vault_hydration_state IS NULL
+   OR (psp_sync_state.vault_hydration_state = 'queued' AND EXCLUDED.vault_hydration_state = 'completed')
 `
 
 type SetPSPVaultHydrationStateParams struct {
-	State      int32
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
+	State      string
 }
 
-// Monotonically advances the vault hydration state (1 = queued, 2 = completed)
-// on the PSP's history watermark row without altering watermark_at.
+// Monotonically advances vault_hydration_state ('queued' -> 'completed') on
+// the PSP's sync-state row.
 func (q *Queries) SetPSPVaultHydrationState(ctx context.Context, arg SetPSPVaultHydrationStateParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setPSPVaultHydrationState, arg.State, arg.MerchantID, arg.PspID)
+	result, err := q.db.Exec(ctx, setPSPVaultHydrationState, arg.MerchantID, arg.PspID, arg.State)
 	if err != nil {
 		return 0, err
 	}
