@@ -28,22 +28,28 @@ const (
 )
 
 // DefaultWidgets is the health overview served while a merchant has saved no
-// layout. A subscription business's leads with eight executive tiles in two
-// rows of four, each over the page's range and against the period before it:
-// expected renewal revenue, MRR, members, new customers, voluntary and
-// involuntary churn, net revenue retention, and at-risk MRR. Unconfirmed MRR
-// and finer breakdown tiles remain available via Add widget. Then balanced
+// layout. A subscription business's leads with eight current and historical
+// executive tiles in two rows of four, each over the page's past range and
+// against the period before it: MRR, members, new customers, primary revenue
+// (recognised revenue or cash according to basis), voluntary and involuntary
+// churn, net revenue retention, and at-risk MRR. Unconfirmed MRR and finer
+// breakdown tiles remain available via Add widget. Then balanced historical
 // sections, each its tiles then its charts: Members and revenue (members by
-// state over time beside scheduled cancels and downgrades; any non-subscription
+// state over time beside MRR movements over time; any non-subscription
 // business gets Revenue with recognised revenue and cash), Retention (cohort
 // retention heatmap), Plans (more than one recurring plan), Payment health,
-// Checkout and customers, and Credits and usage. Sections without data are left
-// out; an empty merchant gets the four core preview tiles in one row.
-// A widget follows the range the viewer picks (its saved range, the last 30
-// days, is the default) at a grain that fits it, but those that say now or a
-// window of their own. basis picks which view of revenue leads a business
-// without subscriptions' Revenue charts: recognised revenue (accrual) or cash
-// collected; the section shows both.
+// Checkout and customers, and Credits and usage. Forward-looking projections
+// live in their own Forecast section at the end (expected renewal revenue,
+// renewals due, scheduled renewal loss, revenue still to recognise, renewals
+// due over time, and scheduled cancels and downgrades), driven by an
+// independent forward horizon rather than the historical date selector.
+// Sections without data are left out; an empty merchant gets the four core
+// historical preview tiles in one row plus the Forecast preview section.
+// A historical widget follows the range the viewer picks (its saved range, the
+// last 30 days, is the default) at a grain that fits it, unless fixed_range is
+// set. basis picks which view of revenue leads both the primary revenue tile
+// and a non-subscription business's Revenue charts: recognised revenue
+// (accrual) or cash collected.
 func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billing.MetricsPageProduct) []Widget {
 	var l layout
 	memberTiles := func() []Widget {
@@ -58,10 +64,14 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 		return out
 	}
 	if Empty(p) {
-		top := []Widget{ExpectedRenewals(), kpi("kpi-mrr", "MRR", "mrr", nil)}
+		top := []Widget{kpi("kpi-mrr", "MRR", "mrr", nil)}
 		top = append(top, memberTiles()...)
-		top = append(top, kpi("kpi-new-customers", "New customers", "subscriber_movements", map[string][]string{"movement": {"new"}}))
+		top = append(top,
+			kpi("kpi-new-customers", "New customers", "subscriber_movements", map[string][]string{"movement": {"new"}}),
+			revenueKPI(basis),
+		)
 		l.row(top...)
+		l.section("forecast", "Forecast", []Widget{ExpectedRenewals()})
 		return l.widgets
 	}
 	revenue := []string{"recognized_revenue", "cash"}
@@ -71,12 +81,12 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 
 	if p.Subscriptions {
 		top := []Widget{
-			ExpectedRenewals(),
 			kpi("kpi-mrr", "MRR", "mrr", nil),
 		}
 		top = append(top, memberTiles()...)
 		top = append(top,
 			kpi("kpi-new-customers", "New customers", "subscriber_movements", map[string][]string{"movement": {"new"}}),
+			revenueKPI(basis),
 			charted(kpi("kpi-voluntary-churn", "Voluntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}), VoluntaryCancels),
 			charted(kpi("kpi-involuntary-churn", "Involuntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}), FailedPaymentEnds),
 			kpi("kpi-nrr", "Net revenue retention", "nrr", nil),
@@ -85,8 +95,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 		l.row(top...)
 		l.section("members-revenue", "Members and revenue", nil,
 			chart("members-by-day", "Members by state over time", "area", series([]string{"members"}, "member_state")),
-			fixed("scheduled-mrr", "Scheduled cancels and downgrades by week", "bar", metrics.Query{Measures: []string{"scheduled_mrr"},
-				By: []string{"time", "movement"}, Grain: "week", Range: &metrics.QueryRange{Next: "12w"}}),
+			chart("mrr-movements", "MRR movements over time", "bar", series([]string{"mrr_movements"}, "movement")),
 		)
 	} else {
 		accrual := []Widget{
@@ -165,6 +174,19 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 		)
 	}
 	l.section("credits-usage", "Credits and usage", tiles, charts...)
+
+	if p.Subscriptions {
+		l.section("forecast", "Forecast",
+			[]Widget{
+				ExpectedRenewals(),
+				forecastStat("kpi-renewals-due", "Renewals due", "renewals_due"),
+				forecastStat("kpi-scheduled-loss", "Scheduled renewal loss", "scheduled_renewal_loss"),
+				forecastStat("kpi-scheduled-revenue", "Revenue still to recognise", "scheduled_revenue"),
+			},
+			forecastChart("renewals-due", "Renewals due over time", "bar", series([]string{"renewals_due"})),
+			forecastChart("scheduled-mrr", "Scheduled cancels and downgrades", "bar", series([]string{"scheduled_mrr"}, "movement")),
+		)
+	}
 	return l.widgets
 }
 
@@ -205,14 +227,37 @@ func PlanMoves() Widget {
 // unconfirmed, not risk.
 var AtRiskReasons = []string{"past_due", "needs_payment_method", "delinquent", "card_expiring"}
 
-// ExpectedRenewals is the forecast tile: the renewals expected over as long
-// ahead as the page's range (30 days by default), what they are due, what
-// scheduled and expected cancels and failed payments take off, and the rates
-// assumed, each computed by the one query; the console compares it with the
-// renewal revenue collected over the range.
+// ExpectedRenewals is the forecast tile: the renewals expected over the
+// forecast section's forward horizon (30 days by default), what they are due,
+// what scheduled and expected cancels and failed payments take off, and the
+// rates assumed, each computed by the one query; the console compares it with
+// the renewal revenue collected over an equal trailing window.
 func ExpectedRenewals() Widget {
 	return Widget{ID: "kpi-expected-renewals", Title: "Expected renewal revenue", Viz: Forecast, Grid: Grid{W: tileW},
 		Query: metrics.Query{Measures: ForecastMeasures, Range: &metrics.QueryRange{Next: "30d"}}}
+}
+
+// revenueKPI is the primary historical revenue tile for a subscription or empty
+// overview, matching the merchant's accounting basis.
+func revenueKPI(basis billing.AccountingBasis) Widget {
+	if basis == billing.AccountingCash {
+		return kpi("kpi-cash", "Cash", "cash", nil)
+	}
+	return kpi("kpi-recognized-revenue", "Recognised revenue", "recognized_revenue", nil)
+}
+
+// forecastStat is a forward-looking single-figure tile following the forecast
+// section's horizon (next 30 days by default).
+func forecastStat(id, title, measure string) Widget {
+	return Widget{ID: id, Title: title, Viz: "stat", Grid: Grid{W: tileW},
+		Query: metrics.Query{Measures: []string{measure}, Range: &metrics.QueryRange{Next: "30d"}}}
+}
+
+// forecastChart is a forward-looking chart following the forecast section's
+// horizon (next 30 days by default).
+func forecastChart(id, title, viz string, q metrics.Query) Widget {
+	q.Range = &metrics.QueryRange{Next: "30d"}
+	return Widget{ID: id, Title: title, Viz: viz, Query: q}
 }
 
 // ForecastMeasures are the forecast tile's: the figure, then the amounts it

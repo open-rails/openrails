@@ -226,18 +226,20 @@ func expectedRenewals(t *testing.T) {
 	require.EqualValues(t, held, whole(t, cells["mrr"]))
 	require.EqualValues(t, held-10_000_000, whole(t, cells["cmrr"]), "Dave's cancel is committed")
 
-	// The overview leads with the same query, read the same, then MRR.
+	// The overview leads with historical MRR and places the forecast query in
+	// its own Forecast section, read the same.
 	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
-	require.Equal(t, "kpi-expected-renewals", board.Widgets[0].ID)
-	require.Equal(t, "forecast", board.Widgets[0].Viz)
-	require.Equal(t, "kpi-mrr", board.Widgets[1].ID)
+	require.Equal(t, "kpi-mrr", board.Widgets[0].ID)
+	forecast := widget(t, board.Widgets, "kpi-expected-renewals")
+	require.Equal(t, "forecast", forecast.Viz)
+	require.Equal(t, "kpi-expected-renewals", sectionWidgets(board, "Forecast")[0])
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
 	require.Equal(t, cells["expected_renewal_revenue"], only(t, answers["kpi-expected-renewals"])["expected_renewal_revenue"])
 	for _, id := range []string{"kpi-voluntary-churn", "kpi-involuntary-churn"} {
 		require.NotEmpty(t, answers[id], id)
 	}
-	require.EqualValues(t, held, whole(t, only(t, answers["kpi-mrr"])["mrr"]), "MRR has its own tile beside the forecast")
+	require.EqualValues(t, held, whole(t, only(t, answers["kpi-mrr"])["mrr"]), "MRR leads the historical overview")
 }
 
 // buyCard is the customer signed in with token buying price with a new card

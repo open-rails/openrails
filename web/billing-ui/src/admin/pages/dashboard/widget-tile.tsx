@@ -66,10 +66,12 @@ import {
 } from "./products"
 import { ProgramsView } from "./programs"
 import {
+  DEFAULT_FORECAST_HORIZON,
   chartQuery,
   oneSeries,
   collectedQuery,
   inCurrency,
+  isForecastWidget,
   rangeLabel,
   rangeWords,
   resolvedDates,
@@ -300,8 +302,12 @@ function QueryTile({
     ),
     enabled: !empty && ready && apart && expanded,
   })
-  const words = rangeWords(view.range, view.compare)
-  // A forecast compares with what renewals brought over the page's range.
+  const isForecast = isForecastWidget(widget)
+  const words = isForecast
+    ? rangeWords({ preset: view.forecastHorizon ?? DEFAULT_FORECAST_HORIZON })
+    : rangeWords(view.range, view.compare)
+  // A forecast compares with what renewals brought over the matching trailing
+  // window of the forecast horizon, independent of the historical range picker.
   const forecast = widget.viz === "forecast" && !widget.fixed_range
   const collected = useQuery({
     ...adminQueries.widgetMetrics(

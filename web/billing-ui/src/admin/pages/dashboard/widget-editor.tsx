@@ -39,7 +39,14 @@ import { cn } from "#orba/lib/utils"
 import { ownRange } from "./lib"
 import { draftOf, QueryBuilder, queryOf, type Draft } from "./query-builder"
 import { awaitsProducts, productsInView } from "./products"
-import { sparkQuery, widgetQuery, type DashboardView } from "./range"
+import {
+  DEFAULT_FORECAST_HORIZON,
+  forecastRange,
+  isForecastWidget,
+  sparkQuery,
+  widgetQuery,
+  type DashboardView,
+} from "./range"
 import type { Registry } from "./registry"
 import { WidgetVizView } from "./widget-viz"
 
@@ -108,12 +115,24 @@ export function WidgetEditor({
     if (untimed(next)) setDraft((d) => ({ ...d, time: false }))
     if (series(next)) setDraft((d) => ({ ...d, time: true }))
   }
-  // A saved query without a comparison reads back as "".
+  // A saved query without a comparison reads back as "". Forecast widgets never
+  // attach a historical prior-period comparison and default to a forward range.
+  const forecast = isForecastWidget({
+    ...initial,
+    viz,
+    query: { ...initial.query, measures: draft.measures },
+  })
   const base = {
     ...initial.query,
-    compare: scalar(viz)
-      ? initial.query.compare || "previous_period"
-      : undefined,
+    range: forecast
+      ? initial.query.range?.next
+        ? initial.query.range
+        : forecastRange(DEFAULT_FORECAST_HORIZON)
+      : initial.query.range,
+    compare:
+      !forecast && scalar(viz)
+        ? initial.query.compare || "previous_period"
+        : undefined,
   }
   const query = heading ? initial.query : queryOf(draft, base)
   const shown = widgetQuery(
@@ -228,7 +247,18 @@ export function WidgetEditor({
                   <p className="text-xs text-muted-foreground">
                     {fixedRange
                       ? `Always shows ${ownRange(query.range)}, whatever range the dashboard shows.`
-                      : "Follows the range picked on the dashboard."}
+                      : isForecastWidget({
+                            ...initial,
+                            viz,
+                            query,
+                            fixed_range: fixedRange,
+                          })
+                        ? adminText(
+                            "Follows the forecast horizon picked on the dashboard."
+                          )
+                        : adminText(
+                            "Follows the range picked on the dashboard."
+                          )}
                   </p>
                 </div>
               </div>

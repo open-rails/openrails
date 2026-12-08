@@ -366,10 +366,20 @@ func healthOverview(t *testing.T) {
 			sections[w.Title] = true
 		}
 	}
-	require.Equal(t, map[string]bool{"Members and revenue": true, "Retention": true, "Payment health": true, "Checkout and customers": true}, sections,
+	require.Equal(t, map[string]bool{"Members and revenue": true, "Retention": true, "Payment health": true, "Checkout and customers": true, "Forecast": true}, sections,
 		"no credits or usage section without credits or usage")
-	require.Equal(t, dashboard.Forecast, board.Widgets[0].Viz)
-	require.Equal(t, "expected_renewal_revenue", board.Widgets[0].Query.Measures[0], "a subscription business leads with the renewals it expects")
+	require.Equal(t, "kpi", board.Widgets[0].Viz)
+	require.Equal(t, "mrr", board.Widgets[0].Query.Measures[0], "a subscription business leads its historical overview with MRR")
+	var expectedRenewals *ops.DashboardWidget
+	for i := range board.Widgets {
+		if board.Widgets[i].ID == "kpi-expected-renewals" {
+			expectedRenewals = &board.Widgets[i]
+			break
+		}
+	}
+	require.NotNil(t, expectedRenewals, "a subscription business includes expected renewal revenue in its Forecast section")
+	require.Equal(t, dashboard.Forecast, expectedRenewals.Viz)
+	require.Equal(t, "expected_renewal_revenue", expectedRenewals.Query.Measures[0])
 
 	// The currency switch lists each currency with cash, apart, and filters
 	// every widget to one: no widget's money ever adds the other currency.
@@ -391,15 +401,15 @@ func healthOverview(t *testing.T) {
 		}
 	}
 
-	// An empty merchant's overview is its four core preview tiles and nothing
-	// else, and every one of them answers.
+	// An empty merchant's overview is its four historical preview tiles plus
+	// its Forecast section, and every one of them answers.
 	empty, err := invoke[*ops.Dashboard](t.Context(), a.beta, "GetDashboard")
 	require.NoError(t, err)
 	require.True(t, empty.IsDefault)
 	require.Equal(t, &ops.DashboardProfile{}, empty.Profile)
-	require.Len(t, empty.Widgets, 4)
+	require.Len(t, empty.Widgets, 6)
 	for _, w := range empty.Widgets {
-		require.Contains(t, []string{"kpi", dashboard.Forecast}, w.Viz, w.ID)
+		require.Contains(t, []string{"kpi", dashboard.Heading, dashboard.Forecast}, w.Viz, w.ID)
 	}
 	overviewAnswers(t, a.beta, empty.Widgets, "")
 

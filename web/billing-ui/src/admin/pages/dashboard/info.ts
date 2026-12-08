@@ -52,6 +52,10 @@ const MEASURE_INFO: Record<string, string> = {
     "Renewal revenue lost to scheduled cancels and downgrades.",
   expected_renewal_loss:
     "Projected renewal revenue lost to churn and failed payments.",
+  scheduled_mrr:
+    "Scheduled MRR changes from pending cancellations, downgrades, and upgrades.",
+  scheduled_revenue:
+    "Paid deferred revenue scheduled to be recognised over the window.",
   mrr_at_risk: "MRR in dunning, delinquent accounts, or with expiring cards.",
   unconfirmed_mrr:
     "MRR from subscriptions not yet confirmed by their provider.",
