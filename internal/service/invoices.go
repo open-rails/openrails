@@ -551,7 +551,12 @@ func (s *Service) openInvoiceOptions(ctx context.Context, invoice *invoices.Invo
 		if ferr != nil {
 			return nil, ferr
 		}
-		return s.invoiceOptions(ctx, invoice.CustomerID, actor, quote.prices, quote.products, failed, invoice.DiscountAmount > 0 || invoice.ShippingAmount > 0 || invoice.TaxAmount > 0 || invoice.CreditedAmount > 0)
+		return s.invoiceOptions(ctx, invoice.CustomerID, actor, quote.prices, quote.products, failed, checkout.OptionFilter{
+			Discounted: invoice.DiscountAmount > 0,
+			Shipping:   invoice.ShippingAmount > 0,
+			Taxed:      invoice.TaxAmount > 0,
+			Credited:   invoice.CreditedAmount > 0,
+		})
 	}
 	if err != nil || len(options) == 0 {
 		return options, err
@@ -601,7 +606,7 @@ func (s *Service) frozenLine(ctx context.Context, out *frozenLines, priceID, pro
 // invoiceOptions are the PSPs that sell the lines, filtered by the merchant's
 // checkout.fallbacks using failed attempts per PSP. For customer, the customer
 // reading them, a CCBill option names what its page still needs (identify).
-func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor *InvoiceActor, prices []*models.Price, products []*models.Product, failed map[uuid.UUID]int, discounted bool) ([]billing.PaymentOption, error) {
+func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor *InvoiceActor, prices []*models.Price, products []*models.Product, failed map[uuid.UUID]int, filter checkout.OptionFilter) ([]billing.PaymentOption, error) {
 	if page, ok := paymentpage.FromContext(ctx); ok && !page.SavedPaymentMethods {
 		customer = uuid.Nil
 	}
@@ -609,7 +614,7 @@ func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor 
 	if err != nil {
 		return nil, err
 	}
-	options = checkout.FilterDiscountedOptions(options, discounted, prices)
+	options = checkout.FilterInvoiceOptions(options, filter, prices)
 	out := make([]billing.PaymentOption, 0, len(options))
 	keyOf := make(map[uuid.UUID]string, len(options))
 	for _, o := range options {

@@ -99,6 +99,7 @@ var Tables = map[string]Table{
 	"usage_rating_failures":        {Rows, "resolved or expired failures are deleted 90 days after resolved_at."},
 	"usage_rating_watermarks":      {Class: State},
 	"price_psp_bindings":           {Class: State},
+	"solana_plans":                 {Class: State},
 	"catalog_meters":               {Class: State},
 	"catalog_allowances":           {Class: State},
 	"allowance_balances":           {Class: State},

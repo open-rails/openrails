@@ -59,9 +59,10 @@ SELECT s.id, s.merchant_id, s.psp_id, s.status, s.collection_policy, s.rail_subs
                  WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id AND i.origin = 'subscription'
                    AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = 'engine'
                    AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
-                 ORDER BY i.created_at, i.id LIMIT 1) AS next_retry_at, b.plan_pda, b.configuration
+                 ORDER BY i.created_at, i.id LIMIT 1) AS next_retry_at,
+       p.plan_pda, p.plan_id, p.plan_owner, p.treasury, p.mint, p.mint_symbol, p.amount_base_units, p.period_hours, p.plan_created_at
 FROM billing.subscriptions s
-JOIN billing.price_psp_bindings b ON b.merchant_id = s.merchant_id AND b.price_id = s.price_id AND b.psp_id = s.psp_id AND b.rail = 'solana'
+JOIN billing.solana_plans p ON p.merchant_id = s.merchant_id AND p.psp_id = s.psp_id AND p.plan_pda = s.rail_state ->> 'plan_pda'
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND s.rail = 'solana'
 `
 
@@ -80,14 +81,21 @@ type GetSolanaSubscriptionChainRow struct {
 	RailState           []byte
 	CurrentPeriodEndsAt *time.Time
 	NextRetryAt         *time.Time
-	PlanPda             *string
-	Configuration       []byte
+	PlanPda             string
+	PlanID              string
+	PlanOwner           string
+	Treasury            string
+	Mint                string
+	MintSymbol          string
+	AmountBaseUnits     int64
+	PeriodHours         int32
+	PlanCreatedAt       int64
 }
 
 // A Solana subscription is a subscriptions row on rail solana: its program
-// account is rail_subscription_id, its wallet and its plan's creation time
-// at subscribe are rail_state, and its plan is its price's Solana binding on
-// its PSP.
+// account is rail_subscription_id, its wallet, plan PDA and plan creation time
+// at subscribe are rail_state, and its on-chain plan terms live in
+// billing.solana_plans.
 // The subscription's chain identity and when its next pull is due: its
 // dunning retry on its renewal invoice, else its period end.
 func (q *Queries) GetSolanaSubscriptionChain(ctx context.Context, arg GetSolanaSubscriptionChainParams) (GetSolanaSubscriptionChainRow, error) {
@@ -104,31 +112,23 @@ func (q *Queries) GetSolanaSubscriptionChain(ctx context.Context, arg GetSolanaS
 		&i.CurrentPeriodEndsAt,
 		&i.NextRetryAt,
 		&i.PlanPda,
-		&i.Configuration,
+		&i.PlanID,
+		&i.PlanOwner,
+		&i.Treasury,
+		&i.Mint,
+		&i.MintSymbol,
+		&i.AmountBaseUnits,
+		&i.PeriodHours,
+		&i.PlanCreatedAt,
 	)
 	return i, err
 }
 
 const listActiveSolanaPlans = `-- name: ListActiveSolanaPlans :many
-SELECT DISTINCT b.psp_id, b.plan_pda::text AS plan_pda, COALESCE(b.configuration ->> 'merchant_address', '')::text AS owner
-FROM billing.price_psp_bindings b
-JOIN billing.prices p ON p.merchant_id = b.merchant_id AND p.id = b.price_id
-WHERE b.merchant_id = $1::uuid
-  AND b.rail = 'solana'
-  AND b.plan_pda IS NOT NULL
-  AND (
-    (NOT p.archived AND p.deleted_at IS NULL)
-    OR EXISTS (
-      SELECT 1 FROM billing.subscriptions s
-      WHERE s.merchant_id = b.merchant_id
-        AND s.price_id = b.price_id
-        AND s.psp_id = b.psp_id
-        AND s.rail = 'solana'
-        AND s.status <> 'ended'
-        AND s.deleted_at IS NULL
-    )
-  )
-ORDER BY b.psp_id, b.plan_pda::text
+SELECT p.psp_id, p.plan_pda::text AS plan_pda, p.plan_owner::text AS owner
+FROM billing.solana_plans p
+WHERE p.merchant_id = $1::uuid
+ORDER BY p.psp_id, p.plan_pda
 `
 
 type ListActiveSolanaPlansRow struct {
@@ -137,8 +137,9 @@ type ListActiveSolanaPlansRow struct {
 	Owner   string
 }
 
-// Every Solana plan PDA belonging to the merchant that is either sellable
-// (non-archived price) or still backs a non-ended subscription.
+// Every cached Solana plan PDA belonging to the merchant so puller
+// synchronization and ownership checks cover both live subscriptions and
+// reusable pool plans.
 func (q *Queries) ListActiveSolanaPlans(ctx context.Context, merchantID uuid.UUID) ([]ListActiveSolanaPlansRow, error) {
 	rows, err := q.db.Query(ctx, listActiveSolanaPlans, merchantID)
 	if err != nil {
@@ -199,12 +200,12 @@ func (q *Queries) ListDueSolanaSubscriptionPDAs(ctx context.Context, arg ListDue
 }
 
 const listSolanaPlanOwners = `-- name: ListSolanaPlanOwners :many
-SELECT s.psp_id, (b.configuration ->> 'merchant_address')::text AS owner, count(*)::bigint AS subscriptions, count(DISTINCT b.plan_pda)::bigint AS plans
+SELECT s.psp_id, p.plan_owner::text AS owner, count(*)::bigint AS subscriptions, count(DISTINCT p.plan_pda)::bigint AS plans
 FROM billing.subscriptions s
-JOIN billing.price_psp_bindings b ON b.merchant_id = s.merchant_id AND b.price_id = s.price_id AND b.psp_id = s.psp_id AND b.rail = 'solana'
+JOIN billing.solana_plans p ON p.merchant_id = s.merchant_id AND p.psp_id = s.psp_id AND p.plan_pda = s.rail_state ->> 'plan_pda'
 WHERE s.merchant_id = $1::uuid AND s.rail = 'solana' AND s.collection_policy = 'engine'
   AND s.status <> 'ended' AND s.deleted_at IS NULL AND s.rail_subscription_id IS NOT NULL
-GROUP BY s.psp_id, b.configuration ->> 'merchant_address'
+GROUP BY s.psp_id, p.plan_owner
 `
 
 type ListSolanaPlanOwnersRow struct {
@@ -240,11 +241,162 @@ func (q *Queries) ListSolanaPlanOwners(ctx context.Context, merchantID uuid.UUID
 	return items, nil
 }
 
+const listSolanaPlanPDAsByPSP = `-- name: ListSolanaPlanPDAsByPSP :many
+SELECT plan_pda::text AS plan_pda
+FROM billing.solana_plans
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+ORDER BY plan_pda
+`
+
+type ListSolanaPlanPDAsByPSPParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+func (q *Queries) ListSolanaPlanPDAsByPSP(ctx context.Context, arg ListSolanaPlanPDAsByPSPParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listSolanaPlanPDAsByPSP, arg.MerchantID, arg.PspID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var plan_pda string
+		if err := rows.Scan(&plan_pda); err != nil {
+			return nil, err
+		}
+		items = append(items, plan_pda)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSolanaPlansByTerms = `-- name: ListSolanaPlansByTerms :many
+SELECT id, merchant_id, psp_id, mint, mint_symbol, amount_base_units, period_hours, treasury, slot,
+       plan_pda, plan_id, plan_owner, plan_created_at, created_at, updated_at
+FROM billing.solana_plans
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+  AND mint = $3::text
+  AND amount_base_units = $4::bigint
+  AND period_hours = $5::integer
+  AND treasury = $6::text
+ORDER BY slot ASC
+`
+
+type ListSolanaPlansByTermsParams struct {
+	MerchantID      uuid.UUID
+	PspID           uuid.UUID
+	Mint            string
+	AmountBaseUnits int64
+	PeriodHours     int32
+	Treasury        string
+}
+
+type ListSolanaPlansByTermsRow struct {
+	ID              uuid.UUID
+	MerchantID      uuid.UUID
+	PspID           uuid.UUID
+	Mint            string
+	MintSymbol      string
+	AmountBaseUnits int64
+	PeriodHours     int32
+	Treasury        string
+	Slot            int32
+	PlanPda         string
+	PlanID          string
+	PlanOwner       string
+	PlanCreatedAt   int64
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+func (q *Queries) ListSolanaPlansByTerms(ctx context.Context, arg ListSolanaPlansByTermsParams) ([]ListSolanaPlansByTermsRow, error) {
+	rows, err := q.db.Query(ctx, listSolanaPlansByTerms,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Mint,
+		arg.AmountBaseUnits,
+		arg.PeriodHours,
+		arg.Treasury,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSolanaPlansByTermsRow
+	for rows.Next() {
+		var i ListSolanaPlansByTermsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.PspID,
+			&i.Mint,
+			&i.MintSymbol,
+			&i.AmountBaseUnits,
+			&i.PeriodHours,
+			&i.Treasury,
+			&i.Slot,
+			&i.PlanPda,
+			&i.PlanID,
+			&i.PlanOwner,
+			&i.PlanCreatedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSolanaSubscriptionPDAsByWallet = `-- name: ListSolanaSubscriptionPDAsByWallet :many
+SELECT rail_subscription_id::text AS subscription_pda
+FROM billing.subscriptions
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+  AND rail = 'solana'
+  AND rail_subscription_id IS NOT NULL
+  AND rail_state ->> 'subscriber_wallet' = $3::text
+`
+
+type ListSolanaSubscriptionPDAsByWalletParams struct {
+	MerchantID       uuid.UUID
+	PspID            uuid.UUID
+	SubscriberWallet string
+}
+
+func (q *Queries) ListSolanaSubscriptionPDAsByWallet(ctx context.Context, arg ListSolanaSubscriptionPDAsByWalletParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listSolanaSubscriptionPDAsByWallet, arg.MerchantID, arg.PspID, arg.SubscriberWallet)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var subscription_pda string
+		if err := rows.Scan(&subscription_pda); err != nil {
+			return nil, err
+		}
+		items = append(items, subscription_pda)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSolanaSubscriptionRefs = `-- name: ListSolanaSubscriptionRefs :many
 SELECT s.rail_subscription_id::text AS subscription_pda, COALESCE(s.rail_state ->> 'subscriber_wallet', '')::text AS subscriber_wallet,
-       COALESCE(b.plan_pda, '')::text AS plan_pda
+       COALESCE(s.rail_state ->> 'plan_pda', '')::text AS plan_pda
 FROM billing.subscriptions s
-LEFT JOIN billing.price_psp_bindings b ON b.merchant_id = s.merchant_id AND b.price_id = s.price_id AND b.psp_id = s.psp_id AND b.rail = 'solana'
 WHERE s.merchant_id = $1::uuid AND s.rail = 'solana' AND s.rail_subscription_id IS NOT NULL
 `
 
@@ -323,4 +475,91 @@ func (q *Queries) SolanaPullLive(ctx context.Context, arg SolanaPullLiveParams) 
 	var live bool
 	err := row.Scan(&live)
 	return live, err
+}
+
+const upsertSolanaPlan = `-- name: UpsertSolanaPlan :one
+INSERT INTO billing.solana_plans (
+    merchant_id, psp_id, rail, mint, mint_symbol, amount_base_units, period_hours, treasury, slot,
+    plan_pda, plan_id, plan_owner, plan_created_at, created_at, updated_at
+) VALUES (
+    $1::uuid, $2::uuid, 'solana', $3::text, $4::text,
+    $5::bigint, $6::integer, $7::text, $8::integer,
+    $9::text, $10::text, $11::text, $12::bigint,
+    $13::timestamptz, $13::timestamptz
+)
+ON CONFLICT (merchant_id, psp_id, mint, amount_base_units, period_hours, treasury, slot) DO UPDATE SET
+    updated_at = EXCLUDED.updated_at
+RETURNING id, merchant_id, psp_id, mint, mint_symbol, amount_base_units, period_hours, treasury, slot,
+          plan_pda, plan_id, plan_owner, plan_created_at, created_at, updated_at
+`
+
+type UpsertSolanaPlanParams struct {
+	MerchantID      uuid.UUID
+	PspID           uuid.UUID
+	Mint            string
+	MintSymbol      string
+	AmountBaseUnits int64
+	PeriodHours     int32
+	Treasury        string
+	Slot            int32
+	PlanPda         string
+	PlanID          string
+	PlanOwner       string
+	PlanCreatedAt   int64
+	Now             time.Time
+}
+
+type UpsertSolanaPlanRow struct {
+	ID              uuid.UUID
+	MerchantID      uuid.UUID
+	PspID           uuid.UUID
+	Mint            string
+	MintSymbol      string
+	AmountBaseUnits int64
+	PeriodHours     int32
+	Treasury        string
+	Slot            int32
+	PlanPda         string
+	PlanID          string
+	PlanOwner       string
+	PlanCreatedAt   int64
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+func (q *Queries) UpsertSolanaPlan(ctx context.Context, arg UpsertSolanaPlanParams) (UpsertSolanaPlanRow, error) {
+	row := q.db.QueryRow(ctx, upsertSolanaPlan,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Mint,
+		arg.MintSymbol,
+		arg.AmountBaseUnits,
+		arg.PeriodHours,
+		arg.Treasury,
+		arg.Slot,
+		arg.PlanPda,
+		arg.PlanID,
+		arg.PlanOwner,
+		arg.PlanCreatedAt,
+		arg.Now,
+	)
+	var i UpsertSolanaPlanRow
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.PspID,
+		&i.Mint,
+		&i.MintSymbol,
+		&i.AmountBaseUnits,
+		&i.PeriodHours,
+		&i.Treasury,
+		&i.Slot,
+		&i.PlanPda,
+		&i.PlanID,
+		&i.PlanOwner,
+		&i.PlanCreatedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

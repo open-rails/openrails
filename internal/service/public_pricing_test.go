@@ -12,7 +12,6 @@ import (
 )
 
 func TestProjectPublicPricingProductRedactsInternalFields(t *testing.T) {
-	plan := "999999"
 	group := "core"
 	months := 1
 	hours := 720
@@ -40,7 +39,6 @@ func TestProjectPublicPricingProductRedactsInternalFields(t *testing.T) {
 					AccessDurationHours:   &hours,
 					SellVia:               []catalog.SellVia{catalog.SellViaCard},
 				},
-				SolanaPlan: &plan,
 			},
 			{
 				ID:        billing.PriceID("pro:legacy:v1"),

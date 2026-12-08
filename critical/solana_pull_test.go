@@ -410,12 +410,12 @@ func TestSolanaPulls(t *testing.T) {
 	t.Run("OR-J37-S83/a-renewal-is-pulled-once-from-the-subscription-and-its-prices-plan", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
-		// The subscription is its chain record: its program account and wallet;
-		// its plan, owner and treasury are its price's Solana plan.
+		// The subscription is its chain record: its program account, wallet,
+		// and bound plan PDA; its plan's owner and treasury live in solana_plans.
 		var pda, wallet, plan, owner, treasury string
-		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT s.rail_subscription_id, s.rail_state ->> 'subscriber_wallet', b.plan_pda, b.configuration ->> 'merchant_address', b.configuration ->> 'treasury' FROM "+
-			pgx.Identifier{s.schema, "subscriptions"}.Sanitize()+" s JOIN "+pgx.Identifier{s.schema, "price_psp_bindings"}.Sanitize()+
-			" b ON b.merchant_id = s.merchant_id AND b.price_id = s.price_id AND b.psp_id = s.psp_id WHERE s.id = $1", sub.ID.UUID()).Scan(&pda, &wallet, &plan, &owner, &treasury))
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT s.rail_subscription_id, s.rail_state ->> 'subscriber_wallet', p.plan_pda, p.plan_owner, p.treasury FROM "+
+			pgx.Identifier{s.schema, "subscriptions"}.Sanitize()+" s JOIN "+pgx.Identifier{s.schema, "solana_plans"}.Sanitize()+
+			" p ON p.merchant_id = s.merchant_id AND p.psp_id = s.psp_id AND p.plan_pda = s.rail_state ->> 'plan_pda' WHERE s.id = $1", sub.ID.UUID()).Scan(&pda, &wallet, &plan, &owner, &treasury))
 		require.Equal(t, s.payer.PublicKey().String(), wallet)
 		require.Equal(t, s.cranker.PublicKey().String(), owner)
 		require.Equal(t, s.treasury.PublicKey().String(), treasury)
@@ -451,8 +451,8 @@ func TestSolanaPulls(t *testing.T) {
 		_, sub := s.subscribe(t)
 		// The key that owns the plan is no listed cranker's: rotated away.
 		rotated := solanago.NewWallet().PublicKey().String()
-		tag, err := s.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{s.schema, "price_psp_bindings"}.Sanitize()+
-			" SET configuration = jsonb_set(configuration, '{merchant_address}', to_jsonb($1::text)) WHERE rail = 'solana'", rotated)
+		tag, err := s.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{s.schema, "solana_plans"}.Sanitize()+
+			" SET plan_owner = $1 WHERE rail = 'solana'", rotated)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
 		due := *sub.CurrentPeriodEndsAt
@@ -492,9 +492,9 @@ func TestSolanaPulls(t *testing.T) {
 
 		// Verify Plan PDA is owned by planOwner and whitelists cranker1 in Pullers[0].
 		var planPDAStr, subPDAStr, storedOwner string
-		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT b.plan_pda, s.rail_subscription_id, b.configuration ->> 'merchant_address' FROM "+
-			pgx.Identifier{s.schema, "subscriptions"}.Sanitize()+" s JOIN "+pgx.Identifier{s.schema, "price_psp_bindings"}.Sanitize()+
-			" b ON b.merchant_id = s.merchant_id AND b.price_id = s.price_id AND b.psp_id = s.psp_id WHERE s.id = $1", sub.ID.UUID()).Scan(&planPDAStr, &subPDAStr, &storedOwner))
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT p.plan_pda, s.rail_subscription_id, p.plan_owner FROM "+
+			pgx.Identifier{s.schema, "subscriptions"}.Sanitize()+" s JOIN "+pgx.Identifier{s.schema, "solana_plans"}.Sanitize()+
+			" p ON p.merchant_id = s.merchant_id AND p.psp_id = s.psp_id AND p.plan_pda = s.rail_state ->> 'plan_pda' WHERE s.id = $1", sub.ID.UUID()).Scan(&planPDAStr, &subPDAStr, &storedOwner))
 		require.Equal(t, planOwner.PublicKey().String(), storedOwner)
 		planPDA := solanago.MustPublicKeyFromBase58(planPDAStr)
 		subPDA := solanago.MustPublicKeyFromBase58(subPDAStr)

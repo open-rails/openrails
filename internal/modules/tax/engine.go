@@ -57,11 +57,11 @@ type Input struct {
 	// Solana subscription settled in USDC).
 	SettlementCurrency string
 	// BehaviorOverride optionally overrides settings.DefaultBehavior (for
-	// example fixed-pull Solana recurring renewals force TaxBehaviorInclusive).
+	// example when a capped fixed-ceiling pull falls back to TaxBehaviorInclusive).
 	BehaviorOverride billing.TaxBehavior
 	// RequireInclusiveOnly rejects non-zero exclusive tax from the external
-	// calculator (used by fixed-pull Solana recurring renewals where on-chain
-	// delegated amount cannot increase).
+	// calculator (used only when an on-chain pull ceiling prevents adding
+	// exclusive tax on top of the authorized amount).
 	RequireInclusiveOnly bool
 	// Valuator resolves non-fiat settlement currencies (e.g. SOL) to USD at sale
 	// time for external tax calculation.

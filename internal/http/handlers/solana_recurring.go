@@ -1,10 +1,10 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"time"
 
@@ -16,13 +16,17 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/checkout"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
+	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -32,11 +36,12 @@ import (
 // its canonical plan terms, the upgrade/downgrade direction, and (for an upgrade)
 // the Model-B prorated first charge in token base units.
 type resolvedTierChange struct {
-	oldSub    *models.Subscription
-	oldRow    *models.SolanaSubscription
-	newPrice  *models.Price
-	newTerms  solanaResolvedPlanTerms
-	isUpgrade bool
+	oldSub           *models.Subscription
+	oldRow           *models.SolanaSubscription
+	newPrice         *models.Price
+	newRecurringFiat int64
+	newTerms         solanaResolvedPlanTerms
+	isUpgrade        bool
 	// firstChargeMicros and firstChargeBaseUnits are the Model-B prorated
 	// first pull for an upgrade (fiat micros, token base units); 0 for a
 	// downgrade.
@@ -112,13 +117,9 @@ func resolveSolanaTierChange(r *httprequest.Request, oldSub *models.Subscription
 	if !newPrice.IsPurchasable() {
 		return nil, api.Coded(billing.CodeSubscriptionChangeTargetInactive, "target price is not available")
 	}
-	newCfg := newPrice.ForPSP(oldSub.PspID).PSPLinkForRail(models.RailSolana)
-	newTerms, ok := parseResolvedPlanTerms(newCfg)
-	if !ok {
-		return nil, api.Coded(billing.CodeSubscriptionChangeRequiresLinkedPlan, "target price is not configured for Solana recurring billing")
-	}
 
-	// Load OLD + NEW products: SolanaTierChange decides the change.
+	// Load OLD + NEW products: SolanaTierChange decides the change before any
+	// lazy on-chain Plan PDA is minted.
 	oldPrice, err := r.State.PriceService.GetByID(r.Request.Context(), oldSub.PriceID)
 	if err != nil || oldPrice == nil {
 		return nil, fmt.Errorf("load current price: %w", errors.Join(err, errNilRow))
@@ -131,29 +132,97 @@ func resolveSolanaTierChange(r *httprequest.Request, oldSub *models.Subscription
 	if err != nil || oldProduct == nil {
 		return nil, fmt.Errorf("load current product: %w", errors.Join(err, errNilRow))
 	}
+	if newPrice.ProviderOwned || !newPrice.IsRecurring() || !newPrice.SellsVia(catalog.SellViaSolana) ||
+		newPrice.Amount <= 0 || newPrice.CustomerAmount != nil || newPrice.Quantity != nil ||
+		!strings.EqualFold(newPrice.Currency, "USD") ||
+		newPrice.BillingIntervalHours == nil || *newPrice.BillingIntervalHours <= 0 || *newPrice.BillingIntervalHours > 8760 ||
+		newProduct.CreditGrant != nil {
+		return nil, api.Coded(billing.CodeSubscriptionChangeRequiresLinkedPlan, "target price is not configured for Solana recurring billing")
+	}
 	isUpgrade, err := checkout.SolanaTierChange(oldSub, oldProduct, newProduct, oldPrice, newPrice)
 	if err != nil {
 		return nil, err
 	}
 
+	ctx := db.WithPSPID(r.Request.Context(), oldSub.PspID)
+	merchantID, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mintSymbol := strings.TrimSpace(oldRow.MintSymbol)
+	if mintSymbol == "" {
+		mintSymbol = solanatokens.USDC
+	}
+	decimals, err := solanamodule.RequireTokenDecimals(ctx, r.State.RailConfigs, mintSymbol, r.State.SolanaMintDecimals)
+	if err != nil {
+		return nil, solanaFailure(r.Log, err, "resolve token decimals")
+	}
+	treasury := oldRow.Treasury
+	if r.State.SolanaPlanService != nil {
+		if t, terr := r.State.SolanaPlanService.Treasury(ctx, merchantID); terr == nil && !t.IsZero() {
+			treasury = t.String()
+		}
+	}
+	now := nowOrDefault(r)
+	newRecurringFiat := newPrice.Amount
+	if exclTax, terr := calculateSolanaTierChangeExclusiveTax(ctx, r.State.DB, r.Log, oldSub, newProduct, newPrice, newPrice.Amount, now); terr != nil {
+		return nil, terr
+	} else if exclTax > 0 {
+		newRecurringFiat += exclTax
+	}
+	newAmountBaseUnits, err := solanamodule.FiatMicrosToBaseUnitsAtPeg(moneyutil.Micros(newRecurringFiat), mintSymbol, decimals)
+	if err != nil {
+		return nil, solanaFailure(r.Log, err, "convert target recurring amount")
+	}
+	periodHours, err := safecast.Convert[uint64](*newPrice.BillingIntervalHours)
+	if err != nil {
+		return nil, api.Coded(billing.CodeSubscriptionChangeRequiresLinkedPlan, "target price has an invalid Solana recurring interval")
+	}
+	if r.State.SolanaPlanService == nil {
+		return nil, api.Coded(billing.CodeServiceUnavailable, "Solana recurring billing is not configured")
+	}
+	handle, err := r.State.SolanaPlanService.ResolvePlan(ctx, recurring.NewDBPlanStore(r.State.DB), recurring.ResolvePlanInput{
+		MerchantID:       merchantID,
+		PSPID:            oldSub.PspID,
+		SubscriberWallet: oldRow.SubscriberWallet,
+		TokenSymbol:      mintSymbol,
+		AmountBaseUnits:  newAmountBaseUnits,
+		AmountDecimals:   decimals,
+		PeriodHours:      periodHours,
+		Treasury:         treasury,
+	})
+	if err != nil {
+		return nil, solanaFailure(r.Log, err, "resolve target solana plan")
+	}
+	newTerms := solanaResolvedPlanTerms{
+		planID:     handle.PlanID,
+		mintSymbol: handle.MintSymbol,
+		amount:     handle.AmountBaseUnits,
+		period:     handle.PeriodHours,
+		createdAt:  handle.CreatedAt,
+		owner:      handle.MerchantAddress,
+		treasury:   handle.Treasury,
+	}
+
 	out := &resolvedTierChange{
-		oldSub:    oldSub,
-		oldRow:    oldRow,
-		newPrice:  newPrice,
-		newTerms:  newTerms,
-		isUpgrade: isUpgrade,
+		oldSub:           oldSub,
+		oldRow:           oldRow,
+		newPrice:         newPrice,
+		newRecurringFiat: newRecurringFiat,
+		newTerms:         newTerms,
+		isUpgrade:        isUpgrade,
 	}
 
 	if isUpgrade {
-		ctx := db.WithPSPID(r.Request.Context(), oldSub.PspID)
-		quote, err := checkout.QuoteSolanaUpgrade(ctx, r.State.DB, oldSub, oldPrice, newPrice, nowOrDefault(r))
+		quote, err := checkout.QuoteSolanaUpgrade(ctx, r.State.DB, oldSub, oldPrice, newPrice, now)
 		if err != nil {
 			return nil, err
 		}
 		firstChargeMicros := quote.ChargeNow
-		decimals, err := solanamodule.RequireTokenDecimals(ctx, r.State.RailConfigs, newTerms.mintSymbol, r.State.SolanaMintDecimals)
-		if err != nil {
-			return nil, solanaFailure(r.Log, err, "resolve token decimals")
+		if exclTax, terr := calculateSolanaTierChangeExclusiveTax(ctx, r.State.DB, r.Log, oldSub, newProduct, newPrice, firstChargeMicros, now); terr != nil {
+			return nil, terr
+		} else if exclTax > 0 {
+			firstChargeMicros = min(firstChargeMicros+exclTax, newRecurringFiat)
 		}
 		firstChargeBaseUnits, err := solanamodule.FiatMicrosToStablecoinBaseUnits(
 			ctx, r.Log, moneyutil.Micros(firstChargeMicros), newTerms.mintSymbol, decimals, r.State.SolanaPriceProvider,
@@ -175,6 +244,84 @@ func resolveSolanaTierChange(r *httprequest.Request, oldSub *models.Subscription
 	return out, nil
 }
 
+func calculateSolanaTierChangeExclusiveTax(ctx context.Context, d *db.DB, logger *slog.Logger, oldSub *models.Subscription, newProduct *models.Product, newPrice *models.Price, taxableAmount int64, now time.Time) (int64, error) {
+	if d == nil || taxableAmount <= 0 {
+		return 0, nil
+	}
+	cfg, ok, err := merchantconfig.NewStore(d).Get(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("load merchant tax settings: %w", err)
+	}
+	if !ok || cfg.Tax.Mode == "" || cfg.Tax.Mode == billing.TaxModeNone {
+		return 0, nil
+	}
+	q := d.Gen(ctx)
+	var (
+		custAddr  *billing.TaxAddress
+		custTaxID *billing.TaxID
+		exempt    = billing.TaxExemptNone
+	)
+	if cust, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: oldSub.MerchantID, ID: oldSub.CustomerID}); err == nil {
+		custAddr = tax.ParseStoredAddress(cust.TaxAddress)
+		custTaxID = tax.TaxIDFromCustomer(cust.TaxIDType, cust.TaxIDValue)
+		if e := billing.TaxExempt(cust.TaxExempt); e.Valid() {
+			exempt = e
+		}
+	} else if !db.IsNotFound(err) {
+		return 0, err
+	}
+	if custAddr == nil {
+		if raw, err := q.GetSubscriptionLastInvoiceTaxAddress(ctx, gen.GetSubscriptionLastInvoiceTaxAddressParams{
+			MerchantID:     oldSub.MerchantID,
+			SubscriptionID: oldSub.ID,
+		}); err == nil && len(raw) > 0 {
+			custAddr = tax.ParseStoredAddress(raw)
+		} else if err != nil && !db.IsNotFound(err) {
+			return 0, err
+		}
+	}
+	taxCode := ""
+	if newProduct != nil && newProduct.TaxCode != nil {
+		taxCode = *newProduct.TaxCode
+	}
+	custName, custEmail := tax.LoadCustomerContact(ctx, q, oldSub.MerchantID, oldSub.CustomerID)
+	var extCalc billing.TaxCalculator
+	if c, ok := d.TaxCalculator().(billing.TaxCalculator); ok {
+		extCalc = c
+	}
+	calc, err := tax.Calculate(ctx, q, logger, cfg.Tax, extCalc, tax.Input{
+		MerchantID:          oldSub.MerchantID,
+		CustomerID:          oldSub.CustomerID,
+		Currency:            newPrice.Currency,
+		CalculatedAt:        now,
+		CustomerName:        custName,
+		CustomerEmail:       custEmail,
+		SettlementCurrency:  solanatokens.USDC,
+		AllowMissingAddress: true,
+		Valuator:            tax.ValuatorFrom(d.TaxValuator()),
+		Address:             custAddr,
+		CustomerTaxID:       custTaxID,
+		TaxExempt:           exempt,
+		Lines: []tax.LineInput{{
+			Position:      0,
+			ProductID:     newPrice.ProductID,
+			ProductKey:    newProduct.Key,
+			PriceID:       newPrice.PublicID,
+			TaxCode:       taxCode,
+			Description:   newProduct.DisplayName,
+			Quantity:      1,
+			TaxableAmount: taxableAmount,
+		}},
+	})
+	if err != nil {
+		return 0, err
+	}
+	if calc == nil {
+		return 0, nil
+	}
+	return calc.TaxAmount, nil
+}
+
 var errNilRow = errors.New("no row")
 
 // solanaFailure is a transient outage's refusal, or err as an internal
@@ -184,32 +331,6 @@ func solanaFailure(logger *slog.Logger, err error, step string) error {
 		return refusal
 	}
 	return fmt.Errorf("%s: %w", step, err)
-}
-
-// parseResolvedPlanTerms parses a price's Solana rail config into the
-// canonical plan terms. Returns ok=false when the config is absent or malformed.
-func parseResolvedPlanTerms(cfg map[string]string) (solanaResolvedPlanTerms, bool) {
-	var t solanaResolvedPlanTerms
-	if cfg == nil {
-		return t, false
-	}
-	var err error
-	if t.planID, err = strconv.ParseUint(cfg["plan_id"], 10, 64); err != nil {
-		return t, false
-	}
-	if t.amount, err = strconv.ParseUint(cfg["amount_base_units"], 10, 64); err != nil || t.amount == 0 {
-		return t, false
-	}
-	if t.period, err = strconv.ParseUint(cfg["period_hours"], 10, 64); err != nil || t.period == 0 {
-		return t, false
-	}
-	t.createdAt, _ = strconv.ParseInt(cfg["created_at"], 10, 64)
-	t.mintSymbol = strings.TrimSpace(cfg["mint_symbol"])
-	t.owner, t.treasury = strings.TrimSpace(cfg["merchant_address"]), strings.TrimSpace(cfg["treasury"])
-	if t.mintSymbol == "" || t.owner == "" {
-		return t, false
-	}
-	return t, true
 }
 
 // nowOrDefault reads the clock the collector uses (so tests can
@@ -280,6 +401,15 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 		r.APIError(api.Coded(billing.CodeProviderWritesDisabled, "the merchant is not taking payments right now"))
 		return
 	}
+	// Refuse before lazily minting any target Plan PDA if a renewal pull or
+	// another pending change already owns this subscription.
+	if err := solanasubs.ChangeAdmissible(ctx, r.State.DB, subscriptionID, nowOrDefault(r).UTC()); errors.Is(err, solanasubs.ErrChangeRefused) {
+		r.APIError(api.Coded(billing.CodeSubscriptionChangeProviderConflict, err.Error()))
+		return
+	} else if err != nil {
+		r.InternalError("check pending plan change", err)
+		return
+	}
 	resolved, err := resolveSolanaTierChange(r, oldSub, priceID)
 	if err != nil {
 		writeChangeTierError(r, err)
@@ -296,7 +426,7 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 		SubscriptionID:   &old,
 		Currency:         catalog.Currency(resolved.newPrice.Currency),
 		AmountDueNow:     "0",
-		NextChargeAmount: money.Amount(resolved.newPrice.Amount, resolved.newPrice.Currency),
+		NextChargeAmount: money.Amount(resolved.newRecurringFiat, resolved.newPrice.Currency),
 		NextChargeDate:   resolved.oldSub.CurrentPeriodEndsAt,
 	}
 	if resolved.isUpgrade {
@@ -352,7 +482,7 @@ func solanaTierChange(r *httprequest.Request, subscriptionID uuid.UUID, priceID,
 		PriceID: resolved.newPrice.ID, ProductID: resolved.newPrice.ProductID, NewSubscriptionPDA: prep.NewSubscriptionPDA,
 		PlanOwner: resolved.newTerms.owner, Treasury: resolved.newTreasury(), PlanID: resolved.newTerms.planID, MintSymbol: resolved.newTerms.mintSymbol,
 		AmountBaseUnits: resolved.newTerms.amount, PeriodHours: resolved.newTerms.period, PlanCreatedAt: resolved.newTerms.createdAt,
-		Amount: resolved.newPrice.Amount, Currency: resolved.newPrice.Currency,
+		Amount: resolved.newRecurringFiat, Currency: resolved.newPrice.Currency,
 		Upgrade: resolved.isUpgrade, FirstChargeBaseUnits: resolved.firstChargeBaseUnits, FirstChargeMicros: resolved.firstChargeMicros,
 		PreparedAt: now,
 	}); errors.Is(err, solanasubs.ErrChangeRefused) {

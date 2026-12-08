@@ -64,7 +64,7 @@ func (r *Runtime) ArmSolanaRecurringServices(transit solanaint.TransitClient) {
 		return
 	}
 	prepare := recurring.NewPrepareSubscribeService(r.Log, submitter, chainReader, tokens)
-	r.Collector.SetSolanaRecurring(prepare, enroll)
+	r.Collector.SetSolanaRecurring(plan, prepare, enroll)
 }
 
 // ReloadSolanaCrankers rebuilds and atomically swaps the deployment's Solana

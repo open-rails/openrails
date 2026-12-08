@@ -7,6 +7,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -99,11 +100,6 @@ func (s *Collector) railSkipReason(price *models.Price, product *models.Product,
 		if providerConfig.Solana == nil || len(providerConfig.Solana.Tokens) == 0 {
 			return models.PSPRoutingSkipCredentialsMissing
 		}
-		// A recurring price sells on its published plan; a one-time one by
-		// direct transfer.
-		if subscription && link == nil {
-			return models.PSPRoutingSkipLinkMissing
-		}
 		if units, ok := moneyutil.LookupCurrency(price.Currency); ok && units.Kind == "crypto" {
 			if subscription {
 				return models.PSPRoutingSkipCurrencyUnsupported
@@ -113,19 +109,24 @@ func (s *Collector) railSkipReason(price *models.Price, product *models.Product,
 			}
 		}
 		if subscription {
+			if !strings.EqualFold(price.Currency, "USD") {
+				return models.PSPRoutingSkipCurrencyUnsupported
+			}
+			if price.BillingIntervalHours == nil || *price.BillingIntervalHours <= 0 || *price.BillingIntervalHours > 8760 || price.Quantity != nil {
+				return models.PSPRoutingSkipModeUnsupported
+			}
+			hasStablecoin := false
+			for sym := range providerConfig.Solana.Tokens {
+				if recurring.IsRecurringStablecoinSymbol(sym) {
+					hasStablecoin = true
+					break
+				}
+			}
+			if !hasStablecoin {
+				return models.PSPRoutingSkipCurrencyUnsupported
+			}
 			if !s.deps.solanaRecurringArmed() {
 				return models.PSPRoutingSkipServiceUnavailable
-			}
-			// The subscriber signs into the price's published on-chain plan.
-			targetTerms, targetErr := parseSolanaPlanTerms(link)
-			execution := price
-			if target.Scope != nil {
-				// Superseded Solana PSPs keep their plans for the subscriptions they renew.
-				execution = price.ForPSP(target.Scope.ID)
-			}
-			executionTerms, executionErr := parseSolanaPlanTerms(execution.PSPLinkForRail(models.RailSolana))
-			if targetErr != nil || executionErr != nil || targetTerms != executionTerms {
-				return models.PSPRoutingSkipLinkMissing
 			}
 			return ""
 		}

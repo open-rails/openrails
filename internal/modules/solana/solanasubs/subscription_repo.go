@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	safecast "github.com/ccoveille/go-safecast/v2"
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -21,20 +22,21 @@ import (
 )
 
 // A Solana subscription is its subscriptions row: its program account is
-// rail_subscription_id, its subscriber wallet and its plan's creation time
+// rail_subscription_id, its subscriber wallet, plan PDA and plan creation time
 // when it subscribed are rail_state (State), and its plan (owner, treasury,
-// mint) is its price's Solana binding on its PSP. Its next pull is due at its
-// dunning retry, else its period end.
+// mint, amount, period) lives in billing.solana_plans. Its next pull is due at
+// its dunning retry, else its period end.
 
 // State is a Solana subscription's rail_state.
 type State struct {
 	SubscriberWallet string `json:"subscriber_wallet"`
+	PlanPDA          string `json:"plan_pda"`
 	PlanCreatedAt    int64  `json:"plan_created_at,string"`
 }
 
 // ErrPlanMismatch: the subscription's program account is not its wallet's on
-// its price's plan, so nothing of the plan's may be signed for it.
-var ErrPlanMismatch = errors.New("solana: the subscription's program account is not its price's plan's")
+// its bound plan, so nothing of the plan's may be signed for it.
+var ErrPlanMismatch = errors.New("solana: the subscription's program account is not its bound plan's")
 
 // SolanaSubscriptionRepo reads Solana subscriptions' chain accounts.
 type SolanaSubscriptionRepo struct {
@@ -46,7 +48,7 @@ func NewSolanaSubscriptionRepo(d *db.DB) *SolanaSubscriptionRepo {
 }
 
 // GetBySubscriptionID returns the chain accounts of a Solana subscription,
-// read from it and its price's binding; not found when it has none.
+// read from it and billing.solana_plans; not found when it has none.
 func (r *SolanaSubscriptionRepo) GetBySubscriptionID(ctx context.Context, subscriptionID uuid.UUID) (*models.SolanaSubscription, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -60,21 +62,37 @@ func (r *SolanaSubscriptionRepo) GetBySubscriptionID(ctx context.Context, subscr
 }
 
 func accountsOf(row gen.GetSolanaSubscriptionChainRow) (*models.SolanaSubscription, error) {
-	if row.RailSubscriptionID == nil || len(row.RailState) == 0 || row.PlanPda == nil {
+	if row.RailSubscriptionID == nil || len(row.RailState) == 0 || strings.TrimSpace(row.PlanPda) == "" {
 		return nil, fmt.Errorf("solana subscription %s has no chain record: %w", row.ID, pgx.ErrNoRows)
 	}
 	var state State
 	if err := json.Unmarshal(row.RailState, &state); err != nil {
 		return nil, fmt.Errorf("solana subscription %s state: %w", row.ID, err)
 	}
-	var plan map[string]any
-	if err := json.Unmarshal(row.Configuration, &plan); err != nil {
-		return nil, fmt.Errorf("solana subscription %s plan: %w", row.ID, err)
+	amountBaseUnits, err := safecast.Convert[uint64](row.AmountBaseUnits)
+	if err != nil || amountBaseUnits == 0 {
+		return nil, fmt.Errorf("solana subscription %s amount_base_units invalid", row.ID)
 	}
-	text := func(k string) string { v, _ := plan[k].(string); return strings.TrimSpace(v) }
-	out := &models.SolanaSubscription{MerchantID: row.MerchantID, SubscriptionID: row.ID, PspID: row.PspID,
-		SubscriberWallet: state.SubscriberWallet, SubscriptionPDA: *row.RailSubscriptionID, PlanPDA: *row.PlanPda,
-		MerchantAddress: text("merchant_address"), Treasury: text("treasury"), Mint: text("mint"), PlanCreatedAtFingerprint: state.PlanCreatedAt}
+	periodHours, err := safecast.Convert[uint64](row.PeriodHours)
+	if err != nil || periodHours == 0 {
+		return nil, fmt.Errorf("solana subscription %s period_hours invalid", row.ID)
+	}
+	out := &models.SolanaSubscription{
+		MerchantID:               row.MerchantID,
+		SubscriptionID:           row.ID,
+		PspID:                    row.PspID,
+		SubscriberWallet:         strings.TrimSpace(state.SubscriberWallet),
+		SubscriptionPDA:          *row.RailSubscriptionID,
+		PlanPDA:                  strings.TrimSpace(row.PlanPda),
+		MerchantAddress:          strings.TrimSpace(row.PlanOwner),
+		Treasury:                 strings.TrimSpace(row.Treasury),
+		Mint:                     strings.TrimSpace(row.Mint),
+		MintSymbol:               strings.TrimSpace(row.MintSymbol),
+		AmountBaseUnits:          amountBaseUnits,
+		PeriodHours:              periodHours,
+		PlanCreatedAt:            row.PlanCreatedAt,
+		PlanCreatedAtFingerprint: state.PlanCreatedAt,
+	}
 	if row.NextRetryAt != nil {
 		out.NextPullAt = row.NextRetryAt.UTC()
 	} else if row.CurrentPeriodEndsAt != nil {
@@ -107,15 +125,15 @@ func accountsOf(row gen.GetSolanaSubscriptionChainRow) (*models.SolanaSubscripti
 	return out, nil
 }
 
-// Enroll records a verified first payment's wallet and plan on the
+// Enroll records a verified first payment's wallet and bound plan PDA on the
 // subscription it opened, and schedules its next pull, in the caller's
 // transaction.
-func Enroll(ctx context.Context, d *db.DB, subscriptionID uuid.UUID, wallet string, planCreatedAt int64, now time.Time) error {
+func Enroll(ctx context.Context, d *db.DB, subscriptionID uuid.UUID, wallet, planPDA string, planCreatedAt int64, now time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(State{SubscriberWallet: wallet, PlanCreatedAt: planCreatedAt})
+	raw, err := json.Marshal(State{SubscriberWallet: wallet, PlanPDA: planPDA, PlanCreatedAt: planCreatedAt})
 	if err != nil {
 		return err
 	}

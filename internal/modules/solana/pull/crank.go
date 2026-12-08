@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"time"
 
 	safecast "github.com/ccoveille/go-safecast/v2"
@@ -48,6 +47,7 @@ type resolvedPlan struct {
 	amountBaseUnits       uint64
 	periodHours           uint64
 	fingerprint           int64
+	subtotal              int64
 	fiatAmount            int64
 	currency              string
 	// retryAttempts is the case's charged declines so far, on the renewal
@@ -288,23 +288,29 @@ func (h *Handler) judgeRevert(ctx context.Context, row *models.SolanaSubscriptio
 			ProductID: plan.productID, ProductName: plan.description, Amount: plan.fiatAmount, Currency: plan.currency,
 			Quantity: plan.quantity, AccessDurationHours: plan.accessDurationHours, ProviderAccessDefault: plan.providerAccessDefault, PeriodStart: start, PeriodEnd: start.Add(time.Duration(cycleHours) * time.Hour)}
 		// The declined period's renewal invoice carries the dunning case;
-		// a later pull of it settles that invoice. Compute external inclusive
-		// tax outside any Postgres transaction when opening a fresh renewal.
+		// a later pull of it settles that invoice. Compute external tax
+		// outside any Postgres transaction when opening a fresh renewal.
+		subtotal := plan.subtotal
+		if subtotal <= 0 {
+			subtotal = plan.fiatAmount
+		}
 		renewal := invoices.Renewal{SubscriptionID: subID, CustomerID: plan.customerID,
-			PriceID: plan.priceID, ProductID: plan.productID, Description: plan.description, Quantity: plan.quantity, Amount: plan.fiatAmount, Currency: plan.currency,
+			PriceID: plan.priceID, ProductID: plan.productID, Description: plan.description, Quantity: plan.quantity,
+			Subtotal: subtotal, Amount: plan.fiatAmount, Currency: plan.currency,
 			PeriodStart: accepted.PeriodStart, PeriodEnd: accepted.PeriodEnd, BillingIntervalHours: &cycleHours, AccessDurationHours: plan.accessDurationHours}
 		if _, existingErr := h.DB.Gen(ctx).GetRenewalInvoice(ctx, gen.GetRenewalInvoiceParams{
 			MerchantID:     row.MerchantID,
 			SubscriptionID: subID,
 			PeriodStartsAt: accepted.PeriodStart.UTC(),
 		}); errors.Is(existingErr, pgx.ErrNoRows) {
-			taxCalc, taxErr := resolvePullTaxWithFallback(ctx, h.Log, row.SubscriptionID, plan.fiatAmount, func() (*tax.Calculation, error) {
-				return h.calculatePullTax(ctx, row.MerchantID, subID, plan.customerID, plan.priceID, plan.productID, plan.description, plan.fiatAmount, plan.currency, plan.quantity, accepted.PeriodStart)
-			})
+			taxCalc, taxErr := h.resolveSettledPullTax(ctx, row.MerchantID, subID, plan.customerID, plan.priceID, plan.productID, plan.description, subtotal, plan.fiatAmount, plan.currency, plan.quantity, accepted.PeriodStart)
 			if taxErr != nil {
 				return crankOutcome{}, fmt.Errorf("solana crank: calculate renewal tax: %w", taxErr)
 			}
 			applyPullTaxToRenewal(&renewal, taxCalc)
+			if renewal.TaxAmount == 0 && renewal.Subtotal != renewal.Amount {
+				renewal.Subtotal = renewal.Amount
+			}
 		} else if existingErr != nil {
 			return crankOutcome{}, fmt.Errorf("solana crank: lookup renewal invoice: %w", existingErr)
 		}
@@ -354,13 +360,15 @@ func (h *Handler) finalizePull(ctx context.Context, agreement *Agreement, receip
 		Rail: models.RailSolana, TransactionID: receipt.Signature, Amount: agreement.Amount,
 		Currency: agreement.Currency, OccurredAt: receipt.PeriodStart,
 	}
-	unit := agreement.Amount / int64(subscriptions.SeatCount(agreement.Quantity))
+	subtotal := agreement.subtotal()
+	seats := int64(subscriptions.SeatCount(agreement.Quantity))
+	unit := subtotal / seats
 	bill := &observed.Bill{Execution: execution, PSPID: row.PspID, CustomerID: agreement.CustomerID, SubscriptionID: &row.SubscriptionID,
 		Owner: observed.OwnerEngine, Kind: "renewal", SourceKind: solanasubs.PullType, SourceKey: execution.IntentID.String(), ProviderReference: row.SubscriptionPDA,
 		Currency: agreement.Currency, Total: agreement.Amount, PeriodStart: receipt.PeriodStart, PeriodEnd: receipt.PeriodEnd, DueAt: agreement.EpisodeAt,
 		Payment: payment, Settled: true, SettlementSource: "cash",
 		Lines: []observed.Line{{PriceID: &agreement.PriceID, ProductID: &agreement.ProductID, Description: agreement.Description,
-			UnitAmount: unit, Amount: agreement.Amount, Quantity: agreement.Quantity, BillingIntervalHours: &hours, AccessDurationHours: agreement.AccessDurationHours, ProviderAccessDefault: agreement.ProviderAccessDefault}},
+			UnitAmount: unit, Amount: subtotal, Quantity: agreement.Quantity, BillingIntervalHours: &hours, AccessDurationHours: agreement.AccessDurationHours, ProviderAccessDefault: agreement.ProviderAccessDefault}},
 	}
 	// A period a declined pull dunned settles on its renewal invoice, keyed by
 	// the due the agreement froze, not the instant the pull landed.
@@ -369,20 +377,22 @@ func (h *Handler) finalizePull(ctx context.Context, agreement *Agreement, receip
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	// Fixed on-chain SPL delegate pulls cannot add exclusive tax on top of the
-	// authorized amount; compute tax-inclusive external tax outside any Postgres
-	// transaction so invoice_tax_lines and tax_commit capture the embedded tax
-	// without altering the settled total. Permanent non-retryable tax errors on
+	// Compute external tax (exclusive or inclusive per the merchant's tax
+	// behavior) outside any Postgres transaction so invoice_tax_lines and
+	// tax_commit capture the renewal's exact tax while keeping bill.Total equal
+	// to the settled on-chain pull amount. Permanent non-retryable tax errors on
 	// an already-settled on-chain pull fall back to zero tax so the subscriber's
 	// paid renewal never deadlocks.
 	if bill.ExistingInvoiceID == nil {
-		taxCalc, err := resolvePullTaxWithFallback(ctx, h.Log, row.SubscriptionID, agreement.Amount, func() (*tax.Calculation, error) {
-			return h.calculatePullTax(ctx, row.MerchantID, row.SubscriptionID, agreement.CustomerID, agreement.PriceID, agreement.ProductID, agreement.Description, agreement.Amount, agreement.Currency, agreement.Quantity, receipt.PeriodStart)
-		})
+		taxCalc, err := h.resolveSettledPullTax(ctx, row.MerchantID, row.SubscriptionID, agreement.CustomerID, agreement.PriceID, agreement.ProductID, agreement.Description, subtotal, agreement.Amount, agreement.Currency, agreement.Quantity, receipt.PeriodStart)
 		if err != nil {
 			return fmt.Errorf("solana crank: calculate renewal tax: %w", err)
 		}
 		applyPullTaxToBill(bill, taxCalc)
+		if bill.TaxAmount == 0 && len(bill.Lines) > 0 && bill.Lines[0].Amount != bill.Total {
+			bill.Lines[0].Amount = bill.Total
+			bill.Lines[0].UnitAmount = bill.Total / seats
+		}
 	}
 	if err := h.Lifecycle.RenewMembership(ctx, &subscriptions.RenewMembershipParams{Rail: models.RailSolana, RailSubscriptionID: row.SubscriptionPDA,
 		ProviderBill: bill, TransactionID: receipt.Signature, Amount: agreement.Amount, AmountProvided: true, Currency: agreement.Currency,
@@ -392,10 +402,34 @@ func (h *Handler) finalizePull(ctx context.Context, agreement *Agreement, receip
 	return solanasubs.SchedulePull(ctx, h.DB, row.SubscriptionID)
 }
 
-// calculatePullTax computes tax-inclusive external tax for a Solana USDC
-// recurring renewal outside any Postgres transaction. Returns nil when the
-// merchant has tax disabled (tax.mode = "none").
-func (h *Handler) calculatePullTax(ctx context.Context, merchantID, subscriptionID, customerID, priceID, productID uuid.UUID, description string, amount int64, currency string, quantity *int, calculatedAt time.Time) (*tax.Calculation, error) {
+// resolveSettledPullTax calculates renewal tax matching the already-frozen
+// (subtotal, total) pull amounts: exclusive tax when total == subtotal + tax,
+// inclusive/zero tax when total == subtotal, falling back to inclusive on total
+// if a tax rate shifted after signing or was capped at the on-chain ceiling.
+func (h *Handler) resolveSettledPullTax(ctx context.Context, merchantID, subscriptionID, customerID, priceID, productID uuid.UUID, description string, subtotal, total int64, currency string, quantity *int, calculatedAt time.Time) (*tax.Calculation, error) {
+	expectedExclusive := total - subtotal
+	calc, err := resolvePullTaxWithFallback(ctx, h.Log, subscriptionID, total, func() (*tax.Calculation, error) {
+		return h.calculatePullTax(ctx, merchantID, subscriptionID, customerID, priceID, productID, description, subtotal, currency, quantity, calculatedAt, "")
+	})
+	if err != nil || calc == nil {
+		return calc, err
+	}
+	if calc.TaxAmount == expectedExclusive {
+		return calc, nil
+	}
+	// Either the pull was capped at the on-chain Plan ceiling or external tax
+	// rates shifted between freeze and finalize: evaluate inclusive tax on the
+	// settled total so bill accounting stays exact.
+	return resolvePullTaxWithFallback(ctx, h.Log, subscriptionID, total, func() (*tax.Calculation, error) {
+		return h.calculatePullTax(ctx, merchantID, subscriptionID, customerID, priceID, productID, description, total, currency, quantity, calculatedAt, billing.TaxBehaviorInclusive)
+	})
+}
+
+// calculatePullTax computes external tax for a Solana USDC recurring renewal
+// outside any Postgres transaction using the merchant's configured tax behavior
+// (or behaviorOverride when falling back to inclusive on a capped pull).
+// Returns nil when the merchant has tax disabled (tax.mode = "none").
+func (h *Handler) calculatePullTax(ctx context.Context, merchantID, subscriptionID, customerID, priceID, productID uuid.UUID, description string, amount int64, currency string, quantity *int, calculatedAt time.Time, behaviorOverride billing.TaxBehavior) (*tax.Calculation, error) {
 	cfg, ok, err := merchantconfig.NewStore(h.DB).Get(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load merchant tax settings: %w", err)
@@ -459,8 +493,8 @@ func (h *Handler) calculatePullTax(ctx context.Context, merchantID, subscription
 		CustomerName:         custName,
 		CustomerEmail:        custEmail,
 		SettlementCurrency:   solanatokens.USDC,
-		BehaviorOverride:     billing.TaxBehaviorInclusive,
-		RequireInclusiveOnly: true,
+		BehaviorOverride:     behaviorOverride,
+		RequireInclusiveOnly: behaviorOverride == billing.TaxBehaviorInclusive,
 		AllowMissingAddress:  true,
 		Valuator:             tax.ValuatorFrom(h.DB.TaxValuator()),
 		Address:              custAddr,
@@ -631,29 +665,23 @@ func (h *Handler) resolvePlan(ctx context.Context, row *models.SolanaSubscriptio
 		return resolvedPlan{}, fmt.Errorf("solana crank: read the dunning case: %w", err)
 	}
 	retryAttempts := c.Declines
-	cfg := price.ForPSP(sub.PspID).PSPLinkForRail(models.RailSolana)
-	if cfg == nil {
-		return resolvedPlan{}, fmt.Errorf("solana crank: price %s has no solana rail config", price.ID)
+	if row.AmountBaseUnits == 0 {
+		return resolvedPlan{}, fmt.Errorf("solana crank: invalid amount_base_units for plan %s", row.PlanPDA)
 	}
-	amountBaseUnits, err := strconv.ParseUint(cfg["amount_base_units"], 10, 64)
-	if err != nil || amountBaseUnits == 0 {
-		return resolvedPlan{}, fmt.Errorf("solana crank: invalid amount_base_units for price %s", price.ID)
-	}
-	periodHours, err := strconv.ParseUint(cfg["period_hours"], 10, 64)
-	if err != nil || periodHours == 0 {
-		return resolvedPlan{}, fmt.Errorf("solana crank: invalid period_hours for price %s", price.ID)
+	if row.PeriodHours == 0 {
+		return resolvedPlan{}, fmt.Errorf("solana crank: invalid period_hours for plan %s", row.PlanPDA)
 	}
 	product, err := catalog.NewProductService(h.DB).GetByID(ctx, price.ProductID)
 	if err != nil {
 		return resolvedPlan{}, err
 	}
-	fingerprint, _ := strconv.ParseInt(cfg["created_at"], 10, 64)
 	return resolvedPlan{
 		priceID: price.ID, productID: price.ProductID, description: product.DisplayName,
 		accessDurationHours: sub.AccessDurationHoursSnapshot, providerAccessDefault: sub.ProviderAccessDefaultSnapshot, quantity: subscriptions.CloneQuantity(sub.Quantity),
-		amountBaseUnits: amountBaseUnits,
-		periodHours:     periodHours,
-		fingerprint:     fingerprint,
+		amountBaseUnits: row.AmountBaseUnits,
+		periodHours:     row.PeriodHours,
+		fingerprint:     row.PlanCreatedAt,
+		subtotal:        price.Amount,
 		fiatAmount:      price.Amount,
 		currency:        price.Currency,
 		retryAttempts:   retryAttempts,

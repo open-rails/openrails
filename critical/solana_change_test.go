@@ -409,11 +409,11 @@ func TestSolanaPlanChanges(t *testing.T) {
 			gold := s.planTier(t, sub, "gold", 3, amount("40 USD"), 336)
 			fleet := startFleet(t, s.world)
 			settleOperations(t, fleet)
-			sends := s.wire.sends()
 			// Thirty seconds past the period end, before its pull is due, the
-			// customer prepares an upgrade.
+			// customer prepares an upgrade (which lazily mints the target Plan PDA).
 			s.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(30 * time.Second))
 			change, tx := s.prepareChange(t, sub, gold)
+			sends := s.wire.sends()
 			// The pull comes due and waits for the pending change.
 			s.look(t, fleet, 30*time.Second)
 			settleOperations(t, fleet)

@@ -14,6 +14,7 @@ migration 0010_subscription_status_sub_status_sync_status_contract.up.sql sha256
 migration 0011_dispute_sync_status.up.sql sha256:af715b7f932d59824526802ebe22092665b903d64f7a39dd7a48e2f6917d834e
 migration 0012_merchant_environments.up.sql sha256:77a24d8532b30d612aa0262911914f5d4745213049e89dfc44ec73dc4e73044e
 migration 0013_payment_method_network_transaction_id.up.sql sha256:144c5456630a116264ee112ac9b609748acdd60abea4548d718a0ccace8e3879
+migration 0014_solana_lazy_plans.up.sql sha256:86c359acbb404387ce4323a388fc56283a7b3a3cc9fb2326f71c800afd9e7f3d
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2895,6 +2896,40 @@ table billing.signal_counts WITH (fillfactor=80)
   index CREATE INDEX signal_counts_hour_at_idx ON billing.signal_counts USING btree (merchant_id, hour_at)
   index CREATE UNIQUE INDEX signal_counts_hour_key ON billing.signal_counts USING btree (merchant_id, signal, subject, hour_at) NULLS NOT DISTINCT
   index CREATE INDEX signal_counts_signal_hour_merchant_idx ON billing.signal_counts USING btree (signal, hour_at, merchant_id)
+
+table billing.solana_plans
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column psp_id uuid NOT NULL
+  column rail text NOT NULL
+  column mint text NOT NULL
+  column mint_symbol text NOT NULL
+  column amount_base_units bigint NOT NULL
+  column period_hours integer NOT NULL
+  column treasury text NOT NULL
+  column slot integer NOT NULL
+  column plan_pda text NOT NULL
+  column plan_id text NOT NULL
+  column plan_owner text NOT NULL
+  column plan_created_at bigint NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint solana_plans_amount_base_units_check CHECK ((amount_base_units > 0))
+  constraint solana_plans_mint_check CHECK ((btrim(mint) <> ''::text))
+  constraint solana_plans_mint_symbol_check CHECK ((btrim(mint_symbol) <> ''::text))
+  constraint solana_plans_period_hours_check CHECK (((period_hours > 0) AND (period_hours <= 8760)))
+  constraint solana_plans_pkey PRIMARY KEY (merchant_id, id)
+  constraint solana_plans_plan_created_at_check CHECK ((plan_created_at >= 0))
+  constraint solana_plans_plan_id_check CHECK ((btrim(plan_id) <> ''::text))
+  constraint solana_plans_plan_owner_check CHECK ((btrim(plan_owner) <> ''::text))
+  constraint solana_plans_plan_pda_check CHECK ((btrim(plan_pda) <> ''::text))
+  constraint solana_plans_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps(merchant_id, id, rail) ON DELETE RESTRICT
+  constraint solana_plans_rail_check CHECK ((rail = 'solana'::text))
+  constraint solana_plans_slot_check CHECK ((slot >= 0))
+  constraint solana_plans_treasury_check CHECK ((btrim(treasury) <> ''::text))
+  index CREATE UNIQUE INDEX solana_plans_pkey ON billing.solana_plans USING btree (merchant_id, id)
+  index CREATE UNIQUE INDEX solana_plans_psp_id_plan_pda_key ON billing.solana_plans USING btree (merchant_id, psp_id, plan_pda)
+  index CREATE UNIQUE INDEX solana_plans_terms_slot_key ON billing.solana_plans USING btree (merchant_id, psp_id, mint, amount_base_units, period_hours, treasury, slot)
 
 table billing.stored_card_checks
   column merchant_id uuid NOT NULL

@@ -2936,7 +2936,6 @@ export type Price = {
   fixed?: FixedPriceTerms
   metered?: MeteredPrice
   provider: PriceProvider | null
-  solana_plan: string | null
   created_at: string
   updated_at: string
 }

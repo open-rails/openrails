@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -100,8 +99,7 @@ func SubscriptionSourceFromDB(d *db.DB) SubscriptionSource {
 }
 
 // PlanSourceFromDB lists our plan PDAs for enumeration: locally-known
-// subscription rows plus the catalog's psps["solana"].plan_pda settings, so
-// a fresh DB can still enumerate from the catalog alone.
+// subscription rows plus billing.solana_plans for this PSP.
 func PlanSourceFromDB(d *db.DB) PlanSource {
 	return func(ctx context.Context) ([]string, error) {
 		set := map[string]struct{}{}
@@ -126,13 +124,13 @@ func PlanSourceFromDB(d *db.DB) PlanSource {
 		if err != nil {
 			return nil, err
 		}
-		bindings, err := d.Gen(ctx).ListPricePSPBindings(ctx, gen.ListPricePSPBindingsParams{MerchantID: mid.UUID(), PspID: &pspID})
+		plans, err := d.Gen(ctx).ListSolanaPlanPDAsByPSP(ctx, gen.ListSolanaPlanPDAsByPSPParams{MerchantID: mid.UUID(), PspID: pspID})
 		if err != nil {
 			return nil, err
 		}
-		for _, binding := range bindings {
-			if binding.Rail == string(models.RailSolana) && binding.PlanPda != nil {
-				set[*binding.PlanPda] = struct{}{}
+		for _, pda := range plans {
+			if pda = strings.TrimSpace(pda); pda != "" {
+				set[pda] = struct{}{}
 			}
 		}
 		out := make([]string, 0, len(set))

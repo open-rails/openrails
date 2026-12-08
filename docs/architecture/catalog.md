@@ -45,10 +45,7 @@ Entitlement replacements run before product declarations, as one object; a produ
 
 **Provider prices.** NMI and Stripe terms are read from the provider by id when a provider price is created or applied (`readProviderPriceTerms`, `observedTerms`, through `providercatalog.Reader`); CCBill declares its recurring terms. A price has no first phase: a billing option's first charge that differs is no term, and CCBill's signups and rebills name a price by their recurring terms (`CCBillTerms`). OpenRails keeps no copy of a provider's catalog. The row is `provider_owned` with a `provider_snapshot`, its id salted with the provider object (`providerPriceID`). A provider that does not answer refuses a new provider price and leaves an existing one on cached terms, with a warning. An NMI plan may declare its amount and billing interval: while NMI does not answer, a new price takes them with a warning and stays unconfirmed (`GET /v1/prices/{id}/verification` reads `unknown`) until NMI does; when NMI answers, its own terms win and a declaration that differs is a warning. A plan or price gone at its provider keeps the provider price's current terms, else takes those its subscriptions state (a staged import record, or an open record of its unmapped cause), else declared ones. `price_psp_bindings.provider_retired_at` is whether the provider still sells the bound plan or price, set by the newest read that saw it (`provider_seen_at`): mapping, `GET /v1/prices/{id}/verification`, an import's pull (each bound ref by id) and Stripe product and price events (`ProviderObjectObserveWorker`, which also raises an unmapped price made since the PSP's last roster read and clears its record once retired). NMI answers `E_NOT_FOUND` for a plan another account's key never held, so only a pull whose roster is plausible takes it as gone. `GET /v1/provider-catalog` reads a PSP's prices from the provider on each call.
 
-**Solana plans.** A recurring USD price of ours that sells on Solana gets an
-on-chain plan (`publishSolanaPlan`) whose id derives from price, mint and
-treasury (`solanaPlanID`); `verifySolanaCatalogReference` reads it back. Under a
-`limited` or `readonly` merchant write posture only an existing plan is attached.
+**Solana plans.** Recurring USD prices of ours that sell on Solana do not publish on-chain plans during catalog writes. Instead, on-chain Plan PDAs are lazily resolved, minted, and cached in `billing.solana_plans` at subscribe or tier-change time keyed by `(merchant_id, psp_id, mint, amount_base_units, period_hours, treasury, slot)` (`PlanService.ResolvePlan`), so tax-exclusive recurring totals match buyer jurisdictions exactly and catalog edits require no live Solana RPC.
 
 `internal/catalogrules` validates charge models and rates usage in integer micros ([usage billing](usage-billing.md)); `StripeCatalogService` (webhook endpoints) is [payment providers](payment-providers.md).
 
@@ -91,14 +88,13 @@ Tables: `price_migrations`; applied and blocked moves in `subscription_changes`,
 
 ### 1. Exactly-once provider calls
 
-Catalog edits and documents write nothing to NMI, Stripe or CCBill. Their one provider write, a Solana plan, is published before the price row commits: in a document's preparation, or in `createPriceLinks` for one price, before any transaction or the catalog lock, `ProductData` too (`inlinePriceLinks`, OR-J37-S71); a price written under the lock without prepared links is refused. The address derives from price, mint and treasury, so a publish whose commit failed is reattached, not repeated.
+Catalog edits and documents write nothing to NMI, Stripe, CCBill, or Solana. On-chain Solana Plan PDAs are lazily minted and cached at subscribe or tier-change time keyed by `(merchant_id, psp_id, mint, amount_base_units, period_hours, treasury, slot)` (`PlanService.ResolvePlan`), so identical recurring totals reuse one on-chain Plan PDA across subscribers and a single wallet holding multiple subscriptions at identical terms allocates the next slot.
 
 A price migration writes to Stripe and NMI only through its `price_migration_push` and `price_migration_release` operations, one `provider_intents` row per migration and subscriber. Stripe push and release writes carry deterministic idempotency keys, so a retry after a lost answer replays them and `Verify` reads back `GetScheduleState`; the tagged phases write has its own key (`:tagged-phases`), since Stripe may hold `:phases` for an untagged one. The NMI amount push is idempotent and read back.
 
 Checks:
 - `internal/service/catalog_*.go` and `providercatalog` only read NMI and Stripe (`providercatalog.Reader`: a read-only NMI client, a write-blocked Stripe client).
-- `PublishPlan`'s re-publish guard returns a matching plan and refuses others.
-- Under a limited or readonly write posture, `publishSolanaPlan` only reads the chain (`errRemoteWritesDisabled`).
+- `PublishPlan`'s re-publish guard returns a matching plan and refuses others; `PlanService.ResolvePlan` reuses cached `billing.solana_plans` PDAs across subscribers with the same recurring total and allocates the next slot when a subscriber wallet already holds a subscription on a slot.
 - `QueuePush` enqueues with key `price_migration_push:<migration>:<subscription>`; `QueueRelease` enqueues with key `price_migration_release:<migration>:<subscription>` inside the cancel transaction; `ListMigrationPushesDue` skips a subscriber with any push.
 - OR-J19-S02: a failed NMI push retries without a second migration or push; OR-J19-S07: a lost Stripe schedule create replays its key.
 

@@ -139,7 +139,12 @@ func (s *Collector) payHosted(ctx context.Context, in InvoicePayInput, target pa
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	options = FilterDiscountedOptions(options, target.discountAmount > 0 || target.shippingAmount > 0 || target.taxAmount > 0 || target.creditedAmount > 0, in.Prices)
+	options = FilterInvoiceOptions(options, OptionFilter{
+		Discounted: target.discountAmount > 0,
+		Shipping:   target.shippingAmount > 0,
+		Taxed:      target.taxAmount > 0,
+		Credited:   target.creditedAmount > 0,
+	}, in.Prices)
 	option, err := HostedOption(options, in.Hosted.PSPID)
 	if err != nil {
 		return InvoiceCharge{}, err

@@ -154,11 +154,10 @@ type Price struct {
 	Currency         catalog.Currency `json:"currency,omitempty"`
 	*FixedPriceTerms `json:"fixed,omitempty"`
 	Metered          *catalog.MeteredPrice `json:"metered,omitempty"`
-	// Provider and SolanaPlan apply only to fixed prices.
-	Provider   *PriceProvider `json:"provider"`
-	SolanaPlan *string        `json:"solana_plan"`
-	CreatedAt  time.Time      `json:"created_at"`
-	UpdatedAt  time.Time      `json:"updated_at"`
+	// Provider applies only to fixed prices.
+	Provider  *PriceProvider `json:"provider"`
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
 }
 
 // FixedPriceTerms are the terms used for checkout and fixed renewals.
@@ -220,7 +219,6 @@ func BuyerPrices(prices []Price) []Price {
 			}
 			p.Provider = &PriceProvider{PSP: p.Provider.PSP, PSPID: p.Provider.PSPID, Rail: p.Provider.Rail, AccessDurationDefault: p.Provider.AccessDurationDefault, IDs: map[string]string{}, SyncStatus: SyncStatusUnknown, Drift: []DriftField{}}
 		}
-		p.SolanaPlan = nil
 		out = append(out, p)
 	}
 	return out

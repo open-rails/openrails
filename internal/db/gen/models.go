@@ -2018,6 +2018,31 @@ type BillingSignalCount struct {
 	UpdatedAt  time.Time
 }
 
+// Lazily minted and cached Solana on-chain subscription Plan PDAs keyed by (merchant, psp, mint, amount_base_units, period_hours, treasury, slot). Retention class: state.
+type BillingSolanaPlan struct {
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+	PspID           uuid.UUID
+	Rail            string
+	Mint            string
+	MintSymbol      string
+	AmountBaseUnits int64
+	PeriodHours     int32
+	Treasury        string
+	// Zero-based pool index disambiguating multiple Plan PDAs for identical billing terms when one subscriber wallet holds multiple subscriptions.
+	Slot int32
+	// Deterministic on-chain Plan PDA derived from (plan_owner, plan_id) on the Solana Subscriptions Delegation Program.
+	PlanPda string
+	// Unsigned 64-bit on-chain plan identifier formatted in base-10.
+	PlanID string
+	// Immutable on-chain Plan.Owner authority public key (base58).
+	PlanOwner string
+	// On-chain Plan.terms.created_at Unix timestamp used as ghost-plan fingerprint.
+	PlanCreatedAt int64
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
 // Vault-held cards (Basis Theory or the platform vault) to check for updates before their next renewal, and when each check is due; a row goes when none is due.
 type BillingStoredCardCheck struct {
 	MerchantID      uuid.UUID
