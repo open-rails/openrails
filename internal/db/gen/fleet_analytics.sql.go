@@ -13,21 +13,29 @@ import (
 )
 
 const fleetMRRByCurrency = `-- name: FleetMRRByCurrency :many
-SELECT m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS monthly_amount
-FROM billing.subscriptions s
-JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-JOIN LATERAL (
-    SELECT (array_agg(x.currency ORDER BY (x.mrr > 0) DESC, x.subscription_item_id))[1] AS currency,
+WITH active_subs AS (
+    SELECT s.merchant_id, s.id AS subscription_id
+    FROM billing.subscriptions s
+    JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+    JOIN billing.psps lp ON lp.merchant_id = s.merchant_id AND lp.id = s.psp_id AND lp.live
+    WHERE s.status = 'active' AND s.deleted_at IS NULL
+      AND (pr.billing_interval_hours > 0 OR pr.billing_interval_months > 0)
+      AND ($1::uuid IS NULL OR s.merchant_id <> $1::uuid)
+), latest_items AS (
+    SELECT DISTINCT ON (l.merchant_id, l.subscription_id, l.subscription_item_id)
+           l.merchant_id, l.subscription_id, l.subscription_item_id, l.currency, l.mrr
+    FROM active_subs a
+    JOIN billing.mrr_log l ON l.merchant_id = a.merchant_id AND l.subscription_id = a.subscription_id AND l.kind = 'level'
+    ORDER BY l.merchant_id, l.subscription_id, l.subscription_item_id, l.occurred_at DESC, l.id DESC
+), per_sub AS (
+    SELECT x.merchant_id, x.subscription_id,
+           (array_agg(x.currency ORDER BY (x.mrr > 0) DESC, x.subscription_item_id))[1] AS currency,
            sum(x.mrr)::bigint AS mrr
-    FROM (SELECT DISTINCT ON (l.subscription_item_id) l.subscription_item_id, l.currency, l.mrr
-          FROM billing.mrr_log l
-          WHERE l.merchant_id = s.merchant_id AND l.subscription_id = s.id AND l.kind = 'level'
-          ORDER BY l.subscription_item_id, l.occurred_at DESC, l.id DESC) x
-    HAVING count(*) > 0
-) m ON true
-WHERE s.status = 'active' AND s.deleted_at IS NULL AND (pr.billing_interval_hours > 0 OR pr.billing_interval_months > 0)
-  AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = s.merchant_id AND lp.id = s.psp_id AND lp.live)
-  AND ($1::uuid IS NULL OR s.merchant_id <> $1::uuid)
+    FROM latest_items x
+    GROUP BY x.merchant_id, x.subscription_id
+)
+SELECT m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS monthly_amount
+FROM per_sub m
 GROUP BY 1
 ORDER BY 1
 `

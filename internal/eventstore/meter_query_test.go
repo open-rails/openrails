@@ -333,9 +333,12 @@ func TestBuildMeterQuerySQLIncludesUnratedRawUsageWithAntiJoin(t *testing.T) {
 	require.Contains(t, sql, "FROM {database}.usage_events FINAL WHERE")
 	require.Contains(t, sql, "UNION ALL")
 	require.Contains(t, sql, "FROM {database}.raw_usage_events FINAL WHERE")
+	require.Equal(t, 1, strings.Count(sql, "{database}.raw_usage_events FINAL"))
+	require.NotContains(t, sql, "WITH raw_tail AS")
 	require.Contains(t, sql, "AND erased = 0")
 	require.Contains(t, sql, "ifNull(toString(customer_id), '"+cust.String()+"') AS c_str")
-	require.Contains(t, sql, "event_id NOT IN (SELECT event_id FROM {database}.usage_events_by_id WHERE merchant_id = "+mid+" AND event_id IN (SELECT event_id FROM raw_tail))")
+	require.Contains(t, sql, "LEFT ANTI JOIN (SELECT event_id FROM {database}.usage_events_by_id WHERE merchant_id = "+mid+" AND event_id IN (SELECT event_id FROM {database}.raw_usage_events WHERE ")
+	require.Contains(t, sql, ") AS rated USING (event_id)")
 	require.Contains(t, sql, "(customer_id = "+uuidLiteral(uuid.UUID(cust))+" OR (isNull(customer_id) AND customer_key = 'acme-1'))")
 	require.Contains(t, sql, "ORDER BY event_id, ingested_at ASC LIMIT 1 BY event_id")
 

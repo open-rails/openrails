@@ -893,6 +893,7 @@ var families = map[Family]familySpec{
 	},
 	FamRebillCycles: {
 		Kind:     "flow",
+		With:     rebillCyclesWith,
 		From:     rebillCyclesFrom,
 		TimeExpr: `cy.due_at`,
 		DimExprs: map[string]string{
@@ -944,28 +945,79 @@ const (
 	SolanaRenewalDeadline = solanasubs.PullMargin + EngineRenewalDeadline
 )
 
+// rebillCyclesWith scans payment_attempts and renewal_missed changes once for
+// the query's merchant and due window, collapsing first-attempt, stated
+// currency, and winning-attempt (with its ordinal) facts in a single windowed
+// pass instead of repeated per-cycle LATERAL probes and nested counts.
+var rebillCyclesWith = `rebill_attempts AS (
+		SELECT x.merchant_id, x.subscription_id, x.renewal_due_at AS due_at,
+			any_value(x.psp_id) FILTER (WHERE x.rn = 1) AS first_psp_id,
+			any_value(x.rail) FILTER (WHERE x.rn = 1) AS first_rail,
+			any_value(x.owner) FILTER (WHERE x.rn = 1) AS first_owner,
+			any_value(x.outcome) FILTER (WHERE x.rn = 1) AS first_outcome,
+			any_value(x.decline_cause) FILTER (WHERE x.rn = 1) AS first_cause,
+			any_value(x.reason) FILTER (WHERE x.rn = 1) AS first_reason,
+			any_value(x.attempted_at) FILTER (WHERE x.rn = 1) AS first_at,
+			any_value(x.card_brand) FILTER (WHERE x.rn = 1) AS first_card_brand,
+			any_value(x.card_bin) FILTER (WHERE x.rn = 1) AS first_card_bin,
+			any_value(x.token_type) FILTER (WHERE x.rn = 1) AS first_token_type,
+			any_value(x.transaction_link) FILTER (WHERE x.rn = 1) AS first_transaction_link,
+			any_value(x.currency) FILTER (WHERE x.rn = x.cur_rn) AS cur_currency,
+			any_value(x.id) FILTER (WHERE x.rn = x.won_rn) AS won_id,
+			any_value(x.kind) FILTER (WHERE x.rn = x.won_rn) AS won_kind,
+			any_value(x.source) FILTER (WHERE x.rn = x.won_rn) AS won_source,
+			any_value(x.attempted_at) FILTER (WHERE x.rn = x.won_rn) AS won_at,
+			any_value(x.payment_method_id) FILTER (WHERE x.rn = x.won_rn) AS won_payment_method_id,
+			min(x.won_rn)::bigint AS won_ordinal
+		FROM (
+			SELECT r.*,
+				min(r.rn) FILTER (WHERE r.currency IS NOT NULL) OVER (PARTITION BY r.subscription_id, r.renewal_due_at) AS cur_rn,
+				min(r.rn) FILTER (WHERE r.outcome = 'approved') OVER (PARTITION BY r.subscription_id, r.renewal_due_at) AS won_rn
+			FROM (
+				SELECT a.merchant_id, a.subscription_id, a.renewal_due_at, a.id, a.psp_id, a.rail, a.owner,
+					a.outcome, a.decline_cause, a.reason, a.attempted_at, a.card_brand, a.card_bin,
+					a.token_type, a.currency, a.kind, a.source, a.payment_method_id,
+					` + networkTransactionID("a") + ` AS transaction_link,
+					row_number() OVER (PARTITION BY a.subscription_id, a.renewal_due_at ORDER BY a.attempted_at, a.id) AS rn
+				FROM billing.payment_attempts a
+				WHERE a.merchant_id = @merchant AND a.renewal_due_at IS NOT NULL
+					AND a.renewal_due_at >= @from AND a.renewal_due_at < @to
+			) r
+		) x
+		GROUP BY x.merchant_id, x.subscription_id, x.renewal_due_at
+	), rebill_missed AS (
+		SELECT c.merchant_id, c.subscription_id, c.from_current_period_ends_at AS due_at,
+			c.occurred_at AS missed_at, c.decision AS miss_reason
+		FROM billing.subscription_changes c
+		WHERE c.merchant_id = @merchant AND c.kind = 'renewal_missed'
+			AND c.from_current_period_ends_at >= @from AND c.from_current_period_ends_at < @to
+	)`
+
 // rebillCycles are the renewals: each subscription's attempted or missed
 // dues, and the engine renewals missed as of @to (nothing attempted them). A
 // renewal's currency is its first attempt's stated one, else its provider
 // terms' in force at its due, else its price's.
-var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id, COALESCE(f.psp_id, s.psp_id) AS psp_id, COALESCE(f.rail, s.rail) AS rail,
-		COALESCE(f.owner, s.collection_policy) AS owner, d.due_at, COALESCE(t.currency, v.from_currency, s.terms_currency, pr.currency) AS currency,
-		m.occurred_at AS missed_at, m.decision AS miss_reason
-		FROM (SELECT a.merchant_id, a.subscription_id, a.renewal_due_at AS due_at FROM billing.payment_attempts a WHERE a.renewal_due_at IS NOT NULL
-			UNION SELECT c.merchant_id, c.subscription_id, c.from_current_period_ends_at FROM billing.subscription_changes c WHERE c.kind = 'renewal_missed') d
+var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id,
+		COALESCE(pa.first_psp_id, s.psp_id) AS psp_id, COALESCE(pa.first_rail, s.rail) AS rail,
+		COALESCE(pa.first_owner, s.collection_policy) AS owner, d.due_at,
+		COALESCE(pa.cur_currency, v.from_currency, s.terms_currency, pr.currency) AS currency,
+		m.missed_at, m.miss_reason,
+		pa.first_outcome AS first_attempt_outcome, pa.first_cause, pa.first_reason, pa.first_at,
+		pa.first_card_brand, pa.first_card_bin, pa.first_token_type, pa.first_transaction_link,
+		pa.won_id, pa.won_kind, pa.won_source, pa.won_at, pa.won_payment_method_id, pa.won_ordinal,
+		CASE WHEN s.deleted_at IS NULL THEN s.canceled_at END AS canceled_at,
+		CASE WHEN s.deleted_at IS NULL THEN s.product_id END AS product_id
+		FROM rebill_attempts pa
+		FULL JOIN rebill_missed m ON m.subscription_id = pa.subscription_id AND m.due_at = pa.due_at
+		CROSS JOIN LATERAL (SELECT COALESCE(pa.merchant_id, m.merchant_id) AS merchant_id,
+			COALESCE(pa.subscription_id, m.subscription_id) AS subscription_id,
+			COALESCE(pa.due_at, m.due_at) AS due_at) d
 		JOIN billing.subscriptions s ON s.merchant_id = d.merchant_id AND s.id = d.subscription_id
 		LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-		LEFT JOIN LATERAL (SELECT a.psp_id, a.rail, a.owner FROM billing.payment_attempts a
-			WHERE a.merchant_id = d.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at
-			ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
-		LEFT JOIN LATERAL (SELECT a.currency FROM billing.payment_attempts a
-			WHERE a.merchant_id = d.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at AND a.currency IS NOT NULL
-			ORDER BY a.attempted_at, a.id LIMIT 1) t ON true
 		LEFT JOIN LATERAL (SELECT c.from_currency FROM billing.subscription_changes c
-			WHERE c.merchant_id = d.merchant_id AND c.subscription_id = d.subscription_id AND c.kind = 'terms' AND c.to_due_at > d.due_at
+			WHERE pa.cur_currency IS NULL AND c.merchant_id = d.merchant_id AND c.subscription_id = d.subscription_id
+				AND c.kind = 'terms' AND c.to_due_at > d.due_at
 			ORDER BY c.to_due_at, c.id LIMIT 1) v ON true
-		LEFT JOIN billing.subscription_changes m ON m.merchant_id = d.merchant_id AND m.subscription_id = d.subscription_id
-			AND m.kind = 'renewal_missed' AND m.from_current_period_ends_at = d.due_at
 	UNION ALL
 	SELECT s.merchant_id, s.id, s.psp_id, s.rail,
 		'engine'::text, s.current_period_ends_at, pr.currency, s.current_period_ends_at + %[1]s,
@@ -973,10 +1025,16 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id, COALES
 			WHEN EXISTS (SELECT 1 FROM billing.incident_items fs JOIN billing.incidents n ON n.id = fs.incident_id
 				WHERE fs.merchant_id = s.merchant_id AND fs.type = 'renewal.stalled' AND fs.key = s.id::text
 				AND fs.cleared_at IS NULL AND n.subject = 'refused') THEN 'refused'
-			ELSE 'not_attempted' END::text
+			ELSE 'not_attempted' END::text,
+		NULL::text, NULL::text, NULL::text, NULL::timestamptz,
+		NULL::text, NULL::text, NULL::text, NULL::text,
+		NULL::uuid, NULL::text, NULL::text, NULL::timestamptz, NULL::uuid, NULL::bigint,
+		s.canceled_at, s.product_id
 		FROM billing.subscriptions s
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-		WHERE s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND (s.status = 'active' OR (s.status = 'past_due' AND s.sub_status = 'awaiting_method')) AND s.deleted_at IS NULL
+		WHERE s.merchant_id = @merchant
+		AND s.current_period_ends_at >= @from AND s.current_period_ends_at < @to
+		AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND (s.status = 'active' OR (s.status = 'past_due' AND s.sub_status = 'awaiting_method')) AND s.deleted_at IS NULL
 		AND s.current_period_ends_at + %[1]s <= @to
 		AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a
 			WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.renewal_due_at = s.current_period_ends_at)
@@ -993,40 +1051,24 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id, COALES
 // renewal due after its stale PSP's known-through is left out: nobody could
 // see it.
 var rebillCyclesFrom = `(SELECT c.merchant_id, c.subscription_id, c.psp_id, c.rail, c.owner, c.due_at, c.currency, c.missed_at, c.miss_reason,
-		f.outcome AS first_attempt_outcome, f.decline_cause AS first_cause, f.reason AS first_reason, f.attempted_at AS first_at,
-		f.card_brand AS first_card_brand, f.card_bin AS first_card_bin, f.token_type AS first_token_type, f.transaction_link AS first_transaction_link,
-		w.attempted_at AS won_at, w.ordinal AS won_ordinal,
-		(c.missed_at IS NOT NULL OR COALESCE(f.outcome <> 'approved', false)) AS first_failed,
+		c.first_attempt_outcome, c.first_cause, c.first_reason, c.first_at,
+		c.first_card_brand, c.first_card_bin, c.first_token_type, c.first_transaction_link,
+		c.won_at, c.won_ordinal,
+		(c.missed_at IS NOT NULL OR COALESCE(c.first_attempt_outcome <> 'approved', false)) AS first_failed,
 		CASE WHEN c.missed_at IS NOT NULL THEN 'missed'
-			WHEN f.outcome IS NULL THEN 'pending'
-			ELSE f.outcome END AS first_outcome,
-		LEAST(w.attempted_at, CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '360 hours') AS closed_at,
-		CASE WHEN w.id IS NULL OR NOT (c.missed_at IS NOT NULL OR COALESCE(f.outcome <> 'approved', false)) THEN ''
-			WHEN w.source = 'provider_schedule' THEN 'late_provider_charge'
+			WHEN c.first_attempt_outcome IS NULL THEN 'pending'
+			ELSE c.first_attempt_outcome END AS first_outcome,
+		LEAST(c.won_at, CASE WHEN c.canceled_at IS NOT NULL THEN GREATEST(c.canceled_at, c.due_at) END, c.due_at + interval '360 hours') AS closed_at,
+		CASE WHEN c.won_id IS NULL OR NOT (c.missed_at IS NOT NULL OR COALESCE(c.first_attempt_outcome <> 'approved', false)) THEN ''
+			WHEN c.won_source = 'provider_schedule' THEN 'late_provider_charge'
 			WHEN EXISTS (SELECT 1 FROM billing.payment_methods u
-				WHERE u.merchant_id = c.merchant_id AND u.id = w.payment_method_id
-				AND u.card_changed_at >= COALESCE(c.missed_at, f.attempted_at) AND u.card_changed_at <= w.attempted_at) THEN 'updated_card'
-			WHEN w.kind = 'customer_retry' THEN 'customer_retry'
+				WHERE u.merchant_id = c.merchant_id AND u.id = c.won_payment_method_id
+				AND u.card_changed_at >= COALESCE(c.missed_at, c.first_at) AND u.card_changed_at <= c.won_at) THEN 'updated_card'
+			WHEN c.won_kind = 'customer_retry' THEN 'customer_retry'
 			ELSE 'dunning_retry' END AS recovered_by,
-		s.product_id
+		c.product_id
 	FROM ` + rebillCycles + ` c
-	LEFT JOIN LATERAL (SELECT a.outcome, a.decline_cause, a.reason, a.attempted_at, a.card_brand, a.card_bin, a.token_type,
-			` + networkTransactionID("a") + ` AS transaction_link FROM ` + cycleAttempts + ` a
-		WHERE a.merchant_id = c.merchant_id AND a.subscription_id = c.subscription_id AND a.renewal_due_at = c.due_at ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
-	LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id,
-			(SELECT count(*) FROM ` + cycleAttempts + ` b
-				WHERE b.merchant_id = c.merchant_id AND b.subscription_id = c.subscription_id AND b.renewal_due_at = c.due_at
-				AND (b.attempted_at, b.id) <= (a.attempted_at, a.id)) AS ordinal
-		FROM ` + cycleAttempts + ` a
-		WHERE a.merchant_id = c.merchant_id AND a.subscription_id = c.subscription_id AND a.renewal_due_at = c.due_at AND a.outcome = 'approved'
-		ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
-	LEFT JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id AND s.deleted_at IS NULL
 	WHERE NOT ` + pastKnownThrough("c.merchant_id", "c.psp_id", "c.due_at") + `) cy`
-
-// cycleAttempts are each renewal's attempts, those its PSP answered.
-const cycleAttempts = `(SELECT a.merchant_id, a.subscription_id, a.renewal_due_at, a.id, a.outcome, a.decline_cause, a.reason, a.attempted_at, a.card_brand, a.card_bin,
-		a.token_type, a.kind, a.source, a.payment_method_id, a.mandate_id, a.sent_initial_transaction_id, a.rail
-	FROM billing.payment_attempts a WHERE a.renewal_due_at IS NOT NULL)`
 
 // rebillOutcome is a renewal as of the range end: approved when its first
 // try collected it, recovered when a later one did, lost when it closed

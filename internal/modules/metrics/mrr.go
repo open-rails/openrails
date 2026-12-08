@@ -478,21 +478,11 @@ func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 		from += "\nCROSS JOIN (SELECT currency FROM g UNION SELECT currency FROM d) cur"
 		own = " AND x.currency = cur.currency"
 	}
-	sql := `WITH l AS MATERIALIZED (
-  SELECT l.subscription_id, l.subscription_item_id, l.currency, l.occurred_at, l.delta
-  FROM mrr_ln l
-  WHERE l.merchant_id = ` + m + ` AND l.occurred_at < ` + last + ` AND l.occurred_at <= ` + asOf + lines + `
-), c AS MATERIALIZED (
+	sql := `WITH c AS MATERIALIZED (
   SELECT sc.subscription_id, sc.decided_at - interval '1 microsecond' AS decided_at, sc.reversed_at - interval '1 microsecond' AS reversed_at
   FROM mrr_ep_items sc
   WHERE sc.merchant_id = ` + m + ` AND sc.decided_at <= ` + last + ` AND sc.decided_at <= ` + asOf + `
-), g AS (
-  SELECT l.currency, width_bucket(v.at, ` + e + `::timestamptz[]) AS k, sum(v.amount) AS amount
-  FROM c JOIN l ON l.subscription_id = c.subscription_id
-  CROSS JOIN LATERAL (VALUES (greatest(c.decided_at, l.occurred_at), l.delta), (c.reversed_at, -l.delta)) v(at, amount)
-  WHERE v.at IS NOT NULL AND v.at <= ` + asOf + ` AND (c.reversed_at IS NULL OR c.reversed_at > greatest(c.decided_at, l.occurred_at))
-  GROUP BY 1, 2
-), ch AS (
+), ch AS MATERIALIZED (
   SELECT x.id, x.subscription_id, x.subscription_item_id, x.created_at, x.closed_at, p.currency,
          CASE WHEN x.to_price_id IS NULL AND x.to_quantity IS NULL THEN 0::bigint
               ELSE least(` + mrrhistory.UnitMRRSQL("p", "cy") + ` * greatest(COALESCE(x.to_quantity, si.quantity), 1), 1000000000000000)::bigint END AS target
@@ -514,17 +504,34 @@ func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
   JOIN billing.subscription_items pi ON pi.merchant_id = ` + m + ` AND pi.subscription_id = mv.subscription_id AND pi.is_primary AND pi.removed_at IS NULL
   JOIN billing.prices p ON p.merchant_id = ` + m + ` AND p.id = mv.price_id
   WHERE mv.created_at < ` + last + ` AND mv.created_at <= ` + asOf + changes + `
-), d AS (
-  SELECT v.k, v.currency, greatest(v.level - v.target, 0) AS amount
+), l AS MATERIALIZED (
+  SELECT l.subscription_id, l.subscription_item_id, l.currency, l.occurred_at, l.delta
+  FROM mrr_ln l
+  WHERE l.merchant_id = ` + m + ` AND l.occurred_at < ` + last + ` AND l.occurred_at <= ` + asOf + lines + `
+    AND l.subscription_id IN (SELECT subscription_id FROM c UNION SELECT subscription_id FROM ch)
+), g AS MATERIALIZED (
+  SELECT l.currency, width_bucket(v.at, ` + e + `::timestamptz[]) AS k, sum(v.amount) AS amount
+  FROM c JOIN l ON l.subscription_id = c.subscription_id
+  CROSS JOIN LATERAL (VALUES (greatest(c.decided_at, l.occurred_at), l.delta), (c.reversed_at, -l.delta)) v(at, amount)
+  WHERE v.at IS NOT NULL AND v.at <= ` + asOf + ` AND (c.reversed_at IS NULL OR c.reversed_at > greatest(c.decided_at, l.occurred_at))
+  GROUP BY 1, 2
+), dl AS (
+  SELECT l.subscription_id, l.subscription_item_id, l.currency, width_bucket(l.occurred_at, ` + e + `::timestamptz[]) AS k, sum(l.delta) AS delta
+  FROM l
+  WHERE EXISTS (SELECT 1 FROM ch WHERE ch.subscription_id = l.subscription_id AND ch.subscription_item_id = l.subscription_item_id AND ch.currency = l.currency)
+  GROUP BY 1, 2, 3, 4
+), d AS MATERIALIZED (
+  SELECT v.k, v.currency, sum(greatest(v.level - v.target, 0)) AS amount
   FROM (
-    SELECT e.k, ch.id, ch.currency, ch.target, sum(l.delta) AS level
+    SELECT e.k, ch.id, ch.currency, ch.target, sum(dl.delta) AS level
     FROM unnest(` + e + `::timestamptz[]) WITH ORDINALITY AS e(edge, k)
     JOIN ch ON ch.created_at < e.edge AND (ch.closed_at IS NULL OR ch.closed_at >= e.edge)
-    JOIN l ON l.subscription_id = ch.subscription_id AND l.subscription_item_id = ch.subscription_item_id AND l.currency = ch.currency AND l.occurred_at < e.edge
+    JOIN dl ON dl.subscription_id = ch.subscription_id AND dl.subscription_item_id = ch.subscription_item_id AND dl.currency = ch.currency AND dl.k < e.k
     WHERE NOT EXISTS (SELECT 1 FROM c WHERE c.subscription_id = ch.subscription_id AND c.decided_at < e.edge
       AND (c.reversed_at IS NULL OR c.reversed_at >= e.edge))
     GROUP BY e.k, ch.id, ch.currency, ch.target
   ) v
+  GROUP BY 1, 2
 )
 SELECT ` + sel + `,
        (COALESCE((SELECT sum(x.amount) FROM g x WHERE x.k < e.k` + own + `), 0)

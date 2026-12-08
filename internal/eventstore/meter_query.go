@@ -290,6 +290,8 @@ func buildMeterQuerySQL(mid string, spec MeterQuerySpec) (string, error) {
 		}
 	}
 
+	rawKeyWhere := append([]string{}, rawWhere...)
+
 	for _, f := range spec.Filters {
 		if len(f.Values) == 0 {
 			return "", fmt.Errorf("eventstore: filter %q must have at least one value", f.Dimension)
@@ -342,11 +344,12 @@ func buildMeterQuerySQL(mid string, spec MeterQuerySpec) (string, error) {
 	// Exclude any raw_usage_events row whose event_id has already been rated
 	// into usage_events (indexed by primary key in usage_events_by_id) so every
 	// event_id is counted exactly once across unrated and rated storage.
-	// Scope the usage_events_by_id anti-join by its (merchant_id, event_id)
-	// primary key to event_ids actually present in raw_tail so high-volume
-	// merchants never materialize an unbounded IN set and customer-filtered
-	// queries agree with merchant-wide queries.
-	antiJoinWhere := "merchant_id = " + mid + " AND event_id IN (SELECT event_id FROM raw_tail)"
+	// Use LEFT ANTI JOIN so ClickHouse evaluates raw_usage_events FINAL +
+	// properties decoding + LIMIT 1 BY event_id only once (never double-inlining
+	// a CTE), while scoping usage_events_by_id by its (merchant_id, event_id)
+	// primary key via a lightweight non-FINAL key-only scan of raw_usage_events
+	// so high-volume merchants never materialize an unbounded anti-join hash table.
+	antiJoinWhere := "merchant_id = " + mid + " AND event_id IN (SELECT event_id FROM {database}.raw_usage_events WHERE " + strings.Join(rawKeyWhere, " AND ") + ")"
 
 	// When filtering by a single CustomerID, project that CustomerID for
 	// unrated key-attributed rows (where raw_usage_events.customer_id IS NULL)
@@ -370,13 +373,13 @@ func buildMeterQuerySQL(mid string, spec MeterQuerySpec) (string, error) {
 	b.WriteString(strings.Join(selectCols, ", "))
 	b.WriteString(" FROM (SELECT event_id, c_str AS customer_id, occurred_at, ingested_at, properties, sign FROM (SELECT event_id, toString(customer_id) AS c_str, occurred_at, ingested_at, properties, sign FROM {database}.usage_events FINAL WHERE ")
 	b.WriteString(strings.Join(usageWhere, " AND "))
-	b.WriteString(" UNION ALL SELECT event_id, c_str, occurred_at, ingested_at, properties, toInt8(1) AS sign FROM (WITH raw_tail AS (SELECT event_id, ifNull(toString(customer_id), ")
+	b.WriteString(" UNION ALL SELECT rt.event_id AS event_id, rt.c_str AS c_str, rt.occurred_at AS occurred_at, rt.ingested_at AS ingested_at, rt.properties AS properties, toInt8(1) AS sign FROM (SELECT event_id, ifNull(toString(customer_id), ")
 	b.WriteString(rawCustFallback)
 	b.WriteString(") AS c_str, occurred_at, ingested_at, properties FROM {database}.raw_usage_events FINAL WHERE ")
 	b.WriteString(strings.Join(rawWhere, " AND "))
-	b.WriteString(" ORDER BY event_id, ingested_at ASC LIMIT 1 BY event_id) SELECT event_id, c_str, occurred_at, ingested_at, properties FROM raw_tail WHERE event_id NOT IN (SELECT event_id FROM {database}.usage_events_by_id WHERE ")
+	b.WriteString(" ORDER BY event_id, ingested_at ASC LIMIT 1 BY event_id) AS rt LEFT ANTI JOIN (SELECT event_id FROM {database}.usage_events_by_id WHERE ")
 	b.WriteString(antiJoinWhere)
-	b.WriteString("))))")
+	b.WriteString(") AS rated USING (event_id)))")
 	if len(groupCols) > 0 {
 		b.WriteString(" GROUP BY ")
 		b.WriteString(strings.Join(groupCols, ", "))

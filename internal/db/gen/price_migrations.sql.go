@@ -556,17 +556,23 @@ func (q *Queries) ListMigrationPushesDue(ctx context.Context, arg ListMigrationP
 }
 
 const listPriceCohortCredits = `-- name: ListPriceCohortCredits :many
+WITH cohort AS (
+    SELECT s.merchant_id, s.id, s.product_id
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = $1::uuid AND s.price_id = ANY($2::uuid[])
+      AND s.status IN ('active', 'past_due') AND s.sync_status = 'verified' AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
+      AND s.collection_policy = 'engine' AND s.rail NOT IN ('ccbill', 'solana')
+), latest AS (
+    SELECT DISTINCT ON (s.id) line.credit_grant
+    FROM cohort s
+    JOIN billing.invoice_lines line
+      ON line.merchant_id = s.merchant_id AND line.subscription_id = s.id AND line.product_id = s.product_id AND line.source IS NULL
+    JOIN billing.invoices o
+      ON o.merchant_id = line.merchant_id AND o.id = line.invoice_id
+    ORDER BY s.id, o.created_at DESC, line.position DESC
+)
 SELECT DISTINCT l.credit_grant
-FROM billing.subscriptions s
-CROSS JOIN LATERAL (
-    SELECT line.credit_grant FROM billing.invoice_lines line
-    JOIN billing.invoices o ON o.merchant_id = line.merchant_id AND o.id = line.invoice_id
-    WHERE line.merchant_id = s.merchant_id AND line.subscription_id = s.id AND line.product_id = s.product_id AND line.source IS NULL
-    ORDER BY o.created_at DESC, line.position DESC LIMIT 1
-) l
-WHERE s.merchant_id = $1::uuid AND s.price_id = ANY($2::uuid[])
-  AND s.status IN ('active', 'past_due') AND s.sync_status = 'verified' AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
-  AND s.collection_policy = 'engine' AND s.rail NOT IN ('ccbill', 'solana')
+FROM latest l
 `
 
 type ListPriceCohortCreditsParams struct {
