@@ -229,9 +229,9 @@ func TestCustomerDirectory(t *testing.T) {
 			VALUES ($1, $2, 'send_invoice', 30, '[{"name":"Accounts payable","email":"ap@customer.invalid"}]')`, merchant, customer)
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("payment_methods")+`
-			(merchant_id, id, customer_id, rail, psp_id, custodian, custodian_id, charge_via, status, rail_method_ref, billing_details)
+			(merchant_id, id, customer_id, rail, psp_id, custodian, card_vault_id, charge_via, status, rail_method_ref, billing_details)
 			SELECT $1, $2, $3, 'stripe', c.psp_id, c.kind, c.id, 'pan_proxy', 'active', 'pm_erased_holder', '{"name":"Card Holder","email":"holder@customer.invalid"}'
-			FROM `+table("custodians")+` c WHERE c.merchant_id = $1 AND c.psp_id = $4`, merchant, method, customer, psp.ID.UUID())
+			FROM `+table("card_vaults")+` c WHERE c.merchant_id = $1 AND c.psp_id = $4`, merchant, method, customer, psp.ID.UUID())
 		require.NoError(t, err)
 
 		{
@@ -617,7 +617,7 @@ func TestCustomerDirectory(t *testing.T) {
 			return len(kept) == 1 && kept[0] == erased.UUID()
 		}, 20*time.Second, 20*time.Millisecond, "only the erasure's mark is kept")
 		var values int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "notifier_contacts"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "customer_contacts"}.Sanitize()+
 			" WHERE merchant_id = $1 AND num_nonnulls(email, display_name, user_name) > 0", a.alpha.MerchantID().UUID()).Scan(&values))
 		require.Zero(t, values, "no contact is kept")
 	})
@@ -722,7 +722,7 @@ func jobsOfKind(t *testing.T, w *world, kind string) []*rivertype.JobRow {
 // notifierContacts are the customers merchant's notifier keeps a contact for.
 func notifierContacts(t *testing.T, pool *pgxpool.Pool, schema string, merchant billing.MerchantID) []uuid.UUID {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), "SELECT customer_id FROM "+pgx.Identifier{schema, "notifier_contacts"}.Sanitize()+" WHERE merchant_id = $1 ORDER BY customer_id", merchant.UUID())
+	rows, err := pool.Query(t.Context(), "SELECT customer_id FROM "+pgx.Identifier{schema, "customer_contacts"}.Sanitize()+" WHERE merchant_id = $1 ORDER BY customer_id", merchant.UUID())
 	require.NoError(t, err)
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 	require.NoError(t, err)

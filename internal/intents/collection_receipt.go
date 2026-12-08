@@ -400,7 +400,7 @@ func (s *Store) retainClaimedEvidence(ctx context.Context, in gen.BillingAction,
 	}
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
-	result, err := s.db.Gen(ctx).RetainProviderIntentQualifiedEvidence(ctx, gen.RetainProviderIntentQualifiedEvidenceParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, IntentType: in.IntentType, Payload: in.Payload, EvidenceKey: key, Receipt: raw, ClaimToken: claim})
+	result, err := s.db.Gen(ctx).RetainActionQualifiedEvidence(ctx, gen.RetainActionQualifiedEvidenceParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, IntentType: in.IntentType, Payload: in.Payload, EvidenceKey: key, Receipt: raw, ClaimToken: claim})
 	if err != nil {
 		return empty, err
 	}
@@ -470,7 +470,7 @@ func (s *Store) RetainCollectionCandidate(ctx context.Context, in gen.BillingAct
 	}
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
-	result, err := s.db.Gen(ctx).RetainProviderIntentCollectionCandidate(ctx, gen.RetainProviderIntentCollectionCandidateParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, IntentType: in.IntentType, Payload: in.Payload, ClaimToken: token, Candidate: raw})
+	result, err := s.db.Gen(ctx).RetainActionCollectionCandidate(ctx, gen.RetainActionCollectionCandidateParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, IntentType: in.IntentType, Payload: in.Payload, ClaimToken: token, Candidate: raw})
 	if err != nil {
 		return err
 	}

@@ -13,22 +13,22 @@ import (
 )
 
 const ensureWebhookSource = `-- name: EnsureWebhookSource :exec
-INSERT INTO billing.psp_sync_state (merchant_id, psp_id, custodian_id)
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, card_vault_id)
 VALUES ($1::uuid, $2::uuid, $3::uuid)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO NOTHING
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO NOTHING
 `
 
 type EnsureWebhookSourceParams struct {
 	MerchantID  uuid.UUID
 	PspID       *uuid.UUID
-	CustodianID *uuid.UUID
+	CardVaultID *uuid.UUID
 }
 
 // A source a delivery reached has a sync state row, so one whose deliveries
 // only ever fail verification still has a created_at its silence is
 // measured from.
 func (q *Queries) EnsureWebhookSource(ctx context.Context, arg EnsureWebhookSourceParams) error {
-	_, err := q.db.Exec(ctx, ensureWebhookSource, arg.MerchantID, arg.PspID, arg.CustodianID)
+	_, err := q.db.Exec(ctx, ensureWebhookSource, arg.MerchantID, arg.PspID, arg.CardVaultID)
 	return err
 }
 
@@ -80,9 +80,9 @@ func (q *Queries) PSPMissedWebhooks(ctx context.Context, arg PSPMissedWebhooksPa
 
 const recordWebhookAccepted = `-- name: RecordWebhookAccepted :exec
 
-INSERT INTO billing.psp_sync_state (merchant_id, psp_id, custodian_id, last_webhook_at)
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, card_vault_id, last_webhook_at)
 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::timestamptz)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     last_webhook_at = EXCLUDED.last_webhook_at,
     updated_at = now()
 `
@@ -90,19 +90,19 @@ ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
 type RecordWebhookAcceptedParams struct {
 	MerchantID  uuid.UUID
 	PspID       *uuid.UUID
-	CustodianID *uuid.UUID
+	CardVaultID *uuid.UUID
 	At          time.Time
 }
 
 // A source's last webhook and a PSP's last pull and read watermarks. Every
 // statement names merchant_id explicitly. A source is a PSP or a custodian:
-// exactly one of psp_id and custodian_id.
+// exactly one of psp_id and card_vault_id.
 // Verified-accepted webhook: stamp the silence watermark.
 func (q *Queries) RecordWebhookAccepted(ctx context.Context, arg RecordWebhookAcceptedParams) error {
 	_, err := q.db.Exec(ctx, recordWebhookAccepted,
 		arg.MerchantID,
 		arg.PspID,
-		arg.CustodianID,
+		arg.CardVaultID,
 		arg.At,
 	)
 	return err
@@ -111,7 +111,7 @@ func (q *Queries) RecordWebhookAccepted(ctx context.Context, arg RecordWebhookAc
 const stampWebhookPull = `-- name: StampWebhookPull :exec
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, last_pull_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     last_pull_at = EXCLUDED.last_pull_at,
     updated_at = now()
 `

@@ -201,6 +201,8 @@ type ProviderEndpoints struct {
 	NumeralAPIURL string
 	// AvalaraAPIURL replaces Avalara AvaTax's non-live (sandbox) API root.
 	AvalaraAPIURL string
+	// EasyPostAPIURL replaces EasyPost's API root for non-live (test) shipping providers.
+	EasyPostAPIURL string
 	// CCBillWebhookSources are extra CCBill webhook source CIDRs, accepted
 	// only for a webhook naming a CCBill account that moves no money.
 	CCBillWebhookSources []string

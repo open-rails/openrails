@@ -227,6 +227,10 @@ func KnownThroughs(ctx context.Context, q *gen.Queries, mid uuid.UUID, now time.
 	return list, nil
 }
 
+// quietPSPStaleAfter is how long an active PSP with live subscriptions may go
+// without any successful read, pull, or webhook before it is flagged stale.
+const quietPSPStaleAfter = 24 * time.Hour
+
 // PSPFreshnessOf is a PSP's known-through at now from its evidence.
 func PSPFreshnessOf(row gen.ListPSPFreshnessRow, now time.Time) billing.PSPFreshness {
 	f := billing.PSPFreshness{LastReadAt: row.ReadAt, FailingSince: row.FailingSince, StaleSince: row.StaleSince, HasData: row.HasData, Awaiting: []billing.PSPAwaiting{}}
@@ -245,6 +249,13 @@ func PSPFreshnessOf(row gen.ListPSPFreshnessRow, now time.Time) billing.PSPFresh
 		f.KnownThrough, f.Source, f.Current = &at, billing.KnownThroughNow, true
 		if row.WebhooksSilent {
 			f.Cause, f.Severity = billing.PSPWebhooksSilent, billing.PSPSeverityWarning
+			return f
+		}
+		if row.SupersededAt == nil && row.LiveSubscriptions {
+			if ev, src := latestEvidence(row); ev != nil && now.Sub(*ev) > quietPSPStaleAfter {
+				f.KnownThrough, f.Source = ev, src
+				f.Cause, f.Severity = billing.PSPNoRecentUpdates, billing.PSPSeverityWarning
+			}
 		}
 		return f
 	}
@@ -369,6 +380,8 @@ func pspStaleAction(row gen.ListPSPFreshnessRow, f billing.PSPFreshness) string 
 		fix = "it has no credentials to read with. Add them."
 	case billing.PSPUnreachable:
 		fix = "the provider is not answering. Catch-up is automatic once it does."
+	case billing.PSPNoRecentUpdates:
+		fix = "no reads, pulls, or webhooks have succeeded in over 24 hours. Check its credentials and webhook delivery."
 	}
 	return fmt.Sprintf("OpenRails' record of %s is complete through %s: %s Its subscriptions keep their last known state and access; nothing is inferred from the gap, and it is read as soon as it can be.",
 		name, through, fix)

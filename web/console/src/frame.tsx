@@ -5,7 +5,7 @@ import {
   AdminShell,
   BillingPageSkeleton,
   type BillingAdminNavigation,
-} from "@openrails/billing-admin"
+} from "@openrails/billing-ui/admin"
 import { useRedirect } from "./lib/redirect"
 
 // Billing takes the console's colours (style.css).

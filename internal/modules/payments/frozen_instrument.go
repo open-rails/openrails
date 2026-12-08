@@ -35,7 +35,7 @@ var ErrInstrumentChanged = errors.New("payment method no longer matches the oper
 // a neutral vault's card.
 func FreezeInstrument(method gen.BillingPaymentMethod, psp uuid.UUID) FrozenInstrument {
 	return FrozenInstrument{
-		PSPID: psp, Custodian: method.Custodian, CustodianID: method.CustodianID,
+		PSPID: psp, Custodian: method.Custodian, CustodianID: method.CardVaultID,
 		RailCustomerRef: normalize.FromPtr(method.RailCustomerRef), RailMethodRef: normalize.FromPtr(method.RailMethodRef),
 	}
 }

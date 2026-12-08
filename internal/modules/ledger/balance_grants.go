@@ -193,16 +193,16 @@ func (b *Book) grantScale(ctx context.Context, code string) (int, bool, error) {
 // Issue appends a grant with its deposit, under the customer's lock. A
 // grant in a unit effective now first settles what it can of the wallet's
 // overdraft.
-func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingWalletGrant, error) {
+func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingCreditGrant, error) {
 	if err := in.validate(); err != nil {
-		return gen.BillingWalletGrant{}, err
+		return gen.BillingCreditGrant{}, err
 	}
 	scale, err := b.UnitScale(ctx, in.Currency)
 	if err != nil {
-		return gen.BillingWalletGrant{}, err
+		return gen.BillingCreditGrant{}, err
 	}
 	if err := b.LockCustomer(ctx, in.Customer); err != nil {
-		return gen.BillingWalletGrant{}, err
+		return gen.BillingCreditGrant{}, err
 	}
 	effective := in.EffectiveAt
 	if effective.IsZero() {
@@ -298,7 +298,7 @@ func (b *Book) SettleOverdraft(ctx context.Context, customer uuid.UUID, currency
 }
 
 // Grant reads a grant.
-func (b *Book) Grant(ctx context.Context, id uuid.UUID) (gen.BillingWalletGrant, error) {
+func (b *Book) Grant(ctx context.Context, id uuid.UUID) (gen.BillingCreditGrant, error) {
 	return b.q.GetWalletGrantByID(ctx, gen.GetWalletGrantByIDParams{MerchantID: b.merchant, ID: id})
 }
 
@@ -310,7 +310,7 @@ func (b *Book) Grant(ctx context.Context, id uuid.UUID) (gen.BillingWalletGrant,
 // (usage given back of usage given back names its origin), or the posting's
 // id alone for what no draw explains. A replay finds the grant already given.
 func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string, expiresAt *time.Time,
-	invoice *uuid.UUID) (gen.BillingWalletGrant, error) {
+	invoice *uuid.UUID) (gen.BillingCreditGrant, error) {
 	return b.giveBack(ctx, customer, currency, amount, coord, sourceID, b.now(), expiresAt, false, invoice)
 }
 
@@ -319,22 +319,22 @@ func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string
 // expired at once, so no later fall takes the same credit again and its
 // money is breakage as the lapsed grant's was.
 func (b *Book) GiveBackLapsed(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string, effective, expired time.Time,
-	invoice *uuid.UUID) (gen.BillingWalletGrant, error) {
+	invoice *uuid.UUID) (gen.BillingCreditGrant, error) {
 	return b.giveBack(ctx, customer, currency, amount, coord, sourceID, effective, &expired, true, invoice)
 }
 
 func (b *Book) giveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string, effective time.Time, expiresAt *time.Time,
-	lapsed bool, invoice *uuid.UUID) (gen.BillingWalletGrant, error) {
+	lapsed bool, invoice *uuid.UUID) (gen.BillingCreditGrant, error) {
 	coord.SourceID = sourceID + "/given_back"
 	if err := coord.Validate(); err != nil {
-		return gen.BillingWalletGrant{}, err
+		return gen.BillingCreditGrant{}, err
 	}
 	scale, err := b.UnitScale(ctx, currency)
 	if err != nil {
-		return gen.BillingWalletGrant{}, err
+		return gen.BillingCreditGrant{}, err
 	}
 	if err := b.LockCustomer(ctx, customer); err != nil {
-		return gen.BillingWalletGrant{}, err
+		return gen.BillingCreditGrant{}, err
 	}
 	key := sourceID
 	grant, err := b.q.GetWalletGrantBySourceID(ctx, gen.GetWalletGrantBySourceIDParams{MerchantID: b.merchant, CustomerID: customer, SourceID: key})
@@ -621,7 +621,7 @@ func (b *Book) RefundGrant(ctx context.Context, id uuid.UUID, amount int64, coor
 	return nil
 }
 
-func (b *Book) recordCreditGrantEvent(ctx context.Context, kind billing.HostEventType, grant gen.BillingWalletGrant, amount int64, at time.Time, dedupeKey string) error {
+func (b *Book) recordCreditGrantEvent(ctx context.Context, kind billing.HostEventType, grant gen.BillingCreditGrant, amount int64, at time.Time, dedupeKey string) error {
 	eff := grant.EffectiveAt
 	payload := hostevents.CreditGrant{
 		CreditGrantID: billing.CreditGrantID(grant.ID),
@@ -656,7 +656,7 @@ func (b *Book) recordCreditGrantEvent(ctx context.Context, kind billing.HostEven
 }
 
 // atKey lists the customer's movements of typ at coord, one per grant drawn.
-func (b *Book) atKey(ctx context.Context, customer uuid.UUID, currency string, typ Type, coord Coord) ([]gen.BillingWalletTransaction, error) {
+func (b *Book) atKey(ctx context.Context, customer uuid.UUID, currency string, typ Type, coord Coord) ([]gen.BillingCreditTransaction, error) {
 	rows, err := b.q.ListWalletTransactionsAtKey(ctx, gen.ListWalletTransactionsAtKeyParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency,
 		Type: string(typ), Operation: string(coord.Operation), Source: coord.Source, SourceID: coord.SourceID})
 	if err != nil {

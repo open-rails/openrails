@@ -21,6 +21,12 @@ export {
   type TokenSourceOptions,
 } from "./client/token-source"
 export type {
+  CustomerDiscount,
+  CustomerDiscountStatus,
+  Discount,
+  DiscountDuration,
+  DiscountKind,
+  DiscountSnapshot,
   InvoiceStatus,
   PublicPricingPrice,
   PublicPricingProduct,
@@ -168,6 +174,21 @@ export {
   type BillingVariables,
 } from "./appearance"
 export type { SavedPaymentMethod } from "./types"
+
+export {
+  DEFAULT_PENDING_OFFER_COOKIE_NAME,
+  DEFAULT_PENDING_OFFER_PARAM,
+  DEFAULT_PENDING_OFFER_STORAGE_KEY,
+  DEFAULT_PENDING_OFFER_TTL_MS,
+  captureOfferFromUrl,
+  claimPendingOffer,
+  clearPendingOffer,
+  readPendingOffer,
+  savePendingOffer,
+  type PendingOffer,
+  type PendingOfferOptions,
+  type PendingOfferStorage,
+} from "./lib/pending-offer"
 
 export { BillingNotification } from "./components/billing-notification"
 export {

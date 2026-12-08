@@ -142,8 +142,9 @@ func TestRosterGaps(t *testing.T) {
 		vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "5100"})
 		start := c.now.Add(-9 * claimDay)
 		gap := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "weekly", Amount: "10.00", Days: 7, Created: start, NextBilling: c.now.Add(5 * claimDay), Order: "gap-" + vault})
-		// The PSP is archived: it drains, and takes no new subscriptions.
+		// The PSP is archived: it stops all reads and writes immediately.
 		require.NoError(t, c.a.engine.Close(context.Background()))
+		readsBefore := c.p.core.Reads()
 		m := cfgMerchant(c.a.cfg, "alpha")
 		m.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
 			WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key", Archived: true}.PSPConfig()}
@@ -171,7 +172,7 @@ func TestRosterGaps(t *testing.T) {
 		}, 30*time.Second, 50*time.Millisecond, "the archived PSP's read job ends without retrying")
 		c.a.clock.Advance(claimDay + time.Hour)
 		require.NoError(t, worldVerifier(c.a.world).ReadNewTransactions(t.Context(), c.a.alpha.MerchantID(), onlyPSP(t, c.a.alpha).UUID()))
-		require.Empty(t, c.p.core.Reads(), "an archived PSP makes zero provider reads")
+		require.Equal(t, readsBefore, c.p.core.Reads(), "an archived PSP makes zero provider reads")
 		require.Zero(t, c.count(t, "subscriptions", "rail_subscription_id = $2", gap), "nothing lands on an archived PSP")
 	})
 }

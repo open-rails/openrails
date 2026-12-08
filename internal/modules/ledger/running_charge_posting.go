@@ -17,9 +17,9 @@ import (
 // posting to that instant or its stop. A stop posts nothing; until a posting
 // takes it, a balance read adds the accrual from the charge's row.
 
-// runningChargeOwedSource is the usage invoice line of what running charges
+// runningChargeOwedSource is the usage invoice line of what usage sessions
 // leave owed.
-const runningChargeOwedSource = "running_charge"
+const runningChargeOwedSource = "usage_session"
 
 // ledgerPosting is what a posting's balance write runs under: accrual is held
 // as of accruedAsOf, the grants live just before liveAt are drawn, and every

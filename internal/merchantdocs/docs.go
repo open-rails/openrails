@@ -177,6 +177,40 @@ func (t *TaxProvider) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+// ShippingProvider is one external shipping provider document: the merchant's
+// account with an external shipping rate quoting provider. Its JSON is flat
+// like a PSP's, custodian's, or tax provider's.
+type ShippingProvider struct {
+	Kind string
+	// Environment is the provider's money class: live or test.
+	Environment string
+	Active      bool
+	Archived    bool
+	// Settings are the kind's own non-secret fields.
+	Settings map[string]any
+	Secrets  map[string]string
+}
+
+// MarshalJSON writes the flat document.
+func (s ShippingProvider) MarshalJSON() ([]byte, error) {
+	return json.Marshal(config.ShippingProviderDocument(s).Fields())
+}
+
+// UnmarshalJSON reads the flat document, refusing a field its kind does not
+// take.
+func (s *ShippingProvider) UnmarshalJSON(raw []byte) error {
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	d, err := config.DecodeShippingProviderDocument(fields)
+	if err != nil {
+		return err
+	}
+	*s = ShippingProvider(d)
+	return nil
+}
+
 // Doc is one document with its revision: its Vault KV version, 0 in a file.
 type Doc[T any] struct {
 	Value     T
@@ -188,13 +222,14 @@ type Doc[T any] struct {
 // has HasMerchant false, and one with no messages document HasMessages
 // false.
 type Set struct {
-	Merchant     Doc[Merchant]
-	HasMerchant  bool
-	Messages     Doc[billing.MessageSettings]
-	HasMessages  bool
-	PSPs         map[string]Doc[PSP]
-	Custodians   map[string]Doc[Custodian]
-	TaxProviders map[string]Doc[TaxProvider]
+	Merchant          Doc[Merchant]
+	HasMerchant       bool
+	Messages          Doc[billing.MessageSettings]
+	HasMessages       bool
+	PSPs              map[string]Doc[PSP]
+	Custodians        map[string]Doc[Custodian]
+	TaxProviders      map[string]Doc[TaxProvider]
+	ShippingProviders map[string]Doc[ShippingProvider]
 	// Rejected names each document that loaded but is not served, with why.
 	Rejected map[string]string
 	// RefusedRevisions are the source revisions of the Rejected documents
@@ -233,6 +268,7 @@ func (s Set) Clone() Set {
 	out.PSPs = maps.Clone(s.PSPs)
 	out.Custodians = maps.Clone(s.Custodians)
 	out.TaxProviders = maps.Clone(s.TaxProviders)
+	out.ShippingProviders = maps.Clone(s.ShippingProviders)
 	out.Rejected = maps.Clone(s.Rejected)
 	out.RefusedRevisions = maps.Clone(s.RefusedRevisions)
 	out.Undeclared = maps.Clone(s.Undeclared)
@@ -245,6 +281,9 @@ func (s Set) Clone() Set {
 	}
 	if out.TaxProviders == nil {
 		out.TaxProviders = map[string]Doc[TaxProvider]{}
+	}
+	if out.ShippingProviders == nil {
+		out.ShippingProviders = map[string]Doc[ShippingProvider]{}
 	}
 	return out
 }
@@ -273,6 +312,9 @@ func (s Set) CustodianKeys() []string { return slices.Sorted(maps.Keys(s.Custodi
 // TaxProviderKeys are the set's tax provider keys in order.
 func (s Set) TaxProviderKeys() []string { return slices.Sorted(maps.Keys(s.TaxProviders)) }
 
+// ShippingProviderKeys are the set's shipping provider keys in order.
+func (s Set) ShippingProviderKeys() []string { return slices.Sorted(maps.Keys(s.ShippingProviders)) }
+
 // Revisions identifies the documents' versions, to tell a changed set from
 // one loaded before.
 func (s Set) Revisions() map[string]int64 {
@@ -292,15 +334,19 @@ func (s Set) Revisions() map[string]int64 {
 	for key, doc := range s.TaxProviders {
 		out[taxProviderDir+key] = doc.Revision
 	}
+	for key, doc := range s.ShippingProviders {
+		out[shippingProviderDir+key] = doc.Revision
+	}
 	return out
 }
 
 const (
-	merchantDoc    = "merchant"
-	messagesDoc    = "messages"
-	pspDir         = "psps/"
-	custodianDir   = "custodians/"
-	taxProviderDir = "tax_providers/"
+	merchantDoc         = "merchant"
+	messagesDoc         = "messages"
+	pspDir              = "psps/"
+	custodianDir        = "custodians/"
+	taxProviderDir      = "tax_providers/"
+	shippingProviderDir = "shipping_providers/"
 )
 
 // MerchantDoc names the merchant document within a merchant's set.
@@ -321,6 +367,14 @@ func TaxProviderDoc(key string) string { return taxProviderDir + key }
 // ParseTaxProviderDoc returns the key if name is a tax provider document path.
 func ParseTaxProviderDoc(name string) (string, bool) {
 	return strings.CutPrefix(name, taxProviderDir)
+}
+
+// ShippingProviderDoc names the shipping provider document under key within a merchant's set.
+func ShippingProviderDoc(key string) string { return shippingProviderDir + key }
+
+// ParseShippingProviderDoc returns the key if name is a shipping provider document path.
+func ParseShippingProviderDoc(name string) (string, bool) {
+	return strings.CutPrefix(name, shippingProviderDir)
 }
 
 // ParseDoc splits a document name into the PSP or custodian key it holds.

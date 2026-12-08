@@ -107,7 +107,7 @@ func (s *creditShop) recover(t *testing.T, payment billing.PaymentID, chargeback
 func grantUnits(t *testing.T, w *world, grant uuid.UUID) int64 {
 	t.Helper()
 	var units int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT remaining FROM "+booksTable(w, "wallet_grants")+" WHERE merchant_id=$1 AND id=$2",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT remaining FROM "+booksTable(w, "credit_grants")+" WHERE merchant_id=$1 AND id=$2",
 		w.alpha.MerchantID().UUID(), grant).Scan(&units))
 	return units
 }
@@ -132,7 +132,7 @@ func restoresCreditBooks(t *testing.T) {
 	walletBalance(t, client, s.customer, 46_000_000, 0, 46_000_000)
 	for _, grant := range []billing.CreditGrantID{pack, gift[0].ID} {
 		var restored int64
-		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT remaining FROM "+booksTable(target, "wallet_grants")+" WHERE merchant_id=$1 AND id=$2",
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT remaining FROM "+booksTable(target, "credit_grants")+" WHERE merchant_id=$1 AND id=$2",
 			w.alpha.MerchantID().UUID(), grant.UUID()).Scan(&restored))
 		require.Equal(t, grantUnits(t, w, grant.UUID()), restored, "grant %s keeps its units", grant)
 	}

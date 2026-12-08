@@ -107,7 +107,7 @@ func (s *Service) GetCheckoutSessionCollection(ctx context.Context, actor *Invoi
 func collectionReceipt(ctx context.Context, q *gen.Queries, op gen.BillingPaymentCollection) (*billing.PaymentIntent, error) {
 	var action *gen.BillingAction
 	if op.ActionID != nil {
-		act, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: op.MerchantID, ID: *op.ActionID})
+		act, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: op.MerchantID, ID: *op.ActionID})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("collection %s action: %w", op.ID, err)
 		}

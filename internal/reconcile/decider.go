@@ -570,7 +570,7 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 	//    next regular date even when the current charge fails. Leave that
 	//    unpaid period eligible for the failure handling below.
 	traits := TraitsFor(snap.Provider)
-	if declineTxn == nil && remoteSub != nil && remoteSub.Status == SubscriptionStatusActive {
+	if declineTxn == nil && remoteSub != nil && remoteSub.Status == SubscriptionStatusActive && !remoteSub.Paused {
 		if next := remoteSub.NextBillingAt; next != nil && next.After(now) {
 			if renewTxn == nil && traits.RosterAdvanceNeedsChargeEvidence && boundaryAdvanced(*next, localStart, localEnd) {
 				// The provider moved past a boundary this snapshot cannot

@@ -61,6 +61,7 @@ export const en = {
     unknown: "Unknown",
     awaiting_method: "Update card",
     unverified: "Verifying",
+    unconfirmed: "Unconfirmed",
     succeeded: "Paid",
     paid: "Paid",
     draft: "Draft",
@@ -251,6 +252,12 @@ export const en = {
     total: "Total",
     checkout: "Check out",
     emptyCart: "Empty cart",
+  },
+  discount: {
+    label: "Discount",
+    freeShipping: "Free shipping",
+    percentOff: "{percent} off",
+    free: "Free",
   },
   embeddedPayment: {
     title: "Payment",

@@ -47,8 +47,11 @@ func (c scheduleCauses) add(sub *models.Subscription, reason string) error {
 
 // syncScheduleCauses records each schedule the pass left unresolved as an
 // item of its cause's incident on the PSP, and clears the PSP's schedules the
-// pass no longer found under a cause: a cause with none left resolves.
-func syncScheduleCauses(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, causes scheduleCauses) error {
+// pass no longer found under a cause: a cause with none left resolves. When
+// exhaustive is false, only subscriptions present in evaluated (checked by
+// this partial pass) are eligible to clear so earlier batches' unproven
+// findings are preserved.
+func syncScheduleCauses(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, causes scheduleCauses, exhaustive bool, evaluated map[string]bool) error {
 	seen := map[string]bool{}
 	for reason, subs := range causes {
 		action := fmt.Sprintf("Live schedules of PSP %s: %s. Until the provider's recurring record states terms their price bills, their receipts stay unresolved and no renewal is inferred.", billing.PSPID(psp), reason)
@@ -72,6 +75,9 @@ func syncScheduleCauses(ctx context.Context, q *gen.Queries, merchantID, psp uui
 	}
 	var gone []gen.BillingIncidentItem
 	for _, r := range open {
+		if !exhaustive && !evaluated[r.BillingIncidentItem.Key] {
+			continue
+		}
 		if !seen[r.Subject+"\x1f"+r.BillingIncidentItem.Key] {
 			gone = append(gone, r.BillingIncidentItem)
 		}
@@ -137,6 +143,7 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 	repo := subscriptions.NewSubscriptionRepo(w.DB)
 	prices := map[uuid.UUID]gen.BillingPrice{}
 	causes := scheduleCauses{}
+	evaluated := map[string]bool{}
 	now := w.now()
 	failed := failures.New("schedules")
 	for after := uuid.Nil; ; {
@@ -162,6 +169,9 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 				}
 			}
 			entry := roster[sub.RailSubscriptionID]
+			if entry != nil {
+				evaluated[subscriptionRecord(sub.ID)] = true
+			}
 			source, err := w.acceptProviderSchedule(ctx, sub, entry, exhaustive, prices, causes, now)
 			if err != nil {
 				failed.Add(billing.SubscriptionID(sub.ID).String(), err)
@@ -185,7 +195,7 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 			accepted = accepted[n:]
 		}
 		if len(page) < unresolvedSchedulePage {
-			if err := syncScheduleCauses(ctx, q, mid.UUID(), psp, causes); err != nil {
+			if err := syncScheduleCauses(ctx, q, mid.UUID(), psp, causes, exhaustive, evaluated); err != nil {
 				failed.Add("findings", err)
 			}
 			return res, failed.Err()
@@ -202,7 +212,11 @@ func (w *PGLocalWriter) AcceptReadSchedule(ctx context.Context, sub *models.Subs
 		sub.CollectionPolicy == models.CollectionPolicyEngine || sub.Rail != models.RailNMI && sub.Rail != models.RailCCBill {
 		return nil
 	}
-	_, err := w.acceptProviderSchedule(ctx, sub, entry, false, map[uuid.UUID]gen.BillingPrice{}, scheduleCauses{}, w.now())
+	source, err := w.acceptProviderSchedule(ctx, sub, entry, false, map[uuid.UUID]gen.BillingPrice{}, scheduleCauses{}, w.now())
+	if err != nil || source == "" {
+		return err
+	}
+	_, err = incidents.ClearPrefix(ctx, w.DB.Gen(ctx), sub.MerchantID, incidents.SubscriptionTerms, ScheduleUnproven, subscriptionRecord(sub.ID))
 	return err
 }
 
@@ -288,7 +302,7 @@ func (t recurringTerms) of(p *models.ProviderTerms, price uuid.UUID) bool {
 // in priceCurrency. A reason says why there are none.
 func providerTerms(entry *RemoteSubscription, priceCurrency string) (recurringTerms, string) {
 	if entry.Paused {
-		return recurringTerms{}, "the provider's schedule is paused"
+		return recurringTerms{}, observed.ReasonSchedulePaused
 	}
 	if !remoteLive(entry.Status) || entry.NextBillingAt == nil {
 		return recurringTerms{}, "the provider's schedule states no next charge date"

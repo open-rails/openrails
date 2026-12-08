@@ -19,24 +19,19 @@ type HourlyKey struct {
 
 // HourlyVals holds all additive delta columns for one HourlyKey.
 type HourlyVals struct {
-	MRRDelta              int64
-	LogoDelta             int64
-	CustomerLogoDelta     int64
-	NewMRR                int64
-	ExpansionMRR          int64
-	ContractionMRR        int64
-	ChurnMRR              int64
-	ReactivationMRR       int64
-	CorrectionMRR         int64
-	NewLogos              int64
-	ReactivationLogos     int64
-	ChurnLogos            int64
-	CorrectionLogos       int64
-	VoluntaryChurnLogos   int64
-	InvoluntaryChurnLogos int64
-	ChargebackChurnLogos  int64
-	UnknownChurnLogos     int64
-	ScheduledChurnMRR     int64
+	MRRDelta          int64
+	LogoDelta         int64
+	CustomerLogoDelta int64
+	NewMRR            int64
+	ExpansionMRR      int64
+	ContractionMRR    int64
+	ChurnMRR          int64
+	ReactivationMRR   int64
+	CorrectionMRR     int64
+	NewLogos          int64
+	ReactivationLogos int64
+	ChurnLogos        int64
+	CorrectionLogos   int64
 }
 
 func (v *HourlyVals) add(o HourlyVals) {
@@ -53,33 +48,23 @@ func (v *HourlyVals) add(o HourlyVals) {
 	v.ReactivationLogos += o.ReactivationLogos
 	v.ChurnLogos += o.ChurnLogos
 	v.CorrectionLogos += o.CorrectionLogos
-	v.VoluntaryChurnLogos += o.VoluntaryChurnLogos
-	v.InvoluntaryChurnLogos += o.InvoluntaryChurnLogos
-	v.ChargebackChurnLogos += o.ChargebackChurnLogos
-	v.UnknownChurnLogos += o.UnknownChurnLogos
-	v.ScheduledChurnMRR += o.ScheduledChurnMRR
 }
 
 func (v HourlyVals) sub(o HourlyVals) HourlyVals {
 	return HourlyVals{
-		MRRDelta:              v.MRRDelta - o.MRRDelta,
-		LogoDelta:             v.LogoDelta - o.LogoDelta,
-		CustomerLogoDelta:     v.CustomerLogoDelta - o.CustomerLogoDelta,
-		NewMRR:                v.NewMRR - o.NewMRR,
-		ExpansionMRR:          v.ExpansionMRR - o.ExpansionMRR,
-		ContractionMRR:        v.ContractionMRR - o.ContractionMRR,
-		ChurnMRR:              v.ChurnMRR - o.ChurnMRR,
-		ReactivationMRR:       v.ReactivationMRR - o.ReactivationMRR,
-		CorrectionMRR:         v.CorrectionMRR - o.CorrectionMRR,
-		NewLogos:              v.NewLogos - o.NewLogos,
-		ReactivationLogos:     v.ReactivationLogos - o.ReactivationLogos,
-		ChurnLogos:            v.ChurnLogos - o.ChurnLogos,
-		CorrectionLogos:       v.CorrectionLogos - o.CorrectionLogos,
-		VoluntaryChurnLogos:   v.VoluntaryChurnLogos - o.VoluntaryChurnLogos,
-		InvoluntaryChurnLogos: v.InvoluntaryChurnLogos - o.InvoluntaryChurnLogos,
-		ChargebackChurnLogos:  v.ChargebackChurnLogos - o.ChargebackChurnLogos,
-		UnknownChurnLogos:     v.UnknownChurnLogos - o.UnknownChurnLogos,
-		ScheduledChurnMRR:     v.ScheduledChurnMRR - o.ScheduledChurnMRR,
+		MRRDelta:          v.MRRDelta - o.MRRDelta,
+		LogoDelta:         v.LogoDelta - o.LogoDelta,
+		CustomerLogoDelta: v.CustomerLogoDelta - o.CustomerLogoDelta,
+		NewMRR:            v.NewMRR - o.NewMRR,
+		ExpansionMRR:      v.ExpansionMRR - o.ExpansionMRR,
+		ContractionMRR:    v.ContractionMRR - o.ContractionMRR,
+		ChurnMRR:          v.ChurnMRR - o.ChurnMRR,
+		ReactivationMRR:   v.ReactivationMRR - o.ReactivationMRR,
+		CorrectionMRR:     v.CorrectionMRR - o.CorrectionMRR,
+		NewLogos:          v.NewLogos - o.NewLogos,
+		ReactivationLogos: v.ReactivationLogos - o.ReactivationLogos,
+		ChurnLogos:        v.ChurnLogos - o.ChurnLogos,
+		CorrectionLogos:   v.CorrectionLogos - o.CorrectionLogos,
 	}
 }
 
@@ -245,26 +230,12 @@ func addMovementToRollups(r *CustomerRollups, productID uuid.UUID, movs []Moveme
 		case "churn":
 			hv.ChurnMRR += m.Delta
 			hv.ChurnLogos += int64(m.LogoDelta)
-			lost := -int64(m.LogoDelta)
-			switch churnTypeOf(m.Voluntary, m.Cause) {
-			case "voluntary":
-				hv.VoluntaryChurnLogos += lost
-			case "involuntary":
-				hv.InvoluntaryChurnLogos += lost
-			case "chargeback":
-				hv.ChargebackChurnLogos += lost
-			default:
-				hv.UnknownChurnLogos += lost
-			}
 		case "reactivation":
 			hv.ReactivationMRR += m.Delta
 			hv.ReactivationLogos += int64(m.LogoDelta)
 		case "correction":
 			hv.CorrectionMRR += m.Delta
 			hv.CorrectionLogos += int64(m.LogoDelta)
-		}
-		if m.Scheduled && productID == uuid.Nil {
-			hv.ScheduledChurnMRR += m.Delta
 		}
 		r.Hourly[hk] = hv
 
@@ -390,22 +361,6 @@ func BuildCustomerRollups(movements []Movement, lines []MovementLine) CustomerRo
 	for prodID, prodLines := range linesByProd {
 		prodMovs := buildProductUnitMovements(prodLines, firstReactivationMov)
 		addMovementToRollups(&r, prodID, prodMovs)
-		// Only record per-product scheduled_churn_mrr on non-zero product movements
-		// so zero-netting same-instant product lines never create ghost hourly rows.
-		for _, pm := range prodMovs {
-			if !pm.Scheduled {
-				continue
-			}
-			hk := HourlyKey{
-				Currency:  pm.Currency,
-				ProductID: prodID,
-				PSPID:     uuid.Nil,
-				BucketAt:  utcHourBucket(pm.OccurredAt),
-			}
-			hv := r.Hourly[hk]
-			hv.ScheduledChurnMRR += pm.Delta
-			r.Hourly[hk] = hv
-		}
 	}
 
 	// Slice C: per-PSP (product_id=Nil, psp_id=S) and per-(product, PSP) (product_id=P, psp_id=S)

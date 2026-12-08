@@ -145,6 +145,8 @@ type Customer struct {
 	Admission *admissionstate.Store
 	// Holds are the synced holds by allowance, when already read.
 	Holds map[string]int64
+	// Levels are pre-read throttle levels by counter and capacity, when already read.
+	Levels map[LevelKey]admissionstate.Level
 	// Entitled is what the customer's levels read, when already read
 	// (LoadEntitled).
 	Entitled *Entitled
@@ -265,9 +267,10 @@ func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error)
 	return out, nil
 }
 
-// resolve is def at the amount its levels give the customer: the last level
-// it qualifies for, else the base. Levels never add up.
-func (c Customer) resolve(def Definition, e Entitled) Definition {
+// resolveDefinition is def at the amount its levels and ownLimits give the
+// customer: the last level it qualifies for, else the base, overridden by the
+// customer's own limit amount when set.
+func resolveDefinition(def Definition, e Entitled, ownLimits map[string]int64) Definition {
 	out := def
 	for _, lv := range def.Levels {
 		if lv.Entitlement == "" || !e.Entitlements[lv.Entitlement] {
@@ -281,7 +284,40 @@ func (c Customer) resolve(def Definition, e Entitled) Definition {
 			out.MinRolloverAmount = *lv.MinRolloverAmount
 		}
 	}
+	if key, ok := def.MerchantLimit(); ok {
+		if amount, set := ownLimits[key]; set {
+			out.Amount = amount
+		}
+	}
 	return out
+}
+
+// ResolveThrottles returns the distinct (throttle, capacity) pairs that
+// customer's throttle allowances among defs read at their resolved amounts.
+func ResolveThrottles(defs []Definition, customer uuid.UUID, e Entitled, ownLimits map[string]int64) ([]admissionstate.Throttle, []int64) {
+	var throttles []admissionstate.Throttle
+	var caps []int64
+	seen := map[LevelKey]bool{}
+	for _, def := range defs {
+		if !def.Throttle() {
+			continue
+		}
+		r := resolveDefinition(def, e, ownLimits)
+		k := LevelKey{Throttle: Counter(r.Meter, r.UsagePeriod, customer), Capacity: r.Amount}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		throttles = append(throttles, k.Throttle)
+		caps = append(caps, k.Capacity)
+	}
+	return throttles, caps
+}
+
+// resolve is def at the amount its levels give the customer: the last level
+// it qualifies for, else the base. Levels never add up.
+func (c Customer) resolve(def Definition, e Entitled) Definition {
+	return resolveDefinition(def, e, nil)
 }
 
 // once is c with its grants among defs read, for the reads of one
@@ -485,12 +521,48 @@ func (c Customer) One(ctx context.Context, def Definition) (billing.CustomerAllo
 // read is the customer's standing on lines; defs are every declared allowance.
 func (c Customer) read(ctx context.Context, defs, lines []Definition) ([]Line, error) {
 	c.Now = c.Now.UTC()
-	if c.Holds == nil {
-		holds, err := c.holder().holds(ctx)
-		if err != nil {
-			return nil, err
+	if c.Admission != nil {
+		var throttles []admissionstate.Throttle
+		var caps []int64
+		seen := map[LevelKey]bool{}
+		for _, def := range lines {
+			if !def.Throttle() {
+				continue
+			}
+			k := LevelKey{Throttle: Counter(def.Meter, def.UsagePeriod, c.CustomerID), Capacity: def.Amount}
+			if _, ok := c.Levels[k]; ok || seen[k] {
+				continue
+			}
+			seen[k] = true
+			throttles = append(throttles, k.Throttle)
+			caps = append(caps, k.Capacity)
 		}
-		c.Holds = holds
+		if c.Holds == nil || len(throttles) > 0 {
+			reads, err := c.Admission.Read(ctx, c.Now, []admissionstate.ReadRequest{{
+				Merchant:   c.MerchantID,
+				Customer:   c.CustomerID,
+				Except:     c.holder().except(),
+				SkipHolds:  c.Holds != nil,
+				Throttles:  throttles,
+				Capacities: caps,
+			}})
+			if err != nil {
+				return nil, err
+			}
+			if c.Holds == nil {
+				c.Holds = HoldsByAllowance(reads[0])
+			}
+			if len(throttles) > 0 {
+				merged := make(map[LevelKey]admissionstate.Level, len(c.Levels)+len(throttles))
+				for k, v := range c.Levels {
+					merged[k] = v
+				}
+				for i, th := range throttles {
+					merged[LevelKey{Throttle: th, Capacity: caps[i]}] = reads[0].Levels[i]
+				}
+				c.Levels = merged
+			}
+		}
 	}
 	var stored map[string]Stored
 	if slices.ContainsFunc(lines, Definition.Balanced) {
@@ -549,7 +621,11 @@ func (c Customer) claimLine(ctx context.Context, def Definition) (Line, error) {
 	switch p := def.UsagePeriod; {
 	case p.Rolling():
 		line.WindowStartsAt = ptr(RollingFrom(p.Seconds(), c.Now))
-		line.ResetsAt = h.rollingResetsAt(ctx, claim)
+		if claim.Throttle() {
+			line.ResetsAt = rollingResetFromOldest(s.Oldest, p.Seconds())
+		} else {
+			line.ResetsAt = h.rollingResetsAt(ctx, claim, s)
+		}
 	case p.Rate():
 		line.ResetsAt = RateRefilledAt(line.Used, def.Amount, p.Seconds(), c.Now)
 	case Never(p):

@@ -80,7 +80,7 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 			if sub.CustomerID != customerID {
 				return pgx.ErrNoRows
 			}
-			prior, err := d.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: customerKey})
+			prior, err := d.Gen(ctx).GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: customerKey})
 			if err == nil {
 				if prior.IntentType != subscriptions.TypeManualRebill {
 					return ErrRebillKeyConflict

@@ -142,7 +142,7 @@ type CreditNote struct {
 	OutOfBandAmount        int64                        `json:"out_of_band_amount,string"`
 	RefundPaymentID        *billing.PaymentID           `json:"refund_payment_id,omitempty"`
 	RefundActionID         *billing.ProviderOperationID `json:"refund_action_id,omitempty"`
-	WalletGrantID          *billing.CreditGrantID       `json:"wallet_grant_id,omitempty"`
+	CreditGrantID          *billing.CreditGrantID       `json:"credit_grant_id,omitempty"`
 	Reason                 billing.CreditNoteReason     `json:"reason"`
 	IssuedAt               time.Time                    `json:"issued_at"`
 }

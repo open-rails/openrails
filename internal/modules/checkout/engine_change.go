@@ -381,6 +381,12 @@ func (s *Collector) scheduleEngineChange(ctx context.Context, c *changeTarget) (
 		return nil, err
 	}
 	sub := c.sub
+	// Once the renewal is due no change is scheduled into it; the one already
+	// pending is answered again.
+	scheduled := sub.Pending != nil && sub.Pending.PriceID == next.ID && subscriptions.SameQuantity(sub.Pending.Quantity, quantity)
+	if !scheduled && !sub.CurrentPeriodEndsAt.After(s.now()) {
+		return nil, errTierChangeRenewalDue
+	}
 	err = subscriptions.NewSubscriptionRepo(s.deps.db).ReplaceScheduledChange(ctx, sub.ID, subscriptions.RenewalChange{
 		ExpectedPriceID: sub.PriceID, ExpectedQuantity: subscriptions.CloneQuantity(sub.Quantity), ExpectedPending: sub.Pending,
 		PriceID: next.ID, Quantity: quantity, Staff: c.staff,
@@ -444,7 +450,7 @@ func scheduleRefusal(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, subscriptions.ErrRebillTermsCommitted):
+	case errors.Is(err, subscriptions.ErrRebillTermsCommitted), errors.Is(err, subscriptions.ErrUpgradeRenewalDue):
 		return errTierChangeRenewalDue
 	case errors.Is(err, subscriptions.ErrUpgradeReplacedChanged):
 		return errTierChangeMoved
@@ -515,6 +521,9 @@ func (s *Collector) renewalTarget(ctx context.Context, c *changeTarget) (*models
 func (s *Collector) previewEngineSchedule(ctx context.Context, resp *TierChangePreviewResponse, c *changeTarget) (*TierChangePreviewResponse, error) {
 	if err := s.engineScheduleAdmissible(c); err != nil {
 		return nil, err
+	}
+	if !c.sub.CurrentPeriodEndsAt.After(s.now()) {
+		return nil, errTierChangeRenewalDue
 	}
 	next, product, quantity, err := s.renewalTarget(ctx, c)
 	if err != nil {

@@ -83,6 +83,7 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
 - An engine change charged now that is not sent within 24 hours of its acceptance, or by the end of the period it prorates, expires uncharged.
 - Engine seat decrease, downgrade or staff change: a pending change the
   renewal applies, charging and refunding nothing.
+- An engine pending change, and its preview, is refused with 409 `subscription_change_renewal_due` once the current period has ended: the renewal already due settles on its old terms first, so a change never reprices a period that began before it.
 - Other rails: Stripe and NMI schedules (`tier_change`),
   with no staff upgrade; CCBill and Solana change only by the customer's own step.
 - Seats exist only on fixed-hour engine NMI and Stripe rows; calendar prices

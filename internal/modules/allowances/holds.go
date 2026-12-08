@@ -76,11 +76,19 @@ func Counter(meter string, r catalog.UsagePeriod, customer uuid.UUID) admissions
 	return t
 }
 
+// LevelKey identifies a pre-read throttle level: its counter and capacity.
+type LevelKey struct {
+	Throttle admissionstate.Throttle
+	Capacity int64
+}
+
 // Standing holds the capacity, settled usage and live holds of an allowance window.
+// For a rolling throttle, Oldest is the oldest bucket with usage (nil when none).
 type Standing struct {
 	Capacity int64
 	Settled  int64
 	Held     int64
+	Oldest   *time.Time
 }
 
 // Remaining is Capacity - Settled - Held, saturating.
@@ -104,6 +112,7 @@ type Holder struct {
 	Spend        SpendFunc
 	Admission    *admissionstate.Store
 	Holds        map[string]int64
+	Levels       map[LevelKey]admissionstate.Level
 }
 
 // ResetsAt is when a refused claim's allowance resets.
@@ -150,13 +159,24 @@ func (h Holder) except() uuid.UUID {
 	return *h.ExceptStream
 }
 
-// level is a throttle's level, read from the store.
+// level is a throttle's level, from Levels when already read, else from the store.
 func (h Holder) level(ctx context.Context, c Claim) (admissionstate.Level, error) {
 	if h.Admission == nil {
 		return admissionstate.Level{}, nil
 	}
-	read, err := h.Admission.Read(ctx, h.Now, []admissionstate.ReadRequest{{Merchant: h.MerchantID, Customer: h.CustomerID,
-		Throttles: []admissionstate.Throttle{Counter(c.Meter, c.UsagePeriod, h.CustomerID)}, Capacities: []int64{c.Capacity}}})
+	th := Counter(c.Meter, c.UsagePeriod, h.CustomerID)
+	if h.Levels != nil {
+		if l, ok := h.Levels[LevelKey{Throttle: th, Capacity: c.Capacity}]; ok {
+			return l, nil
+		}
+	}
+	read, err := h.Admission.Read(ctx, h.Now, []admissionstate.ReadRequest{{
+		Merchant:   h.MerchantID,
+		Customer:   h.CustomerID,
+		SkipHolds:  true,
+		Throttles:  []admissionstate.Throttle{th},
+		Capacities: []int64{c.Capacity},
+	}})
 	if err != nil {
 		return admissionstate.Level{}, err
 	}
@@ -177,6 +197,7 @@ func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 		// Its counter counts usage as the event store takes it: nothing is held.
 		l, err := h.level(ctx, c)
 		s.Settled = l.Used
+		s.Oldest = l.Oldest
 		return s, err
 	}
 	w := c.Window
@@ -266,7 +287,7 @@ func (h Holder) resetsAt(ctx context.Context, c Claim, s Standing) *time.Time {
 	case c.UsagePeriod.Rate():
 		return RateRefilledAt(addSat(s.Settled, s.Held), s.Capacity, seconds, h.Now)
 	case c.UsagePeriod.Rolling():
-		if at := h.rollingResetsAt(ctx, c); at != nil {
+		if at := h.rollingResetsAt(ctx, c, s); at != nil {
 			return at
 		}
 		return ptr(c.Window.StartsAt.Add(BucketWidth(seconds) + time.Duration(seconds)*time.Second))
@@ -274,16 +295,26 @@ func (h Holder) resetsAt(ctx context.Context, c Claim, s Standing) *time.Time {
 	return c.Window.EndsAt
 }
 
+func rollingResetFromOldest(oldest *time.Time, seconds int) *time.Time {
+	if oldest == nil {
+		return nil
+	}
+	return ptr(oldest.Add(BucketWidth(seconds) + time.Duration(seconds)*time.Second))
+}
+
 // rollingResetsAt is when a rolling allowance's oldest bucket with usage leaves
 // its window; nil when none has usage.
-func (h Holder) rollingResetsAt(ctx context.Context, c Claim) *time.Time {
+func (h Holder) rollingResetsAt(ctx context.Context, c Claim, s Standing) *time.Time {
 	seconds := c.UsagePeriod.Seconds()
 	if c.Throttle() {
+		if s.Oldest != nil {
+			return rollingResetFromOldest(s.Oldest, seconds)
+		}
 		l, err := h.level(ctx, c)
 		if err != nil || l.Oldest == nil {
 			return nil
 		}
-		return ptr(l.Oldest.Add(BucketWidth(seconds) + time.Duration(seconds)*time.Second))
+		return rollingResetFromOldest(l.Oldest, seconds)
 	}
 	buckets, err := h.spentBuckets(ctx, c, RollingFrom(seconds, h.Now))
 	if err != nil {

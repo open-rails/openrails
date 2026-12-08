@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
@@ -147,9 +148,10 @@ func checkResidualSweepReadiness(ctx context.Context, q *gen.Queries, merchantID
 // (writes == 'full', book armed, replicas agree, and destructive_armed == true)
 // for Phase 3 auto-soft-delete.
 func checkResidualWriteArmed(ctx context.Context, d *db.DB, merchantID uuid.UUID) (bool, string) {
-	if held, enforceArmed := OverwriteHeld(ctx, d, nil, merchantID); held != "" || !enforceArmed {
-		if held != "" {
-			return false, held
+	verdict := destructive.New(d).Check(ctx, merchantID)
+	if !verdict.Allowed || !verdict.EnforceArmed {
+		if verdict.Reason != "" {
+			return false, verdict.Reason
 		}
 		return false, "merchant writes/enforce are not armed"
 	}

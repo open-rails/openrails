@@ -39,31 +39,185 @@ try {
       )
   }
   check(manifest.exports)
-  assert.equal("./admin" in manifest.exports, false, "admin entry moved to @openrails/billing-admin")
-  assert.equal("./admin.css" in manifest.exports, false, "admin.css moved to @openrails/billing-admin")
+  assert.deepEqual(manifest.sideEffects, ["**/*.css"], "sideEffects must stay CSS-only for tree-shaking")
+  assert.equal("./admin" in manifest.exports, true, "./admin subpath export must be present")
+  assert.equal("./admin/styles.css" in manifest.exports, true, "./admin/styles.css subpath export must be present")
+  assert.equal("./admin.css" in manifest.exports, false, "admin styles live at ./admin/styles.css")
   assert.equal(manifest.peerDependencies?.react, ">=18 <20")
   assert.equal(manifest.peerDependencies?.["react-dom"], ">=18 <20")
+  assert.equal(manifest.peerDependencies?.["@tanstack/react-query"], ">=5 <6")
+  assert.equal(
+    manifest.peerDependenciesMeta?.["@tanstack/react-query"]?.optional,
+    true,
+    "@tanstack/react-query must be an optional peer dependency (admin subpath only)"
+  )
   assert.equal("@openrails/auth-ui" in (manifest.peerDependencies ?? {}), false)
-  assert.equal("@tanstack/react-query" in (manifest.peerDependencies ?? {}), false)
-  for (const adminDep of [
-    "@openrails/auth-ui",
-    "@tanstack/react-form",
-    "@tanstack/react-query",
-    "@tanstack/react-table",
-    "lucide-react",
-    "react-grid-layout",
-    "recharts",
-    "sonner",
-  ]) {
-    assert.equal(
-      adminDep in (manifest.dependencies ?? {}),
-      false,
-      `buyer @openrails/billing-ui must not depend on ${adminDep}`
-    )
-  }
+  assert.equal("@openrails/auth-ui" in (manifest.dependencies ?? {}), false)
+  assert.equal("lucide-react" in (manifest.dependencies ?? {}), false)
+
   const stylesCss = fs.readFileSync(path.join(packed, "dist/styles.css"), "utf8")
   assert.ok(stylesCss.includes(".orck"), "buyer stylesheet must be scoped under .orck")
   assert.equal(stylesCss.includes(".orba"), false, "buyer stylesheet must not contain admin .orba rules")
+
+  const adminStylesCss = fs.readFileSync(path.join(packed, "dist/admin-styles.css"), "utf8")
+  assert.ok(adminStylesCss.includes(".orba"), "admin stylesheet must be scoped under .orba")
+  assert.equal(
+    adminStylesCss.includes("orck"),
+    false,
+    "admin stylesheet must not contain buyer .orck / data-orck-theme / --orck- tokens"
+  )
+  assert.ok(
+    adminStylesCss.includes(".orba[data-orba-theme=light]") ||
+      adminStylesCss.includes('.orba[data-orba-theme="light"]'),
+    "admin stylesheet must define light theme tokens on .orba[data-orba-theme=light]"
+  )
+  assert.ok(
+    adminStylesCss.includes(".orba[data-orba-theme=dark]") ||
+      adminStylesCss.includes('.orba[data-orba-theme="dark"]'),
+    "admin stylesheet must define dark theme tokens on .orba[data-orba-theme=dark]"
+  )
+  assert.ok(
+    adminStylesCss.includes("--sidebar:"),
+    "admin stylesheet must include sidebar theme tokens"
+  )
+  assert.ok(
+    adminStylesCss.includes("-webkit-text-security"),
+    "admin stylesheet must include masked secret input styling"
+  )
+  assert.equal(
+    adminStylesCss.includes("orba-tw-orba-"),
+    false,
+    "isolateCss must not double-prefix Tailwind custom properties (e.g. --orba-tw-enter-opacity)"
+  )
+
+  // Verify no emitted dist file references @openrails/auth-ui or @openrails/billing-admin.
+  function listDistFiles(dir, rel = "") {
+    const out = []
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const nextRel = rel ? `${rel}/${entry.name}` : entry.name
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) out.push(...listDistFiles(full, nextRel))
+      else if (entry.name.endsWith(".js") || entry.name.endsWith(".d.ts")) {
+        out.push(nextRel)
+      }
+    }
+    return out
+  }
+  const leakedAliasRe = /["']#(orck|orba)\//
+  for (const file of listDistFiles(path.join(packed, "dist"))) {
+    const content = fs.readFileSync(path.join(packed, "dist", file), "utf8")
+    assert.equal(
+      content.includes("@openrails/auth-ui"),
+      false,
+      `dist/${file} must not reference @openrails/auth-ui`
+    )
+    assert.equal(
+      content.includes("@openrails/billing-admin"),
+      false,
+      `dist/${file} must not reference retired @openrails/billing-admin`
+    )
+    assert.equal(
+      leakedAliasRe.test(content),
+      false,
+      `dist/${file} must not contain unresolved #orck/ or #orba/ alias specifiers`
+    )
+  }
+
+  // Tree-shaking & bundle-isolation proof (1): walk customer dist entry points
+  // and their entire transitive relative import graph, asserting zero admin
+  // dependencies, chunks, symbols, or styles leak into buyer entries.
+  const forbiddenInCustomer = [
+    "recharts",
+    "react-grid-layout",
+    "@tanstack/react-table",
+    "@tanstack/react-form",
+    "@tanstack/react-query",
+    "sonner",
+    "AdminConsole",
+    "BillingAdmin",
+    "AdminShell",
+    ".orba",
+  ]
+  const customerEntryFiles = [
+    "dist/index.js",
+    "dist/client.js",
+    "dist/react.js",
+    "dist/wire.js",
+    ...["en", "de", "es", "ja", "ko", "zh"].map((l) => `dist/locales/${l}.js`),
+  ]
+  const visitedCustomerFiles = new Set()
+  const relativeImportRe = /(?:from|import\s*\(?)\s*["'](\.[^"']+)["']/g
+  function walkCustomerDist(relPath) {
+    if (visitedCustomerFiles.has(relPath)) return
+    visitedCustomerFiles.add(relPath)
+    const full = path.join(packed, relPath)
+    assert.ok(fs.existsSync(full), `missing customer dist file ${relPath}`)
+    const code = fs.readFileSync(full, "utf8")
+    for (const forbidden of forbiddenInCustomer) {
+      assert.equal(
+        code.includes(forbidden),
+        false,
+        `customer dist file ${relPath} must not contain or import ${forbidden}`
+      )
+    }
+    for (const match of code.matchAll(relativeImportRe)) {
+      const spec = match[1]
+      const target = path.posix.normalize(
+        path.posix.join(path.posix.dirname(relPath), spec)
+      )
+      assert.equal(
+        path.posix.basename(target).startsWith("admin"),
+        false,
+        `customer dist file ${relPath} must not import admin chunk ${target}`
+      )
+      if (target.endsWith(".js")) walkCustomerDist(target)
+    }
+  }
+  for (const entry of customerEntryFiles) walkCustomerDist(entry)
+
+  // Tree-shaking & bundle-isolation proof (2): verify consumer fixture bundles
+  // (entry + every emitted chunk) built from @openrails/billing-ui contain zero
+  // admin code, while the admin consumer fixture builds cleanly from
+  // @openrails/billing-ui/admin.
+  for (const fixtureDirRel of [
+    "test-results/critical-app",
+    "test-results/hosted-app",
+    "test-results/invoice-app",
+  ]) {
+    const fixtureDir = path.join(root, fixtureDirRel)
+    const entryPath = path.join(fixtureDir, "app.js")
+    assert.ok(
+      fs.existsSync(entryPath),
+      `missing consumer bundle ${fixtureDirRel}/app.js; run pnpm critical:build first`
+    )
+    const jsFiles = fs
+      .readdirSync(fixtureDir)
+      .filter((name) => name.endsWith(".js"))
+    assert.ok(
+      jsFiles.length > 0,
+      `expected emitted JS files in ${fixtureDirRel}`
+    )
+    for (const jsFile of jsFiles) {
+      const bundleCode = fs.readFileSync(path.join(fixtureDir, jsFile), "utf8")
+      for (const forbidden of forbiddenInCustomer) {
+        assert.equal(
+          bundleCode.includes(forbidden),
+          false,
+          `customer consumer bundle ${fixtureDirRel}/${jsFile} must not bundle ${forbidden}`
+        )
+      }
+    }
+  }
+  const adminFixtureBundle = path.join(root, "test-results/admin-app/app.js")
+  assert.ok(
+    fs.existsSync(adminFixtureBundle),
+    "missing admin consumer bundle test-results/admin-app/app.js; run pnpm critical:build first"
+  )
+  assert.ok(
+    fs.statSync(adminFixtureBundle).size > 0,
+    "admin consumer bundle test-results/admin-app/app.js must be non-empty"
+  )
+
   assert.ok(
     !fs.existsSync(path.join(packed, "critical")),
     "fixture drivers must not enter the published artifact"
@@ -1392,8 +1546,772 @@ try {
     "PricingTable must render standalone outside BillingProvider"
   )
 
+  // Verify packed @openrails/billing-ui/admin exports, SSR, routing, RBAC, and firstArea rules.
+  const admin = await import(
+    pathToFileURL(path.join(packed, "dist/admin.js")).href
+  )
+  for (const name of [
+    "AdminConsole",
+    "AdminShell",
+    "BillingAdmin",
+    "BillingAdminPages",
+    "BillingAdminProvider",
+    "BillingCustomerSummary",
+    "BillingNotifications",
+    "BillingPageSkeleton",
+    "billingConfirmWarnings",
+    "billingNav",
+    "billingPermissionHelp",
+    "loadBillingConfirmWarnings",
+    "useBillingAdminAccess",
+    "useBillingNav",
+    "useHistoryNavigation",
+  ]) {
+    assert.ok(name in admin, `missing export ${name}`)
+  }
+
+  assert.equal(
+    admin.billingConfirmWarnings({ subscriptions: [{ status: "active" }] })
+      .length,
+    1
+  )
+  assert.equal(
+    admin.billingConfirmWarnings({ subscriptions: [{ status: "canceled" }] })
+      .length,
+    0
+  )
+
+  // Verify AdminConsole renders cleanly in SSR without @openrails/auth-ui:
+  // 1) unauthenticated with custom renderSignIn slot
+  // 2) unauthenticated with default fallback
+  // 3) authenticated with preloaded access + custom accounts section
+  const { QueryClient } = await import("@tanstack/react-query")
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { gcTime: 0, retry: false } },
+  })
+  const stubAuth = {
+    authFetch: async () =>
+      new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+  }
+  const stubNav = {
+    pathname: "/admin",
+    search: "",
+    navigate: () => {},
+  }
+
+  const customSignInHtml = renderToStaticMarkup(
+    React.createElement(admin.AdminConsole, {
+      billingBaseUrl: "https://example.test/v1",
+      auth: stubAuth,
+      navigation: stubNav,
+      queryClient,
+      session: { status: "unauthenticated" },
+      renderSignIn: () =>
+        React.createElement("div", null, "Custom Host Sign-In"),
+    })
+  )
+  assert.ok(customSignInHtml.includes("Custom Host Sign-In"))
+
+  const defaultSignInHtml = renderToStaticMarkup(
+    React.createElement(admin.AdminConsole, {
+      billingBaseUrl: "https://example.test/v1",
+      auth: stubAuth,
+      navigation: stubNav,
+      queryClient,
+      session: { status: "unauthenticated" },
+    })
+  )
+  assert.ok(defaultSignInHtml.includes("Sign in required."))
+
+  const accountsHtml = renderToStaticMarkup(
+    React.createElement(admin.AdminConsole, {
+      billingBaseUrl: "https://example.test/v1",
+      auth: stubAuth,
+      navigation: stubNav,
+      queryClient,
+      access: {
+        admin: "read",
+        catalog: "none",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      account: {
+        name: "operator@example.test",
+        onSignOut: () => {},
+      },
+      accounts: {
+        allowed: true,
+        render: ({ billing }) =>
+          React.createElement(
+            "div",
+            null,
+            `Host Accounts (${billing.hasCustomerAccess ? billing.customerHref("cus_1") : "none"})`
+          ),
+      },
+    })
+  )
+  assert.ok(
+    accountsHtml.includes("Host Accounts (/admin/billing/customers/cus_1)")
+  )
+  assert.equal(
+    accountsHtml.includes("data-billing-standalone-nav"),
+    false,
+    "AdminConsole must not render standalone nav chrome"
+  )
+
+  // Verify Ops -> Pending actions nav entry and /ops/pending-actions route + area access gating.
+  const nav = admin.billingNav(
+    {
+      admin: "none",
+      catalog: "none",
+      merchant_config: "read",
+      pending_actions: "read",
+      deployment_incidents: "none",
+      metrics: false,
+    },
+    "/admin/billing"
+  )
+  const opsNav = nav.items.find((item) => item.title === "Ops")
+  assert.ok(opsNav, "Ops nav entry must be present")
+  assert.ok(
+    opsNav.items?.some(
+      (item) =>
+        item.title === "Pending actions" &&
+        item.href === "/admin/billing/ops/pending-actions"
+    ),
+    "Ops nav must expose Pending actions at /ops/pending-actions"
+  )
+  assert.equal(
+    opsNav.items?.some(
+      (item) =>
+        item.title === "Forecast" || item.href === "/admin/billing/ops/forecast"
+    ),
+    false,
+    "Ops nav must no longer label Pending actions as Forecast"
+  )
+
+  const testMerchant = { id: "m_1", name: "Shop", slug: "shop" }
+  const renderConsole = (pathname, access) => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { gcTime: 0, retry: false } },
+    })
+    try {
+      return renderToStaticMarkup(
+        React.createElement(admin.AdminConsole, {
+          billingBaseUrl: "https://example.test/v1",
+          auth: stubAuth,
+          merchant: testMerchant,
+          navigation: { pathname, search: "", navigate: () => {} },
+          queryClient: qc,
+          access: { scope_id: testMerchant.id, ...access },
+          account: { name: "operator@example.test", onSignOut: () => {} },
+        })
+      )
+    } finally {
+      qc.clear()
+    }
+  }
+
+  const missingHtml = renderConsole("/admin/billing/ops/does-not-exist", {
+    admin: "none",
+    catalog: "none",
+    merchant_config: "read",
+    pending_actions: "read",
+    deployment_incidents: "none",
+    metrics: false,
+  })
+  assert.ok(
+    missingHtml.includes("This billing page does not exist."),
+    "unknown /ops route must render not-found message"
+  )
+
+  const legacyForecastHtml = renderConsole("/admin/billing/ops/forecast", {
+    admin: "none",
+    catalog: "none",
+    merchant_config: "read",
+    pending_actions: "read",
+    deployment_incidents: "none",
+    metrics: false,
+  })
+  assert.ok(
+    legacyForecastHtml.includes("This billing page does not exist."),
+    "legacy /ops/forecast route alias must be removed"
+  )
+
+  for (const route of ["/admin/billing/ops/pending-actions"]) {
+    const allowedHtml = renderConsole(route, {
+      admin: "none",
+      catalog: "none",
+      merchant_config: "none",
+      pending_actions: "read",
+      deployment_incidents: "none",
+      metrics: false,
+    })
+    assert.equal(
+      allowedHtml.includes("This billing page does not exist."),
+      false,
+      `${route} must resolve as a valid billing page`
+    )
+    assert.equal(
+      allowedHtml.includes("pending actions"),
+      false,
+      `${route} must be allowed when pending_actions is read`
+    )
+
+    const deniedHtml = renderConsole(route, {
+      admin: "none",
+      catalog: "none",
+      merchant_config: "read",
+      pending_actions: "none",
+      deployment_incidents: "none",
+      metrics: false,
+    })
+    assert.equal(
+      deniedHtml.includes("This billing page does not exist."),
+      false,
+      `${route} must match a route before checking area access`
+    )
+    assert.ok(
+      deniedHtml.includes("pending actions"),
+      `${route} must gate access by pending_actions, not merchant_config`
+    )
+  }
+
+  // Verify Discounts, Credit Notes, and Tax Rates nav entries and route + RBAC gating.
+  const fullNav = admin.billingNav(
+    {
+      admin: "read",
+      catalog: "read",
+      merchant_config: "read",
+      pending_actions: "none",
+      deployment_incidents: "none",
+      metrics: false,
+    },
+    "/admin/billing"
+  )
+  const catalogNav = fullNav.items.find((item) => item.title === "Catalog")
+  assert.ok(
+    catalogNav?.items?.some(
+      (item) =>
+        item.title === "Discounts" &&
+        item.href === "/admin/billing/catalog/discounts"
+    ),
+    "Catalog nav must expose Discounts at /catalog/discounts"
+  )
+  const paymentsNav = fullNav.items.find((item) => item.title === "Payments")
+  const checkoutNav = fullNav.items.find(
+    (item) => item.title === "Checkout sessions"
+  )
+  const invoicesNav = fullNav.items.find((item) => item.title === "Invoices")
+  assert.ok(paymentsNav?.icon, "Payments nav must have an icon")
+  assert.ok(checkoutNav?.icon, "Checkout sessions nav must have an icon")
+  assert.ok(invoicesNav?.icon, "Invoices nav must have an icon")
+  assert.notEqual(
+    paymentsNav.icon,
+    checkoutNav.icon,
+    "Payments and Checkout sessions must use distinct icons"
+  )
+  assert.notEqual(
+    paymentsNav.icon,
+    invoicesNav.icon,
+    "Payments and Invoices must use distinct icons"
+  )
+  assert.notEqual(
+    checkoutNav.icon,
+    invoicesNav.icon,
+    "Checkout sessions and Invoices must use distinct icons"
+  )
+  assert.ok(
+    invoicesNav?.items?.some(
+      (item) =>
+        item.title === "Credit notes" &&
+        item.href === "/admin/billing/invoices/credit-notes"
+    ),
+    "Invoices nav must expose Credit notes at /invoices/credit-notes"
+  )
+  const fullOpsNav = fullNav.items.find((item) => item.title === "Ops")
+  assert.ok(
+    fullOpsNav?.items?.some(
+      (item) =>
+        item.title === "Connections" &&
+        item.href === "/admin/billing/ops/connections"
+    ),
+    "Ops nav must expose Connections at /ops/connections"
+  )
+  assert.equal(
+    fullNav.items.some((item) => item.title === "Provider imports"),
+    false,
+    "Provider imports must be removed from top-level nav now that it is combined into Connections"
+  )
+  assert.equal(
+    fullNav.items.some((item) => item.title === "Data"),
+    false,
+    "Data nav section must remain absent"
+  )
+  assert.deepEqual(
+    fullNav.settings.items,
+    [
+      { title: "General", href: "/admin/billing/settings" },
+      { title: "Payment providers", href: "/admin/billing/settings/psps" },
+      { title: "Tax", href: "/admin/billing/settings/tax" },
+    ],
+    "Settings nav must expose General, Payment providers, and Tax when merchant_config is granted"
+  )
+  const noConfigNav = admin.billingNav(
+    {
+      admin: "read",
+      catalog: "none",
+      merchant_config: "none",
+      pending_actions: "none",
+      deployment_incidents: "none",
+      metrics: false,
+    },
+    "/admin/billing"
+  )
+  assert.equal(
+    noConfigNav.settings.items,
+    undefined,
+    "Settings nav must omit Tax sub-items when merchant_config is none"
+  )
+
+  // Verify AdminConsole omits the Settings sidebar section when merchant_config is none
+  // and no host settingsTabs are provided, and includes it when merchant_config is granted
+  // or host settingsTabs are provided.
+  const supportOnlyConsoleHtml = renderConsole("/admin/billing/customers", {
+    admin: "read",
+    catalog: "none",
+    merchant_config: "none",
+    pending_actions: "none",
+    deployment_incidents: "none",
+    metrics: false,
+  })
+  assert.equal(
+    supportOnlyConsoleHtml.includes('href="/admin/billing/settings"'),
+    false,
+    "AdminConsole must omit Settings nav when merchant_config is none and no host settingsTabs exist"
+  )
+  const configConsoleHtml = renderConsole("/admin/billing/customers", {
+    admin: "read",
+    catalog: "none",
+    merchant_config: "read",
+    pending_actions: "none",
+    deployment_incidents: "none",
+    metrics: false,
+  })
+  assert.ok(
+    configConsoleHtml.includes('href="/admin/billing/settings"'),
+    "AdminConsole must include Settings nav when merchant_config is granted"
+  )
+  const hostTabsQc = new QueryClient({
+    defaultOptions: { queries: { gcTime: 0, retry: false } },
+  })
+  const hostTabsConsoleHtml = renderToStaticMarkup(
+    React.createElement(admin.AdminConsole, {
+      billingBaseUrl: "https://example.test/v1",
+      auth: stubAuth,
+      merchant: testMerchant,
+      navigation: {
+        pathname: "/admin/billing/customers",
+        search: "",
+        navigate: () => {},
+      },
+      queryClient: hostTabsQc,
+      access: {
+        scope_id: testMerchant.id,
+        admin: "read",
+        catalog: "none",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      settingsTabs: [
+        {
+          value: "custom",
+          title: "Custom",
+          element: React.createElement("div"),
+        },
+      ],
+      account: { name: "operator@example.test", onSignOut: () => {} },
+    })
+  )
+  hostTabsQc.clear()
+  assert.ok(
+    hostTabsConsoleHtml.includes('href="/admin/billing/settings"'),
+    "AdminConsole must include Settings nav when host settingsTabs are provided"
+  )
+
+  for (const checkCase of [
+    {
+      route: "/admin/billing/catalog/discounts",
+      allowAccess: {
+        admin: "none",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "the catalog",
+    },
+    {
+      route: "/admin/billing/invoices/credit-notes",
+      allowAccess: {
+        admin: "read",
+        catalog: "none",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "none",
+        catalog: "read",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "customer support",
+    },
+    {
+      route: "/admin/billing/settings/psps",
+      allowAccess: {
+        admin: "none",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "merchant configuration",
+    },
+    {
+      route: "/admin/billing/settings/tax",
+      allowAccess: {
+        admin: "none",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "merchant configuration",
+    },
+    {
+      route: "/admin/billing/ops/connections",
+      allowAccess: {
+        admin: "none",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "merchant configuration",
+    },
+    {
+      route: "/admin/billing/data/provider-imports",
+      allowAccess: {
+        admin: "none",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "merchant configuration",
+    },
+    {
+      route: "/admin/billing/data/provider-imports/imp_1",
+      allowAccess: {
+        admin: "none",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "merchant configuration",
+    },
+    {
+      route: "/admin/billing/data/provider-imports/imp_1/records",
+      allowAccess: {
+        admin: "none",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "merchant configuration",
+    },
+  ]) {
+    const allowedHtml = renderConsole(checkCase.route, checkCase.allowAccess)
+    assert.equal(
+      allowedHtml.includes("This billing page does not exist."),
+      false,
+      `${checkCase.route} must resolve as a valid billing page`
+    )
+    assert.equal(
+      allowedHtml.includes(checkCase.deniedArea),
+      false,
+      `${checkCase.route} must be allowed with its required access`
+    )
+
+    const deniedHtml = renderConsole(checkCase.route, checkCase.denyAccess)
+    assert.equal(
+      deniedHtml.includes("This billing page does not exist."),
+      false,
+      `${checkCase.route} must match a route before checking area access`
+    )
+    assert.ok(
+      deniedHtml.includes(checkCase.deniedArea),
+      `${checkCase.route} must gate access by ${checkCase.deniedArea}`
+    )
+  }
+
+  // Verify standalone BillingAdmin renders built-in navigation bar + incident
+  // bell by default (navigationChrome="bar"), respects navigationChrome="none",
+  // hides the bar when the caller has no billing access, and keeps
+  // BillingAdminPages strictly content-only.
+  const billingNav = {
+    pathname: "/admin/billing/customers",
+    search: "",
+    navigate: () => {},
+  }
+  const fullAccess = {
+    scope_id: "m_1",
+    admin: "update",
+    catalog: "update",
+    merchant_config: "update",
+    pending_actions: "update",
+    deployment_incidents: "none",
+    metrics: true,
+  }
+  const standaloneHtml = renderToStaticMarkup(
+    React.createElement(admin.BillingAdmin, {
+      baseUrl: "https://example.test/v1",
+      auth: stubAuth,
+      basePath: "/admin/billing",
+      navigation: billingNav,
+      merchant: { id: "m_1", slug: "acme" },
+      access: fullAccess,
+      queryClient,
+    })
+  )
+  assert.ok(
+    standaloneHtml.includes("data-billing-standalone-nav"),
+    "standalone BillingAdmin must render built-in navigation bar by default"
+  )
+  assert.ok(
+    standaloneHtml.includes('href="/admin/billing/customers"'),
+    "standalone nav must link to basePath-prefixed sections"
+  )
+  assert.ok(
+    standaloneHtml.includes('href="/admin/billing/settings"'),
+    "standalone nav must include Settings when merchant_config is granted"
+  )
+  assert.equal(
+    standaloneHtml.includes("/admin/billing/admin/billing"),
+    false,
+    "standalone nav must not double-prefix basePath"
+  )
+  assert.ok(
+    standaloneHtml.includes("data-billing-standalone-subnav"),
+    "standalone nav must render active section sub-navigation"
+  )
+  assert.ok(
+    standaloneHtml.includes("Shared cards"),
+    "standalone nav sub-navigation must list active section child items"
+  )
+  assert.ok(
+    standaloneHtml.includes('aria-label="Notifications"'),
+    "standalone nav must mount BillingNotifications when permitted"
+  )
+
+  const chromeNoneHtml = renderToStaticMarkup(
+    React.createElement(admin.BillingAdmin, {
+      baseUrl: "https://example.test/v1",
+      auth: stubAuth,
+      basePath: "/admin/billing",
+      navigation: billingNav,
+      merchant: { id: "m_1", slug: "acme" },
+      access: fullAccess,
+      navigationChrome: "none",
+      queryClient,
+    })
+  )
+  assert.equal(
+    chromeNoneHtml.includes("data-billing-standalone-nav"),
+    false,
+    'BillingAdmin with navigationChrome="none" must suppress standalone nav bar'
+  )
+
+  const noAccessQueryClient = new QueryClient({
+    defaultOptions: { queries: { gcTime: 0, retry: false } },
+  })
+  const noAccessHtml = renderToStaticMarkup(
+    React.createElement(admin.BillingAdmin, {
+      baseUrl: "https://example.test/v1",
+      auth: stubAuth,
+      basePath: "/admin/billing",
+      navigation: billingNav,
+      merchant: { id: "m_1", slug: "acme" },
+      access: {
+        scope_id: "m_1",
+        admin: "none",
+        catalog: "none",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      queryClient: noAccessQueryClient,
+    })
+  )
+  assert.equal(
+    noAccessHtml.includes("data-billing-standalone-nav"),
+    false,
+    "standalone nav must not render when the caller has no billing access"
+  )
+  noAccessQueryClient.clear()
+
+  const pagesOnlyHtml = renderToStaticMarkup(
+    React.createElement(
+      admin.BillingAdminProvider,
+      {
+        baseUrl: "https://example.test/v1",
+        auth: stubAuth,
+        basePath: "/admin/billing",
+        navigation: billingNav,
+        merchant: { id: "m_1", slug: "acme" },
+        access: fullAccess,
+        queryClient,
+      },
+      React.createElement(admin.BillingAdminPages)
+    )
+  )
+  assert.equal(
+    pagesOnlyHtml.includes("data-billing-standalone-nav"),
+    false,
+    "BillingAdminPages must stay content-only without standalone nav chrome"
+  )
+  queryClient.clear()
+
+  // Verify firstArea landing redirect rules without a browser.
+  const { createServer } = await import("vite")
+  const ssr = await createServer({
+    root,
+    configFile: path.join(root, "vite.config.ts"),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  })
+  try {
+    const { firstArea } = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/index.tsx"
+    )
+    const none = {
+      admin: "none",
+      catalog: "none",
+      merchant_config: "none",
+      pending_actions: "none",
+      deployment_incidents: "none",
+      metrics: false,
+    }
+    assert.equal(
+      firstArea({ ...none, pending_actions: "read" }),
+      "/ops/pending-actions",
+      "pending_actions-only read caller must land on /ops/pending-actions"
+    )
+    assert.equal(
+      firstArea({ ...none, pending_actions: "update" }),
+      "/ops/pending-actions",
+      "pending_actions-only update caller must land on /ops/pending-actions"
+    )
+    assert.equal(
+      firstArea({ ...none, merchant_config: "read" }),
+      "/settings",
+      "merchant_config-only caller must land on /settings"
+    )
+    assert.equal(
+      firstArea({ ...none, admin: "read" }),
+      "/customers",
+      "admin caller without metrics must land on /customers"
+    )
+    assert.equal(
+      firstArea({ ...none, catalog: "read" }),
+      "/catalog",
+      "catalog caller without metrics or admin must land on /catalog"
+    )
+  } finally {
+    await ssr.close()
+  }
+
   console.log(
-    "Packed SDK exports, declarations, assets, i18n, CSP nonce, per-resource invalidation, PCI defaults, customer session auth, portal panels, pricing table and client routes passed."
+    "Packed @openrails/billing-ui (buyer + ./admin) exports, declarations, scoped styles, tree-shake isolation, i18n, CSP nonce, PCI defaults, portal panels, AdminConsole SSR, BillingAdmin standalone nav SSR, and firstArea checks passed."
   )
 } finally {
   fs.rmSync(temp, { recursive: true, force: true })

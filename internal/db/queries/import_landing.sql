@@ -266,7 +266,7 @@ WITH b AS (
     FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS b(customer_id uuid, email text, display_name text, user_name text)
 ), taken AS (
     SELECT DISTINCT b.customer_id FROM b
-    JOIN billing.notifier_contacts o ON o.merchant_id = sqlc.arg(merchant_id)::uuid AND lower(o.user_name) = lower(b.user_name)
+    JOIN billing.customer_contacts o ON o.merchant_id = sqlc.arg(merchant_id)::uuid AND lower(o.user_name) = lower(b.user_name)
      AND o.customer_id <> b.customer_id
     WHERE b.user_name IS NOT NULL
 ), w AS (
@@ -274,7 +274,7 @@ WITH b AS (
     FROM b LEFT JOIN taken t ON t.customer_id = b.customer_id
     JOIN billing.customers c ON c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = b.customer_id
 ), kept AS (
-    INSERT INTO billing.notifier_contacts AS n (merchant_id, customer_id, email, display_name, user_name, reported_at)
+    INSERT INTO billing.customer_contacts AS n (merchant_id, customer_id, email, display_name, user_name, reported_at)
     SELECT sqlc.arg(merchant_id)::uuid, w.customer_id, w.email, w.display_name, w.user_name, sqlc.arg(as_of)::timestamptz FROM w
     ON CONFLICT (merchant_id, customer_id) DO UPDATE
     SET email = COALESCE(EXCLUDED.email, n.email), display_name = COALESCE(EXCLUDED.display_name, n.display_name),

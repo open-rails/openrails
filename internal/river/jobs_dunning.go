@@ -237,9 +237,9 @@ func (r *dueRun) merchant(ctx context.Context, mid uuid.UUID) error {
 		readOnly := posture.ReadOnly()
 		materialize := posture.Limited()
 		if readOnly {
-			w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "readonly: "+posture.Reason, slog.LevelWarn, "Readonly: dunning stages due actions parked on hold.controls (zero provider writes, zero local revocations)", "count", len(dueSubscriptions), "reason", posture.Reason)
+			w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "readonly: "+posture.Reason, slog.LevelWarn, "Readonly: dunning holds provider charges on hold.controls (zero provider writes); local endings apply immediately", "count", len(dueSubscriptions), "reason", posture.Reason)
 		} else if materialize {
-			w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "limited: "+posture.Reason, slog.LevelWarn, "Limited: dunning materializes decisions — charge and end actions enqueue parked", "reason", posture.Reason)
+			w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "limited: "+posture.Reason, slog.LevelWarn, "Limited: dunning materializes decisions — provider charges enqueue parked; local endings apply immediately", "reason", posture.Reason)
 		} else {
 			dunningNoted.Clear(dunningKey{merchantID.UUID(), "posture"})
 		}
@@ -526,9 +526,9 @@ type DueStep struct {
 }
 
 // PlanDue decides the pass's step for one due subscription at now, reading
-// through d and writing nothing. Stage-first: DueEnd always stages a local
-// subscription_end action whose runner enforces ReadOnly, Limited and
-// DestructiveArmed.
+// through d and writing nothing. DueEnd runs a local subscription_end action
+// immediately (without waiting on writes=readonly or destructive_armed=false),
+// while any follow-up external provider cancel is gated in billing.actions.
 func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subscription, limited bool, now time.Time) (DueStep, error) {
 	end := func(e subscriptions.DueEnd, dueAt *time.Time) DueStep {
 		step := DueStep{Kind: DueEnd, End: e}
@@ -706,10 +706,10 @@ func (w *DunningWorker) processSubscription(
 	return w.enqueueManualRebill(ctx, logEntry, sub, lifecycle, readOnly, materialize)
 }
 
-// stageSubscriptionEnd stages a local subscription_end action into
-// billing.actions. The action runner enforces ReadOnly, Limited and
-// DestructiveArmed, and re-verifies relevance under the subscription lock
-// right before execution.
+// stageSubscriptionEnd enqueues and executes a local subscription_end action
+// in billing.actions. Local endings execute immediately without waiting on
+// writes=readonly or destructive_armed=false, while CheckRelevance re-verifies
+// relevance and StaleRecord under the subscription lock right before execution.
 func (w *DunningWorker) stageSubscriptionEnd(ctx context.Context, sub *models.Subscription, e subscriptions.DueEnd, dueAt time.Time) (dunningOutcome, error) {
 	endKind, reason := intents.DueEndMeta(e)
 	var periodEnd *time.Time

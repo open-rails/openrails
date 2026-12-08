@@ -19,8 +19,8 @@ import (
 
 // TypeCardSale is the one-time card sale on every rail that charges a card
 // directly (NMI vault or token sale, a custodian proxy's sale, Stripe engine
-// PaymentIntent). Its stored value is a matched spelling: never renamed.
-const TypeCardSale = "nmi_sale"
+// PaymentIntent).
+const TypeCardSale = "card_sale"
 
 // saleRails are the rails whose one-time sale charges a saved PSP card.
 var saleRails = map[string]bool{"nmi": true, "stripe": true}
@@ -215,7 +215,7 @@ func NMISaleOrderReference(id uuid.UUID, runID string) string {
 func invalidInvoiceCustodianAddress(in gen.BillingAction, instrument FrozenInstrument) bool {
 	desc, ok := custodians.DescriptorOf(instrument.Custodian)
 	if !ok || desc.CaptureMode != custodians.CaptureTokenIntent {
-		return in.CustodianID != nil
+		return in.CardVaultID != nil
 	}
-	return in.CustodianID == nil || *in.CustodianID != instrument.CustodianID
+	return in.CardVaultID == nil || *in.CardVaultID != instrument.CustodianID
 }

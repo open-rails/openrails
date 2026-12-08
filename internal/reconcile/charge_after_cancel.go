@@ -3,7 +3,6 @@ package reconcile
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
@@ -31,8 +31,13 @@ import (
 // RaiseRefundAfterCancel raises the recorded charge transactionID, collected
 // on sub after it was canceled for good, as the incident whose refund a
 // person approves (refund_charge); nothing is refunded automatically. A
-// charge not recorded yet, or refunded, raises nothing.
-func RaiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, transactionID string) error {
+// charge not recorded yet, already refunded, or older than the 180-day
+// refundability window relative to now raises nothing.
+func RaiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, transactionID string, now time.Time) error {
+	return raiseRefundAfterCancel(ctx, database, sub, transactionID, now, nil)
+}
+
+func raiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, transactionID string, now time.Time, scheduleActive *bool) error {
 	q := database.Gen(ctx)
 	rail := string(sub.Rail)
 	payment, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: sub.MerchantID, PspID: &sub.PspID,
@@ -41,6 +46,9 @@ func RaiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 		return nil
 	} else if err != nil {
 		return err
+	}
+	if !incidents.WithinRefundWindow(payment.OccurredAt, now) {
+		return nil
 	}
 	// Pending refunds already reserve what remains of the charge.
 	refunded, err := payments.NewPaymentService(database).GetRefundTotalByPaymentID(ctx, payment.ID)
@@ -51,14 +59,42 @@ func RaiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 	if sub.CancelType != nil {
 		cancelType = string(*sub.CancelType)
 	}
-	remote := map[string]any{"transaction_id": transactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
-		"paid_at": payment.OccurredAt.UTC().Format(time.RFC3339)}
-	local := map[string]any{"subscription_id": billing.SubscriptionID(sub.ID).String(), "cancel_type": cancelType,
-		recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(payment.ID), 0, billing.RefundChargedAfterCancel).Map()}
+	canceled := incidents.EffectiveCancelAt(sub.Status == models.StatusCanceled, sub.StartedAt, sub.CanceledAt, sub.EndedAt)
+	remote := map[string]any{
+		"transaction_id": transactionID,
+		"amount":         strconv.FormatInt(payment.Amount, 10),
+		"currency":       payment.Currency,
+		"charged_at":     payment.OccurredAt.UTC().Format(time.RFC3339),
+	}
+	if sub.RailSubscriptionID != "" {
+		remote["rail_subscription_id"] = sub.RailSubscriptionID
+	}
+	local := map[string]any{
+		"customer_id":         billing.CustomerID(sub.CustomerID).String(),
+		"subscription_id":     billing.SubscriptionID(sub.ID).String(),
+		"payment_id":          billing.PaymentID(payment.ID).String(),
+		"cancel_type":         cancelType,
+		recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(payment.ID), 0, billing.RefundChargedAfterCancel).Map(),
+	}
+	if payment.InvoiceID != nil {
+		local["invoice_id"] = billing.InvoiceID(*payment.InvoiceID).String()
+	}
+	if validCanceled := incidents.ValidCanceledAt(sub.StartedAt, sub.CanceledAt); validCanceled != nil {
+		local["canceled_at"] = validCanceled.UTC().Format(time.RFC3339)
+	}
+	if sub.EndedAt != nil {
+		local["ended_at"] = sub.EndedAt.UTC().Format(time.RFC3339)
+	}
+	if scheduleActive == nil && sub.DeletionScheduledAt != nil {
+		active := true
+		scheduleActive = &active
+	}
+	if scheduleActive != nil {
+		local["schedule_active"] = *scheduleActive
+	}
 	f := Finding{Provider: Provider(sub.Rail), PSPID: sub.PspID, Type: FindingChargeAfterCancel, SubjectKey: "payment:" + payment.ID.String(),
 		Severity: SeverityCritical, Status: FindingStatusRequiresReview, RequiresAdmin: true, RemoteEvidence: remote, LocalEvidence: local,
-		RecommendedAction: fmt.Sprintf("the provider charged subscription %s after it was canceled (%s): the cancel stands and the charge grants nothing; refund_charge refunds it in full",
-			billing.SubscriptionID(sub.ID), cancelType)}
+		RecommendedAction: incidents.ChargeAfterCancelAction(payment.Amount, payment.Currency, payment.OccurredAt, canceled, cancelType, scheduleActive)}
 	return raiseFinding(ctx, q, sub.MerchantID, f)
 }
 
@@ -66,22 +102,22 @@ func RaiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 // recorded on sub after it was canceled for good, and makes sure a member's
 // schedule is stopped: for a rail whose charges are recorded by its own
 // bills (Stripe). Idempotent per charge.
-func RaiseRefundsAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, now time.Time) error {
-	if (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) || sub.CanceledAt == nil || sub.CancelType == nil ||
-		!chargedAfterCancel(string(sub.Status), sub.CancelAtPeriodEnd, string(*sub.CancelType), sub.CanceledAt, sub.CanceledAt.Add(time.Microsecond)) {
+func RaiseRefundsAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, now time.Time, scheduleActive *bool) error {
+	canceled := incidents.EffectiveCancelAt(sub.Status == models.StatusCanceled, sub.StartedAt, sub.CanceledAt, sub.EndedAt)
+	if (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) || canceled == nil || sub.CancelType == nil || !finalCancelForRefund(string(*sub.CancelType)) {
 		return nil
 	}
 	rows, err := database.Gen(ctx).ListRecordedSubscriptionCharges(ctx, gen.ListRecordedSubscriptionChargesParams{MerchantID: sub.MerchantID,
-		SubscriptionIds: []uuid.UUID{sub.ID}, Since: *sub.CanceledAt})
+		SubscriptionIds: []uuid.UUID{sub.ID}, Since: *canceled})
 	if err != nil {
 		return err
 	}
 	charged := false
 	for _, r := range rows {
-		if r.Status != "succeeded" || !r.OccurredAt.After(*sub.CanceledAt) {
+		if r.Status != "succeeded" || !r.OccurredAt.After(*canceled) || !incidents.WithinRefundWindow(r.OccurredAt, now) {
 			continue
 		}
-		if err := RaiseRefundAfterCancel(ctx, database, sub, r.TransactionID); err != nil {
+		if err := raiseRefundAfterCancel(ctx, database, sub, r.TransactionID, now, scheduleActive); err != nil {
 			return err
 		}
 		charged = true

@@ -118,7 +118,7 @@ func (s *Service) UpdateSession(ctx context.Context, in UpdateSessionInput) (*Se
 			attemptCtx = tax.WithPrecomputed(attemptCtx, plan.taxPre)
 		}
 		updatedID, outCustomer, err = s.commitSessionUpdate(attemptCtx, mid.UUID(), in, normShipIn, normBillIn, plan, false)
-		if errors.Is(err, shipping.ErrExternalRecalcNeeded) || errors.Is(err, tax.ErrExternalRecalcNeeded) {
+		if errors.Is(err, shipping.ErrExternalRecalcNeeded) || errors.Is(err, tax.ErrExternalRecalcNeeded) || errors.Is(err, discounts.ErrCustomerDiscountRaced) {
 			if attempt == 1 {
 				return nil, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "Checkout pricing inputs changed concurrently; retry the request.")
 			}
@@ -213,6 +213,38 @@ func (s *Service) planSessionUpdate(
 	if err != nil {
 		return sessionUpdatePlan{}, err
 	}
+	freeShippingCoupon, err := sessionHasFreeShippingDiscount(ctx, q, merchantID, row.DiscountID)
+	if err != nil {
+		return sessionUpdatePlan{}, err
+	}
+	autoDiscountChanged := false
+	if in.BindCustomerID != uuid.Nil && row.CustomerID == nil && row.DiscountID == nil {
+		candidates, cerr := sessionDiscountCandidates(ctx, q, merchantID, lines, prodMap)
+		if cerr != nil {
+			return sessionUpdatePlan{}, cerr
+		}
+		applied, derr := discounts.SelectCustomerDiscount(ctx, q, merchantID, custID, models.DerefStr(row.Currency), candidates, now, false)
+		if derr != nil {
+			return sessionUpdatePlan{}, derr
+		}
+		if applied != nil {
+			autoDiscountChanged = true
+			dID := applied.Discount.ID
+			row.DiscountID = &dID
+			if applied.Code != nil {
+				cID := applied.Code.ID
+				row.DiscountCodeID = &cID
+			}
+			amt := applied.Allocation.DiscountAmount
+			row.DiscountAmount = &amt
+			for i := range lines {
+				if i < len(applied.Allocation.LineDiscounts) {
+					lines[i].DiscountAmount = applied.Allocation.LineDiscounts[i]
+				}
+			}
+			freeShippingCoupon = applied.Discount.Kind == string(billing.DiscountKindFreeShipping)
+		}
+	}
 	shipLines, hasShippable := buildSessionShippingLines(lines, prodMap, refs)
 	dest, addressChanged, err := resolveSessionUpdateDestination(ctx, q, merchantID, custID, row, normShipIn, in.ShippingAddressID, hasShippable)
 	if err != nil {
@@ -228,8 +260,8 @@ func (s *Service) planSessionUpdate(
 	if hasShippable {
 		cachedOpts := shipping.ParseStoredOptions(row.ShippingOptions)
 		prevSnap := shipping.ParseStoredSnapshot(row.ShippingOption)
-		quoteFresh := !forceRequote && len(cachedOpts) > 0 && (row.ShippingQuoteExpiresAt == nil || now.Before(*row.ShippingQuoteExpiresAt))
-		selID, selCode := pickTargetSelection(in.ShippingOptionID, in.ShippingOptionCode, prevSnap, addressChanged, forceRequote)
+		quoteFresh := !forceRequote && !autoDiscountChanged && len(cachedOpts) > 0 && (row.ShippingQuoteExpiresAt == nil || now.Before(*row.ShippingQuoteExpiresAt))
+		selID, selCode := pickTargetSelection(in.ShippingOptionID, in.ShippingOptionCode, prevSnap, addressChanged, forceRequote || autoDiscountChanged)
 		if !addressChanged && quoteFresh && dest != nil {
 			selected, err := shipping.SelectFromCachedOptions(cfg.Shipping, cachedOpts, selID, selCode, true)
 			if err != nil {
@@ -240,7 +272,7 @@ func (s *Service) planSessionUpdate(
 				shipAmount = selected.Amount
 			}
 		} else {
-			shipIn := buildSessionShippingInput(merchantID, custID, row, dest, shipLines, cfg.AccountingTimezone, selID, selCode, now, !forceRequote)
+			shipIn := buildSessionShippingInput(merchantID, custID, row, dest, shipLines, cfg.AccountingTimezone, selID, selCode, now, !forceRequote, freeShippingCoupon)
 			shipPre, err := shipping.PrecomputeExternalShipping(ctx, s.deps.db.Log, cfg.Shipping, s.deps.db.ShippingCalculator(), shipIn)
 			if err != nil {
 				return sessionUpdatePlan{}, err
@@ -325,6 +357,7 @@ func (s *Service) commitSessionUpdate(
 		}
 
 		// Bind customer onto pre-login merchant checkout session if requested.
+		boundCustomerNow := false
 		if in.BindCustomerID != uuid.Nil && row.CustomerID == nil {
 			var kind *string
 			var number *int32
@@ -347,6 +380,7 @@ func (s *Service) commitSessionUpdate(
 				return err
 			}
 			row = bound
+			boundCustomerNow = true
 			if err := s.deps.invoices.CheckoutStillBuyable(ctx, q, row, lines, now); err != nil {
 				return err
 			}
@@ -355,6 +389,38 @@ func (s *Service) commitSessionUpdate(
 		prodMap, refs, err := loadSessionLineProducts(ctx, q, merchantID, lines)
 		if err != nil {
 			return err
+		}
+		freeShippingCoupon, err := sessionHasFreeShippingDiscount(ctx, q, merchantID, row.DiscountID)
+		if err != nil {
+			return err
+		}
+		var autoApplied *discounts.Applied
+		if boundCustomerNow && row.DiscountID == nil {
+			candidates, cerr := sessionDiscountCandidates(ctx, q, merchantID, lines, prodMap)
+			if cerr != nil {
+				return cerr
+			}
+			applied, derr := discounts.SelectCustomerDiscount(ctx, q, merchantID, custID, models.DerefStr(row.Currency), candidates, now, true)
+			if derr != nil {
+				return derr
+			}
+			if applied != nil {
+				autoApplied = applied
+				dID := applied.Discount.ID
+				row.DiscountID = &dID
+				if applied.Code != nil {
+					cID := applied.Code.ID
+					row.DiscountCodeID = &cID
+				}
+				amt := applied.Allocation.DiscountAmount
+				row.DiscountAmount = &amt
+				for i := range lines {
+					if i < len(applied.Allocation.LineDiscounts) {
+						lines[i].DiscountAmount = applied.Allocation.LineDiscounts[i]
+					}
+				}
+				freeShippingCoupon = applied.Discount.Kind == string(billing.DiscountKindFreeShipping)
+			}
 		}
 		shipLines, hasShippable := buildSessionShippingLines(lines, prodMap, refs)
 		dest, addressChanged, err := resolveSessionUpdateDestination(ctx, q, merchantID, custID, row, normShipIn, in.ShippingAddressID, hasShippable)
@@ -374,8 +440,8 @@ func (s *Service) commitSessionUpdate(
 		if hasShippable {
 			cachedOpts := shipping.ParseStoredOptions(row.ShippingOptions)
 			prevSnap := shipping.ParseStoredSnapshot(row.ShippingOption)
-			quoteFresh := !forceRequote && len(cachedOpts) > 0 && (row.ShippingQuoteExpiresAt == nil || now.Before(*row.ShippingQuoteExpiresAt))
-			selID, selCode := pickTargetSelection(in.ShippingOptionID, in.ShippingOptionCode, prevSnap, addressChanged, forceRequote)
+			quoteFresh := !forceRequote && autoApplied == nil && len(cachedOpts) > 0 && (row.ShippingQuoteExpiresAt == nil || now.Before(*row.ShippingQuoteExpiresAt)) && shipping.CachedOptionsMatchFreeShipping(cachedOpts, freeShippingCoupon)
+			selID, selCode := pickTargetSelection(in.ShippingOptionID, in.ShippingOptionCode, prevSnap, addressChanged, forceRequote || autoApplied != nil)
 			if !addressChanged && quoteFresh && dest != nil {
 				selected, err := shipping.SelectFromCachedOptions(cfg.Shipping, cachedOpts, selID, selCode, true)
 				if err != nil {
@@ -396,7 +462,7 @@ func (s *Service) commitSessionUpdate(
 					ShippingAmount:   shipAmt,
 				}
 			} else {
-				shipIn := buildSessionShippingInput(merchantID, custID, row, dest, shipLines, cfg.AccountingTimezone, selID, selCode, now, !forceRequote)
+				shipIn := buildSessionShippingInput(merchantID, custID, row, dest, shipLines, cfg.AccountingTimezone, selID, selCode, now, !forceRequote, freeShippingCoupon)
 				shipCalc, err = shipping.CalculateInTx(ctx, q, txDB.Log, cfg.Shipping, shipIn)
 				if err != nil {
 					return err
@@ -472,6 +538,9 @@ func (s *Service) commitSessionUpdate(
 		updated, err := q.UpdateOpenCheckoutSessionShipping(ctx, gen.UpdateOpenCheckoutSessionShippingParams{
 			MerchantID:             merchantID,
 			ID:                     row.ID,
+			DiscountID:             row.DiscountID,
+			DiscountCodeID:         row.DiscountCodeID,
+			DiscountAmount:         discountAmt,
 			ShippingAddress:        shipAddrRaw,
 			BillingAddress:         billAddrRaw,
 			ShippingOptions:        shipOptsRaw,
@@ -495,6 +564,22 @@ func (s *Service) commitSessionUpdate(
 		})
 		if err != nil {
 			return err
+		}
+
+		if autoApplied != nil {
+			for _, line := range lines {
+				if err := q.UpdateCheckoutSessionLineDiscount(ctx, gen.UpdateCheckoutSessionLineDiscountParams{
+					MerchantID:        merchantID,
+					CheckoutSessionID: row.ID,
+					Position:          line.Position,
+					DiscountAmount:    line.DiscountAmount,
+				}); err != nil {
+					return err
+				}
+			}
+			if err := discounts.Reserve(ctx, q, merchantID, row.ID, custID, models.DerefStr(row.Currency), autoApplied, now); err != nil {
+				return err
+			}
 		}
 
 		for _, line := range lines {
@@ -543,6 +628,19 @@ func (s *Service) commitSessionUpdate(
 				TaxabilityReason:  string(tl.TaxabilityReason),
 				ProviderRef:       tl.ProviderRef,
 			}); err != nil {
+				return err
+			}
+		}
+
+		awaitingShipping := updated.CollectShipping && (dest == nil || (hasShippable && shipCalc.Selected == nil))
+		paidNow := updated.CustomerID != nil && !awaitingShipping && (newTotal == 0 || invoices.InMerchantUnit(models.DerefStr(updated.Currency)))
+		if paidNow {
+			if !boundCustomerNow {
+				if err := s.deps.invoices.CheckoutStillBuyable(ctx, q, updated, lines, now); err != nil {
+					return err
+				}
+			}
+			if _, err := s.complete(ctx, txDB, updated, nil, now); err != nil {
 				return err
 			}
 		}
@@ -618,9 +716,14 @@ func (s *Service) UpdateDraftShipping(ctx context.Context, customer uuid.UUID, p
 				if applied, derr := discounts.ValidateAndPrice(ctx, qRead, mid.UUID(), customer, code, quote.Currency, discountCandidates(quote), now, false); derr == nil {
 					quote.ApplyDiscount(applied)
 				}
+			} else if customer != uuid.Nil {
+				if applied, derr := discounts.SelectCustomerDiscount(ctx, qRead, mid.UUID(), customer, quote.Currency, discountCandidates(quote), now, false); derr == nil {
+					quote.ApplyDiscount(applied)
+				}
 			}
 			cachedOpts := shipping.ParseStoredOptions(draftRow.ShippingOptions)
-			quoteFresh := len(cachedOpts) > 0 && (draftRow.ShippingQuoteExpiresAt == nil || now.Before(*draftRow.ShippingQuoteExpiresAt))
+			wantFreeShipping := quote.Discount != nil && quote.Discount.Kind == string(billing.DiscountKindFreeShipping)
+			quoteFresh := len(cachedOpts) > 0 && (draftRow.ShippingQuoteExpiresAt == nil || now.Before(*draftRow.ShippingQuoteExpiresAt)) && shipping.CachedOptionsMatchFreeShipping(cachedOpts, wantFreeShipping)
 			if addressChanged || !quoteFresh {
 				prevSnap := shipping.ParseStoredSnapshot(draftRow.ShippingOption)
 				selID, selCode := pickTargetSelection(p.ShippingOptionID, p.ShippingOptionCode, prevSnap, addressChanged, false)
@@ -684,9 +787,14 @@ func (s *Service) UpdateDraftShipping(ctx context.Context, customer uuid.UUID, p
 					if applied, derr := discounts.ValidateAndPrice(ctx, q, mid.UUID(), customer, code, quote.Currency, discountCandidates(quote), now, false); derr == nil {
 						quote.ApplyDiscount(applied)
 					}
+				} else if customer != uuid.Nil {
+					if applied, derr := discounts.SelectCustomerDiscount(ctx, q, mid.UUID(), customer, quote.Currency, discountCandidates(quote), now, false); derr == nil {
+						quote.ApplyDiscount(applied)
+					}
 				}
 				selID, selCode := pickTargetSelection(p.ShippingOptionID, p.ShippingOptionCode, prevSnap, addressChanged, false)
-				quoteFresh := len(cachedOpts) > 0 && (row.ShippingQuoteExpiresAt == nil || now.Before(*row.ShippingQuoteExpiresAt))
+				wantFreeShipping := quote.Discount != nil && quote.Discount.Kind == string(billing.DiscountKindFreeShipping)
+				quoteFresh := len(cachedOpts) > 0 && (row.ShippingQuoteExpiresAt == nil || now.Before(*row.ShippingQuoteExpiresAt)) && shipping.CachedOptionsMatchFreeShipping(cachedOpts, wantFreeShipping)
 				if !addressChanged && quoteFresh {
 					selected, err := shipping.SelectFromCachedOptions(cfg.Shipping, cachedOpts, selID, selCode, true)
 					if err != nil {
@@ -950,6 +1058,59 @@ func buildSessionShippingLines(lines []gen.BillingCheckoutSessionLine, prodMap m
 	return out, hasShippable
 }
 
+func sessionHasFreeShippingDiscount(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, discountID *uuid.UUID) (bool, error) {
+	if discountID == nil {
+		return false, nil
+	}
+	d, err := q.GetDiscount(ctx, gen.GetDiscountParams{MerchantID: merchantID, ID: *discountID})
+	if db.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return d.Kind == string(billing.DiscountKindFreeShipping), nil
+}
+
+func sessionDiscountCandidates(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, lines []gen.BillingCheckoutSessionLine, prodMap map[uuid.UUID]*models.Product) ([]discounts.PriceCandidate, error) {
+	priceIDs := make([]uuid.UUID, 0, len(lines))
+	for _, l := range lines {
+		priceIDs = append(priceIDs, l.PriceID)
+	}
+	priceRows, err := q.ListPricesWithProductByIDs(ctx, gen.ListPricesWithProductByIDsParams{MerchantID: merchantID, Ids: priceIDs})
+	if err != nil {
+		return nil, err
+	}
+	priceByID := make(map[uuid.UUID]*models.Price, len(priceRows))
+	for _, r := range priceRows {
+		p, perr := models.PriceFromGen(r.BillingPrice)
+		if perr != nil {
+			return nil, perr
+		}
+		priceByID[p.ID] = p
+	}
+	out := make([]discounts.PriceCandidate, len(lines))
+	for i, l := range lines {
+		prod := prodMap[l.ProductID]
+		price := priceByID[l.PriceID]
+		cand := discounts.PriceCandidate{
+			ProductID: l.ProductID,
+			PriceID:   l.PriceID,
+			Amount:    l.Amount,
+			Credit:    len(l.CreditGrant) > 0,
+		}
+		if price != nil {
+			cand.Recurring = price.IsRecurring()
+			cand.ProviderOwned = price.ProviderOwned
+		}
+		if prod != nil {
+			cand.Shippable = prod.ShippingProfile != nil && strings.TrimSpace(*prod.ShippingProfile) != ""
+		}
+		out[i] = cand
+	}
+	return out, nil
+}
+
 func buildSessionShippingInput(
 	merchantID, customerID uuid.UUID,
 	row gen.BillingCheckoutSession,
@@ -958,6 +1119,7 @@ func buildSessionShippingInput(
 	timezone, selectedOptionID, selectedCode string,
 	now time.Time,
 	allowMissing bool,
+	freeShippingCoupon bool,
 ) shipping.Input {
 	var custPtr *uuid.UUID
 	if customerID != uuid.Nil {
@@ -971,6 +1133,7 @@ func buildSessionShippingInput(
 		Destination:           dest,
 		Subtotal:              models.DerefInt64(row.Subtotal),
 		DiscountAmount:        models.DerefInt64(row.DiscountAmount),
+		FreeShippingCoupon:    freeShippingCoupon,
 		SelectedOptionID:      selectedOptionID,
 		SelectedCode:          selectedCode,
 		Lines:                 lines,

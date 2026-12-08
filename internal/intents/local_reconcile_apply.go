@@ -91,10 +91,10 @@ type ReconcileApplyAdapter interface {
 	ExecuteReconcileApply(ctx context.Context, p ReconcileApplyPayload, now time.Time) (applied bool, err error)
 }
 
-// ReconcileApplyHandler executes staged rail='local' reconcile_apply actions.
-// Control gate: Runner holds on ReadOnly / !DestructiveArmed (and Limited for
-// proactive system repairs). CheckRelevance re-reads the locked target row and
-// verifies the divergence still exists; self-cancels (superseded) if already
+// ReconcileApplyHandler executes rail='local' reconcile_apply actions.
+// Local convergence actions do not wait on writes=readonly or
+// destructive_armed=false; CheckRelevance re-reads the locked target row and
+// verifies the divergence still exists, self-canceling (superseded) if already
 // converged or moved.
 type ReconcileApplyHandler struct {
 	DB      *db.DB

@@ -209,6 +209,10 @@ WHERE (c.merchant_id, c.id) IN (
           SELECT 1 FROM billing.discount_redemptions dr
           WHERE dr.merchant_id = pending.merchant_id AND dr.checkout_session_id = pending.id
       )
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = pending.merchant_id AND pa.checkout_session_id = pending.id
+      )
     ORDER BY pending.expired_at
     LIMIT sqlc.arg(row_limit)::int
 );
@@ -324,9 +328,25 @@ SET shipping_address = sqlc.narg(shipping_address)::jsonb,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'draft';
 
+-- name: ClearCheckoutDraftShippingCache :exec
+UPDATE billing.checkout_sessions
+SET shipping_options = NULL,
+    shipping_option = NULL,
+    shipping_quote_id = NULL,
+    shipping_quote_expires_at = NULL,
+    revision = revision + 1,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND status = 'draft'
+  AND (shipping_options IS NOT NULL OR shipping_option IS NOT NULL OR shipping_quote_id IS NOT NULL OR shipping_quote_expires_at IS NOT NULL);
+
 -- name: UpdateOpenCheckoutSessionShipping :one
 UPDATE billing.checkout_sessions
-SET shipping_address = sqlc.narg(shipping_address)::jsonb,
+SET discount_id = sqlc.narg(discount_id)::uuid,
+    discount_code_id = sqlc.narg(discount_code_id)::uuid,
+    discount_amount = sqlc.arg(discount_amount)::bigint,
+    shipping_address = sqlc.narg(shipping_address)::jsonb,
     billing_address = sqlc.narg(billing_address)::jsonb,
     shipping_options = sqlc.narg(shipping_options)::jsonb,
     shipping_option = sqlc.narg(shipping_option)::jsonb,
@@ -350,6 +370,13 @@ SET shipping_address = sqlc.narg(shipping_address)::jsonb,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status = 'open' AND payment_status = 'requires_payment_method'
 RETURNING *;
+
+-- name: UpdateCheckoutSessionLineDiscount :exec
+UPDATE billing.checkout_session_lines
+SET discount_amount = sqlc.arg(discount_amount)::bigint
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
+  AND "position" = sqlc.arg(position)::integer;
 
 -- name: UpdateCheckoutSessionLineTax :exec
 UPDATE billing.checkout_session_lines

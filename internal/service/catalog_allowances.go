@@ -142,6 +142,8 @@ func validateAllowance(d allowances.Definition) error {
 	})
 	period := d.UsagePeriod
 	switch {
+	case !d.Credit() && !d.Restriction() && (period.Rolling() || period.Rate()) && period.Seconds() > catalogwire.MaxRateUsagePeriodSeconds:
+		return apperr.Invalidf("allowance %q: usage_period.interval for a %s allowance on a meter must be at most 7 days", d.Key, period.Kind).WithParam("usage_period")
 	case d.Credit() && (period.Rolling() || period.Rate() || period.BillingPeriod()):
 		return apperr.Invalidf("allowance %q: credit issues once per fixed window (a day, a week, a month): a rolling or rate window, or one that follows the customer's pricing period, is refused", d.Key).WithParam("usage_period")
 	case d.Credit() && (rollover || d.MinRolloverAmount > 0 || slices.ContainsFunc(d.Levels, func(l allowances.Level) bool { return l.MinRolloverAmount != nil && *l.MinRolloverAmount > 0 })):

@@ -817,7 +817,7 @@ func PinIntentAddress(ctx context.Context, intent gen.BillingAction) context.Con
 // guarantees at least one.
 func pinIntentAddress(ctx context.Context, intent gen.BillingAction) context.Context {
 	ctx = db.WithPSPID(ctx, derefUUID(intent.PspID))
-	return db.WithCustodianID(ctx, derefUUID(intent.CustodianID))
+	return db.WithCustodianID(ctx, derefUUID(intent.CardVaultID))
 }
 
 func derefUUID(id *uuid.UUID) uuid.UUID {

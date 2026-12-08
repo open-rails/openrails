@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // KindHoldRecheck rechecks the open holds and orphan causes.
@@ -55,11 +56,18 @@ type HoldRecheckWorker struct {
 func (HoldRecheckWorker) Kind() string { return KindHoldRecheck }
 
 func (w HoldRecheckWorker) Work(ctx context.Context, _ *river.Job[HoldRecheckArgs]) error {
-	resolved, err := w.Truth.Recheck(ctx, w.DB, workerNow(w.Clock))
+	now := workerNow(w.Clock)
+	resolved, err := w.Truth.Recheck(ctx, w.DB, now)
 	if resolved > 0 {
 		w.Log.InfoContext(ctx, "holds cleared by themselves; what waited on them runs", "holds", resolved)
 	}
-	if err = errors.Join(err, blocks.PlaceOrphans(ctx, w.DB)); err != nil {
+	err = errors.Join(
+		err,
+		blocks.PlaceOrphans(ctx, w.DB),
+		observeStillBilling(ctx, w.DB, w.Clock),
+		reconcile.HealStaleIncidents(ctx, w.DB, now),
+	)
+	if err != nil {
 		return fmt.Errorf("hold recheck: %w", err)
 	}
 	return nil

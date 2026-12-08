@@ -34,7 +34,7 @@ func toJSONBC[M ~map[string]V, V any](m M) ([]byte, error) {
 
 // walletTransactionFrom is a customer's view of one wallet movement: its
 // type, its amount signed as the change to the wallet, and the balance after.
-func walletTransactionFrom(reg currency.Registry, r gen.BillingWalletTransaction) (billing.CreditTransaction, error) {
+func walletTransactionFrom(reg currency.Registry, r gen.BillingCreditTransaction) (billing.CreditTransaction, error) {
 	w := moneyutil.Wire{Reg: reg}
 	out := billing.CreditTransaction{
 		ID: billing.CreditTransactionID(r.ID), CustomerID: billing.CustomerID(r.CustomerID), Currency: catalog.Currency(r.Currency),

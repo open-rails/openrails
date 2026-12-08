@@ -12,7 +12,7 @@ import (
 )
 
 const ensurePSPVault = `-- name: EnsurePSPVault :exec
-INSERT INTO billing.custodians (merchant_id, psp_id, kind)
+INSERT INTO billing.card_vaults (merchant_id, psp_id, kind)
 SELECT p.merchant_id, p.id, p.rail FROM billing.psps p
 WHERE p.merchant_id = $1::uuid AND p.id = $2::uuid AND p.rail IN ('nmi', 'stripe')
 ON CONFLICT (merchant_id, psp_id) DO NOTHING
@@ -31,8 +31,8 @@ func (q *Queries) EnsurePSPVault(ctx context.Context, arg EnsurePSPVaultParams) 
 }
 
 const getCustodian = `-- name: GetCustodian :one
-SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
-WHERE custodians.merchant_id = $2::uuid AND id = $1
+SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.card_vaults
+WHERE card_vaults.merchant_id = $2::uuid AND id = $1
 `
 
 type GetCustodianParams struct {
@@ -40,9 +40,9 @@ type GetCustodianParams struct {
 	MerchantID uuid.UUID
 }
 
-func (q *Queries) GetCustodian(ctx context.Context, arg GetCustodianParams) (BillingCustodian, error) {
+func (q *Queries) GetCustodian(ctx context.Context, arg GetCustodianParams) (BillingCardVault, error) {
 	row := q.db.QueryRow(ctx, getCustodian, arg.ID, arg.MerchantID)
-	var i BillingCustodian
+	var i BillingCardVault
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
@@ -58,7 +58,7 @@ func (q *Queries) GetCustodian(ctx context.Context, arg GetCustodianParams) (Bil
 }
 
 const getCustodianByKey = `-- name: GetCustodianByKey :one
-SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
+SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.card_vaults
 WHERE merchant_id = $1::uuid
   AND lower(key) = lower($2::text)
 LIMIT 1
@@ -69,9 +69,9 @@ type GetCustodianByKeyParams struct {
 	Key        string
 }
 
-func (q *Queries) GetCustodianByKey(ctx context.Context, arg GetCustodianByKeyParams) (BillingCustodian, error) {
+func (q *Queries) GetCustodianByKey(ctx context.Context, arg GetCustodianByKeyParams) (BillingCardVault, error) {
 	row := q.db.QueryRow(ctx, getCustodianByKey, arg.MerchantID, arg.Key)
-	var i BillingCustodian
+	var i BillingCardVault
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
@@ -87,26 +87,26 @@ func (q *Queries) GetCustodianByKey(ctx context.Context, arg GetCustodianByKeyPa
 }
 
 const listActiveCardVaultUsage = `-- name: ListActiveCardVaultUsage :many
-SELECT pm.custodian_id,
+SELECT pm.card_vault_id,
        pm.psp_id,
        COUNT(*)::bigint AS payment_methods_count,
        COUNT(DISTINCT pm.customer_id)::bigint AS unique_customers_count
 FROM billing.payment_methods pm
 WHERE pm.merchant_id = $1::uuid
   AND pm.status = 'active'
-GROUP BY pm.custodian_id, pm.psp_id
-ORDER BY pm.custodian_id
+GROUP BY pm.card_vault_id, pm.psp_id
+ORDER BY pm.card_vault_id
 `
 
 type ListActiveCardVaultUsageRow struct {
-	CustodianID          uuid.UUID
+	CardVaultID          uuid.UUID
 	PspID                *uuid.UUID
 	PaymentMethodsCount  int64
 	UniqueCustomersCount int64
 }
 
 // Active vaulted cards and distinct customers per card vault for a merchant.
-// custodian_id names every vault (external, hosted platform, or PSP-bound);
+// card_vault_id names every vault (external, hosted platform, or PSP-bound);
 // psp_id is set for NMI/Stripe PSPs' own built-in vaults and NULL otherwise.
 func (q *Queries) ListActiveCardVaultUsage(ctx context.Context, merchantID uuid.UUID) ([]ListActiveCardVaultUsageRow, error) {
 	rows, err := q.db.Query(ctx, listActiveCardVaultUsage, merchantID)
@@ -118,7 +118,7 @@ func (q *Queries) ListActiveCardVaultUsage(ctx context.Context, merchantID uuid.
 	for rows.Next() {
 		var i ListActiveCardVaultUsageRow
 		if err := rows.Scan(
-			&i.CustodianID,
+			&i.CardVaultID,
 			&i.PspID,
 			&i.PaymentMethodsCount,
 			&i.UniqueCustomersCount,
@@ -134,21 +134,21 @@ func (q *Queries) ListActiveCardVaultUsage(ctx context.Context, merchantID uuid.
 }
 
 const listCustodiansForMerchant = `-- name: ListCustodiansForMerchant :many
-SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
+SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.card_vaults
 WHERE merchant_id = $1::uuid AND psp_id IS NULL
 ORDER BY kind, key, id
 `
 
 // The merchant's neutral vaults, those it declares by key.
-func (q *Queries) ListCustodiansForMerchant(ctx context.Context, merchantID uuid.UUID) ([]BillingCustodian, error) {
+func (q *Queries) ListCustodiansForMerchant(ctx context.Context, merchantID uuid.UUID) ([]BillingCardVault, error) {
 	rows, err := q.db.Query(ctx, listCustodiansForMerchant, merchantID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingCustodian
+	var items []BillingCardVault
 	for rows.Next() {
-		var i BillingCustodian
+		var i BillingCardVault
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
@@ -172,10 +172,10 @@ func (q *Queries) ListCustodiansForMerchant(ctx context.Context, merchantID uuid
 
 const registerCustodian = `-- name: RegisterCustodian :one
 
-INSERT INTO billing.custodians (merchant_id, key, kind, environment, account_id)
+INSERT INTO billing.card_vaults (merchant_id, key, kind, environment, account_id)
 VALUES ($1::uuid, $2::text, lower($3::text), $4::text, $5::text)
-ON CONFLICT (kind, environment, account_id) DO UPDATE SET key = billing.custodians.key
-WHERE billing.custodians.merchant_id = EXCLUDED.merchant_id
+ON CONFLICT (kind, environment, account_id) DO UPDATE SET key = billing.card_vaults.key
+WHERE billing.card_vaults.merchant_id = EXCLUDED.merchant_id
 RETURNING id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at
 `
 
@@ -187,12 +187,12 @@ type RegisterCustodianParams struct {
 	AccountID   string
 }
 
-// billing.custodians: merchant-scoped card vaults. A neutral vault is one
+// billing.card_vaults: merchant-scoped card vaults. A neutral vault is one
 // merchant-owned account with a vault vendor, configured by its custodian
 // document; a PSP's own vault is bound to that PSP.
 // Records a custodian document's identity. An identity another merchant owns
 // answers no row.
-func (q *Queries) RegisterCustodian(ctx context.Context, arg RegisterCustodianParams) (BillingCustodian, error) {
+func (q *Queries) RegisterCustodian(ctx context.Context, arg RegisterCustodianParams) (BillingCardVault, error) {
 	row := q.db.QueryRow(ctx, registerCustodian,
 		arg.MerchantID,
 		arg.Key,
@@ -200,7 +200,7 @@ func (q *Queries) RegisterCustodian(ctx context.Context, arg RegisterCustodianPa
 		arg.Environment,
 		arg.AccountID,
 	)
-	var i BillingCustodian
+	var i BillingCardVault
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
@@ -217,7 +217,7 @@ func (q *Queries) RegisterCustodian(ctx context.Context, arg RegisterCustodianPa
 
 const resolveCustodianOwnerByIdentity = `-- name: ResolveCustodianOwnerByIdentity :one
 SELECT id, merchant_id, key, kind, environment, account_id
-FROM billing.custodians
+FROM billing.card_vaults
 WHERE kind = lower($1::text)
   AND environment = COALESCE($2::text, 'live')
   AND account_id = $3::text

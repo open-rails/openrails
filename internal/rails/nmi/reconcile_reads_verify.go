@@ -3,6 +3,7 @@ package nmi
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -104,12 +105,15 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 		}
 		snap := &reconcile.RemoteSnapshot{Provider: reconcile.ProviderNMI, FetchedAt: now, Transactions: txns,
 			Coverage: reconcile.SnapshotCoverage{SubscriptionsExhaustive: true}, Capabilities: reconcile.Capabilities{Subscriptions: true, Transactions: true}}
-		if rec, ok := records[sub.RailSubscriptionID]; ok {
+		needsV5 := sub.ProviderTerms == nil && sub.PriceID != uuid.Nil && sub.CollectionPolicy != models.CollectionPolicyEngine
+		if rec, ok := records[sub.RailSubscriptionID]; ok && !needsV5 {
 			snap.Subscriptions = []reconcile.RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, rec.NextChargeDate, now)}
 		} else {
-			// Only a deletion tombstone proves NMI ended it; E_NOT_FOUND says
-			// NMI never held it under this key, which proves nothing.
-			live, err := n.client.GetRecurringLiveness(ctx, sub.RailSubscriptionID)
+			// NMI's XML recurring report omits paused_subscription and recurring
+			// terms, and omits deleted schedules without distinguishing deletion
+			// tombstones from E_NOT_FOUND. Read the v5 record when absent from
+			// the report or when a priced schedule still lacks accepted terms.
+			v5Rec, found, err := n.client.GetSubscription(ctx, sub.RailSubscriptionID)
 			switch {
 			case err != nil:
 				read.Err = fmt.Errorf("nmi schedule read: %w", err)
@@ -117,9 +121,11 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 					return out, nil
 				}
 				continue
-			case live.Found:
-				snap.Subscriptions = []reconcile.RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, live.NextChargeDate, now)}
-			case !live.Deleted:
+			case found:
+				terms := nmiTerms(v5Rec, true, now)
+				read.Terms = terms
+				snap.Subscriptions = []reconcile.RemoteSubscription{*terms}
+			case strings.TrimSpace(v5Rec.ID) == "":
 				read.Unheld = true
 				continue
 			}

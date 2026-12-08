@@ -101,7 +101,7 @@ func TestValidateDirectCardSalePayload(t *testing.T) {
 		p.Instrument.Custodian = models.CustodianBasisTheory
 		p.Instrument.CustodianID = uuid.New()
 		act := makeAction(string(models.RailNMI), p)
-		act.CustodianID = &p.Instrument.CustodianID
+		act.CardVaultID = &p.Instrument.CustodianID
 		if _, err := DecodeNMISalePayload(act); err == nil {
 			t.Fatal("expected DirectCard with token vault custodian to be rejected")
 		}

@@ -224,7 +224,7 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCustodianProxyCharge(ctx conte
 	var creds custodians.Credentials
 	verifyStored := false
 	if desc.RequiresBinding {
-		custodianScope, found, err := svc.CustodianScopeByID(ctx, mid, method.CustodianID)
+		custodianScope, found, err := svc.CustodianScopeByID(ctx, mid, method.CardVaultID)
 		if err != nil {
 			return nil, err
 		}
@@ -236,7 +236,7 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCustodianProxyCharge(ctx conte
 			return nil, err
 		}
 	} else {
-		custody, err := svc.CustodianConfig(ctx, mid, method.CustodianID)
+		custody, err := svc.CustodianConfig(ctx, mid, method.CardVaultID)
 		if err != nil {
 			return nil, err
 		}

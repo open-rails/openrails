@@ -122,7 +122,7 @@ func replicasDeclareOneCustodian(t *testing.T) {
 	// A vault of alpha's under the key, naming another tenant: each
 	// registration finds no conflict to update and waits on the key's
 	// unique index.
-	held, release := holdInsert(t, w, "custodians", "merchant_id, key, kind, environment, account_id",
+	held, release := holdInsert(t, w, "card_vaults", "merchant_id, key, kind, environment, account_id",
 		w.alpha.MerchantID().UUID(), "cards", string(vault.Kind), string(vault.Environment), "held")
 	engines := startHeld(t, w, cfg, 3, held, release)
 

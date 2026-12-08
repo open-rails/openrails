@@ -299,7 +299,7 @@ func PaymentMethodFromGen(p gen.BillingPaymentMethod) (*PaymentMethod, error) {
 		UpdatedAt: p.UpdatedAt,
 
 		Custodian:          p.Custodian,
-		CustodianID:        p.CustodianID,
+		CustodianID:        p.CardVaultID,
 		Fingerprint:        DerefStr(p.Fingerprint),
 		NetworkTokenID:     DerefStr(p.NetworkTokenID),
 		NetworkTokenStatus: DerefStr(p.NetworkTokenStatus),
@@ -307,6 +307,8 @@ func PaymentMethodFromGen(p gen.BillingPaymentMethod) (*PaymentMethod, error) {
 		ChargeVia:          p.ChargeVia,
 
 		Status:              p.Status,
+		SyncStatus:          NormalizeSyncStatus(p.SyncStatus),
+		SyncCheckedAt:       p.SyncCheckedAt,
 		ReplacedByID:        p.ReplacedByID,
 		SetupRef:            DerefStr(p.SetupRef),
 		Capture:             p.Capture,

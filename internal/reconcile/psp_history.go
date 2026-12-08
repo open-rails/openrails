@@ -138,13 +138,10 @@ func (v *Verifier) maybeQueueVaultHydration(ctx context.Context, mid billing.Mer
 			MerchantID: mid.UUID(),
 			PspID:      psp,
 		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
 		if err != nil {
 			return err
 		}
-		if state != nil && *state >= jobargs.VaultHydrationQueued {
+		if state != nil && (*state == jobargs.VaultHydrationQueued || *state == jobargs.VaultHydrationDone) {
 			return nil
 		}
 		if err := queuePSPVaultHydration(ctx, txdb, mid.UUID(), psp); err != nil {
@@ -164,7 +161,7 @@ func (v *Verifier) maybeQueueVaultHydration(ctx context.Context, mid billing.Mer
 
 // maybeQueueResidualSweep queues the Phase 3 post-history residual sweep once
 // Phase 2b finishes cleanly (wait == 0 and durable readiness marks hold) and
-// atomically stamps ResidualSweepQueued on the history_rows watermark row.
+// atomically stamps ResidualSweepQueued on billing.psp_sync_state.
 func (v *Verifier) maybeQueueResidualSweep(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, provider Provider, now time.Time, wait time.Duration) error {
 	if wait != 0 {
 		return nil
@@ -186,13 +183,10 @@ func (v *Verifier) maybeQueueResidualSweep(ctx context.Context, mid billing.Merc
 			MerchantID: mid.UUID(),
 			PspID:      psp,
 		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
 		if err != nil {
 			return err
 		}
-		if state != nil && *state >= jobargs.ResidualSweepQueued {
+		if state != nil && (*state == jobargs.ResidualSweepQueued || *state == jobargs.ResidualSweepDone) {
 			return nil
 		}
 		if err := queuePSPResidualSweep(ctx, txdb, mid.UUID(), psp); err != nil {

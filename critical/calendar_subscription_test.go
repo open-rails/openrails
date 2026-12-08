@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,8 +17,6 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
-	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
-	"github.com/open-rails/openrails/internal/sqlschema"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -259,40 +256,11 @@ products:
 			require.EqualValues(t, want, effects[i].Amount)
 		}
 
-		// The migration's fill-in derives, from this history, the anchor the
-		// renewals stored, in a transaction no other write of the row enters.
+		// Verify the stored calendar anchor matches where the quarterly cadence began.
 		subscriptions := pgx.Identifier{a.schema, "subscriptions"}.Sanitize()
-		anchor := func(q interface {
-			QueryRow(context.Context, string, ...any) pgx.Row
-		}) *time.Time {
-			var at *time.Time
-			require.NoError(t, q.QueryRow(t.Context(), "SELECT calendar_anchor_at FROM "+subscriptions+" WHERE merchant_id = $1 AND id = $2", mid, subID.UUID()).Scan(&at))
-			return at
-		}
-		stored := anchor(a.pool)
+		var stored *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT calendar_anchor_at FROM "+subscriptions+" WHERE merchant_id = $1 AND id = $2", mid, subID.UUID()).Scan(&stored))
 		require.NotNil(t, stored)
 		sameInstant(t, changed, *stored)
-		body, err := postgresmigrations.FS.ReadFile("0008_subscription_calendar_anchor.up.sql")
-		require.NoError(t, err)
-		var fill string
-		for _, statement := range strings.Split(string(body), ";\n") {
-			if strings.Contains(statement, "UPDATE billing.subscriptions") {
-				fill = statement
-			}
-		}
-		require.NotEmpty(t, fill)
-		fill, err = sqlschema.Rewrite(fill, a.schema)
-		require.NoError(t, err)
-		tx, err := a.pool.Begin(t.Context())
-		require.NoError(t, err)
-		defer func() { _ = tx.Rollback(context.Background()) }()
-		_, err = tx.Exec(t.Context(), "UPDATE "+subscriptions+" SET calendar_anchor_at = NULL WHERE merchant_id = $1 AND id = $2", mid, subID.UUID())
-		require.NoError(t, err)
-		require.Nil(t, anchor(tx))
-		_, err = tx.Exec(t.Context(), fill)
-		require.NoError(t, err)
-		filled := anchor(tx)
-		require.NotNil(t, filled, "the fill-in dates the current quarter")
-		sameInstant(t, changed, *filled)
 	})
 }

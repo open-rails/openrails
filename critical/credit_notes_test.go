@@ -550,7 +550,7 @@ func TestCreditNotes(t *testing.T) {
 		require.NotNil(t, cnMixed.RefundActionID)
 		require.NotNil(t, cnMixed.RefundStatus)
 		require.Equal(t, billing.PaymentSucceeded, *cnMixed.RefundStatus)
-		require.NotNil(t, cnMixed.WalletGrantID)
+		require.NotNil(t, cnMixed.CreditGrantID)
 
 		// Verify the linked refund payment settled for -$15.00 (reversals carry negative amounts).
 		refundPay, err := a.alphaRemote.Payments().Get(t.Context(), *cnMixed.RefundPaymentID)
@@ -559,15 +559,15 @@ func TestCreditNotes(t *testing.T) {
 		require.Equal(t, decUSD(-15_000_000), refundPay.Amount)
 
 		// Verify the minted wallet grant exists with source='credit_note' and $15.00 USD balance.
-		grant, err := invoke[*billing.CreditGrant](t.Context(), a.alphaRemote, "GetCreditGrant", *cnMixed.WalletGrantID)
+		grant, err := invoke[*billing.CreditGrant](t.Context(), a.alphaRemote, "GetCreditGrant", *cnMixed.CreditGrantID)
 		require.NoError(t, err)
 		require.Equal(t, catalog.Currency("USD"), grant.Currency)
 		require.Equal(t, decUSD(15_000_000), grant.Amount)
 		require.Equal(t, decUSD(15_000_000), grant.RemainingAmount)
 		var grantSource, grantSourceID string
 		err = a.pool.QueryRow(t.Context(),
-			"SELECT source, source_id FROM "+pgx.Identifier{a.schema, "wallet_grants"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
-			a.alpha.MerchantID().UUID(), cnMixed.WalletGrantID.UUID()).Scan(&grantSource, &grantSourceID)
+			"SELECT source, source_id FROM "+pgx.Identifier{a.schema, "credit_grants"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), cnMixed.CreditGrantID.UUID()).Scan(&grantSource, &grantSourceID)
 		require.NoError(t, err)
 		require.Equal(t, "credit_note", grantSource)
 		require.Equal(t, "cn:"+cnMixed.ID.UUID().String(), grantSourceID)

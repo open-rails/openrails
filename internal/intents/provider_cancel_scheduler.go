@@ -228,7 +228,7 @@ func (s *ProviderCancelScheduler) ScheduleNMIDelete(ctx context.Context, userID 
 // NMIDeleteQueued reports whether sub's NMI delete is queued for its current
 // schedule and not withdrawn, whether or not it has run.
 func NMIDeleteQueued(ctx context.Context, d *db.DB, sub *models.Subscription) (bool, error) {
-	in, err := d.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: sub.MerchantID,
+	in, err := d.Gen(ctx).GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{MerchantID: sub.MerchantID,
 		IdempotencyKey: NMIDeleteIdempotencyKey(sub.ID, sub.PspID, sub.RailSubscriptionID)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

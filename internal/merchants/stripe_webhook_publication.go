@@ -20,6 +20,21 @@ type StripeWebhookCredentialState struct {
 	Writable                                             bool
 }
 
+// managedWebhookPublicationKey marks PutPSP writes issued by
+// StripeWebhookPublication so RecordConfigWrite preserves the managed
+// webhook_endpoint_id binding instead of treating the rollover as an
+// operator-supplied secret rotation.
+type managedWebhookPublicationKey struct{}
+
+func withManagedWebhookPublication(ctx context.Context) context.Context {
+	return context.WithValue(ctx, managedWebhookPublicationKey{}, true)
+}
+
+func isManagedWebhookPublication(ctx context.Context) bool {
+	v, _ := ctx.Value(managedWebhookPublicationKey{}).(bool)
+	return v
+}
+
 // StripeWebhookPublication writes a provider-created webhook signing secret
 // into one Stripe PSP's document, at the revision it loaded. Each reconcile
 // pass owns one instance.
@@ -95,7 +110,7 @@ func (p *StripeWebhookPublication) write(ctx context.Context, endpoint string, c
 	}
 	// OpenRails' own reconciliation writes the secret, admitted as such: no
 	// person or credential asked for it.
-	ctx = merchantdocs.WithAutonomousWrites(ctx, "reconciliation")
+	ctx = withManagedWebhookPublication(merchantdocs.WithAutonomousWrites(ctx, "reconciliation"))
 	set, err := s.config.Get(ctx, p.merchant)
 	if err != nil {
 		return err

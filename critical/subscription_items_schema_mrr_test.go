@@ -545,16 +545,22 @@ func testMultiItemMRRQueriesAndGuards(t *testing.T) {
 	periodEnd := t0.AddDate(0, 1, 0)
 	custID := uuid.New()
 
-	// Create an active engine subscription with base ($30) + add-on ($20) = $50/mo.
-	var subID, addonItemID uuid.UUID
+	// Create an active engine subscription with base ($30) + add-on ($20) = $50/mo
+	// on a live PSP (FleetMRRByCurrency counts live PSPs only).
+	var livePSPID, subID, addonItemID uuid.UUID
 	require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx,
+			"INSERT INTO billing.psps (merchant_id, key, rail, environment, account_id) VALUES ($1, 'stripe-live', $2, 'live', 'acct_live_fleet_mrr') RETURNING id",
+			mid, rail).Scan(&livePSPID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, "INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)", mid, custID); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx,
 			"INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, psp_id, started_at, current_period_starts_at, current_period_ends_at, created_at, updated_at)"+
 				" VALUES ($1, $2, $3, $4, 'active', $5, 'engine', true, $6, $7, $7, $8, $7, $7) RETURNING id",
-			mid, custID, baseProdID, basePriceID, rail, pspID, t0, periodEnd).Scan(&subID); err != nil {
+			mid, custID, baseProdID, basePriceID, rail, livePSPID, t0, periodEnd).Scan(&subID); err != nil {
 			return err
 		}
 		q := gen.New(tx)

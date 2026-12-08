@@ -3,12 +3,14 @@ package tax
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
 )
 
 // Owner decision (2026-12-06): Built-in manual tax rates were retired; shipping
@@ -74,4 +76,43 @@ func TestExternalTaxPassesShippingAndInputFingerprintIncludesShipping(t *testing
 	require.Len(t, res.Lines, 2)
 	require.Nil(t, res.Lines[1].LinePosition)
 	require.Equal(t, int64(600_000), res.Lines[1].TaxAmount)
+}
+
+func TestExternalCalculateTimeoutMatchesTaxHTTPDefault(t *testing.T) {
+	require.Equal(t, taxhttp.DefaultTimeout, ExternalCalculateTimeout)
+	require.Equal(t, 10*time.Second, ExternalCalculateTimeout)
+
+	in := Input{
+		MerchantID: uuid.New(),
+		CustomerID: uuid.New(),
+		Currency:   "USD",
+		Address:    &billing.TaxAddress{Country: "US", State: "CA", PostalCode: "94105"},
+		Lines: []LineInput{
+			{Position: 0, ProductID: uuid.New(), ProductKey: "pro", Description: "Pro", Quantity: 1, TaxableAmount: 10_000_000},
+		},
+	}
+	settings := billing.TaxSettings{
+		Mode:            billing.TaxModeExternal,
+		DefaultBehavior: billing.TaxBehaviorExclusive,
+		FallbackOnError: billing.TaxFallbackFailClosed,
+	}
+
+	var gotRemaining time.Duration
+	calc := stubCalculator{calcFn: func(ctx context.Context, _ billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
+		dl, ok := ctx.Deadline()
+		require.True(t, ok, "external tax Calculate must carry a deadline")
+		gotRemaining = time.Until(dl)
+		return billing.TaxCalculationResult{CalculationID: "calc_1", TaxAmount: "0"}, nil
+	}}
+
+	_, err := Calculate(context.Background(), nil, nil, settings, calc, in)
+	require.NoError(t, err)
+	require.Greater(t, gotRemaining, 8*time.Second)
+	require.LessOrEqual(t, gotRemaining, 11*time.Second)
+
+	shortCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err = Calculate(shortCtx, nil, nil, settings, calc, in)
+	require.NoError(t, err)
+	require.LessOrEqual(t, gotRemaining, 2500*time.Millisecond)
 }

@@ -604,6 +604,37 @@ func DismissItem(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID, ke
 	return dismissed, err
 }
 
+// DowngradeBackgroundOrphans reclassifies locked open customer.unlinked
+// orphan.unplaced incidents that hold only kept transaction items (no live
+// subscription, price, event, or placement_error) to low severity and
+// needs_person = false, updating their grouped operator notices.
+func DowngradeBackgroundOrphans(ctx context.Context, q *gen.Queries, merchant uuid.UUID, ids []uuid.UUID) (n int64, err error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	unique := sortedUnique(ids)
+	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
+		if err := q.LockIncidents(ctx, gen.LockIncidentsParams{Ids: unique, MerchantID: scope(merchant)}); err != nil {
+			return fmt.Errorf("lock incidents: %w", err)
+		}
+		rows, err := q.DowngradeBackgroundOrphans(ctx, gen.DowngradeBackgroundOrphansParams{Ids: unique, MerchantID: merchant})
+		if err != nil {
+			return fmt.Errorf("downgrade background orphans: %w", err)
+		}
+		n = int64(len(rows))
+		for _, r := range rows {
+			before := r.BillingIncident
+			before.Severity = r.PreviousSeverity
+			before.NeedsPerson = r.PreviousNeedsPerson
+			if err := changed(ctx, q, before, r.BillingIncident); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return n, err
+}
+
 // Incident states.
 const (
 	StateOpen      = "open"

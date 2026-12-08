@@ -18,7 +18,7 @@ INSERT INTO billing.credit_notes (
     sequence_number, number, currency,
     subtotal, tax_amount, tax_inclusive_amount, total,
     refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount,
-    refund_payment_id, refund_action_id, wallet_grant_id,
+    refund_payment_id, refund_action_id, credit_grant_id,
     reason, memo, idempotency_key, request_digest, issued_at, created_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid, $4::bigint, $5::uuid,
@@ -29,7 +29,7 @@ INSERT INTO billing.credit_notes (
     $20::text, $21::text, $22::text, $23::bytea,
     $24::timestamptz, $25::timestamptz
 )
-RETURNING merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, wallet_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at, tax_inclusive_amount, external_tax_reversal_id
+RETURNING merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, credit_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at, tax_inclusive_amount, external_tax_reversal_id
 `
 
 type CreateCreditNoteParams struct {
@@ -51,7 +51,7 @@ type CreateCreditNoteParams struct {
 	OutOfBandAmount        int64
 	RefundPaymentID        *uuid.UUID
 	RefundActionID         *uuid.UUID
-	WalletGrantID          *uuid.UUID
+	CreditGrantID          *uuid.UUID
 	Reason                 string
 	Memo                   *string
 	IdempotencyKey         string
@@ -80,7 +80,7 @@ func (q *Queries) CreateCreditNote(ctx context.Context, arg CreateCreditNotePara
 		arg.OutOfBandAmount,
 		arg.RefundPaymentID,
 		arg.RefundActionID,
-		arg.WalletGrantID,
+		arg.CreditGrantID,
 		arg.Reason,
 		arg.Memo,
 		arg.IdempotencyKey,
@@ -107,7 +107,7 @@ func (q *Queries) CreateCreditNote(ctx context.Context, arg CreateCreditNotePara
 		&i.OutOfBandAmount,
 		&i.RefundPaymentID,
 		&i.RefundActionID,
-		&i.WalletGrantID,
+		&i.CreditGrantID,
 		&i.Reason,
 		&i.Memo,
 		&i.IdempotencyKey,
@@ -183,7 +183,7 @@ func (q *Queries) CreateCreditNoteLine(ctx context.Context, arg CreateCreditNote
 }
 
 const getCreditNote = `-- name: GetCreditNote :one
-SELECT merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, wallet_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at, tax_inclusive_amount, external_tax_reversal_id FROM billing.credit_notes
+SELECT merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, credit_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at, tax_inclusive_amount, external_tax_reversal_id FROM billing.credit_notes
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -213,7 +213,7 @@ func (q *Queries) GetCreditNote(ctx context.Context, arg GetCreditNoteParams) (B
 		&i.OutOfBandAmount,
 		&i.RefundPaymentID,
 		&i.RefundActionID,
-		&i.WalletGrantID,
+		&i.CreditGrantID,
 		&i.Reason,
 		&i.Memo,
 		&i.IdempotencyKey,
@@ -227,7 +227,7 @@ func (q *Queries) GetCreditNote(ctx context.Context, arg GetCreditNoteParams) (B
 }
 
 const getCreditNoteByIdempotencyKey = `-- name: GetCreditNoteByIdempotencyKey :one
-SELECT merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, wallet_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at, tax_inclusive_amount, external_tax_reversal_id FROM billing.credit_notes
+SELECT merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, credit_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at, tax_inclusive_amount, external_tax_reversal_id FROM billing.credit_notes
 WHERE merchant_id = $1::uuid AND idempotency_key = $2::text
 `
 
@@ -257,7 +257,7 @@ func (q *Queries) GetCreditNoteByIdempotencyKey(ctx context.Context, arg GetCred
 		&i.OutOfBandAmount,
 		&i.RefundPaymentID,
 		&i.RefundActionID,
-		&i.WalletGrantID,
+		&i.CreditGrantID,
 		&i.Reason,
 		&i.Memo,
 		&i.IdempotencyKey,
@@ -371,7 +371,7 @@ func (q *Queries) ListCreditNoteRefundStatuses(ctx context.Context, arg ListCred
 }
 
 const listCreditNotesPage = `-- name: ListCreditNotesPage :many
-SELECT merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, wallet_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at, tax_inclusive_amount, external_tax_reversal_id FROM billing.credit_notes
+SELECT merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, credit_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at, tax_inclusive_amount, external_tax_reversal_id FROM billing.credit_notes
 WHERE merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR invoice_id = $2::uuid)
   AND ($3::uuid IS NULL OR customer_id = $3::uuid)
@@ -424,7 +424,7 @@ func (q *Queries) ListCreditNotesPage(ctx context.Context, arg ListCreditNotesPa
 			&i.OutOfBandAmount,
 			&i.RefundPaymentID,
 			&i.RefundActionID,
-			&i.WalletGrantID,
+			&i.CreditGrantID,
 			&i.Reason,
 			&i.Memo,
 			&i.IdempotencyKey,

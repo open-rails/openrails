@@ -207,8 +207,7 @@ func (v *Verifier) catchUpFetcher(ctx context.Context, mid billing.MerchantID, p
 	coverage := map[Provider]PSPCoverage{
 		provider: v.Builder.RailCoverage(ctx, mid, binding),
 	}
-	held, enforceArmed := OverwriteHeld(ctx, v.DB, v.Builder.Config, mid.UUID())
-	mutations := &LocalMutationPolicy{Insert: true, Overwrite: held == "" && enforceArmed}
+	mutations := &LocalMutationPolicy{Insert: true, Overwrite: true}
 	eng := NewEngine(v.DB, v.Builder.Config, nil, map[Provider]RailFetcher{provider: fetcher}, v.DeferDelete)
 	eng.Now = func() time.Time { return now }
 	eng.Actor = "psp-catch-up"

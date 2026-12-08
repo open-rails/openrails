@@ -29,7 +29,7 @@ import {
   type AdminShellDeploymentScope,
   type AdminShellProps,
   type BillingAdminMerchant,
-} from "@openrails/billing-admin"
+} from "@openrails/billing-ui/admin"
 import type { AuthClient } from "@openrails/auth-ui/client"
 import { useIdentity } from "./lib/identity"
 import { useMerchantDirectory } from "./lib/directory"

@@ -201,6 +201,60 @@ func (q *Queries) ListCauseRecords(ctx context.Context, arg ListCauseRecordsPara
 	return items, nil
 }
 
+const listHighTransactionOnlyUnlinkedOrphans = `-- name: ListHighTransactionOnlyUnlinkedOrphans :many
+SELECT f.id, f.merchant_id::uuid AS merchant_id
+FROM billing.incidents f
+WHERE f.type = 'orphan.unplaced' AND f.state = 'open' AND f.merchant_id IS NOT NULL
+  AND left(f.subject, 18) = 'customer.unlinked:'
+  AND (f.severity <> 'low' OR f.needs_person)
+  AND EXISTS (
+      SELECT 1 FROM billing.incident_items r
+      WHERE r.incident_id = f.id AND r.cleared_at IS NULL
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.incident_items r
+      WHERE r.incident_id = f.id AND r.cleared_at IS NULL
+        AND (COALESCE(r.body->>'orphan', '') <> 'transaction' OR r.body ? 'placement_error')
+  )
+  AND f.id > $1::uuid
+ORDER BY f.id
+LIMIT $2::int
+`
+
+type ListHighTransactionOnlyUnlinkedOrphansParams struct {
+	AfterID  uuid.UUID
+	RowLimit int32
+}
+
+type ListHighTransactionOnlyUnlinkedOrphansRow struct {
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+}
+
+// CROSS-MERCHANT: open customer.unlinked orphan.unplaced incidents still
+// above low severity or needing a person while holding only kept transaction
+// items (no live subscription, price, event, or placement_error), keyset-paged
+// by id.
+func (q *Queries) ListHighTransactionOnlyUnlinkedOrphans(ctx context.Context, arg ListHighTransactionOnlyUnlinkedOrphansParams) ([]ListHighTransactionOnlyUnlinkedOrphansRow, error) {
+	rows, err := q.db.Query(ctx, listHighTransactionOnlyUnlinkedOrphans, arg.AfterID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHighTransactionOnlyUnlinkedOrphansRow
+	for rows.Next() {
+		var i ListHighTransactionOnlyUnlinkedOrphansRow
+		if err := rows.Scan(&i.ID, &i.MerchantID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenCauseIncidents = `-- name: ListOpenCauseIncidents :many
 SELECT id, merchant_id::uuid AS merchant_id, type, subject FROM billing.incidents
 WHERE type = ANY($1::text[]) AND state = 'open' AND merchant_id IS NOT NULL
@@ -275,6 +329,72 @@ func (q *Queries) ListOrphanRecords(ctx context.Context, arg ListOrphanRecordsPa
 		arg.PspID,
 		arg.KeepID,
 	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingIncidentItem
+	for rows.Next() {
+		var i BillingIncidentItem
+		if err := rows.Scan(
+			&i.IncidentID,
+			&i.MerchantID,
+			&i.Type,
+			&i.Key,
+			&i.Body,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
+			&i.Action,
+			&i.ActedBy,
+			&i.ActedAt,
+			&i.IntentIds,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnlinkedNoMoneyTransactionOrphans = `-- name: ListUnlinkedNoMoneyTransactionOrphans :many
+SELECT r.incident_id, r.merchant_id, r.type, r.key, r.body, r.last_seen_at, r.cleared_at, r.dismissed_at, r.dismissed_by, r.action, r.acted_by, r.acted_at, r.intent_ids, r.created_at, r.updated_at
+FROM billing.incident_items r
+JOIN billing.incidents f ON f.id = r.incident_id
+WHERE f.type = 'orphan.unplaced' AND f.state = 'open' AND f.merchant_id IS NOT NULL
+  AND left(f.subject, 18) = 'customer.unlinked:'
+  AND r.cleared_at IS NULL
+  AND r.body->>'orphan' = 'transaction'
+  AND r.body->>'rail' = 'nmi'
+  AND jsonb_typeof(r.body->'transaction'->'Actions') = 'array'
+  AND NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements(r.body->'transaction'->'Actions') a
+      WHERE lower(btrim(a->>'ActionType')) IN ('sale', 'refund', 'credit')
+        AND btrim(a->>'Success') = '1'
+  )
+  AND (r.incident_id, r.key) > ($1::uuid, $2::text)
+ORDER BY r.incident_id, r.key
+LIMIT $3::int
+`
+
+type ListUnlinkedNoMoneyTransactionOrphansParams struct {
+	AfterIncidentID uuid.UUID
+	AfterKey        string
+	RowLimit        int32
+}
+
+// CROSS-MERCHANT: open NMI kept transaction items on open customer.unlinked
+// orphan.unplaced incidents whose stored transaction has no succeeded
+// money-moving action (sale, refund or credit), keyset-paged by
+// (incident_id, key).
+func (q *Queries) ListUnlinkedNoMoneyTransactionOrphans(ctx context.Context, arg ListUnlinkedNoMoneyTransactionOrphansParams) ([]BillingIncidentItem, error) {
+	rows, err := q.db.Query(ctx, listUnlinkedNoMoneyTransactionOrphans, arg.AfterIncidentID, arg.AfterKey, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}

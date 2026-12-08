@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -154,13 +153,6 @@ func (a *StagedApplyAdapter) checkAdoptMethodRelevance(ctx context.Context, p in
 		return nil
 	})
 	return rel, err
-}
-
-func formatOptInt16(v *int16) string {
-	if v == nil {
-		return ""
-	}
-	return strconv.Itoa(int(*v))
 }
 
 func sameStrPtr(a, b *string) bool {
@@ -329,125 +321,4 @@ func (a *StagedApplyAdapter) ExecuteReconcileApply(ctx context.Context, p intent
 	default:
 		return false, fmt.Errorf("reconcile_apply: unknown kind %q", p.Kind)
 	}
-}
-
-// StageDecisionApply stages a held subscription reconcile.Decision as a local
-// reconcile_apply action in billing.actions.
-func StageDecisionApply(ctx context.Context, database *db.DB, sub *models.Subscription, d Decision, now time.Time) error {
-	if database == nil || sub == nil {
-		return nil
-	}
-	raw, err := json.Marshal(d)
-	if err != nil {
-		return fmt.Errorf("stage reconcile decision: %w", err)
-	}
-	subjectKey := "subscription:" + sub.ID.String()
-	digest := intents.ReconcileStateDigest(
-		string(sub.Status),
-		strconv.FormatInt(sub.RowVersion, 10),
-		strconv.Itoa(int(d.Kind)),
-		d.Reason,
-	)
-	subID := sub.ID
-	custID := sub.CustomerID
-	rowVer := sub.RowVersion
-	var pspID *uuid.UUID
-	if sub.PspID != uuid.Nil {
-		id := sub.PspID
-		pspID = &id
-	}
-	reason := d.Reason
-	if reason == "" {
-		reason = "reconcile subscription transition"
-	}
-	_, err = intents.NewStore(database).Enqueue(ctx, intents.EnqueueParams{
-		MerchantID:     sub.MerchantID,
-		Provider:       intents.RailLocal,
-		IntentType:     intents.TypeReconcileApply,
-		SubscriptionID: &subID,
-		CustomerID:     &custID,
-		Payload: intents.ReconcileApplyPayload{
-			Kind:               intents.ReconcileKindApplyDecision,
-			SubjectKey:         subjectKey,
-			StateDigest:        digest,
-			Reason:             reason,
-			SubscriptionID:     &subID,
-			CustomerID:         &custID,
-			PSPID:              pspID,
-			ExpectedStatus:     string(sub.Status),
-			ExpectedRowVersion: &rowVer,
-			ExpectedPeriodEnd:  sub.CurrentPeriodEndsAt,
-			Decision:           raw,
-		},
-		IdempotencyKey: intents.ReconcileApplyKey(intents.ReconcileKindApplyDecision, subjectKey, digest),
-		NextAttemptAt:  now,
-		Origin:         intents.OriginSystem,
-		OriginReason:   reason,
-	})
-	return err
-}
-
-// stagePullOverwrite stages a held pull overwrite finding into billing.actions
-// as a local reconcile_apply action.
-func (e *Engine) stagePullOverwrite(ctx context.Context, f *Finding, now time.Time) error {
-	if e == nil || e.Local == nil || e.Local.DB == nil || f == nil || f.Apply == nil {
-		return nil
-	}
-	switch {
-	case f.Apply.Decide != nil:
-		sub, err := subscriptions.NewSubscriptionRepo(e.Local.DB).GetByID(ctx, f.Apply.Decide.SubscriptionID)
-		if err != nil {
-			if db.IsNotFound(err) {
-				return nil
-			}
-			return err
-		}
-		return StageDecisionApply(ctx, e.Local.DB, sub, f.Apply.Decide.Decision, now)
-
-	case f.Apply.AdoptPaymentMethod != nil:
-		mid, err := merchant.Require(ctx)
-		if err != nil {
-			return err
-		}
-		act := *f.Apply.AdoptPaymentMethod
-		raw, err := json.Marshal(act)
-		if err != nil {
-			return fmt.Errorf("stage adopt payment method: %w", err)
-		}
-		subjectKey := "payment_method:" + act.PaymentMethodID.String()
-		_, last4, month, year := act.Card.Columns()
-		digest := intents.ReconcileStateDigest(models.DerefStr(last4), formatOptInt16(month)+"/"+formatOptInt16(year))
-		pmID := act.PaymentMethodID
-		var custID *uuid.UUID
-		if pm, err := e.Local.DB.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: mid.UUID(), ID: act.PaymentMethodID}); err == nil {
-			id := pm.CustomerID
-			custID = &id
-		}
-		reason := f.RecommendedAction
-		if reason == "" {
-			reason = "adopt provider payment method card details"
-		}
-		_, err = intents.NewStore(e.Local.DB).Enqueue(ctx, intents.EnqueueParams{
-			MerchantID:      mid.UUID(),
-			Provider:        intents.RailLocal,
-			IntentType:      intents.TypeReconcileApply,
-			PaymentMethodID: &pmID,
-			CustomerID:      custID,
-			Payload: intents.ReconcileApplyPayload{
-				Kind:            intents.ReconcileKindAdoptPaymentMethod,
-				SubjectKey:      subjectKey,
-				StateDigest:     digest,
-				Reason:          reason,
-				PaymentMethodID: &pmID,
-				CustomerID:      custID,
-				Adopt:           raw,
-			},
-			IdempotencyKey: intents.ReconcileApplyKey(intents.ReconcileKindAdoptPaymentMethod, subjectKey, digest),
-			NextAttemptAt:  now,
-			Origin:         intents.OriginSystem,
-			OriginReason:   reason,
-		})
-		return err
-	}
-	return nil
 }

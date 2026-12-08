@@ -8,6 +8,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/signals"
 )
 
@@ -85,11 +86,9 @@ func (s *Service) recordPortalFailure(ctx context.Context, clientIP string, p bi
 		return err
 	}
 	if rt.AbuseState != nil {
-		ip := strings.TrimSpace(clientIP)
-		if ip == "" {
-			ip = "unknown"
-		}
-		if count, _ := rt.AbuseState.Count(ctx, "portal-failure:"+mid.String()+":"+ip, 1, time.Minute); count > portalFailureRateLimitPerMinute {
+		ip := iputil.Subscriber(strings.TrimSpace(clientIP))
+		subjectIP := rt.AbuseState.HashAddress(ctx, ip)
+		if count, _ := rt.AbuseState.Count(ctx, "portal-failure:"+mid.String()+":"+subjectIP, 1, time.Minute); count > portalFailureRateLimitPerMinute {
 			return nil
 		}
 	}

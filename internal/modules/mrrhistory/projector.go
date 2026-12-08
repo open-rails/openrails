@@ -34,47 +34,28 @@ type MRRLogRow struct {
 	RiskReason         *string
 }
 
-// CustomerMeta carries the denormalized catalog/subscription attributes
-// attached to persisted movement lines.
+// CustomerMeta carries the subscription attributes attached to persisted
+// movement lines.
 type CustomerMeta struct {
-	SubPSP       map[uuid.UUID]uuid.UUID
-	ProductGroup map[uuid.UUID]string
-	PricePlan    map[uuid.UUID]string
-}
-
-// ItemInterval is one half-open [ValidFrom, ValidTo) interval during which a
-// subscription item contributes positive MRR. ValidTo == nil encodes Postgres
-// 'infinity'::timestamptz.
-type ItemInterval struct {
-	SubscriptionID     uuid.UUID  `json:"subscription_id"`
-	SubscriptionItemID uuid.UUID  `json:"subscription_item_id"`
-	CustomerID         uuid.UUID  `json:"customer_id"`
-	ValidFrom          time.Time  `json:"valid_from"`
-	ValidTo            *time.Time `json:"valid_to"`
-	Currency           string     `json:"currency"`
-	ProductID          uuid.UUID  `json:"product_id"`
-	PriceID            uuid.UUID  `json:"price_id"`
-	MRR                int64      `json:"mrr"`
-	RiskReason         *string    `json:"risk_reason"`
+	SubPSP map[uuid.UUID]uuid.UUID
 }
 
 // Movement is one customer-level MRR movement matching mrrhistory.Derived's mrr_mv.
 type Movement struct {
-	ID                uuid.UUID  `json:"id"`
-	CustomerID        uuid.UUID  `json:"customer_id"`
-	Currency          string     `json:"currency"`
-	OccurredAt        time.Time  `json:"occurred_at"`
-	Delta             int64      `json:"delta"`
-	MRRBefore         int64      `json:"mrr_before"`
-	MRRAfter          int64      `json:"mrr_after"`
-	LogoDelta         int32      `json:"logo_delta"`
-	CustomerLogoDelta int32      `json:"customer_logo_delta"`
-	CohortAt          time.Time  `json:"cohort_at"`
-	RunStartedAt      *time.Time `json:"run_started_at"`
-	Cause             string     `json:"cause"`
-	Kind              string     `json:"kind"`
-	Voluntary         *bool      `json:"voluntary"`
-	Scheduled         bool       `json:"scheduled"`
+	ID                uuid.UUID `json:"id"`
+	CustomerID        uuid.UUID `json:"customer_id"`
+	Currency          string    `json:"currency"`
+	OccurredAt        time.Time `json:"occurred_at"`
+	Delta             int64     `json:"delta"`
+	MRRBefore         int64     `json:"mrr_before"`
+	MRRAfter          int64     `json:"mrr_after"`
+	LogoDelta         int32     `json:"logo_delta"`
+	CustomerLogoDelta int32     `json:"customer_logo_delta"`
+	CohortAt          time.Time `json:"cohort_at"`
+	Cause             string    `json:"cause"`
+	Kind              string    `json:"kind"`
+	Voluntary         *bool     `json:"voluntary"`
+	Scheduled         bool      `json:"scheduled"`
 }
 
 // MovementLine is one subscription-item MRR movement line matching mrrhistory.Derived's mrr_ln.
@@ -87,15 +68,12 @@ type MovementLine struct {
 	PSPID              uuid.UUID  `json:"psp_id"`
 	Currency           string     `json:"currency"`
 	ProductID          uuid.UUID  `json:"product_id"`
-	ProductGroup       string     `json:"product_group"`
 	PriceID            uuid.UUID  `json:"price_id"`
-	PlanKey            string     `json:"plan_key"`
 	OccurredAt         time.Time  `json:"occurred_at"`
 	MRRBefore          int64      `json:"mrr_before"`
 	MRRAfter           int64      `json:"mrr_after"`
 	Delta              int64      `json:"delta"`
 	SubscriberDelta    int32      `json:"subscriber_delta"`
-	SubRunStartedAt    *time.Time `json:"sub_run_started_at"`
 	Cause              string     `json:"cause"`
 	Imported           bool       `json:"imported"`
 	Returned           bool       `json:"returned"`
@@ -120,28 +98,11 @@ type CancelEpisode struct {
 	reversedChange *uuid.UUID
 }
 
-// RiskCase is one subscription at-risk episode matching mrrhistory.Derived's mrr_cs.
-type RiskCase struct {
-	SubscriptionID uuid.UUID  `json:"subscription_id"`
-	CustomerID     uuid.UUID  `json:"customer_id"`
-	Currency       string     `json:"currency"`
-	CaseNo         int32      `json:"case_no"`
-	OpenedAt       time.Time  `json:"opened_at"`
-	EntryReason    *string    `json:"entry_reason"`
-	ClosedAt       *time.Time `json:"closed_at"`
-	Outcome        *string    `json:"outcome"`
-	MRRAtExit      *int64     `json:"mrr_at_exit"`
-	Voluntary      *bool      `json:"voluntary"`
-	ProductID      *uuid.UUID `json:"product_id"`
-}
-
 // ProjectedCustomer is the complete deterministic Layer-2 projection of one customer.
 type ProjectedCustomer struct {
-	Intervals      []ItemInterval
 	Movements      []Movement
 	MovementLines  []MovementLine
 	CancelEpisodes []CancelEpisode
-	RiskCases      []RiskCase
 }
 
 type optUUID struct {
@@ -204,7 +165,7 @@ type rawEvent struct {
 	at         time.Time
 	ord        int
 	id         uuid.UUID
-	ty         string // "level", "end", "resume", "risk"
+	ty         string // "level", "end", "resume"
 	currency   string
 	productID  uuid.UUID
 	priceID    uuid.UUID
@@ -215,8 +176,6 @@ type rawEvent struct {
 	imported   bool
 	returned   bool
 	c          int
-	riskReason *string
-	riskBefore *string
 }
 
 type lxRow struct {
@@ -237,8 +196,6 @@ type lxRow struct {
 	priceID     uuid.UUID
 	mrrBefore   int64
 	mrrAfter    int64
-	riskAfter   *string
-	riskBefore  *string
 }
 
 // ProjectCustomer deterministically projects all Layer-2 derived MRR relations
@@ -254,7 +211,6 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 	seenItem := map[itemKey]bool{}
 	levelByItem := map[itemKey][]MRRLogRow{}
 	cancelBySub := map[uuid.UUID][]MRRLogRow{}
-	riskBySub := map[uuid.UUID][]MRRLogRow{}
 	customerID := logs[0].CustomerID
 
 	for i := range logs {
@@ -281,8 +237,6 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 			levelByItem[k] = append(levelByItem[k], r)
 		case "cancel":
 			cancelBySub[r.SubscriptionID] = append(cancelBySub[r.SubscriptionID], r)
-		case "risk":
-			riskBySub[r.SubscriptionID] = append(riskBySub[r.SubscriptionID], r)
 		}
 	}
 
@@ -373,31 +327,8 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 		}
 	}
 
-	// Step 3: Prepare per-subscription risk rows with lag(risk_reason).
-	type riskEv struct {
-		row        MRRLogRow
-		riskBefore *string
-	}
-	riskEvBySub := map[uuid.UUID][]riskEv{}
-	for subID, rows := range riskBySub {
-		if len(subItems[subID]) == 0 {
-			continue
-		}
-		slices.SortFunc(rows, func(a, b MRRLogRow) int {
-			return cmp.Or(compareTime(a.OccurredAt, b.OccurredAt), compareUUID(a.ID, b.ID))
-		})
-		out := make([]riskEv, len(rows))
-		var prev *string
-		for i, r := range rows {
-			out[i] = riskEv{row: r, riskBefore: prev}
-			prev = r.RiskReason
-		}
-		riskEvBySub[subID] = out
-	}
-
-	// Step 4: mrr_ev -> mrr_s1 -> mrr_st -> mrr_lx + mrr_item_intervals.
+	// Step 3: mrr_ev -> mrr_s1 -> mrr_st -> mrr_lx.
 	var allLX []lxRow
-	var intervals []ItemInterval
 
 	itemKeys := make([]itemKey, 0, len(seenItem))
 	for k := range seenItem {
@@ -469,22 +400,6 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 				})
 			}
 		}
-		for _, rk := range riskEvBySub[ik.subID] {
-			ch := rk.row.ChangeID
-			evs = append(evs, rawEvent{
-				subID:      ik.subID,
-				itemID:     ik.itemID,
-				customerID: rk.row.CustomerID,
-				at:         rk.row.OccurredAt,
-				ord:        3,
-				id:         rk.row.ID,
-				ty:         "risk",
-				changeKey:  optUUID{valid: true, id: ch},
-				c:          0,
-				riskReason: rk.row.RiskReason,
-				riskBefore: rk.riskBefore,
-			})
-		}
 
 		slices.SortFunc(evs, func(a, b rawEvent) int {
 			return cmp.Or(compareTime(a.at, b.at), cmp.Compare(a.ord, b.ord), compareUUID(a.id, b.id))
@@ -495,16 +410,12 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 		var lCur string
 		var lProd, lPrice uuid.UUID
 		var lMRR int64
-		var rRisk *string
 
 		itemLX := make([]lxRow, 0, len(evs))
 		for _, s := range evs {
 			if s.ty == "level" {
 				hasLevel = true
 				lCur, lProd, lPrice, lMRR = s.currency, s.productID, s.priceID, s.mrr
-			}
-			if s.ty == "risk" {
-				rRisk = s.riskReason
 			}
 			endedBefore := ended
 			ended += s.c
@@ -521,7 +432,6 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 				changeKey:  s.changeKey,
 				imported:   s.imported,
 				returned:   s.returned,
-				riskAfter:  rRisk,
 			}
 			if s.ty == "level" {
 				lx.hasCurrency = true
@@ -544,84 +454,23 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 			} else {
 				lx.mrrAfter = lMRR
 			}
-			if s.ty == "risk" {
-				lx.riskBefore = s.riskBefore
-			} else {
-				lx.riskBefore = rRisk
-			}
 			itemLX = append(itemLX, lx)
 		}
 		allLX = append(allLX, itemLX...)
-
-		// Build non-overlapping [valid_from, valid_to) intervals with mrr > 0 for this item.
-		var cur *ItemInterval
-		for i := 0; i < len(itemLX); {
-			t := itemLX[i].occurredAt
-			j := i + 1
-			for j < len(itemLX) && itemLX[j].occurredAt.Equal(t) {
-				j++
-			}
-			last := itemLX[j-1]
-			if cur != nil {
-				if last.hasCurrency && last.mrrAfter > 0 &&
-					cur.Currency == last.currency &&
-					cur.ProductID == last.productID &&
-					cur.PriceID == last.priceID &&
-					cur.MRR == last.mrrAfter &&
-					sameString(cur.RiskReason, last.riskAfter) {
-					// Unchanged live state at t; keep current interval open.
-				} else {
-					vt := t
-					cur.ValidTo = &vt
-					intervals = append(intervals, *cur)
-					cur = nil
-					if last.hasCurrency && last.mrrAfter > 0 {
-						cur = &ItemInterval{
-							SubscriptionID:     ik.subID,
-							SubscriptionItemID: ik.itemID,
-							CustomerID:         last.customerID,
-							ValidFrom:          t,
-							Currency:           last.currency,
-							ProductID:          last.productID,
-							PriceID:            last.priceID,
-							MRR:                last.mrrAfter,
-							RiskReason:         last.riskAfter,
-						}
-					}
-				}
-			} else if last.hasCurrency && last.mrrAfter > 0 {
-				cur = &ItemInterval{
-					SubscriptionID:     ik.subID,
-					SubscriptionItemID: ik.itemID,
-					CustomerID:         last.customerID,
-					ValidFrom:          t,
-					Currency:           last.currency,
-					ProductID:          last.productID,
-					PriceID:            last.priceID,
-					MRR:                last.mrrAfter,
-					RiskReason:         last.riskAfter,
-				}
-			}
-			i = j
-		}
-		if cur != nil {
-			intervals = append(intervals, *cur)
-		}
 	}
 
-	// Step 5: mrr_lk -> mrr_ls -> mrr_ln.
+	// Step 4: mrr_lk -> mrr_ls -> mrr_ln.
 	type lkRow struct {
 		lx          lxRow
 		movementKey optUUID
 		subMRRPre   int64
 		subDelta    int32
-		subRunStart *time.Time
 		returned    bool
 		movementID  *uuid.UUID
 	}
 	var lkRows []lkRow
 	for _, x := range allLX {
-		if x.ty == "risk" || x.mrrBefore == x.mrrAfter {
+		if x.mrrBefore == x.mrrAfter {
 			continue
 		}
 		lkRows = append(lkRows, lkRow{lx: x})
@@ -682,17 +531,11 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 			return cmp.Or(compareTime(a.occurredAt, b.occurredAt), cmp.Compare(a.ord, b.ord), compareUUID(a.id, b.id), compareUUID(a.itemID, b.itemID))
 		})
 		var running int64
-		var runStart *time.Time
 		for _, idx := range idxs {
 			delta := lkRows[idx].lx.mrrAfter - lkRows[idx].lx.mrrBefore
 			lkRows[idx].subMRRPre = running
 			subDelta := boolInt32(running+delta > 0) - boolInt32(running > 0)
 			lkRows[idx].subDelta = subDelta
-			if subDelta == 1 {
-				t := lkRows[idx].lx.occurredAt
-				runStart = &t
-			}
-			lkRows[idx].subRunStart = runStart
 			lkRows[idx].returned = lkRows[idx].lx.returned && running == 0
 			running += delta
 		}
@@ -731,10 +574,6 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 	lines := make([]MovementLine, 0, len(lkRows))
 	for i := range lkRows {
 		r := &lkRows[i]
-		pg := meta.ProductGroup[r.lx.productID]
-		if pg == "" {
-			pg = "prod_" + r.lx.productID.String()
-		}
 		lines = append(lines, MovementLine{
 			ID:                 r.lx.id,
 			MovementID:         r.movementID,
@@ -744,15 +583,12 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 			PSPID:              meta.SubPSP[r.lx.subID],
 			Currency:           r.lx.currency,
 			ProductID:          r.lx.productID,
-			ProductGroup:       pg,
 			PriceID:            r.lx.priceID,
-			PlanKey:            meta.PricePlan[r.lx.priceID],
 			OccurredAt:         r.lx.occurredAt,
 			MRRBefore:          r.lx.mrrBefore,
 			MRRAfter:           r.lx.mrrAfter,
 			Delta:              r.lx.mrrAfter - r.lx.mrrBefore,
 			SubscriberDelta:    r.subDelta,
-			SubRunStartedAt:    r.subRunStart,
 			Cause:              r.lx.cause,
 			Imported:           r.lx.imported,
 			Returned:           r.returned,
@@ -823,18 +659,12 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 		})
 		cohortAt := grp[0].mov.OccurredAt
 		var running int64
-		var runStart *time.Time
 		for i, mw := range grp {
 			mw.earlier = i
 			mw.mov.CohortAt = cohortAt
 			mw.mov.MRRBefore = running
 			mw.mov.MRRAfter = running + mw.mov.Delta
 			mw.mov.LogoDelta = boolInt32(mw.mov.MRRAfter > 0) - boolInt32(mw.mov.MRRBefore > 0)
-			if mw.mov.LogoDelta == 1 {
-				t := mw.mov.OccurredAt
-				runStart = &t
-			}
-			mw.mov.RunStartedAt = runStart
 			running = mw.mov.MRRAfter
 			allMovs = append(allMovs, mw)
 		}
@@ -877,15 +707,10 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 		movements = append(movements, mw.mov)
 	}
 
-	// Step 7: mrr_ri -> mrr_cs (risk cases).
-	riskCases := projectRiskCases(allLX, customerID)
-
 	return ProjectedCustomer{
-		Intervals:      intervals,
 		Movements:      movements,
 		MovementLines:  lines,
 		CancelEpisodes: episodes,
-		RiskCases:      riskCases,
 	}
 }
 
@@ -905,210 +730,4 @@ func compareCausePriority(a, b MovementLine) int {
 		return cmp.Compare(ba, aa) // DESC
 	}
 	return cmp.Or(compareUUID(a.SubscriptionID, b.SubscriptionID), compareUUID(a.SubscriptionItemID, b.SubscriptionItemID))
-}
-
-func projectRiskCases(allLX []lxRow, customerID uuid.UUID) []RiskCase {
-	type riKey struct {
-		subID    uuid.UUID
-		currency string
-		atMicro  int64
-	}
-	grouped := map[riKey][]lxRow{}
-	for _, x := range allLX {
-		if !x.hasCurrency {
-			continue
-		}
-		k := riKey{subID: x.subID, currency: x.currency, atMicro: x.occurredAt.UnixMicro()}
-		grouped[k] = append(grouped[k], x)
-	}
-	if len(grouped) == 0 {
-		return nil
-	}
-
-	type riRow struct {
-		subID            uuid.UUID
-		currency         string
-		at               time.Time
-		riskDelta        int64
-		mrrDelta         int64
-		reason           *string
-		productID        uuid.UUID
-		superseded       bool
-		voluntary        bool
-		enteredElsewhere int
-		riskAfter        int64
-		mrrAfter         int64
-	}
-
-	type subAtKey struct {
-		subID   uuid.UUID
-		atMicro int64
-	}
-	posCountBySubAt := map[subAtKey]int{}
-	riBySubCur := map[struct {
-		subID    uuid.UUID
-		currency string
-	}][]*riRow{}
-
-	for k, rows := range grouped {
-		var riskDelta, mrrDelta int64
-		var superseded, voluntary bool
-		var bestReasonRow *lxRow
-		bestProdRow := rows[0]
-
-		for i := range rows {
-			x := &rows[i]
-			var ra, rb int64
-			if x.riskAfter != nil {
-				ra = x.mrrAfter
-			}
-			if x.riskBefore != nil {
-				rb = x.mrrBefore
-			}
-			riskDelta += ra - rb
-			mrrDelta += x.mrrAfter - x.mrrBefore
-			if x.cause == CausePrune || x.cause == CauseUpgrade {
-				superseded = true
-			}
-			if x.cause == CauseCanceled || x.cause == CauseMerchantCanceled {
-				voluntary = true
-			}
-			if x.riskAfter != nil {
-				if bestReasonRow == nil || cmp.Or(cmp.Compare(x.ord, bestReasonRow.ord), compareUUID(x.id, bestReasonRow.id)) < 0 {
-					bestReasonRow = x
-				}
-			}
-			// ORDER BY x.ord DESC, x.id DESC, x.subscription_item_id ASC
-			if cmp.Or(cmp.Compare(bestProdRow.ord, x.ord), compareUUID(bestProdRow.id, x.id), compareUUID(x.itemID, bestProdRow.itemID)) < 0 {
-				bestProdRow = *x
-			}
-		}
-		var reason *string
-		if bestReasonRow != nil {
-			reason = bestReasonRow.riskAfter
-		}
-		r := &riRow{
-			subID:      k.subID,
-			currency:   k.currency,
-			at:         rows[0].occurredAt,
-			riskDelta:  riskDelta,
-			mrrDelta:   mrrDelta,
-			reason:     reason,
-			productID:  bestProdRow.productID,
-			superseded: superseded,
-			voluntary:  voluntary,
-		}
-		if mrrDelta > 0 {
-			posCountBySubAt[subAtKey{subID: k.subID, atMicro: k.atMicro}]++
-		}
-		scKey := struct {
-			subID    uuid.UUID
-			currency string
-		}{subID: k.subID, currency: k.currency}
-		riBySubCur[scKey] = append(riBySubCur[scKey], r)
-	}
-
-	var cases []RiskCase
-	for scKey, rows := range riBySubCur {
-		slices.SortFunc(rows, func(a, b *riRow) int { return compareTime(a.at, b.at) })
-		var runRisk, runMRR int64
-		var caseNo int32
-		type caseAcc struct {
-			caseNo         int32
-			openedAt       time.Time
-			entryReason    *string
-			closedAt       *time.Time
-			outcome        *string
-			mrrAtExit      *int64
-			voluntary      *bool
-			productID      *uuid.UUID
-			hasProductTime time.Time
-		}
-		byCase := map[int32]*caseAcc{}
-		var caseOrder []int32
-		for _, r := range rows {
-			pos := posCountBySubAt[subAtKey{subID: r.subID, atMicro: r.at.UnixMicro()}]
-			if r.mrrDelta > 0 {
-				r.enteredElsewhere = pos - 1
-			} else {
-				r.enteredElsewhere = pos
-			}
-			riskBefore := runRisk
-			runRisk += r.riskDelta
-			runMRR += r.mrrDelta
-			r.riskAfter = runRisk
-			r.mrrAfter = runMRR
-
-			if riskBefore == 0 && runRisk > 0 {
-				caseNo++
-			}
-			if caseNo == 0 {
-				continue
-			}
-			closes := riskBefore > 0 && runRisk == 0
-			var outcome string
-			var exitMRR int64
-			if runMRR > 0 {
-				outcome = "recovered"
-				exitMRR = runMRR
-			} else if r.superseded || r.enteredElsewhere > 0 {
-				outcome = "superseded"
-				exitMRR = riskBefore
-			} else {
-				outcome = "churned"
-				exitMRR = riskBefore
-			}
-
-			acc, ok := byCase[caseNo]
-			if !ok {
-				acc = &caseAcc{
-					caseNo:      caseNo,
-					openedAt:    r.at,
-					entryReason: r.reason,
-				}
-				byCase[caseNo] = acc
-				caseOrder = append(caseOrder, caseNo)
-			}
-			if closes && acc.closedAt == nil {
-				t := r.at
-				oc := outcome
-				em := exitMRR
-				acc.closedAt = &t
-				acc.outcome = &oc
-				acc.mrrAtExit = &em
-				if outcome == "churned" {
-					v := r.voluntary
-					acc.voluntary = &v
-				}
-			}
-			if runRisk > 0 || closes {
-				// array_agg(c.product_id ORDER BY c.at DESC) -> latest at wins.
-				if acc.productID == nil || !r.at.Before(acc.hasProductTime) {
-					pid := r.productID
-					acc.productID = &pid
-					acc.hasProductTime = r.at
-				}
-			}
-		}
-		for _, cn := range caseOrder {
-			acc := byCase[cn]
-			cases = append(cases, RiskCase{
-				SubscriptionID: scKey.subID,
-				CustomerID:     customerID,
-				Currency:       scKey.currency,
-				CaseNo:         acc.caseNo,
-				OpenedAt:       acc.openedAt,
-				EntryReason:    acc.entryReason,
-				ClosedAt:       acc.closedAt,
-				Outcome:        acc.outcome,
-				MRRAtExit:      acc.mrrAtExit,
-				Voluntary:      acc.voluntary,
-				ProductID:      acc.productID,
-			})
-		}
-	}
-	slices.SortFunc(cases, func(a, b RiskCase) int {
-		return cmp.Or(compareUUID(a.SubscriptionID, b.SubscriptionID), cmp.Compare(a.Currency, b.Currency), cmp.Compare(a.CaseNo, b.CaseNo))
-	})
-	return cases
 }

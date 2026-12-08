@@ -87,16 +87,35 @@ func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold
 	for customer := range m.streams[index] {
 		if c := m.customer(merchant, customer, now, false); c != nil {
 			for h := range c.holds {
-				if h.stream == stream {
+				if h.stream == stream || !c.leases[h.stream].After(now) {
 					delete(c.holds, h)
 				}
 			}
 			delete(c.leases, stream)
+			for s, exp := range c.leases {
+				if !exp.After(now) {
+					delete(c.leases, s)
+				}
+			}
 		}
 	}
 	delete(m.streams, index)
+	pruned := map[uuid.UUID]bool{}
 	for _, h := range holds {
 		c := m.customer(merchant, h.Customer, now, true)
+		if !pruned[h.Customer] {
+			pruned[h.Customer] = true
+			for s, exp := range c.leases {
+				if !exp.After(now) {
+					delete(c.leases, s)
+				}
+			}
+			for mh := range c.holds {
+				if !c.leases[mh.stream].After(now) {
+					delete(c.holds, mh)
+				}
+			}
+		}
 		c.holds[memHold{HoldKey{h.Allowance, h.Unit}, stream}] = h.Amount
 		c.leases[stream] = now.Add(Lease)
 		if m.streams[index] == nil {
@@ -106,10 +125,14 @@ func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold
 	}
 }
 
-func (m *memory) count(merchant, customer uuid.UUID, now time.Time, counts []Count) {
+func (m *memory) countBatch(now time.Time, reqs []CountRequest) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.countLocked(merchant, customer, now, counts)
+	for _, req := range reqs {
+		if len(req.Counts) > 0 {
+			m.countLocked(req.Merchant, req.Customer, now, req.Counts)
+		}
+	}
 }
 
 func (m *memory) countLocked(merchant, customer uuid.UUID, now time.Time, counts []Count) {
@@ -118,7 +141,12 @@ func (m *memory) countLocked(merchant, customer uuid.UUID, now time.Time, counts
 		if n.Rate {
 			r := c.rate[n.Throttle]
 			at := max(r.at, n.At.UnixMilli())
-			c.rate[n.Throttle] = memRate{level: math.Max(r.levelAt(at, clamp(n.Capacity), n.WindowSeconds)+float64(clamp(n.Units)), 0), at: at}
+			next := r.levelAt(at, clamp(n.Capacity), n.WindowSeconds) + float64(clamp(n.Units))
+			if next <= 0 {
+				delete(c.rate, n.Throttle)
+			} else {
+				c.rate[n.Throttle] = memRate{level: next, at: at}
+			}
 			continue
 		}
 		start := bucketOf(n.Throttle, n.At)
@@ -126,6 +154,25 @@ func (m *memory) countLocked(merchant, customer uuid.UUID, now time.Time, counts
 			continue
 		}
 		buckets := c.rolling[n.Throttle]
+		if n.Units <= 0 {
+			if buckets == nil {
+				continue
+			}
+			cur, ok := buckets[start]
+			if !ok {
+				continue
+			}
+			next := cur + n.Units
+			if next <= 0 {
+				delete(buckets, start)
+				if len(buckets) == 0 {
+					delete(c.rolling, n.Throttle)
+				}
+			} else {
+				buckets[start] = clamp(next)
+			}
+			continue
+		}
 		if buckets == nil {
 			buckets = map[int64]int64{}
 			c.rolling[n.Throttle] = buckets
@@ -150,9 +197,11 @@ func (m *memory) read(now time.Time, reqs []ReadRequest) []Read {
 		rd := Read{Held: map[HoldKey]int64{}, Levels: make([]Level, len(r.Throttles))}
 		c := m.customer(r.Merchant, r.Customer, now, false)
 		if c != nil {
-			for h, amount := range c.holds {
-				if h.stream != r.Except && c.leases[h.stream].After(now) {
-					rd.Held[h.key] = addSat(rd.Held[h.key], amount)
+			if !r.SkipHolds {
+				for h, amount := range c.holds {
+					if h.stream != r.Except && c.leases[h.stream].After(now) {
+						rd.Held[h.key] = addSat(rd.Held[h.key], amount)
+					}
 				}
 			}
 			for j, t := range r.Throttles {

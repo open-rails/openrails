@@ -94,6 +94,6 @@ SELECT EXISTS (
 
 -- The breaker's admission of a customer's own card removal, on the
 -- application's clock; a retry keeps the first.
--- name: StampProviderIntentAdmission :exec
+-- name: StampActionAdmission :exec
 UPDATE billing.actions SET admitted_at=sqlc.arg(at)::timestamptz
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND admitted_at IS NULL;

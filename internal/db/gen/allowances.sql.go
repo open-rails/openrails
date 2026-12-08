@@ -250,7 +250,7 @@ func (q *Queries) ListAllowanceFoldMerchants(ctx context.Context) ([]ListAllowan
 
 const listChargeCheckpoints = `-- name: ListChargeCheckpoints :many
 SELECT customer_id, meter_key, checkpoint_at, windows, excess
-FROM billing.charge_checkpoints
+FROM billing.allowance_charge_checkpoints
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
 ORDER BY customer_id, meter_key
 `
@@ -390,7 +390,7 @@ func (q *Queries) SaveAllowanceBalances(ctx context.Context, arg SaveAllowanceBa
 }
 
 const saveChargeCheckpoints = `-- name: SaveChargeCheckpoints :exec
-INSERT INTO billing.charge_checkpoints AS c (merchant_id, customer_id, meter_key, checkpoint_at, windows, excess)
+INSERT INTO billing.allowance_charge_checkpoints AS c (merchant_id, customer_id, meter_key, checkpoint_at, windows, excess)
 SELECT $1::uuid, x.customer_id, x.meter_key, x.checkpoint_at, x.windows, x.excess
 FROM jsonb_to_recordset($2::jsonb) AS x(customer_id uuid, meter_key text, checkpoint_at timestamptz, windows jsonb, excess jsonb)
 ORDER BY x.customer_id, x.meter_key

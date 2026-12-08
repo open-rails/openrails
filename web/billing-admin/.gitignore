@@ -1,9 +1,0 @@
-node_modules
-dist/
-coverage/
-playwright-report/
-test-results/
-*.tsbuildinfo
-.DS_Store
-*.log
-e2e/openrails/fixtures/app/

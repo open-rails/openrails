@@ -481,6 +481,10 @@ export type CheckoutSessionLine = {
   refusal: LineRefusal | null
 }
 
+export type ClaimDiscountParams = {
+  code?: string
+}
+
 export type ConfirmParams = {
   signature?: string
 }
@@ -563,6 +567,12 @@ export type CreateCustomerAddressParams = {
   set_default?: boolean
 }
 
+export type CreateCustomerDiscountParams = {
+  discount_id?: string
+  code?: string
+  expires_at?: string
+}
+
 export type CreateCustomerParams = {
   customer_id?: string
 }
@@ -584,7 +594,7 @@ export type CreateDiscountCodeParams = {
 
 export type CreateDiscountParams = {
   name?: string
-  kind?: "fixed" | "percent"
+  kind?: "fixed" | "free_shipping" | "percent"
   percent_bps?: number
   amount?: string
   currency?: string
@@ -866,7 +876,7 @@ export type CreditNote = {
   refund_payment_id: string | null
   refund_action_id: string | null
   refund_status: "failed" | "partially_refunded" | "pending" | "refunded" | "succeeded" | null
-  wallet_grant_id: string | null
+  credit_grant_id: string | null
   reason: "billing_error" | "duplicate" | "fraudulent" | "goodwill" | "order_change" | "other" | "product_unsatisfactory"
   memo: string | null
   lines: CreditNoteLine[]
@@ -1025,6 +1035,24 @@ export type CustomerContact = {
   name: string | null
   username: string | null
   synced_at: string | null
+}
+
+export type CustomerDiscount = {
+  id: string
+  customer_id: string
+  discount_id: string
+  discount_code_id: string | null
+  discount: Discount | null
+  status: "active" | "expired" | "redeemed" | "revoked"
+  source: "claim_link" | "staff"
+  claimed_via: string | null
+  expires_at: string | null
+  checkout_session_id: string | null
+  invoice_id: string | null
+  redeemed_at: string | null
+  revoked_at: string | null
+  created_at: string
+  updated_at: string
 }
 
 export type CustomerEntitlement = {
@@ -1337,7 +1365,7 @@ export type DiscardPendingActionsResult = {
 export type Discount = {
   id: string
   name: string
-  kind: "fixed" | "percent"
+  kind: "fixed" | "free_shipping" | "percent"
   percent_bps: number | null
   amount: string | null
   currency: string | null
@@ -1377,7 +1405,7 @@ export type DiscountSnapshot = {
   discount_code_id: string | null
   code: string | null
   name: string
-  kind: "fixed" | "percent"
+  kind: "fixed" | "free_shipping" | "percent"
   percent_bps: number | null
   amount: string | null
   currency: string | null
@@ -1907,7 +1935,7 @@ export type LogEntry = {
   occurred_at: string
   actor: "file" | "system" | "vault"
   source: "api" | "catalog_apply" | "cli" | "console" | "customer" | "job" | "provider_read" | "reload" | "webhook"
-  object_type: "allowance" | "controls" | "custodian" | "customer" | "grant" | "merchant" | "messages" | "meter" | "price" | "product" | "psp" | "shipping_rate" | "tax_provider"
+  object_type: "allowance" | "controls" | "custodian" | "customer" | "grant" | "merchant" | "messages" | "meter" | "price" | "product" | "psp" | "shipping_provider" | "shipping_rate" | "tax_provider"
   object_id: string
   action: "archive" | "create" | "delete" | "key_add" | "key_remove" | "key_rename" | "move" | "unarchive" | "update"
   changes: unknown | null
@@ -2352,7 +2380,7 @@ export type PSPFreshness = {
   source: "none" | "now" | "read" | "webhook"
   current: boolean
   stale_since: string | null
-  cause: "catching_up" | "credentials_refused" | "not_configured" | "unreachable" | "webhooks_silent"
+  cause: "catching_up" | "credentials_refused" | "no_recent_updates" | "not_configured" | "unreachable" | "webhooks_silent"
   severity: "critical" | "info" | "warning"
   last_read_at: string | null
   failing_since: string | null
@@ -2439,7 +2467,7 @@ export type PSPKnownThrough = {
   source: "none" | "now" | "read" | "webhook"
   current: boolean
   stale_since: string | null
-  cause: "catching_up" | "credentials_refused" | "not_configured" | "unreachable" | "webhooks_silent"
+  cause: "catching_up" | "credentials_refused" | "no_recent_updates" | "not_configured" | "unreachable" | "webhooks_silent"
   severity: "critical" | "info" | "warning"
   last_read_at: string | null
   failing_since: string | null
@@ -2629,6 +2657,7 @@ export type PaymentMethod = {
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   psp_id: string | null
   status: "active" | "closed" | "disputed" | "removed" | "replaced" | "requires_action"
+  sync_status: "unconfirmed" | "unverified" | "verified"
   next_action: NextAction | null
   replaced_by: string | null
   card: CardDetails | null
@@ -3423,6 +3452,16 @@ export type SetMeterParams = {
   expected_revision?: number
 }
 
+export type SetShippingProviderParams = {
+  expected_revision?: number
+  kind?: "easypost"
+  environment?: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
+  settings?: Record<string, unknown>
+  credentials?: Record<string, string>
+  active?: boolean
+  archived?: boolean
+}
+
 export type SetSubscriptionPaymentMethodParams = {
   payment_method_id?: string | null
 }
@@ -3469,6 +3508,17 @@ export type ShippingAddress = {
   postal_code?: string
   country: string
   phone?: string
+}
+
+export type ShippingProviderConfig = {
+  key: string
+  kind: "easypost"
+  environment: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
+  settings: Record<string, unknown> | null
+  credentials: Record<string, PSPCredential> | null
+  active: boolean
+  archived: boolean
+  revision: number
 }
 
 export type ShippingQuotedOption = {
@@ -4091,6 +4141,7 @@ export type UpdatePSPParams = {
   tokenization_key?: string
   publishable_key?: string
   credentials?: Record<string, string> | null
+  clear_credentials?: string[]
   card_vault?: string
   takes_new_payments?: boolean
   retire_webhook_overlap?: boolean

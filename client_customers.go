@@ -159,6 +159,30 @@ func (g Customers) UpdateDefaultAddress(ctx context.Context, id billing.Customer
 	return call[*billing.CustomerAddress](ctx, g.c, "POST /v1/customers/{customer_id}/addresses/{address_id}/default", []string{id.String(), addressID.String()}, "", nil)
 }
 
+// CreateDiscount attaches an active discount (or claims an offer code) onto a
+// customer for automatic application on their next eligible checkout.
+func (g Customers) CreateDiscount(ctx context.Context, id billing.CustomerID, params billing.CreateCustomerDiscountParams) (*billing.CustomerDiscount, error) {
+	return call[*billing.CustomerDiscount](ctx, g.c, "POST /v1/customers/{customer_id}/discounts", []string{id.String()}, "", params)
+}
+
+// ApplyDiscount claims a campaign offer code onto a customer for automatic
+// application on their next eligible checkout.
+func (g Customers) ApplyDiscount(ctx context.Context, id billing.CustomerID, params billing.ClaimDiscountParams) (*billing.CustomerDiscount, error) {
+	return call[*billing.CustomerDiscount](ctx, g.c, "POST /v1/customers/{customer_id}/discounts", []string{id.String()}, "", billing.CreateCustomerDiscountParams{Code: params.Code})
+}
+
+// ListDiscounts lists a customer's attached discounts, newest first.
+func (g Customers) ListDiscounts(ctx context.Context, id billing.CustomerID, params billing.CustomerDiscountListParams) iter.Seq2[billing.CustomerDiscount, error] {
+	return pages(&params.Cursor, func() (billing.ListPage[billing.CustomerDiscount], error) {
+		return call[billing.ListPage[billing.CustomerDiscount]](ctx, g.c, "GET /v1/customers/{customer_id}/discounts", []string{id.String()}, "", params)
+	})
+}
+
+// RevokeDiscount revokes an active customer-attached discount.
+func (g Customers) RevokeDiscount(ctx context.Context, id billing.CustomerID, attachmentID billing.CustomerDiscountID) (*billing.DeleteResult, error) {
+	return call[*billing.DeleteResult](ctx, g.c, "DELETE /v1/customers/{customer_id}/discounts/{attachment_id}", []string{id.String(), attachmentID.String()}, "", nil)
+}
+
 // CreateCreditGrant grants prepaid credit to one customer. SourceID makes its
 // retry answer the same grant.
 func (g Customers) CreateCreditGrant(ctx context.Context, params billing.CreateCreditGrantParams) (*billing.CreditGrant, error) {

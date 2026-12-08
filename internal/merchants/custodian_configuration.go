@@ -40,7 +40,7 @@ func (s *Service) CardVaultStats(ctx context.Context, mid billing.MerchantID) ([
 	byCustodian := make(map[uuid.UUID]gen.ListActiveCardVaultUsageRow, len(usageRows))
 	byPSP := make(map[uuid.UUID]gen.ListActiveCardVaultUsageRow, len(usageRows))
 	for _, row := range usageRows {
-		byCustodian[row.CustodianID] = row
+		byCustodian[row.CardVaultID] = row
 		if row.PspID != nil {
 			byPSP[*row.PspID] = row
 		}

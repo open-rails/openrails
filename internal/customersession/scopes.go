@@ -103,6 +103,7 @@ func allowsPortal(path string) bool {
 		"/v1/me/subscriptions",
 		"/v1/me/payment-methods",
 		"/v1/me/addresses",
+		"/v1/me/discounts",
 		"/v1/me/invoices",
 		"/v1/me/payments",
 		"/v1/me/mandates",
@@ -136,6 +137,12 @@ func allowsCheckout(method, path string) bool {
 	}
 	if strings.HasPrefix(path, "/v1/me/addresses/") {
 		return method == http.MethodGet || method == http.MethodHead
+	}
+	if path == "/v1/me/discounts" {
+		return method == http.MethodGet || method == http.MethodHead
+	}
+	if path == "/v1/me/discounts/claim" {
+		return method == http.MethodPost
 	}
 	// Specific invoice operations (/v1/me/invoices/{id}*), not the full
 	// account invoice list (/v1/me/invoices).

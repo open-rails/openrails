@@ -164,10 +164,10 @@ LEFT JOIN LATERAL (
   SELECT bal.customer_id
   FROM (
     SELECT b.customer_id, b.currency,
-           b.balance - COALESCE((SELECT SUM(x.amount) FROM billing.wallet_transactions x
+           b.balance - COALESCE((SELECT SUM(x.amount) FROM billing.credit_transactions x
                WHERE x.merchant_id = b.merchant_id AND x.customer_id = b.customer_id AND x.currency = b.currency
                  AND x.created_at >= edge.bucket), 0) AS balance
-    FROM billing.wallets b
+    FROM billing.credit_balances b
     WHERE b.merchant_id = $1 AND b.opened_at IS NOT NULL
   ) bal
   JOIN unnest($3::timestamptz[], $4::uuid[], $5::text[], $6::bigint[]) AS burn(edge, customer_id, currency, burn)
@@ -199,13 +199,13 @@ GROUP BY edge.bucket`, depletionRiskDays)
 	// risk in EUR), unopened wallet (custB EUR), negative/zero/positive amounts.
 	err = env.db.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
 		gAUSD, gAEUR, gBUSD, gBEUR := uuid.New(), uuid.New(), uuid.New(), uuid.New()
-		_, err := tx.Exec(ctx, `INSERT INTO `+env.schema+`.wallets (merchant_id, customer_id, currency, balance, opened_at)
+		_, err := tx.Exec(ctx, `INSERT INTO `+env.schema+`.credit_balances (merchant_id, customer_id, currency, balance, opened_at)
 			VALUES ($1, $2, 'USD', 500, $4),
 			       ($1, $2, 'EUR', 100, $4),
 			       ($1, $3, 'USD', 1000, $4),
 			       ($1, $3, 'EUR', 0, NULL)`, env.mid.UUID(), env.custA, env.custB, edges[0].Add(-48*time.Hour))
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx, `INSERT INTO `+env.schema+`.wallet_grants (merchant_id, id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency, source, invoker, effective_at)
+		_, err = tx.Exec(ctx, `INSERT INTO `+env.schema+`.credit_grants (merchant_id, id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency, source, invoker, effective_at)
 			VALUES ($1, $4, $2, 'USD', 2, 1000, 500, 1, 'purchase', 1000, 'USD', 'purchase', 'sys', $8),
 			       ($1, $5, $2, 'EUR', 2, 1000, 100, 1, 'purchase', 1000, 'EUR', 'purchase', 'sys', $8),
 			       ($1, $6, $3, 'USD', 2, 1000, 1000, 1, 'purchase', 1000, 'USD', 'purchase', 'sys', $8),
@@ -213,7 +213,7 @@ GROUP BY edge.bucket`, depletionRiskDays)
 			env.mid.UUID(), env.custA, env.custB, gAUSD, gAEUR, gBUSD, gBEUR, edges[0].Add(-48*time.Hour))
 		require.NoError(t, err)
 		insertTx := func(cust uuid.UUID, cur string, grant uuid.UUID, typ string, amt int64, at time.Time, srcID string) {
-			_, err := tx.Exec(ctx, `INSERT INTO `+env.schema+`.wallet_transactions
+			_, err := tx.Exec(ctx, `INSERT INTO `+env.schema+`.credit_transactions
 				(merchant_id, customer_id, currency, type, grant_id, amount, ending_balance, operation, source, source_id, occurred_at, created_at)
 				VALUES ($1, $2, $3, $4, $5, $6, 0, 'usage', 'usage', $7, $8, $8)`,
 				env.mid.UUID(), cust, cur, typ, grant, amt, srcID, at)
@@ -434,7 +434,7 @@ func TestPerfParityRevenueSQL(t *testing.T) {
 	err := env.db.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
 		invFiat, invUnit, invUsage = uuid.New(), uuid.New(), uuid.New()
 		payFiat, payUsage, payUsageRev = uuid.New(), uuid.New(), uuid.New()
-		_, err := tx.Exec(ctx, `INSERT INTO `+env.schema+`.wallets (merchant_id, customer_id, currency, balance, opened_at)
+		_, err := tx.Exec(ctx, `INSERT INTO `+env.schema+`.credit_balances (merchant_id, customer_id, currency, balance, opened_at)
 			VALUES ($1, $2, 'USD', 450, $3), ($1, $2, 'EUR', 200, $3)`, env.mid.UUID(), env.custA, base.Add(-48*time.Hour))
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, `INSERT INTO `+env.schema+`.receivables (merchant_id, customer_id, currency, amount_due)
@@ -491,7 +491,7 @@ func TestPerfParityRevenueSQL(t *testing.T) {
 
 		// Wallet grant tied to payFiat + multiple wallet_transactions including same created_at.
 		g1 := uuid.New()
-		_, err = tx.Exec(ctx, `INSERT INTO `+env.schema+`.wallet_grants
+		_, err = tx.Exec(ctx, `INSERT INTO `+env.schema+`.credit_grants
 			(merchant_id, id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency, payment_id, source, invoker, effective_at)
 			VALUES ($1, $2, $3, 'USD', 2, 1000, 450, 1, 'purchase', 800, 'USD', $4, 'purchase', 'sys', $5)`,
 			env.mid.UUID(), g1, env.custA, payFiat, base.Add(2*24*time.Hour))
@@ -515,7 +515,7 @@ func TestPerfParityRevenueSQL(t *testing.T) {
 			{"spend", -100, nil, nil, "op4", "usage", "s4", base.Add(20 * 24 * time.Hour), base.Add(19 * 24 * time.Hour)}, // occurred_at == edges[2]
 		}
 		for _, r := range txRows {
-			_, err := tx.Exec(ctx, `INSERT INTO `+env.schema+`.wallet_transactions
+			_, err := tx.Exec(ctx, `INSERT INTO `+env.schema+`.credit_transactions
 				(merchant_id, customer_id, currency, type, grant_id, invoice_id, payment_id, amount, ending_balance, operation, source, source_id, occurred_at, created_at)
 				VALUES ($1, $2, 'USD', $3, $4, $5, $6, $7, 0, $8, $9, $10, $11, $12)`,
 				env.mid.UUID(), env.custA, r.typ, g1, r.inv, r.pay, r.amt, r.op, r.src, r.srcID, r.occ, r.cr)
@@ -529,11 +529,11 @@ func TestPerfParityRevenueSQL(t *testing.T) {
 	legacyMovesSQL := `SELECT x.type, x.currency, x.amount, x.occurred_at, COALESCE(xi.origin <> 'usage', false),
        COALESCE(xi.origin = 'usage', false), x.operation = 'usage_posting',
        ` + grantPaid + `, COALESCE(g.paid_currency, g.currency), g.amount, g.source, COALESCE('prod_' || g.product_id::text, ''),
-       COALESCE((SELECT sum(y.amount) FROM billing.wallet_transactions y
+       COALESCE((SELECT sum(y.amount) FROM billing.credit_transactions y
         WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id)), 0)::bigint
-FROM billing.wallet_transactions x
+FROM billing.credit_transactions x
 LEFT JOIN billing.invoices xi ON xi.merchant_id = x.merchant_id AND xi.id = x.invoice_id
-JOIN billing.wallet_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id
+JOIN billing.credit_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id
 ` + grantOrigin + `
 WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
 	require.Equal(t,
@@ -543,13 +543,13 @@ WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
 
 	// 2. revenueCreditSQL parity vs legacy correlated subquery.
 	legacyCreditSQL := revenueScope + `SELECT g.payment_id, g.paid_amount, g.amount, x.payment_id, x.amount,
-       (SELECT COALESCE(sum(y.amount), 0) FROM billing.wallet_transactions y
+       (SELECT COALESCE(sum(y.amount), 0) FROM billing.credit_transactions y
         WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id))::bigint
 FROM bills b
 JOIN billing.payments p ON p.merchant_id = b.merchant_id AND p.invoice_id = b.id
-JOIN billing.wallet_grants g ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source IN ('purchase', 'recurring')
+JOIN billing.credit_grants g ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source IN ('purchase', 'recurring')
 LEFT JOIN LATERAL (
-    SELECT x.merchant_id, x.grant_id, x.payment_id, x.amount, x.created_at, x.id FROM billing.wallet_transactions x
+    SELECT x.merchant_id, x.grant_id, x.payment_id, x.amount, x.created_at, x.id FROM billing.credit_transactions x
     JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payment_id
     WHERE x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.type = 'refund' AND r.refunded_payment_id = g.payment_id
 ) x ON true`
@@ -560,11 +560,11 @@ LEFT JOIN LATERAL (
 
 	// 3. revenueUnitSQL parity vs legacy correlated subquery.
 	legacyUnitSQL := revenueScope + `SELECT x.invoice_id, x.source_id, x.amount, x.occurred_at, ` + grantPaid + `, COALESCE(g.paid_currency, g.currency), g.amount, g.source,
-       (SELECT COALESCE(sum(y.amount), 0) FROM billing.wallet_transactions y
+       (SELECT COALESCE(sum(y.amount), 0) FROM billing.credit_transactions y
         WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id))::bigint
 FROM bills b
-JOIN billing.wallet_transactions x ON x.merchant_id = b.merchant_id AND x.invoice_id = b.id AND x.type = 'spend' AND x.amount < 0 AND x.source = 'order_line'
-JOIN billing.wallet_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id
+JOIN billing.credit_transactions x ON x.merchant_id = b.merchant_id AND x.invoice_id = b.id AND x.type = 'spend' AND x.amount < 0 AND x.source = 'order_line'
+JOIN billing.credit_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id
 ` + grantOrigin + `
 ORDER BY x.created_at, x.id`
 	require.Equal(t,
@@ -575,10 +575,10 @@ ORDER BY x.created_at, x.id`
 	// 4. revenueHeldSQL parity vs legacy LATERAL.
 	legacyHeldSQL := `SELECT e.edge, b.currency, (b.amount - COALESCE(f.amount, 0))::bigint
 FROM unnest($2::timestamptz[]) AS e(edge)
-CROSS JOIN (SELECT currency, sum(balance)::bigint AS amount FROM billing.wallets
+CROSS JOIN (SELECT currency, sum(balance)::bigint AS amount FROM billing.credit_balances
     WHERE merchant_id = $1 AND opened_at IS NOT NULL GROUP BY currency) b
 LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount
-    FROM billing.wallet_transactions x
+    FROM billing.credit_transactions x
     WHERE x.merchant_id = $1 AND x.occurred_at >= e.edge AND x.currency = b.currency) f ON true`
 	require.Equal(t,
 		env.queryCanonicalRows(t, legacyHeldSQL, env.mid.UUID(), edges),
@@ -613,7 +613,7 @@ ORDER BY r.refunded_payment_id, r.created_at, r.reversal_kind = 'dispute_reversa
     JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
     WHERE p.merchant_id = $1 AND p.posted_at >= $3 AND l.source IS DISTINCT FROM 'chargeback'
     UNION ALL
-    SELECT x.currency, x.amount, x.occurred_at FROM billing.wallet_transactions x
+    SELECT x.currency, x.amount, x.occurred_at FROM billing.credit_transactions x
     JOIN billing.invoices i ON i.merchant_id = x.merchant_id AND i.id = x.invoice_id AND i.origin = 'usage'
     WHERE x.merchant_id = $1 AND x.occurred_at >= $3 AND x.type = 'spend'
     UNION ALL
@@ -874,11 +874,11 @@ func TestPerfExplainMeasurements(t *testing.T) {
 			custs[i] = uuid.New()
 			_, err := tx.Exec(ctx, `INSERT INTO `+env.schema+`.customers (merchant_id, id) VALUES ($1, $2)`, env.mid.UUID(), custs[i])
 			require.NoError(t, err)
-			_, err = tx.Exec(ctx, `INSERT INTO `+env.schema+`.wallets (merchant_id, customer_id, currency, balance, opened_at)
+			_, err = tx.Exec(ctx, `INSERT INTO `+env.schema+`.credit_balances (merchant_id, customer_id, currency, balance, opened_at)
 				VALUES ($1, $2, 'USD', 5000, $3)`, env.mid.UUID(), custs[i], base.Add(-48*time.Hour))
 			require.NoError(t, err)
 			gid := uuid.New()
-			_, err = tx.Exec(ctx, `INSERT INTO `+env.schema+`.wallet_grants
+			_, err = tx.Exec(ctx, `INSERT INTO `+env.schema+`.credit_grants
 				(merchant_id, id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency, source, invoker, effective_at)
 				VALUES ($1, $2, $3, 'USD', 2, 100000, 5000, 1, 'purchase', 100000, 'USD', 'purchase', 'sys', $4)`,
 				env.mid.UUID(), gid, custs[i], base.Add(-48*time.Hour))
@@ -887,7 +887,7 @@ func TestPerfExplainMeasurements(t *testing.T) {
 			if i == 0 {
 				nTx = 1000
 			}
-			_, err = tx.Exec(ctx, `INSERT INTO `+env.schema+`.wallet_transactions
+			_, err = tx.Exec(ctx, `INSERT INTO `+env.schema+`.credit_transactions
 				(merchant_id, customer_id, currency, type, grant_id, amount, ending_balance, operation, source, source_id, occurred_at, created_at)
 				SELECT $1, $2, 'USD', 'spend', $3, -10, 0, 'op-' || g, 'usage', 'src-' || g,
 				       $4::timestamptz + make_interval(mins => g * 30),
@@ -970,7 +970,7 @@ func TestPerfExplainMeasurements(t *testing.T) {
 			FROM generate_series(1, 5000) AS g`, env.mid.UUID(), env.custA, env.pspID, invID, base)
 		require.NoError(t, err)
 
-		_, err = tx.Exec(ctx, `ANALYZE `+env.schema+`.wallet_transactions, `+env.schema+`.wallets, `+env.schema+`.incidents, `+env.schema+`.subscriptions, `+env.schema+`.subscription_items, `+env.schema+`.mrr_log, `+env.schema+`.payment_attempts, `+env.schema+`.payments`)
+		_, err = tx.Exec(ctx, `ANALYZE `+env.schema+`.credit_transactions, `+env.schema+`.credit_balances, `+env.schema+`.incidents, `+env.schema+`.subscriptions, `+env.schema+`.subscription_items, `+env.schema+`.mrr_log, `+env.schema+`.payment_attempts, `+env.schema+`.payments`)
 		return err
 	})
 	require.NoError(t, err)
@@ -1032,10 +1032,10 @@ LEFT JOIN LATERAL (
   SELECT bal.customer_id
   FROM (
     SELECT b.customer_id, b.currency,
-           b.balance - COALESCE((SELECT SUM(x.amount) FROM billing.wallet_transactions x
+           b.balance - COALESCE((SELECT SUM(x.amount) FROM billing.credit_transactions x
                WHERE x.merchant_id = b.merchant_id AND x.customer_id = b.customer_id AND x.currency = b.currency
                  AND x.created_at >= edge.bucket), 0) AS balance
-    FROM billing.wallets b WHERE b.merchant_id = $1 AND b.opened_at IS NOT NULL
+    FROM billing.credit_balances b WHERE b.merchant_id = $1 AND b.opened_at IS NOT NULL
   ) bal
   JOIN unnest($3::timestamptz[], $4::uuid[], $5::text[], $6::bigint[]) AS burn(edge, customer_id, currency, burn)
     ON burn.edge = edge.bucket AND burn.customer_id = bal.customer_id AND burn.currency = bal.currency
@@ -1072,11 +1072,11 @@ GROUP BY 1, edge.bucket, 2`
 	oldMovesSQL := `SELECT x.type, x.currency, x.amount, x.occurred_at, COALESCE(xi.origin <> 'usage', false),
        COALESCE(xi.origin = 'usage', false), x.operation = 'usage_posting',
        ` + grantPaid + `, COALESCE(g.paid_currency, g.currency), g.amount, g.source, COALESCE('prod_' || g.product_id::text, ''),
-       COALESCE((SELECT sum(y.amount) FROM billing.wallet_transactions y
+       COALESCE((SELECT sum(y.amount) FROM billing.credit_transactions y
         WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id)), 0)::bigint
-FROM billing.wallet_transactions x
+FROM billing.credit_transactions x
 LEFT JOIN billing.invoices xi ON xi.merchant_id = x.merchant_id AND xi.id = x.invoice_id
-JOIN billing.wallet_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id ` + grantOrigin + `
+JOIN billing.credit_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id ` + grantOrigin + `
 WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
 	oMs, oBuf, oSub = measure("old_moves", oldMovesSQL, env.mid.UUID(), base, now)
 	nMs, nBuf, nSub = measure("new_moves", revenueMovesSQL, env.mid.UUID(), base, now)
@@ -1085,8 +1085,8 @@ WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
 
 	oldHeldSQL := `SELECT e.edge, b.currency, (b.amount - COALESCE(f.amount, 0))::bigint
 FROM unnest($2::timestamptz[]) AS e(edge)
-CROSS JOIN (SELECT currency, sum(balance)::bigint AS amount FROM billing.wallets WHERE merchant_id = $1 AND opened_at IS NOT NULL GROUP BY currency) b
-LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount FROM billing.wallet_transactions x WHERE x.merchant_id = $1 AND x.occurred_at >= e.edge AND x.currency = b.currency) f ON true`
+CROSS JOIN (SELECT currency, sum(balance)::bigint AS amount FROM billing.credit_balances WHERE merchant_id = $1 AND opened_at IS NOT NULL GROUP BY currency) b
+LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount FROM billing.credit_transactions x WHERE x.merchant_id = $1 AND x.occurred_at >= e.edge AND x.currency = b.currency) f ON true`
 	oMs, oBuf, _ = measure("old_held", oldHeldSQL, env.mid.UUID(), edges)
 	nMs, nBuf, _ = measure("new_held", revenueHeldSQL, env.mid.UUID(), edges, edges[0])
 	t.Logf("EXPLAIN revenueHeldSQL: OLD=%.2fms buf=%d | NEW=%.2fms buf=%d", oMs, oBuf, nMs, nBuf)

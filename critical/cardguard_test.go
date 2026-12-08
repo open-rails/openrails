@@ -961,7 +961,7 @@ func TestPCIComplianceDirectCard(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		session := readCheckout(t, raw)
 
-		// Enqueue an unsubmitted direct-card nmi_sale intent directly (simulating a
+		// Enqueue an unsubmitted direct-card card_sale intent directly (simulating a
 		// worker picking up an intent whose originating request died before submission).
 		rt := internalengine.Graph(a.engine).Runtime
 		mid := a.alpha.MerchantID()

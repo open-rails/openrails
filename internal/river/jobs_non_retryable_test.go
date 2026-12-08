@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/incidents"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
+	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -337,4 +338,106 @@ func TestWorkersCancelOnUnwiredDependenciesAndInvalidArgs(t *testing.T) {
 	requireJobCanceled(t, (&IncidentNoticeWorker{}).Work(ctx, &river.Job[incidents.NoticeArgs]{Args: incidents.NoticeArgs{IncidentID: uuid.New()}}))
 	requireJobCanceled(t, (&CustomerNoticeWorker{}).Work(ctx, &river.Job[notice.Args]{Args: notice.Args{MerchantID: uuid.New(), EventID: "evt_1"}}))
 	requireJobCanceled(t, (&PSPImportWorker{}).Work(ctx, &river.Job[pspimport.JobArgs]{Args: pspimport.JobArgs{MerchantID: uuid.New(), ImportID: uuid.New()}}))
+}
+
+func TestTaxExternalJobErrorOutcomeAndTimeout(t *testing.T) {
+	require.Equal(t, 30*time.Second, taxExternalJobTimeout)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	freshCreatedAt := now.Add(-5 * time.Minute)
+	staleCreatedAt := now.Add(-taxRateLimitSnoozeMaxAge)
+
+	for _, op := range []string{"commit", "reverse"} {
+		t.Run(op+"/permanent_client_refusals_raise_incident_and_cancel", func(t *testing.T) {
+			permanent := []error{
+				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 400, Retryable: false, RetryAfter: 30 * time.Second},
+				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 404, Retryable: false},
+				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 422, Retryable: false},
+				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 0, Message: "blocked address", Retryable: false},
+			}
+			for _, cause := range permanent {
+				wrapped := fmt.Errorf("wrapped: %w", cause)
+				incidentsRaised := 0
+				got := resolveTaxExternalJobError(t.Context(), op, now, freshCreatedAt, wrapped, func(context.Context) error {
+					incidentsRaised++
+					return nil
+				})
+				requireJobCanceled(t, got, "permanent refusal %v must cancel immediately", cause)
+				require.ErrorIs(t, got, cause)
+				require.Equal(t, 1, incidentsRaised, "permanent refusal must raise High incident before canceling")
+
+				// If incident persistence fails, do not silently cancel the obligation.
+				dbErr := errors.New("postgres unavailable")
+				gotFail := resolveTaxExternalJobError(t.Context(), op, now, freshCreatedAt, wrapped, func(context.Context) error {
+					return dbErr
+				})
+				var cancel *rivertype.JobCancelError
+				require.False(t, errors.As(gotFail, &cancel), "failed incident write must stay retryable rather than dropping obligation")
+				require.ErrorIs(t, gotFail, dbErr)
+			}
+		})
+
+		t.Run(op+"/auth_401_403_and_200_invalid_response_stay_retryable", func(t *testing.T) {
+			recoverable := []error{
+				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 401, Retryable: false},
+				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 403, Retryable: false},
+				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 200, Code: "invalid_response", Retryable: false},
+			}
+			for _, cause := range recoverable {
+				incidentsRaised := 0
+				got := resolveTaxExternalJobError(t.Context(), op, now, freshCreatedAt, cause, func(context.Context) error {
+					incidentsRaised++
+					return nil
+				})
+				var cancel *rivertype.JobCancelError
+				var snooze *rivertype.JobSnoozeError
+				require.False(t, errors.As(got, &cancel), "recoverable error %v must remain retryable", cause)
+				require.False(t, errors.As(got, &snooze), "recoverable error %v must not snooze", cause)
+				require.Zero(t, incidentsRaised)
+				require.ErrorIs(t, got, cause)
+			}
+		})
+
+		t.Run(op+"/429_with_retry_after_snoozes_capped_within_window_then_retries", func(t *testing.T) {
+			rateLimited := &taxhttp.Error{
+				Provider:   "avalara",
+				Operation:  op,
+				StatusCode: 429,
+				Retryable:  true,
+				RetryAfter: 45 * time.Second,
+			}
+			requireJobSnoozed(t, taxExternalJobErrorOutcome(op, now, freshCreatedAt, fmt.Errorf("wrapped: %w", rateLimited)), 45*time.Second)
+
+			huge := &taxhttp.Error{
+				Provider:   "avalara",
+				Operation:  op,
+				StatusCode: 429,
+				Retryable:  true,
+				RetryAfter: 2 * time.Hour,
+			}
+			requireJobSnoozed(t, taxExternalJobErrorOutcome(op, now, freshCreatedAt, huge), taxRateLimitSnoozeCap)
+
+			// Past taxRateLimitSnoozeMaxAge, stop snoozing so River retries exhaust cleanly.
+			expired := taxExternalJobErrorOutcome(op, now, staleCreatedAt, rateLimited)
+			var snooze *rivertype.JobSnoozeError
+			var cancel *rivertype.JobCancelError
+			require.False(t, errors.As(expired, &snooze), "429 past snooze window must fall back to River retry")
+			require.False(t, errors.As(expired, &cancel))
+			require.ErrorIs(t, expired, rateLimited)
+		})
+
+		t.Run(op+"/retryable_5xx_or_429_without_retry_after_retries_normally", func(t *testing.T) {
+			for _, err := range []error{
+				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 503, Retryable: true},
+				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 429, Retryable: true},
+				errors.New("transient network reset"),
+			} {
+				got := taxExternalJobErrorOutcome(op, now, freshCreatedAt, err)
+				var cancel *rivertype.JobCancelError
+				var snooze *rivertype.JobSnoozeError
+				require.False(t, errors.As(got, &cancel), "retryable error must not cancel")
+				require.False(t, errors.As(got, &snooze), "error without RetryAfter must not snooze")
+				require.ErrorIs(t, got, err)
+			}
+		})
+	}
 }

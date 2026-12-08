@@ -1592,3 +1592,100 @@ func TestBatchXMLSyntaxErrorIsolatesSingleCorruptSchedule(t *testing.T) {
 		require.Equal(t, int32(2), calls.Load(), "must abort immediately on mid-bisection 503 instead of masking outage as per-schedule failures")
 	})
 }
+
+func TestScanRemoteSubscriptionsUsesBulkListTimeout(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+	gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+	vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+	sched := gateway.AddSchedule(nmimock.Schedule{
+		Vault:       vault,
+		Plan:        "monthly",
+		Amount:      "10.00",
+		Days:        30,
+		Created:     now.Add(-24 * time.Hour),
+		NextBilling: now.Add(29 * 24 * time.Hour),
+	})
+
+	var mu sync.Mutex
+	var remaining []time.Duration
+	gateway.Intercept(func(r *http.Request) bool {
+		return r.URL.Path == "/api/v5/subscriptions"
+	}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+		dl, ok := r.Context().Deadline()
+		require.True(t, ok, "subscription roster scan must carry a per-request deadline")
+		mu.Lock()
+		remaining = append(remaining, time.Until(dl))
+		mu.Unlock()
+		return serve(), nil
+	})
+
+	client := newMockNMIClient(t, gateway)
+	matches, err := scanRemoteSubscriptions(t.Context(), client, vault, "monthly")
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+	require.Equal(t, sched, matches[0].ID)
+	require.NotEmpty(t, remaining)
+	for _, d := range remaining {
+		require.Greater(t, d, 50*time.Second, "scanRemoteSubscriptions must pass nmi.Bulk(ctx) so full-roster paging gets the 60s bulk list timeout instead of 10s")
+		require.LessOrEqual(t, d, 61*time.Second)
+	}
+}
+
+func TestVerifyReadsV5ForUnacceptedSchedulePreservingPausedAndTerms(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-60 * 24 * time.Hour).Truncate(24 * time.Hour)
+	nextBill := now.Add(20 * 24 * time.Hour).Truncate(24 * time.Hour)
+
+	gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+	gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "23.00", Days: 30})
+	vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+
+	pausedSched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill, Paused: true})
+	unacceptedSched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill})
+	acceptedSched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill})
+	gateway.AddScheduleSale(pausedSched, start)
+	gateway.AddScheduleSale(unacceptedSched, start)
+	gateway.AddScheduleSale(acceptedSched, start)
+
+	priceID := uuid.New()
+	pausedSub := &models.Subscription{ID: uuid.New(), PriceID: priceID, RailSubscriptionID: pausedSched, Status: models.StatusUnverified, CollectionPolicy: models.CollectionPolicyNMISchedule}
+	unacceptedSub := &models.Subscription{ID: uuid.New(), PriceID: priceID, RailSubscriptionID: unacceptedSched, Status: models.StatusUnverified, CollectionPolicy: models.CollectionPolicyNMISchedule}
+	acceptedSub := &models.Subscription{
+		ID: uuid.New(), PriceID: priceID, RailSubscriptionID: acceptedSched, Status: models.StatusActive, CollectionPolicy: models.CollectionPolicyNMISchedule,
+		ProviderTerms: &models.ProviderTerms{Source: "nmi_subscription:" + acceptedSched, PriceID: priceID, Amount: 23_000_000, Currency: "USD", Hours: 720},
+	}
+
+	client := newMockNMIClient(t, gateway)
+	reader := NewPSPReader(client, nil, nil, uuid.New(), uuid.New(), false, func() time.Time { return now }).(*nmiPSPReader)
+	reader.vaultLookup = func(context.Context, []*models.Subscription) (map[uuid.UUID]string, error) {
+		return map[uuid.UUID]string{pausedSub.ID: vault, unacceptedSub.ID: vault, acceptedSub.ID: vault}, nil
+	}
+
+	got, err := reader.Verify(t.Context(), []*models.Subscription{pausedSub, unacceptedSub, acceptedSub}, now)
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+
+	// Paused unaccepted schedule must carry Paused=true from v5 rather than
+	// losing pause state via XML report_type=recurring.
+	require.NoError(t, got[pausedSub.ID].Err)
+	require.NotNil(t, got[pausedSub.ID].Terms)
+	require.True(t, got[pausedSub.ID].Terms.Paused)
+	require.Len(t, got[pausedSub.ID].Snapshot.Subscriptions, 1)
+	require.True(t, got[pausedSub.ID].Snapshot.Subscriptions[0].Paused)
+
+	// Unpaused unaccepted schedule must carry full v5 recurring terms so
+	// readBatch can accept ProviderTerms during Verify.
+	require.NoError(t, got[unacceptedSub.ID].Err)
+	require.NotNil(t, got[unacceptedSub.ID].Terms)
+	require.False(t, got[unacceptedSub.ID].Terms.Paused)
+	require.Equal(t, "23.00", got[unacceptedSub.ID].Terms.Amount)
+	require.Equal(t, 30, got[unacceptedSub.ID].Terms.IntervalDays)
+	require.NotNil(t, got[unacceptedSub.ID].Terms.NextBillingAt)
+
+	// Accepted schedule keeps the fast XML recurring-report path without v5 GET.
+	require.NoError(t, got[acceptedSub.ID].Err)
+	require.Nil(t, got[acceptedSub.ID].Terms)
+	require.Len(t, got[acceptedSub.ID].Snapshot.Subscriptions, 1)
+	require.Equal(t, 2, gateway.Reads()["v5:subscriptions/{id}"], "only the two unaccepted schedules read v5")
+}

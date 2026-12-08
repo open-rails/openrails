@@ -259,7 +259,7 @@ func TestOneOperationsTable(t *testing.T) {
 		require.NoError(t, a.pool.QueryRow(t.Context(),
 			"SELECT intent_type, status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 				" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), ops[0].ID).Scan(&actionType, &actionStatus))
-		require.Equal(t, "nmi_sale", actionType)
+		require.Equal(t, "card_sale", actionType)
 		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, actionStatus)
 		require.EqualValues(t, parseUSD(t, waiting.Total), *ops[0].Amount)
 		require.Nil(t, ops[0].PaymentID)

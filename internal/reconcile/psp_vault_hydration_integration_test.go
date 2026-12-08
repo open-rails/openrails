@@ -178,15 +178,22 @@ func TestReadHistoryQueuesVaultHydrationOnceAtHotBoundaryAndSkipsArchivedPSP(t *
 	require.NoError(t, err)
 	require.Equal(t, 0, countHydrationJobs(pspActive), "Phase 2b steps must not re-queue vault hydration")
 
-	// Advisory mode credentials refusal must NOT mutate psp_sync_state!
+	// Advisory mode credentials refusal must NOT record failure or stale state on psp_sync_state!
 	stub.hydrationErr = rails.ErrKeyRefused
 	_, _, err = v.StepVaultHydration(ctx, mid, pspActive, "", true)
 	require.ErrorIs(t, err, rails.ErrKeyRefused)
 	var syncFailure *string
+	var syncFailedAt, syncStaleSince *time.Time
+	var syncHydrationState *string
 	err = database.DataPool().QueryRow(ctx,
-		`SELECT failure FROM `+schema+`.psp_sync_state WHERE merchant_id = $1 AND psp_id = $2`,
-		mid.UUID(), pspActive).Scan(&syncFailure)
-	require.ErrorIs(t, err, pgx.ErrNoRows, "advisory mode must never mutate psp_sync_state even on credentials refusal")
+		`SELECT failure, failed_at, stale_since, vault_hydration_state FROM `+schema+`.psp_sync_state WHERE merchant_id = $1 AND psp_id = $2`,
+		mid.UUID(), pspActive).Scan(&syncFailure, &syncFailedAt, &syncStaleSince, &syncHydrationState)
+	require.NoError(t, err)
+	require.Nil(t, syncFailure, "advisory mode must never record failure on psp_sync_state")
+	require.Nil(t, syncFailedAt, "advisory mode must never record failed_at on psp_sync_state")
+	require.Nil(t, syncStaleSince, "advisory mode must never open stale_since on psp_sync_state")
+	require.NotNil(t, syncHydrationState)
+	require.Equal(t, jobargs.VaultHydrationQueued, *syncHydrationState)
 	stub.hydrationErr = nil
 
 	// StepVaultHydration on active PSP executes the rail provider and stamps durable state = VaultHydrationDone (2).

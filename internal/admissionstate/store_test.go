@@ -1,10 +1,16 @@
 package admissionstate
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 )
 
 func TestMemory(t *testing.T) { exercise(t, New(nil)) }
@@ -13,6 +19,8 @@ func exercise(t *testing.T, s *Store) {
 	t.Run("holds", func(t *testing.T) { holdsCase(t, s) })
 	t.Run("throttles", func(t *testing.T) { throttleCase(t, s) })
 	t.Run("takes", func(t *testing.T) { takeCase(t, s) })
+	t.Run("clamp_and_skip_holds", func(t *testing.T) { clampAndSkipHoldsCase(t, s) })
+	t.Run("count_batch", func(t *testing.T) { countBatchCase(t, s) })
 }
 
 // must is v, panicking (failing the test) on err.
@@ -240,5 +248,198 @@ func throttleCase(t *testing.T, s *Store) {
 	}
 	if got := level(t0, rolling, 10); got.Used != 5 {
 		t.Fatalf("a late count = %+v", got)
+	}
+}
+
+func clampAndSkipHoldsCase(t *testing.T, s *Store) {
+	ctx := t.Context()
+	m, c := uuid.New(), uuid.New()
+	rolling := Throttle{Meter: "calls", WindowSeconds: 120}
+	fixed := Throttle{Meter: "daily", Fixed: true, WindowSeconds: 86400}
+
+	// Negative count on an empty bucket must clamp at 0 and never go negative.
+	if err := s.Count(ctx, m, c, t0, []Count{
+		{Throttle: rolling, Capacity: 10, At: t0, Units: -5},
+		{Throttle: fixed, Capacity: 10, At: t0, Units: -3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rd := must(s.Read(ctx, t0, []ReadRequest{{
+		Merchant:   m,
+		Customer:   c,
+		Throttles:  []Throttle{rolling, fixed},
+		Capacities: []int64{10, 10},
+	}}))[0]
+	if rd.Levels[0].Used != 0 || rd.Levels[0].Oldest != nil || rd.Levels[1].Used != 0 {
+		t.Fatalf("negative count on empty bucket = %+v", rd.Levels)
+	}
+
+	// Partial decrement past 0 clamps at 0 and clears Oldest.
+	if err := s.Count(ctx, m, c, t0, []Count{
+		{Throttle: rolling, Capacity: 10, At: t0, Units: 3},
+		{Throttle: fixed, Capacity: 10, At: t0, Units: 4},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Count(ctx, m, c, t0, []Count{
+		{Throttle: rolling, Capacity: 10, At: t0, Units: -10},
+		{Throttle: fixed, Capacity: 10, At: t0, Units: -2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rd = must(s.Read(ctx, t0, []ReadRequest{{
+		Merchant:   m,
+		Customer:   c,
+		Throttles:  []Throttle{rolling, fixed},
+		Capacities: []int64{10, 10},
+	}}))[0]
+	if rd.Levels[0].Used != 0 || rd.Levels[0].Oldest != nil || rd.Levels[1].Used != 2 {
+		t.Fatalf("after clamped decrements = %+v", rd.Levels)
+	}
+
+	// SkipHolds returns empty Held while still returning accurate throttle Levels.
+	stream := uuid.New()
+	if err := s.ReplaceHolds(ctx, m, stream, t0, []Hold{{Customer: c, Allowance: "votes", Unit: "votes", Amount: 7}}); err != nil {
+		t.Fatal(err)
+	}
+	withHolds := must(s.Read(ctx, t0, []ReadRequest{{
+		Merchant:   m,
+		Customer:   c,
+		Throttles:  []Throttle{fixed},
+		Capacities: []int64{10},
+	}}))[0]
+	if withHolds.HeldOf("votes") != 7 || withHolds.Levels[0].Used != 2 {
+		t.Fatalf("withHolds = %+v", withHolds)
+	}
+	skipped := must(s.Read(ctx, t0, []ReadRequest{{
+		Merchant:   m,
+		Customer:   c,
+		SkipHolds:  true,
+		Throttles:  []Throttle{fixed},
+		Capacities: []int64{10},
+	}}))[0]
+	if len(skipped.Held) != 0 || skipped.Levels[0].Used != 2 {
+		t.Fatalf("SkipHolds = %+v", skipped)
+	}
+}
+
+func countBatchCase(t *testing.T, s *Store) {
+	ctx := t.Context()
+	m, c1, c2 := uuid.New(), uuid.New(), uuid.New()
+	th := Throttle{Meter: "api", WindowSeconds: 60}
+	if err := s.CountBatch(ctx, t0, []CountRequest{
+		{Merchant: m, Customer: c1, Counts: []Count{{Throttle: th, Capacity: 10, At: t0, Units: 3}}},
+		{Merchant: m, Customer: c2, Counts: []Count{{Throttle: th, Capacity: 10, At: t0, Units: 5}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reads := must(s.Read(ctx, t0, []ReadRequest{
+		{Merchant: m, Customer: c1, SkipHolds: true, Throttles: []Throttle{th}, Capacities: []int64{10}},
+		{Merchant: m, Customer: c2, SkipHolds: true, Throttles: []Throttle{th}, Capacities: []int64{10}},
+	}))
+	if reads[0].Levels[0].Used != 3 || reads[1].Levels[0].Used != 5 {
+		t.Fatalf("CountBatch reads = %+v", reads)
+	}
+}
+
+func TestMemoryReplacePrunesExpiredStreams(t *testing.T) {
+	ctx := t.Context()
+	s := New(nil)
+	m, c, dead, live := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if err := s.ReplaceHolds(ctx, m, dead, t0, []Hold{{Customer: c, Allowance: "votes", Unit: "votes", Amount: 5}}); err != nil {
+		t.Fatal(err)
+	}
+	// After dead's lease expires, live replaces its own holds on the same customer.
+	if err := s.ReplaceHolds(ctx, m, live, t0.Add(Lease), []Hold{{Customer: c, Allowance: "votes", Unit: "votes", Amount: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	s.mem.mu.Lock()
+	mc := s.mem.customers[[2]uuid.UUID{m, c}]
+	_, deadLease := mc.leases[dead]
+	holdCount := len(mc.holds)
+	s.mem.mu.Unlock()
+	if deadLease || holdCount != 1 {
+		t.Fatalf("expired stream not pruned: deadLease=%v holdCount=%d", deadLease, holdCount)
+	}
+}
+
+type pipelineCountingHook struct {
+	pipelines atomic.Int64
+	lastCmds  []redis.Cmder
+}
+
+func (h *pipelineCountingHook) DialHook(redis.DialHook) redis.DialHook {
+	return func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("no dial") }
+}
+
+func (h *pipelineCountingHook) ProcessHook(redis.ProcessHook) redis.ProcessHook {
+	return func(context.Context, redis.Cmder) error { return nil }
+}
+
+func (h *pipelineCountingHook) ProcessPipelineHook(redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(_ context.Context, cmds []redis.Cmder) error {
+		h.pipelines.Add(1)
+		h.lastCmds = cmds
+		for _, cmd := range cmds {
+			if c, ok := cmd.(*redis.Cmd); ok {
+				args := cmd.Args()
+				if len(args) >= 2 && fmt.Sprint(args[1]) == readScript.Hash() {
+					// Return empty holds (0) + one level (used=0, oldest=-1) per throttle key.
+					numKeys := 0
+					if n, ok := args[2].(int); ok {
+						numKeys = n
+					}
+					reply := []any{int64(0)}
+					for range max(numKeys-1, 0) {
+						reply = append(reply, int64(0), int64(-1))
+					}
+					c.SetVal(reply)
+				} else {
+					c.SetVal(int64(1))
+				}
+			}
+		}
+		return nil
+	}
+}
+
+func TestRedisCountBatchUsesSinglePipelineRoundTripAndReadSkipHoldsFlag(t *testing.T) {
+	ctx := t.Context()
+	hook := &pipelineCountingHook{}
+	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:0", MaxRetries: 0})
+	rdb.AddHook(hook)
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	s := New(rdb)
+	m := uuid.New()
+	th := Throttle{Meter: "api", WindowSeconds: 60}
+	reqs := make([]CountRequest, 5)
+	for i := range reqs {
+		reqs[i] = CountRequest{Merchant: m, Customer: uuid.New(), Counts: []Count{{Throttle: th, Capacity: 10, At: t0, Units: 1}}}
+	}
+	if err := s.CountBatch(ctx, t0, reqs); err != nil {
+		t.Fatal(err)
+	}
+	if got := hook.pipelines.Load(); got != 1 {
+		t.Fatalf("CountBatch executed %d pipelines, want 1", got)
+	}
+	if len(hook.lastCmds) != 5 {
+		t.Fatalf("CountBatch sent %d pipelined EVALSHA commands, want 5", len(hook.lastCmds))
+	}
+
+	// Verify SkipHolds passes ARGV[3] == "1" to readScript.
+	if _, err := s.Read(ctx, t0, []ReadRequest{{
+		Merchant:   m,
+		Customer:   uuid.New(),
+		SkipHolds:  true,
+		Throttles:  []Throttle{th},
+		Capacities: []int64{10},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	args := hook.lastCmds[0].Args()
+	// args: [evalsha, sha, numkeys=2, key1, key2, except, nowMS, skipHolds, ...]
+	if len(args) < 8 || fmt.Sprint(args[7]) != "1" {
+		t.Fatalf("expected skipHolds arg '1' at index 7, got args=%v", args)
 	}
 }

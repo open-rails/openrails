@@ -153,7 +153,7 @@ func TestAllowanceChargeHistory(t *testing.T) {
 		now := w.clock.Now()
 		checkpoint := now.Add(-retention.UsageIngestWindow - ledger.UsageReadLag - retention.Day).Truncate(retention.Day)
 		var at time.Time
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT checkpoint_at FROM "+booksTable(w, "charge_checkpoints")+
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT checkpoint_at FROM "+booksTable(w, "allowance_charge_checkpoints")+
 			" WHERE merchant_id = $1 AND customer_id = $2 AND meter_key = 'tokens'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&at))
 		sameInstant(t, checkpoint, at)
 

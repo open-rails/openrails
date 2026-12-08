@@ -14,10 +14,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -48,17 +46,19 @@ func (k Kind) pattern() string {
 
 // The kinds the passes report.
 var (
-	KindAccessMissing   = Kind{"grant.missing", incidents.AccessMissing, ""}
-	KindGrantExcess     = Kind{"grant.excess", incidents.AccessUnjustified, "excess"}
-	KindGrantEffect     = Kind{"grant_effect.mismatch", incidents.AccessUnjustified, "grant_effect"}
-	KindSourceGone      = Kind{"source_reference", incidents.AccessUnjustified, "source_gone"}
-	KindDuplicateOwner  = Kind{"duplicate.ownership", incidents.BillingDuplicate, "ownership"}
-	KindDuplicateCharge = Kind{"duplicate.provider_charge", incidents.BillingDuplicate, "charge"}
-	KindDuplicateSub    = Kind{"subscription.duplicate", incidents.BillingDuplicate, "subscription"}
-	KindRenewalHeld     = Kind{"renewal.held", incidents.RenewalStalled, incidents.RenewalHeld}
-	KindUnverified      = Kind{"unverified.unresolved", incidents.SubscriptionTerms, "unverified"}
-	KindIntentStuck     = Kind{"provider_intent.stuck", incidents.OperationUnsettled, incidents.OperationStuck}
-	KindIntentAbandoned = Kind{"provider_intent.abandoned", incidents.OperationUnsettled, incidents.OperationAbandoned}
+	KindAccessMissing             = Kind{"grant.missing", incidents.AccessMissing, ""}
+	KindGrantExcess               = Kind{"grant.excess", incidents.AccessUnjustified, "excess"}
+	KindGrantEffect               = Kind{"grant_effect.mismatch", incidents.AccessUnjustified, "grant_effect"}
+	KindSourceGone                = Kind{"source_reference", incidents.AccessUnjustified, "source_gone"}
+	KindDuplicateOwner            = Kind{"duplicate.ownership", incidents.BillingDuplicate, "ownership"}
+	KindDuplicateCharge           = Kind{"duplicate.provider_charge", incidents.BillingDuplicate, "charge"}
+	KindDuplicateSub              = Kind{"subscription.duplicate", incidents.BillingDuplicate, "subscription"}
+	KindStillBillingDuplicate     = Kind{"subscription.still_billing_canceled", incidents.BillingDuplicate, "still_billing_canceled"}
+	KindStillBillingAccessMissing = Kind{"still_billing_canceled.access_missing", incidents.AccessMissing, "still_billing_canceled"}
+	KindRenewalHeld               = Kind{"renewal.held", incidents.RenewalStalled, incidents.RenewalHeld}
+	KindUnverified                = Kind{"unverified.unresolved", incidents.SubscriptionTerms, "unverified"}
+	KindIntentStuck               = Kind{"provider_intent.stuck", incidents.OperationUnsettled, incidents.OperationStuck}
+	KindIntentAbandoned           = Kind{"provider_intent.abandoned", incidents.OperationUnsettled, incidents.OperationAbandoned}
 	// Repairs only.
 	KindSubscriptionGrant = Kind{Name: "subscription.missing"}
 	KindAccessEndedNotice = Kind{Name: "access_ended.missing"}
@@ -223,6 +223,19 @@ func (e *ConvergeEngine) Health(ctx context.Context, merchantID billing.Merchant
 	}, &notifyPass{e: e, lookback: accessLapseLookback}, e.health.Standing())
 }
 
+// ObserveStillBilling runs only the read-only still-billing canceled schedule
+// detector for the merchant (duplicate schedules and solo still-billing
+// schedules missing access), persisting new findings and closing those that
+// cleared. Safe under writes = readonly: performs no subscription mutations,
+// no access revocations, no customer notices and no provider writes.
+func (e *ConvergeEngine) ObserveStillBilling(ctx context.Context, merchantID billing.MerchantID) (ConvergeResult, error) {
+	scope := Scope{Merchant: merchantID}
+	cp := &conPass{e: e}
+	return e.run(ctx, scope, func(ctx context.Context) ([]ConvergeFinding, error) {
+		return cp.stillBillingCanceledFindings(ctx, scope, e.Now())
+	}, nil, []Kind{KindStillBillingDuplicate, KindStillBillingAccessMissing})
+}
+
 // run persists and remediates what collect reports, then what notify finds
 // on the converged state, and closes the open standing findings of the scope
 // it no longer reports.
@@ -248,9 +261,6 @@ func (e *ConvergeEngine) run(ctx context.Context, scope Scope, collect func(cont
 	// A run id stamps first_seen_run/last_seen_run on the findings, minted
 	// only when there is something to persist.
 	var runID *uuid.UUID
-	// Every retraction (cancel, revoke, close) asks the destructive gate; one
-	// it refuses stays reconcile_required, the reason in evidence.
-	hold := &retractionHold{merchant: scope.Merchant.UUID(), gate: destructive.New(e.DB)}
 	apply := func(findings []ConvergeFinding) error {
 		if len(findings) == 0 {
 			return nil
@@ -261,7 +271,7 @@ func (e *ConvergeEngine) run(ctx context.Context, scope Scope, collect func(cont
 			res.RunID = runID
 		}
 		for i := range findings {
-			status, held, err := e.remediate(ctx, hold, findings[i])
+			status, held, err := e.remediate(ctx, findings[i])
 			if err != nil {
 				return err
 			}
@@ -294,12 +304,16 @@ func (e *ConvergeEngine) run(ctx context.Context, scope Scope, collect func(cont
 
 	// NOTIFY detects on the state the repairs above just converged, so a
 	// window DERIVE re-projected in this very run never emails "access ended".
-	notifyFindings, err := notify.Run(ctx, scope)
-	if err != nil {
-		return res, fmt.Errorf("converge %s pass: %w", notify.Plane(), err)
-	}
-	if err := apply(notifyFindings); err != nil {
-		return res, err
+	var notifyFindings []ConvergeFinding
+	if notify != nil {
+		var err error
+		notifyFindings, err = notify.Run(ctx, scope)
+		if err != nil {
+			return res, fmt.Errorf("converge %s pass: %w", notify.Plane(), err)
+		}
+		if err := apply(notifyFindings); err != nil {
+			return res, err
+		}
 	}
 	if err := e.resolveCleared(ctx, q, scope, scans, observedFrom, standing, append(collected, notifyFindings...)); err != nil {
 		return res, err
@@ -345,44 +359,13 @@ func (e *ConvergeEngine) resolveCleared(ctx context.Context, q *gen.Queries, sco
 // findingKeySep joins an item's type and key (ListClearedItems).
 const findingKeySep = "\x1f"
 
-// retractionHold reads the destructive gate at most once per run, at the
-// first retraction.
-type retractionHold struct {
-	gate     *destructive.Gate
-	merchant uuid.UUID
-	read     bool
-	reason   string
-}
-
-// why is the reason the merchant's retractions are held, or "".
-func (h *retractionHold) why(ctx context.Context) string {
-	if h.gate == nil {
-		return ""
-	}
-	if !h.read {
-		if v := h.gate.Check(ctx, h.merchant); !v.Allowed {
-			h.reason = v.Reason
-		}
-		h.read = true
-	}
-	return h.reason
-}
-
-// remediate decides a finding's ledger status and applies its repair. The
-// destructive gate keeps a retraction in reconcile_required while it refuses
-// and stages a concrete reconcile_apply action in billing.actions.
-func (e *ConvergeEngine) remediate(ctx context.Context, hold *retractionHold, f ConvergeFinding) (status, held string, err error) {
+// remediate decides a finding's ledger status and applies its repair. Local
+// access bounding for already-canceled subscriptions executes immediately
+// without waiting on destructive_armed.
+func (e *ConvergeEngine) remediate(ctx context.Context, f ConvergeFinding) (status, held string, err error) {
 	switch f.Class {
 	case ClassAuto:
 		if f.Repair != nil {
-			if f.Shape == ShapeExcess || f.Retracts {
-				if why := hold.why(ctx); why != "" {
-					if serr := e.stageHeldRetraction(ctx, hold.merchant, f); serr != nil {
-						return "", "", fmt.Errorf("converge: stage held retraction %s (%s): %w", f.Kind.Name, f.SubjectKey, serr)
-					}
-					return "reconcile_required", why, nil
-				}
-			}
 			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeRepair, Kind: f.Kind.Name, Subscription: subjectSubscription(f.SubjectKey)}); err != nil {
 				return "", "", err
 			}
@@ -395,54 +378,6 @@ func (e *ConvergeEngine) remediate(ctx context.Context, hold *retractionHold, f 
 	default:
 		return "requires_review", "", nil // queued for human review
 	}
-}
-
-func (e *ConvergeEngine) stageHeldRetraction(ctx context.Context, merchantID uuid.UUID, f ConvergeFinding) error {
-	if f.Kind != KindGrantEffect || !f.Retracts {
-		return nil
-	}
-	subID := subjectSubscription(f.SubjectKey)
-	if subID == uuid.Nil {
-		return nil
-	}
-	now := e.Now()
-	closeAt := now
-	boundKey := "none"
-	if bound, ok := f.Evidence["entitled_bound"].(time.Time); ok && !bound.IsZero() {
-		closeAt = bound.UTC()
-		boundKey = closeAt.Format(time.RFC3339Nano)
-	}
-	var custID *uuid.UUID
-	if raw, ok := f.Evidence["customer_id"].(string); ok {
-		if id, err := uuid.Parse(raw); err == nil && id != uuid.Nil {
-			custID = &id
-		}
-	}
-	expectedStatus, _ := f.Evidence["status"].(string)
-	digest := intents.ReconcileStateDigest(expectedStatus, boundKey)
-	reason := "bound live access of dead subscription"
-	_, err := intents.NewStore(e.DB).Enqueue(ctx, intents.EnqueueParams{
-		MerchantID:     merchantID,
-		Provider:       intents.RailLocal,
-		IntentType:     intents.TypeReconcileApply,
-		SubscriptionID: &subID,
-		CustomerID:     custID,
-		Payload: intents.ReconcileApplyPayload{
-			Kind:           intents.ReconcileKindBoundSubscriptionAccess,
-			SubjectKey:     f.SubjectKey,
-			StateDigest:    digest,
-			Reason:         reason,
-			SubscriptionID: &subID,
-			CustomerID:     custID,
-			ExpectedStatus: expectedStatus,
-			CloseAt:        &closeAt,
-		},
-		IdempotencyKey: intents.ReconcileApplyKey(intents.ReconcileKindBoundSubscriptionAccess, f.SubjectKey, digest),
-		NextAttemptAt:  now,
-		Origin:         intents.OriginSystem,
-		OriginReason:   reason,
-	})
-	return err
 }
 
 // persist raises a finding as an item of its kind's incident, cleared when

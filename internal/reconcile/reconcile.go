@@ -178,6 +178,9 @@ type RemoteTransaction struct {
 	BillPeriodStart, BillPeriodEnd *time.Time   `json:"-"`
 	// PaymentMetadata annotates the payment a backfill records.
 	PaymentMetadata map[string]any `json:"-"`
+	// HistoryOnly marks a charge belonging to a schedule the current read
+	// already confirmed holds no live recurring billing (ended or paused).
+	HistoryOnly bool `json:"-"`
 	// TransactionID is the rail transaction identifier (NMI
 	// transaction_id, CCBill transaction id, Stripe ch_/re_/dp_..., Solana tx
 	// signature).

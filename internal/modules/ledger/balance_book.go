@@ -163,21 +163,21 @@ func (b *Book) LockCustomer(ctx context.Context, customer uuid.UUID) error {
 // inserted it, drawing its grant by a negative amount and moving the
 // customer's wallet. A replay moves nothing and returns the transaction that
 // landed, even if the original emptied the wallet.
-func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingWalletTransaction, bool, error) {
+func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingCreditTransaction, bool, error) {
 	if err := t.Coord.Validate(); err != nil {
-		return gen.BillingWalletTransaction{}, false, err
+		return gen.BillingCreditTransaction{}, false, err
 	}
 	if t.Grant == uuid.Nil {
-		return gen.BillingWalletTransaction{}, false, fmt.Errorf("balance: a movement names its grant")
+		return gen.BillingCreditTransaction{}, false, fmt.Errorf("balance: a movement names its grant")
 	}
 	if err := b.LockCustomer(ctx, t.Customer); err != nil {
-		return gen.BillingWalletTransaction{}, false, err
+		return gen.BillingCreditTransaction{}, false, err
 	}
 	// Under the lock no other movement of the customer's wallet commits
 	// between this read and the move.
 	held, _, err := b.Get(ctx, t.Customer, t.Currency)
 	if err != nil {
-		return gen.BillingWalletTransaction{}, false, err
+		return gen.BillingCreditTransaction{}, false, err
 	}
 	ending := held.Balance + t.Amount
 	at := b.now()
@@ -197,33 +197,33 @@ func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingWalletTransa
 			Source: t.Coord.Source, SourceID: t.Coord.SourceID, Type: string(t.Type), GrantID: t.Grant,
 		})
 		if err != nil {
-			return gen.BillingWalletTransaction{}, false, fmt.Errorf("balance: %s %s conflicted but no committed movement is at its key: %w", t.Type, t.Coord, err)
+			return gen.BillingCreditTransaction{}, false, fmt.Errorf("balance: %s %s conflicted but no committed movement is at its key: %w", t.Type, t.Coord, err)
 		}
 		return existing, false, nil
 	}
 	if err != nil {
-		return gen.BillingWalletTransaction{}, false, fmt.Errorf("balance: post %s %s: %w", t.Type, t.Coord, err)
+		return gen.BillingCreditTransaction{}, false, fmt.Errorf("balance: post %s %s: %w", t.Type, t.Coord, err)
 	}
 	if t.Amount < 0 {
 		n, err := b.q.DrawWalletGrant(ctx, gen.DrawWalletGrantParams{MerchantID: b.merchant, ID: t.Grant, CustomerID: t.Customer, Amount: -t.Amount, At: at})
 		if err != nil {
-			return gen.BillingWalletTransaction{}, false, fmt.Errorf("balance: draw grant %s: %w", t.Grant, err)
+			return gen.BillingCreditTransaction{}, false, fmt.Errorf("balance: draw grant %s: %w", t.Grant, err)
 		}
 		if n != 1 {
-			return gen.BillingWalletTransaction{}, false, fmt.Errorf("balance: grant %s is not the customer's", t.Grant)
+			return gen.BillingCreditTransaction{}, false, fmt.Errorf("balance: grant %s is not the customer's", t.Grant)
 		}
 	}
 	moved, err := b.move(ctx, t)
 	if err != nil {
-		return gen.BillingWalletTransaction{}, false, fmt.Errorf("balance: move %s's wallet: %w", t.Customer, err)
+		return gen.BillingCreditTransaction{}, false, fmt.Errorf("balance: move %s's wallet: %w", t.Customer, err)
 	}
 	if moved != ending {
-		return gen.BillingWalletTransaction{}, false, fmt.Errorf("balance: %s's %s wallet moved to %d, not the %d its transaction ends at", t.Customer, t.Currency, moved, ending)
+		return gen.BillingCreditTransaction{}, false, fmt.Errorf("balance: %s's %s wallet moved to %d, not the %d its transaction ends at", t.Customer, t.Currency, moved, ending)
 	}
 	if err := db.RecordBalanceChange(ctx, b.q, db.BalanceChange{
 		MerchantID: b.merchant, CustomerID: t.Customer, Currency: t.Currency, Expired: t.Type == Expire,
 	}); err != nil {
-		return gen.BillingWalletTransaction{}, false, err
+		return gen.BillingCreditTransaction{}, false, err
 	}
 	return row, true, nil
 }
@@ -289,13 +289,13 @@ func (b *Book) EnsureMany(ctx context.Context, balances []CustomerCurrency) erro
 
 // Get reads a customer's wallet in a currency; found is false when it never
 // opened, a clean zero.
-func (b *Book) Get(ctx context.Context, customer uuid.UUID, currency string) (row gen.BillingWallet, found bool, err error) {
+func (b *Book) Get(ctx context.Context, customer uuid.UUID, currency string) (row gen.BillingCreditBalance, found bool, err error) {
 	row, err = b.q.GetWallet(ctx, gen.GetWalletParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return gen.BillingWallet{}, false, nil
+		return gen.BillingCreditBalance{}, false, nil
 	}
 	if err != nil {
-		return gen.BillingWallet{}, false, fmt.Errorf("balance: read %s's wallet: %w", customer, err)
+		return gen.BillingCreditBalance{}, false, fmt.Errorf("balance: read %s's wallet: %w", customer, err)
 	}
 	return row, row.OpenedAt != nil, nil
 }

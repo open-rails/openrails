@@ -561,7 +561,7 @@ func (q *Queries) ListStalePSPs(ctx context.Context, arg ListStalePSPsParams) ([
 }
 
 const lockPSPFreshness = `-- name: LockPSPFreshness :one
-SELECT merchant_id, psp_id, custodian_id, read_at, failing_since, failed_at, failure, stale_since, notified_at, caught_up_at, catch_up, last_webhook_at, last_pull_at, created_at, updated_at FROM billing.psp_sync_state
+SELECT merchant_id, psp_id, card_vault_id, read_at, failing_since, failed_at, failure, stale_since, notified_at, caught_up_at, catch_up, last_webhook_at, last_pull_at, created_at, updated_at, vault_hydration_state, residual_sweep_state FROM billing.psp_sync_state
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
 FOR UPDATE
 `
@@ -577,7 +577,7 @@ func (q *Queries) LockPSPFreshness(ctx context.Context, arg LockPSPFreshnessPara
 	err := row.Scan(
 		&i.MerchantID,
 		&i.PspID,
-		&i.CustodianID,
+		&i.CardVaultID,
 		&i.ReadAt,
 		&i.FailingSince,
 		&i.FailedAt,
@@ -590,6 +590,8 @@ func (q *Queries) LockPSPFreshness(ctx context.Context, arg LockPSPFreshnessPara
 		&i.LastPullAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.VaultHydrationState,
+		&i.ResidualSweepState,
 	)
 	return i, err
 }
@@ -597,7 +599,7 @@ func (q *Queries) LockPSPFreshness(ctx context.Context, arg LockPSPFreshnessPara
 const markPSPArchivedStale = `-- name: MarkPSPArchivedStale :exec
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     stale_since = COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), updated_at = now()
 `
 
@@ -643,7 +645,7 @@ func (q *Queries) MarkPSPStaleNotified(ctx context.Context, arg MarkPSPStaleNoti
 
 const markSubscriptionsUnconfirmed = `-- name: MarkSubscriptionsUnconfirmed :many
 UPDATE billing.subscriptions
-SET unverified_reason = 'unconfirmed', row_version = row_version + 1, updated_at = $1::timestamptz
+SET unverified_reason = 'unconfirmed', updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = ANY($3::uuid[])
   AND status = 'unverified' AND unverified_reason = 'awaiting_provider' AND deleted_at IS NULL
 RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
@@ -656,7 +658,9 @@ type MarkSubscriptionsUnconfirmedParams struct {
 }
 
 // A read of the provider that could not tell: the unverified rows it read
-// are unconfirmed, no longer awaiting it.
+// are unconfirmed, no longer awaiting it. Leaving row_version unchanged
+// matches StampProviderRead so a held reconcile_apply staged in the same read
+// does not self-invalidate on ExpectedRowVersion.
 func (q *Queries) MarkSubscriptionsUnconfirmed(ctx context.Context, arg MarkSubscriptionsUnconfirmedParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, markSubscriptionsUnconfirmed, arg.ReadAt, arg.MerchantID, arg.Ids)
 	if err != nil {
@@ -731,7 +735,7 @@ func (q *Queries) MarkSubscriptionsUnconfirmed(ctx context.Context, arg MarkSubs
 const openImportedPSPEpisodes = `-- name: OpenImportedPSPEpisodes :exec
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
 SELECT $1::uuid, p.psp_id, $2::timestamptz FROM unnest($3::uuid[]) AS p (psp_id)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     stale_since = LEAST(COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), EXCLUDED.stale_since), updated_at = now()
 `
 
@@ -752,7 +756,7 @@ const openRestoredPSPEpisodes = `-- name: OpenRestoredPSPEpisodes :exec
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
 SELECT p.merchant_id, p.id, $1::timestamptz FROM billing.psps p
 WHERE p.merchant_id = $2::uuid AND p.superseded_at IS NULL
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     stale_since = COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), updated_at = now()
 `
 
@@ -823,7 +827,7 @@ func (q *Queries) PSPCatchUpSummary(ctx context.Context, arg PSPCatchUpSummaryPa
 const recordPSPReadFailed = `-- name: RecordPSPReadFailed :one
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, failing_since, failed_at, failure, stale_since)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz, $4::text, $3::timestamptz)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     failing_since = COALESCE(psp_sync_state.failing_since, EXCLUDED.failing_since),
     failed_at = greatest(psp_sync_state.failed_at, EXCLUDED.failed_at),
     failure = EXCLUDED.failure,
@@ -856,7 +860,7 @@ func (q *Queries) RecordPSPReadFailed(ctx context.Context, arg RecordPSPReadFail
 const recordPSPReadSucceeded = `-- name: RecordPSPReadSucceeded :one
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, read_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz)
-ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     read_at = CASE WHEN psp_sync_state.stale_since IS NULL THEN greatest(psp_sync_state.read_at, EXCLUDED.read_at) ELSE psp_sync_state.read_at END,
     failing_since = NULL, failed_at = NULL, failure = NULL, updated_at = now()
 RETURNING stale_since

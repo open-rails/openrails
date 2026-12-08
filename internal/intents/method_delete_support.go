@@ -34,7 +34,7 @@ func MethodDeleteRevivable(in gen.BillingAction) bool {
 
 func SameCustodianDeletionTarget(row gen.BillingPaymentMethod, pm *models.PaymentMethod) bool {
 	return row.ID == pm.ID && row.CustomerID == pm.CustomerID && row.PspID == nil && pm.PspID == nil &&
-		row.Custodian == pm.Custodian && row.CustodianID == pm.CustodianID &&
+		row.Custodian == pm.Custodian && row.CardVaultID == pm.CustodianID &&
 		models.DerefStr(row.RailMethodRef) == pm.RailMethodRef && models.DerefStr(row.RailCustomerRef) == pm.RailCustomerRef
 }
 

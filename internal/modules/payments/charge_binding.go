@@ -100,7 +100,7 @@ func FreezeCustodianBinding(ctx context.Context, reg *custodians.Registry, q *ge
 	accounts, err := q.GetCollectionCustodianAccountsForShare(ctx, gen.GetCollectionCustodianAccountsForShareParams{
 		MerchantID:  method.MerchantID,
 		PspID:       psp,
-		CustodianID: method.CustodianID,
+		CardVaultID: method.CardVaultID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrInstrumentChanged
@@ -108,7 +108,7 @@ func FreezeCustodianBinding(ctx context.Context, reg *custodians.Registry, q *ge
 	if err != nil {
 		return nil, err
 	}
-	row := accounts.BillingCustodian
+	row := accounts.BillingCardVault
 	if accounts.BillingPsp.Rail != method.Rail || row.Kind != method.Custodian || row.Environment == nil || *row.Environment != config.EnvironmentClass(accounts.BillingPsp.Rail, accounts.BillingPsp.Environment) {
 		return nil, ErrInstrumentChanged
 	}
