@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -195,6 +196,10 @@ func maybeReviveSoloCanceledOnRead(
 		return sub, false, nil
 	}
 	if !remoteLive(read.Terms.Status) || read.Terms.Paused {
+		return sub, false, nil
+	}
+	// A readonly merchant is observed, never mutated locally.
+	if (controls.View{DB: d}).Posture(ctx, sub.MerchantID).ReadOnly() {
 		return sub, false, nil
 	}
 	end := CanceledEndBoundary(sub)

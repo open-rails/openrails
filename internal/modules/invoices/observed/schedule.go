@@ -275,7 +275,7 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 		return Bill{}, out
 	}
 	if matches != 1 {
-		return Bill{}, errors.New("provider receipt cannot prove exactly one accepted schedule version")
+		return Bill{}, errors.New(ReasonScheduleVersionUnproven)
 	}
 	return cycleBill(ctx, q, sub, terms, due, false)
 }

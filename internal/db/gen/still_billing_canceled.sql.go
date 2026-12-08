@@ -515,6 +515,76 @@ func (q *Queries) ListCustomerPeerLiveSubscriptions(ctx context.Context, arg Lis
 	return items, nil
 }
 
+const listStillBillingObserveMerchants = `-- name: ListStillBillingObserveMerchants :many
+SELECT m.id
+FROM billing.merchants m
+WHERE m.status = 'active'
+  AND m.deleted_at IS NULL
+  AND m.id > $1::uuid
+  AND (
+      EXISTS (
+          SELECT 1
+          FROM billing.incidents f
+          WHERE f.merchant_id = m.id
+            AND f.type IN ('billing.duplicate', 'access.missing')
+            AND f.state = 'open'
+            AND left(f.subject, 23) = 'still_billing_canceled:'
+      )
+      OR EXISTS (
+          SELECT 1
+          FROM billing.payments p
+          JOIN billing.subscriptions s
+            ON s.merchant_id = p.merchant_id
+           AND s.id = p.subscription_id
+          WHERE p.merchant_id = m.id
+            AND p.deleted_at IS NULL
+            AND p.subscription_id IS NOT NULL
+            AND p.channel = 'rail'
+            AND p.amount > 0
+            AND p.reversal_kind IS NULL
+            AND p.refunded_payment_id IS NULL
+            AND p.occurred_at >= $2::timestamptz
+            AND s.deleted_at IS NULL
+            AND s.status = 'canceled'
+            AND (s.cancel_type IS NULL OR s.cancel_type IN ('unknown', 'expired', 'failed_payment'))
+            AND COALESCE(s.ended_at, s.canceled_at) IS NOT NULL
+            AND p.occurred_at > COALESCE(s.ended_at, s.canceled_at)
+      )
+  )
+ORDER BY m.id
+LIMIT $3::int
+`
+
+type ListStillBillingObserveMerchantsParams struct {
+	AfterMerchantID uuid.UUID
+	ActiveSince     time.Time
+	MerchantLimit   int32
+}
+
+// CROSS-MERCHANT: active merchants that hold an open still-billing canceled
+// incident or have a non-terminal canceled subscription with a recent positive
+// unreversed rail payment after COALESCE(ended_at, canceled_at). Keyset-paged
+// by merchant id.
+func (q *Queries) ListStillBillingObserveMerchants(ctx context.Context, arg ListStillBillingObserveMerchantsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listStillBillingObserveMerchants, arg.AfterMerchantID, arg.ActiveSince, arg.MerchantLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSubscriptionRecentRefundableCharges = `-- name: ListSubscriptionRecentRefundableCharges :many
 SELECT pay.id,
        pay.amount,

@@ -22,6 +22,11 @@ const SourceHistory = "provider_pre_schedule"
 // anchored while paused, while pre-pause receipts land as settled history).
 const ReasonSchedulePaused = "the provider's schedule is paused"
 
+// ReasonScheduleVersionUnproven is the error text recorded on a
+// pull.bill.unresolved incident when no accepted schedule version matches the
+// provider receipt.
+const ReasonScheduleVersionUnproven = "provider receipt cannot prove exactly one accepted schedule version"
+
 // History is where a provider receipt outside every accepted cycle belongs.
 // A zero History leaves the receipt to ScheduleBill.
 type History struct {
