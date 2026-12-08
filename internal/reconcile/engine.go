@@ -744,8 +744,12 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	// not occurrence time. Only an actually returned transaction can qualify
 	// its earlier finding as resolved; an absent date-window match proves none.
 	observedTransactions := make(map[string]bool, len(snap.Transactions))
+	observedInvoices := map[string]bool{}
 	for _, transaction := range snap.Transactions {
 		observedTransactions[transaction.TransactionID] = true
+		if transaction.Type == TransactionTypeSettlement && transaction.ProviderBill != nil && transaction.TransactionID != "" {
+			observedInvoices[transaction.TransactionID] = true
+		}
 	}
 	actionable, err := e.Store.ListActionablePullFindings(ctx, binding.ID)
 	if err != nil {
@@ -762,6 +766,19 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 			if params.Reversals {
 				continue
 			}
+		case FindingType(FindingBillUnresolved):
+			if params.Reversals {
+				continue
+			}
+			invID, ok := strings.CutPrefix(rec.CauseKey, "invoice:")
+			if !ok || !observedInvoices[invID] {
+				continue
+			}
+			if err := e.Store.MarkFindingVanished(ctx, rec.ID); err != nil {
+				return rep, records, planned, appliedChanges, fmt.Errorf("auto-resolve bill finding %s: %w", rec.ID, err)
+			}
+			rep.AutoResolved++
+			continue
 		default:
 			continue
 		}
@@ -813,7 +830,7 @@ func narrowToReversals(snap *RemoteSnapshot) {
 		}
 	}
 	snap.Transactions, snap.ReversalsOnly = kept, true
-	snap.Subscriptions, snap.PaymentMethods = nil, nil
+	snap.Subscriptions, snap.PaymentMethods, snap.UnreadableBills = nil, nil, nil
 	snap.Capabilities.Subscriptions, snap.Capabilities.Vault = false, false
 	snap.Coverage = SnapshotCoverage{}
 }

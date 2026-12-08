@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -602,6 +603,14 @@ func (p *HTTPStripeLivenessProber) billGet(ctx context.Context, path string, que
 	return p.billGetWithLimit(ctx, path, query, stripeapi.MaxResponseBytes)
 }
 
+// billTransportError marks a network or transport-level failure during an
+// invoice GET (distinct from a permanent HTTP 4xx refusal or ErrResponseTooLarge)
+// so bulk fetch aborts and retries instead of recording a per-invoice finding.
+type billTransportError struct{ err error }
+
+func (e *billTransportError) Error() string { return e.err.Error() }
+func (e *billTransportError) Unwrap() error { return e.err }
+
 func (p *HTTPStripeLivenessProber) billGetWithLimit(ctx context.Context, path string, query url.Values, limit int64) ([]byte, error) {
 	if strings.TrimSpace(p.SecretKey) == "" {
 		return nil, fmt.Errorf("Stripe secret key is required")
@@ -616,14 +625,17 @@ func (p *HTTPStripeLivenessProber) billGetWithLimit(ctx context.Context, path st
 	req.Header.Set("Authorization", "Bearer "+p.SecretKey)
 	resp, err := p.httpClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("read Stripe billing evidence: %w", err)
+		return nil, fmt.Errorf("read Stripe billing evidence: %w", &billTransportError{err: err})
 	}
 	defer resp.Body.Close()
 	body, err := stripeapi.ReadBody(resp.Body, limit)
 	if err != nil {
-		return nil, fmt.Errorf("read Stripe billing response: %w", err)
+		if errors.Is(err, stripeapi.ErrResponseTooLarge) {
+			return nil, fmt.Errorf("read Stripe billing response: %w", err)
+		}
+		return nil, fmt.Errorf("read Stripe billing response: %w", &billTransportError{err: err})
 	}
-	if transient.Status(resp.StatusCode) {
+	if resp.StatusCode == http.StatusRequestTimeout || transient.Status(resp.StatusCode) {
 		return nil, fmt.Errorf("read Stripe billing evidence: HTTP %d: %w", resp.StatusCode, transient.ErrUnavailable)
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {

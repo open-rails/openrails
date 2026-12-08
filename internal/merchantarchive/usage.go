@@ -16,9 +16,11 @@ import (
 // The archive's event store section is the merchant's usage in ClickHouse
 // (eventStoreTables), after every table of PostgreSQL. Export writes it from
 // the deployment's store; a deployment without one exports none (what posting
-// needs is PostgreSQL's). Restore needs a store, refuses a merchant that
-// already has usage there, inserts each table's rows as archived, and deletes
-// them again when the restore fails.
+// needs is PostgreSQL's). Restore needs a store for archived usage: once
+// beginRestore has verified under the merchant row lock that PostgreSQL holds
+// no book and no completed restore receipt for the merchant, any leftover
+// ClickHouse usage is treated as an orphan of a crashed restore, deleted before
+// insertion, and discarded again when the restore fails.
 
 const eventStorePrefix = "event_store."
 
@@ -98,6 +100,7 @@ type usageRestore struct {
 	store    *eventstore.Store
 	table    string
 	rows     [][]*string
+	cleared  bool
 	inserted bool
 }
 
@@ -109,33 +112,48 @@ func restoringUsage(_ context.Context, database *db.DB) (*usageRestore, error) {
 	return &usageRestore{store: database.EventStore()}, nil
 }
 
+// clearOrphan deletes leftover ClickHouse usage for a merchant whose
+// PostgreSQL book is empty and has no completed restore receipt (verified by
+// beginRestore under the merchant row lock). Such rows can only come from a
+// prior restore whose process exited after writing to ClickHouse and before
+// PostgreSQL committed.
+func (u *usageRestore) clearOrphan(ctx context.Context) error {
+	if u.store == nil || u.cleared {
+		return nil
+	}
+	has, err := u.store.HasUsage(ctx)
+	if err != nil {
+		return err
+	}
+	if has {
+		if err := u.store.DeleteMerchant(ctx); err != nil {
+			return err
+		}
+	}
+	u.cleared = true
+	return nil
+}
+
 func (u *usageRestore) add(ctx context.Context, name string, values []*string) error {
 	if u.store == nil {
 		return &Error{Code: "unsupported_state", Table: name, Count: 1, Err: billing.ErrEventStoreRequired}
 	}
-	if u.table == "" {
-		// The merchant's usage must all come from the archive.
-		has, err := u.store.HasUsage(ctx)
-		if err != nil {
-			return err
-		}
-		if has {
-			return &Error{Code: "not_empty", Table: name}
-		}
-	}
 	table := strings.TrimPrefix(name, eventStorePrefix)
-	if table != u.table || len(u.rows) >= restoreBatch {
+	if len(u.rows) > 0 && (table != u.table || len(u.rows) >= restoreBatch) {
 		if err := u.flush(ctx); err != nil {
 			return err
 		}
-		u.table = table
 	}
+	u.table = table
 	// The reader checked the leading merchant_id; the store takes the rest.
 	u.rows = append(u.rows, values[1:])
 	return nil
 }
 
 func (u *usageRestore) flush(ctx context.Context) error {
+	if err := u.clearOrphan(ctx); err != nil {
+		return err
+	}
 	if len(u.rows) == 0 {
 		return nil
 	}
