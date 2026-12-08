@@ -80,23 +80,17 @@ INSERT INTO billing.mrr_rollup_hourly (
     merchant_id, currency, product_id, psp_id, bucket_at,
     mrr_delta, logo_delta, customer_logo_delta,
     new_mrr, expansion_mrr, contraction_mrr, churn_mrr, reactivation_mrr, correction_mrr,
-    new_logos, reactivation_logos, churn_logos, correction_logos,
-    voluntary_churn_logos, involuntary_churn_logos, chargeback_churn_logos, unknown_churn_logos,
-    scheduled_churn_mrr
+    new_logos, reactivation_logos, churn_logos, correction_logos
 )
 SELECT $1::uuid, r.currency, r.product_id, r.psp_id, r.bucket_at,
        r.mrr_delta, r.logo_delta, r.customer_logo_delta,
        r.new_mrr, r.expansion_mrr, r.contraction_mrr, r.churn_mrr, r.reactivation_mrr, r.correction_mrr,
-       r.new_logos, r.reactivation_logos, r.churn_logos, r.correction_logos,
-       r.voluntary_churn_logos, r.involuntary_churn_logos, r.chargeback_churn_logos, r.unknown_churn_logos,
-       r.scheduled_churn_mrr
+       r.new_logos, r.reactivation_logos, r.churn_logos, r.correction_logos
 FROM jsonb_to_recordset($2::jsonb) AS r(
     currency text, product_id uuid, psp_id uuid, bucket_at timestamptz,
     mrr_delta bigint, logo_delta bigint, customer_logo_delta bigint,
     new_mrr bigint, expansion_mrr bigint, contraction_mrr bigint, churn_mrr bigint, reactivation_mrr bigint, correction_mrr bigint,
-    new_logos bigint, reactivation_logos bigint, churn_logos bigint, correction_logos bigint,
-    voluntary_churn_logos bigint, involuntary_churn_logos bigint, chargeback_churn_logos bigint, unknown_churn_logos bigint,
-    scheduled_churn_mrr bigint
+    new_logos bigint, reactivation_logos bigint, churn_logos bigint, correction_logos bigint
 )
 ON CONFLICT (merchant_id, currency, product_id, psp_id, bucket_at) DO UPDATE SET
     mrr_delta               = billing.mrr_rollup_hourly.mrr_delta               + EXCLUDED.mrr_delta,
@@ -111,12 +105,7 @@ ON CONFLICT (merchant_id, currency, product_id, psp_id, bucket_at) DO UPDATE SET
     new_logos               = billing.mrr_rollup_hourly.new_logos               + EXCLUDED.new_logos,
     reactivation_logos      = billing.mrr_rollup_hourly.reactivation_logos      + EXCLUDED.reactivation_logos,
     churn_logos             = billing.mrr_rollup_hourly.churn_logos             + EXCLUDED.churn_logos,
-    correction_logos        = billing.mrr_rollup_hourly.correction_logos        + EXCLUDED.correction_logos,
-    voluntary_churn_logos   = billing.mrr_rollup_hourly.voluntary_churn_logos   + EXCLUDED.voluntary_churn_logos,
-    involuntary_churn_logos = billing.mrr_rollup_hourly.involuntary_churn_logos + EXCLUDED.involuntary_churn_logos,
-    chargeback_churn_logos  = billing.mrr_rollup_hourly.chargeback_churn_logos  + EXCLUDED.chargeback_churn_logos,
-    unknown_churn_logos     = billing.mrr_rollup_hourly.unknown_churn_logos     + EXCLUDED.unknown_churn_logos,
-    scheduled_churn_mrr     = billing.mrr_rollup_hourly.scheduled_churn_mrr     + EXCLUDED.scheduled_churn_mrr
+    correction_logos        = billing.mrr_rollup_hourly.correction_logos        + EXCLUDED.correction_logos
 `
 
 type ApplyMRRRollupHourlyDeltasParams struct {
@@ -204,10 +193,10 @@ type ClaimMRRRecomputeRowsRow struct {
 	CustomerID uuid.UUID
 }
 
-// Claims visible queue rows for up to batch_limit distinct customers using
-// FOR UPDATE SKIP LOCKED so concurrent workers drain disjoint customers without
-// blocking, and returns the exact claimed row IDs so concurrent writers with
-// lower bigserial IDs committing later are never deleted unprojected.
+// Claims visible queue rows for up to batch_limit distinct customers under
+// DrainQueue's per-merchant exclusive advisory lock (LockMRRMerchantCheckpoint),
+// returning the exact claimed row IDs so concurrent writers with lower
+// bigserial IDs committing later are never deleted unprojected.
 func (q *Queries) ClaimMRRRecomputeRows(ctx context.Context, arg ClaimMRRRecomputeRowsParams) ([]ClaimMRRRecomputeRowsRow, error) {
 	rows, err := q.db.Query(ctx, claimMRRRecomputeRows, arg.MerchantID, arg.ScanLimit, arg.BatchLimit)
 	if err != nil {
@@ -231,10 +220,6 @@ func (q *Queries) ClaimMRRRecomputeRows(ctx context.Context, arg ClaimMRRRecompu
 const clearMRRCheckpointDirty = `-- name: ClearMRRCheckpointDirty :exec
 UPDATE billing.mrr_checkpoint_watermark
 SET dirty_from = NULL,
-    checkpoint_through = GREATEST(
-        checkpoint_through,
-        (SELECT max(day_utc) FROM billing.mrr_checkpoint_daily WHERE merchant_id = $1::uuid)
-    ),
     updated_at = now()
 WHERE merchant_id = $1::uuid
 `
@@ -314,22 +299,6 @@ func (q *Queries) DeletePersistedMRRCancelEpisodesByCustomers(ctx context.Contex
 	return err
 }
 
-const deletePersistedMRRItemIntervalsByCustomers = `-- name: DeletePersistedMRRItemIntervalsByCustomers :exec
-DELETE FROM billing.mrr_item_intervals
-WHERE merchant_id = $1::uuid
-  AND customer_id = ANY($2::uuid[])
-`
-
-type DeletePersistedMRRItemIntervalsByCustomersParams struct {
-	MerchantID  uuid.UUID
-	CustomerIds []uuid.UUID
-}
-
-func (q *Queries) DeletePersistedMRRItemIntervalsByCustomers(ctx context.Context, arg DeletePersistedMRRItemIntervalsByCustomersParams) error {
-	_, err := q.db.Exec(ctx, deletePersistedMRRItemIntervalsByCustomers, arg.MerchantID, arg.CustomerIds)
-	return err
-}
-
 const deletePersistedMRRMovementLinesByCustomers = `-- name: DeletePersistedMRRMovementLinesByCustomers :exec
 DELETE FROM billing.mrr_movement_lines
 WHERE merchant_id = $1::uuid
@@ -359,22 +328,6 @@ type DeletePersistedMRRMovementsByCustomersParams struct {
 
 func (q *Queries) DeletePersistedMRRMovementsByCustomers(ctx context.Context, arg DeletePersistedMRRMovementsByCustomersParams) error {
 	_, err := q.db.Exec(ctx, deletePersistedMRRMovementsByCustomers, arg.MerchantID, arg.CustomerIds)
-	return err
-}
-
-const deletePersistedMRRRiskCasesByCustomers = `-- name: DeletePersistedMRRRiskCasesByCustomers :exec
-DELETE FROM billing.mrr_risk_cases
-WHERE merchant_id = $1::uuid
-  AND customer_id = ANY($2::uuid[])
-`
-
-type DeletePersistedMRRRiskCasesByCustomersParams struct {
-	MerchantID  uuid.UUID
-	CustomerIds []uuid.UUID
-}
-
-func (q *Queries) DeletePersistedMRRRiskCasesByCustomers(ctx context.Context, arg DeletePersistedMRRRiskCasesByCustomersParams) error {
-	_, err := q.db.Exec(ctx, deletePersistedMRRRiskCasesByCustomers, arg.MerchantID, arg.CustomerIds)
 	return err
 }
 
@@ -419,7 +372,7 @@ func (q *Queries) EnqueueTestPSPMRRRecompute(ctx context.Context, arg EnqueueTes
 }
 
 const getMRRCheckpointWatermark = `-- name: GetMRRCheckpointWatermark :one
-SELECT merchant_id, dirty_from, checkpoint_through, projected_through_id,
+SELECT merchant_id, dirty_from, projected_through_id,
        max_log_occurred_at, backfill_cursor, backfilled_at, updated_at
 FROM billing.mrr_checkpoint_watermark
 WHERE merchant_id = $1::uuid
@@ -431,7 +384,6 @@ func (q *Queries) GetMRRCheckpointWatermark(ctx context.Context, merchantID uuid
 	err := row.Scan(
 		&i.MerchantID,
 		&i.DirtyFrom,
-		&i.CheckpointThrough,
 		&i.ProjectedThroughID,
 		&i.MaxLogOccurredAt,
 		&i.BackfillCursor,
@@ -465,47 +417,22 @@ func (q *Queries) InsertMRRCancelEpisodes(ctx context.Context, arg InsertMRRCanc
 	return err
 }
 
-const insertMRRItemIntervals = `-- name: InsertMRRItemIntervals :exec
-INSERT INTO billing.mrr_item_intervals (
-    merchant_id, subscription_id, subscription_item_id, customer_id,
-    valid_from, valid_to, currency, product_id, price_id, mrr, risk_reason
-)
-SELECT $1::uuid, r.subscription_id, r.subscription_item_id, r.customer_id,
-       r.valid_from, COALESCE(r.valid_to, 'infinity'::timestamptz),
-       r.currency, r.product_id, r.price_id, r.mrr, r.risk_reason
-FROM jsonb_to_recordset($2::jsonb) AS r(
-    subscription_id uuid, subscription_item_id uuid, customer_id uuid,
-    valid_from timestamptz, valid_to timestamptz,
-    currency text, product_id uuid, price_id uuid, mrr bigint, risk_reason text
-)
-`
-
-type InsertMRRItemIntervalsParams struct {
-	MerchantID uuid.UUID
-	Rows       []byte
-}
-
-func (q *Queries) InsertMRRItemIntervals(ctx context.Context, arg InsertMRRItemIntervalsParams) error {
-	_, err := q.db.Exec(ctx, insertMRRItemIntervals, arg.MerchantID, arg.Rows)
-	return err
-}
-
 const insertMRRMovementLines = `-- name: InsertMRRMovementLines :exec
 INSERT INTO billing.mrr_movement_lines (
     merchant_id, id, movement_id, subscription_id, subscription_item_id, customer_id,
-    psp_id, currency, product_id, product_group, price_id, plan_key, occurred_at,
-    mrr_before, mrr_after, delta, subscriber_delta, sub_run_started_at,
+    psp_id, currency, product_id, price_id, occurred_at,
+    mrr_before, mrr_after, delta, subscriber_delta,
     cause, imported, returned, scheduled
 )
 SELECT $1::uuid, r.id, r.movement_id, r.subscription_id, r.subscription_item_id,
-       r.customer_id, r.psp_id, r.currency, r.product_id, r.product_group, r.price_id, r.plan_key,
-       r.occurred_at, r.mrr_before, r.mrr_after, r.delta, r.subscriber_delta, r.sub_run_started_at,
+       r.customer_id, r.psp_id, r.currency, r.product_id, r.price_id,
+       r.occurred_at, r.mrr_before, r.mrr_after, r.delta, r.subscriber_delta,
        r.cause, r.imported, r.returned, r.scheduled
 FROM jsonb_to_recordset($2::jsonb) AS r(
     id uuid, movement_id uuid, subscription_id uuid, subscription_item_id uuid, customer_id uuid,
-    psp_id uuid, currency text, product_id uuid, product_group text, price_id uuid, plan_key text,
+    psp_id uuid, currency text, product_id uuid, price_id uuid,
     occurred_at timestamptz, mrr_before bigint, mrr_after bigint, delta bigint,
-    subscriber_delta integer, sub_run_started_at timestamptz,
+    subscriber_delta integer,
     cause text, imported boolean, returned boolean, scheduled boolean
 )
 `
@@ -523,15 +450,15 @@ func (q *Queries) InsertMRRMovementLines(ctx context.Context, arg InsertMRRMovem
 const insertMRRMovements = `-- name: InsertMRRMovements :exec
 INSERT INTO billing.mrr_movements (
     merchant_id, id, customer_id, currency, occurred_at, delta, mrr_before, mrr_after,
-    logo_delta, customer_logo_delta, cohort_at, run_started_at, cause, kind, voluntary, scheduled
+    logo_delta, customer_logo_delta, cohort_at, cause, kind, voluntary, scheduled
 )
 SELECT $1::uuid, r.id, r.customer_id, r.currency, r.occurred_at, r.delta,
        r.mrr_before, r.mrr_after, r.logo_delta, r.customer_logo_delta, r.cohort_at,
-       r.run_started_at, r.cause, r.kind, r.voluntary, r.scheduled
+       r.cause, r.kind, r.voluntary, r.scheduled
 FROM jsonb_to_recordset($2::jsonb) AS r(
     id uuid, customer_id uuid, currency text, occurred_at timestamptz, delta bigint,
     mrr_before bigint, mrr_after bigint, logo_delta integer, customer_logo_delta integer,
-    cohort_at timestamptz, run_started_at timestamptz, cause text, kind text,
+    cohort_at timestamptz, cause text, kind text,
     voluntary boolean, scheduled boolean
 )
 `
@@ -543,30 +470,6 @@ type InsertMRRMovementsParams struct {
 
 func (q *Queries) InsertMRRMovements(ctx context.Context, arg InsertMRRMovementsParams) error {
 	_, err := q.db.Exec(ctx, insertMRRMovements, arg.MerchantID, arg.Rows)
-	return err
-}
-
-const insertMRRRiskCases = `-- name: InsertMRRRiskCases :exec
-INSERT INTO billing.mrr_risk_cases (
-    merchant_id, subscription_id, customer_id, currency, case_no,
-    opened_at, entry_reason, closed_at, outcome, mrr_at_exit, voluntary, product_id
-)
-SELECT $1::uuid, r.subscription_id, r.customer_id, r.currency, r.case_no,
-       r.opened_at, r.entry_reason, r.closed_at, r.outcome, r.mrr_at_exit, r.voluntary, r.product_id
-FROM jsonb_to_recordset($2::jsonb) AS r(
-    subscription_id uuid, customer_id uuid, currency text, case_no integer,
-    opened_at timestamptz, entry_reason text, closed_at timestamptz,
-    outcome text, mrr_at_exit bigint, voluntary boolean, product_id uuid
-)
-`
-
-type InsertMRRRiskCasesParams struct {
-	MerchantID uuid.UUID
-	Rows       []byte
-}
-
-func (q *Queries) InsertMRRRiskCases(ctx context.Context, arg InsertMRRRiskCasesParams) error {
-	_, err := q.db.Exec(ctx, insertMRRRiskCases, arg.MerchantID, arg.Rows)
 	return err
 }
 
@@ -704,11 +607,6 @@ FROM (
     WHERE l.merchant_id = $1::uuid
       AND l.customer_id > $2::uuid
     UNION
-    SELECT DISTINCT i.customer_id
-    FROM billing.mrr_item_intervals i
-    WHERE i.merchant_id = $1::uuid
-      AND i.customer_id > $2::uuid
-    UNION
     SELECT DISTINCT m.customer_id
     FROM billing.mrr_movements m
     WHERE m.merchant_id = $1::uuid
@@ -723,11 +621,6 @@ FROM (
     FROM billing.mrr_cancel_episodes ep
     WHERE ep.merchant_id = $1::uuid
       AND ep.customer_id > $2::uuid
-    UNION
-    SELECT DISTINCT rc.customer_id
-    FROM billing.mrr_risk_cases rc
-    WHERE rc.merchant_id = $1::uuid
-      AND rc.customer_id > $2::uuid
 ) u
 ORDER BY customer_id ASC
 LIMIT $3::integer
@@ -752,99 +645,6 @@ func (q *Queries) ListMRRBackfillCustomersChunk(ctx context.Context, arg ListMRR
 			return nil, err
 		}
 		items = append(items, customer_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listMRRPricePlans = `-- name: ListMRRPricePlans :many
-SELECT p.id, (split_part(r.public_id, ':', 1) || ':' || split_part(r.public_id, ':', 2))::text AS plan_key
-FROM billing.prices p
-CROSS JOIN LATERAL (
-    SELECT o.public_id
-    FROM billing.prices o
-    WHERE o.merchant_id = p.merchant_id
-      AND o.product_id = p.product_id
-      AND (
-          o.id = p.id
-          OR (
-              p.provider_owned
-              AND o.currency = p.currency
-              AND o.amount = p.amount
-              AND o.billing_interval_hours IS NOT DISTINCT FROM p.billing_interval_hours
-              AND o.billing_interval_months IS NOT DISTINCT FROM p.billing_interval_months
-              AND o.quantity IS NOT DISTINCT FROM p.quantity
-          )
-      )
-    ORDER BY o.provider_owned, o.key, o.revision
-    LIMIT 1
-) r
-WHERE p.merchant_id = $1::uuid
-  AND p.id = ANY($2::uuid[])
-`
-
-type ListMRRPricePlansParams struct {
-	MerchantID uuid.UUID
-	PriceIds   []uuid.UUID
-}
-
-type ListMRRPricePlansRow struct {
-	ID      uuid.UUID
-	PlanKey string
-}
-
-func (q *Queries) ListMRRPricePlans(ctx context.Context, arg ListMRRPricePlansParams) ([]ListMRRPricePlansRow, error) {
-	rows, err := q.db.Query(ctx, listMRRPricePlans, arg.MerchantID, arg.PriceIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListMRRPricePlansRow
-	for rows.Next() {
-		var i ListMRRPricePlansRow
-		if err := rows.Scan(&i.ID, &i.PlanKey); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listMRRProductGroups = `-- name: ListMRRProductGroups :many
-SELECT p.id, COALESCE('tier_group:' || p.tier_group, 'prod_' || p.id::text)::text AS product_group
-FROM billing.products p
-WHERE p.merchant_id = $1::uuid
-  AND p.id = ANY($2::uuid[])
-`
-
-type ListMRRProductGroupsParams struct {
-	MerchantID uuid.UUID
-	ProductIds []uuid.UUID
-}
-
-type ListMRRProductGroupsRow struct {
-	ID           uuid.UUID
-	ProductGroup string
-}
-
-func (q *Queries) ListMRRProductGroups(ctx context.Context, arg ListMRRProductGroupsParams) ([]ListMRRProductGroupsRow, error) {
-	rows, err := q.db.Query(ctx, listMRRProductGroups, arg.MerchantID, arg.ProductIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListMRRProductGroupsRow
-	for rows.Next() {
-		var i ListMRRProductGroupsRow
-		if err := rows.Scan(&i.ID, &i.ProductGroup); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -886,8 +686,8 @@ func (q *Queries) ListMRRWorkMerchants(ctx context.Context, maxMerchants int32) 
 
 const listPersistedMRRMovementLinesByCustomers = `-- name: ListPersistedMRRMovementLinesByCustomers :many
 SELECT merchant_id, id, movement_id, subscription_id, subscription_item_id, customer_id,
-       psp_id, currency, product_id, product_group, price_id, plan_key, occurred_at,
-       mrr_before, mrr_after, delta, subscriber_delta, sub_run_started_at,
+       psp_id, currency, product_id, price_id, occurred_at,
+       mrr_before, mrr_after, delta, subscriber_delta,
        cause, imported, returned, scheduled
 FROM billing.mrr_movement_lines
 WHERE merchant_id = $1::uuid
@@ -919,15 +719,12 @@ func (q *Queries) ListPersistedMRRMovementLinesByCustomers(ctx context.Context, 
 			&i.PspID,
 			&i.Currency,
 			&i.ProductID,
-			&i.ProductGroup,
 			&i.PriceID,
-			&i.PlanKey,
 			&i.OccurredAt,
 			&i.MrrBefore,
 			&i.MrrAfter,
 			&i.Delta,
 			&i.SubscriberDelta,
-			&i.SubRunStartedAt,
 			&i.Cause,
 			&i.Imported,
 			&i.Returned,
@@ -945,7 +742,7 @@ func (q *Queries) ListPersistedMRRMovementLinesByCustomers(ctx context.Context, 
 
 const listPersistedMRRMovementsByCustomers = `-- name: ListPersistedMRRMovementsByCustomers :many
 SELECT merchant_id, id, customer_id, currency, occurred_at, delta, mrr_before, mrr_after,
-       logo_delta, customer_logo_delta, cohort_at, run_started_at, cause, kind, voluntary, scheduled
+       logo_delta, customer_logo_delta, cohort_at, cause, kind, voluntary, scheduled
 FROM billing.mrr_movements
 WHERE merchant_id = $1::uuid
   AND customer_id = ANY($2::uuid[])
@@ -978,7 +775,6 @@ func (q *Queries) ListPersistedMRRMovementsByCustomers(ctx context.Context, arg 
 			&i.LogoDelta,
 			&i.CustomerLogoDelta,
 			&i.CohortAt,
-			&i.RunStartedAt,
 			&i.Cause,
 			&i.Kind,
 			&i.Voluntary,
@@ -995,11 +791,15 @@ func (q *Queries) ListPersistedMRRMovementsByCustomers(ctx context.Context, arg 
 }
 
 const listUnbackfilledMRRMerchants = `-- name: ListUnbackfilledMRRMerchants :many
-SELECT l.merchant_id
-FROM (SELECT DISTINCT merchant_id FROM billing.mrr_log) l
-LEFT JOIN billing.mrr_checkpoint_watermark w ON w.merchant_id = l.merchant_id
+SELECT m.id AS merchant_id
+FROM billing.merchants m
+LEFT JOIN billing.mrr_checkpoint_watermark w ON w.merchant_id = m.id
 WHERE w.backfilled_at IS NULL
-ORDER BY l.merchant_id ASC
+  AND EXISTS (
+      SELECT 1 FROM billing.mrr_log l
+      WHERE l.merchant_id = m.id
+  )
+ORDER BY m.id ASC
 LIMIT $1::integer
 `
 
@@ -1025,27 +825,6 @@ func (q *Queries) ListUnbackfilledMRRMerchants(ctx context.Context, maxMerchants
 	return items, nil
 }
 
-const lockMRRCustomers = `-- name: LockMRRCustomers :exec
-SELECT pg_advisory_xact_lock(
-    hashtextextended('mrr_proj:' || $1::text || ':' || c.customer_id::text, 0)
-)
-FROM (
-    SELECT DISTINCT customer_id
-    FROM unnest($2::uuid[]) AS u(customer_id)
-    ORDER BY customer_id
-) c
-`
-
-type LockMRRCustomersParams struct {
-	MerchantID  string
-	CustomerIds []uuid.UUID
-}
-
-func (q *Queries) LockMRRCustomers(ctx context.Context, arg LockMRRCustomersParams) error {
-	_, err := q.db.Exec(ctx, lockMRRCustomers, arg.MerchantID, arg.CustomerIds)
-	return err
-}
-
 const lockMRRMerchantCheckpoint = `-- name: LockMRRMerchantCheckpoint :exec
 SELECT pg_advisory_xact_lock(
     hashtextextended('mrr_ckpt:' || $1::text, 0)
@@ -1054,17 +833,6 @@ SELECT pg_advisory_xact_lock(
 
 func (q *Queries) LockMRRMerchantCheckpoint(ctx context.Context, merchantID string) error {
 	_, err := q.db.Exec(ctx, lockMRRMerchantCheckpoint, merchantID)
-	return err
-}
-
-const lockMRRMerchantCheckpointShared = `-- name: LockMRRMerchantCheckpointShared :exec
-SELECT pg_advisory_xact_lock_shared(
-    hashtextextended('mrr_ckpt:' || $1::text, 0)
-)
-`
-
-func (q *Queries) LockMRRMerchantCheckpointShared(ctx context.Context, merchantID string) error {
-	_, err := q.db.Exec(ctx, lockMRRMerchantCheckpointShared, merchantID)
 	return err
 }
 
@@ -1160,11 +928,6 @@ WHERE h.merchant_id = $2::uuid
   AND h.reactivation_logos = 0
   AND h.churn_logos = 0
   AND h.correction_logos = 0
-  AND h.voluntary_churn_logos = 0
-  AND h.involuntary_churn_logos = 0
-  AND h.chargeback_churn_logos = 0
-  AND h.unknown_churn_logos = 0
-  AND h.scheduled_churn_mrr = 0
 `
 
 type PruneZeroMRRRollupHourlyParams struct {

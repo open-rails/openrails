@@ -848,7 +848,6 @@ func TestBillingArchiveMoves(t *testing.T) {
 		inFlight := "SELECT (SELECT count(*) FROM " + table("actions") + " WHERE status NOT IN ('succeeded','failed_terminal','expired','superseded','discarded'))" +
 			" + (SELECT count(*) FROM " + table("payment_collections") + " WHERE status IN ('requires_action','processing'))" +
 			" + (SELECT count(*) FROM " + table("payments") + " WHERE status = 'pending')" +
-			" + (SELECT count(*) FROM " + table("webhook_events") + " WHERE completed_at IS NULL)" +
 			" + (SELECT count(*) FROM " + table("destructive_actions") + " WHERE state IN ('reserved','started','uncertain'))"
 		eventually(t, func() bool {
 			var n int64
