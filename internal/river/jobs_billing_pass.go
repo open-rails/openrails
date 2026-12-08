@@ -153,6 +153,7 @@ var billingScanBudgets = map[string]time.Duration{
 	KindCheckoutExpiry:       DefaultTimeout,
 	ledger.KindUsageInvoices: DefaultTimeout,
 	KindStoredCardRefreshDue: time.Hour,
+	KindRenewalReminders:     DefaultTimeout,
 	KindOperationWakes:       DefaultTimeout,
 	KindPriceMigrationPushes: DefaultTimeout,
 }

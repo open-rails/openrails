@@ -80,8 +80,10 @@ type NotificationData struct {
 	// admin, expired, non_recoverable, refund, chargeback, rail_cancel,
 	// access_ended, unknown) and invoice_collection_stopped
 	// (schedule_exhausted, non_recoverable) and balance_depleted
-	// (expired: credit that lapsed emptied it), and payment_method_update_required
-	// (card_expiring: the card expires before the renewal at PeriodEndsAt).
+	// (expired: credit that lapsed emptied it), payment_method_update_required
+	// (card_expiring: the card expires before the renewal at PeriodEndsAt),
+	// and subscription_renewal_upcoming (annual: annual-or-longer term renewal
+	// reminder; upcoming: shorter-term renewal reminder).
 	Reason  string `json:"reason,omitempty"`
 	Message string `json:"message,omitempty"`
 	// Source names the emitter when it is not the lifecycle itself
@@ -110,11 +112,15 @@ type NotificationData struct {
 
 	// Renewal receipt (subscription_renewed): the renewed period, and whether it
 	// applied a scheduled downgrade. A start (subscription_started) has its first
-	// period and, when it was charged, Amount.
-	PeriodStartsAt   *time.Time `json:"period_starts_at,omitempty"`
-	PeriodEndsAt     *time.Time `json:"period_ends_at,omitempty"`
-	DowngradeApplied bool       `json:"downgrade_applied,omitempty"`
-	NewProduct       string     `json:"new_product,omitempty"`
+	// period and, when it was charged, Amount. An upcoming renewal reminder
+	// (subscription_renewal_upcoming) carries PeriodEndsAt (the renewal date),
+	// Amount, Currency, and the subscription's billing interval.
+	PeriodStartsAt        *time.Time `json:"period_starts_at,omitempty"`
+	PeriodEndsAt          *time.Time `json:"period_ends_at,omitempty"`
+	BillingIntervalMonths *int       `json:"billing_interval_months,omitempty"`
+	BillingIntervalHours  *int       `json:"billing_interval_hours,omitempty"`
+	DowngradeApplied      bool       `json:"downgrade_applied,omitempty"`
+	NewProduct            string     `json:"new_product,omitempty"`
 
 	// Arrears delinquency (account_delinquent, account_delinquency_cleared).
 	OverdueAmount    *catalog.Decimal `json:"overdue_amount,omitempty"`

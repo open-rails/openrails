@@ -35,6 +35,7 @@ type deliverTestTx struct {
 	recordedAt time.Time
 	readAt     time.Time
 	payload    []byte
+	locale     string
 }
 
 func (tx *deliverTestTx) Begin(context.Context) (pgx.Tx, error) { return tx, nil }
@@ -91,6 +92,11 @@ func (tx *deliverTestTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.R
 	case strings.Contains(sql, "-- name: CustomerMessageCard :one"):
 		return scanRow(func(dest ...any) error {
 			*dest[0].(*string) = ""
+			return nil
+		})
+	case strings.Contains(sql, "-- name: CustomerMessageLocale :one"):
+		return scanRow(func(dest ...any) error {
+			*dest[0].(*string) = tx.locale
 			return nil
 		})
 	case strings.Contains(sql, "-- name: AdmitNoticeCall :one"):
@@ -257,5 +263,109 @@ func TestFailedEndpointCarriesEndpointNameInWaiting(t *testing.T) {
 	}
 	if waiting.For != 2*time.Minute {
 		t.Fatalf("Waiting.For = %v, want 2m", waiting.For)
+	}
+}
+
+type staticMerchantMessages struct {
+	messages billing.MessageSettings
+}
+
+func (s staticMerchantMessages) MerchantSettings(context.Context, billing.MerchantID) (string, billing.MerchantSettings, error) {
+	return "Alpha", billing.MerchantSettings{}, nil
+}
+
+func (s staticMerchantMessages) MerchantMessages(context.Context, billing.MerchantID) (billing.MessageSettings, error) {
+	return s.messages, nil
+}
+
+func (s staticMerchantMessages) StoredCurrencies(context.Context, billing.MerchantID) ([]billing.PricingUnit, error) {
+	return nil, nil
+}
+
+func (s staticMerchantMessages) MerchantNotifications(context.Context, billing.MerchantID) (*billing.NotificationsConfig, error) {
+	return nil, nil
+}
+
+func (s staticMerchantMessages) MerchantEventNotices(context.Context, billing.MerchantID) (*billing.EventNoticesConfig, error) {
+	return nil, nil
+}
+
+func (s staticMerchantMessages) LoadMerchantConfig(context.Context, billing.MerchantID) error {
+	return nil
+}
+
+func TestDeliverPropagatesCustomerAndMerchantLocale(t *testing.T) {
+	merchantID := uuid.New()
+	customerID := uuid.New()
+	recordedAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	months := 12
+	renewalAt := recordedAt.Add(20 * 24 * time.Hour)
+	payload, err := json.Marshal(models.NotificationData{
+		Currency:              "USD",
+		Amount:                amount(99_000_000),
+		ProductName:           "Pro Annual",
+		PeriodEndsAt:          &renewalAt,
+		BillingIntervalMonths: &months,
+		Reason:                "annual",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	clock := clockwork.NewFakeClockAt(recordedAt)
+
+	run := func(customerLocale, defaultLocale string) content {
+		t.Helper()
+		tx := &deliverTestTx{
+			merchantID: merchantID,
+			customerID: customerID,
+			eventType:  string(models.NotificationSubscriptionRenewalUpcoming),
+			recordedAt: recordedAt,
+			readAt:     recordedAt,
+			payload:    payload,
+			locale:     customerLocale,
+		}
+		database := db.NewWithPgxTx(logger, tx)
+		database.SetMerchantConfig(staticMerchantMessages{
+			messages: billing.MessageSettings{DefaultLocale: defaultLocale},
+		})
+		pub := &capturingPublisher{}
+		channels := notificationinbox.NewChannels(staticChannels{ch: &config.NotificationChannel{
+			Publisher: pub,
+			Addresses: func(string) bool { return true },
+			Endpoint:  notificationinbox.HostEndpoint,
+		}}, nil, nil)
+		svc := &Service{
+			DB:           database,
+			Destinations: channels,
+			Profiles:     merchantconfig.NewStore(database),
+			Clock:        clock,
+			Log:          logger,
+		}
+		if err := svc.Deliver(context.Background(), notice.Args{
+			MerchantID: merchantID,
+			EventID:    "ntf_" + uuid.NewString(),
+			Livemode:   true,
+		}); err != nil {
+			t.Fatalf("Deliver failed: %v", err)
+		}
+		if len(pub.published) != 1 {
+			t.Fatalf("expected 1 publication, got %d", len(pub.published))
+		}
+		c, err := contentFromData(pub.published[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	if got := run("ja", "es").Locale; got != "ja" {
+		t.Fatalf("customer locale should take precedence: got %q, want ja", got)
+	}
+	if got := run("", "es").Locale; got != "es" {
+		t.Fatalf("merchant default locale should apply when customer locale is absent: got %q, want es", got)
+	}
+	if got := run("", "").Locale; got != "en" {
+		t.Fatalf("fallback locale should be en: got %q, want en", got)
 	}
 }

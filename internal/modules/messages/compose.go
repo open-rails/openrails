@@ -1,6 +1,7 @@
 package messages
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +36,10 @@ type fact struct {
 	Units currency.Registry
 	// CardLast4 is the card the fact is about, if any.
 	CardLast4 string
+	// Locale is the customer's observed BCP-47 language tag, if any.
+	Locale string
+	// DefaultLocale is the merchant's default BCP-47 language tag, if any.
+	DefaultLocale string
 }
 
 // draft is a message being written: a blank paragraph or field is left out.
@@ -86,8 +91,9 @@ func (d *draft) data(f fact, amount func(*int64) string, product, to string) {
 	if n.RetriesLeft != nil {
 		retries = strconv.Itoa(*n.RetriesLeft)
 	}
+	billingURL := or(p.BillingURL, p.SupportURL)
 	for _, kv := range [][2]string{
-		{"merchant_name", p.DisplayName}, {"support_url", p.SupportURL},
+		{"merchant_name", p.DisplayName}, {"support_url", p.SupportURL}, {"billing_url", billingURL},
 		{"product_name", product}, {"from_product_name", n.FromProductName}, {"to_product_name", to},
 		{"currency", string(n.Currency)}, {"amount", amount(n.Amount)}, {"amount_due", amount(n.AmountDue)},
 		{"old_amount", amount(n.OldAmount)}, {"new_amount", amount(n.NewAmount)}, {"overdue_amount", amount(n.OverdueAmount)},
@@ -96,6 +102,9 @@ func (d *draft) data(f fact, amount func(*int64) string, product, to string) {
 		{"occurred_at", day(&f.OccurredAt)}, {"ended_at", day(n.EndedAt)}, {"effective_at", day(n.EffectiveAt)},
 		{"period_starts_at", day(n.PeriodStartsAt)}, {"period_ends_at", day(n.PeriodEndsAt)}, {"due_at", day(n.DueAt)},
 		{"next_attempt_at", day(n.NextAttemptAt)}, {"overdue_started_at", day(n.OverdueStartedAt)},
+		{"billing_interval", billingIntervalText(n.BillingIntervalMonths, n.BillingIntervalHours)},
+		{"billing_interval_months", quantity(n.BillingIntervalMonths)},
+		{"billing_interval_hours", quantity(n.BillingIntervalHours)},
 		{"invoice_id", id(n.InvoiceID.IsZero(), n.InvoiceID.String())}, {"invoice_number", count(n.InvoiceNumber)},
 		{"payment_id", id(n.PaymentID.IsZero(), n.PaymentID.String())},
 		{"refunded_payment_id", id(n.RefundedPaymentID.IsZero(), n.RefundedPaymentID.String())},
@@ -202,6 +211,17 @@ func compose(f fact) message.Message {
 			m.say(with("As you asked, it is now ", to, "."))
 		}
 		m.field("amount", "Amount", amount(d.Amount))
+		m.act("Manage or cancel your subscription", billingURL)
+	case models.NotificationSubscriptionRenewalUpcoming:
+		interval := billingIntervalText(d.BillingIntervalMonths, d.BillingIntervalHours)
+		m.title = "Your subscription" + with(" to ", merchant) + " renews soon"
+		m.say("Your "+with("", product, " ")+"subscription will renew automatically"+
+			with(" on ", day(d.PeriodEndsAt))+with(" for ", amount(d.Amount))+".",
+			"You don't need to do anything to keep your subscription. If you'd rather not continue, you can cancel before then.")
+		m.field("product_name", "Plan", product)
+		m.field("amount", "Renewal amount", amount(d.Amount))
+		m.field("period_ends_at", "Renewal date", day(d.PeriodEndsAt))
+		m.field("billing_interval", "Billing interval", interval)
 		m.act("Manage or cancel your subscription", billingURL)
 	case models.NotificationSubscriptionEnded:
 		yours := "your subscription" + with(" to ", product)
@@ -368,7 +388,7 @@ func compose(f fact) message.Message {
 	m.data(f, amount, product, to)
 	out := message.Message{
 		To:       message.Recipient{UserID: f.CustomerID.String()},
-		Category: Category(f.EventType), Title: m.title, Body: strings.Join(m.body, "\n\n"), Fields: m.fields, Link: m.link, Locale: "en",
+		Category: Category(f.EventType), Title: m.title, Body: strings.Join(m.body, "\n\n"), Fields: m.fields, Link: m.link, Locale: resolveLocale(f.Locale, f.DefaultLocale),
 	}
 	if p.FromEmail != "" {
 		out.From = &message.Address{Name: p.DisplayName, Email: p.FromEmail}
@@ -402,4 +422,34 @@ func quantity(n *int) string {
 		return ""
 	}
 	return strconv.Itoa(*n)
+}
+
+func billingIntervalText(months, hours *int) string {
+	if months != nil && *months > 0 {
+		switch {
+		case *months == 1:
+			return "Monthly"
+		case *months == 12:
+			return "Yearly"
+		case *months%12 == 0:
+			return fmt.Sprintf("Every %d years", *months/12)
+		default:
+			return fmt.Sprintf("Every %d months", *months)
+		}
+	}
+	if hours != nil && *hours > 0 {
+		switch {
+		case *hours == 24:
+			return "Daily"
+		case *hours == 7*24:
+			return "Weekly"
+		case *hours == 365*24:
+			return "Yearly"
+		case *hours%24 == 0:
+			return fmt.Sprintf("Every %d days", *hours/24)
+		default:
+			return fmt.Sprintf("Every %d hours", *hours)
+		}
+	}
+	return ""
 }

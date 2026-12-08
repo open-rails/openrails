@@ -209,7 +209,7 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 		return nil
 	}
 	delivery.Send = !notice.IsNoticeFact(fact.EventType) && !args.ReadOnly && Enabled(settings, fact.EventType, data)
-	publication, ok, err := s.publication(ctx, change.Kind, data, fact, customer, args.Livemode, &delivery)
+	publication, ok, err := s.publication(ctx, change.Kind, data, fact, customer, args.Livemode, settings.DefaultLocale, &delivery)
 	if err != nil || !ok {
 		return err
 	}
@@ -315,7 +315,7 @@ func (s *Service) failed(ctx context.Context, args notice.Args, change notice.Ch
 // publication is the fact's notice of kind to customer, its id and sequence
 // unset; false when its merchant is gone. It names the customer by id only
 // and notes in d the message's sender, for a direct send.
-func (s *Service) publication(ctx context.Context, kind string, data models.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID, livemode bool, d *notice.Delivery) (notify.Publication, bool, error) {
+func (s *Service) publication(ctx context.Context, kind string, data models.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID, livemode bool, defaultLocale string, d *notice.Delivery) (notify.Publication, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return notify.Publication{}, false, err
@@ -328,7 +328,7 @@ func (s *Service) publication(ctx context.Context, kind string, data models.Noti
 		return notify.Publication{}, false, err
 	}
 	data.NoticeKind = ""
-	m, err := s.compose(ctx, mid.UUID(), kind, data, fact.OccurredAt, customer)
+	m, err := s.compose(ctx, mid.UUID(), kind, data, fact.OccurredAt, customer, defaultLocale)
 	if err != nil {
 		return notify.Publication{}, false, err
 	}
@@ -379,7 +379,7 @@ func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUI
 }
 
 // compose is the fact's message to customer, from the merchant's profile.
-func (s *Service) compose(ctx context.Context, merchantID uuid.UUID, eventType string, data models.NotificationData, at time.Time, customer uuid.UUID) (message.Message, error) {
+func (s *Service) compose(ctx context.Context, merchantID uuid.UUID, eventType string, data models.NotificationData, at time.Time, customer uuid.UUID, defaultLocale string) (message.Message, error) {
 	cfg, _, err := s.Profiles.Get(ctx)
 	if err != nil && !errors.Is(err, merchantconfig.ErrNoSettings) {
 		return message.Message{}, err
@@ -397,9 +397,15 @@ func (s *Service) compose(ctx context.Context, merchantID uuid.UUID, eventType s
 	if err != nil {
 		return message.Message{}, err
 	}
+	customerLocale, err := s.DB.Gen(ctx).CustomerMessageLocale(ctx, gen.CustomerMessageLocaleParams{MerchantID: merchantID, CustomerID: customer,
+		InvoiceID: optional(data.InvoiceID.UUID()), SubscriptionID: optional(data.SubscriptionID.UUID())})
+	if err != nil {
+		return message.Message{}, err
+	}
 	return compose(fact{
 		EventType: eventType, Data: data, OccurredAt: at, CustomerID: customer,
 		ProductName: product, Profile: cfg.Profile, Units: units, CardLast4: card,
+		Locale: customerLocale, DefaultLocale: defaultLocale,
 	}), nil
 }
 

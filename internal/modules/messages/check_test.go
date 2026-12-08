@@ -14,12 +14,30 @@ import (
 
 func TestCheck(t *testing.T) {
 	on := true
-	if err := Check(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_renewed": {Enabled: &on}}}); err != nil {
+	days14, days0, days61 := 14, 0, 61
+	if err := Check(billing.MessageSettings{
+		DefaultLocale: "pt-BR",
+		Events: map[string]billing.MessageEventSettings{
+			"subscription_renewed":          {Enabled: &on},
+			"subscription_renewal_upcoming": {Enabled: &on, LeadDays: &days14},
+		},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	err := Check(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"invoice.paid": {Enabled: &on}}})
 	if err == nil || !strings.Contains(err.Error(), "events.invoice.paid: not an event type") {
 		t.Fatalf("got %v", err)
+	}
+	if err := Check(billing.MessageSettings{DefaultLocale: "not a locale!"}); err == nil || !strings.Contains(err.Error(), "default_locale:") {
+		t.Fatalf("expected invalid default_locale error, got %v", err)
+	}
+	if err := Check(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_renewed": {LeadDays: &days14}}}); err == nil || !strings.Contains(err.Error(), "lead_days: only supported") {
+		t.Fatalf("expected unsupported lead_days error, got %v", err)
+	}
+	for _, bad := range []*int{&days0, &days61} {
+		if err := Check(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_renewal_upcoming": {LeadDays: bad}}}); err == nil || !strings.Contains(err.Error(), "lead_days: must be between") {
+			t.Fatalf("lead_days=%d: expected range error, got %v", *bad, err)
+		}
 	}
 }
 
@@ -64,6 +82,18 @@ func TestAnEndingConfirmsTheCancellationsItWasCausedBy(t *testing.T) {
 	}
 	if !Enabled(billing.MessageSettings{}, "payment_method_failed", models.NotificationData{RecoveryAction: billing.NotificationRecoveryUpdatePaymentMethod}) {
 		t.Error("a failure the customer can fix is sent")
+	}
+	if !Enabled(billing.MessageSettings{}, "subscription_renewal_upcoming", models.NotificationData{Reason: "annual"}) {
+		t.Error("annual renewal reminder is on by default")
+	}
+	if Enabled(billing.MessageSettings{}, "subscription_renewal_upcoming", models.NotificationData{Reason: "upcoming"}) {
+		t.Error("non-annual upcoming renewal reminder is off by default")
+	}
+	if Enabled(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_renewal_upcoming": {Enabled: &off}}}, "subscription_renewal_upcoming", models.NotificationData{Reason: "annual"}) {
+		t.Error("merchant disabled overrides annual default")
+	}
+	if !Enabled(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_renewal_upcoming": {Enabled: &on}}}, "subscription_renewal_upcoming", models.NotificationData{Reason: "upcoming"}) {
+		t.Error("merchant enabled turns on non-annual reminders")
 	}
 }
 

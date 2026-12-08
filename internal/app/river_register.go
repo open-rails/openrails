@@ -321,6 +321,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
 	expiry := &riverjobs.CheckoutExpiryWorker{DB: r.DB, Checkouts: r.Checkouts, Pages: r.Collector, Clock: clock}
 	storedCards := &riverjobs.StoredCardRefreshDueWorker{DB: r.DB, Clock: clock, Merchants: func() *merchants.Service { return r.Merchants }, Posture: r.Posture(), Tokens: r.CollectionResolver, Log: r.Log}
+	renewalReminders := &riverjobs.RenewalRemindersWorker{DB: r.DB, Merchants: func() *merchants.Service { return r.Merchants }, Clock: clock, Log: r.Log}
 	posting := &riverjobs.UsagePostingWorker{DB: r.DB, Ledger: r.LedgerService, Log: r.Log}
 	periodEndCancels := &riverjobs.CancelAtPeriodEndWorker{DB: r.DB, Lifecycle: r.SubscriptionLifecycleService, Clock: clock, Log: r.Log}
 	scans := []riverjobs.Scan{
@@ -341,6 +342,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	scans = append(scans,
 		riverjobs.Scan{Kind: ledger.KindUsageInvoices, Run: usage.Pass, DueBy: usage.DueBy},
 		riverjobs.Scan{Kind: riverjobs.KindStoredCardRefreshDue, Run: storedCards.Pass},
+		riverjobs.Scan{Kind: riverjobs.KindRenewalReminders, Run: renewalReminders.Pass},
 		riverjobs.Scan{Kind: riverjobs.KindOperationWakes, Run: (&riverjobs.OperationWakes{DB: r.DB, Clock: clock, Log: r.Log}).Pass},
 	)
 	for i := range scans {
