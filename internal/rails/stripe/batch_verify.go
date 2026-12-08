@@ -70,7 +70,7 @@ func (r *Rail) PrefetchUnknownBatch(ctx context.Context, target rails.PSPTarget,
 			continue
 		}
 		switch it.IntentType {
-		case "card_sale", "subscription_collection", "initial_membership":
+		case "card_sale", "subscription_collection", "initial_membership", "invoice_collection":
 			engineItems = append(engineItems, it)
 		case "refund":
 			if strings.TrimSpace(it.IdempotencyKey) != "" {

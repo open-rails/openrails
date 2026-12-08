@@ -174,8 +174,14 @@ var operationShapes = func() map[string]shape {
 		"invoice_collection.payload": keys("order_captcha_subjects initiator order_id invoice_id customer_id payment_id payment_method_id rail currency " +
 			"amount:amount amount_minor:amount description provider_customer_ref").with(map[string]shape{"custodian_binding": hyperswitch, "instrument": instrument}),
 		"invoice_collection.result_evidence": keys("transaction_id external_invoice_id rail declined failure_code failure_message not_executed advice_code " +
-			"network_advice_code network_decline_code not_executed_code submitted_at provider_contradiction verified_existing").
-			with(map[string]shape{"qualified_receipt": receipt, "operator_resolution": resolution, "qualified_collection_nonexecution": nonexecution}),
+			"network_advice_code network_decline_code not_executed_code submitted_at provider_contradiction verified_existing " +
+			"stripe_engine stripe_payment_intent_id authentication_required decline_code invoice_closed").
+			with(map[string]shape{
+				"stripe_recurring_decline": keys("decline_code advice_code network_advice_code network_decline_code failure_code payment_intent_id").
+					with(map[string]shape{"binding": binding}),
+				"qualified_receipt": receipt, "operator_resolution": resolution, "qualified_collection_nonexecution": nonexecution,
+				"collection_candidate": keys("transaction_id external_invoice_id").with(map[string]shape{"binding": binding}),
+			}),
 		"subscription_collection.payload": keys("order_captcha_subjects initiator requested_payment_method_id previous_period_end accepted_at payment_method_id " +
 			"attempt failure_count amount_minor:amount order_reference order_id").with(map[string]shape{"renewal": renewal, "instrument": instrument, "custodian_binding": hyperswitch}),
 		"subscription_collection.result_evidence": keys("cancel_revoked_access_at failure_code stripe_payment_intent_id authentication_required transaction_id rail " +

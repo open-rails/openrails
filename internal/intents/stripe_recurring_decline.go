@@ -61,7 +61,7 @@ func LoadStripeRecurringDecline(in gen.BillingAction) (StripeRecurringDecline, b
 	if err != nil {
 		return StripeRecurringDecline{}, true, err
 	}
-	if in.Rail != "stripe" || in.IntentType != subscriptions.TypeSubscriptionCollection || fact.Binding != binding || fact.FailureCode != "canceled" || !strings.HasPrefix(fact.PaymentIntentID, "pi_") || EvidenceString(in, "submitted_at") == "" {
+	if in.Rail != "stripe" || (in.IntentType != subscriptions.TypeSubscriptionCollection && in.IntentType != TypeInvoiceCollection) || fact.Binding != binding || fact.FailureCode != "canceled" || !strings.HasPrefix(fact.PaymentIntentID, "pi_") || EvidenceString(in, "submitted_at") == "" {
 		return StripeRecurringDecline{}, true, errors.New("Stripe recurring refusal is not bound to submitted operation")
 	}
 	for _, key := range []string{qualifiedReceiptKey, qualifiedCollectionNonexecutionKey, rebillDeclineKey} {
@@ -76,7 +76,7 @@ func LoadStripeRecurringDecline(in gen.BillingAction) (StripeRecurringDecline, b
 	return StripeRecurringDecline{Code: code, PaymentIntentID: fact.PaymentIntentID, AdviceCode: fact.AdviceCode, NetworkAdviceCode: fact.NetworkAdviceCode, NetworkDecline: fact.NetworkDeclineCode}, true, nil
 }
 func (s *Store) RetainStripeRecurringDecline(ctx context.Context, in gen.BillingAction, railReg *rails.Registry, reference string) error {
-	if in.IntentType != subscriptions.TypeSubscriptionCollection {
+	if in.IntentType != subscriptions.TypeSubscriptionCollection && in.IntentType != TypeInvoiceCollection {
 		return errors.New("not recurring Stripe collection")
 	}
 	params, err := StripeEngineParams(in)

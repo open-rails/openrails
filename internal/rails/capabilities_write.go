@@ -352,6 +352,7 @@ type EnginePaymentParams struct {
 	OneTime           bool
 	SavesNewCard      bool
 	MerchantInitiated bool
+	Unscheduled       bool
 
 	MerchantID, PSPID, CustomerID, OperationID uuid.UUID
 	Instrument                                 EngineInstrument
@@ -439,6 +440,10 @@ func (p EnginePaymentParams) Flow() charge.Context {
 		return charge.Purchase()
 	case p.OneTime:
 		return charge.Customer(charge.AgreementCardOnFile, p.Instrument.Mandate)
+	case p.Unscheduled && p.CustomerInitiated:
+		return charge.Customer(charge.AgreementCardOnFile, p.Instrument.Mandate)
+	case p.Unscheduled:
+		return charge.Merchant(charge.AgreementUnscheduled, p.Instrument.Mandate)
 	case p.CustomerInitiated:
 		return charge.Customer(charge.AgreementRecurring, p.Instrument.Mandate)
 	}
@@ -493,6 +498,9 @@ func (p EnginePaymentParams) Validate() error {
 	if p.SavesNewCard && (!p.OneTime || p.Instrument.Mandate != nil) {
 		return errors.New("only a one-time purchase saves a new card")
 	}
+	if p.Unscheduled && (p.Initial || p.OneTime || p.SavesNewCard || p.MerchantInitiated || p.Renewal != nil) {
+		return errors.New("unscheduled collection conflicts with other engine payment modes")
+	}
 	if p.MerchantInitiated && (!p.Initial || !engineMandateQualified(p)) {
 		return errors.New("a merchant-initiated change requires the card's recurring agreement")
 	}
@@ -511,7 +519,7 @@ func (p EnginePaymentParams) Validate() error {
 	if err := moneyutil.RequireFiatCurrency(p.Currency); err != nil {
 		return err
 	}
-	if !p.Initial && !p.OneTime && !engineMandateQualified(p) {
+	if !p.Initial && !p.OneTime && !(p.Unscheduled && p.CustomerInitiated) && !engineMandateQualified(p) {
 		return errors.New("Stripe engine payment lacks a qualified recurring agreement")
 	}
 	if p.Renewal != nil {

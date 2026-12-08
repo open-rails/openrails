@@ -265,7 +265,7 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			if err == nil && waiting.Status == models.OperationRequiresAction {
+			if err == nil && (waiting.Status == models.OperationRequiresAction || waiting.Status == string(billing.PaymentIntentProcessing)) {
 				if !opts.manual {
 					return nil
 				}

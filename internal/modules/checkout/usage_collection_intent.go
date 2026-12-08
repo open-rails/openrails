@@ -71,11 +71,6 @@ const (
 	collectionEvidenceContradiction = "provider_contradiction"
 )
 
-// stripeReplayWindow bounds idempotent replay of a Stripe collection to well
-// inside Stripe's 24h idempotency-key retention: a replay after the key
-// expired would create a second Stripe invoice.
-const stripeReplayWindow = 23 * time.Hour
-
 // InvoiceCollectionHandler executes and reconciles invoice_collection
 // intents: the scheduled card collection of a usage invoice or of a merchant
 // invoice charged automatically.
@@ -172,12 +167,16 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		if !owned {
 			return intents.Parked("invoice is not owned by this engine collection")
 		}
-		// Resumed after a possible submission. Stripe replays its idempotent
-		// sequence; NMI-family rails may only read.
-		if p.Rail == string(models.RailStripe) {
-			return h.replayStripe(ctx, intent, p)
+		// Resumed after a possible submission. Stripe engine PaymentIntents
+		// run gated decline cancellation or armed resends; legacy pre-upgrade
+		// Stripe Invoicing rows and NMI-family rails may only read.
+		if p.Rail == string(models.RailStripe) && isStripeEngineCollection(intent) {
+			return h.executeStripeEngineDecline(ctx, intent, p)
 		}
 		return h.Verify(ctx, intent)
+	}
+	if p.Rail == string(models.RailStripe) {
+		return h.executeStripeEngine(ctx, intent, p)
 	}
 	if outcome, done := h.recoverBeforeDispatch(ctx, intent, p); done {
 		return outcome
@@ -225,7 +224,7 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 				if werr != nil && !errors.Is(werr, pgx.ErrNoRows) {
 					return werr
 				}
-				if werr == nil && waiting.Status == models.OperationRequiresAction {
+				if werr == nil && (waiting.Status == models.OperationRequiresAction || waiting.Status == string(billing.PaymentIntentProcessing)) {
 					return nil
 				}
 			}
@@ -322,31 +321,6 @@ func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.Bill
 	return h.qualifyAndSettle(ctx, intent, reference)
 }
 
-// replayStripe re-sends the same idempotent sequence while Stripe still holds
-// the key; beyond that window only an exact receipt resolves the operation.
-func (h *InvoiceCollectionHandler) replayStripe(ctx context.Context, intent gen.BillingAction, p intents.InvoiceCollectionPayload) intents.Outcome {
-	if !h.stripeReplayable(intent) {
-		return intents.Ambiguous("stripe idempotency window elapsed; resolve with the exact stripe invoice or provider-confirmed non-execution")
-	}
-	if h.Charger == nil {
-		return intents.Ambiguous("invoice collection charger not wired; cannot replay")
-	}
-	prepared, err := h.Charger.Prepare(ctx, h.chargeRequest(intent, p))
-	if err != nil {
-		return intents.Ambiguous("stripe replay not armed: " + err.Error())
-	}
-	res, err := prepared.Submit(ctx)
-	return h.classify(ctx, intent, p, res, err)
-}
-
-func (h *InvoiceCollectionHandler) stripeReplayable(intent gen.BillingAction) bool {
-	submitted, err := time.Parse(time.RFC3339Nano, intents.EvidenceString(intent, collectionEvidenceSubmittedAt))
-	if err != nil {
-		submitted = intent.CreatedAt
-	}
-	return h.now().Before(submitted.Add(stripeReplayWindow))
-}
-
 // Verify reconciles a submitted operation from retained evidence or a
 // positive provider read. An empty search never authorizes another send.
 func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
@@ -378,14 +352,14 @@ func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.Billin
 		return intents.Retryable("collection has no submission fence; resume execution")
 	}
 	if p.Rail == string(models.RailStripe) {
-		if !h.stripeReplayable(intent) {
-			return intents.Ambiguous("stripe idempotency window elapsed; resolve with the exact stripe invoice or provider-confirmed non-execution")
+		if !isStripeEngineCollection(intent) {
+			return intents.Ambiguous("legacy Stripe invoice collection requires resolution with the exact stripe invoice or provider-confirmed non-execution")
 		}
-		if blocked, reason := intents.GateExecution(ctx, h.Config, intent.MerchantID, intents.ActingOrigin(intent)); blocked {
-			return intents.Ambiguous("stripe replay deferred: " + reason)
+		reference, err := stripeEngineCandidateRef(intent)
+		if err != nil {
+			return intents.Ambiguous(err.Error())
 		}
-		// The executor replays through the provider-enforced idempotency key.
-		return intents.Retryable("stripe collection replay through provider idempotency key")
+		return h.verifyStripeEngine(ctx, intent, p, reference)
 	}
 	return h.qualifyAndSettle(ctx, intent, "")
 }
@@ -412,6 +386,9 @@ func (h *InvoiceCollectionHandler) Resolve(ctx context.Context, intent gen.Billi
 	if _, found, err := intents.LoadCollectionNonexecution(intent); err != nil || found {
 		return intents.Outcome{}, intents.RejectResolution("operation holds nonexecution custody; its verifier must complete it")
 	}
+	if _, found, err := intents.LoadStripeRecurringDecline(intent); err != nil || found {
+		return intents.Outcome{}, intents.RejectResolution("operation holds Stripe refusal custody; its verifier must complete it")
+	}
 	if intents.EvidenceString(intent, collectionEvidenceFailureCode) != "" {
 		return intents.Outcome{}, intents.RejectResolution("operation already holds a definitive provider answer; its verifier completes it")
 	}
@@ -421,6 +398,16 @@ func (h *InvoiceCollectionHandler) Resolve(ctx context.Context, intent gen.Billi
 	if resolution.NotExecuted {
 		if contradiction := intents.EvidenceString(intent, collectionEvidenceContradiction); contradiction != "" {
 			return intents.Outcome{}, intents.RejectResolution("provider evidence contradicts this operation (%s); non-execution cannot be attested, repair from the provider record", contradiction)
+		}
+		if p.Rail == string(models.RailStripe) && isStripeEngineCollection(intent) {
+			if ref, err := stripeEngineCandidateRef(intent); err != nil {
+				return intents.Outcome{}, intents.RejectResolution("cannot read retained Stripe payment identity: %v", err)
+			} else if ref != "" {
+				return intents.Outcome{}, intents.RejectResolution("collection already has Stripe payment %s; wait for readback or resolve with its receipt", ref)
+			}
+			if history, err := intents.LoadSubmissionHistory(intent); err == nil && history.StripeReplaySafe(h.now()) {
+				return intents.Outcome{}, intents.RejectResolution("Stripe idempotency retention window has not elapsed; automatic resend resolves it")
+			}
 		}
 		proof, err := intents.NewStore(h.DB).ConfirmCollectedPaymentNotExecuted(ctx, intent, h.Verifier)
 		if err != nil {
@@ -495,14 +482,21 @@ func (h *InvoiceCollectionHandler) finalizeFromEvidence(ctx context.Context, int
 		code, reason := nonexecution.Refusal()
 		return h.finalizeNotExecuted(ctx, intent, p, code, reason), true
 	}
+	if refusal, found, err := intents.LoadStripeRecurringDecline(intent); err != nil {
+		return intents.Ambiguous("stored Stripe refusal rejected: " + err.Error()), true
+	} else if found {
+		return h.finalizeRefusal(ctx, intent, p, refusal.Evidence(), refusal.PaymentIntentID), true
+	}
 	if candidate, found, err := intents.LoadCollectionCandidate(intent); err != nil {
 		return intents.Ambiguous(err.Error()), true
 	} else if found {
-		reference := candidate.TransactionID
-		if p.Rail == "stripe" {
-			reference = candidate.ExternalInvoiceID
+		if p.Rail == string(models.RailStripe) {
+			if strings.HasPrefix(candidate.ExternalInvoiceID, "in_") {
+				return h.qualifyAndSettle(ctx, intent, candidate.ExternalInvoiceID), true
+			}
+			return intents.Outcome{}, false
 		}
-		return h.qualifyAndSettle(ctx, intent, reference), true
+		return h.qualifyAndSettle(ctx, intent, candidate.TransactionID), true
 	}
 
 	if intent.Status == intents.StatusFailedTerminal && intents.EvidenceString(intent, collectionEvidenceNotExecuted) != "" {
@@ -630,8 +624,12 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 		if storing {
 			// Another storing charge on this card may have settled first; its
 			// lineage stands and this payment still counts.
+			storingTx := transactionID
+			if ref := retained.StripeEnginePaymentIntentID(); ref != "" {
+				storingTx = ref
+			}
 			if err := payments.RecordStoredMandate(ctx, q, payments.StoredMandate{MerchantID: intent.MerchantID, CustomerID: p.CustomerID, PaymentMethodID: p.PaymentMethodID, PSPID: p.Instrument.PSPID,
-				Rail: rail, Lineage: charge.Mandate{InitialTransactionID: transactionID, NetworkTransactionID: receipt.NetworkTransactionID()}, AcceptedAt: now}); err != nil {
+				Rail: rail, Lineage: charge.Mandate{InitialTransactionID: storingTx, NetworkTransactionID: retained.NetworkTransactionID()}, AcceptedAt: now}); err != nil {
 				return err
 			}
 		}
@@ -677,6 +675,9 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 	}
 	rail, failureCode := answer.Rail, answer.Code
 	evidence := map[string]any{collectionEvidenceDeclined: true, collectionEvidenceFailureCode: failureCode, collectionEvidenceRail: rail}
+	if rail == string(models.RailStripe) && strings.HasPrefix(transactionID, "pi_") {
+		evidence["stripe_payment_intent_id"] = transactionID
+	}
 	for key, value := range map[string]string{collectionEvidenceFailureMsg: answer.Text, collectionEvidenceAdvice: answer.Advice, collectionEvidenceNetworkAdvice: answer.NetworkAdvice, collectionEvidenceIssuerCode: answer.IssuerCode} {
 		if value != "" {
 			evidence[key] = value
@@ -903,7 +904,8 @@ func collectionOwned(ctx context.Context, q *gen.Queries, in gen.BillingAction, 
 func collectionLive(invoice gen.BillingInvoice, operation uuid.UUID) bool {
 	return invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) &&
 		(invoice.Origin == string(billing.InvoiceOriginUsage) || invoice.Origin == string(billing.InvoiceOriginMerchant)) &&
-		invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.CollectionID != nil && *invoice.CollectionID == operation
+		(invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.PaymentStatus == string(billing.PaymentIntentRequiresAction)) &&
+		invoice.CollectionID != nil && *invoice.CollectionID == operation
 }
 
 func derefInt32(v *int32) int32 {
