@@ -173,6 +173,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `solana_transaction_refused` | 400 | `invalid_request_error` | The wallet transaction could not be prepared or confirmed; the message says why. |
 | `step_up_required` | 401 | `authentication_error` | The operation needs a recent sign-in (RFC 9470: WWW-Authenticate insufficient_user_authentication with max_age); metadata carries the provider's challenge. |
 | `step_up_unavailable` | 403 | `authorization_error` | The operation needs a recent sign-in and this credential cannot prove one. |
+| `stripe_raw_card_data_not_enabled` | 409 | `invalid_request_error` | The Stripe account does not have raw card data API access enabled; enable raw card data access with Stripe before attaching a neutral card vault. |
 | `subscription_change_already_scheduled` | 409 | `invalid_request_error` | A different period-end change is already scheduled. |
 | `subscription_change_cadence_unsupported` | 409 | `invalid_request_error` | A provider-billed subscription can change only to a price of the same cadence. |
 | `subscription_change_credit_exceeds_price` | 409 | `invalid_request_error` | The current plan's unused value exceeds the target price; change at period end. |

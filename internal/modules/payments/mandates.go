@@ -287,13 +287,42 @@ func (a MandateAgreement) insert() (gen.InsertMandateParams, error) {
 	return p, nil
 }
 
+// RecordNetworkTransactionID records the scheme network transaction ID on a
+// card from its first approved customer-initiated charge. Write-once: a card
+// that already has one is unchanged, and an empty id is a no-op.
+func RecordNetworkTransactionID(ctx context.Context, q *gen.Queries, merchantID, paymentMethodID uuid.UUID, networkTransactionID string, now time.Time) error {
+	ntid := strings.TrimSpace(networkTransactionID)
+	if ntid == "" || merchantID == uuid.Nil || paymentMethodID == uuid.Nil {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC() //openrails:clock fallback only when caller has no recorded instant
+	}
+	_, err := q.SetPaymentMethodNetworkTransactionID(ctx, gen.SetPaymentMethodNetworkTransactionIDParams{
+		MerchantID:           merchantID,
+		ID:                   paymentMethodID,
+		NetworkTransactionID: ntid,
+		Now:                  now.UTC(),
+	})
+	return err
+}
+
 // CreateMandate records a new active mandate.
 func CreateMandate(ctx context.Context, q *gen.Queries, a MandateAgreement) (gen.BillingMandate, error) {
 	p, err := a.insert()
 	if err != nil {
 		return gen.BillingMandate{}, err
 	}
-	return q.InsertMandate(ctx, p)
+	m, err := q.InsertMandate(ctx, p)
+	if err != nil {
+		return gen.BillingMandate{}, err
+	}
+	if a.Lineage != nil && strings.TrimSpace(a.Lineage.NetworkTransactionID) != "" {
+		if err := RecordNetworkTransactionID(ctx, q, a.MerchantID, a.PaymentMethodID, a.Lineage.NetworkTransactionID, a.AcceptedAt); err != nil {
+			return gen.BillingMandate{}, err
+		}
+	}
+	return m, nil
 }
 
 // ReplaceMandate makes a the live mandate of its scope: an equivalent live one (same
@@ -319,7 +348,16 @@ func ReplaceMandate(ctx context.Context, q *gen.Queries, a MandateAgreement, now
 			return gen.BillingMandate{}, err
 		}
 	}
-	return q.InsertMandate(ctx, p)
+	m, err := q.InsertMandate(ctx, p)
+	if err != nil {
+		return gen.BillingMandate{}, err
+	}
+	if a.Lineage != nil && strings.TrimSpace(a.Lineage.NetworkTransactionID) != "" {
+		if err := RecordNetworkTransactionID(ctx, q, a.MerchantID, a.PaymentMethodID, a.Lineage.NetworkTransactionID, now); err != nil {
+			return gen.BillingMandate{}, err
+		}
+	}
+	return m, nil
 }
 
 func liveInScope(ctx context.Context, q *gen.Queries, a MandateAgreement) (gen.BillingMandate, bool, error) {
@@ -432,7 +470,13 @@ func fillMandate(ctx context.Context, q *gen.Queries, a MandateAgreement) error 
 		MerchantID: a.MerchantID, ID: live.ID, InitialTransactionID: a.Lineage.InitialTransactionID,
 		NetworkTransactionID: optional(a.Lineage.NetworkTransactionID), TransactionLinkID: optional(a.Lineage.TransactionLinkID),
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(a.Lineage.NetworkTransactionID) != "" {
+		return RecordNetworkTransactionID(ctx, q, a.MerchantID, a.PaymentMethodID, a.Lineage.NetworkTransactionID, a.AcceptedAt)
+	}
+	return nil
 }
 
 // SetMandateLineage gives a mandate made before its storing transaction that

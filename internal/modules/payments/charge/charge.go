@@ -177,6 +177,16 @@ func (c Context) SentInitialTransactionID() string {
 	return c.Cites.InitialTransactionID
 }
 
+// SentNetworkTransactionID returns the scheme network transaction ID to send on
+// a merchant-initiated charge, preferring the cited mandate's value and falling
+// back to the card's recorded network transaction ID.
+func (c Context) SentNetworkTransactionID(cardNetworkTransactionID string) string {
+	if c.Cites != nil && strings.TrimSpace(c.Cites.NetworkTransactionID) != "" {
+		return strings.TrimSpace(c.Cites.NetworkTransactionID)
+	}
+	return strings.TrimSpace(cardNetworkTransactionID)
+}
+
 // Instrument identifies the stored payment credential to charge, by its
 // rail-scoped handles (mirrors billing.payment_methods).
 type Instrument struct {
@@ -189,6 +199,9 @@ type Instrument struct {
 	// MethodRef is the instrument-scope rail handle (NMI billing_id; "" =
 	// the vault's priority-1 entry).
 	MethodRef string
+	// NetworkTransactionID is the card's scheme transaction ID from its first
+	// customer-initiated charge across any gateway.
+	NetworkTransactionID string
 }
 
 // Request charges one instrument for one amount under one CIT/MIT context.
@@ -236,6 +249,10 @@ type Result struct {
 	// established; the caller records it on the agreement's mandate. "" =
 	// nothing to record.
 	CapturedRef string
+
+	// NetworkTransactionID is the scheme transaction id (Visa TID, Mastercard
+	// Trace ID) returned by the gateway on an approved charge, if reported.
+	NetworkTransactionID string
 
 	// Declined: parsed hard decline — do not retry with the same instrument.
 	Declined       bool

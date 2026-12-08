@@ -168,6 +168,7 @@ export type OpenRailsErrorCode =
   | "solana_transaction_refused"
   | "step_up_required"
   | "step_up_unavailable"
+  | "stripe_raw_card_data_not_enabled"
   | "subscription_change_already_scheduled"
   | "subscription_change_cadence_unsupported"
   | "subscription_change_credit_exceeds_price"
@@ -380,6 +381,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   solana_transaction_refused: { status: 400, type: "invalid_request_error", meaning: "The wallet transaction could not be prepared or confirmed; the message says why." },
   step_up_required: { status: 401, type: "authentication_error", meaning: "The operation needs a recent sign-in (RFC 9470: WWW-Authenticate insufficient_user_authentication with max_age); metadata carries the provider's challenge." },
   step_up_unavailable: { status: 403, type: "authorization_error", meaning: "The operation needs a recent sign-in and this credential cannot prove one." },
+  stripe_raw_card_data_not_enabled: { status: 409, type: "invalid_request_error", meaning: "The Stripe account does not have raw card data API access enabled; enable raw card data access with Stripe before attaching a neutral card vault." },
   subscription_change_already_scheduled: { status: 409, type: "invalid_request_error", meaning: "A different period-end change is already scheduled." },
   subscription_change_cadence_unsupported: { status: 409, type: "invalid_request_error", meaning: "A provider-billed subscription can change only to a price of the same cadence." },
   subscription_change_credit_exceeds_price: { status: 409, type: "invalid_request_error", meaning: "The current plan's unused value exceeds the target price; change at period end." },

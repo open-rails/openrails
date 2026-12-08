@@ -167,7 +167,7 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		if err != nil {
 			return intents.Parked(err.Error())
 		}
-		proxy, err = armCustodianProxyFromInstrument(ctx, h.Collector.deps.custodians, h.Collector.deps.config, h.database(), transports, p.CustodianBinding, p.Instrument, proxyTarget, true, true)
+		proxy, err = armCustodianProxyFromInstrument(ctx, h.Collector.deps.custodians, h.railRegistry(), h.Collector.deps.config, h.database(), transports, p.CustodianBinding, p.Instrument, target, proxyTarget, true, true)
 		if err != nil {
 			return intents.Parked(err.Error())
 		}
@@ -582,6 +582,9 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				// The customer agreed to the new amount: its charge refreshes
 				// the membership's mandate, as a new enrollment's records one.
 				if paid && p.Initiator() == charge.InitiatorCustomer {
+					if err := payments.RecordNetworkTransactionID(ctx, d.Gen(ctx), in.MerchantID, p.Terms.PaymentMethodID, receipt.NetworkTransactionID(), h.Collector.now()); err != nil {
+						return err
+					}
 					if _, err := payments.ReplaceMandate(ctx, d.Gen(ctx), enrollmentMandate(in, p, receipt, paid, transaction), h.Collector.now()); err != nil {
 						return err
 					}
@@ -628,6 +631,11 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			}
 			if paid {
 				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Collector.now()); err != nil {
+					return err
+				}
+			}
+			if paid && p.Initiator() == charge.InitiatorCustomer {
+				if err := payments.RecordNetworkTransactionID(ctx, d.Gen(ctx), in.MerchantID, p.Terms.PaymentMethodID, receipt.NetworkTransactionID(), h.Collector.now()); err != nil {
 					return err
 				}
 			}
@@ -849,7 +857,7 @@ func enrollmentMandate(in gen.BillingAction, p InitialMembershipPayload, receipt
 		if in.Rail == "stripe" {
 			ref = receipt.StripeEnginePaymentIntentID()
 		}
-		lineage = &charge.Mandate{InitialTransactionID: ref}
+		lineage = &charge.Mandate{InitialTransactionID: ref, NetworkTransactionID: receipt.NetworkTransactionID()}
 	}
 	membership := p.Terms.Membership()
 	return payments.MandateAgreement{MerchantID: in.MerchantID, CustomerID: p.Terms.CustomerID, PaymentMethodID: p.Terms.PaymentMethodID, PSPID: *in.PspID,

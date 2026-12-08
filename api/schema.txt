@@ -13,6 +13,7 @@ migration 0009_provider_record_sync_status.up.sql sha256:660c1872ddf1800a375e2e9
 migration 0010_subscription_status_sub_status_sync_status_contract.up.sql sha256:175a0a05f9cb78aa99be00e9cd6a810acf178c12fd890f103a5dd49422356c41
 migration 0011_dispute_sync_status.up.sql sha256:af715b7f932d59824526802ebe22092665b903d64f7a39dd7a48e2f6917d834e
 migration 0012_merchant_environments.up.sql sha256:77a24d8532b30d612aa0262911914f5d4745213049e89dfc44ec73dc4e73044e
+migration 0013_payment_method_network_transaction_id.up.sql sha256:144c5456630a116264ee112ac9b609748acdd60abea4548d718a0ccace8e3879
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2307,6 +2308,7 @@ table billing.payment_methods
   column version bigint NOT NULL DEFAULT 0
   column sync_status text NOT NULL DEFAULT 'verified'::text
   column sync_checked_at timestamp with time zone
+  column network_transaction_id text
   constraint payment_methods_billing_details_check CHECK (((jsonb_typeof(billing_details) = 'object'::text) AND (billing_details <> '{}'::jsonb) AND ((billing_details - ARRAY['name'::text, 'email'::text, 'phone'::text, 'address'::text]) = '{}'::jsonb) AND (NOT jsonb_path_exists((billing_details - 'address'::text), 'strict $.*?(@.type() != "string" || @ == "")'::jsonpath)) AND CASE WHEN (billing_details ? 'address'::text) THEN ((jsonb_typeof((billing_details -> 'address'::text)) = 'object'::text) AND ((billing_details -> 'address'::text) <> '{}'::jsonb) AND (((billing_details -> 'address'::text) - ARRAY['line1'::text, 'line2'::text, 'city'::text, 'state'::text, 'postal_code'::text, 'country'::text]) = '{}'::jsonb) AND (NOT jsonb_path_exists((billing_details -> 'address'::text), 'strict $.*?(@.type() != "string" || @ == "")'::jsonpath))) ELSE true END))
   constraint payment_methods_capture_check CHECK (((capture IS NULL) OR ((custodian = 'hyperswitch'::text) AND (jsonb_typeof(capture) = 'object'::text) AND (octet_length((capture)::text) <= 16384))))
   constraint payment_methods_card_change_check CHECK (((card_changed_at IS NULL) = (card_change_source IS NULL)))
@@ -2326,6 +2328,7 @@ table billing.payment_methods
   constraint payment_methods_network_token_id_check CHECK ((network_token_id <> ''::text))
   constraint payment_methods_network_token_par_check CHECK ((network_token_par <> ''::text))
   constraint payment_methods_network_token_status_check CHECK ((network_token_status = ANY (ARRAY['active'::text, 'inactive'::text, 'suspended'::text, 'deleted'::text])))
+  constraint payment_methods_network_transaction_id_check CHECK ((network_transaction_id <> ''::text))
   constraint payment_methods_pkey PRIMARY KEY (merchant_id, id)
   constraint payment_methods_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps(merchant_id, id, rail) ON DELETE RESTRICT
   constraint payment_methods_psp_vault_check CHECK (((psp_id IS NOT NULL) = (custodian = ANY (ARRAY['nmi'::text, 'stripe'::text]))))

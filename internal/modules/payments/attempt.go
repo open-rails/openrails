@@ -41,7 +41,7 @@ func DefaultTokenType(rail, custodian string) string {
 		if vault.Reaches(models.Rail(rail)) {
 			return charge.TokenTypePSPToken
 		}
-	case rail == string(models.RailNMI):
+	case vault.Reaches(models.Rail(rail)):
 		return charge.TokenTypePANViaProxy
 	}
 	return ""

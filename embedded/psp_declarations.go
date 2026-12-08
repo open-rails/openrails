@@ -84,6 +84,11 @@ type StripePSP struct {
 	// TakesNewPayments (absent: on) false keeps new checkouts off the PSP;
 	// its subscriptions still renew.
 	TakesNewPayments *bool `psp:"takes_new_payments"`
+	// CardVault is where this PSP stores the cards it takes: a declared
+	// card vault's key, or billing.PlatformCardVault for the deployment's
+	// hosted vault; "" means Stripe's own vault. Attaching a neutral vault
+	// requires raw card data API access on the Stripe account.
+	CardVault string `psp:"card_vault"`
 
 	// SecretKey is the account's secret or restricted key.
 	SecretKey string `psp:"secrets.secret_key,required"`
@@ -109,7 +114,7 @@ type StripePSP struct {
 // PSPConfig returns the declaration.
 func (p StripePSP) PSPConfig() billing.PSPConfig {
 	return billing.PSPConfig{
-		Rail: billing.RailStripe, Environment: p.Environment, AccountID: p.AccountID, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments,
+		Rail: billing.RailStripe, Environment: p.Environment, AccountID: p.AccountID, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments, CardVault: p.CardVault,
 		Secrets: secretSlots(map[string]string{
 			"secret_key":                      p.SecretKey,
 			"webhook_signing_secret":          p.WebhookSigningSecret,

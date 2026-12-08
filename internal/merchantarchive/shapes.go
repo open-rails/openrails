@@ -107,7 +107,7 @@ var columnShapes = func() map[string]shape {
 // type's: instructions to a provider and what it answered, open and screened.
 var operationShapes = func() map[string]shape {
 	mandate := keys("id kind initial_transaction_id network_transaction_id transaction_link_id")
-	instrument := keys("psp_id custodian custodian_id rail_customer_ref:vault rail_method_ref:vault").with(map[string]shape{"mandate": mandate})
+	instrument := keys("psp_id custodian custodian_id rail_customer_ref:vault rail_method_ref:vault network_transaction_id").with(map[string]shape{"mandate": mandate})
 	hyperswitch := keys("account_id profile_id api_base_url")
 	binding := keys("operation_id merchant_id psp_id kind payload_sha256:digest")
 	resolution := keys("actor reason resolved_at step not_executed provider_reference")
@@ -115,8 +115,8 @@ var operationShapes = func() map[string]shape {
 	receipt := keys("version family").with(map[string]shape{
 		"binding": binding,
 		"stripe_engine": keys("one_time customer_initiated refunded_amount_minor:amount refunded disputed payment_intent_id charge_id customer_ref method_ref " +
-			"amount_minor:amount currency merchant_id psp_id customer_id operation_id initial renewal_terms_sha256:digest"),
-		"nmi": keys("transaction_id order_reference customer_vault_id:vault vault_billing_id:vault amount:amount currency approved card_brand card_last4"),
+			"amount_minor:amount currency merchant_id psp_id customer_id operation_id initial renewal_terms_sha256:digest network_transaction_id"),
+		"nmi": keys("transaction_id order_reference customer_vault_id:vault vault_billing_id:vault amount:amount currency approved card_brand card_last4 network_transaction_id"),
 		"stripe": keys("invoice_id status customer_id payment_method_id amount_paid:amount currency charge_id payment_intent_id collection_key " +
 			"charged_amount:amount charge_currency charge_customer_id charge_paid charge_captured charge_status charge_invoice_id charge_payment_intent_id"),
 	})

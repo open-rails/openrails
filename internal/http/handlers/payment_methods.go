@@ -253,7 +253,7 @@ func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, 
 		}
 		if vault != nil && !vault.Archived && vaultDesc.CaptureMode == custodians.CaptureTokenIntent {
 			if !found || psp.Archived || !vaultDesc.SupportsRail(models.Rail(psp.Rail)) {
-				r.APIError(api.Coded(billing.CodeInvalidParam, "card setup through a token vault requires an available NMI PSP").WithParam("psp_id"))
+				r.APIError(api.Coded(billing.CodeInvalidParam, "card setup through a token vault requires an available card PSP").WithParam("psp_id"))
 				return
 			}
 			if r.State.Collector == nil {

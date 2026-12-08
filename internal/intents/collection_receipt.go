@@ -315,6 +315,18 @@ func (r CollectedReceipt) ExternalInvoiceID() string {
 	return ""
 }
 
+// NetworkTransactionID returns the scheme network transaction ID (Visa TID,
+// Mastercard Trace ID) reported by the gateway on this receipt, if any.
+func (r CollectedReceipt) NetworkTransactionID() string {
+	if r.data.StripeEngine != nil && r.data.StripeEngine.NetworkTransactionID != "" {
+		return r.data.StripeEngine.NetworkTransactionID
+	}
+	if r.data.NMI != nil && r.data.NMI.NetworkTransactionID != "" {
+		return r.data.NMI.NetworkTransactionID
+	}
+	return ""
+}
+
 func LoadCollectedReceipt(in gen.BillingAction) (CollectedReceipt, bool, error) {
 	var evidence map[string]json.RawMessage
 	if len(in.ResultEvidence) == 0 {

@@ -622,11 +622,16 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 		if err := recordCollectionAttempt(ctx, q, intent, p, rail, payments.Attempt{Approved: true, TransactionID: transactionID}, now); err != nil {
 			return err
 		}
+		if p.Initiator == charge.InitiatorCustomer && receipt.NetworkTransactionID() != "" {
+			if err := payments.RecordNetworkTransactionID(ctx, q, intent.MerchantID, p.PaymentMethodID, receipt.NetworkTransactionID(), now); err != nil {
+				return err
+			}
+		}
 		if storing {
 			// Another storing charge on this card may have settled first; its
 			// lineage stands and this payment still counts.
 			if err := payments.RecordStoredMandate(ctx, q, payments.StoredMandate{MerchantID: intent.MerchantID, CustomerID: p.CustomerID, PaymentMethodID: p.PaymentMethodID, PSPID: p.Instrument.PSPID,
-				Rail: rail, Lineage: charge.Mandate{InitialTransactionID: transactionID}, AcceptedAt: now}); err != nil {
+				Rail: rail, Lineage: charge.Mandate{InitialTransactionID: transactionID, NetworkTransactionID: receipt.NetworkTransactionID()}, AcceptedAt: now}); err != nil {
 				return err
 			}
 		}

@@ -11,7 +11,7 @@ INSERT INTO billing.payment_methods (
     card_brand, card_last4, card_exp_month, card_exp_year,
     billing_details, created_at, updated_at, psp_id,
     custodian, card_vault_id, fingerprint, network_token_id, network_token_status,
-    network_token_par, charge_via, status, setup_ref, sync_status
+    network_token_par, network_transaction_id, charge_via, status, setup_ref, sync_status
 )
 SELECT
     sqlc.arg(id)::uuid, c.merchant_id, sqlc.arg(customer_id)::uuid, sqlc.arg(rail)::text, NULLIF(sqlc.arg(rail_customer_ref)::text, ''), NULLIF(sqlc.arg(rail_method_ref)::text, ''),
@@ -22,6 +22,7 @@ SELECT
     c.psp_id, c.kind, c.id,
     NULLIF(sqlc.arg(fingerprint)::text, ''), NULLIF(sqlc.arg(network_token_id)::text, ''),
     NULLIF(sqlc.arg(network_token_status)::text, ''), NULLIF(sqlc.arg(network_token_par)::text, ''),
+    NULLIF(sqlc.narg(network_transaction_id)::text, ''),
     COALESCE(NULLIF(sqlc.arg(charge_via)::text, ''), 'pan_proxy'),
     CASE WHEN sqlc.narg(setup_ref)::text IS NULL THEN 'active' ELSE 'requires_action' END, sqlc.narg(setup_ref)::text,
     COALESCE(NULLIF(sqlc.arg(sync_status)::text, ''), 'verified')
@@ -347,6 +348,16 @@ SET sync_status = 'unconfirmed',
     updated_at = sqlc.arg(checked_at)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid;
+
+-- name: SetPaymentMethodNetworkTransactionID :execrows
+-- Records the scheme network transaction ID from this card's first approved
+-- customer-initiated charge. Write-once: later charges never overwrite it.
+UPDATE billing.payment_methods
+SET network_transaction_id = sqlc.arg(network_transaction_id)::text,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND network_transaction_id IS NULL;
 
 -- name: ListUnverifiedPaymentMethods :many
 -- Dirty payment methods (unverified or unconfirmed) for a merchant's PSP,

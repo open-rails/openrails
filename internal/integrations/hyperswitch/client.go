@@ -58,6 +58,10 @@ func New(cfg Config) (*Client, error) {
 }
 
 func (c *Client) call(ctx context.Context, method, path string, input, output any) error {
+	return c.callWithHeaders(ctx, method, path, nil, input, output)
+}
+
+func (c *Client) callWithHeaders(ctx context.Context, method, path string, headers map[string]string, input, output any) error {
 	if c.readOnly && method != http.MethodGet {
 		return ErrReadOnly
 	}
@@ -76,6 +80,11 @@ func (c *Client) call(ctx context.Context, method, path string, input, output an
 	request.Header.Set("Authorization", "api-key="+string(c.key))
 	request.Header.Set("x-profile-id", c.profileID)
 	request.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			request.Header.Set(k, v)
+		}
+	}
 	response, err := c.http.Do(request)
 	if err != nil {
 		if method != http.MethodGet {

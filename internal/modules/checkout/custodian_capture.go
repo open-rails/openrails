@@ -126,6 +126,7 @@ func (s *Collector) captureAccounts(ctx context.Context, owner billing.MerchantI
 
 type resolvedSessionCapture struct {
 	state   models.CardCapture
+	rail    string
 	kind    string
 	adapter custodians.SessionCaptureAdapter
 	creds   custodians.Credentials
@@ -160,6 +161,7 @@ func (s *Collector) resolveCapture(ctx context.Context, pspID uuid.UUID) (resolv
 	}
 	return resolvedSessionCapture{
 		state:   state,
+		rail:    psp.Rail,
 		kind:    custodian.Kind,
 		adapter: adapter,
 		creds:   creds,
@@ -283,7 +285,7 @@ func (s *Collector) SaveCustodianCard(ctx context.Context, req billing.CreatePay
 		return SavedCard{}, err
 	}
 	_, err = s.deps.db.Gen(ctx).CreateCapturedPaymentMethod(ctx, gen.CreateCapturedPaymentMethodParams{
-		ID: id, MerchantID: owner.UUID(), CustomerID: customer, Custodian: resolved.kind,
+		ID: id, MerchantID: owner.UUID(), CustomerID: customer, Rail: resolved.rail, Custodian: resolved.kind,
 		CardVaultID: state.CustodianID, SetupRef: state.VendorSessionID, Capture: raw,
 		BillingDetails: details, Now: now,
 	})

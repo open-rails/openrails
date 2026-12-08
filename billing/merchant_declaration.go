@@ -156,7 +156,7 @@ type PSPConfig struct {
 	// subscriptions still renew, and refunds and webhooks still work. Absent
 	// is on; a PSP added with CreatePSP starts off.
 	TakesNewPayments *bool `yaml:"takes_new_payments,omitempty"`
-	// CardVault (nmi) is where the PSP stores the cards it takes: a declared
+	// CardVault (nmi, stripe) is where the PSP stores the cards it takes: a declared
 	// card vault's key (merchants.<slug>.card_vaults.<key>) of its environment,
 	// or PlatformCardVault, the deployment's hosted vault. "" = its own vault
 	// (Stripe pm_, NMI customer vault), the common case. A key with no

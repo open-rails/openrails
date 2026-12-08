@@ -83,10 +83,16 @@ func credentialsFromScope(ctx context.Context, d *db.DB, transports custodians.T
 	}, nil
 }
 
-// proxyChargeBridge adapts a Layer-0 custodians.ProxyCharger to checkout's
-// charge.Charger and rails.RecurringCharger seams.
+// proxyChargeBridge adapts either a composed (rails.RawCardCharger +
+// custodians.DetokenizingTransport) pair or a connector-based
+// custodians.ProxyCharger to checkout's charge.Charger and
+// rails.RecurringCharger seams.
 type proxyChargeBridge struct {
-	charger custodians.ProxyCharger
+	charger    custodians.ProxyCharger
+	rawCharger rails.RawCardCharger
+	target     rails.PSPTarget
+	transport  custodians.DetokenizingTransport
+	source     custodians.ProxyChargeSource
 }
 
 var (
@@ -102,44 +108,109 @@ func (b *proxyChargeBridge) Binding() custodians.FrozenBinding {
 }
 
 func (b *proxyChargeBridge) WithSource(src custodians.ProxyChargeSource) *proxyChargeBridge {
-	if b == nil || b.charger == nil {
+	if b == nil {
+		return b
+	}
+	if b.rawCharger != nil {
+		cp := *b
+		cp.source = src
+		return &cp
+	}
+	if b.charger == nil {
 		return b
 	}
 	return &proxyChargeBridge{charger: b.charger.WithSource(src)}
 }
 
 func (b *proxyChargeBridge) CheckContract(ctx context.Context) error {
-	if b == nil || b.charger == nil {
+	if b == nil {
+		return errors.New("custodian proxy charger is not armed")
+	}
+	if b.rawCharger != nil {
+		if b.transport == nil {
+			return errors.New("custodian detokenizing transport is not armed")
+		}
+		return nil
+	}
+	if b.charger == nil {
 		return errors.New("custodian proxy charger is not armed")
 	}
 	return b.charger.CheckContract(ctx)
 }
 
 func (b *proxyChargeBridge) Charge(ctx context.Context, req charge.Request) (charge.Result, error) {
+	if b.rawCharger != nil {
+		res, err := b.rawCharger.ChargeRawCard(ctx, rails.RawCardChargeRequest{
+			Target:    b.target,
+			Transport: b.transport,
+			Source:    b.source,
+			Request:   req,
+		})
+		return res.Result, err
+	}
 	res, err := b.charger.Charge(ctx, toProxyChargeRequest(req))
 	out, _ := fromProxyChargeResult(res)
 	return out, err
 }
 
 func (b *proxyChargeBridge) ChargeInitialRecurring(ctx context.Context, req charge.Request) (charge.Result, *rails.RecurringRefusal, error) {
+	if b.rawCharger != nil {
+		if req.Context.Initiator != charge.InitiatorCustomer {
+			return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, errors.New("recurring customer charge requires customer initiation"))
+		}
+		res, err := b.rawCharger.ChargeRawCard(ctx, rails.RawCardChargeRequest{
+			Target:    b.target,
+			Transport: b.transport,
+			Source:    b.source,
+			Request:   req,
+			Recurring: true,
+		})
+		return res.Result, res.Refusal, err
+	}
 	res, err := b.charger.ChargeInitialRecurring(ctx, toProxyChargeRequest(req))
 	out, refusal := fromProxyChargeResult(res)
 	return out, refusal, err
 }
 
 func (b *proxyChargeBridge) ChargeRecurringMIT(ctx context.Context, req charge.Request) (charge.Result, *rails.RecurringRefusal, error) {
+	if b.rawCharger != nil {
+		if req.Context.Initiator != charge.InitiatorMerchant || req.Context.Cites == nil {
+			return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, errors.New("recurring renewal requires its merchant initiated agreement"))
+		}
+		res, err := b.rawCharger.ChargeRawCard(ctx, rails.RawCardChargeRequest{
+			Target:    b.target,
+			Transport: b.transport,
+			Source:    b.source,
+			Request:   req,
+			Recurring: true,
+		})
+		return res.Result, res.Refusal, err
+	}
 	res, err := b.charger.ChargeRecurringMIT(ctx, toProxyChargeRequest(req))
 	out, refusal := fromProxyChargeResult(res)
 	return out, refusal, err
 }
 
 func (b *proxyChargeBridge) Sale(ctx context.Context, req charge.Request) (charge.Result, *rails.CardRefusal, error) {
+	if b.rawCharger != nil {
+		res, err := b.rawCharger.ChargeRawCard(ctx, rails.RawCardChargeRequest{
+			Target:    b.target,
+			Transport: b.transport,
+			Source:    b.source,
+			Request:   req,
+			Sale:      true,
+		})
+		return res.Result, res.Refusal, err
+	}
 	res, err := b.charger.Sale(ctx, toProxyChargeRequest(req))
 	out, refusal := fromProxyChargeResult(res)
 	return out, refusal, err
 }
 
 func (b *proxyChargeBridge) VerifyRecurring(ctx context.Context, orderRef string) (string, error) {
+	if b.rawCharger != nil {
+		return b.rawCharger.VerifyRawCard(ctx, b.target, b.transport, b.source, orderRef, true)
+	}
 	return b.charger.VerifyRecurring(ctx, orderRef)
 }
 
@@ -155,18 +226,19 @@ func toProxyChargeRequest(req charge.Request) custodians.ProxyChargeRequest {
 		}
 	}
 	return custodians.ProxyChargeRequest{
-		PaymentMethodID:  req.Instrument.PaymentMethodID,
-		Rail:             req.Instrument.Rail,
-		CustomerRef:      req.Instrument.CustomerRef,
-		MethodRef:        req.Instrument.MethodRef,
-		AmountMinor:      int64(req.AmountMinor),
-		Currency:         req.Currency,
-		Description:      req.Description,
-		OrderRef:         req.OrderRef,
-		Initiator:        string(req.Context.Initiator),
-		Agreement:        string(req.Context.Agreement),
-		Mandate:          mandate,
-		CustodianBinding: req.CustodianBinding,
+		PaymentMethodID:      req.Instrument.PaymentMethodID,
+		Rail:                 req.Instrument.Rail,
+		CustomerRef:          req.Instrument.CustomerRef,
+		MethodRef:            req.Instrument.MethodRef,
+		AmountMinor:          int64(req.AmountMinor),
+		Currency:             req.Currency,
+		Description:          req.Description,
+		OrderRef:             req.OrderRef,
+		Initiator:            string(req.Context.Initiator),
+		Agreement:            string(req.Context.Agreement),
+		NetworkTransactionID: req.Context.SentNetworkTransactionID(req.Instrument.NetworkTransactionID),
+		Mandate:              mandate,
+		CustodianBinding:     req.CustodianBinding,
 	}
 }
 
@@ -176,37 +248,40 @@ func fromProxyChargeResult(res custodians.ProxyChargeResult) (charge.Result, *ra
 		errors.As(res.Refusal, &refusal)
 	}
 	return charge.Result{
-		TransactionID:  res.TransactionID,
-		TokenType:      res.TokenType,
-		CapturedRef:    res.CapturedRef,
-		Declined:       res.Declined,
-		FailureCode:    res.FailureCode,
-		FailureMessage: res.FailureMessage,
+		TransactionID:        res.TransactionID,
+		TokenType:            res.TokenType,
+		CapturedRef:          res.CapturedRef,
+		NetworkTransactionID: res.NetworkTransactionID,
+		Declined:             res.Declined,
+		FailureCode:          res.FailureCode,
+		FailureMessage:       res.FailureMessage,
 	}, refusal
 }
 
-// armCustodianProxyFromInstrument resolves the custodian's ProxyChargerProvider,
-// verifies its custody binding and (when requested) proxy contract and stored
-// card ownership before the durable submission fence.
+// armCustodianProxyFromInstrument resolves either a composed
+// (DetokenizingTransport + RawCardCharger) pair or a connector-based
+// ProxyChargerProvider, verifying custody binding and (when requested) proxy
+// contract and stored card ownership before the durable submission fence.
 func armCustodianProxyFromInstrument(
 	ctx context.Context,
 	reg *custodians.Registry,
+	railReg *rails.Registry,
 	cfg *billing.Config,
 	d *db.DB,
 	transports custodians.Transports,
 	accepted custodians.FrozenBinding,
 	instrument payments.FrozenInstrument,
+	target rails.PSPTarget,
 	proxyTarget rails.ProxyGatewayTarget,
 	checkContract, verifyStored bool,
 ) (*proxyChargeBridge, error) {
 	r := custodiansRegistryOrDefault(reg)
-	provider, ok := custodians.As[custodians.ProxyChargerProvider](r, instrument.Custodian)
+	adapter, ok := r.Lookup(instrument.Custodian)
 	if !ok {
 		return nil, fmt.Errorf("custodian %s proxy charger is not armed", instrument.Custodian)
 	}
-	adapter, _ := r.Lookup(instrument.Custodian)
 	desc := adapter.Descriptor()
-	if proxyTarget.Gateway == nil || instrument.ValidateWith(r) != nil || !instrument.Proxied() {
+	if instrument.ValidateWith(r) != nil || !instrument.Proxied() {
 		return nil, fmt.Errorf("custodian %s custody is not armed", instrument.Custodian)
 	}
 	if desc.RequiresBinding && custodians.BindingEmpty(accepted) {
@@ -252,6 +327,40 @@ func armCustodianProxyFromInstrument(
 			return nil, err
 		}
 	}
+	src := custodians.ProxyChargeSource{
+		CustomerRef: instrument.RailCustomerRef,
+		MethodRef:   instrument.RailMethodRef,
+	}
+	if transportProvider, ok := custodians.As[custodians.DetokenizingTransportProvider](r, instrument.Custodian); ok {
+		rawCharger, hasRaw := rails.As[rails.RawCardCharger](railReg, target.Rail)
+		if !hasRaw {
+			return nil, fmt.Errorf("rail %s does not support raw-card charging", target.Rail)
+		}
+		transport, err := transportProvider.NewDetokenizingTransport(ctx, custodians.DetokenizingTransportOptions{
+			Credentials:  creds,
+			Source:       src,
+			VerifyStored: verifyStored,
+		})
+		if err != nil {
+			if errors.Is(err, custodians.ErrInvalidBinding) || errors.Is(err, custodians.ErrTokenOwnershipMismatch) || errors.Is(err, custodians.ErrTestWireLiveRefused) {
+				return nil, payments.ErrInstrumentChanged
+			}
+			return nil, err
+		}
+		return &proxyChargeBridge{
+			rawCharger: rawCharger,
+			target:     target,
+			transport:  transport,
+			source:     src,
+		}, nil
+	}
+	provider, ok := custodians.As[custodians.ProxyChargerProvider](r, instrument.Custodian)
+	if !ok {
+		return nil, fmt.Errorf("custodian %s proxy charger is not armed", instrument.Custodian)
+	}
+	if proxyTarget.Gateway == nil && target.Rail == "" {
+		return nil, fmt.Errorf("custodian %s custody is not armed", instrument.Custodian)
+	}
 	charger, err := provider.NewProxyCharger(ctx, custodians.ProxyChargerOptions{
 		Credentials: creds,
 		Target: custodians.GatewayTarget{
@@ -260,10 +369,7 @@ func armCustodianProxyFromInstrument(
 			Secret:      proxyTarget.Secret,
 			Gateway:     proxyTarget.Gateway,
 		},
-		Source: custodians.ProxyChargeSource{
-			CustomerRef: instrument.RailCustomerRef,
-			MethodRef:   instrument.RailMethodRef,
-		},
+		Source:          src,
 		AcceptedBinding: accepted,
 		CheckContract:   checkContract,
 		VerifyStored:    verifyStored,
@@ -275,4 +381,179 @@ func armCustodianProxyFromInstrument(
 		return nil, err
 	}
 	return &proxyChargeBridge{charger: charger}, nil
+}
+
+// submitProxiedStripeEnginePayment creates a Stripe engine PaymentIntent for a
+// card held in a neutral vault: proxy-style vaults (Basis Theory, platform)
+// compose DetokenizingTransport with Stripe's RawCardCharger; connector-based
+// vaults (HyperSwitch) charge through their Stripe connector.
+func submitProxiedStripeEnginePayment(
+	ctx context.Context,
+	reg *custodians.Registry,
+	railReg *rails.Registry,
+	cfg *billing.Config,
+	d *db.DB,
+	transports custodians.Transports,
+	target rails.PSPTarget,
+	params rails.EnginePaymentParams,
+	tokenIntentID, chargeVia, networkTokenID, description string,
+	accepted custodians.FrozenBinding,
+) (rails.EnginePaymentResult, error) {
+	r := custodiansRegistryOrDefault(reg)
+	adapter, ok := r.Lookup(params.Instrument.Custodian)
+	if !ok || adapter.Bound() {
+		return rails.EnginePaymentResult{}, errors.Join(charge.ErrNotDispatched, fmt.Errorf("custodian %s cannot proxy a Stripe engine charge", params.Instrument.Custodian))
+	}
+	desc := adapter.Descriptor()
+	if desc.RequiresBinding && custodians.BindingEmpty(accepted) {
+		return rails.EnginePaymentResult{}, errors.Join(charge.ErrNotDispatched, fmt.Errorf("custodian %s custody binding is missing", params.Instrument.Custodian))
+	}
+	mid := billing.MerchantID(params.MerchantID)
+	if p := (controls.View{DB: d}).Posture(ctx, mid.UUID()); p.ReadOnly() {
+		return rails.EnginePaymentResult{}, errors.Join(charge.ErrNotDispatched, fmt.Errorf("Stripe proxied writes unavailable: %s", p.Reason))
+	}
+	svc := merchants.Of(d)
+	if svc == nil {
+		return rails.EnginePaymentResult{}, errors.Join(charge.ErrNotDispatched, errors.New("merchant configuration is unavailable"))
+	}
+	var creds custodians.Credentials
+	var err error
+	if desc.RequiresBinding {
+		scope, held, serr := svc.CustodianScopeByID(ctx, mid, params.Instrument.CustodianID)
+		if serr != nil {
+			return rails.EnginePaymentResult{}, errors.Join(charge.ErrNotDispatched, serr)
+		}
+		if !held {
+			return rails.EnginePaymentResult{}, errors.Join(charge.ErrNotDispatched, payments.ErrInstrumentChanged)
+		}
+		creds, err = credentialsFromScope(ctx, d, transports, cfg, mid, scope)
+	} else {
+		custody, cerr := svc.CustodianConfig(ctx, mid, params.Instrument.CustodianID)
+		if cerr != nil {
+			return rails.EnginePaymentResult{}, errors.Join(charge.ErrNotDispatched, cerr)
+		}
+		if custody.Custodian != params.Instrument.Custodian {
+			return rails.EnginePaymentResult{}, errors.Join(charge.ErrNotDispatched, payments.ErrInstrumentChanged)
+		}
+		creds, err = credentialsFromResolvedCustodian(ctx, d, transports, mid, custody)
+	}
+	if err != nil {
+		return rails.EnginePaymentResult{}, errors.Join(charge.ErrNotDispatched, err)
+	}
+	src := custodians.ProxyChargeSource{
+		CustomerRef:    params.Instrument.RailCustomerRef,
+		MethodRef:      params.Instrument.RailMethodRef,
+		TokenIntentID:  tokenIntentID,
+		ChargeVia:      chargeVia,
+		NetworkTokenID: networkTokenID,
+	}
+	idempotencyKey := "engine:" + params.OperationID.String()
+	flow := params.Flow()
+	metadata := params.Metadata()
+	chargeReq := charge.Request{
+		Instrument: charge.Instrument{
+			Rail:                 string(target.Rail),
+			CustomerRef:          params.Instrument.RailCustomerRef,
+			MethodRef:            params.Instrument.RailMethodRef,
+			NetworkTransactionID: params.Instrument.NetworkTransactionID,
+		},
+		AmountMinor:      params.AmountMinor,
+		Currency:         params.Currency,
+		Description:      description,
+		OrderRef:         idempotencyKey,
+		Context:          flow,
+		CustodianBinding: accepted,
+	}
+
+	if transportProvider, ok := custodians.As[custodians.DetokenizingTransportProvider](r, params.Instrument.Custodian); ok {
+		rawCharger, hasRaw := rails.As[rails.RawCardCharger](railReg, target.Rail)
+		if !hasRaw {
+			return rails.EnginePaymentResult{}, errors.Join(charge.ErrNotDispatched, fmt.Errorf("rail %s does not support raw-card charging", target.Rail))
+		}
+		transport, err := transportProvider.NewDetokenizingTransport(ctx, custodians.DetokenizingTransportOptions{
+			Credentials:  creds,
+			Source:       src,
+			VerifyStored: tokenIntentID == "",
+		})
+		if err != nil {
+			return rails.EnginePaymentResult{}, errors.Join(charge.ErrNotDispatched, err)
+		}
+		res, err := rawCharger.ChargeRawCard(ctx, rails.RawCardChargeRequest{
+			Target:         target,
+			Transport:      transport,
+			Source:         src,
+			Request:        chargeReq,
+			IdempotencyKey: idempotencyKey,
+			Metadata:       metadata,
+		})
+		if err != nil {
+			return rails.EnginePaymentResult{}, err
+		}
+		out := rails.EnginePaymentResult{
+			PaymentIntentID:    res.PaymentIntentID,
+			AdviceCode:         res.AdviceCode,
+			NetworkAdviceCode:  res.NetworkAdviceCode,
+			NetworkDeclineCode: res.NetworkDeclineCode,
+		}
+		switch {
+		case res.RequiresAction:
+			out.State = rails.EnginePaymentAuthenticationRequired
+		case res.Result.Declined:
+			out.State = rails.EnginePaymentDeclined
+			if res.Result.FailureCode != nil {
+				out.FailureCode = *res.Result.FailureCode
+			}
+		case res.ChargeID != "" || res.Result.TransactionID != "":
+			out.State = rails.EnginePaymentSucceeded
+		default:
+			out.State = rails.EnginePaymentPending
+		}
+		return out, nil
+	}
+
+	proxyProvider, ok := custodians.As[custodians.ProxyChargerProvider](r, params.Instrument.Custodian)
+	if !ok {
+		return rails.EnginePaymentResult{}, errors.Join(charge.ErrNotDispatched, fmt.Errorf("custodian %s has no Stripe charge transport", params.Instrument.Custodian))
+	}
+	charger, err := proxyProvider.NewProxyCharger(ctx, custodians.ProxyChargerOptions{
+		Credentials:     creds,
+		Target:          custodians.GatewayTarget{Rail: target.Rail},
+		Source:          src,
+		AcceptedBinding: accepted,
+		VerifyStored:    tokenIntentID == "",
+	})
+	if err != nil {
+		return rails.EnginePaymentResult{}, errors.Join(charge.ErrNotDispatched, err)
+	}
+	proxyReq := toProxyChargeRequest(chargeReq)
+	proxyReq.IdempotencyKey = idempotencyKey
+	proxyReq.Metadata = metadata
+	res, err := charger.Charge(ctx, proxyReq)
+	if err != nil {
+		return rails.EnginePaymentResult{}, err
+	}
+	piID := res.PaymentIntentID
+	if piID == "" {
+		piID = res.TransactionID
+	}
+	out := rails.EnginePaymentResult{
+		PaymentIntentID:    piID,
+		AdviceCode:         res.AdviceCode,
+		NetworkAdviceCode:  res.NetworkAdviceCode,
+		NetworkDeclineCode: res.NetworkDeclineCode,
+	}
+	switch {
+	case res.RequiresAction:
+		out.State = rails.EnginePaymentAuthenticationRequired
+	case res.Declined:
+		out.State = rails.EnginePaymentDeclined
+		if res.FailureCode != nil {
+			out.FailureCode = *res.FailureCode
+		}
+	case res.TransactionID != "":
+		out.State = rails.EnginePaymentSucceeded
+	default:
+		out.State = rails.EnginePaymentPending
+	}
+	return out, nil
 }

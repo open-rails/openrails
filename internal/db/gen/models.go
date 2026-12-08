@@ -1668,6 +1668,8 @@ type BillingPaymentMethod struct {
 	SyncStatus string
 	// When the card's sync_status was last checked against its provider; NULL until a verification read runs.
 	SyncCheckedAt *time.Time
+	// The scheme transaction id (Visa TID, Mastercard Trace ID) from this card's first approved customer-initiated charge across any gateway; written once and sent on later merchant-initiated charges.
+	NetworkTransactionID *string
 }
 
 // The prices a product sells at, fixed or metered, one immutable row per version; a retired price is archived or soft-deleted, never removed. Retention: permanent, never pruned.

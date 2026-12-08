@@ -136,6 +136,13 @@ func (r *Rail) VerifyPosture(ctx context.Context, target rails.PSPTarget) (rails
 		return rails.PostureResult{CredentialsUnavailable: true}, err
 	}
 	clients := r.stripeClients()
+	if strings.TrimSpace(target.CardVault) != "" {
+		return rails.PostureResult{
+			Status:  clients.VerifyRawCardPosture(ctx, target.MerchantID.UUID(), target.ID, target.AccountID, secret),
+			Check:   clients.RawCardPostureCheckFor(secret, target.AccountID),
+			Tracked: true,
+		}, nil
+	}
 	return rails.PostureResult{
 		Status:  clients.VerifyPosture(ctx, target.MerchantID.UUID(), target.ID, target.AccountID, secret),
 		Check:   clients.PostureCheckFor(secret, target.AccountID),
@@ -165,6 +172,11 @@ func (r *Rail) ProbeCredentials(ctx context.Context, req rails.CredentialProbeRe
 	defer cancel()
 	if err := stripeAccountCheck(probeCtx, secretKey, req.Environment, req.AccountID, r.stripeClients()); err != nil {
 		return false, err
+	}
+	if strings.TrimSpace(req.CardVault) != "" {
+		if err := r.stripeClients().ProbeRawCardAccess(probeCtx, secretKey); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
 }

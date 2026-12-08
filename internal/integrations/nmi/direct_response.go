@@ -77,12 +77,13 @@ func partialBalance(raw string) bool {
 
 func saleResponse(output url.Values, raw string) *SaleResponse {
 	return &SaleResponse{
-		TransactionID:   output.Get("transactionid"),
-		CustomerVaultID: strings.TrimSpace(output.Get("customer_vault_id")),
-		Authcode:        output.Get("authcode"),
-		ResponseText:    responseText(output, raw),
-		AVSResponse:     strings.TrimSpace(output.Get("avsresponse")),
-		CVVResponse:     strings.TrimSpace(output.Get("cvvresponse")),
+		TransactionID:        output.Get("transactionid"),
+		NetworkTransactionID: strings.TrimSpace(output.Get("network_transaction_id")),
+		CustomerVaultID:      strings.TrimSpace(output.Get("customer_vault_id")),
+		Authcode:             output.Get("authcode"),
+		ResponseText:         responseText(output, raw),
+		AVSResponse:          strings.TrimSpace(output.Get("avsresponse")),
+		CVVResponse:          strings.TrimSpace(output.Get("cvvresponse")),
 	}
 }
 

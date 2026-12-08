@@ -50,9 +50,8 @@ var vendorIntegrationOwners = map[string][]string{
 	"nmi": {
 		"internal/rails/nmi",
 		"internal/nmimock",
-		// Neutral card custodians forward tokenized card charges to NMI's
-		// Direct Post gateway and parse sanitized NMI proxy responses.
-		"internal/custodians/basistheory",
+		// HyperSwitch forwards NMI Direct Post form charges through its
+		// pinned NMI proxy contract and parses sanitized NMI proxy responses.
 		"internal/custodians/hyperswitch",
 		"internal/integrations/hyperswitch",
 	},

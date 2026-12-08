@@ -445,6 +445,7 @@ pkg openrails/billing, const CodeSolanaRPCUnavailable ErrorCode = "solana_rpc_un
 pkg openrails/billing, const CodeSolanaTransactionRefused ErrorCode = "solana_transaction_refused"
 pkg openrails/billing, const CodeStepUpRequired ErrorCode = "step_up_required"
 pkg openrails/billing, const CodeStepUpUnavailable ErrorCode = "step_up_unavailable"
+pkg openrails/billing, const CodeStripeRawCardDataNotEnabled ErrorCode = "stripe_raw_card_data_not_enabled"
 pkg openrails/billing, const CodeSubscriptionChangeAlreadyScheduled ErrorCode = "subscription_change_already_scheduled"
 pkg openrails/billing, const CodeSubscriptionChangeCadenceUnsupported ErrorCode = "subscription_change_cadence_unsupported"
 pkg openrails/billing, const CodeSubscriptionChangeCreditExceedsPrice ErrorCode = "subscription_change_credit_exceeds_price"
@@ -6269,6 +6270,7 @@ pkg openrails/embedded, type SolanaPSP struct, Treasury string `psp:"treasury"`
 pkg openrails/embedded, type StripePSP struct
 pkg openrails/embedded, type StripePSP struct, AccountID string `psp:"account_id"`
 pkg openrails/embedded, type StripePSP struct, Archived bool `psp:"archived"`
+pkg openrails/embedded, type StripePSP struct, CardVault string `psp:"card_vault"`
 pkg openrails/embedded, type StripePSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
 pkg openrails/embedded, type StripePSP struct, Environment billing.Environment `psp:"environment"`
 pkg openrails/embedded, type StripePSP struct, PublishableKey string `psp:"publishable_key"`

@@ -25,6 +25,7 @@ type PSPTarget struct {
 	Rail        models.Rail
 	Environment string
 	AccountID   string
+	CardVault   string
 	Declared    bool
 	Settings    map[string]any
 	Secrets     map[string]string
@@ -68,6 +69,7 @@ type CredentialProbeRequest struct {
 	PSPID       uuid.UUID
 	Environment string
 	AccountID   string
+	CardVault   string
 	Secrets     map[string]string
 }
 

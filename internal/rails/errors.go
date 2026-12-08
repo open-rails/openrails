@@ -59,6 +59,10 @@ var (
 	// credentials.
 	ErrCredentialsRejected = errors.New("provider rejected credentials")
 
+	// ErrRawCardDataNotEnabled signals that a Stripe account does not have raw
+	// card data API access enabled and therefore cannot charge neutral-vault cards.
+	ErrRawCardDataNotEnabled = errors.New("stripe account does not have raw card data API access enabled")
+
 	// ErrNotFound signals that the requested provider object does not exist.
 	ErrNotFound = errors.New("provider object not found")
 

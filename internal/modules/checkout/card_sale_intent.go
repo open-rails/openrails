@@ -157,7 +157,7 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 		if err != nil {
 			return intents.Parked(err.Error())
 		}
-		if sessionProxy, err = armCustodianProxyFromInstrument(ctx, h.Collector.deps.custodians, h.Collector.deps.config, h.database(), h.Collector.deps.custodianTransports, p.CustodianBinding, p.Instrument, proxyTarget, true, true); err != nil {
+		if sessionProxy, err = armCustodianProxyFromInstrument(ctx, h.Collector.deps.custodians, h.Collector.deps.railsRegistry, h.Collector.deps.config, h.database(), h.Collector.deps.custodianTransports, p.CustodianBinding, p.Instrument, target, proxyTarget, true, true); err != nil {
 			return intents.Parked(err.Error())
 		}
 	}
@@ -435,6 +435,33 @@ func (h *CardSaleIntentHandler) executeStripeSale(ctx context.Context, in gen.Bi
 	}
 	if _, _, err := h.stripeEngine(in); err != nil {
 		return intents.Parked(err.Error())
+	}
+	if desc, ok := custodians.DescriptorOf(p.Instrument.Custodian); ok && desc.CaptureMode == custodians.CaptureTokenIntent {
+		if p.Instrument.CustodianID == uuid.Nil {
+			return intents.Parked("accepted custody is missing")
+		}
+		cfg, creds, capture, err := h.Collector.tokenCapture(db.WithCustodianID(ctx, p.Instrument.CustodianID), *in.PspID)
+		if err != nil {
+			return intents.Parked("custodian custody cannot be armed: " + err.Error())
+		}
+		if cfg.Custody.Custodian != p.Instrument.Custodian {
+			return intents.Parked("accepted custody kind changed")
+		}
+		if p.Token == "" {
+			if _, err := capture.InspectStoredToken(ctx, creds, p.Instrument.RailMethodRef); err != nil {
+				if errors.Is(err, custodians.ErrTokenOwnershipMismatch) {
+					return h.complete(ctx, in, nil, intents.TerminalWithEvidence("platform saved card belongs to another merchant", map[string]any{"not_executed": true}))
+				}
+				return intents.Parked("platform saved card cannot be verified")
+			}
+		} else {
+			if _, err := capture.InspectTokenIntent(ctx, creds, p.Token); err != nil {
+				if errors.Is(err, custodians.ErrTokenOwnershipMismatch) {
+					return h.complete(ctx, in, nil, intents.TerminalWithEvidence("platform collection belongs to another merchant", map[string]any{"not_executed": true}))
+				}
+				return intents.Parked("platform collection cannot be verified")
+			}
+		}
 	}
 	if outcome, fenced := h.fenceSale(ctx, in, p); !fenced {
 		return outcome
@@ -863,7 +890,7 @@ func recordSaleAttempt(ctx context.Context, d *db.DB, in gen.BillingAction, p pa
 	}
 	a.NewCard, a.ClientNetwork = p.NewCard, p.ClientNetwork
 	a.Amount, a.Currency, a.PaymentMethodID, a.ActionID = p.Amount, p.Currency, method, &in.ID
-	a.TokenType = saleTokenType(p)
+	a.TokenType = saleTokenType(in.Rail, p)
 	a.Sent = p.Instrument.Mandate
 	return payments.RecordAttempt(ctx, d.Gen(ctx), a)
 }
@@ -877,9 +904,9 @@ func salePayable(p payments.NMISalePayload) (string, string) {
 
 // saleTokenType is the credential form a sale presents: the PSP's own stored
 // card, or a custodian-held card through its proxy.
-func saleTokenType(p payments.NMISalePayload) string {
+func saleTokenType(rail string, p payments.NMISalePayload) string {
 	if p.Instrument.Proxied() {
-		return payments.DefaultTokenType("nmi", p.Instrument.Custodian)
+		return payments.DefaultTokenType(rail, p.Instrument.Custodian)
 	}
 	return charge.TokenTypePSPToken
 }

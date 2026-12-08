@@ -194,7 +194,7 @@ func validateInvoiceSale(in gen.BillingAction, p NMISalePayload, customer uuid.U
 		return errors.New("invoice sale custody contradicts its invoice")
 	}
 	wantToken := nmiNewCard && !p.DirectCard
-	if p.Provider != in.Rail || !tokenVault && ((p.Instrument.RailCustomerRef == "") != nmiNewCard || (p.Token != "") != wantToken) || in.Rail == "stripe" && p.Instrument.RailMethodRef == "" ||
+	if p.Provider != in.Rail || !tokenVault && ((p.Instrument.RailCustomerRef == "") != nmiNewCard || (p.Token != "") != wantToken || in.Rail == "stripe" && p.Instrument.RailMethodRef == "") ||
 		p.PurchaseScoped != (p.NewCard && !p.Recurring && !p.Reuse) || p.Reuse && !p.NewCard || p.NewCard && p.Instrument.Mandate != nil {
 		return errors.New("invoice sale instrument contradicts its invoice")
 	}

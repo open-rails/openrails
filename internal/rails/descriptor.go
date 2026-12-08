@@ -494,7 +494,7 @@ var descriptors = []Descriptor{
 		false,                    // ServerCardEntry (Stripe's own fields take the card)
 		[]string{"live", "test"}, // test: sk_test_/rk_test_ keys
 		[]string{"account_id"},   // acct_...
-		[]string{"account_id"},
+		[]string{"account_id", "card_vault"},
 		"secret_key",                // AccountCredentialKey
 		"webhook_signing_secret",    // WebhookSecretKey
 		[]string{"publishable_key"}, // APISettingKeys

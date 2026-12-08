@@ -31,7 +31,6 @@ func TestAnalyzers(t *testing.T) {
 			root + "internal/custodians/vaulta",
 			root + "internal/custodians/vaultb",
 			root + "internal/custodians/basistheory",
-			root + "internal/custodians/basistheory/nmiproxy",
 			root + "internal/custodians/hyperswitch",
 			root + "internal/custodians/hyperswitch/hsproxy",
 			root + "internal/integrations/hyperswitch",
