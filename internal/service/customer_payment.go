@@ -111,7 +111,7 @@ func (s *Service) SubscriptionRecovery(ctx context.Context, customer billing.Cus
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	if sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod {
+	if sub.Status != models.StatusPastDue {
 		out.BlockedReason = "subscription_not_retryable"
 		return out, nil
 	}

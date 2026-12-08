@@ -99,9 +99,11 @@ export interface CustomerFilter {
 
 export interface SubscriptionFilters {
   status?: string
+  sub_status?: string
+  sync_status?: string
   // cancel_at_period_end "true" or "false" filters period-end cancellations.
   cancel_at_period_end?: string
-  // dunning "true" keeps the subscriptions past_due or awaiting_method.
+  // dunning "true" keeps subscriptions in dunning (past_due).
   dunning?: string
   rail?: string
   customer_id?: string

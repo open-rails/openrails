@@ -37,7 +37,7 @@ WITH recent_charges AS (
       AND p.occurred_at >= sqlc.arg(refund_since)::timestamptz
       AND (sqlc.narg(customer_id)::uuid IS NULL OR p.customer_id = sqlc.narg(customer_id)::uuid)
       AND s.deleted_at IS NULL
-      AND s.status = 'canceled'
+      AND s.status = 'ended'
       AND (s.cancel_type IS NULL OR s.cancel_type IN ('unknown', 'expired', 'failed_payment'))
       AND COALESCE(s.ended_at, s.canceled_at) IS NOT NULL
       AND p.occurred_at > COALESCE(s.ended_at, s.canceled_at)
@@ -187,7 +187,7 @@ LEFT JOIN LATERAL (
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
   AND s.deleted_at IS NULL
-  AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND s.status IN ('active', 'past_due')
 ORDER BY s.customer_id, COALESCE(s.started_at, s.created_at), s.id;
 
 -- name: ListSubscriptionRecentRefundableCharges :many
@@ -261,7 +261,7 @@ SELECT EXISTS (
       AND s.customer_id = sqlc.arg(customer_id)::uuid
       AND s.id <> sqlc.arg(exclude_id)::uuid
       AND s.deleted_at IS NULL
-      AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+      AND s.status IN ('active', 'past_due')
       AND (
           s.product_id = sqlc.arg(product_id)::uuid
           OR (sqlc.narg(tier_group)::text IS NOT NULL AND s.tier_group = sqlc.narg(tier_group)::text)
@@ -316,7 +316,7 @@ WHERE m.status = 'active'
             AND p.refunded_payment_id IS NULL
             AND p.occurred_at >= sqlc.arg(active_since)::timestamptz
             AND s.deleted_at IS NULL
-            AND s.status = 'canceled'
+            AND s.status = 'ended'
             AND (s.cancel_type IS NULL OR s.cancel_type IN ('unknown', 'expired', 'failed_payment'))
             AND COALESCE(s.ended_at, s.canceled_at) IS NOT NULL
             AND p.occurred_at > COALESCE(s.ended_at, s.canceled_at)

@@ -24,7 +24,7 @@ func TestRenewalPaidRestoresOnlyAProviderOwnedMembersCancel(t *testing.T) {
 		{"an NMI schedule's member cancel", lifecycle.Snapshot{Owner: lifecycle.NMISchedule, CancelKind: lifecycle.CancelUser}, false},
 		{"a lapse", lifecycle.Snapshot{Owner: lifecycle.NMISchedule, CancelKind: lifecycle.CancelExpired}, true},
 	} {
-		tc.snap.Status, tc.snap.PaidThrough, tc.snap.EndedAt = lifecycle.Canceled, end, end
+		tc.snap.Status, tc.snap.SubStatus, tc.snap.SyncStatus, tc.snap.PaidThrough, tc.snap.EndedAt = lifecycle.Ended, lifecycle.EndedSubStatus(tc.snap.CancelKind), lifecycle.SyncVerified, end, end
 		next, _, err := lifecycle.Apply(tc.snap, paid)
 		if tc.restored && (err != nil || next.Status != lifecycle.Active) {
 			t.Errorf("%s: want restored, got %s, %v", tc.name, next.Status, err)
@@ -38,7 +38,7 @@ func TestRenewalPaidRestoresOnlyAProviderOwnedMembersCancel(t *testing.T) {
 func TestCancelAtPeriodEndLifecycle(t *testing.T) {
 	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 	periodEnd := now.Add(15 * 24 * time.Hour)
-	active := lifecycle.Snapshot{Status: lifecycle.Active, Owner: lifecycle.Engine, PaidThrough: periodEnd}
+	active := lifecycle.Snapshot{Status: lifecycle.Active, SyncStatus: lifecycle.SyncVerified, Owner: lifecycle.Engine, PaidThrough: periodEnd}
 
 	// Period-end cancel keeps status active with cancel_at_period_end = true
 	// and emits NoticeCanceled instead of NoticeEnded.
@@ -91,7 +91,7 @@ func TestCancelAtPeriodEndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PeriodEnded: %v", err)
 	}
-	if finalized.Status != lifecycle.Canceled || finalized.CancelAtPeriodEnd || !finalized.EndedAt.Equal(periodEnd) || finalized.CancelKind != lifecycle.CancelUser {
+	if finalized.Status != lifecycle.Ended || finalized.SubStatus != lifecycle.SubUserCancel || finalized.CancelAtPeriodEnd || !finalized.EndedAt.Equal(periodEnd) || finalized.CancelKind != lifecycle.CancelUser {
 		t.Fatalf("unexpected finalized snapshot: %+v", finalized)
 	}
 	sawCanceled, sawEnded = false, false
@@ -115,7 +115,7 @@ func TestCancelAtPeriodEndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("immediate revoke: %v", err)
 	}
-	if revoked.Status != lifecycle.Canceled || revoked.CancelAtPeriodEnd || !revoked.EndedAt.Equal(revokeAt) || revoked.CancelKind != lifecycle.CancelMerchant {
+	if revoked.Status != lifecycle.Ended || revoked.SubStatus != lifecycle.SubMerchantCancel || revoked.CancelAtPeriodEnd || !revoked.EndedAt.Equal(revokeAt) || revoked.CancelKind != lifecycle.CancelMerchant {
 		t.Fatalf("unexpected revoked snapshot: %+v", revoked)
 	}
 
@@ -126,7 +126,7 @@ func TestCancelAtPeriodEndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProviderCanceled: %v", err)
 	}
-	if providerEnded.Status != lifecycle.Canceled || providerEnded.CancelAtPeriodEnd || providerEnded.CancelKind != lifecycle.CancelUser || !providerEnded.EndedAt.Equal(periodEnd) {
+	if providerEnded.Status != lifecycle.Ended || providerEnded.SubStatus != lifecycle.SubUserCancel || providerEnded.CancelAtPeriodEnd || providerEnded.CancelKind != lifecycle.CancelUser || !providerEnded.EndedAt.Equal(periodEnd) {
 		t.Fatalf("unexpected providerEnded snapshot: %+v", providerEnded)
 	}
 
@@ -153,12 +153,12 @@ func TestCancelAtPeriodEndLifecycle(t *testing.T) {
 
 	// Canceling a past_due subscription transitions directly to Canceled (never
 	// promotes a delinquent subscription back to Active with cancel_at_period_end).
-	pastDue := lifecycle.Snapshot{Owner: lifecycle.Provider, Status: lifecycle.PastDue, PaidThrough: periodEnd}
+	pastDue := lifecycle.Snapshot{Owner: lifecycle.Provider, Status: lifecycle.PastDue, SubStatus: lifecycle.SubRetrying, SyncStatus: lifecycle.SyncVerified, PaidThrough: periodEnd}
 	canceledPastDue, _, err := lifecycle.Apply(pastDue, lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now})
 	if err != nil {
 		t.Fatalf("cancel past_due: %v", err)
 	}
-	if canceledPastDue.Status != lifecycle.Canceled || canceledPastDue.CancelAtPeriodEnd || !canceledPastDue.EndedAt.Equal(periodEnd) || canceledPastDue.CancelKind != lifecycle.CancelUser {
+	if canceledPastDue.Status != lifecycle.Ended || canceledPastDue.SubStatus != lifecycle.SubUserCancel || canceledPastDue.CancelAtPeriodEnd || !canceledPastDue.EndedAt.Equal(periodEnd) || canceledPastDue.CancelKind != lifecycle.CancelUser {
 		t.Fatalf("unexpected canceled past_due snapshot: %+v", canceledPastDue)
 	}
 }

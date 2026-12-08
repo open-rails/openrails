@@ -57,7 +57,7 @@ func (n *nmiEnds) dunToEnd(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	for range 12 {
 		cur, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 		require.NoError(t, err)
-		if cur.Status == billing.SubscriptionCanceled {
+		if cur.Status == billing.SubscriptionEnded {
 			return
 		}
 		require.NotNil(t, cur.Dunning, "status %s", cur.Status)
@@ -71,7 +71,7 @@ func (n *nmiEnds) dunToEnd(t *testing.T, fleet *river.Client[pgx.Tx]) {
 		wakeOperations(t, fleet)
 		eventually(t, func() bool {
 			next, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
-			return err == nil && (next.Status == billing.SubscriptionCanceled || next.Dunning != nil && next.Dunning.Attempts > cur.Dunning.Attempts)
+			return err == nil && (next.Status == billing.SubscriptionEnded || next.Dunning != nil && next.Dunning.Attempts > cur.Dunning.Attempts)
 		}, 20*time.Second, 20*time.Millisecond, "the retry is counted")
 	}
 	t.Fatal("failed dunning ends it")
@@ -158,7 +158,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 			n := newNMIEnds(t)
 			fleet := startFleet(t, n.a.world)
 			n.declineRenewal(t, fleet, "222")
-			subscriptionState(t, n.a, n.sub.ID, "awaiting_method")
+			subscriptionSubState(t, n.a, n.sub.ID, "past_due", "awaiting_method")
 			wakeOperations(t, fleet)
 			n.paused(t, true, "NMI is told to stop charging the card")
 			eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond)
@@ -189,7 +189,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 			n := newNMIEnds(t)
 			fleet := startFleet(t, n.a.world)
 			n.declineRenewal(t, fleet, "222")
-			subscriptionState(t, n.a, n.sub.ID, "awaiting_method")
+			subscriptionSubState(t, n.a, n.sub.ID, "past_due", "awaiting_method")
 			wakeOperations(t, fleet)
 			n.paused(t, true, "NMI is told to stop charging the card")
 			sales := len(n.p.core.Sales())
@@ -197,7 +197,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 			require.Empty(t, n.p.core.RunDue(), "a paused schedule charges nothing")
 			require.Len(t, n.p.core.Sales(), sales)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			subscriptionState(t, n.a, n.sub.ID, "canceled")
+			subscriptionState(t, n.a, n.sub.ID, "ended")
 			require.Equal(t, 1, n.intents(t, "provider_cancel", ""))
 			n.a.clock.Advance(8 * 24 * time.Hour)
 			wakeOperations(t, fleet)
@@ -209,7 +209,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		n := newNMIEnds(t)
 		fleet := startFleet(t, n.a.world)
 		n.declineRenewal(t, fleet, "222")
-		subscriptionState(t, n.a, n.sub.ID, "awaiting_method")
+		subscriptionSubState(t, n.a, n.sub.ID, "past_due", "awaiting_method")
 		settleOperations(t, fleet)
 
 		// The PSP's credentials go: its catch-up cannot read it, and it is
@@ -229,7 +229,9 @@ func TestNMIScheduleEnds(t *testing.T) {
 		settleOperations(t, fleet)
 		held, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionStatus("awaiting_method"), held.Status, "nothing ends on a record that stops short of the decision")
+		require.Equal(t, billing.SubscriptionPastDue, held.Status, "nothing ends on a record that stops short of the decision")
+		require.NotNil(t, held.SubStatus)
+		require.Equal(t, billing.SubStatusAwaitingMethod, *held.SubStatus, "nothing ends on a record that stops short of the decision")
 		require.True(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "access stays")
 		require.Zero(t, n.intents(t, "provider_cancel", ""), "nothing is queued for NMI")
 
@@ -241,7 +243,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		eventually(t, func() bool { return pspFreshness(t, n.a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond, "the catch-up reads the gap")
 		catchUpsSettled(t, fleet)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, n.a, n.sub.ID, "canceled")
+		subscriptionState(t, n.a, n.sub.ID, "ended")
 		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "read first, then the delete")
 	})
 }

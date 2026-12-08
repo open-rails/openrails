@@ -43,7 +43,7 @@ func TestDunningPage(t *testing.T) {
 		status, raw := n.a.request(t, http.MethodPost, "/v1/subscriptions/"+n.sub.ID.String()+"/cancel", n.a.alphaKey.Secret,
 			map[string]any{"reason": "audited backlog", "stop_dunning": true})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
+		ended := subscriptionState(t, n.a, n.sub.ID, "ended")
 		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType, "a stopped case ends as a failed payment")
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "access ends now")
 		require.Empty(t, n.p.charges(), "nothing more is charged")

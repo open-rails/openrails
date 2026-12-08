@@ -159,20 +159,20 @@ func EngineCollectionDue(sub *models.Subscription, next *time.Time, at time.Time
 		return false
 	}
 	if customer {
-		return (sub.Status == models.StatusPastDue && next != nil) || sub.Status == models.StatusAwaitingMethod
+		return sub.Status == models.StatusPastDue && (next != nil || sub.IsAwaitingMethod())
 	}
 	// An active renewal waits for its invoice's next attempt when set: a held
 	// refusal's backoff.
 	if sub.Status == models.StatusActive {
 		return next == nil || !next.After(at)
 	}
-	return sub.Status == models.StatusPastDue && next != nil && !next.After(at)
+	return sub.Status == models.StatusPastDue && !sub.IsAwaitingMethod() && next != nil && !next.After(at)
 }
 
 // EngineRenewalDue reports a live engine renewal whose period has ended.
 func EngineRenewalDue(sub *models.Subscription, at time.Time) bool {
 	return sub != nil && !sub.CancelAtPeriodEnd && sub.CanceledAt == nil && sub.DeletionScheduledAt == nil && sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.After(at) &&
-		(sub.Status == models.StatusActive || sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod)
+		(sub.Status == models.StatusActive || sub.Status == models.StatusPastDue)
 }
 
 // AuthenticationDeadline is when an unanswered issuer challenge on this

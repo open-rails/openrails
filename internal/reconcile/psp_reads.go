@@ -417,7 +417,7 @@ func queueImportReads(ctx context.Context, d *db.DB, reg *rails.Registry, mercha
 			continue
 		}
 		needsRead := includeCanceled ||
-			r.Status != string(models.StatusCanceled) ||
+			r.Status != string(models.StatusEnded) ||
 			r.EndedAt == nil || r.EndedAt.After(now) ||
 			r.StartedAt == nil || r.PriceID == nil
 		if needsRead {
@@ -1022,7 +1022,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			charged = append(charged, sub)
 			continue
 		}
-		unverified[sub.ID] = sub.Status == models.StatusUnverified
+		unverified[sub.ID] = sub.IsUnverified()
 		subs = append(subs, sub)
 	}
 	charges, err := importCharges(ctx, q, mid.UUID(), charged)
@@ -1432,7 +1432,7 @@ func settleHistory(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs []*
 }
 
 // liveStatus: a subscription not ended, which a read is decided for.
-func liveStatus(s models.SubscriptionStatus) bool { return s != models.StatusCanceled }
+func liveStatus(s models.SubscriptionStatus) bool { return s != models.StatusEnded }
 
 // settlePSPRead records what a provider's read gives of one subscription:
 // its start and, through its plan, its price, where no source recorded them.

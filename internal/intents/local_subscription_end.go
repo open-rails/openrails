@@ -188,7 +188,7 @@ func (h *SubscriptionEndHandler) Verify(ctx context.Context, in gen.BillingActio
 		}
 		return Ambiguous("verify subscription_end: " + err.Error())
 	}
-	if sub.Status == models.StatusCanceled {
+	if sub.Status == models.StatusEnded {
 		return Succeeded(map[string]any{"subscription_id": p.SubscriptionID.String(), "end_kind": p.EndKind})
 	}
 	return Retryable("subscription not yet ended")
@@ -289,7 +289,7 @@ func (h *PeriodEndCancelHandler) Verify(ctx context.Context, in gen.BillingActio
 		}
 		return Ambiguous("verify period_end_cancel: " + err.Error())
 	}
-	if sub.Status == models.StatusCanceled || !sub.CancelAtPeriodEnd {
+	if sub.Status == models.StatusEnded || !sub.CancelAtPeriodEnd {
 		return Succeeded(map[string]any{"subscription_id": p.SubscriptionID.String()})
 	}
 	return Retryable("period-end cancel not yet finalized")

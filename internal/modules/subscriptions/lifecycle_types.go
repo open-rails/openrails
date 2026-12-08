@@ -298,7 +298,7 @@ func TerminalCancelReason(subscription *models.Subscription) (string, bool) {
 	if subscription == nil {
 		return "", false
 	}
-	if subscription.Status != models.StatusCanceled && !subscription.CancelAtPeriodEnd {
+	if subscription.Status != models.StatusEnded && !subscription.CancelAtPeriodEnd {
 		return "", false
 	}
 	if subscription.ProviderEndedAt != nil {

@@ -127,14 +127,6 @@ type derivedColumn struct {
 
 var derivedColumns = map[string][]derivedColumn{
 	"subscriptions": {
-		// An unverified subscription awaits its provider until the
-		// destination reads it.
-		{"unverified_reason", func(r row) *string {
-			if r.text("status") != string(models.StatusUnverified) {
-				return nil
-			}
-			return new(string(billing.UnverifiedAwaitingProvider))
-		}},
 		// A saved card OpenRails chooses pays it: its rail and policy say so.
 		{"card_subscription", func(r row) *string {
 			return new(strconv.FormatBool(models.CardSubscription(models.Rail(r.text("rail")), models.CollectionPolicy(r.text("collection_policy")))))

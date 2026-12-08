@@ -631,7 +631,12 @@ func TestNMIRecovery(t *testing.T) {
 						"the read found nothing: the cycle is missed, not collected")
 				}
 				p.money(t, 2, 2000)
-				current := subscriptionState(t, a, sub.ID, "unverified")
+				wantSync := "unconfirmed"
+				if profile == "unavailable-query" {
+					wantSync = "unverified"
+				}
+				current := subscriptionSyncState(t, a, sub.ID, wantSync)
+				require.Equal(t, billing.SubscriptionActive, current.Status)
 				sameInstant(t, due, *current.CurrentPeriodEndsAt)
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "unverified keeps access")
 				p.core.QueryUnavailable(false)
@@ -700,8 +705,9 @@ func TestNMIRecovery(t *testing.T) {
 				eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == profile }, 20*time.Second, 20*time.Millisecond)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
 				p.money(t, 2, net)
-				// A day on, the renewal is unverified with access kept, and stays so.
-				current := subscriptionState(t, a, sub.ID, "unverified")
+				// A day on, the renewal is unconfirmed with access kept, and stays so.
+				current := subscriptionSyncState(t, a, sub.ID, "unconfirmed")
+				require.Equal(t, billing.SubscriptionActive, current.Status)
 				sameInstant(t, due, *current.CurrentPeriodEndsAt)
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"))
 				cycles, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
@@ -766,7 +772,7 @@ func TestNMIRecovery(t *testing.T) {
 		a.clock.advanceTo(due.Add(25 * time.Hour))
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "canceled")
+		subscriptionState(t, a, sub.ID, "ended")
 		eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "schedule_gone" }, 20*time.Second, 20*time.Millisecond)
 		missed := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalMissed, "")
 		require.Len(t, missed, 1)
@@ -863,7 +869,7 @@ func TestRecordedRenewals(t *testing.T) {
 		}, 20*time.Second, 20*time.Millisecond, "the read renews the period the payment paid")
 		var asked int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "subscription_changes")+
-			" WHERE merchant_id = $1 AND subscription_id = $2 AND to_status = 'unverified'", a.alpha.MerchantID().UUID(), id).Scan(&asked))
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND to_sync_status = 'unverified'", a.alpha.MerchantID().UUID(), id).Scan(&asked))
 		require.Positive(t, asked, "the due pass asked NMI: a payment is no renewal")
 		require.Equal(t, 2, readStateOf(t, a, sub.ID).payments, "the renewal is recorded once")
 		require.Empty(t, p.charges(), "nothing is charged")

@@ -182,7 +182,7 @@ func (s *Service) PaymentMethodViews(ctx context.Context, customer billing.Custo
 func paymentMethodView(pm *models.PaymentMethod, latest *models.PaymentMethodCharge, def bool, now time.Time) billing.PaymentMethod {
 	subs := make([]billing.PaymentMethodSubscription, 0, len(pm.Subscriptions))
 	for _, s := range pm.Subscriptions {
-		if s == nil || s.CancelAtPeriodEnd || (s.Status != models.StatusActive && s.Status != models.StatusPending && s.Status != models.StatusPastDue) {
+		if s == nil || s.CancelAtPeriodEnd || (s.Status != models.StatusActive && s.Status != models.StatusPastDue) {
 			continue
 		}
 		item := billing.PaymentMethodSubscription{ID: billing.SubscriptionID(s.ID), CreatedAt: s.CreatedAt}

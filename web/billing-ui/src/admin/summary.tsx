@@ -251,7 +251,7 @@ export function billingConfirmWarnings(customer: {
   subscriptions: readonly { status: string }[]
 }): string[] {
   return customer.subscriptions.some(
-    (subscription) => subscription.status !== "canceled"
+    (subscription) => subscription.status !== "ended"
   )
     ? [
         "This customer has ongoing subscriptions. Banning or deleting the account does not cancel them; cancel them separately in billing.",

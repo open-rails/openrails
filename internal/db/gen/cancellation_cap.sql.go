@@ -43,7 +43,7 @@ const countLiveLinkedSubscriptionsForPSP = `-- name: CountLiveLinkedSubscription
 SELECT count(*) FROM billing.subscriptions
 WHERE merchant_id = $1::uuid
   AND psp_id = $2::uuid
-  AND status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND status IN ('active', 'past_due')
   AND rail_subscription_id IS NOT NULL
   AND deleted_at IS NULL
 `
@@ -66,7 +66,7 @@ func (q *Queries) CountLiveLinkedSubscriptionsForPSP(ctx context.Context, arg Co
 const countMerchantLiveLinkedSubscriptions = `-- name: CountMerchantLiveLinkedSubscriptions :one
 SELECT count(*) FROM billing.subscriptions
 WHERE merchant_id = $1::uuid
-  AND status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND status IN ('active', 'past_due')
   AND rail_subscription_id IS NOT NULL
   AND deleted_at IS NULL
 `

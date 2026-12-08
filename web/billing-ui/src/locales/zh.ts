@@ -47,6 +47,7 @@ export const zh: BillingUiMessageBundle = {
     pending: "待处理",
     past_due: "逾期",
     canceled: "已取消",
+    ended: "已结束",
     cancel_scheduled: "即将结束",
     unknown: "未知",
     awaiting_method: "需要更新银行卡",

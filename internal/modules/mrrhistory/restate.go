@@ -192,7 +192,7 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 		} else if !adding {
 			sp.cut.mrr = 0
 		}
-		if s.Status == "canceled" {
+		if s.Status == "ended" {
 			if s.EndedAt == nil {
 				// An end no source dated: nothing to write until one does.
 				continue

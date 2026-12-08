@@ -43,7 +43,6 @@ func scheduleReadByID(r *http.Request) bool {
 // a page NMI cuts short is refused.
 func TestNMIRoster(t *testing.T) {
 	const members = 101 // one past the bulk threshold
-	unverified := billing.SubscriptionStatus("unverified")
 	t.Run("OR-J15-S71/a-truncated-roster-page-resolves-nothing", func(t *testing.T) {
 		a, old, book, now := lapsedNMIBook(t, members)
 		// The PSP's reads job reads the rows by id; NMI refuses those reads
@@ -70,7 +69,7 @@ func TestNMIRoster(t *testing.T) {
 			customer := book.Customers[i].Customer
 			holds(t, func() bool {
 				subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
-				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == unverified && subs.Items[0].CurrentPeriodEndsAt == nil
+				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subs.Items[0].SyncStatus == billing.SyncStatusUnverified && subs.Items[0].CurrentPeriodEndsAt == nil
 			}, 3*time.Second, 100*time.Millisecond, "a cut-short roster is no evidence: nothing is adopted or canceled")
 		}
 		// Each failed refresh made the refused reads due again; once every
@@ -99,7 +98,7 @@ func TestNMIRoster(t *testing.T) {
 			customer := book.Customers[i].Customer
 			eventually(t, func() bool {
 				subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
-				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subs.Items[0].CurrentPeriodEndsAt.After(now)
+				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subs.Items[0].SyncStatus == billing.SyncStatusVerified && subs.Items[0].CurrentPeriodEndsAt.After(now)
 			}, 2*time.Minute, 50*time.Millisecond, "the reads the whole read's refresh made due resolve the rows")
 		}
 	})
@@ -128,12 +127,13 @@ func TestNMIRoster(t *testing.T) {
 		}
 		// The PSP's job reads each record alone, at NMI's pace.
 		eventually(t, func() bool {
-			return only(kept.Customer).Status == billing.SubscriptionActive && only(gone.Customer).Status == billing.SubscriptionCanceled
+			return only(kept.Customer).Status == billing.SubscriptionActive && only(kept.Customer).SyncStatus == billing.SyncStatusVerified && only(gone.Customer).Status == billing.SubscriptionEnded
 		}, 2*time.Minute, 50*time.Millisecond, "the reads resolve the members, and the tombstone ends its schedule")
 		require.True(t, only(kept.Customer).CurrentPeriodEndsAt.After(now))
 
 		sub := only(unheld.Customer)
-		require.Equal(t, unverified, sub.Status, "a schedule NMI holds no record of is no ended schedule")
+		require.Equal(t, billing.SubscriptionActive, sub.Status, "a schedule NMI holds no record of is no ended schedule")
+		require.Equal(t, billing.SyncStatusUnconfirmed, sub.SyncStatus, "a schedule NMI holds no record of stays unconfirmed")
 		require.Nil(t, sub.EndedAt)
 		var absent int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "incidents"}.Sanitize()+

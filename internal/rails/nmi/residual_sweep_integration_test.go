@@ -188,22 +188,25 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 			}
 			var ended *time.Time
 			var cancelType *string
-			if status == "canceled" {
+			var subStatus *string
+			if status == "ended" {
 				ended = &endedPast
 				ct := "unknown"
 				cancelType = &ct
+				ss := "legacy_unknown"
+				subStatus = &ss
 			}
 			if _, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), txq, mid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 				var row gen.BillingSubscription
 				err := tx.QueryRow(ctx, `
 					INSERT INTO `+schema+`.subscriptions (
 						id, merchant_id, customer_id, product_id, price_id, psp_id, rail,
-						collection_policy, card_subscription, rail_subscription_id, status,
+						collection_policy, card_subscription, rail_subscription_id, status, sub_status,
 						started_at, ended_at, cancel_type, provider_read_at, created_at, updated_at
-					) VALUES ($1,$2,$3,$4,$5,$6,'nmi','nmi_schedule',true,$7,$8,$9,$10,$11,$12,$13,$13)
+					) VALUES ($1,$2,$3,$4,$5,$6,'nmi','nmi_schedule',true,$7,$8,$9,$10,$11,$12,$13,$14,$14)
 					RETURNING *`,
 					subID, mid.UUID(), custID, prodID, priceID, pspID, railSubID,
-					status, &started, ended, cancelType, prAt, now.Add(-48*time.Hour),
+					status, subStatus, &started, ended, cancelType, prAt, now.Add(-48*time.Hour),
 				).Scan(
 					&row.ID, &row.PriceID, &row.ProductID, &row.Status, &row.Rail, &row.CollectionPolicy,
 					&row.CardSubscription, &row.RailSubscriptionID, &row.PaymentMethodID,
@@ -212,12 +215,12 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 					&row.TierGroup, &row.DeletionScheduledAt, &row.MerchantID, &row.CustomerID, &row.PspID,
 					&row.DeletedAt, &row.RowVersion, &row.AccessDurationHoursSnapshot, &row.Quantity,
 					&row.ProviderAccessDefaultSnapshot, &row.RailSubscriptionKey, &row.CheckoutSessionID,
-					&row.UnverifiedReason, &row.ProviderEndedAt, &row.ProviderReadAt, &row.TermsSource,
+					&row.ProviderEndedAt, &row.ProviderReadAt, &row.TermsSource,
 					&row.TermsPriceID, &row.TermsAmount, &row.TermsCurrency, &row.TermsCadenceHours,
 					&row.TermsCadenceMonths, &row.TermsAnchorAt, &row.TermsDueAt, &row.RailState,
 					&row.PendingFromPriceID, &row.PendingPriceID, &row.PendingQuantity,
 					&row.PendingEffectiveAt, &row.PendingAt, &row.TierChangeReceipt, &row.CalendarAnchorAt,
-					&row.CancelAtPeriodEnd,
+					&row.CancelAtPeriodEnd, &row.SubStatus, &row.SyncStatus,
 				)
 				if err != nil {
 					return nil, err
@@ -268,9 +271,9 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 		// so actually-live sorts BEFORE bogus-404, proving queueing a requested
 		// read on a discovered live schedule never blocks later soft-deletes.
 		seedImportedSub(t, mid, pspID, prodID, priceID, importID, "matched-live", "active", &readAt, false)
-		liveID, _ := seedImportedSubWithID(t, uuid.MustParse("01910000-0000-7000-8000-000000000001"), mid, pspID, prodID, priceID, importID, "actually-live", "canceled", nil, false)
-		tombID, _ := seedImportedSubWithID(t, uuid.MustParse("01910000-0000-7000-8000-000000000002"), mid, pspID, prodID, priceID, importID, "real-tombstone", "canceled", nil, false)
-		bogusID, bogusCust := seedImportedSubWithID(t, uuid.MustParse("01910000-0000-7000-8000-000000000003"), mid, pspID, prodID, priceID, importID, "bogus-404", "canceled", nil, true)
+		liveID, _ := seedImportedSubWithID(t, uuid.MustParse("01910000-0000-7000-8000-000000000001"), mid, pspID, prodID, priceID, importID, "actually-live", "ended", nil, false)
+		tombID, _ := seedImportedSubWithID(t, uuid.MustParse("01910000-0000-7000-8000-000000000002"), mid, pspID, prodID, priceID, importID, "real-tombstone", "ended", nil, false)
+		bogusID, bogusCust := seedImportedSubWithID(t, uuid.MustParse("01910000-0000-7000-8000-000000000003"), mid, pspID, prodID, priceID, importID, "bogus-404", "ended", nil, true)
 
 		// Advisory pass first: probes all 3, reports counts, performs ZERO DB mutations!
 		advRes, advWait, err := verifier.StepResidualSweep(ctx, mid, pspID, uuid.Nil, true)
@@ -365,7 +368,7 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 
 		// Seed 10 legacy-imported canceled subs with ZERO matches (simulates wrong API key!).
 		for i := 0; i < 10; i++ {
-			_, _ = seedImportedSub(t, mid, pspID, prodID, priceID, importID, "wk-"+uuid.NewString()[:8], "canceled", nil, false)
+			_, _ = seedImportedSub(t, mid, pspID, prodID, priceID, importID, "wk-"+uuid.NewString()[:8], "ended", nil, false)
 		}
 
 		res, wait, err := verifier.StepResidualSweep(ctx, mid, pspID, uuid.Nil, false)
@@ -401,7 +404,7 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 			seedImportedSub(t, mid, pspID, prodID, priceID, importID, "live-ok-"+uuid.NewString()[:6], "active", &readAt, false)
 			seedImportedSub(t, mid, pspID, prodID, priceID, importID, "live-miss-"+uuid.NewString()[:6], "active", nil, false)
 		}
-		seedImportedSub(t, mid, pspID, prodID, priceID, importID, "bogus-live-test", "canceled", nil, false)
+		seedImportedSub(t, mid, pspID, prodID, priceID, importID, "bogus-live-test", "ended", nil, false)
 
 		res, _, err := verifier.StepResidualSweep(ctx, mid, pspID, uuid.Nil, false)
 		require.NoError(t, err)
@@ -416,7 +419,7 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"error_code": "E_RESOURCE_NOT_FOUND"})
 		})
 		seedImportedSub(t, mid, pspID, prodID, priceID, importID, "arch-matched", "active", &readAt, false)
-		bogusID, _ := seedImportedSub(t, mid, pspID, prodID, priceID, importID, "arch-bogus", "canceled", nil, false)
+		bogusID, _ := seedImportedSub(t, mid, pspID, prodID, priceID, importID, "arch-bogus", "ended", nil, false)
 
 		res, wait, err := verifier.StepResidualSweep(ctx, mid, pspID, uuid.Nil, false)
 		require.NoError(t, err)
@@ -446,10 +449,10 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 			}
 		})
 		seedImportedSub(t, mid, pspID, prodID, priceID, importID, "err-matched", "active", &readAt, false)
-		id200Empty, _ := seedImportedSub(t, mid, pspID, prodID, priceID, importID, "err-200-empty", "canceled", nil, false)
-		id200Obj, _ := seedImportedSub(t, mid, pspID, prodID, priceID, importID, "err-200-empty-json", "canceled", nil, false)
-		id200NoID, _ := seedImportedSub(t, mid, pspID, prodID, priceID, importID, "err-200-missing-id", "canceled", nil, false)
-		idRoute, _ := seedImportedSub(t, mid, pspID, prodID, priceID, importID, "err-route-404", "canceled", nil, false)
+		id200Empty, _ := seedImportedSub(t, mid, pspID, prodID, priceID, importID, "err-200-empty", "ended", nil, false)
+		id200Obj, _ := seedImportedSub(t, mid, pspID, prodID, priceID, importID, "err-200-empty-json", "ended", nil, false)
+		id200NoID, _ := seedImportedSub(t, mid, pspID, prodID, priceID, importID, "err-200-missing-id", "ended", nil, false)
+		idRoute, _ := seedImportedSub(t, mid, pspID, prodID, priceID, importID, "err-route-404", "ended", nil, false)
 
 		res, wait, err := verifier.StepResidualSweep(ctx, mid, pspID, uuid.Nil, false)
 		require.NoError(t, err)
@@ -480,7 +483,7 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error_code":"E_UNAUTHORIZED"}`))
 		})
 		seedImportedSub(t, mid401, psp401, prod401, price401, imp401, "c401-matched", "active", &readAt, false)
-		id401, _ := seedImportedSub(t, mid401, psp401, prod401, price401, imp401, "c401-bogus", "canceled", nil, false)
+		id401, _ := seedImportedSub(t, mid401, psp401, prod401, price401, imp401, "c401-bogus", "ended", nil, false)
 
 		_, _, err = ver401.StepResidualSweep(ctx, mid401, psp401, uuid.Nil, false)
 		require.Error(t, err)
@@ -518,7 +521,7 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 			if i >= 8 {
 				railID = fmt.Sprintf("o2-%02d", i)
 			}
-			subID, _ := seedImportedSubWithID(t, id, mid, pspID, prodID, priceID, importID, railID, "canceled", nil, false)
+			subID, _ := seedImportedSubWithID(t, id, mid, pspID, prodID, priceID, importID, railID, "ended", nil, false)
 			subIDs = append(subIDs, subID)
 		}
 
@@ -550,7 +553,7 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"error_code": "E_RESOURCE_NOT_FOUND"})
 		})
 		seedImportedSub(t, mid, pspID, prodID, priceID, importID, "ug6-matched", "active", &readAt, false)
-		bogusID, _ := seedImportedSub(t, mid, pspID, prodID, priceID, importID, "ug6-bogus", "canceled", nil, false)
+		bogusID, _ := seedImportedSub(t, mid, pspID, prodID, priceID, importID, "ug6-bogus", "ended", nil, false)
 
 		_, err := database.DataPool().Exec(ctx, `UPDATE billing.merchants SET writes = 'limited', destructive_armed = true WHERE id = $1`, mid.UUID())
 		require.NoError(t, err)

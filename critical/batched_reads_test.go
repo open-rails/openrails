@@ -50,7 +50,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		}
 		res := c.post(t, book)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
-		require.Equal(t, members, c.count(t, "subscriptions", "status = 'canceled' AND ended_at IS NULL"), "each end lands undated")
+		require.Equal(t, members, c.count(t, "subscriptions", "status = 'ended' AND ended_at IS NULL"), "each end lands undated")
 		require.Equal(t, members, c.count(t, "psp_reads", "'import' = ANY(reasons)"), "each is queued for its read")
 
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
@@ -340,7 +340,7 @@ func TestBatchedProviderReads(t *testing.T) {
 			merchantUUID)
 		require.NoError(t, err)
 		_, err = c.a.pool.Exec(t.Context(),
-			"UPDATE "+subsTable+" s SET payment_method_id = pm.id FROM "+pmTable+" pm WHERE s.merchant_id = $1 AND pm.merchant_id = s.merchant_id AND pm.customer_id = s.customer_id AND s.status = 'canceled'",
+			"UPDATE "+subsTable+" s SET payment_method_id = pm.id FROM "+pmTable+" pm WHERE s.merchant_id = $1 AND pm.merchant_id = s.merchant_id AND pm.customer_id = s.customer_id AND s.status = 'ended'",
 			merchantUUID)
 		require.NoError(t, err)
 
@@ -405,17 +405,17 @@ func TestBatchedProviderReads(t *testing.T) {
 
 		// Phase 2a hot-window history settles all 105 live subscriptions to active.
 		eventually(t, func() bool {
-			return c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NOT NULL") == liveCount
+			return c.count(t, "subscriptions", "status = 'active' AND sync_status = 'verified' AND provider_read_at IS NOT NULL") == liveCount
 		}, 3*time.Minute, 100*time.Millisecond, "Phase 2a hot-window history settles all live subscriptions")
 
 		// Verify final database state across all cohorts.
-		require.Equal(t, liveCount, c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NOT NULL"))
+		require.Equal(t, liveCount, c.count(t, "subscriptions", "status = 'active' AND sync_status = 'verified' AND provider_read_at IS NOT NULL"))
 		for _, m := range canceledMembers {
 			s := c.stored(t, m)
-			require.Equal(t, "canceled", s.Status)
+			require.Equal(t, "ended", s.Status)
 		}
 		tombStored := c.stored(t, tombstone)
-		require.Equal(t, "canceled", tombStored.Status)
+		require.Equal(t, "ended", tombStored.Status)
 		require.Equal(t, "provider", tombStored.CancelType)
 		require.Equal(t, 1, c.count(t, "incidents", "type = $2 AND subject = $3 AND state = 'open'", incidents.ImportReview, reconcile.ImportUnreadableSubject+"absent"), "absent unverified row raises an unreadable finding")
 	})
@@ -658,7 +658,7 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		eventually(t, func() bool {
 			return c.count(t, "subscriptions", "rail_subscription_id = $2", later) == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the undeclared schedule lands")
-		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND customer_id = $3 AND status = 'canceled' AND price_id IS NOT NULL AND cancel_type = 'unknown' AND started_at = $4",
+		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND customer_id = $3 AND status = 'ended' AND price_id IS NOT NULL AND cancel_type = 'unknown' AND started_at = $4",
 			later, m.customer.UUID(), again.UTC().Truncate(24*time.Hour)), "ended at NMI, its start NMI's, why unknown")
 		eventually(t, func() bool {
 			return c.count(t, "payments", "subscription_id = (SELECT id FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND rail_subscription_id = $2) AND amount = 10000000", later) == 2
@@ -697,7 +697,7 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		quietFleet(t, c.a.world)
 		eventually(t, func() bool {
-			return c.count(t, "subscriptions", "rail_subscription_id = $2 AND status = 'active'", later) == 1
+			return c.count(t, "subscriptions", "rail_subscription_id = $2 AND status = 'active' AND sync_status = 'verified'", later) == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the undeclared live schedule lands")
 
 		// Its window has no stated start: it starts when OpenRails recorded it,
@@ -805,7 +805,7 @@ func TestFirstRead(t *testing.T) {
 		// its next charge less one cycle, to that charge.
 		annID := onlySubscription(t, c.a.alpha, ann.customer).ID.UUID()
 		current := started.Add(2 * cycle)
-		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'active' AND started_at = $3 AND current_period_starts_at = $4 AND current_period_ends_at = $5",
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'active' AND sync_status = 'verified' AND started_at = $3 AND current_period_starts_at = $4 AND current_period_ends_at = $5",
 			annID, started, current, next), "%+v", c.stored(t, ann))
 		// Her access is held from the period's start; the product grants its
 		// key only from when it was created, now.
@@ -836,9 +836,10 @@ func TestFirstRead(t *testing.T) {
 		require.True(t, entitled(t, c.a.alpha, bea.customer, "nmi:member"), "dunning keeps her access")
 		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", beaID), "a decline is no payment")
 
-		// Nothing proves a period of Cal's: read, he waits unverified.
+		// Nothing proves a period of Cal's: read, he waits unconfirmed.
 		k := c.stored(t, cal)
-		require.Equal(t, "unverified", k.Status)
+		require.Equal(t, "active", k.Status)
+		require.Equal(t, "unconfirmed", k.SyncStatus)
 		require.Nil(t, k.PeriodEnd)
 		require.NotNil(t, k.Read)
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
@@ -860,7 +861,7 @@ func TestFirstRead(t *testing.T) {
 		setWritePosture(t, c.a.world, "limited", c.a.alpha.MerchantID())
 		armDestructive(t, c.a, true)
 		c.readAll(t, m)
-		eventually(t, func() bool { return c.stored(t, m).Status == "canceled" }, time.Minute, 100*time.Millisecond, "NMI deleted her schedule")
+		eventually(t, func() bool { return c.stored(t, m).Status == "ended" }, time.Minute, 100*time.Millisecond, "NMI deleted her schedule")
 		require.Equal(t, "provider", c.stored(t, m).CancelType, "ended on NMI's word")
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "her access ends with it")
 		id := onlySubscription(t, c.a.alpha, m.customer).ID.UUID()
@@ -1083,26 +1084,26 @@ func TestUnacceptedImportedNMISchedules(t *testing.T) {
 		// deleted schedule ends locally immediately (zero pending
 		// reconcile_apply or external provider_cancel actions), its two
 		// historical sales are recorded, and zero pull.bill.unresolved open.
-		require.Equal(t, billing.SubscriptionCanceled, endedSub.Status)
+		require.Equal(t, billing.SubscriptionEnded, endedSub.Status)
 		require.Zero(t, c.count(t, "actions", "subscription_id = $2 AND intent_type = 'reconcile_apply' AND status = 'pending'", endedSub.ID.UUID()))
 		require.Zero(t, c.count(t, "actions", "subscription_id = $2 AND intent_type = 'provider_cancel'", endedSub.ID.UUID()))
 		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", endedSub.ID.UUID()))
 
-		// Both paused schedules stay unverified, record their pre-pause sales
+		// Both paused schedules stay unconfirmed, record their pre-pause sales
 		// as history, and raise unproven:paused in subscription.terms.
-		require.Equal(t, billing.SubscriptionUnverified, pausedPaidSub.Status)
-		require.Equal(t, billing.SubscriptionUnverified, pausedDeclinedSub.Status)
+		require.Equal(t, billing.SyncStatusUnconfirmed, pausedPaidSub.SyncStatus)
+		require.Equal(t, billing.SyncStatusUnconfirmed, pausedDeclinedSub.SyncStatus)
 		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", pausedPaidSub.ID.UUID()))
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", pausedDeclinedSub.ID.UUID()))
 		require.Equal(t, 2, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL AND body->>'reason' = 'the provider''s schedule is paused'", incidents.SubscriptionTerms))
 		require.Zero(t, c.count(t, "incidents", "type = $2 AND state = 'open'", incidents.PullBillUnresolved), "no pull.bill.unresolved during full read")
 
-		// One hour later, Verify runs on the unverified rows: paused schedules
-		// must NOT be promoted to active or abandoned as psp_read_unreadable.
+		// One hour later, Verify runs on the unconfirmed rows: paused schedules
+		// must NOT be promoted to verified or abandoned as psp_read_unreadable.
 		c.a.clock.Advance(2 * time.Hour)
 		drainReads(t, verifier, mid, psp)
-		require.Equal(t, billing.SubscriptionUnverified, onlySubscription(t, c.a.alpha, pausedPaid.customer).Status, "Verify must never promote a paused schedule to active")
-		require.Equal(t, billing.SubscriptionUnverified, onlySubscription(t, c.a.alpha, pausedDeclined.customer).Status, "Verify must never resume/abandon a paused declined schedule")
+		require.Equal(t, billing.SyncStatusUnconfirmed, onlySubscription(t, c.a.alpha, pausedPaid.customer).SyncStatus, "Verify must never promote a paused schedule to verified")
+		require.Equal(t, billing.SyncStatusUnconfirmed, onlySubscription(t, c.a.alpha, pausedDeclined.customer).SyncStatus, "Verify must never resume/abandon a paused declined schedule")
 		require.Zero(t, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL", incidents.ProviderUnapplied), "paused declined schedule must not become psp_read_unreadable")
 		require.Zero(t, c.count(t, "incidents", "type = $2 AND state = 'open'", incidents.PullBillUnresolved), "no pull.bill.unresolved after Verify")
 
@@ -1137,6 +1138,7 @@ func TestUnacceptedImportedNMISchedules(t *testing.T) {
 		drainReads(t, verifier, mid, psp)
 		resumed := onlySubscription(t, c.a.alpha, pausedPaid.customer)
 		require.Equal(t, billing.SubscriptionActive, resumed.Status, "unpaused schedule transitions cleanly to active")
+		require.Equal(t, billing.SyncStatusVerified, resumed.SyncStatus, "unpaused schedule transitions cleanly to verified")
 		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND terms_source IS NOT NULL", pausedPaidSub.ID.UUID()), "Verify accepts v5 terms once unpaused")
 		require.Equal(t, 1, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL AND body->>'reason' = 'the provider''s schedule is paused'", incidents.SubscriptionTerms),
 			"unpaused schedule clears its unproven finding while the still-paused one remains")

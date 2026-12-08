@@ -196,7 +196,7 @@ func PaymentIssueNoticeID(sub *models.Subscription) uuid.UUID {
 // issue while it is past_due or awaiting a card.
 func inDunning(sub *models.Subscription, kind lifecycle.NoticeKind) bool {
 	return (kind == lifecycle.NoticePaymentFailed || kind == lifecycle.NoticeUpdateMethod) &&
-		(sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod)
+		sub.Status == models.StatusPastDue
 }
 
 // NoticeOf is the customer notice of kind a transition of sub queues.

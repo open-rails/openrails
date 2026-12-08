@@ -46,7 +46,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 		eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is sent and the chain refuses it")
 		eventually(t, func() bool {
 			current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status == billing.SubscriptionCanceled
+			return err == nil && current.Status == billing.SubscriptionEnded
 		}, 20*time.Second, 20*time.Millisecond, "the spent engine-owned Solana schedule ends locally immediately while disarmed")
 		settleOperations(t, fleet)
 		require.False(t, s.entitled(t, sub.CustomerID, "chain:paid"), "local access is revoked")
@@ -107,7 +107,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 		require.Len(t, got.res.Skipped, 3)
 		remove()
 		for _, c := range book.Customers {
-			require.Equal(t, billing.SubscriptionUnverified, b.status(c.Customer), "each landed once")
+			require.Equal(t, billing.SyncStatusUnverified, b.syncStatus(c.Customer), "each landed once")
 		}
 	})
 
@@ -195,9 +195,9 @@ func TestDestructiveSafeguards(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, held.Items, 2, "the second lands beside the first")
 		for _, s := range held.Items {
-			require.Equal(t, billing.SubscriptionUnverified, s.Status, "each awaits its read")
+			require.Equal(t, billing.SyncStatusUnverified, s.SyncStatus, "each awaits its read")
 		}
-		require.Equal(t, billing.SubscriptionUnverified, b.status(other))
+		require.Equal(t, billing.SyncStatusUnverified, b.syncStatus(other))
 	})
 
 	t.Run("OR-J34-S34/a-card-removal-counts-once-whoever-asks", func(t *testing.T) {
@@ -287,12 +287,12 @@ func (b *nmiBook) land(client *openrails.Client, book billing.DeclaredBilling) {
 	require.Empty(b.t, res.Blocked, "%v", res.Reasons)
 }
 
-func (b *nmiBook) status(customer billing.CustomerID) billing.SubscriptionStatus {
+func (b *nmiBook) syncStatus(customer billing.CustomerID) billing.RecordSyncStatus {
 	b.t.Helper()
 	subs, err := invoke[*billing.ListPage[billing.Subscription]](b.t.Context(), b.a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 	require.NoError(b.t, err)
 	require.Len(b.t, subs.Items, 1)
-	return subs.Items[0].Status
+	return subs.Items[0].SyncStatus
 }
 
 type cancelAction struct{ target, origin, issuer, state string }

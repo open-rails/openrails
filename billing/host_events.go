@@ -298,18 +298,20 @@ type DelinquencyHostEvent struct {
 
 // SubscriptionHostEvent is a subscription.* lifecycle transition.
 type SubscriptionHostEvent struct {
-	SubscriptionID        SubscriptionID     `json:"subscription_id"`
-	CustomerID            CustomerID         `json:"customer_id"`
-	ProductID             ProductID          `json:"product_id"`
-	Status                SubscriptionStatus `json:"status"`
-	PreviousStatus        SubscriptionStatus `json:"previous_status,omitempty"`
-	CancelAtPeriodEnd     bool               `json:"cancel_at_period_end,omitempty"`
-	CancelType            CancelType         `json:"cancel_type,omitempty"`
-	Quantity              *int32             `json:"quantity,omitempty"`
-	CurrentPeriodStartsAt *time.Time         `json:"current_period_starts_at,omitempty"`
-	CurrentPeriodEndsAt   *time.Time         `json:"current_period_ends_at,omitempty"`
-	CanceledAt            *time.Time         `json:"canceled_at,omitempty"`
-	EndedAt               *time.Time         `json:"ended_at,omitempty"`
+	SubscriptionID        SubscriptionID         `json:"subscription_id"`
+	CustomerID            CustomerID             `json:"customer_id"`
+	ProductID             ProductID              `json:"product_id"`
+	Status                SubscriptionStatus     `json:"status"`
+	SubStatus             *SubscriptionSubStatus `json:"sub_status,omitempty"`
+	SyncStatus            RecordSyncStatus       `json:"sync_status,omitempty"`
+	PreviousStatus        SubscriptionStatus     `json:"previous_status,omitempty"`
+	CancelAtPeriodEnd     bool                   `json:"cancel_at_period_end,omitempty"`
+	CancelType            CancelType             `json:"cancel_type,omitempty"`
+	Quantity              *int32                 `json:"quantity,omitempty"`
+	CurrentPeriodStartsAt *time.Time             `json:"current_period_starts_at,omitempty"`
+	CurrentPeriodEndsAt   *time.Time             `json:"current_period_ends_at,omitempty"`
+	CanceledAt            *time.Time             `json:"canceled_at,omitempty"`
+	EndedAt               *time.Time             `json:"ended_at,omitempty"`
 }
 
 // DisputeHostEvent is a dispute.* lifecycle transition.

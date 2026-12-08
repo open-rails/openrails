@@ -373,7 +373,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		subscriptionState(t, a, sub.ID, "awaiting_method")
+		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		eventually(t, func() bool { return len(accountNotices(t, inbox, a.alice.ID)) == 1 }, 20*time.Second, 20*time.Millisecond)
 		require.Equal(t, "openrails.payment_method_update_required", accountNotices(t, inbox, a.alice.ID)[0].Kind)
 		method := saveMethod(t, a, p, a.aliceToken, "5556")
@@ -383,12 +383,12 @@ func TestAccountNotificationChannel(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name, decline, state, kind string
-		expire                     bool
+		name, decline, state, subState, kind string
+		expire                               bool
 	}{
-		{"failed-renewal", "insufficient_funds", "past_due", "payment_method_failed", false},
-		{"invalid-method", "lost_card", "awaiting_method", "payment_method_update_required", false},
-		{"expired-method-deadline", "lost_card", "awaiting_method", "payment_method_update_required", true},
+		{"failed-renewal", "insufficient_funds", "past_due", "", "payment_method_failed", false},
+		{"invalid-method", "lost_card", "past_due", "awaiting_method", "payment_method_update_required", false},
+		{"expired-method-deadline", "lost_card", "past_due", "awaiting_method", "payment_method_update_required", true},
 	} {
 		t.Run("cancellation-withdraws-obsolete-payment-request/"+tc.name, func(t *testing.T) {
 			var inbox *notifypg.Store
@@ -397,7 +397,12 @@ func TestAccountNotificationChannel(t *testing.T) {
 			a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 			fleet := startFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
-			waiting := subscriptionState(t, a, sub.ID, tc.state)
+			var waiting *billing.Subscription
+			if tc.subState != "" {
+				waiting = subscriptionSubState(t, a, sub.ID, tc.state, tc.subState)
+			} else {
+				waiting = subscriptionState(t, a, sub.ID, tc.state)
+			}
 			noticesDelivered(t, a.world)
 			items := accountNotices(t, inbox, a.alice.ID)
 			require.Len(t, items, 1)
@@ -413,7 +418,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 				require.Equal(t, http.StatusOK, status, string(raw))
 			}
-			subscriptionState(t, a, sub.ID, "canceled")
+			subscriptionState(t, a, sub.ID, "ended")
 			noticesDelivered(t, a.world)
 			_, err := inbox.Get(t.Context(), uinotify.Recipient{Audience: uinotify.AudienceUser, ID: a.alice.ID}, items[0].ID)
 			require.ErrorIs(t, err, uinotify.ErrNotFound, "an ended renewal must not keep asking the customer to repair its payment")
@@ -435,7 +440,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 		p.core.SetDecline("4242", "stolen_card")
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		subscriptionState(t, a, sub.ID, "canceled")
+		subscriptionState(t, a, sub.ID, "ended")
 		noticesDelivered(t, a.world)
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, ""))
 		items := accountNotices(t, inbox, a.alice.ID)
@@ -580,7 +585,7 @@ func TestNoticesFollowState(t *testing.T) {
 		v.clock.advanceTo(renewalsDue(subs))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		for _, sub := range subs {
-			subscriptionState(t, v.authorityWorld, sub.ID, "awaiting_method")
+			subscriptionSubState(t, v.authorityWorld, sub.ID, "past_due", "awaiting_method")
 		}
 		eventually(t, func() bool { return refreshJobsDeclinedDone(t, fleet) }, 20*time.Second, 20*time.Millisecond)
 		eventually(t, func() bool {
@@ -658,7 +663,7 @@ func TestNoticesFollowState(t *testing.T) {
 		v.journal.core.SetDecline("1111", "223")
 		v.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		subscriptionState(t, v.authorityWorld, sub.ID, "awaiting_method")
+		subscriptionSubState(t, v.authorityWorld, sub.ID, "past_due", "awaiting_method")
 		eventually(t, func() bool {
 			return slices.Equal(noticeIDs(t, inbox, v.alice.ID), subscriptionNotices(v.alpha, []billing.Subscription{sub}, "payment_method_failed", "payment_method_update_required"))
 		}, 20*time.Second, 20*time.Millisecond, "the decline's own refresh asks for a card")
@@ -768,7 +773,7 @@ func TestNoticesFollowState(t *testing.T) {
 		case <-time.After(20 * time.Second):
 			t.Fatal("the due pass never asked Stripe about the subscription")
 		}
-		subscriptionState(t, a, sub.ID, "unverified")
+		subscriptionSyncState(t, a, sub.ID, "unverified")
 		noticesDelivered(t, a.world)
 		require.Equal(t, []string{key}, noticeIDs(t, inbox, a.alice.ID), "an unverified renewal is no evidence: its notice stays")
 	})
@@ -795,7 +800,7 @@ func TestNoticesFollowState(t *testing.T) {
 		status, body := ccbillNotice(t, a, "Cancellation", map[string]any{"subscriptionId": ref, "reason": "user", "source": "webAdmin", "timestamp": due.Add(-24 * time.Hour).Format(time.DateTime)})
 		require.Equal(t, http.StatusOK, status, body)
 		canceled := onlySubscription(t, a.alpha, customerOf(erin))
-		require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
+		require.Equal(t, billing.SubscriptionEnded, canceled.Status)
 		require.Len(t, eventsAbout(t, a.alpha, billing.HostEventSubscriptionEnded, canceled.ID.String()), 1)
 		// Notices are delivered by their jobs: the fleet runs them.
 		quietFleet(t, a.world)
@@ -818,7 +823,7 @@ func TestNoticesFollowState(t *testing.T) {
 		status, body = ccbillNotice(t, a, "Chargeback", map[string]any{"subscriptionId": ref, "transactionId": "0912233445566778807",
 			"amount": "10.00", "currencyCode": "840", "reason": "fraud"})
 		require.Equal(t, http.StatusOK, status, body)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, a.alpha, customerOf(erin)).Status)
+		require.Equal(t, billing.SubscriptionEnded, onlySubscription(t, a.alpha, customerOf(erin)).Status)
 		require.Len(t, eventsAbout(t, a.alpha, billing.HostEventSubscriptionEnded, canceled.ID.String()), 2)
 	})
 

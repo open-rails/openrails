@@ -273,7 +273,8 @@ func TestProviderRenewals(t *testing.T) {
 		require.Len(t, missed, 1)
 		require.Empty(t, p.charges(), "a reversed cycle is never charged again")
 		p.money(t, 2, 1000)
-		current := subscriptionState(t, a, sub.ID, "unverified")
+		current := subscriptionSyncState(t, a, sub.ID, "unconfirmed")
+		require.Equal(t, billing.SubscriptionActive, current.Status)
 		sameInstant(t, due, *current.CurrentPeriodEndsAt)
 
 		// The miss is no status change: the member is unknown and her MRR

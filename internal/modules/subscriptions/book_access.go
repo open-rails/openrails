@@ -62,7 +62,7 @@ func SettleBookAccess(ctx context.Context, d *db.DB, sub *models.Subscription, c
 	}
 	later(sub.CurrentPeriodEndsAt)
 	cut := *through
-	if sub.Status != models.StatusCanceled {
+	if sub.Status != models.StatusEnded {
 		policy, err := DunningPolicy(ctx, d)
 		if err != nil {
 			return nil, through, err
@@ -92,7 +92,7 @@ func SettleBookAccess(ctx context.Context, d *db.DB, sub *models.Subscription, c
 			return nil, through, err
 		}
 	}
-	if len(shortened) == 0 || sub.Status != models.StatusCanceled {
+	if len(shortened) == 0 || sub.Status != models.StatusEnded {
 		return shortened, through, nil
 	}
 	return shortened, through, settleBookEnd(ctx, q, sub, *through, now)

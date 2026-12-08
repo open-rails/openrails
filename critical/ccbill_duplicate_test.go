@@ -86,7 +86,7 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 
 		canceled, err := a.alpha.Subscriptions().Get(t.Context(), dup.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+		require.Equal(t, billing.SubscriptionEnded, canceled.Status)
 		require.True(t, entitledTo(t, a.alpha, alice, "member:paid"), "access continues through the kept one")
 	})
 }

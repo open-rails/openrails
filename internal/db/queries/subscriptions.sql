@@ -6,16 +6,18 @@
 -- name: CreateSubscription :one
 INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
-    access_duration_hours_snapshot, provider_access_default_snapshot, status, cancel_at_period_end, started_at,
+    access_duration_hours_snapshot, provider_access_default_snapshot, status, sub_status, sync_status, cancel_at_period_end, started_at,
     ended_at, current_period_starts_at, current_period_ends_at, rail,
     rail_subscription_id, payment_method_id,
     cancel_type, canceled_at, deletion_scheduled_at, provider_order_ref,
     created_at, updated_at, psp_id, collection_policy, card_subscription, quantity,
-    unverified_reason, tier_group, calendar_anchor_at
+    tier_group, calendar_anchor_at
 ) SELECT
     $1, sqlc.arg(merchant_id)::uuid, $2, $3, $4,
     sqlc.narg(access_duration_hours_snapshot)::int, sqlc.arg(provider_access_default_snapshot)::boolean,
-    COALESCE(NULLIF(sqlc.arg(status)::text, ''), 'pending'),
+    sqlc.arg(status)::text,
+    sqlc.narg(sub_status)::text,
+    COALESCE(NULLIF(sqlc.arg(sync_status)::text, ''), 'verified'),
     sqlc.arg(cancel_at_period_end)::boolean,
     sqlc.narg(started_at)::timestamptz,
     sqlc.narg(ended_at), sqlc.narg(current_period_starts_at), sqlc.narg(current_period_ends_at),
@@ -27,7 +29,6 @@ INSERT INTO billing.subscriptions (
     sqlc.arg(psp_id)::uuid,
     COALESCE(NULLIF(sqlc.arg(collection_policy)::text, ''), 'provider'), sqlc.arg(card_subscription)::boolean,
     sqlc.narg(quantity)::int,
-    CASE WHEN sqlc.arg(status)::text = 'unverified' THEN 'awaiting_provider' END,
     (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = $3 FOR SHARE),
     sqlc.narg(calendar_anchor_at)::timestamptz
 RETURNING *;
@@ -50,6 +51,8 @@ UPDATE billing.subscriptions SET
     access_duration_hours_snapshot = sqlc.narg(access_duration_hours_snapshot)::int,
     provider_access_default_snapshot = sqlc.arg(provider_access_default_snapshot)::boolean,
     status = sqlc.arg(status),
+    sub_status = sqlc.narg(sub_status)::text,
+    sync_status = COALESCE(NULLIF(sqlc.arg(sync_status)::text, ''), 'verified'),
     cancel_at_period_end = sqlc.arg(cancel_at_period_end)::boolean,
     started_at = sqlc.narg(started_at)::timestamptz,
     ended_at = sqlc.narg(ended_at),
@@ -66,11 +69,9 @@ UPDATE billing.subscriptions SET
     canceled_at = sqlc.narg(canceled_at),
     deletion_scheduled_at = sqlc.narg(deletion_scheduled_at),
     -- Set only by MarkSubscriptionProviderEnded; a row leaving cancel drops it.
-    provider_ended_at = CASE WHEN sqlc.arg(status)::text = 'canceled' OR sqlc.arg(cancel_at_period_end)::boolean THEN subscriptions.provider_ended_at END,
+    provider_ended_at = CASE WHEN sqlc.arg(status)::text = 'ended' OR sqlc.arg(cancel_at_period_end)::boolean THEN subscriptions.provider_ended_at END,
     quantity = sqlc.narg(quantity)::int,
     calendar_anchor_at = sqlc.narg(calendar_anchor_at)::timestamptz,
-    unverified_reason = CASE WHEN sqlc.arg(status)::text = 'unverified'
-        THEN COALESCE(CASE WHEN subscriptions.status = 'unverified' THEN subscriptions.unverified_reason END, 'awaiting_provider') END,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = sqlc.arg(product_id)::uuid FOR SHARE),
     row_version = row_version + 1,
     updated_at = sqlc.arg(updated_at)
@@ -102,7 +103,7 @@ ORDER BY created_at DESC, id DESC;
 SELECT * FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.customer_id = $1
   AND sub.product_id = $2
-  AND sub.status IN ('active', 'pending', 'past_due', 'awaiting_method')
+  AND sub.status IN ('active', 'past_due')
   AND sub.deleted_at IS NULL
 ORDER BY sub.current_period_ends_at DESC NULLS FIRST
 LIMIT 1;
@@ -201,6 +202,8 @@ RETURNING *;
 SELECT * FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id)::uuid IS NULL OR sub.customer_id = sqlc.narg(customer_id)::uuid)
   AND (sqlc.narg(status)::text IS NULL OR sub.status::text = sqlc.narg(status)::text)
+  AND (sqlc.narg(sub_status)::text IS NULL OR sub.sub_status::text = sqlc.narg(sub_status)::text)
+  AND (sqlc.narg(sync_status)::text IS NULL OR sub.sync_status::text = sqlc.narg(sync_status)::text)
   AND (sqlc.narg(price_id)::uuid IS NULL OR sub.price_id = sqlc.narg(price_id)::uuid)
   AND (sqlc.narg(rail)::text IS NULL OR sub.rail = sqlc.narg(rail)::text)
   AND (sqlc.narg(created_after)::timestamptz IS NULL OR sub.created_at >= sqlc.narg(created_after)::timestamptz)
@@ -208,7 +211,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id):
   AND (sqlc.narg(canceled_after)::timestamptz IS NULL OR sub.canceled_at >= sqlc.narg(canceled_after)::timestamptz)
   AND (sqlc.narg(canceled_before)::timestamptz IS NULL OR sub.canceled_at <= sqlc.narg(canceled_before)::timestamptz)
   AND (sqlc.narg(expires_before)::timestamptz IS NULL OR sub.current_period_ends_at <= sqlc.narg(expires_before)::timestamptz)
-  AND (NOT sqlc.arg(dunning)::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND (NOT sqlc.arg(dunning)::boolean OR sub.status = 'past_due')
   AND (sqlc.narg(product_id)::uuid IS NULL OR sub.product_id = sqlc.narg(product_id)::uuid)
   AND (sqlc.narg(started_after)::timestamptz IS NULL OR sub.started_at >= sqlc.narg(started_after)::timestamptz)
   AND (sqlc.narg(started_before)::timestamptz IS NULL OR sub.started_at <= sqlc.narg(started_before)::timestamptz)
@@ -224,6 +227,8 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT * FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id)::uuid IS NULL OR sub.customer_id = sqlc.narg(customer_id)::uuid)
   AND (sqlc.narg(status)::text IS NULL OR sub.status::text = sqlc.narg(status)::text)
+  AND (sqlc.narg(sub_status)::text IS NULL OR sub.sub_status::text = sqlc.narg(sub_status)::text)
+  AND (sqlc.narg(sync_status)::text IS NULL OR sub.sync_status::text = sqlc.narg(sync_status)::text)
   AND (sqlc.narg(price_id)::uuid IS NULL OR sub.price_id = sqlc.narg(price_id)::uuid)
   AND (sqlc.narg(rail)::text IS NULL OR sub.rail = sqlc.narg(rail)::text)
   AND (sqlc.narg(created_after)::timestamptz IS NULL OR sub.created_at >= sqlc.narg(created_after)::timestamptz)
@@ -231,7 +236,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id):
   AND (sqlc.narg(canceled_after)::timestamptz IS NULL OR sub.canceled_at >= sqlc.narg(canceled_after)::timestamptz)
   AND (sqlc.narg(canceled_before)::timestamptz IS NULL OR sub.canceled_at <= sqlc.narg(canceled_before)::timestamptz)
   AND (sqlc.narg(expires_before)::timestamptz IS NULL OR sub.current_period_ends_at <= sqlc.narg(expires_before)::timestamptz)
-  AND (NOT sqlc.arg(dunning)::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND (NOT sqlc.arg(dunning)::boolean OR sub.status = 'past_due')
   AND (sqlc.narg(product_id)::uuid IS NULL OR sub.product_id = sqlc.narg(product_id)::uuid)
   AND (sqlc.narg(started_after)::timestamptz IS NULL OR sub.started_at >= sqlc.narg(started_after)::timestamptz)
   AND (sqlc.narg(started_before)::timestamptz IS NULL OR sub.started_at <= sqlc.narg(started_before)::timestamptz)
@@ -248,6 +253,8 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT * FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id)::uuid IS NULL OR sub.customer_id = sqlc.narg(customer_id)::uuid)
   AND (sqlc.narg(status)::text IS NULL OR sub.status::text = sqlc.narg(status)::text)
+  AND (sqlc.narg(sub_status)::text IS NULL OR sub.sub_status::text = sqlc.narg(sub_status)::text)
+  AND (sqlc.narg(sync_status)::text IS NULL OR sub.sync_status::text = sqlc.narg(sync_status)::text)
   AND (sqlc.narg(price_id)::uuid IS NULL OR sub.price_id = sqlc.narg(price_id)::uuid)
   AND (sqlc.narg(rail)::text IS NULL OR sub.rail = sqlc.narg(rail)::text)
   AND (sqlc.narg(created_after)::timestamptz IS NULL OR sub.created_at >= sqlc.narg(created_after)::timestamptz)
@@ -255,7 +262,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id):
   AND (sqlc.narg(canceled_after)::timestamptz IS NULL OR sub.canceled_at >= sqlc.narg(canceled_after)::timestamptz)
   AND (sqlc.narg(canceled_before)::timestamptz IS NULL OR sub.canceled_at <= sqlc.narg(canceled_before)::timestamptz)
   AND (sqlc.narg(expires_before)::timestamptz IS NULL OR sub.current_period_ends_at <= sqlc.narg(expires_before)::timestamptz)
-  AND (NOT sqlc.arg(dunning)::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND (NOT sqlc.arg(dunning)::boolean OR sub.status = 'past_due')
   AND (sqlc.narg(product_id)::uuid IS NULL OR sub.product_id = sqlc.narg(product_id)::uuid)
   AND (sqlc.narg(started_after)::timestamptz IS NULL OR sub.started_at >= sqlc.narg(started_after)::timestamptz)
   AND (sqlc.narg(started_before)::timestamptz IS NULL OR sub.started_at <= sqlc.narg(started_before)::timestamptz)
@@ -273,6 +280,8 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT * FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id)::uuid IS NULL OR sub.customer_id = sqlc.narg(customer_id)::uuid)
   AND (sqlc.narg(status)::text IS NULL OR sub.status::text = sqlc.narg(status)::text)
+  AND (sqlc.narg(sub_status)::text IS NULL OR sub.sub_status::text = sqlc.narg(sub_status)::text)
+  AND (sqlc.narg(sync_status)::text IS NULL OR sub.sync_status::text = sqlc.narg(sync_status)::text)
   AND (sqlc.narg(price_id)::uuid IS NULL OR sub.price_id = sqlc.narg(price_id)::uuid)
   AND (sqlc.narg(rail)::text IS NULL OR sub.rail = sqlc.narg(rail)::text)
   AND (sqlc.narg(created_after)::timestamptz IS NULL OR sub.created_at >= sqlc.narg(created_after)::timestamptz)
@@ -280,7 +289,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id):
   AND (sqlc.narg(canceled_after)::timestamptz IS NULL OR sub.canceled_at >= sqlc.narg(canceled_after)::timestamptz)
   AND (sqlc.narg(canceled_before)::timestamptz IS NULL OR sub.canceled_at <= sqlc.narg(canceled_before)::timestamptz)
   AND (sqlc.narg(expires_before)::timestamptz IS NULL OR sub.current_period_ends_at <= sqlc.narg(expires_before)::timestamptz)
-  AND (NOT sqlc.arg(dunning)::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND (NOT sqlc.arg(dunning)::boolean OR sub.status = 'past_due')
   AND (sqlc.narg(product_id)::uuid IS NULL OR sub.product_id = sqlc.narg(product_id)::uuid)
   AND (sqlc.narg(started_after)::timestamptz IS NULL OR sub.started_at >= sqlc.narg(started_after)::timestamptz)
   AND (sqlc.narg(started_before)::timestamptz IS NULL OR sub.started_at <= sqlc.narg(started_before)::timestamptz)
@@ -319,7 +328,7 @@ SELECT s.* FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid
   AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
   AND s.deleted_at IS NULL
-  AND (s.status IN ('active', 'past_due', 'awaiting_method')
+  AND (s.status IN ('active', 'past_due')
        OR EXISTS (SELECT 1 FROM billing.mandates m
                   WHERE m.merchant_id = s.merchant_id AND m.subscription_id = s.id
                     AND m.kind = 'recurring' AND m.status IN ('active', 'requires_reconsent')))
@@ -335,7 +344,7 @@ FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid
   AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.collection_policy = 'engine'
   AND s.deleted_at IS NULL
-  AND (s.status IN ('active', 'past_due', 'awaiting_method')
+  AND (s.status IN ('active', 'past_due')
        OR EXISTS (SELECT 1 FROM billing.mandates m
                   WHERE m.merchant_id = s.merchant_id AND m.subscription_id = s.id
                     AND m.kind = 'recurring' AND m.status IN ('active', 'requires_reconsent')));
@@ -385,7 +394,7 @@ FROM (
     SELECT s.merchant_id
       FROM billing.subscriptions s
      WHERE sqlc.arg(include_engine)::boolean
-       AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
+       AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND (s.status = 'active' OR (s.status = 'past_due' AND s.sub_status = 'awaiting_method')) AND s.deleted_at IS NULL
        AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
        AND s.rail = ANY(sqlc.arg(rails)::text[])
        AND NOT EXISTS (
@@ -408,7 +417,7 @@ FROM (
      WHERE i.status = 'open' AND i.dunning_ends_at <= sqlc.arg(now)::timestamptz
        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
        AND i.period_starts_at = s.current_period_ends_at
-       AND s.deleted_at IS NULL AND NOT s.cancel_at_period_end AND s.status IN ('past_due', 'awaiting_method') AND s.rail = ANY(sqlc.arg(rails)::text[])
+       AND s.deleted_at IS NULL AND NOT s.cancel_at_period_end AND s.status = 'past_due' AND s.rail = ANY(sqlc.arg(rails)::text[])
        AND (s.collection_policy = 'nmi_schedule' OR sqlc.arg(include_engine)::boolean)
        AND NOT EXISTS (
              SELECT 1 FROM billing.actions p
@@ -448,7 +457,7 @@ WITH candidates AS MATERIALIZED (
           FROM billing.subscriptions s
          WHERE sqlc.arg(include_engine)::boolean
            AND s.merchant_id = sqlc.arg(merchant_id)::uuid
-           AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
+           AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND (s.status = 'active' OR (s.status = 'past_due' AND s.sub_status = 'awaiting_method')) AND s.deleted_at IS NULL
            AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
            AND s.rail = ANY(sqlc.arg(rails)::text[])
            AND NOT EXISTS (
@@ -506,14 +515,14 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL A
         -- An engine renewal due that nothing schedules: no open renewal
         -- invoice, or one charged automatically with no next attempt or wait.
      OR (c.dunning_wait IS NULL AND c.next_collection_attempt_at IS NULL AND COALESCE(c.collection_method, 'charge_automatically') = 'charge_automatically'
-         AND sub.collection_policy = 'engine' AND sub.status IN ('active', 'awaiting_method')
+         AND sub.collection_policy = 'engine' AND (sub.status = 'active' OR (sub.status = 'past_due' AND sub.sub_status = 'awaiting_method'))
          AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                            AND p.intent_type = 'subscription_collection'
                            AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
                                 OR (p.status = 'discarded' AND p.origin = 'system'
                                     AND (p.payload->>'previous_period_end')::timestamptz = sub.current_period_ends_at))))
         -- A dunning wait that has ended.
-     OR (c.dunning_wait IS NOT NULL AND sub.status IN ('past_due', 'awaiting_method')
+     OR (c.dunning_wait IS NOT NULL AND sub.status = 'past_due'
          AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                            AND p.intent_type = 'subscription_end'
                            AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'discarded')
@@ -532,7 +541,7 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT sub.price_id, sub.rail, sub.collection_policy, sub.psp_id, (sub.rail_subscription_id IS NOT NULL)::boolean AS has_rail_reference, count(*) AS subscriptions
 FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.price_id = ANY(sqlc.arg(price_ids)::uuid[])
-  AND sub.status IN ('active', 'past_due', 'awaiting_method') AND NOT sub.cancel_at_period_end
+  AND sub.status IN ('active', 'past_due') AND sub.sync_status = 'verified' AND NOT sub.cancel_at_period_end
   AND sub.deleted_at IS NULL
 GROUP BY 1, 2, 3, 4, 5;
 
@@ -577,8 +586,8 @@ LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.c
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_method_id)::uuid
   AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = pm.id
   AND s.collection_policy IN ('engine', 'nmi_schedule')
-  AND (s.status = 'awaiting_method' OR (s.status = 'past_due'
-       AND (c.next_collection_attempt_at IS NULL OR c.next_collection_attempt_at > sqlc.arg(now)::timestamptz OR c.dunning_advised_at IS NOT NULL)))
+  AND s.status = 'past_due' AND (s.sub_status = 'awaiting_method'
+       OR (c.next_collection_attempt_at IS NULL OR c.next_collection_attempt_at > sqlc.arg(now)::timestamptz OR c.dunning_advised_at IS NOT NULL))
   AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
 ORDER BY s.id;
 
@@ -590,7 +599,7 @@ JOIN billing.subscriptions s ON s.merchant_id = pm.merchant_id AND s.customer_id
 LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_method_id)::uuid
   AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = pm.id
-  AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND s.status IN ('active', 'past_due')
   AND NOT s.cancel_at_period_end
   AND s.deleted_at IS NULL
 ORDER BY s.id;
@@ -612,7 +621,8 @@ WHERE id = sqlc.arg(id)::uuid
   AND customer_id = sqlc.arg(customer_id)::uuid
   AND rail = 'nmi'
   AND card_subscription = true
-  AND status IN ('active', 'past_due', 'unverified')
+  AND status IN ('active', 'past_due')
+  AND sub_status IS DISTINCT FROM 'awaiting_method'
   AND payment_method_id IS NULL
   AND deleted_at IS NULL
 RETURNING *;
@@ -628,7 +638,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
   AND rail = 'nmi'
   AND card_subscription = true
-  AND status IN ('active', 'past_due', 'unverified')
+  AND status IN ('active', 'past_due')
+  AND sub_status IS DISTINCT FROM 'awaiting_method'
   AND payment_method_id IS NULL
   AND deleted_at IS NULL
 ORDER BY id;
@@ -638,23 +649,33 @@ ORDER BY id;
 -- row: it is no longer canceled.
 -- name: MarkSubscriptionProviderEnded :many
 UPDATE billing.subscriptions
-SET status = 'canceled',
+SET status = 'ended',
+    sub_status = COALESCE(sub_status, CASE cancel_type
+        WHEN 'user' THEN 'user_cancel'
+        WHEN 'merchant' THEN 'merchant_cancel'
+        WHEN 'expired' THEN 'dunning_exhausted'
+        WHEN 'chargeback' THEN 'chargeback'
+        WHEN 'upgrade' THEN 'upgrade'
+        WHEN 'provider' THEN 'provider_ended'
+        ELSE 'legacy_unknown'
+    END),
+    sync_status = 'verified',
     cancel_at_period_end = false,
     ended_at = COALESCE(ended_at, current_period_ends_at, sqlc.arg(at)::timestamptz),
     provider_ended_at = COALESCE(provider_ended_at, sqlc.arg(at)::timestamptz),
     row_version = row_version + 1,
     updated_at = sqlc.arg(at)::timestamptz
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (status = 'canceled' OR cancel_at_period_end) AND deleted_at IS NULL
+  AND (status = 'ended' OR cancel_at_period_end) AND deleted_at IS NULL
 RETURNING *;
 
 -- A queued provider stop holds the customer's slot until it is verified. A row
--- not yet canceled in the database takes the marker from its own full-row write.
+-- not yet ended in the database takes the marker from its own full-row write.
 -- name: MarkProviderStopPending :many
 UPDATE billing.subscriptions
 SET deletion_scheduled_at = sqlc.arg(at)::timestamptz, row_version = row_version + 1, updated_at = sqlc.arg(at)::timestamptz
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND deletion_scheduled_at IS NULL
-  AND (status = 'canceled' OR cancel_at_period_end) AND deleted_at IS NULL
+  AND (status = 'ended' OR cancel_at_period_end) AND deleted_at IS NULL
 RETURNING *;
 
 -- name: SetPendingChange :one
@@ -756,8 +777,8 @@ WITH imported AS (
 SELECT
     count(*)::bigint AS total_imported,
     count(*) FILTER (WHERE matched)::bigint AS matched_imported,
-    count(*) FILTER (WHERE status <> 'canceled')::bigint AS total_live_imported,
-    count(*) FILTER (WHERE status <> 'canceled' AND NOT matched)::bigint AS unmatched_live_imported
+    count(*) FILTER (WHERE status <> 'ended')::bigint AS total_live_imported,
+    count(*) FILTER (WHERE status <> 'ended' AND NOT matched)::bigint AS unmatched_live_imported
 FROM imported;
 
 -- name: ListResidualSweepCandidates :many
@@ -769,7 +790,7 @@ FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.psp_id = sqlc.arg(psp_id)::uuid
   AND s.rail = 'nmi'
-  AND s.status = 'canceled'
+  AND s.status = 'ended'
   AND s.provider_read_at IS NULL
   AND s.deleted_at IS NULL
   AND s.checkout_session_id IS NULL
@@ -879,7 +900,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND rail = 'nmi'
-  AND status = 'canceled'
+  AND status = 'ended'
   AND provider_read_at IS NULL
   AND deleted_at IS NULL
   AND checkout_session_id IS NULL

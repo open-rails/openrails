@@ -223,7 +223,7 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if err != nil {
 		return quote, err
 	}
-	retryable := sub.Status == models.StatusPastDue || (customer && sub.Status == models.StatusAwaitingMethod)
+	retryable := sub.Status == models.StatusPastDue && (!sub.IsAwaitingMethod() || customer)
 	if !retryable || sub.CurrentPeriodEndsAt == nil || (!customer && c.NextAttemptAt != nil && c.NextAttemptAt.After(now)) {
 		return quote, ErrRebillNotRetryable
 	}

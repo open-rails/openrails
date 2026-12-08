@@ -440,7 +440,7 @@ func TestCCBillRecovery(t *testing.T) {
 				require.Equal(t, billing.SubscriptionActive, sub.Status)
 				require.True(t, sub.CancelAtPeriodEnd)
 			} else {
-				require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+				require.Equal(t, billing.SubscriptionEnded, sub.Status)
 				require.False(t, sub.CancelAtPeriodEnd)
 			}
 			require.NotNil(t, sub.CancelType)
@@ -499,7 +499,7 @@ func TestCCBillRecovery(t *testing.T) {
 		kind := func(customer billing.CustomerID) string {
 			t.Helper()
 			sub := onlySubscription(t, w.alpha, customer)
-			require.Equal(t, billing.SubscriptionCanceled, sub.Status, "the pull lands the end")
+			require.Equal(t, billing.SubscriptionEnded, sub.Status, "the pull lands the end")
 			require.NotNil(t, sub.CancelType)
 			return string(*sub.CancelType)
 		}

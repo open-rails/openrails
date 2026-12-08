@@ -344,6 +344,33 @@ func TestMigration0009SchemaRewrite(t *testing.T) {
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
 }
 
+func TestMigration0010SchemaRewrite(t *testing.T) {
+	raw, err := fs.ReadFile(postgresmigrations.FS, "0010_subscription_status_sub_status_sync_status_contract.up.sql")
+	require.NoError(t, err)
+
+	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
+	require.NoError(t, err)
+
+	for _, want := range []string{
+		"ALTER TABLE tenant_billing.subscriptions",
+		"UPDATE tenant_billing.subscriptions",
+		"DROP INDEX tenant_billing.subscriptions_status_idx;",
+		"ON tenant_billing.subscriptions (merchant_id, sync_status, updated_at)",
+		"CREATE OR REPLACE FUNCTION tenant_billing.subscription_is_live_engine(",
+		"ALTER TABLE tenant_billing.subscription_changes",
+		"ALTER TABLE tenant_billing.subscription_changes DISABLE TRIGGER immutable_subscription_changes;",
+		"UPDATE tenant_billing.subscription_changes",
+		"ALTER TABLE tenant_billing.subscription_changes ENABLE TRIGGER immutable_subscription_changes;",
+		"DROP INDEX tenant_billing.subscription_changes_unverified_status_idx;",
+		"DROP INDEX tenant_billing.subscription_changes_customer_cancel_idx;",
+	} {
+		require.Contains(t, relocated, want)
+	}
+
+	stripped := stripSQLCommentsAndStrings(relocated)
+	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+}
+
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))
@@ -593,13 +620,13 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT subscription_live_engine FROM billing.subscription_items WHERE merchant_id = $1 AND id = $2`, merchantID, itemID).Scan(&liveFlag))
 	require.True(t, liveFlag)
 
-	// Canceling the subscription flips subscription_live_engine to false through the sync trigger.
-	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'canceled', cancel_type = 'user', canceled_at = now(), ended_at = now() WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	// Ending the subscription flips subscription_live_engine to false through the sync trigger.
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', sub_status = 'user_cancel', cancel_type = 'user', canceled_at = now(), ended_at = now() WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT subscription_live_engine FROM billing.subscription_items WHERE merchant_id = $1 AND id = $2`, merchantID, itemID).Scan(&liveFlag))
 	require.False(t, liveFlag)
 
-	// Direct UPDATE trying to spoof subscription_live_engine = true on a canceled subscription
+	// Direct UPDATE trying to spoof subscription_live_engine = true on an ended subscription
 	// does NOT short-circuit (pg_trigger_depth() = 1) and is corrected back to false.
 	_, err = pool.Exec(ctx, `UPDATE billing.subscription_items SET subscription_live_engine = true WHERE merchant_id = $1 AND id = $2`, merchantID, itemID)
 	require.NoError(t, err)
@@ -684,4 +711,16 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 		merchantID, pspID,
 	).Scan(&cat))
 	require.Equal(t, "charge", cat)
+
+	// Migration 0010 constraints: reject retired status values and mismatched sub_status.
+	for _, badStatus := range []string{"pending", "awaiting_method", "unverified", "canceled"} {
+		_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = $3 WHERE merchant_id = $1 AND id = $2`, merchantID, subID, badStatus)
+		require.Error(t, err)
+		require.True(t, errors.As(err, &pgErr))
+		require.Equal(t, "23514", pgErr.Code)
+	}
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'active', sub_status = 'retrying', cancel_type = NULL, canceled_at = NULL, ended_at = NULL WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
 }

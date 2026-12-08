@@ -389,7 +389,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 			if err != nil {
 				return settledCount, hadDeferred, err
 			}
-			if sub.Status != models.StatusUnverified || sub.CurrentPeriodEndsAt != nil || sub.ProviderReadAt == nil {
+			if !sub.IsUnverified() || sub.CurrentPeriodEndsAt != nil || sub.ProviderReadAt == nil {
 				continue
 			}
 			hadDeferred = true

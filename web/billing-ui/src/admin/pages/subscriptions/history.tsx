@@ -24,7 +24,16 @@ import {
   formatDay,
   formatNativeAmount,
 } from "#orba/lib/format"
-import type { SubscriptionHistoryEntry } from "#orck/wire"
+import type {
+  SubscriptionHistoryEntry,
+  SubscriptionHistoryTransition,
+} from "#orck/wire"
+
+import {
+  primaryStatusLabel,
+  subStatusLabel,
+  syncStatusLabel,
+} from "./status"
 
 const firstOutcome: Record<string, string> = {
   approved: "Paid",
@@ -149,6 +158,37 @@ export function SubscriptionRenewals({
   )
 }
 
+function transitionState(
+  status: SubscriptionHistoryTransition["to_status"],
+  subStatus: SubscriptionHistoryTransition["to_sub_status"],
+  text: (m: string) => string
+): string {
+  const primary = text(primaryStatusLabel(status))
+  const detail = subStatus ? subStatusLabel(subStatus) : null
+  return detail ? `${primary} · ${text(detail)}` : primary
+}
+
+function transitionSyncDetail(
+  t: SubscriptionHistoryTransition,
+  text: (m: string) => string
+): string | null {
+  if (
+    t.from_sync_status &&
+    t.to_sync_status &&
+    t.from_sync_status !== t.to_sync_status
+  ) {
+    return `${text("Sync")}: ${text(syncStatusLabel(t.from_sync_status))} → ${text(syncStatusLabel(t.to_sync_status))}`
+  }
+  if (
+    !t.from_sync_status &&
+    t.to_sync_status &&
+    t.to_sync_status !== "verified"
+  ) {
+    return `${text("Sync")}: ${text(syncStatusLabel(t.to_sync_status))}`
+  }
+  return null
+}
+
 // historyLine says in words what one recorded fact was.
 function historyLine(
   e: SubscriptionHistoryEntry,
@@ -156,13 +196,14 @@ function historyLine(
 ): { what: string; detail: string } {
   if (e.transition) {
     const t = e.transition
-    const to = text(statusLabel(t.to_status))
+    const to = transitionState(t.to_status, t.to_sub_status, text)
     return {
       what: t.from_status
-        ? `${text(statusLabel(t.from_status))} → ${to}`
+        ? `${transitionState(t.from_status, t.from_sub_status, text)} → ${to}`
         : `${text("Recorded as")} ${to}`,
       detail: [
-        t.cancel_type && text(statusLabel(t.cancel_type)),
+        transitionSyncDetail(t, text),
+        !t.to_sub_status && t.cancel_type && text(statusLabel(t.cancel_type)),
         t.to_period_end && `${text("paid through")} ${formatDay(t.to_period_end)}`,
       ]
         .filter(Boolean)

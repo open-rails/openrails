@@ -63,7 +63,7 @@ func TestBootstrapReadPagesSubscriptionRosterAndSkipsPerSubGets(t *testing.T) {
 		id := uuid.New()
 		liveIDs = append(liveIDs, id)
 		vaultBySub[id] = vault
-		subs = append(subs, &models.Subscription{ID: id, RailSubscriptionID: sched, Status: models.StatusUnverified, PriceID: priceID})
+		subs = append(subs, &models.Subscription{ID: id, RailSubscriptionID: sched, Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified, PriceID: priceID})
 	}
 
 	// 50 already-canceled subscriptions with known price, start date, and vault:
@@ -79,7 +79,7 @@ func TestBootstrapReadPagesSubscriptionRosterAndSkipsPerSubGets(t *testing.T) {
 		canceledKnownIDs = append(canceledKnownIDs, id)
 		vaultBySub[id] = vault
 		startedAt := start
-		subs = append(subs, &models.Subscription{ID: id, RailSubscriptionID: sched, Status: models.StatusCanceled, PriceID: priceID, StartedAt: &startedAt})
+		subs = append(subs, &models.Subscription{ID: id, RailSubscriptionID: sched, Status: models.StatusEnded, PriceID: priceID, StartedAt: &startedAt})
 	}
 
 	// 1 locally-canceled schedule missing StartedAt: must still probe by id to
@@ -89,7 +89,7 @@ func TestBootstrapReadPagesSubscriptionRosterAndSkipsPerSubGets(t *testing.T) {
 	gateway.DeleteSchedule(undatedSched)
 	undatedSubID := uuid.New()
 	vaultBySub[undatedSubID] = undatedVault
-	subs = append(subs, &models.Subscription{ID: undatedSubID, RailSubscriptionID: undatedSched, Status: models.StatusCanceled, PriceID: priceID, StartedAt: nil})
+	subs = append(subs, &models.Subscription{ID: undatedSubID, RailSubscriptionID: undatedSched, Status: models.StatusEnded, PriceID: priceID, StartedAt: nil})
 
 	// 1 locally-unverified schedule deleted on NMI (tombstone): must probe by id.
 	goneVault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
@@ -97,12 +97,12 @@ func TestBootstrapReadPagesSubscriptionRosterAndSkipsPerSubGets(t *testing.T) {
 	gateway.DeleteSchedule(goneSched)
 	goneSubID := uuid.New()
 	vaultBySub[goneSubID] = goneVault
-	subs = append(subs, &models.Subscription{ID: goneSubID, RailSubscriptionID: goneSched, Status: models.StatusUnverified, PriceID: priceID})
+	subs = append(subs, &models.Subscription{ID: goneSubID, RailSubscriptionID: goneSched, Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified, PriceID: priceID})
 
 	// 1 locally-unverified schedule forgotten on NMI (E_NOT_FOUND): must probe by id -> Unheld.
 	unheldSubID := uuid.New()
 	vaultBySub[unheldSubID] = goneVault
-	subs = append(subs, &models.Subscription{ID: unheldSubID, RailSubscriptionID: "never-existed-sched", Status: models.StatusUnverified, PriceID: priceID})
+	subs = append(subs, &models.Subscription{ID: unheldSubID, RailSubscriptionID: "never-existed-sched", Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified, PriceID: priceID})
 
 	// 1 locally-canceled schedule with PriceID == uuid.Nil: must probe by id to recover PlanID.
 	unpricedVault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
@@ -110,7 +110,7 @@ func TestBootstrapReadPagesSubscriptionRosterAndSkipsPerSubGets(t *testing.T) {
 	gateway.DeleteSchedule(unpricedSched)
 	unpricedSubID := uuid.New()
 	vaultBySub[unpricedSubID] = unpricedVault
-	subs = append(subs, &models.Subscription{ID: unpricedSubID, RailSubscriptionID: unpricedSched, Status: models.StatusCanceled, PriceID: uuid.Nil})
+	subs = append(subs, &models.Subscription{ID: unpricedSubID, RailSubscriptionID: unpricedSched, Status: models.StatusEnded, PriceID: uuid.Nil})
 
 	client := newMockNMIClient(t, gateway)
 	rosters := &vaultRosters{}
@@ -188,7 +188,7 @@ func TestBootstrapReadFallsBackWhenRosterEmptyOrNonBootstrap(t *testing.T) {
 			gateway.DeleteSchedule(sched)
 			id := uuid.New()
 			vaultBySub[id] = vault
-			subs = append(subs, &models.Subscription{ID: id, RailSubscriptionID: sched, Status: models.StatusCanceled, PriceID: priceID})
+			subs = append(subs, &models.Subscription{ID: id, RailSubscriptionID: sched, Status: models.StatusEnded, PriceID: priceID})
 		}
 		client := newMockNMIClient(t, gateway)
 		reader := NewPSPReader(client, nil, &vaultRosters{}, uuid.New(), uuid.New(), true, func() time.Time { return now }).(*nmiPSPReader)
@@ -634,8 +634,8 @@ func TestPSPReaderRosterFailureCachesErrorAndMarksProviderUnread(t *testing.T) {
 		client := newMockNMIClient(t, gateway)
 		reader := NewPSPReader(client, nil, &vaultRosters{}, uuid.New(), uuid.New(), true, func() time.Time { return now }).(*nmiPSPReader)
 
-		batch1 := []*models.Subscription{{ID: uuid.New(), RailSubscriptionID: "sched-1", Status: models.StatusUnverified}}
-		batch2 := []*models.Subscription{{ID: uuid.New(), RailSubscriptionID: "sched-2", Status: models.StatusUnverified}}
+		batch1 := []*models.Subscription{{ID: uuid.New(), RailSubscriptionID: "sched-1", Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified}}
+		batch2 := []*models.Subscription{{ID: uuid.New(), RailSubscriptionID: "sched-2", Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified}}
 
 		res1 := reader.Read(t.Context(), batch1, now)
 		require.ErrorIs(t, res1[batch1[0].ID].Err, reconcile.ErrProviderUnread)
@@ -802,7 +802,7 @@ func TestStreamBootstrapPagesIncrementallyAndSkipsBulkCustomers(t *testing.T) {
 		})
 		gateway.AddScheduleSale(sched, start)
 		id := uuid.New()
-		subsByKey[sched] = &models.Subscription{ID: id, RailSubscriptionID: sched, Status: models.StatusUnverified, PriceID: priceID}
+		subsByKey[sched] = &models.Subscription{ID: id, RailSubscriptionID: sched, Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified, PriceID: priceID}
 		vaultBySub[id] = vault
 	}
 
@@ -912,7 +912,7 @@ func TestStreamBootstrapNonDeferredAndPausedSchedule(t *testing.T) {
 		gateway.AddScheduleSale(sched, start)
 
 		mid, psp, subID := uuid.New(), uuid.New(), uuid.New()
-		sub := &models.Subscription{ID: subID, MerchantID: mid, PspID: psp, RailSubscriptionID: sched, Status: models.StatusUnverified}
+		sub := &models.Subscription{ID: subID, MerchantID: mid, PspID: psp, RailSubscriptionID: sched, Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified}
 		rosters := &vaultRosters{}
 		client := newMockNMIClient(t, gateway)
 		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
@@ -947,8 +947,8 @@ func TestStreamBootstrapNonDeferredAndPausedSchedule(t *testing.T) {
 		pausedSched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: nextBill, Paused: true})
 
 		mid, psp := uuid.New(), uuid.New()
-		activeSub := &models.Subscription{ID: uuid.New(), MerchantID: mid, PspID: psp, RailSubscriptionID: activeSched, Status: models.StatusUnverified}
-		pausedSub := &models.Subscription{ID: uuid.New(), MerchantID: mid, PspID: psp, RailSubscriptionID: pausedSched, Status: models.StatusUnverified}
+		activeSub := &models.Subscription{ID: uuid.New(), MerchantID: mid, PspID: psp, RailSubscriptionID: activeSched, Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified}
+		pausedSub := &models.Subscription{ID: uuid.New(), MerchantID: mid, PspID: psp, RailSubscriptionID: pausedSched, Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified}
 		rosters := &vaultRosters{}
 		client := newMockNMIClient(t, gateway)
 		reader := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
@@ -1125,7 +1125,7 @@ func TestStreamBootstrapNeverCachesPartialRosterOnErrors(t *testing.T) {
 		require.False(t, cached, "truncated stream must never cache partial roster")
 
 		// Phase 2 fallback via Read must probe by id without re-hitting /v5/subscriptions.
-		sub := &models.Subscription{ID: uuid.New(), RailSubscriptionID: keys[len(keys)-1], Status: models.StatusUnverified}
+		sub := &models.Subscription{ID: uuid.New(), RailSubscriptionID: keys[len(keys)-1], Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified}
 		got := reader.Read(t.Context(), []*models.Subscription{sub}, now)
 		require.NoError(t, got[sub.ID].Err)
 		require.Equal(t, reconcile.SubscriptionStatusActive, got[sub.ID].Terms.Status)
@@ -1167,9 +1167,9 @@ func TestReadCardsSkipsCompleteCanceledAndStreamCardsBehavior(t *testing.T) {
 		vLiveComplete := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4444"})
 
 		pmID1, pmID2, pmID3 := uuid.New(), uuid.New(), uuid.New()
-		subCanceledComplete := &models.Subscription{ID: uuid.New(), Status: models.StatusCanceled, PaymentMethodID: &pmID1}
-		subCanceledIncomplete := &models.Subscription{ID: uuid.New(), Status: models.StatusCanceled, PaymentMethodID: &pmID2}
-		subCanceledUnlinked := &models.Subscription{ID: uuid.New(), Status: models.StatusCanceled, PaymentMethodID: nil}
+		subCanceledComplete := &models.Subscription{ID: uuid.New(), Status: models.StatusEnded, PaymentMethodID: &pmID1}
+		subCanceledIncomplete := &models.Subscription{ID: uuid.New(), Status: models.StatusEnded, PaymentMethodID: &pmID2}
+		subCanceledUnlinked := &models.Subscription{ID: uuid.New(), Status: models.StatusEnded, PaymentMethodID: nil}
 		subLiveComplete := &models.Subscription{ID: uuid.New(), Status: models.StatusActive, PaymentMethodID: &pmID3}
 
 		methodsBySub := map[uuid.UUID][]gen.BillingPaymentMethod{
@@ -1263,8 +1263,8 @@ func TestReadCardsSkipsCompleteCanceledAndStreamCardsBehavior(t *testing.T) {
 			},
 		}
 
-		r1 := &nmiRead{sub: &models.Subscription{ID: uuid.New(), Status: models.StatusUnverified}, vault: vCached, out: &reconcile.PSPRead{}}
-		r2 := &nmiRead{sub: &models.Subscription{ID: uuid.New(), Status: models.StatusUnverified}, vault: vFetch, out: &reconcile.PSPRead{}}
+		r1 := &nmiRead{sub: &models.Subscription{ID: uuid.New(), Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified}, vault: vCached, out: &reconcile.PSPRead{}}
+		r2 := &nmiRead{sub: &models.Subscription{ID: uuid.New(), Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified}, vault: vFetch, out: &reconcile.PSPRead{}}
 		var counts nmiReadCounts
 		reader.readCards(t.Context(), []*nmiRead{r1, r2}, &counts)
 		require.NoError(t, r1.out.Err)
@@ -1280,7 +1280,7 @@ func TestReadCardsSkipsCompleteCanceledAndStreamCardsBehavior(t *testing.T) {
 		gateway.TooManyRequests(func(r *http.Request) bool {
 			return strings.HasSuffix(r.URL.Path, "/customers/"+vRateLimited)
 		}, 1, 10*time.Minute)
-		r3 := &nmiRead{sub: &models.Subscription{ID: uuid.New(), Status: models.StatusUnverified}, vault: vRateLimited, out: &reconcile.PSPRead{}}
+		r3 := &nmiRead{sub: &models.Subscription{ID: uuid.New(), Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified}, vault: vRateLimited, out: &reconcile.PSPRead{}}
 		reader.readCards(t.Context(), []*nmiRead{r3}, &counts)
 		require.Error(t, r3.out.Err)
 		_, isBackoff := reconcile.BackoffUntil(r3.out.Err)
@@ -1314,16 +1314,16 @@ func TestReadRecordsParallelGetSubscriptionPreservesOrderCountsAndAbort(t *testi
 				gateway.DeleteSchedule(sched)
 			}
 			reads = append(reads, &nmiRead{
-				sub:   &models.Subscription{ID: uuid.New(), RailSubscriptionID: sched, Status: models.StatusUnverified},
+				sub:   &models.Subscription{ID: uuid.New(), RailSubscriptionID: sched, Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified},
 				vault: vault,
 				out:   &reconcile.PSPRead{},
 			})
 			wantHeldOrder = append(wantHeldOrder, sched)
 		}
 		// Mix in E_RESOURCE_NOT_FOUND (nmimock default), legacy E_NOT_FOUND, and E_ROUTE_NOT_FOUND.
-		missingLive := &nmiRead{sub: &models.Subscription{ID: uuid.New(), RailSubscriptionID: "missing-resource", Status: models.StatusUnverified}, out: &reconcile.PSPRead{}}
-		missingLegacy := &nmiRead{sub: &models.Subscription{ID: uuid.New(), RailSubscriptionID: "missing-legacy", Status: models.StatusUnverified}, out: &reconcile.PSPRead{}}
-		badRoute := &nmiRead{sub: &models.Subscription{ID: uuid.New(), RailSubscriptionID: "bad-route", Status: models.StatusUnverified}, out: &reconcile.PSPRead{}}
+		missingLive := &nmiRead{sub: &models.Subscription{ID: uuid.New(), RailSubscriptionID: "missing-resource", Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified}, out: &reconcile.PSPRead{}}
+		missingLegacy := &nmiRead{sub: &models.Subscription{ID: uuid.New(), RailSubscriptionID: "missing-legacy", Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified}, out: &reconcile.PSPRead{}}
+		badRoute := &nmiRead{sub: &models.Subscription{ID: uuid.New(), RailSubscriptionID: "bad-route", Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified}, out: &reconcile.PSPRead{}}
 		reads = append(reads, missingLive, missingLegacy, badRoute)
 
 		var inFlight, peakInFlight atomic.Int32
@@ -1649,8 +1649,8 @@ func TestVerifyReadsV5ForUnacceptedSchedulePreservingPausedAndTerms(t *testing.T
 	gateway.AddScheduleSale(acceptedSched, start)
 
 	priceID := uuid.New()
-	pausedSub := &models.Subscription{ID: uuid.New(), PriceID: priceID, RailSubscriptionID: pausedSched, Status: models.StatusUnverified, CollectionPolicy: models.CollectionPolicyNMISchedule}
-	unacceptedSub := &models.Subscription{ID: uuid.New(), PriceID: priceID, RailSubscriptionID: unacceptedSched, Status: models.StatusUnverified, CollectionPolicy: models.CollectionPolicyNMISchedule}
+	pausedSub := &models.Subscription{ID: uuid.New(), PriceID: priceID, RailSubscriptionID: pausedSched, Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified, CollectionPolicy: models.CollectionPolicyNMISchedule}
+	unacceptedSub := &models.Subscription{ID: uuid.New(), PriceID: priceID, RailSubscriptionID: unacceptedSched, Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified, CollectionPolicy: models.CollectionPolicyNMISchedule}
 	acceptedSub := &models.Subscription{
 		ID: uuid.New(), PriceID: priceID, RailSubscriptionID: acceptedSched, Status: models.StatusActive, CollectionPolicy: models.CollectionPolicyNMISchedule,
 		ProviderTerms: &models.ProviderTerms{Source: "nmi_subscription:" + acceptedSched, PriceID: priceID, Amount: 23_000_000, Currency: "USD", Hours: 720},

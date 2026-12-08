@@ -77,7 +77,7 @@ func HeldBy(line Line, holders []gen.ListOwnershipHoldersRow, paying bool) *bill
 					continue
 				}
 				hint := "change"
-				if h.Status == string(models.StatusCanceled) {
+				if h.Status == string(models.StatusEnded) {
 					hint = "resume"
 				}
 				return held(billing.SubscriptionID(h.HolderID).String(), &hint, "The customer already has this subscription.")

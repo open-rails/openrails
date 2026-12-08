@@ -106,7 +106,7 @@ func stillBillingCandidateFromCanceled(r gen.ConStillBillingCanceledSchedulesRow
 		PspID:              r.PspID,
 		Rail:               r.Rail,
 		RailSubscriptionID: strings.TrimSpace(models.DerefStr(r.RailSubscriptionID)),
-		Status:             string(models.StatusCanceled),
+		Status:             string(models.StatusEnded),
 		CancelType:         models.DerefStr(r.CancelType),
 		IsCanceled:         true,
 		StartedAt:          r.StartedAt.UTC(),

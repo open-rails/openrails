@@ -112,7 +112,7 @@ func CancelSubscription(r *httprequest.Request) {
 		next = &billing.NextAction{Type: "solana_sign_transactions", Transactions: []string{prepared.Transaction}}
 	}
 	// A revoke asked after the cancel needs no second cancel.
-	if !req.RevokeOnChain || (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) {
+	if !req.RevokeOnChain || (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) {
 		svc, ok := billingService(r)
 		if !ok {
 			return
@@ -187,7 +187,7 @@ func resume(r *httprequest.Request, sub *models.Subscription, origin intents.Ori
 	now := r.Clock.Now()
 	if !subscriptions.Resumable(sub, now) {
 		switch {
-		case sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd:
+		case sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd:
 			r.ErrorCode(billing.CodeInvalidParam, "subscription is not canceled")
 		case sub.CancelFinal():
 			r.ErrorCode(billing.CodeInvalidParam, subscriptions.ErrNotResumable.Error())

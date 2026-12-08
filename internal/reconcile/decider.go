@@ -320,7 +320,7 @@ func Decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 func awaitAdvisedCard(sub SubscriptionState, d Decision, now time.Time) Decision {
 	if sub.CardAdvice == "" || sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.PeriodEnd == nil ||
 		now.Before(sub.PeriodEnd.Add(NMIRebillDeadline)) ||
-		sub.Status != string(models.StatusActive) && sub.Status != string(models.StatusUnverified) {
+		sub.Status != string(models.StatusActive) {
 		return d
 	}
 	switch {
@@ -335,7 +335,7 @@ func decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 		dunningWindow = DefaultDunningWindow
 	}
 	switch sub.Status {
-	case string(models.StatusActive), string(models.StatusPastDue), string(models.StatusAwaitingMethod), string(models.StatusUnverified):
+	case string(models.StatusActive), string(models.StatusPastDue):
 	default:
 		return Decision{Kind: TransitionNone, Reason: "terminal_or_pending_status"}
 	}

@@ -123,7 +123,7 @@ func (s *SubscriptionLifecycleService) moveEngineMethod(ctx context.Context, d *
 		return nil, pgx.ErrNoRows
 	}
 	resumable := Resumable(sub, s.now())
-	if sub.CollectionPolicy != models.CollectionPolicyEngine || (sub.Rail != models.RailNMI && sub.Rail != models.RailStripe) || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod && !resumable) {
+	if sub.CollectionPolicy != models.CollectionPolicyEngine || (sub.Rail != models.RailNMI && sub.Rail != models.RailStripe) || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && !resumable) {
 		return nil, apperr.Conflictf("subscription cannot select an engine payment method")
 	}
 	if err := RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
@@ -353,7 +353,7 @@ func (s *SubscriptionLifecycleService) verifyRecurring(ctx context.Context, veri
 // selection preserves its existing state and retry schedule.
 func (s *SubscriptionLifecycleService) moveRecurring(ctx context.Context, d *db.DB, sub *models.Subscription, methodID uuid.UUID, lineage *charge.Mandate, now time.Time, resumeDunning bool) error {
 	paidEnrollment := false
-	if resumeDunning && sub.Status == models.StatusAwaitingMethod && sub.CurrentPeriodEndsAt.After(now) {
+	if resumeDunning && sub.IsAwaitingMethod() && sub.CurrentPeriodEndsAt.After(now) {
 		history, err := d.Gen(ctx).HasSubscriptionMandate(ctx, gen.HasSubscriptionMandateParams{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, SubscriptionID: sub.ID})
 		if err != nil {
 			return err
@@ -376,7 +376,7 @@ func (s *SubscriptionLifecycleService) moveRecurring(ctx context.Context, d *db.
 		if err := s.EnsureRenewalGrace(ctx, d, sub); err != nil {
 			return err
 		}
-	} else if resumeDunning && (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod) {
+	} else if resumeDunning && (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue) {
 		if err := ReplaceMethod(ctx, d, sub, now); err != nil {
 			return err
 		}

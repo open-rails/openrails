@@ -42,7 +42,7 @@ WITH recent_charges AS (
       AND p.occurred_at >= $5::timestamptz
       AND ($6::uuid IS NULL OR p.customer_id = $6::uuid)
       AND s.deleted_at IS NULL
-      AND s.status = 'canceled'
+      AND s.status = 'ended'
       AND (s.cancel_type IS NULL OR s.cancel_type IN ('unknown', 'expired', 'failed_payment'))
       AND COALESCE(s.ended_at, s.canceled_at) IS NOT NULL
       AND p.occurred_at > COALESCE(s.ended_at, s.canceled_at)
@@ -308,7 +308,7 @@ SELECT EXISTS (
       AND s.customer_id = $2::uuid
       AND s.id <> $3::uuid
       AND s.deleted_at IS NULL
-      AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+      AND s.status IN ('active', 'past_due')
       AND (
           s.product_id = $4::uuid
           OR ($5::text IS NOT NULL AND s.tier_group = $5::text)
@@ -430,7 +430,7 @@ LEFT JOIN LATERAL (
 WHERE s.merchant_id = $2::uuid
   AND s.customer_id = ANY($3::uuid[])
   AND s.deleted_at IS NULL
-  AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND s.status IN ('active', 'past_due')
 ORDER BY s.customer_id, COALESCE(s.started_at, s.created_at), s.id
 `
 
@@ -545,7 +545,7 @@ WHERE m.status = 'active'
             AND p.refunded_payment_id IS NULL
             AND p.occurred_at >= $2::timestamptz
             AND s.deleted_at IS NULL
-            AND s.status = 'canceled'
+            AND s.status = 'ended'
             AND (s.cancel_type IS NULL OR s.cancel_type IN ('unknown', 'expired', 'failed_payment'))
             AND COALESCE(s.ended_at, s.canceled_at) IS NOT NULL
             AND p.occurred_at > COALESCE(s.ended_at, s.canceled_at)

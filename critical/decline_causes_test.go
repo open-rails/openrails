@@ -157,7 +157,7 @@ func TestDeclineCauses(t *testing.T) {
 				require.Equal(t, tc.action, rebill.Action)
 				require.Equal(t, tc.code, rebill.ResponseCode)
 				if tc.reason == billing.DeclineBlockedByPSP {
-					waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+					waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 					require.NotNil(t, waiting.Dunning)
 					require.True(t, waiting.Dunning.WaitingForNewCard, "a block never cancels the subscription")
 				}
@@ -186,11 +186,11 @@ func TestDeclineCauses(t *testing.T) {
 				rebill := awaitAttempt(t, a, sub.ID, "rebill")
 				require.Equal(t, tc.reason, rebill.Reason)
 				require.Equal(t, tc.action, rebill.Action)
-				state := "past_due"
 				if tc.action == "fix_payment_method" {
-					state = "awaiting_method"
+					subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
+				} else {
+					subscriptionState(t, a, sub.ID, "past_due")
 				}
-				subscriptionState(t, a, sub.ID, state)
 			})
 		}
 		t.Run("nmi-461-the-merchants-account-takes-no-such-brand", func(t *testing.T) {
@@ -204,7 +204,7 @@ func TestDeclineCauses(t *testing.T) {
 			rebill := awaitAttempt(t, a, sub.ID, "rebill")
 			require.Equal(t, billing.DeclineBrandNotAccepted, rebill.Reason)
 			require.Equal(t, "fix_payment_method", rebill.Action)
-			subscriptionState(t, a, sub.ID, "awaiting_method")
+			subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		})
 	})
 	t.Run("OR-J45-S05/mastercard-retry-after-advice-delays-dunning-even-past-the-window", func(t *testing.T) {
@@ -353,7 +353,7 @@ func TestDeclineCauses(t *testing.T) {
 		// as the issuer deferred.
 		a.clock.advanceTo(dunned.Dunning.NextRetryAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "canceled")
+		subscriptionState(t, a, sub.ID, "ended")
 		reason := cancelReason(t, a.world, a.alpha.MerchantID().UUID(), sub.ID.UUID())
 		require.NotEmpty(t, reason, "the system's reason is on the cancel decision")
 		require.NotEqual(t, "issuer_deferred", reason)
@@ -380,7 +380,7 @@ func TestDeclineCauses(t *testing.T) {
 				rebill := awaitAttempt(t, a, sub.ID, "rebill")
 				require.Equal(t, tc.reason, rebill.Reason)
 				require.Equal(t, "fix_payment_method", rebill.Action)
-				waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+				waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 				require.NotNil(t, waiting.Dunning)
 				require.True(t, waiting.Dunning.WaitingForNewCard)
 			})
@@ -598,7 +598,7 @@ func TestNMIDeclineCauses(t *testing.T) {
 			require.Equal(t, billing.DeclinePickupCard, rebill.Reason)
 			require.Equal(t, "fix_payment_method", rebill.Action)
 			require.Equal(t, "04", rebill.IssuerCode)
-			waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+			waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 			require.NotNil(t, waiting.Dunning)
 			require.True(t, waiting.Dunning.WaitingForNewCard)
 		})
@@ -660,7 +660,7 @@ func TestNMIDeclineCauses(t *testing.T) {
 					require.NotNil(t, retried.Dunning.NextRetryAt, "the schedule goes on")
 					return
 				}
-				waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+				waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 				require.NotNil(t, waiting.Dunning)
 				require.True(t, waiting.Dunning.WaitingForNewCard)
 				require.Nil(t, waiting.Dunning.NextRetryAt, "no retry is scheduled on the card")
@@ -683,7 +683,7 @@ func TestNMIDeclineCauses(t *testing.T) {
 		require.Equal(t, "fix_payment_method", rebill.Action)
 		require.Equal(t, "200", rebill.ResponseCode, "NMI's own code is kept")
 		require.Equal(t, "05", rebill.IssuerCode)
-		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+		waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		require.NotNil(t, waiting.Dunning)
 		require.True(t, waiting.Dunning.WaitingForNewCard)
 		require.Nil(t, waiting.Dunning.NextRetryAt, "no retry is scheduled on the card")
@@ -693,7 +693,7 @@ func TestNMIDeclineCauses(t *testing.T) {
 		require.Contains(t, string(raw), `"code":"payment_not_retryable"`)
 		a.clock.Advance(2 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "awaiting_method")
+		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		require.Len(t, p.charges(), sales, "neither dunning nor the customer charges the card")
 	})
 	t.Run("OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text", func(t *testing.T) {
@@ -713,7 +713,7 @@ func TestNMIDeclineCauses(t *testing.T) {
 			a, _, sub, _, rebill := scheduleDecline(t, "Pick up card - L")
 			require.Equal(t, billing.DeclineLostCard, rebill.Reason)
 			require.Equal(t, "fix_payment_method", rebill.Action)
-			waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+			waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 			require.NotNil(t, waiting.Dunning)
 			require.Nil(t, waiting.Dunning.NextRetryAt)
 		})
@@ -724,7 +724,7 @@ func TestNMIDeclineCauses(t *testing.T) {
 			require.Equal(t, billing.DeclineCauseFraud, rebill.DeclineCause)
 			eventually(t, func() bool {
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-				return err == nil && (current.Status == billing.SubscriptionCanceled || current.Status == billing.SubscriptionUnverified)
+				return err == nil && (current.Status == billing.SubscriptionEnded || current.SyncStatus != billing.SyncStatusVerified)
 			}, 20*time.Second, 20*time.Millisecond, "a stolen card ends dunning, or holds it for the merchant's arming")
 			sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
 			a.clock.Advance(2 * 24 * time.Hour)
@@ -738,7 +738,7 @@ func TestNMIDeclineCauses(t *testing.T) {
 			require.Equal(t, "200", rebill.ResponseCode, "NMI's own code is kept")
 			eventually(t, func() bool {
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-				return err == nil && (current.Status == billing.SubscriptionCanceled || current.Status == billing.SubscriptionUnverified)
+				return err == nil && (current.Status == billing.SubscriptionEnded || current.SyncStatus != billing.SyncStatusVerified)
 			}, 20*time.Second, 20*time.Millisecond)
 			sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
 			a.clock.Advance(2 * 24 * time.Hour)
@@ -768,7 +768,7 @@ func TestNMIDeclineCauses(t *testing.T) {
 			require.Equal(t, billing.DeclineTransactionNotAllowed, retry.Reason)
 			require.Equal(t, "fix_payment_method", retry.Action)
 			require.Equal(t, "200", retry.ResponseCode)
-			waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+			waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 			require.NotNil(t, waiting.Dunning)
 			require.Nil(t, waiting.Dunning.NextRetryAt, "no retry is scheduled on the card")
 		})
@@ -780,7 +780,7 @@ func TestNMIDeclineCauses(t *testing.T) {
 			require.Equal(t, billing.DeclineTransactionNotAllowed, rebill.Reason)
 			require.Equal(t, "fix_payment_method", rebill.Action)
 			require.Equal(t, "200", rebill.ResponseCode)
-			waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+			waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 			require.NotNil(t, waiting.Dunning)
 			require.True(t, waiting.Dunning.WaitingForNewCard)
 		})
@@ -807,7 +807,7 @@ func awaitDeferredToRenewal(t *testing.T, a *authorityWorld, fleet *river.Client
 	require.Len(t, page.Items, retries, "nothing is charged while the issuer defers")
 	a.clock.advanceTo(renewal.Add(time.Minute))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	subscriptionState(t, a, id, "canceled")
+	subscriptionState(t, a, id, "ended")
 	require.Equal(t, "issuer_deferred", cancelReason(t, a.world, a.alpha.MerchantID().UUID(), id.UUID()), "the issuer deferred: not a card that failed")
 }
 

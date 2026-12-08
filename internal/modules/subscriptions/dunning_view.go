@@ -25,7 +25,7 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 	out := map[uuid.UUID]*billing.SubscriptionDunning{}
 	var dunned []*models.Subscription
 	for _, sub := range subs {
-		if sub != nil && (sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod) {
+		if sub != nil && sub.Status == models.StatusPastDue {
 			dunned = append(dunned, sub)
 		}
 	}
@@ -98,7 +98,7 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 // schedules), on their renewal invoice; a provider runs its own retries and
 // OpenRails holds none of them.
 func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.Case, ok bool, price *models.Price) (*billing.SubscriptionDunning, error) {
-	out := &billing.SubscriptionDunning{WaitingForNewCard: sub.Status == models.StatusAwaitingMethod}
+	out := &billing.SubscriptionDunning{WaitingForNewCard: sub.IsAwaitingMethod()}
 	if price != nil && price.ID == sub.PriceID {
 		if amount, err := SeatAmount(price.Amount, sub.Quantity); err == nil {
 			currency := catalogwire.Currency(price.Currency)
@@ -115,7 +115,7 @@ func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.
 	invoice := billing.InvoiceID(c.InvoiceID)
 	out.InvoiceID, out.Attempts, out.Resumed = &invoice, c.Declines+c.TransientDeclines, c.ResumedAt != nil
 	var next time.Time
-	if sub.Status == models.StatusPastDue && c.NextAttemptAt != nil {
+	if sub.Status == models.StatusPastDue && !sub.IsAwaitingMethod() && c.NextAttemptAt != nil {
 		next = c.NextAttemptAt.UTC()
 		out.NextRetryAt = &next
 	}

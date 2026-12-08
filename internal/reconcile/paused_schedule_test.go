@@ -37,7 +37,7 @@ func TestDecidePausedScheduleNeverActivatesOrAdopts(t *testing.T) {
 		sub := SubscriptionState{
 			CycleHours:         720,
 			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusUnverified),
+			Status:             string(models.StatusActive),
 			Rail:               string(models.RailNMI),
 			RailSubscriptionID: "sub_paused",
 		}
@@ -58,7 +58,7 @@ func TestDecidePausedScheduleNeverActivatesOrAdopts(t *testing.T) {
 		sub := SubscriptionState{
 			CycleHours:         720,
 			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusUnverified),
+			Status:             string(models.StatusActive),
 			Rail:               string(models.RailNMI),
 			RailSubscriptionID: "sub_paused",
 		}
@@ -83,7 +83,7 @@ func TestDecidePausedScheduleNeverActivatesOrAdopts(t *testing.T) {
 		sub := SubscriptionState{
 			CycleHours:         720,
 			CollectionPolicy:   models.CollectionPolicyNMISchedule,
-			Status:             string(models.StatusUnverified),
+			Status:             string(models.StatusActive),
 			Rail:               string(models.RailNMI),
 			RailSubscriptionID: "sub_paused",
 			PeriodStart:        &start,

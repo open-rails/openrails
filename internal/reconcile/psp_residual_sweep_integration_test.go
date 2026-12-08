@@ -318,21 +318,24 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 				return err
 			}
 			var cancelType *string
-			if spec.status == "canceled" {
+			var subStatus *string
+			if spec.status == "ended" {
 				ct := "unknown"
 				cancelType = &ct
+				ss := "legacy_unknown"
+				subStatus = &ss
 			}
 			if _, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), txq, mid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 				var row gen.BillingSubscription
 				err := tx.QueryRow(ctx, `
 					INSERT INTO billing.subscriptions (
 						id, merchant_id, customer_id, product_id, price_id, psp_id, rail,
-						collection_policy, card_subscription, rail_subscription_id, status,
+						collection_policy, card_subscription, rail_subscription_id, status, sub_status,
 						started_at, ended_at, current_period_ends_at, cancel_type, provider_read_at, created_at, updated_at
-					) VALUES ($1,$2,$3,$4,$5,$6,'nmi','nmi_schedule',true,$7,$8,$9,$10,$11,$12,$13,$14,$14)
+					) VALUES ($1,$2,$3,$4,$5,$6,'nmi','nmi_schedule',true,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15)
 					RETURNING *`,
 					subID, mid.UUID(), custID, productID, priceID, pspID, railID,
-					spec.status, spec.startedAt, spec.endedAt, spec.currentPeriodEndsAt, cancelType, spec.providerReadAt, now.Add(-48*time.Hour),
+					spec.status, subStatus, spec.startedAt, spec.endedAt, spec.currentPeriodEndsAt, cancelType, spec.providerReadAt, now.Add(-48*time.Hour),
 				).Scan(
 					&row.ID, &row.PriceID, &row.ProductID, &row.Status, &row.Rail, &row.CollectionPolicy,
 					&row.CardSubscription, &row.RailSubscriptionID, &row.PaymentMethodID,
@@ -341,12 +344,12 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 					&row.TierGroup, &row.DeletionScheduledAt, &row.MerchantID, &row.CustomerID, &row.PspID,
 					&row.DeletedAt, &row.RowVersion, &row.AccessDurationHoursSnapshot, &row.Quantity,
 					&row.ProviderAccessDefaultSnapshot, &row.RailSubscriptionKey, &row.CheckoutSessionID,
-					&row.UnverifiedReason, &row.ProviderEndedAt, &row.ProviderReadAt, &row.TermsSource,
+					&row.ProviderEndedAt, &row.ProviderReadAt, &row.TermsSource,
 					&row.TermsPriceID, &row.TermsAmount, &row.TermsCurrency, &row.TermsCadenceHours,
 					&row.TermsCadenceMonths, &row.TermsAnchorAt, &row.TermsDueAt, &row.RailState,
 					&row.PendingFromPriceID, &row.PendingPriceID, &row.PendingQuantity,
 					&row.PendingEffectiveAt, &row.PendingAt, &row.TierChangeReceipt, &row.CalendarAnchorAt,
-					&row.CancelAtPeriodEnd,
+					&row.CancelAtPeriodEnd, &row.SubStatus, &row.SyncStatus,
 				)
 				if err != nil {
 					return nil, err
@@ -405,7 +408,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 	_, _ = createSub(subSpec{status: "active", startedAt: &started, providerReadAt: &readAt, legacyImport: true})
 
 	t.Run("guard_1_rejects_non_imported_subscription", func(t *testing.T) {
-		subID, _ := createSub(subSpec{status: "canceled", startedAt: &started, endedAt: &endedPast, legacyImport: false})
+		subID, _ := createSub(subSpec{status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: false})
 		out, err := SoftDeleteBogusImportedStub(mctx, database, baseParams(subID))
 		require.NoError(t, err)
 		require.False(t, out.SoftDeleted)
@@ -421,14 +424,14 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 		require.Equal(t, ResidualGuard2NotCanceledPastEnded, out.Guard)
 		require.False(t, isDeleted(liveID))
 
-		futureID, _ := createSub(subSpec{status: "canceled", startedAt: &started, endedAt: &endedFuture, legacyImport: true})
+		futureID, _ := createSub(subSpec{status: "ended", startedAt: &started, endedAt: &endedFuture, legacyImport: true})
 		out, err = SoftDeleteBogusImportedStub(mctx, database, baseParams(futureID))
 		require.NoError(t, err)
 		require.False(t, out.SoftDeleted)
 		require.Equal(t, ResidualGuard2NotCanceledPastEnded, out.Guard)
 		require.False(t, isDeleted(futureID))
 
-		readID, _ := createSub(subSpec{status: "canceled", startedAt: &started, endedAt: &endedPast, providerReadAt: &readAt, legacyImport: true})
+		readID, _ := createSub(subSpec{status: "ended", startedAt: &started, endedAt: &endedPast, providerReadAt: &readAt, legacyImport: true})
 		out, err = SoftDeleteBogusImportedStub(mctx, database, baseParams(readID))
 		require.NoError(t, err)
 		require.False(t, out.SoftDeleted)
@@ -436,7 +439,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 		require.False(t, isDeleted(readID))
 
 		// H2: ended_at = NULL but current_period_ends_at is in the future -> refused!
-		futurePeriodID, _ := createSub(subSpec{status: "canceled", startedAt: &started, endedAt: nil, currentPeriodEndsAt: &endedFuture, legacyImport: true})
+		futurePeriodID, _ := createSub(subSpec{status: "ended", startedAt: &started, endedAt: nil, currentPeriodEndsAt: &endedFuture, legacyImport: true})
 		out, err = SoftDeleteBogusImportedStub(mctx, database, baseParams(futurePeriodID))
 		require.NoError(t, err)
 		require.False(t, out.SoftDeleted)
@@ -445,7 +448,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 	})
 
 	t.Run("guard_3_rejects_unconfirmed_404_or_incomplete_readiness", func(t *testing.T) {
-		subID, _ := createSub(subSpec{status: "canceled", startedAt: &started, endedAt: &endedPast, legacyImport: true})
+		subID, _ := createSub(subSpec{status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true})
 
 		p := baseParams(subID)
 		p.ConfirmedNotFound = false
@@ -466,7 +469,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 
 	t.Run("guard_4_rejects_any_money_or_billing_evidence", func(t *testing.T) {
 		// 4a: Payment row exists
-		subPay, custPay := createSub(subSpec{status: "canceled", startedAt: &started, endedAt: &endedPast, legacyImport: true})
+		subPay, custPay := createSub(subSpec{status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true})
 		invID := uuid.New()
 		payID := uuid.New()
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -489,7 +492,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 		require.False(t, isDeleted(subPay))
 
 		// 4b: Invoice row referencing subscription exists
-		subInv, custInv := createSub(subSpec{status: "canceled", startedAt: &started, endedAt: &endedPast, legacyImport: true})
+		subInv, custInv := createSub(subSpec{status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true})
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx,
 				`INSERT INTO billing.invoices (id, merchant_id, customer_id, subscription_id, origin, status, currency, subtotal, total, number, payment_status, collection_method, collection_owner, period_starts_at, period_ends_at, due_at, voided_at, finalized_at)
@@ -504,7 +507,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 		require.False(t, isDeleted(subInv))
 
 		// 4c: Payment attempt referencing subscription exists
-		subAtt, custAtt := createSub(subSpec{status: "canceled", startedAt: &started, endedAt: &endedPast, legacyImport: true})
+		subAtt, custAtt := createSub(subSpec{status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true})
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx,
 				`INSERT INTO billing.payment_attempts (id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, amount, currency, attempted_at, subscription_id, step, outcome)
@@ -521,7 +524,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 
 	t.Run("guard_5_rejects_active_or_open_product_access", func(t *testing.T) {
 		// 5a: Future-ending product_access window
-		subAcc, custAcc := createSub(subSpec{status: "canceled", startedAt: &started, endedAt: &endedPast, legacyImport: true})
+		subAcc, custAcc := createSub(subSpec{status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true})
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx,
 				`INSERT INTO billing.product_access (id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, provisional)
@@ -536,7 +539,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 		require.False(t, isDeleted(subAcc))
 
 		// 5b: Open-ended (ends_at IS NULL) product_access window
-		subOpen, custOpen := createSub(subSpec{status: "canceled", startedAt: &started, endedAt: &endedPast, legacyImport: true})
+		subOpen, custOpen := createSub(subSpec{status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true})
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx,
 				`INSERT INTO billing.product_access (id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, provisional)
@@ -551,7 +554,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 		require.False(t, isDeleted(subOpen))
 
 		// 5c (M3): Active subscription_discounts row -> refused!
-		subDisc, _ := createSub(subSpec{status: "canceled", startedAt: &started, endedAt: &endedPast, legacyImport: true})
+		subDisc, _ := createSub(subSpec{status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true})
 		discID := uuid.New()
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx,
@@ -574,7 +577,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 	})
 
 	t.Run("guard_6_rejects_advisory_archived_readonly_or_disarmed_merchant", func(t *testing.T) {
-		subID, _ := createSub(subSpec{status: "canceled", startedAt: &started, endedAt: &endedPast, legacyImport: true})
+		subID, _ := createSub(subSpec{status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true})
 
 		// 6a: Advisory = true -> zero mutations, WouldDelete = true
 		pAdv := baseParams(subID)
@@ -631,7 +634,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 		// M1: Seed with import_records.state='awaiting_read' to verify soft-delete
 		// transitions it to 'read' so ProviderReadProgress.waiting drains cleanly!
 		subID, custID := createSub(subSpec{
-			status: "canceled", startedAt: &started, endedAt: &endedPast, legacyImport: true, importState: "awaiting_read", withMRR: true,
+			status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true, importState: "awaiting_read", withMRR: true,
 		})
 
 		// Confirm pre-delete imported mrr_log level row exists!

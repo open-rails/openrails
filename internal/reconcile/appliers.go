@@ -377,9 +377,16 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		rows, err := subscriptionlog.Write(ctx, q, tid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			var subStatus *string
+			if a.Status == models.StatusPastDue {
+				s := string(models.SubStatusRetrying)
+				subStatus = &s
+			}
 			return q.ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
 				MerchantID:         tid.UUID(),
 				Status:             string(a.Status),
+				SubStatus:          subStatus,
+				SyncStatus:         string(models.SyncStatusVerified),
 				Rail:               a.Rail,
 				RailSubscriptionID: a.RailSubscriptionID,
 				PeriodStartsAt:     a.PeriodStartsAt,

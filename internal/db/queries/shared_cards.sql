@@ -9,7 +9,7 @@ WITH live AS (
     SELECT s.customer_id, max(COALESCE(s.started_at, s.created_at)) AS started_at
     FROM billing.subscriptions s
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
-      AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+      AND s.status IN ('active', 'past_due')
     GROUP BY s.customer_id
 ), held AS (
     SELECT DISTINCT ON (k.card_key, pm.customer_id) k.card_key, pm.customer_id, l.started_at, pm.id AS payment_method_id, pm.updated_at
@@ -49,5 +49,5 @@ FROM billing.subscriptions s
 JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
 LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-  AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due')
 ORDER BY s.customer_id, COALESCE(s.started_at, s.created_at), s.id;

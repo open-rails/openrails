@@ -328,7 +328,7 @@ function CustomerSubscriptions({ customerId }: { customerId: string }) {
                   </TableCell>
                   <TableCell className="tabular-nums @max-[36rem]/page:whitespace-normal">
                     {formatDay(
-                      s.status === "canceled"
+                      s.status === "ended"
                         ? s.ended_at
                         : s.current_period_ends_at
                     )}
@@ -481,7 +481,7 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
     adminQueries.customerSubscriptions(customerId, 25, "")
   )
   const providerBilled = (subscriptions?.data ?? []).some(
-    (s) => s.collection_policy !== "engine" && s.status !== "canceled"
+    (s) => s.collection_policy !== "engine" && s.status !== "ended"
   )
   return (
     <Card>
@@ -642,7 +642,7 @@ function CustomerProductAccess({ customerId }: { customerId: string }) {
   )
   const unconfirmed = new Set(
     (subscriptions?.data ?? [])
-      .filter((s) => s.status === "unverified")
+      .filter((s) => s.sync_status !== "verified")
       .map((s) => s.id)
   )
   return (

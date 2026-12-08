@@ -11,11 +11,11 @@ WITH charges AS (
 )
 UPDATE billing.subscriptions s SET provider_read_at = sqlc.arg(read_at)::timestamptz,
     started_at = COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.ended_at, s.created_at, c.first_at)),
-    ended_at = CASE WHEN s.status = 'canceled' THEN COALESCE(s.ended_at,
+    ended_at = CASE WHEN s.status = 'ended' THEN COALESCE(s.ended_at,
         GREATEST(COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.created_at, c.first_at)), s.canceled_at, s.current_period_ends_at, c.last_at))
         ELSE s.ended_at END,
-    row_version = s.row_version + CASE WHEN s.started_at IS NULL OR s.status = 'canceled' AND s.ended_at IS NULL THEN 1 ELSE 0 END,
-    updated_at = CASE WHEN s.started_at IS NULL OR s.status = 'canceled' AND s.ended_at IS NULL
+    row_version = s.row_version + CASE WHEN s.started_at IS NULL OR s.status = 'ended' AND s.ended_at IS NULL THEN 1 ELSE 0 END,
+    updated_at = CASE WHEN s.started_at IS NULL OR s.status = 'ended' AND s.ended_at IS NULL
         THEN GREATEST(s.updated_at, sqlc.arg(read_at)::timestamptz) ELSE s.updated_at END
   FROM charges c
  WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
@@ -30,7 +30,7 @@ RETURNING s.*;
 WITH waiting AS (
     SELECT r.id, r.state FROM billing.import_records r
      WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.object_id = sqlc.arg(id)::uuid AND r.kind = 'subscription'
-       AND (r.state IN ('awaiting_read', 'awaiting_schedule', 'landed', 'unresolved') OR r.state = 'conflict' AND sqlc.arg(status)::text = 'canceled')
+       AND (r.state IN ('awaiting_read', 'awaiting_schedule', 'landed', 'unresolved') OR r.state = 'conflict' AND sqlc.arg(status)::text = 'ended')
 )
 UPDATE billing.import_records r SET state = 'read', reason = NULL, updated_at = now()
 FROM waiting
@@ -59,7 +59,7 @@ SET ended_at = GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.canceled_at,
     row_version = s.row_version + 1,
     updated_at = GREATEST(s.updated_at, sqlc.arg(now)::timestamptz)
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
-  AND s.status = 'canceled' AND s.deleted_at IS NULL
+  AND s.status = 'ended' AND s.deleted_at IS NULL
   AND s.ended_at > GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.canceled_at, sqlc.arg(ended_at)::timestamptz))
 RETURNING s.*;
 

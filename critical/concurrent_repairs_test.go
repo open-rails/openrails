@@ -229,7 +229,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		require.EqualValues(t, 15_000_000, parseUSD(t, payments.Items[0].Amount))
 		subs := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, subs, 1, "her subscription is recorded")
-		require.Equal(t, billing.SubscriptionCanceled, subs[0].Status, "as Stripe ended it")
+		require.Equal(t, billing.SubscriptionEnded, subs[0].Status, "as Stripe ended it")
 	})
 	t.Run("OR-J46-S301/an-rdr-case-and-its-refund-on-two-replicas-book-one-return-and-a-read-of-the-refund-books-none", func(t *testing.T) {
 		m := newDisputedMembership(t)

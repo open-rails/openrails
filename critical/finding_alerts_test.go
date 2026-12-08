@@ -268,7 +268,7 @@ func TestFindingAlerts(t *testing.T) {
 		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+		waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		a.clock.advanceTo(waiting.Dunning.FinalRetryAt.Add(2 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		// It waits on the merchant's destructive arming, under that cause's
@@ -284,7 +284,7 @@ func TestFindingAlerts(t *testing.T) {
 			return false
 		}, 20*time.Second, 20*time.Millisecond, "the held outcome raises its cause's incident")
 		require.Equal(t, 1, incidentNoticeJobs(t, fleet, held.ID), "the operator is told")
-		subscriptionState(t, a, sub.ID, "awaiting_method")
+		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Equal(t, 1, incidentNoticeJobs(t, fleet, held.ID), "once per case")

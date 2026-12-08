@@ -236,7 +236,7 @@ func TestMRRRisk(t *testing.T) {
 			a.clock.Advance(24 * time.Hour)
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
 		}
-		subscriptionState(t, a, sub.ID, "canceled")
+		subscriptionState(t, a, sub.ID, "ended")
 		require.Equal(t, []string{"past_due recovered [past_due]", "past_due churned [past_due]"}, riskCases(t, a.world, a.alpha, sub.ID))
 		voluntary, err := pgx.CollectExactlyOneRow(mrrDerived(t, a.world, a.alpha.MerchantID().UUID(), settledBy(t, a.world),
 			"SELECT voluntary FROM mrr_cs WHERE subscription_id = $2 AND outcome = 'churned'", sub.ID.UUID()), pgx.RowTo[bool])
@@ -253,7 +253,7 @@ func TestMRRRisk(t *testing.T) {
 		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		subscriptionState(t, a, sub.ID, "awaiting_method")
+		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		risk := mrrRiskOf(t, a.alpha, sub.ID)
 		require.NotNil(t, risk)
 		require.Equal(t, []billing.MRRRiskReason{billing.MRRRiskNeedsPaymentMethod}, risk.Reasons)
@@ -265,7 +265,7 @@ func TestMRRRisk(t *testing.T) {
 		method := saveMethod(t, a, p, a.aliceToken, "5556")
 		status, raw := a.request(t, http.MethodPut, "/v1/me/subscriptions/"+sub.ID.String()+"/payment-method", a.aliceToken, billing.SetSubscriptionPaymentMethodParams{PaymentMethodID: &method.ID})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		subscriptionState(t, a, sub.ID, "past_due")
+		subscriptionSubState(t, a, sub.ID, "past_due", "retrying")
 		risk = mrrRiskOf(t, a.alpha, sub.ID)
 		require.NotNil(t, risk)
 		require.Equal(t, []billing.MRRRiskReason{billing.MRRRiskPastDue}, risk.Reasons)
@@ -328,7 +328,7 @@ func TestMRRRisk(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status == billing.SubscriptionUnverified && current.UnverifiedReason != nil && *current.UnverifiedReason == billing.UnverifiedUnconfirmed
+			return err == nil && current.SyncStatus == billing.SyncStatusUnconfirmed
 		}, 20*time.Second, 20*time.Millisecond, "a read that cannot tell leaves it unconfirmed")
 		risk := mrrRiskOf(t, a.alpha, sub.ID)
 		require.NotNil(t, risk, "unconfirmed is at risk")
@@ -339,7 +339,7 @@ func TestMRRRisk(t *testing.T) {
 		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
+			return err == nil && current.Status == billing.SubscriptionActive && current.SyncStatus == billing.SyncStatusVerified && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the read's renewal verifies it")
 		require.Nil(t, mrrRiskOf(t, a.alpha, sub.ID))
 		require.Equal(t, []string{"unverified recovered [unverified]"}, riskCases(t, a.world, a.alpha, sub.ID))

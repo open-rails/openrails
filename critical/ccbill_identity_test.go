@@ -225,7 +225,7 @@ func TestCCBillIdentity(t *testing.T) {
 			}
 			sub := onlySubscription(t, a.alpha, alice)
 			require.Equal(t, ccbillStored, *sub.RailSubscriptionID)
-			require.NotEqual(t, billing.SubscriptionStatus("canceled"), sub.Status)
+			require.NotEqual(t, billing.SubscriptionEnded, sub.Status)
 			require.Nil(t, sub.CanceledAt)
 		})
 
@@ -244,7 +244,7 @@ func TestCCBillIdentity(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, body)
 			sub := onlySubscription(t, a.alpha, carolID)
 			require.Equal(t, "0334455667788990011", *sub.RailSubscriptionID)
-			require.Equal(t, billing.SubscriptionStatus("canceled"), sub.Status)
+			require.Equal(t, billing.SubscriptionEnded, sub.Status)
 			require.Equal(t, "chargeback", string(*sub.CancelType))
 			require.False(t, entitledTo(t, a.alpha, carolID, "ccbill:member"), "a chargeback ends access now")
 			payments := ccbillPayments(t, a.world, carolID)
@@ -350,7 +350,7 @@ func TestCCBillIdentity(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, body)
 			sub := onlySubscription(t, a.alpha, daveID)
 			require.Equal(t, "0445566778899001122", *sub.RailSubscriptionID)
-			require.Equal(t, billing.SubscriptionStatus("canceled"), sub.Status)
+			require.Equal(t, billing.SubscriptionEnded, sub.Status)
 			require.False(t, entitledTo(t, a.alpha, daveID, "ccbill:member"))
 		})
 	})
@@ -465,7 +465,7 @@ func TestCCBillIdentity(t *testing.T) {
 		sub.End = &billing.DeclaredEnd{At: due}
 		importLegacyCCBill(t, a, now)(sub, sale)
 		ended := onlySubscription(t, a.alpha, alice)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status)
+		require.Equal(t, billing.SubscriptionEnded, ended.Status)
 		require.NotNil(t, ended.CancelType)
 		require.Equal(t, "unknown", string(*ended.CancelType), "a host's book is no provider: an end it gives no reason for is unknown")
 		// CCBill renews it: the end was the source's word, and the charge revives it.
@@ -660,7 +660,7 @@ func TestCCBillIdentity(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		refreshMerchant(t, fleet, a.alpha.MerchantID().UUID())
 		ended := onlySubscription(t, a.alpha, alice)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status, "the pull lands the cancel")
+		require.Equal(t, billing.SubscriptionEnded, ended.Status, "the pull lands the cancel")
 		require.NotNil(t, ended.CancelType)
 		require.Equal(t, "unknown", string(*ended.CancelType), "a cancel CCBill dates after the paid time ran out may be its failed rebill's: no member's")
 		decided, err := ccbill.ParseDate(canceled.UTC().Format(time.DateOnly))
@@ -714,14 +714,14 @@ func TestCCBillIdentity(t *testing.T) {
 		// nothing restored.
 		cancel("0334455667788990011", due.Add(-24*time.Hour))
 		lapsed := onlySubscription(t, a.alpha, carol)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), lapsed.Status)
+		require.Equal(t, billing.SubscriptionEnded, lapsed.Status)
 		require.Equal(t, "user", string(*lapsed.CancelType))
 		next := due.Add(720 * time.Hour)
 		status, body = ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": "0334455667788990011", "transactionId": "0912233445566778803",
 			"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": next.Format(time.DateOnly),
 			"cardType": "VISA", "last4": "1111"})
 		require.Equal(t, http.StatusOK, status, body)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, a.alpha, carol).Status, "a late rebill revives no member's cancel")
+		require.Equal(t, billing.SubscriptionEnded, onlySubscription(t, a.alpha, carol).Status, "a late rebill revives no member's cancel")
 		require.False(t, entitledTo(t, a.alpha, carol, "ccbill:member"))
 		require.EqualValues(t, 10_000_000, ccbillPayments(t, a.world, carol)["912233445566778803"])
 	})
@@ -737,12 +737,12 @@ func TestCCBillIdentity(t *testing.T) {
 		status, body := ccbillNotice(t, a, "Cancellation", map[string]any{"subscriptionId": ref, "reason": "user", "source": "webAdmin", "timestamp": due.Add(-24 * time.Hour).Format(time.DateTime)})
 		require.Equal(t, http.StatusOK, status, body)
 		canceled := onlySubscription(t, a.alpha, dave)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
+		require.Equal(t, billing.SubscriptionEnded, canceled.Status)
 
 		// No paid time is left to resume: CCBill's next rebill is to restore it.
 		status, body = ccbillNotice(t, a, "UserReactivation", map[string]any{"subscriptionId": ref, "transactionId": "0912233445566778804"})
 		require.Equal(t, http.StatusOK, status, body)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, a.alpha, dave).Status)
+		require.Equal(t, billing.SubscriptionEnded, onlySubscription(t, a.alpha, dave).Status)
 		unapplied := incidentsOf(t, a.alpha, incidents.ProviderUnapplied, "ccbill_reactivation", "")
 		require.Len(t, unapplied, 1)
 		require.Contains(t, incidentItems(t, a.alpha, unapplied[0].ID), "subscription:"+canceled.ID.UUID().String())
@@ -797,18 +797,18 @@ func TestCCBillIdentity(t *testing.T) {
 		held := func(customer billing.CustomerID, why string) {
 			t.Helper()
 			sub := onlySubscription(t, a.alpha, customer)
-			require.Equal(t, billing.SubscriptionStatus("unverified"), sub.Status, why)
+			require.Equal(t, billing.SyncStatusUnverified, sub.SyncStatus, why)
 			require.Nil(t, sub.CanceledAt, why)
 			require.True(t, entitledTo(t, a.alpha, customer, "ccbill:member"), "a held cancel keeps access")
 			require.Equal(t, 1, queued(customer), "CCBill's status read is queued")
-			require.Equal(t, 1, recoveryCount(t, a.world, "subscription_changes", "subscription_id = $2 AND kind = 'status' AND to_status = 'unverified' AND decision = 'notice_disputed'", sub.ID.UUID()),
+			require.Equal(t, 1, recoveryCount(t, a.world, "subscription_changes", "subscription_id = $2 AND kind = 'status' AND to_sync_status = 'unverified' AND decision = 'notice_disputed'", sub.ID.UUID()),
 				"the held cancel is in the subscription's history, once")
 			require.Zero(t, recoveryCount(t, a.world, "actions", "subscription_id = $2", sub.ID.UUID()), "nothing is canceled at CCBill")
 		}
 		ended := func(customer billing.CustomerID, kind, reason string) billing.Subscription {
 			t.Helper()
 			sub := onlySubscription(t, a.alpha, customer)
-			require.Equal(t, billing.SubscriptionStatus("canceled"), sub.Status)
+			require.Equal(t, billing.SubscriptionEnded, sub.Status)
 			require.Equal(t, kind, string(*sub.CancelType), "the end keeps the kind the held notice stated where CCBill's read states none")
 			require.Positive(t, recoveryCount(t, a.world, "mrr_log", "subscription_id = $2 AND kind = 'cancel' AND reason = $3", sub.ID.UUID(), reason), "the notice's reason is kept")
 			require.Zero(t, recoveryCount(t, a.world, "mrr_log", "subscription_id = $2 AND kind = 'cancel' AND reason LIKE 'provider_confirmed:%'", sub.ID.UUID()), "not the read's own")
@@ -876,7 +876,9 @@ func TestCCBillIdentity(t *testing.T) {
 		// while destructive_armed=false, with zero writes to CCBill.
 		armDestructive(t, a, false)
 		read()
-		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, bob).Status, "CCBill says Bob rebills")
+		bobSub := onlySubscription(t, a.alpha, bob)
+		require.Equal(t, billing.SubscriptionActive, bobSub.Status, "CCBill says Bob rebills")
+		require.Equal(t, billing.SyncStatusVerified, bobSub.SyncStatus, "CCBill says Bob rebills")
 		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
 		require.Zero(t, queued(bob))
 		decided, err := ccbill.ParseDate(now.Add(-30 * time.Minute).UTC().Format(time.DateOnly))
@@ -1006,7 +1008,7 @@ func TestCCBillIdentity(t *testing.T) {
 				require.True(t, entitledTo(t, a.alpha, member.customer, "ccbill:member"))
 				continue
 			}
-			require.Equal(t, billing.SubscriptionStatus("canceled"), after.Status, "%s stays ended", member.kind)
+			require.Equal(t, billing.SubscriptionEnded, after.Status, "%s stays ended", member.kind)
 			require.Equal(t, member.kind, string(*after.CancelType))
 			require.False(t, entitledTo(t, a.alpha, member.customer, "ccbill:member"))
 		}

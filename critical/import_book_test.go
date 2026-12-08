@@ -93,8 +93,8 @@ func (c *claimWorld) post(t *testing.T, book billing.DeclaredBilling) *billing.B
 
 // stored is what OpenRails records of the member's subscription.
 type stored struct {
-	Status, CancelType                        string
-	Unverified                                *string
+	Status, CancelType, SyncStatus            string
+	SubStatus                                 *string
 	Started, Ended, Canceled, PeriodEnd, Read *time.Time
 	RowVersion                                int64
 	UpdatedAt                                 time.Time
@@ -104,9 +104,9 @@ func (c *claimWorld) stored(t *testing.T, m claimed) stored {
 	t.Helper()
 	var s stored
 	var cancelType *string
-	require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT status, cancel_type, unverified_reason, started_at, ended_at, canceled_at, current_period_ends_at, provider_read_at, row_version, updated_at FROM "+
+	require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT status, sub_status, sync_status, cancel_type, started_at, ended_at, canceled_at, current_period_ends_at, provider_read_at, row_version, updated_at FROM "+
 		pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND rail_subscription_id = $2",
-		c.a.alpha.MerchantID().UUID(), m.schedule).Scan(&s.Status, &cancelType, &s.Unverified, &s.Started, &s.Ended, &s.Canceled, &s.PeriodEnd, &s.Read, &s.RowVersion, &s.UpdatedAt))
+		c.a.alpha.MerchantID().UUID(), m.schedule).Scan(&s.Status, &s.SubStatus, &s.SyncStatus, &cancelType, &s.Started, &s.Ended, &s.Canceled, &s.PeriodEnd, &s.Read, &s.RowVersion, &s.UpdatedAt))
 	if cancelType != nil {
 		s.CancelType = *cancelType
 	}
@@ -239,13 +239,13 @@ func TestImportBook(t *testing.T) {
 		require.ElementsMatch(t, []string{"card-live", "sub-live", "sub-gone", "comp-1"}, res.Imported)
 
 		s := c.stored(t, live)
-		require.Equal(t, "unverified", s.Status)
-		require.Equal(t, "awaiting_provider", *s.Unverified, "it waits for its provider's read")
+		require.Equal(t, "active", s.Status)
+		require.Equal(t, "unverified", s.SyncStatus, "it waits for its provider's read")
 		require.Nil(t, s.Started, "no start is invented: its provider states it")
 		require.Nil(t, s.PeriodEnd, "no period is invented")
 		require.Nil(t, s.Read)
 		g := c.stored(t, gone)
-		require.Equal(t, "canceled", g.Status)
+		require.Equal(t, "ended", g.Status)
 		require.Equal(t, "unknown", g.CancelType, "a reason the source did not record stays unknown")
 		require.Nil(t, g.Canceled, "no decision date is invented")
 
@@ -282,7 +282,8 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, "user", after.CancelType)
 		same(t, read.Ended, after.Ended, "the end a read settled is not moved")
 		same(t, read.Read, after.Read)
-		require.Equal(t, "unverified", c.stored(t, later).Status)
+		require.Equal(t, "active", c.stored(t, later).Status)
+		require.Equal(t, "unverified", c.stored(t, later).SyncStatus)
 		require.Equal(t, paid, c.count(t, "payments", "true"), "the book records no money; the read recorded NMI's")
 		require.Zero(t, c.count(t, "actions", "true"))
 	})
@@ -297,7 +298,7 @@ func TestImportBook(t *testing.T) {
 			c.subscription(silent, "sub-silent", &billing.DeclaredEnd{At: ended})}})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		s := c.stored(t, left)
-		require.Equal(t, "canceled", s.Status)
+		require.Equal(t, "ended", s.Status)
 		require.Equal(t, "user", s.CancelType)
 		require.WithinDuration(t, ended, *s.Ended, time.Second)
 		require.WithinDuration(t, decided, *s.Canceled, time.Second)
@@ -324,7 +325,7 @@ func TestImportBook(t *testing.T) {
 		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(kept, "sub-kept", nil), c.subscription(live, "sub-live", nil)}})
 		require.Len(t, res.Imported, 2)
 		c.readAll(t, kept, live)
-		require.NotEqual(t, "canceled", c.stored(t, live).Status, "NMI holds it live")
+		require.NotEqual(t, "ended", c.stored(t, live).Status, "NMI holds it live")
 		before := c.stored(t, kept)
 		reads := c.p.core.Reads()["v5:subscriptions/{id}"]
 
@@ -333,7 +334,7 @@ func TestImportBook(t *testing.T) {
 			c.subscription(live, "sub-live", &billing.DeclaredEnd{At: c.now, CancelType: billing.CancelTypeUser})}})
 		require.Equal(t, []string{"sub-live"}, res.Skipped)
 		require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons["sub-live"]))
-		require.NotEqual(t, "canceled", c.stored(t, live).Status, "a book never ends what its provider holds live")
+		require.NotEqual(t, "ended", c.stored(t, live).Status, "a book never ends what its provider holds live")
 		same(t, before, c.stored(t, kept), "a row the book omits is not visited")
 		require.Equal(t, "conflict", c.scheduleRecord(t, live.schedule).State)
 		require.Len(t, incidentsOf(t, c.a.alpha, incidents.ImportReview, "conflict:", ""), 1, "an operator is told")
@@ -399,18 +400,17 @@ func TestImportBook(t *testing.T) {
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		require.ElementsMatch(t, []string{"sub-live", "sub-left"}, res.Imported)
 		type landed struct {
-			ID                 uuid.UUID
-			Status, CancelType string
-			Unverified         *string
-			Schedule           *string
+			ID                             uuid.UUID
+			Status, CancelType, SyncStatus string
+			Schedule                       *string
 		}
 		bySource := func(source string) landed {
 			var l landed
 			var cancelType *string
-			require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT s.id, s.status, s.cancel_type, s.unverified_reason, s.rail_subscription_id FROM "+
+			require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT s.id, s.status, s.cancel_type, s.sync_status, s.rail_subscription_id FROM "+
 				pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" s JOIN "+pgx.Identifier{c.a.schema, "import_records"}.Sanitize()+
 				" r ON r.merchant_id = s.merchant_id AND r.object_id = s.id WHERE r.merchant_id = $1 AND r.kind = 'subscription' AND r.source_id = $2",
-				c.a.alpha.MerchantID().UUID(), source).Scan(&l.ID, &l.Status, &cancelType, &l.Unverified, &l.Schedule))
+				c.a.alpha.MerchantID().UUID(), source).Scan(&l.ID, &l.Status, &cancelType, &l.SyncStatus, &l.Schedule))
 			if cancelType != nil {
 				l.CancelType = *cancelType
 			}
@@ -418,13 +418,13 @@ func TestImportBook(t *testing.T) {
 		}
 		// Each lands as a subscription named by its schedule would, with no
 		// provider id until a read finds it: the live one unverified, as any
-		// imported member awaiting its provider, the other canceled.
+		// imported member awaiting its provider, the other ended.
 		l := bySource("sub-live")
-		require.Equal(t, "unverified", l.Status, "never pending: it holds what any imported member holds")
-		require.Equal(t, "awaiting_provider", *l.Unverified)
+		require.Equal(t, "active", l.Status, "never pending: it holds what any imported member holds")
+		require.Equal(t, "unverified", l.SyncStatus)
 		require.Nil(t, l.Schedule)
 		e := bySource("sub-left")
-		require.Equal(t, "canceled", e.Status)
+		require.Equal(t, "ended", e.Status)
 		require.Equal(t, "user", e.CancelType)
 		require.Equal(t, string(billing.PSPImportAwaitingSchedule), c.record(t, "subscription", "sub-live").State)
 		require.Equal(t, 2, c.count(t, "psp_reads", "'resolve_schedule' = ANY(reasons)"), "a read of NMI is to find each schedule")
@@ -483,7 +483,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, []string{"sub-live"}, res.Skipped)
 		require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons["sub-live"]))
 		require.Equal(t, 2, c.count(t, "subscriptions", "customer_id = ANY($2)", customers), "no duplicate")
-		require.NotEqual(t, "canceled", c.stored(t, live).Status, "a book ends nothing a read holds live")
+		require.NotEqual(t, "ended", c.stored(t, live).Status, "a book ends nothing a read holds live")
 		require.Equal(t, "conflict", c.record(t, "subscription", "sub-live").State)
 		require.Equal(t, 1, c.count(t, "incidents", "type = 'import.review' AND subject = 'conflict:live_at_provider' AND "+c.openItems()+" = 1"))
 		require.Equal(t, "merchant", c.stored(t, left).CancelType)
@@ -577,7 +577,8 @@ func TestImportBook(t *testing.T) {
 		require.WithinDuration(t, decided, *g.Canceled, time.Second)
 		require.WithinDuration(t, ended, *g.Ended, time.Second, "the newer end stands")
 		l := c.stored(t, live)
-		require.Equal(t, "unverified", l.Status, "an older end ends nothing")
+		require.Equal(t, "active", l.Status, "an older end ends nothing")
+		require.Equal(t, "unverified", l.SyncStatus, "an older end ends nothing")
 		require.Nil(t, l.Ended)
 		require.True(t, entitled(t, c.a.alpha, live.customer, "nmi:member"), "its member keeps access")
 		require.Equal(t, 1, c.count(t, "import_records", "object_id = $2 AND pending_end->>'cancel_type' = 'merchant'", liveID),
@@ -792,7 +793,7 @@ func TestImportBook(t *testing.T) {
 		c.p.core.DeleteSchedule(cal.schedule)
 		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(cal, "sub-cal", &billing.DeclaredEnd{At: c.a.clock.Now(), CancelType: billing.CancelTypeUser})}})
 		require.Equal(t, []string{"sub-cal"}, res.Updated, "%v", res.Reasons)
-		require.Equal(t, "canceled", c.stored(t, cal).Status)
+		require.Equal(t, "ended", c.stored(t, cal).Status)
 		require.False(t, entitled(t, c.a.alpha, cal.customer, "nmi:member"), "the book's end ends it")
 		n, open := graceWindows(t, c.a, subOf(cal))
 		require.Equal(t, 1, n)
@@ -806,12 +807,13 @@ func TestImportBook(t *testing.T) {
 		setWritePosture(t, c.a.world, "limited", c.a.alpha.MerchantID())
 		armDestructive(t, c.a, true)
 		c.readAll(t, ann, bea, eve)
-		eventually(t, func() bool { return c.stored(t, bea).Status == "canceled" }, time.Minute, 100*time.Millisecond, "NMI deleted Bea's schedule")
+		eventually(t, func() bool { return c.stored(t, bea).Status == "ended" }, time.Minute, 100*time.Millisecond, "NMI deleted Bea's schedule")
 		require.False(t, entitled(t, c.a.alpha, bea.customer, "nmi:member"), "the read's end ends the access")
 		_, open = graceWindows(t, c.a, subOf(bea))
 		require.Empty(t, open)
 		kept := c.stored(t, ann)
-		require.Equal(t, "unverified", kept.Status, "NMI states no paid period of Ann's")
+		require.Equal(t, "active", kept.Status)
+		require.Equal(t, "unconfirmed", kept.SyncStatus, "NMI states no paid period of Ann's")
 		require.NotNil(t, kept.Read)
 		require.True(t, entitled(t, c.a.alpha, ann.customer, "nmi:member"), "unverified keeps access")
 		_, open = graceWindows(t, c.a, subOf(ann))
@@ -881,7 +883,7 @@ func TestImportBook(t *testing.T) {
 			require.Equal(t, string(billing.PSPImportUnresolved), c.record(t, "subscription", source).State, source)
 			require.Equal(t, 1, c.count(t, "incident_items", "type = 'import.review' AND key = $2 AND cleared_at IS NULL AND incident_id IN (SELECT id FROM "+
 				pgx.Identifier{c.a.schema, "incidents"}.Sanitize()+" WHERE subject LIKE 'unreadable:%')", "subscription:"+sub.String()), source)
-			require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'unverified' AND provider_read_at IS NULL AND rail_subscription_id IS NULL", sub), source)
+			require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'active' AND sync_status = 'unverified' AND provider_read_at IS NULL AND rail_subscription_id IS NULL", sub), source)
 			require.True(t, entitled(t, c.a.alpha, customer, "nmi:member"), "unverified keeps access: %s", source)
 			require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", sub), "its read is settled: %s", source)
 		}
@@ -917,7 +919,7 @@ func TestImportBook(t *testing.T) {
 		c.p.core.DeleteSchedule(hal.schedule)
 		c.readAll(t, gus, hal)
 		s := c.stored(t, gus)
-		require.Equal(t, "canceled", s.Status)
+		require.Equal(t, "ended", s.Status)
 		require.NotNil(t, s.Started, "a read that settles it dates its start")
 		require.WithinDuration(t, gusEnd, *s.Started, time.Second, "its earliest evidence: its end")
 		require.NotNil(t, s.Ended)
@@ -958,11 +960,12 @@ func TestImportBook(t *testing.T) {
 		// NMI's records date their starts; Ivy's read dates her end too.
 		c.readAll(t, ivy, jay)
 		s := c.stored(t, ivy)
-		require.Equal(t, "canceled", s.Status)
+		require.Equal(t, "ended", s.Status)
 		require.NotNil(t, s.Started, "NMI's record states its start")
 		require.NotNil(t, s.Ended, "a read that settles it dates its end")
 		s = c.stored(t, jay)
-		require.Equal(t, "unverified", s.Status, "NMI states no paid period of Jay's")
+		require.Equal(t, "active", s.Status)
+		require.Equal(t, "unconfirmed", s.SyncStatus, "NMI states no paid period of Jay's")
 		require.NotNil(t, s.Started)
 		require.Nil(t, s.PeriodEnd)
 
@@ -1023,7 +1026,7 @@ func TestImportBook(t *testing.T) {
 		require.NoError(t, err, "request the deleted schedules' reads")
 		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
-			return c.stored(t, m).Status == "canceled"
+			return c.stored(t, m).Status == "ended"
 		}, time.Minute, 100*time.Millisecond, "the provider read applies the verified local end immediately while disarmed")
 		s := c.stored(t, m)
 		require.NotNil(t, s.Ended, "the read dates the end")
@@ -1044,14 +1047,14 @@ func TestImportBook(t *testing.T) {
 		eventually(t, func() bool {
 			return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "Ann's first read finishes")
-		require.Equal(t, "unverified", c.stored(t, ann).Status, "NMI states no paid period")
+		require.Equal(t, "unconfirmed", c.stored(t, ann).SyncStatus, "NMI states no paid period")
 		require.Nil(t, c.stored(t, ann).PeriodEnd, "there was no sale")
 
 		// NMI still runs the schedule the book says ended.
 		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(ann, "sub-ann", &billing.DeclaredEnd{At: c.a.clock.Now(), CancelType: billing.CancelTypeUser})}})
 		require.Equal(t, []string{"sub-ann"}, res.Skipped, "%v", res.Reasons)
 		require.Equal(t, billing.ImportReasonLiveAtProvider, billing.ImportReasonOf(res.Reasons["sub-ann"]))
-		require.Equal(t, "unverified", c.stored(t, ann).Status, "the book's end cancels nothing")
+		require.Equal(t, "unconfirmed", c.stored(t, ann).SyncStatus, "the book's end cancels nothing")
 		c.a.clock.Advance(claimDay)
 		sale := c.p.core.AddScheduleSale(ann.schedule, c.a.clock.Now())
 		sub := onlySubscription(t, c.a.alpha, ann.customer)
@@ -1063,7 +1066,7 @@ func TestImportBook(t *testing.T) {
 			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the next charge is read")
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "Ann's next charge is recorded")
-		require.NotEqual(t, "canceled", c.stored(t, ann).Status, "NMI's charge renews her")
+		require.NotEqual(t, "ended", c.stored(t, ann).Status, "NMI's charge renews her")
 		require.Zero(t, c.count(t, "incidents", "type = 'pull.charge.after_cancel'"), "a renewal is no charge after a cancel")
 		require.Zero(t, c.count(t, "actions", "true"), "nothing is refunded or stopped at NMI")
 		require.Empty(t, c.p.core.Calls())
@@ -1082,7 +1085,7 @@ func TestImportBook(t *testing.T) {
 		require.NoError(t, err, "request the deleted schedule's read")
 		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
-			return c.stored(t, m).Status == "canceled"
+			return c.stored(t, m).Status == "ended"
 		}, time.Minute, 100*time.Millisecond, "the provider read applies the verified local end immediately while readonly and disarmed")
 		require.False(t, destructiveArmed(t, c.a.world, c.a.alpha.MerchantID()), "nothing armed destructive actions")
 		s := c.stored(t, m)
@@ -1101,7 +1104,7 @@ func TestImportBook(t *testing.T) {
 		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(ann, "sub-ann", &billing.DeclaredEnd{At: end, CanceledAt: &decided, CancelType: billing.CancelTypeUser})}})
 		require.Equal(t, []string{"sub-ann"}, res.Imported, "a first book can state a future end: %v", res.Reasons)
 		s := c.stored(t, ann)
-		require.Equal(t, "canceled", s.Status, "the first book records the cancel")
+		require.Equal(t, "ended", s.Status, "the first book records the cancel")
 		require.NotNil(t, s.Ended, "the first book dates the end")
 		require.True(t, end.Equal(*s.Ended), "the future end stands: got %s, want %s", *s.Ended, end)
 		require.True(t, entitled(t, c.a.alpha, ann.customer, "nmi:member"), "the future end keeps access now")
@@ -1121,7 +1124,7 @@ func TestImportBook(t *testing.T) {
 		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(bea, "sub-bea", &billing.DeclaredEnd{At: end, CancelType: billing.CancelTypeUser})}})
 		require.Equal(t, []string{"sub-bea"}, res.Updated, "the later book ends the unread row: %v", res.Reasons)
 		s = c.stored(t, bea)
-		require.Equal(t, "canceled", s.Status, "the later book records the cancel")
+		require.Equal(t, "ended", s.Status, "the later book records the cancel")
 		require.NotNil(t, s.Ended, "the later book dates the end")
 		require.True(t, end.Equal(*s.Ended), "the later book's end stands: got %s, want %s", *s.Ended, end)
 		require.True(t, entitled(t, c.a.alpha, bea.customer, "nmi:member"), "ending an unread row in the future keeps access now")
@@ -1158,12 +1161,13 @@ func TestImportBook(t *testing.T) {
 			return c.count(t, "psp_reads", "subscription_id = $2 AND 'unverified' = ANY(reasons) AND last_read_at = $3", sub.ID.UUID(), c.a.clock.Now()) == 1
 		}, time.Minute, 100*time.Millisecond, "the verifier's due read finishes")
 		s := c.stored(t, live)
-		require.Equal(t, "unverified", s.Status, "provider absence proves no end")
+		require.Equal(t, "active", s.Status)
+		require.Equal(t, "unconfirmed", s.SyncStatus, "provider absence proves no end")
 		require.NotNil(t, s.Read, "the live row was stamped by a read")
 		require.NotNil(t, s.Started, "a read that settles a row dates its start")
 		require.WithinDuration(t, c.now, *s.Started, time.Second, "its only evidence is its record: when it landed")
 		g := c.stored(t, gus)
-		require.Equal(t, "canceled", g.Status, "Gus's book still ends him")
+		require.Equal(t, "ended", g.Status, "Gus's book still ends him")
 		require.NotNil(t, g.Started, "Gus's end is evidence of his start")
 		require.True(t, end.Equal(*g.Started), "Gus starts at his end, his earliest evidence: got %s, want %s", *g.Started, end)
 	})
@@ -1179,7 +1183,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, []string{"sub-ended"}, res.Imported, "%v", res.Reasons)
 		c.readAll(t, m)
 		sub := onlySubscription(t, c.a.alpha, m.customer)
-		require.Equal(t, billing.SubscriptionCanceled, sub.Status, "reading history leaves the book's cancel")
+		require.Equal(t, billing.SubscriptionEnded, sub.Status, "reading history leaves the book's cancel")
 		require.Positive(t, c.count(t, "payments", "subscription_id = $2", sub.ID.UUID()), "the read records the payments")
 		for _, sale := range []nmimock.Sale{first, second} {
 			require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "the past sale %s is recorded", sale.TransactionID)
@@ -1199,6 +1203,7 @@ func TestImportBook(t *testing.T) {
 			return c.stored(t, ann).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "Ann's first read finishes")
 		require.Equal(t, "active", c.stored(t, ann).Status, "NMI states a paid period")
+		require.Equal(t, "verified", c.stored(t, ann).SyncStatus, "NMI states a paid period")
 		sub := onlySubscription(t, c.a.alpha, ann.customer)
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "the read records her sale")
 		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND payment_method_id IS NOT NULL", sub.ID.UUID()), "the read links the card NMI bills")
@@ -1221,7 +1226,7 @@ func TestImportBook(t *testing.T) {
 			"chargebacks": []map[string]string{{"id": "cb-ann", "date": ann.start.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud"}}}}, "ann-chargeback")
 		require.Equal(t, http.StatusOK, status, body)
 		waitDisputeJobs(t, c.a)
-		canceled := subscriptionState(t, c.a, sub.ID, "canceled")
+		canceled := subscriptionState(t, c.a, sub.ID, "ended")
 		require.NotNil(t, canceled.CancelType)
 		require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
 		require.Zero(t, c.count(t, "import_records", "object_id = $2 AND pending_end IS NOT NULL", sub.ID.UUID()), "the chargeback drops the book's pending end")
@@ -1237,7 +1242,7 @@ func TestImportBook(t *testing.T) {
 			return s.Read != nil && s.Read.After(*before) && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the read settles the canceled row")
 		s := c.stored(t, ann)
-		require.Equal(t, "canceled", s.Status)
+		require.Equal(t, "ended", s.Status)
 		require.Equal(t, "chargeback", s.CancelType, "the read never replaces the chargeback's reason")
 		require.NotEmpty(t, cancelReason(t, c.a.world, c.a.alpha.MerchantID().UUID(), sub.ID.UUID()), "the chargeback's reason stays on its decision")
 	})
@@ -1289,7 +1294,7 @@ func TestImportBook(t *testing.T) {
 			why      string
 		}{{late, "the read states no reason: the book's lands"}, {member, "CCBill's member cancel stands over the book's merchant end"}} {
 			s := onlySubscription(t, a.alpha, want.customer)
-			require.Equal(t, billing.SubscriptionCanceled, s.Status, "the refresh ends it")
+			require.Equal(t, billing.SubscriptionEnded, s.Status, "the refresh ends it")
 			require.NotNil(t, s.CancelType)
 			require.Equal(t, billing.CancelTypeUser, *s.CancelType, want.why)
 		}
@@ -1335,6 +1340,7 @@ func (c *claimWorld) liveReadMembers(t *testing.T, n int) ([]claimed, []billing.
 	for _, m := range members {
 		s := c.stored(t, m)
 		require.Equal(t, "active", s.Status, "NMI states a paid period")
+		require.Equal(t, "verified", s.SyncStatus, "NMI states a paid period")
 		require.NotNil(t, s.PeriodEnd, "the sale places its paid period")
 		ends = append(ends, *s.PeriodEnd)
 		sub := onlySubscription(t, c.a.alpha, m.customer)

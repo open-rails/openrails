@@ -54,6 +54,7 @@ export const es: BillingUiMessageBundle = {
     pending: "Pendiente",
     past_due: "Vencida",
     canceled: "Cancelada",
+    ended: "Finalizada",
     cancel_scheduled: "Finaliza",
     unknown: "Desconocido",
     awaiting_method: "Actualiza tu tarjeta",

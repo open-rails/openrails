@@ -197,7 +197,7 @@ func testSubscriptionItemGuardAndSlotSync(t *testing.T) {
 	require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		now := a.clock.Now()
 		_, err := tx.Exec(ctx,
-			"UPDATE billing.subscriptions SET status = 'canceled', cancel_type = 'merchant', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
+			"UPDATE billing.subscriptions SET status = 'ended', sub_status = 'merchant_cancel', cancel_type = 'merchant', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
 			mid, sub.ID.UUID(), now)
 		return err
 	}))
@@ -452,7 +452,7 @@ func testMultiItemMRRLifecycle(t *testing.T) {
 			return err
 		}
 		if _, err := tx.Exec(ctx,
-			"UPDATE billing.subscriptions SET status = 'canceled', cancel_type = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
+			"UPDATE billing.subscriptions SET status = 'ended', sub_status = 'user_cancel', cancel_type = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
 			mid, subID, t4); err != nil {
 			return err
 		}
@@ -622,8 +622,8 @@ func testMultiItemMRRQueriesAndGuards(t *testing.T) {
 			return err
 		}
 		if err := tx.QueryRow(ctx,
-			"INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, unverified_reason, rail, collection_policy, card_subscription, rail_subscription_id, psp_id, started_at, current_period_starts_at, current_period_ends_at, created_at, updated_at)"+
-				" VALUES ($1, $2, $3, $4, 'unverified', 'awaiting_provider', 'stripe', 'provider', false, 'sub_prov_multi_1', $5, $6, $6, $7, $6, $6) RETURNING id",
+			"INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, sync_status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id, started_at, current_period_starts_at, current_period_ends_at, created_at, updated_at)"+
+				" VALUES ($1, $2, $3, $4, 'active', 'unverified', 'stripe', 'provider', false, 'sub_prov_multi_1', $5, $6, $6, $7, $6, $6) RETURNING id",
 			mid, cust2, baseProdID, basePriceID, pspID, t0, periodEnd).Scan(&provSubID); err != nil {
 			return err
 		}
@@ -952,7 +952,7 @@ func testMultiItemMetricsPSPCommittedAndScheduled(t *testing.T) {
 			return err
 		}
 		if _, err := tx.Exec(ctx,
-			"UPDATE billing.subscriptions SET status = 'canceled', cancel_type = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
+			"UPDATE billing.subscriptions SET status = 'ended', sub_status = 'user_cancel', cancel_type = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
 			mid, subID, cancelAt); err != nil {
 			return err
 		}

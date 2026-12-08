@@ -94,7 +94,7 @@ func (a *StagedApplyAdapter) checkDecisionRelevance(ctx context.Context, p inten
 			rel = intents.SupersededBy("subscription row version changed")
 			return nil
 		}
-		if dec.Kind == TransitionCancel && sub.Status == models.StatusCanceled {
+		if dec.Kind == TransitionCancel && sub.Status == models.StatusEnded {
 			rel = intents.SupersededBy("subscription already canceled")
 			return nil
 		}
@@ -184,7 +184,7 @@ func (a *StagedApplyAdapter) checkBoundAccessRelevance(ctx context.Context, p in
 			}
 			return err
 		}
-		if sub.Status != models.StatusCanceled {
+		if sub.Status != models.StatusEnded {
 			rel = intents.SupersededBy("subscription is live again (" + string(sub.Status) + ")")
 			return nil
 		}
@@ -307,7 +307,7 @@ func (a *StagedApplyAdapter) ExecuteReconcileApply(ctx context.Context, p intent
 				}
 				return err
 			}
-			if sub.Status != models.StatusCanceled {
+			if sub.Status != models.StatusEnded {
 				return nil
 			}
 			if err := entitlements.NewEntitlementService(txdb).BoundSubscriptionAccess(ctx, *p.SubscriptionID, *p.CloseAt); err != nil {

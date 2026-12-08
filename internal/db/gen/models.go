@@ -2022,7 +2022,7 @@ type BillingSubscription struct {
 	PriceID *uuid.UUID
 	// Denormalized product ID for efficient user+product lookups without joining prices
 	ProductID uuid.UUID
-	// Local lifecycle: pending = not started; active = paid period running (will not renew when cancel_at_period_end is true); past_due/awaiting_method = renewal collection in progress; unverified = the provider must tell us; canceled = ended, never rebills again, with cancel_type saying why. Provider vocabulary is mapped onto this set at the boundary.
+	// Top-level lifecycle: active = live paid term (will not renew when cancel_at_period_end is true); past_due = renewal unpaid, in recovery; ended = permanently over, never rebills again. Provider vocabulary is mapped onto this set at the boundary.
 	Status           string
 	Rail             string
 	CollectionPolicy string
@@ -2068,8 +2068,6 @@ type BillingSubscription struct {
 	RailSubscriptionKey *string
 	// The checkout session whose payment created the subscription, kept by a membership that replaces it; NULL for one imported or started at its provider.
 	CheckoutSessionID *uuid.UUID
-	// Why an unverified subscription is: awaiting_provider (no read of its provider since it became unverified: our record is stale) or unconfirmed (its provider was read and could not tell). NULL unless unverified.
-	UnverifiedReason *string
 	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to current_period_ends_at or ended_at. NULL otherwise.
 	ProviderEndedAt *time.Time
 	// When a read of its provider last settled the subscription: a webhook's or verification's converge, or a pull's decision. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).
@@ -2097,6 +2095,10 @@ type BillingSubscription struct {
 	CalendarAnchorAt *time.Time
 	// When true, a period-end cancellation is scheduled: the subscription stays active through current_period_ends_at, will not renew, and transitions to canceled with ended_at = current_period_ends_at once the period ends.
 	CancelAtPeriodEnd bool
+	// Granular detail within status: NULL on active; retrying, awaiting_method, resumed_backlog or issuer_deferred on past_due; user_cancel, merchant_cancel, dunning_exhausted, unpaid_cutoff, provider_ended, chargeback, refund, upgrade or legacy_unknown on ended.
+	SubStatus *string
+	// Orthogonal provider-sync posture: verified = confirmed against the PSP or engine-owned; unverified = imported or flagged dirty and awaiting a PSP read; unconfirmed = PSP read ran but the schedule was paused, ambiguous or errored.
+	SyncStatus string
 }
 
 // Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), a change of the card it renews on (kind card_selection: its own card; default_card: the customer's default it follows), price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones), and a pending change set or cleared (kind pending_change, written with it: decision scheduled, canceled or applied; a set one's from_price_id, to_price_id, to_quantity and to_due_at are the subscription's pending_ columns, reason a staff member's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms and pending changes are permanent.
@@ -2137,6 +2139,10 @@ type BillingSubscriptionChange struct {
 	Reason                  *string
 	// The subscription item affected by an item or pending change; NULL on subscription-wide changes.
 	SubscriptionItemID *uuid.UUID
+	FromSubStatus      *string
+	ToSubStatus        *string
+	FromSyncStatus     *string
+	ToSyncStatus       *string
 }
 
 // Frozen recurring discount terms (repeating or forever) attached to engine-owned subscriptions, counting applied billing cycles.

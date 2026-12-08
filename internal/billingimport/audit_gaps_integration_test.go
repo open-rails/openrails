@@ -204,7 +204,7 @@ func TestLeanImportSkipsCanceledAndPreservesResolveScheduleAndRequested(t *testi
 		require.NoError(t, err)
 		require.Equal(t, 1, n)
 		rows, err := txdb.Gen(ctx).ReadSubscriptionImportRecords(ctx, gen.ReadSubscriptionImportRecordsParams{
-			MerchantID: mid.UUID(), ID: canceledID, Status: string(models.StatusCanceled),
+			MerchantID: mid.UUID(), ID: canceledID, Status: string(models.StatusEnded),
 		})
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
@@ -452,8 +452,8 @@ func TestListSubscriptionVaultRefsFallback(t *testing.T) {
 
 		insertSub := func(id, custID uuid.UUID, pmID *uuid.UUID, ref string) {
 			_, err := tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, payment_method_id, status, unverified_reason, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, $6, 'unverified', 'awaiting_provider', 'nmi', 'nmi_schedule', true, $7, $8)`,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, payment_method_id, status, sync_status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, $6, 'active', 'unverified', 'nmi', 'nmi_schedule', true, $7, $8)`,
 				mid.UUID(), id, custID, prodA, priceA1, pmID, ref, pspID)
 			require.NoError(t, err)
 		}

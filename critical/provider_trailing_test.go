@@ -796,7 +796,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, rivertype.JobStateCompleted, jobs[len(jobs)-1].State, "%v", jobs[len(jobs)-1].Errors)
 		current, err = tw.alpha.Subscriptions().Get(t.Context(), held.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, current.Status, "resource_missing is Stripe's word that it is gone")
+		require.Equal(t, billing.SubscriptionEnded, current.Status, "resource_missing is Stripe's word that it is gone")
 	})
 
 	t.Run("OR-J15-S19/held-nmi-subscription-ends-only-on-its-tombstone", func(t *testing.T) {
@@ -849,7 +849,7 @@ func TestProviderTrailing(t *testing.T) {
 		nmiNotice(t, tw.server.URL, "evt_deleted", "recurring.subscription.delete", map[string]any{"subscription_id": sub})
 		eventually(t, func() bool {
 			current, err := tw.alpha.Subscriptions().Get(t.Context(), held.ID)
-			return err == nil && current.Status == billing.SubscriptionCanceled
+			return err == nil && current.Status == billing.SubscriptionEnded
 		}, 20*time.Second, 20*time.Millisecond, "its tombstone ends it")
 	})
 

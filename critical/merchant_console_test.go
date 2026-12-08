@@ -377,7 +377,7 @@ allowances:
 			// Landed awaiting NMI's read, which the running fleet makes.
 			eventually(t, func() bool {
 				current := iw.subscriptions(t, want.customer)
-				return len(current) == 1 && current[0].Status == billing.SubscriptionActive
+				return len(current) == 1 && current[0].Status == billing.SubscriptionActive && current[0].SyncStatus == billing.SyncStatusVerified
 			}, 3*time.Minute, 100*time.Millisecond, "a read of NMI settles %s", want.ref)
 		}
 		require.True(t, iw.entitled(t, billing.CustomerID(uuid.MustParse(carol.ID)), "member:gold"))
@@ -568,7 +568,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		require.Equal(t, 1, counts["POST /v1/incidents/"+trip.ID.String()+"/resolve"])
 		ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status)
+		require.Equal(t, billing.SubscriptionEnded, ended.Status)
 		require.NotNil(t, ended.EndedAt)
 		require.False(t, ended.EndedAt.After(a.clock.Now()), "End access now ended it")
 		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, trip.ID).Status)
@@ -622,7 +622,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		require.Equal(t, 2, counts["POST /v1/incidents/"+found[0].ID.String()+"/actions/cancel_and_refund"], "the approval cancels and refunds the other; its retry stops and refunds anew")
 
 		dup := w.stored(t, claimed{schedule: w.second})
-		require.Equal(t, string(billing.SubscriptionCanceled), dup.Status, "canceled in OpenRails")
+		require.Equal(t, string(billing.SubscriptionEnded), dup.Status, "canceled in OpenRails")
 		require.Contains(t, cancelReason(t, w.a.world, w.a.alpha.MerchantID().UUID(), w.dupSub.UUID()), "duplicate of "+w.keptSub.String())
 		require.True(t, w.p.core.ScheduleLive(w.second), "read-only: the delete is held")
 		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "read-only: the refunds are held")
@@ -1022,16 +1022,18 @@ func TestMerchantConsoleLists(t *testing.T) {
 		product, _ := held["product"].(map[string]any)
 		require.NotNil(t, product, "the product it grants, though its price is unknown")
 		require.Equal(t, "NMI membership", product["display_name"])
-		require.Equal(t, "unverified", held["status"])
+		require.Equal(t, "active", held["status"])
+		require.Equal(t, "unverified", held["sync_status"])
 		require.Equal(t, false, held["cancel_at_period_end"])
 		require.Contains(t, held, "terms")
 		require.Nil(t, held["terms"], "no terms until its provider is read")
 		ended := one("customer_id=" + quit.customer.String())
-		require.Equal(t, "canceled", ended["status"])
+		require.Equal(t, "ended", ended["status"])
+		require.Equal(t, "user_cancel", ended["sub_status"])
 		require.Equal(t, false, ended["cancel_at_period_end"])
 		require.Equal(t, "user", ended["cancel_type"])
-		require.Equal(t, ended["id"], one("status=canceled")["id"])
-		require.Equal(t, held["id"], one("status=unverified&product_id=" + price.ProductID.String())["id"])
+		require.Equal(t, ended["id"], one("status=ended")["id"])
+		require.Equal(t, held["id"], one("sync_status=unverified&product_id=" + price.ProductID.String())["id"])
 		require.Empty(t, listed("status=active&cancel_at_period_end=true"))
 		require.Len(t, listed("sort=started_at"), 2)
 

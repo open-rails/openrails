@@ -58,7 +58,7 @@ const pSPRecoveryHistoryFloor = `-- name: PSPRecoveryHistoryFloor :one
 SELECT COALESCE(min(at), $1::timestamptz)::timestamptz AS oldest_at FROM (
   SELECT COALESCE(current_period_starts_at, started_at) AS at FROM billing.subscriptions
     WHERE merchant_id=$2::uuid AND psp_id=$3::uuid
-      AND status IN ('active','past_due','awaiting_method','unverified') AND deleted_at IS NULL
+      AND status IN ('active','past_due') AND deleted_at IS NULL
   UNION ALL
   SELECT COALESCE(i.period_starts_at, NULLIF(pi.payload->>'accepted_at','')::timestamptz, NULLIF(pi.result_evidence->>'submitted_at','')::timestamptz, pi.created_at)
     FROM billing.actions pi LEFT JOIN billing.invoices i ON i.merchant_id=pi.merchant_id AND i.id=pi.invoice_id

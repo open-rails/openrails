@@ -209,6 +209,7 @@ WHERE s.merchant_id = $1::uuid
   AND ($3::uuid IS NULL OR s.id = $3::uuid)
   AND s.deleted_at IS NULL
   AND s.status = 'active'
+  AND s.sync_status = 'verified'
   AND (s.provider_access_default_snapshot AND s.current_period_ends_at > $4::timestamptz
        OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
        COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
@@ -373,7 +374,7 @@ SELECT s.id, s.customer_id, s.status,
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR s.customer_id = $2::uuid)
-  AND s.deleted_at IS NULL AND s.status = 'canceled' AND s.cancel_type = 'chargeback'
+  AND s.deleted_at IS NULL AND s.status = 'ended' AND s.cancel_type = 'chargeback'
   AND EXISTS (
       SELECT 1 FROM billing.product_access e
       WHERE e.merchant_id = s.merchant_id
@@ -440,7 +441,7 @@ SELECT m.id FROM billing.merchants m
 WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > $1::uuid
   AND (EXISTS (SELECT 1 FROM billing.incidents f WHERE f.merchant_id = m.id AND f.type = ANY($2::text[])
                AND f.state = 'open')
-    OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.status = 'unverified' AND s.deleted_at IS NULL)
+    OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.sync_status <> 'verified' AND s.deleted_at IS NULL)
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.collection_policy = 'engine'
                AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL AND s.current_period_ends_at <= $3::timestamptz)
     OR EXISTS (SELECT 1 FROM billing.actions i WHERE i.merchant_id = m.id AND i.updated_at > $4::timestamptz)
@@ -506,7 +507,7 @@ SELECT DISTINCT d.merchant_id
 FROM (
     SELECT s.merchant_id, s.psp_id
       FROM billing.subscriptions s
-     WHERE s.status = 'active' AND NOT s.cancel_at_period_end
+     WHERE s.status = 'active' AND s.sync_status = 'verified' AND NOT s.cancel_at_period_end
        AND ((s.rail = 'nmi' AND s.current_period_ends_at < $1::timestamptz)
             OR (s.rail <> 'nmi' AND s.current_period_ends_at < $2::timestamptz))
        AND s.collection_policy <> 'engine'
@@ -514,7 +515,7 @@ FROM (
     UNION ALL
     SELECT s.merchant_id, s.psp_id
       FROM billing.subscriptions s
-     WHERE s.status = 'past_due' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
+     WHERE s.status = 'past_due' AND s.sync_status = 'verified' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
        AND s.current_period_ends_at < $2::timestamptz
        AND (s.provider_read_at IS NULL OR s.provider_read_at < $2::timestamptz)
 ) d
@@ -566,8 +567,8 @@ SELECT s.id, s.psp_id, s.rail, s.status, s.current_period_ends_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid
   AND s.deleted_at IS NULL
-  AND ((s.status = 'active' AND NOT s.cancel_at_period_end AND s.collection_policy <> 'engine')
-       OR (s.status = 'past_due' AND s.collection_policy = 'provider'
+  AND ((s.status = 'active' AND s.sync_status = 'verified' AND NOT s.cancel_at_period_end AND s.collection_policy <> 'engine')
+       OR (s.status = 'past_due' AND s.sync_status = 'verified' AND s.collection_policy = 'provider'
            AND (s.provider_read_at IS NULL OR s.provider_read_at < $2::timestamptz)))
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f
                   WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
@@ -1059,7 +1060,7 @@ LEFT JOIN LATERAL (SELECT i.incident_id FROM billing.incident_items i JOIN billi
       AND i.cleared_at IS NULL AND left(n.subject, 9) = 'unproven:' LIMIT 1) f ON true
 WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.deleted_at IS NULL
   AND s.rail IN ('nmi', 'ccbill') AND s.collection_policy <> 'engine' AND s.price_id IS NOT NULL AND s.rail_subscription_id IS NOT NULL
-  AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND s.status IN ('active', 'past_due')
   AND s.terms_source IS NULL
   AND s.id > $3::uuid
 ORDER BY s.id
@@ -1108,7 +1109,7 @@ func (q *Queries) ListUnresolvedScheduleSubscriptions(ctx context.Context, arg L
 }
 
 const listUnverifiedSubscriptions = `-- name: ListUnverifiedSubscriptions :many
-SELECT s.id, s.psp_id, s.rail, s.unverified_reason::text AS unverified_reason,
+SELECT s.id, s.psp_id, s.rail, s.sync_status::text AS sync_status,
        COALESCE(entered.occurred_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS unverified_at,
        COALESCE(v.attempts, 0)::int AS reads, v.last_read_at
 FROM billing.subscriptions s
@@ -1116,13 +1117,14 @@ LEFT JOIN billing.psp_reads v ON v.merchant_id = s.merchant_id AND v.subscriptio
 LEFT JOIN LATERAL (
     SELECT c.occurred_at FROM billing.subscription_changes c
     WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'status'
-      AND c.to_status = 'unverified' AND c.from_status IS DISTINCT FROM 'unverified'
+      AND c.to_sync_status IN ('unverified', 'unconfirmed')
+      AND (c.from_sync_status IS NULL OR c.from_sync_status = 'verified')
     ORDER BY c.occurred_at DESC, c.id DESC LIMIT 1
-) entered ON s.status = 'unverified'
+) entered ON s.sync_status <> 'verified'
 WHERE s.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR s.customer_id = $2::uuid)
   AND s.deleted_at IS NULL
-  AND s.status = 'unverified'
+  AND s.sync_status <> 'verified'
 ORDER BY 5, s.id
 LIMIT $3::int
 `
@@ -1134,13 +1136,13 @@ type ListUnverifiedSubscriptionsParams struct {
 }
 
 type ListUnverifiedSubscriptionsRow struct {
-	ID               uuid.UUID
-	PspID            uuid.UUID
-	Rail             string
-	UnverifiedReason string
-	UnverifiedAt     time.Time
-	Reads            int32
-	LastReadAt       *time.Time
+	ID           uuid.UUID
+	PspID        uuid.UUID
+	Rail         string
+	SyncStatus   string
+	UnverifiedAt time.Time
+	Reads        int32
+	LastReadAt   *time.Time
 }
 
 // LIFE life.unverified.*: unverified subscriptions with the instant they became
@@ -1159,7 +1161,7 @@ func (q *Queries) ListUnverifiedSubscriptions(ctx context.Context, arg ListUnver
 			&i.ID,
 			&i.PspID,
 			&i.Rail,
-			&i.UnverifiedReason,
+			&i.SyncStatus,
 			&i.UnverifiedAt,
 			&i.Reads,
 			&i.LastReadAt,
@@ -1544,7 +1546,7 @@ func (q *Queries) ReconcileListPricesWithPSPLinks(ctx context.Context, arg Recon
 
 const reconcileListSubscriptionsByRails = `-- name: ReconcileListSubscriptionsByRails :many
 SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subscriptions.product_id,
-       subscriptions.row_version, subscriptions.status, subscriptions.cancel_at_period_end, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
+       subscriptions.row_version, subscriptions.status, subscriptions.sub_status, subscriptions.sync_status, subscriptions.cancel_at_period_end, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
        charged.id AS payment_method_id,
        subscriptions.current_period_starts_at, subscriptions.current_period_ends_at,
        subscriptions.started_at, subscriptions.ended_at, subscriptions.canceled_at, subscriptions.cancel_type,
@@ -1589,6 +1591,8 @@ type ReconcileListSubscriptionsByRailsRow struct {
 	ProductID                     uuid.UUID
 	RowVersion                    int64
 	Status                        string
+	SubStatus                     *string
+	SyncStatus                    string
 	CancelAtPeriodEnd             bool
 	Rail                          string
 	CollectionPolicy              string
@@ -1634,6 +1638,8 @@ func (q *Queries) ReconcileListSubscriptionsByRails(ctx context.Context, arg Rec
 			&i.ProductID,
 			&i.RowVersion,
 			&i.Status,
+			&i.SubStatus,
+			&i.SyncStatus,
 			&i.CancelAtPeriodEnd,
 			&i.Rail,
 			&i.CollectionPolicy,
@@ -1742,38 +1748,41 @@ func (q *Queries) ReconcileListUnconfirmedCallbackRebills(ctx context.Context, a
 const reconcileMaterializeSubscription = `-- name: ReconcileMaterializeSubscription :many
 
 INSERT INTO billing.subscriptions (
-    merchant_id, price_id, product_id, status, rail, rail_subscription_id,
+    merchant_id, price_id, product_id, status, sub_status, sync_status, rail, rail_subscription_id,
     current_period_starts_at, current_period_ends_at, started_at,
     access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, card_subscription,
-    unverified_reason, tier_group
+    tier_group
 )
 SELECT $1::uuid, pr.id, pr.product_id, $2::text,
-       $3, NULLIF($4::text, ''),
-       $5::timestamptz,
-       $6::timestamptz,
+       $3::text,
+       COALESCE(NULLIF($4::text, ''), 'verified'),
+       $5, NULLIF($6::text, ''),
        $7::timestamptz,
-       pr.access_duration_hours, pr.provider_access_default, $8, $9::uuid, COALESCE(NULLIF($10::text,''),'provider'), $11::boolean,
-       CASE WHEN $2::text = 'unverified' THEN 'awaiting_provider' END,
+       $8::timestamptz,
+       $9::timestamptz,
+       pr.access_duration_hours, pr.provider_access_default, $10, $11::uuid, COALESCE(NULLIF($12::text,''),'provider'), $13::boolean,
        (SELECT tp.tier_group FROM billing.products tp WHERE tp.merchant_id = $1::uuid AND tp.id = pr.product_id FOR SHARE)
 FROM billing.prices pr
 JOIN billing.products p ON p.id = pr.product_id
-WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $12
+WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $14
   AND NOT EXISTS (
       SELECT 1 FROM billing.subscriptions s
       WHERE s.merchant_id = $1::uuid
-        AND s.rail_subscription_key = billing.rail_subscription_key($3::text, $4::text)
+        AND s.rail_subscription_key = billing.rail_subscription_key($5::text, $6::text)
         AND s.deleted_at IS NULL
-        AND s.rail = ANY ($13::text[])
+        AND s.rail = ANY ($15::text[])
         -- A provider subscription id is unique only within a gateway account,
         -- so the dedupe is PSP-scoped.
-        AND s.psp_id = $9::uuid
+        AND s.psp_id = $11::uuid
   )
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, sub_status, sync_status
 `
 
 type ReconcileMaterializeSubscriptionParams struct {
 	MerchantID         uuid.UUID
 	Status             string
+	SubStatus          *string
+	SyncStatus         string
 	Rail               string
 	RailSubscriptionID string
 	PeriodStartsAt     *time.Time
@@ -1797,6 +1806,8 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 	rows, err := q.db.Query(ctx, reconcileMaterializeSubscription,
 		arg.MerchantID,
 		arg.Status,
+		arg.SubStatus,
+		arg.SyncStatus,
 		arg.Rail,
 		arg.RailSubscriptionID,
 		arg.PeriodStartsAt,
@@ -1847,7 +1858,6 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.CheckoutSessionID,
-			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
@@ -1867,6 +1877,8 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
+			&i.SubStatus,
+			&i.SyncStatus,
 		); err != nil {
 			return nil, err
 		}

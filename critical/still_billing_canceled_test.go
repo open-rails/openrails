@@ -196,7 +196,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.True(t, customerEntitled(t, c, customer), "customer keeps active membership access through revived $19 schedule")
 
 		newRow := c.stored(t, claimed{schedule: newSched})
-		require.Equal(t, string(billing.SubscriptionCanceled), newRow.Status)
+		require.Equal(t, string(billing.SubscriptionEnded), newRow.Status)
 		require.Equal(t, "merchant", newRow.CancelType)
 
 		// Incident auto-resolved and stays resolved on re-converge.
@@ -394,7 +394,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		// Customer B: verified once (provider_read_at stamped, no psp_reads loop),
 		// stays canceled, and surfaces critical access.missing with grant_access.
 		rowB := c.stored(t, claimed{schedule: schedB})
-		require.Equal(t, string(billing.SubscriptionCanceled), rowB.Status)
+		require.Equal(t, string(billing.SubscriptionEnded), rowB.Status)
 		require.NotNil(t, rowB.Read)
 		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", subB.UUID()), "does not re-queue psp_reads infinitely")
 
@@ -558,7 +558,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.NoError(t, err)
 		drainReads(t, verifier, mid, pspUUID)
 		soloRow := c.stored(t, claimed{schedule: soloSched})
-		require.Equal(t, string(billing.SubscriptionCanceled), soloRow.Status, "readonly provider read must never revive solo canceled/unknown schedule")
+		require.Equal(t, string(billing.SubscriptionEnded), soloRow.Status, "readonly provider read must never revive solo canceled/unknown schedule")
 		require.Equal(t, "unknown", soloRow.CancelType)
 		require.False(t, customerEntitled(t, c, soloCust), "readonly provider read must not grant access locally")
 
@@ -746,9 +746,9 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.Equal(t, false, soloLocal["verification_queued"], "readonly observation must not queue psp_reads writes")
 
 		// Zero local subscription mutations under writes = readonly.
-		require.Equal(t, string(billing.SubscriptionCanceled), c.stored(t, claimed{schedule: oldSched}).Status)
+		require.Equal(t, string(billing.SubscriptionEnded), c.stored(t, claimed{schedule: oldSched}).Status)
 		require.Equal(t, string(billing.SubscriptionActive), c.stored(t, claimed{schedule: newSched}).Status)
-		require.Equal(t, string(billing.SubscriptionCanceled), c.stored(t, claimed{schedule: soloSched}).Status)
+		require.Equal(t, string(billing.SubscriptionEnded), c.stored(t, claimed{schedule: soloSched}).Status)
 		require.False(t, customerEntitled(t, c, soloCust))
 		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", soloSub.UUID()))
 

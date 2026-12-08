@@ -662,7 +662,7 @@ func RiskNowSQL(now, customers, currencies, since string) string {
    AND u.intent_type = 'subscription_collection' AND u.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
    AND u.status = 'unknown_needs_verify' AND (u.payload ->> 'previous_period_end')::timestamptz = s.current_period_ends_at
   CROSS JOIN LATERAL (SELECT (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
-                             AND NOT (s.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) AS expiring) c
+                             AND NOT (s.sync_status <> 'verified' AND s.collection_policy IN ('nmi_schedule', 'provider')) AS expiring) c
   CROSS JOIN LATERAL (SELECT array_remove(ARRAY[n.risk_reason, CASE WHEN c.expiring THEN 'card_expiring' END,
                              CASE WHEN d.customer_id IS NOT NULL THEN 'delinquent' END,
                              CASE WHEN u.id IS NOT NULL AND n.risk_reason IS DISTINCT FROM 'unverified' THEN 'unverified' END], NULL) AS reasons) rr

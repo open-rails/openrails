@@ -44,7 +44,7 @@ const readSubscriptionImportRecords = `-- name: ReadSubscriptionImportRecords :m
 WITH waiting AS (
     SELECT r.id, r.state FROM billing.import_records r
      WHERE r.merchant_id = $1::uuid AND r.object_id = $2::uuid AND r.kind = 'subscription'
-       AND (r.state IN ('awaiting_read', 'awaiting_schedule', 'landed', 'unresolved') OR r.state = 'conflict' AND $3::text = 'canceled')
+       AND (r.state IN ('awaiting_read', 'awaiting_schedule', 'landed', 'unresolved') OR r.state = 'conflict' AND $3::text = 'ended')
 )
 UPDATE billing.import_records r SET state = 'read', reason = NULL, updated_at = now()
 FROM waiting
@@ -96,7 +96,7 @@ WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid AND s.deleted_at IS NULL
        OR s.started_at > $1::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
                     AND b.origin = 'subscription' AND b.status = 'paid' AND b.period_starts_at < $1::timestamptz)
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status, s.sync_status
 `
 
 type RecoverSubscriptionStartParams struct {
@@ -154,7 +154,6 @@ func (q *Queries) RecoverSubscriptionStart(ctx context.Context, arg RecoverSubsc
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.CheckoutSessionID,
-			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
@@ -174,6 +173,8 @@ func (q *Queries) RecoverSubscriptionStart(ctx context.Context, arg RecoverSubsc
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
+			&i.SubStatus,
+			&i.SyncStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -191,9 +192,9 @@ SET ended_at = GREATEST($1::timestamptz, COALESCE(s.canceled_at, $1::timestamptz
     row_version = s.row_version + 1,
     updated_at = GREATEST(s.updated_at, $2::timestamptz)
 WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid
-  AND s.status = 'canceled' AND s.deleted_at IS NULL
+  AND s.status = 'ended' AND s.deleted_at IS NULL
   AND s.ended_at > GREATEST($1::timestamptz, COALESCE(s.canceled_at, $1::timestamptz))
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status, s.sync_status
 `
 
 type SettleBookEndParams struct {
@@ -250,7 +251,6 @@ func (q *Queries) SettleBookEnd(ctx context.Context, arg SettleBookEndParams) ([
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.CheckoutSessionID,
-			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
@@ -270,6 +270,8 @@ func (q *Queries) SettleBookEnd(ctx context.Context, arg SettleBookEndParams) ([
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
+			&i.SubStatus,
+			&i.SyncStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -290,16 +292,16 @@ WITH charges AS (
 )
 UPDATE billing.subscriptions s SET provider_read_at = $1::timestamptz,
     started_at = COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.ended_at, s.created_at, c.first_at)),
-    ended_at = CASE WHEN s.status = 'canceled' THEN COALESCE(s.ended_at,
+    ended_at = CASE WHEN s.status = 'ended' THEN COALESCE(s.ended_at,
         GREATEST(COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.created_at, c.first_at)), s.canceled_at, s.current_period_ends_at, c.last_at))
         ELSE s.ended_at END,
-    row_version = s.row_version + CASE WHEN s.started_at IS NULL OR s.status = 'canceled' AND s.ended_at IS NULL THEN 1 ELSE 0 END,
-    updated_at = CASE WHEN s.started_at IS NULL OR s.status = 'canceled' AND s.ended_at IS NULL
+    row_version = s.row_version + CASE WHEN s.started_at IS NULL OR s.status = 'ended' AND s.ended_at IS NULL THEN 1 ELSE 0 END,
+    updated_at = CASE WHEN s.started_at IS NULL OR s.status = 'ended' AND s.ended_at IS NULL
         THEN GREATEST(s.updated_at, $1::timestamptz) ELSE s.updated_at END
   FROM charges c
  WHERE s.merchant_id = $2::uuid AND s.id = $3::uuid
    AND (s.provider_read_at IS NULL OR s.provider_read_at <= $1::timestamptz)
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status, s.sync_status
 `
 
 type StampProviderReadParams struct {
@@ -352,7 +354,6 @@ func (q *Queries) StampProviderRead(ctx context.Context, arg StampProviderReadPa
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.CheckoutSessionID,
-			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
@@ -372,6 +373,8 @@ func (q *Queries) StampProviderRead(ctx context.Context, arg StampProviderReadPa
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
+			&i.SubStatus,
+			&i.SyncStatus,
 		); err != nil {
 			return nil, err
 		}

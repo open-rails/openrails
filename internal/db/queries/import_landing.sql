@@ -5,18 +5,18 @@
 -- key refuses is left out, its id not returned.
 INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
-    access_duration_hours_snapshot, provider_access_default_snapshot, status,
+    access_duration_hours_snapshot, provider_access_default_snapshot, status, sub_status, sync_status,
     started_at, ended_at, rail, rail_subscription_id, cancel_type, canceled_at,
-    psp_id, collection_policy, card_subscription, unverified_reason, tier_group, created_at, updated_at
+    psp_id, collection_policy, card_subscription, tier_group, created_at, updated_at
 ) SELECT
     r.id, sqlc.arg(merchant_id)::uuid, r.customer_id, r.product_id, r.price_id,
-    r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status,
+    r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status, r.sub_status, COALESCE(NULLIF(r.sync_status, ''), 'verified'),
     r.started_at, r.ended_at, r.rail, r.rail_subscription_id, r.cancel_type, r.canceled_at,
-    r.psp_id, r.collection_policy, r.card_subscription, CASE WHEN r.status = 'unverified' THEN 'awaiting_provider' END,
+    r.psp_id, r.collection_policy, r.card_subscription,
     (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = r.product_id FOR SHARE),
     sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
-    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, started_at timestamptz, ended_at timestamptz,
+    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, sub_status text, sync_status text, started_at timestamptz, ended_at timestamptz,
     rail text, rail_subscription_id text, cancel_type text, canceled_at timestamptz,
     psp_id uuid, collection_policy text, card_subscription boolean)
 ORDER BY r.ord
@@ -121,12 +121,23 @@ RETURNING source_id::uuid AS subscription_id;
 -- An end a book records on subscriptions no read of their provider has
 -- settled: they end as their source ended them.
 UPDATE billing.subscriptions s
-SET status = 'canceled', ended_at = e.ended_at, canceled_at = e.canceled_at, cancel_type = e.cancel_type,
-    unverified_reason = NULL, row_version = s.row_version + 1, updated_at = sqlc.arg(now)::timestamptz,
+SET status = 'ended',
+    sub_status = CASE e.cancel_type
+        WHEN 'user' THEN 'user_cancel'
+        WHEN 'merchant' THEN 'merchant_cancel'
+        WHEN 'expired' THEN 'dunning_exhausted'
+        WHEN 'chargeback' THEN 'chargeback'
+        WHEN 'upgrade' THEN 'upgrade'
+        WHEN 'provider' THEN 'provider_ended'
+        ELSE 'legacy_unknown'
+    END,
+    sync_status = 'verified',
+    ended_at = e.ended_at, canceled_at = e.canceled_at, cancel_type = e.cancel_type,
+    row_version = s.row_version + 1, updated_at = sqlc.arg(now)::timestamptz,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id FOR SHARE)
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text)
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = e.id AND s.status = 'unverified'
-  AND s.provider_read_at IS NULL AND s.deleted_at IS NULL
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = e.id AND s.sync_status <> 'verified'
+  AND s.status <> 'ended' AND s.provider_read_at IS NULL AND s.deleted_at IS NULL
 RETURNING s.*;
 
 -- name: FillImportedCancels :many
@@ -147,7 +158,7 @@ WITH book AS (
                     WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'access')
             THEN e.ended_at ELSE s.ended_at END AS ended_at
     FROM billing.subscriptions s JOIN book e ON e.id = s.id
-    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.status = 'canceled' AND s.deleted_at IS NULL
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.status = 'ended' AND s.deleted_at IS NULL
 ), n AS (
     SELECT s.id,
         -- A chargeback's end is never another kind's.
@@ -163,7 +174,17 @@ WITH book AS (
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 )
 UPDATE billing.subscriptions s
-SET cancel_type = n.cancel_type, ended_at = n.ended_at, canceled_at = n.canceled_at,
+SET cancel_type = n.cancel_type,
+    sub_status = CASE n.cancel_type
+        WHEN 'user' THEN 'user_cancel'
+        WHEN 'merchant' THEN 'merchant_cancel'
+        WHEN 'expired' THEN 'dunning_exhausted'
+        WHEN 'chargeback' THEN 'chargeback'
+        WHEN 'upgrade' THEN 'upgrade'
+        WHEN 'provider' THEN 'provider_ended'
+        ELSE 'legacy_unknown'
+    END,
+    ended_at = n.ended_at, canceled_at = n.canceled_at,
     row_version = s.row_version + 1, updated_at = now()
 FROM n
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = n.id
@@ -183,7 +204,7 @@ WITH prior AS (
     SELECT r.merchant_id, r.id, r.pending_end FROM billing.import_records r
     WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.object_id = sqlc.arg(id)::uuid AND r.kind = 'subscription'
       AND r.pending_end IS NOT NULL
-      AND EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.object_id AND s.status = 'canceled')
+      AND EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.object_id AND s.status = 'ended')
     FOR UPDATE
 ), pending AS (
     UPDATE billing.import_records r SET pending_end = NULL, updated_at = now()
@@ -199,6 +220,15 @@ WITH prior AS (
 )
 UPDATE billing.subscriptions s
 SET cancel_type = CASE WHEN b.unstated THEN COALESCE(b.cancel_type, s.cancel_type) ELSE s.cancel_type END,
+    sub_status = CASE WHEN b.unstated THEN CASE COALESCE(b.cancel_type, s.cancel_type)
+        WHEN 'user' THEN 'user_cancel'
+        WHEN 'merchant' THEN 'merchant_cancel'
+        WHEN 'expired' THEN 'dunning_exhausted'
+        WHEN 'chargeback' THEN 'chargeback'
+        WHEN 'upgrade' THEN 'upgrade'
+        WHEN 'provider' THEN 'provider_ended'
+        ELSE 'legacy_unknown'
+    END ELSE s.sub_status END,
     canceled_at = CASE WHEN (b.unstated OR s.canceled_at IS NULL) AND b.canceled_at <= COALESCE(s.ended_at, b.canceled_at)
         THEN b.canceled_at ELSE s.canceled_at END,
     row_version = s.row_version + 1, updated_at = now()
@@ -210,7 +240,7 @@ RETURNING s.*;
 -- name: LockImportSubscriptions :many
 -- The subscriptions a book changes, locked in id order: a read of their
 -- provider lands before or after the book, never between.
-SELECT id, status, provider_read_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
+SELECT id, status, sub_status, sync_status, provider_read_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 ORDER BY id
 FOR NO KEY UPDATE;

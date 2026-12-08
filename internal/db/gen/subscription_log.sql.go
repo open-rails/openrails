@@ -114,17 +114,21 @@ func (q *Queries) InsertRenewalMissed(ctx context.Context, arg InsertRenewalMiss
 
 const insertSubscriptionChange = `-- name: InsertSubscriptionChange :exec
 INSERT INTO billing.subscription_changes
-    (merchant_id, subscription_id, kind, occurred_at, decision, from_status, to_status, cancel_type,
+    (merchant_id, subscription_id, kind, occurred_at, decision, from_status, to_status,
+     from_sub_status, to_sub_status, from_sync_status, to_sync_status, cancel_type,
      from_current_period_ends_at, to_current_period_ends_at, from_payment_method_id, to_payment_method_id,
      from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id,
      from_price_id, to_price_id, price_migration_id, reason)
 VALUES ($1::uuid, $2::uuid, $3::text, $4::timestamptz,
-        $5::text, $6::text, $7::text, $8::text,
-        $9::timestamptz, $10::timestamptz,
-        $11::uuid, $12::uuid,
+        $5::text, $6::text, $7::text,
+        $8::text, $9::text,
+        $10::text, $11::text,
+        $12::text,
         $13::timestamptz, $14::timestamptz,
-        $15::text, $16::text, $17::text, $18::uuid,
-        $19::uuid, $20::uuid, $21::uuid, $22::text)
+        $15::uuid, $16::uuid,
+        $17::timestamptz, $18::timestamptz,
+        $19::text, $20::text, $21::text, $22::uuid,
+        $23::uuid, $24::uuid, $25::uuid, $26::text)
 `
 
 type InsertSubscriptionChangeParams struct {
@@ -135,6 +139,10 @@ type InsertSubscriptionChangeParams struct {
 	Decision                *string
 	FromStatus              *string
 	ToStatus                *string
+	FromSubStatus           *string
+	ToSubStatus             *string
+	FromSyncStatus          *string
+	ToSyncStatus            *string
 	CancelType              *string
 	FromCurrentPeriodEndsAt *time.Time
 	ToCurrentPeriodEndsAt   *time.Time
@@ -161,6 +169,10 @@ func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscr
 		arg.Decision,
 		arg.FromStatus,
 		arg.ToStatus,
+		arg.FromSubStatus,
+		arg.ToSubStatus,
+		arg.FromSyncStatus,
+		arg.ToSyncStatus,
 		arg.CancelType,
 		arg.FromCurrentPeriodEndsAt,
 		arg.ToCurrentPeriodEndsAt,
@@ -242,7 +254,7 @@ func (q *Queries) ListPendingImportEnds(ctx context.Context, arg ListPendingImpo
 
 const lockSubscriptionsForChange = `-- name: LockSubscriptionsForChange :many
 
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, sub_status, sync_status FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY id
 FOR NO KEY UPDATE
@@ -297,7 +309,6 @@ func (q *Queries) LockSubscriptionsForChange(ctx context.Context, arg LockSubscr
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.CheckoutSessionID,
-			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
@@ -317,6 +328,8 @@ func (q *Queries) LockSubscriptionsForChange(ctx context.Context, arg LockSubscr
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
+			&i.SubStatus,
+			&i.SyncStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -357,7 +370,7 @@ SELECT s.merchant_id, s.id, 'default_card', $1::uuid, $2::uuid,
 FROM billing.subscriptions s
 WHERE s.merchant_id = $7::uuid AND s.customer_id = $8::uuid AND s.price_id IS NOT NULL
   AND s.payment_method_id IS NULL AND s.rail IN ('stripe', 'nmi') AND s.collection_policy IN ('engine', 'nmi_schedule')
-  AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due')
 `
 
 type RecordDefaultCardChangesParams struct {

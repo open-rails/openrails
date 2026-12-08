@@ -6916,11 +6916,42 @@
               "type": "string",
               "enum": [
                 "active",
+                "ended",
+                "past_due"
+              ]
+            }
+          },
+          {
+            "name": "sub_status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
                 "awaiting_method",
-                "canceled",
-                "past_due",
-                "pending",
-                "unverified"
+                "chargeback",
+                "dunning_exhausted",
+                "issuer_deferred",
+                "legacy_unknown",
+                "merchant_cancel",
+                "provider_ended",
+                "refund",
+                "resumed_backlog",
+                "retrying",
+                "unpaid_cutoff",
+                "upgrade",
+                "user_cancel"
+              ]
+            }
+          },
+          {
+            "name": "sync_status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "unconfirmed",
+                "unverified",
+                "verified"
               ]
             }
           },
@@ -29169,11 +29200,8 @@
             "type": "string",
             "enum": [
               "active",
-              "awaiting_method",
-              "canceled",
-              "past_due",
-              "pending",
-              "unverified"
+              "ended",
+              "past_due"
             ]
           },
           "last_paid_at": {
@@ -39532,11 +39560,8 @@
             "type": "string",
             "enum": [
               "active",
-              "awaiting_method",
-              "canceled",
-              "past_due",
-              "pending",
-              "unverified"
+              "ended",
+              "past_due"
             ]
           },
           "product_id": {
@@ -40335,11 +40360,41 @@
             "type": "string",
             "enum": [
               "active",
-              "awaiting_method",
-              "canceled",
-              "past_due",
-              "pending",
-              "unverified"
+              "ended",
+              "past_due"
+            ]
+          },
+          "sub_status": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "awaiting_method",
+                  "chargeback",
+                  "dunning_exhausted",
+                  "issuer_deferred",
+                  "legacy_unknown",
+                  "merchant_cancel",
+                  "provider_ended",
+                  "refund",
+                  "resumed_backlog",
+                  "retrying",
+                  "unpaid_cutoff",
+                  "upgrade",
+                  "user_cancel"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sync_status": {
+            "type": "string",
+            "enum": [
+              "unconfirmed",
+              "unverified",
+              "verified"
             ]
           },
           "cancel_at_period_end": {
@@ -40349,20 +40404,6 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SubscriptionTerms"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "unverified_reason": {
-            "oneOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "awaiting_provider",
-                  "unconfirmed"
-                ]
               },
               {
                 "type": "null"
@@ -40531,9 +40572,10 @@
           "rail",
           "rail_subscription_id",
           "status",
+          "sub_status",
+          "sync_status",
           "cancel_at_period_end",
           "terms",
-          "unverified_reason",
           "scheduled_change",
           "payment_method_id",
           "mandate_id",
@@ -41193,11 +41235,8 @@
                 "type": "string",
                 "enum": [
                   "active",
-                  "awaiting_method",
-                  "canceled",
-                  "past_due",
-                  "pending",
-                  "unverified"
+                  "ended",
+                  "past_due"
                 ]
               },
               {
@@ -41209,11 +41248,60 @@
             "type": "string",
             "enum": [
               "active",
+              "ended",
+              "past_due"
+            ]
+          },
+          "from_sub_status": {
+            "type": "string",
+            "enum": [
               "awaiting_method",
-              "canceled",
-              "past_due",
-              "pending",
-              "unverified"
+              "chargeback",
+              "dunning_exhausted",
+              "issuer_deferred",
+              "legacy_unknown",
+              "merchant_cancel",
+              "provider_ended",
+              "refund",
+              "resumed_backlog",
+              "retrying",
+              "unpaid_cutoff",
+              "upgrade",
+              "user_cancel"
+            ]
+          },
+          "to_sub_status": {
+            "type": "string",
+            "enum": [
+              "awaiting_method",
+              "chargeback",
+              "dunning_exhausted",
+              "issuer_deferred",
+              "legacy_unknown",
+              "merchant_cancel",
+              "provider_ended",
+              "refund",
+              "resumed_backlog",
+              "retrying",
+              "unpaid_cutoff",
+              "upgrade",
+              "user_cancel"
+            ]
+          },
+          "from_sync_status": {
+            "type": "string",
+            "enum": [
+              "unconfirmed",
+              "unverified",
+              "verified"
+            ]
+          },
+          "to_sync_status": {
+            "type": "string",
+            "enum": [
+              "unconfirmed",
+              "unverified",
+              "verified"
             ]
           },
           "decision": {

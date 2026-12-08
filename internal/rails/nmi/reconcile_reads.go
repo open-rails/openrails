@@ -653,7 +653,7 @@ func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now ti
 			fetchSlot[i] = -1
 			continue
 		}
-		if n.pageSubs == nil && len(subRoster) > 0 && r.sub.Status == models.StatusCanceled && r.sub.PriceID != uuid.Nil && r.sub.StartedAt != nil && r.vault != "" {
+		if n.pageSubs == nil && len(subRoster) > 0 && r.sub.Status == models.StatusEnded && r.sub.PriceID != uuid.Nil && r.sub.StartedAt != nil && r.vault != "" {
 			r.out.Terms = &reconcile.RemoteSubscription{
 				RailSubscriptionID: r.schedule(),
 				Status:             reconcile.SubscriptionStatusExpired,
@@ -679,7 +679,7 @@ func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now ti
 		// keeping up to maxConcurrentScheduleReads concurrency within each wave.
 		var liveWave, canceledWave []int
 		for j, readIdx := range toFetch {
-			if reads[readIdx].sub.Status == models.StatusCanceled {
+			if reads[readIdx].sub.Status == models.StatusEnded {
 				canceledWave = append(canceledWave, j)
 			} else {
 				liveWave = append(liveWave, j)
@@ -1067,7 +1067,7 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 		if len(methods) == 0 && r.sub.PaymentMethodID != nil {
 			continue
 		}
-		if r.sub.Status == models.StatusCanceled && r.sub.PaymentMethodID != nil && cardsComplete(methods) {
+		if r.sub.Status == models.StatusEnded && r.sub.PaymentMethodID != nil && cardsComplete(methods) {
 			continue
 		}
 		if n.streamCards && r.out.Terms != nil && r.out.Terms.Status == reconcile.SubscriptionStatusExpired && len(methods) == 0 {

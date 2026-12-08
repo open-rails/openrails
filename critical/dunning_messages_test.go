@@ -52,7 +52,7 @@ func TestDunningMessages(t *testing.T) {
 			a, p, sub, mail, retry := declinedRenewal(t, "insufficient_funds")
 			declined := func() { p.core.SetDecline("4242", "insufficient_funds") }
 			retry(declined, declined)
-			subscriptionState(t, a, sub.ID, "canceled")
+			subscriptionState(t, a, sub.ID, "ended")
 			failed := sentAbout(t, a, mail, "payment_method_failed", "Your payment to Alpha didn't go through")
 			require.Contains(t, mailText(failed), "We couldn't take your payment of 10.00 USD for Membership.")
 			require.Contains(t, mailText(failed), "We'll try again on ", "the first failure says when it is retried")
@@ -64,7 +64,7 @@ func TestDunningMessages(t *testing.T) {
 		t.Run("a-retry-that-needs-a-new-card-sends-nothing-more", func(t *testing.T) {
 			a, p, sub, mail, retry := declinedRenewal(t, "insufficient_funds")
 			retry(func() { p.core.SetDecline("4242", "lost_card") })
-			subscriptionState(t, a, sub.ID, "awaiting_method")
+			subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 			sentAbout(t, a, mail, "payment_method_failed", "Your payment to Alpha didn't go through")
 			require.Empty(t, ofCategory(mail.to(a.alice.Email), "payment_method_update_required"), "the case's first failure asked for a card already")
 			require.Len(t, mail.to(a.alice.Email), 1)

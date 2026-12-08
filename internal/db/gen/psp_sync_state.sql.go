@@ -81,8 +81,8 @@ SELECT EXISTS (
       AND s.deleted_at IS NULL
       AND s.collection_policy <> 'engine'
       AND s.rail_subscription_id IS NOT NULL
-      AND s.status = 'unverified'
-      AND s.unverified_reason = 'awaiting_provider'
+      AND s.status <> 'ended'
+      AND s.sync_status = 'unverified'
       AND s.provider_read_at IS NOT NULL
 )::boolean
 `
@@ -109,9 +109,9 @@ SELECT EXISTS (
       AND s.deleted_at IS NULL
       AND s.collection_policy <> 'engine'
       AND s.rail_subscription_id IS NOT NULL
-      AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+      AND s.status IN ('active', 'past_due')
       AND s.provider_read_at IS NULL
-      AND s.unverified_reason IS DISTINCT FROM 'unconfirmed'
+      AND s.sync_status <> 'unconfirmed'
       AND NOT EXISTS (
           SELECT 1 FROM billing.import_records r
           WHERE r.merchant_id = s.merchant_id
@@ -142,7 +142,8 @@ SELECT s.id, s.current_period_ends_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid
   AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
-  AND (s.status IN ('unverified', 'past_due', 'awaiting_method')
+  AND (s.sync_status <> 'verified'
+       OR s.status = 'past_due'
        OR (s.status = 'active' AND NOT s.cancel_at_period_end
            AND ((s.rail = 'nmi' AND s.current_period_ends_at < $3::timestamptz)
                 OR (s.rail <> 'nmi' AND s.current_period_ends_at < $4::timestamptz))))
@@ -205,8 +206,8 @@ WHERE s.merchant_id = $1::uuid
   AND s.psp_id = $2::uuid
   AND s.id = ANY($3::uuid[])
   AND s.deleted_at IS NULL
-  AND s.status = 'unverified'
-  AND s.unverified_reason = 'awaiting_provider'
+  AND s.status <> 'ended'
+  AND s.sync_status = 'unverified'
   AND s.provider_read_at IS NOT NULL
 `
 
@@ -246,8 +247,8 @@ WHERE s.merchant_id = $1::uuid
   AND s.deleted_at IS NULL
   AND s.collection_policy <> 'engine'
   AND s.rail_subscription_id IS NOT NULL
-  AND s.status = 'unverified'
-  AND s.unverified_reason = 'awaiting_provider'
+  AND s.status <> 'ended'
+  AND s.sync_status = 'unverified'
   AND s.provider_read_at IS NOT NULL
   AND s.id > $3::uuid
 ORDER BY s.id
@@ -294,8 +295,8 @@ WITH awaiting AS MATERIALIZED (
     SELECT s.id, s.psp_id
     FROM billing.subscriptions s
     WHERE s.merchant_id = $1::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine'
-      AND ((s.status = 'unverified' AND s.unverified_reason = 'awaiting_provider')
-           OR (s.status = 'active' AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= $2::timestamptz
+      AND ((s.sync_status = 'unverified' AND s.status <> 'ended')
+           OR (s.status = 'active' AND s.sync_status = 'verified' AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= $2::timestamptz
                AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)))
 ), levels AS (
     SELECT DISTINCT ON (l.subscription_id, l.subscription_item_id)
@@ -430,7 +431,7 @@ SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
        h.watermark_at AS history_known_from,
        EXISTS (SELECT 1 FROM billing.subscriptions s
                 WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
-                  AND s.collection_policy <> 'engine' AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified'))::boolean AS live_subscriptions,
+                  AND s.collection_policy <> 'engine' AND s.status IN ('active', 'past_due'))::boolean AS live_subscriptions,
        EXISTS (SELECT 1 FROM billing.incidents r
                 WHERE r.merchant_id = p.merchant_id AND r.type = 'psp.webhooks' AND r.psp_id = p.id
                   AND left(r.subject, 7) = 'silent:' AND r.state = 'open')::boolean AS webhooks_silent,
@@ -645,10 +646,10 @@ func (q *Queries) MarkPSPStaleNotified(ctx context.Context, arg MarkPSPStaleNoti
 
 const markSubscriptionsUnconfirmed = `-- name: MarkSubscriptionsUnconfirmed :many
 UPDATE billing.subscriptions
-SET unverified_reason = 'unconfirmed', updated_at = $1::timestamptz
+SET sync_status = 'unconfirmed', updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = ANY($3::uuid[])
-  AND status = 'unverified' AND unverified_reason = 'awaiting_provider' AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
+  AND sync_status = 'unverified' AND deleted_at IS NULL
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, sub_status, sync_status
 `
 
 type MarkSubscriptionsUnconfirmedParams struct {
@@ -701,7 +702,6 @@ func (q *Queries) MarkSubscriptionsUnconfirmed(ctx context.Context, arg MarkSubs
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.CheckoutSessionID,
-			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
@@ -721,6 +721,8 @@ func (q *Queries) MarkSubscriptionsUnconfirmed(ctx context.Context, arg MarkSubs
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
+			&i.SubStatus,
+			&i.SyncStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -784,10 +786,10 @@ SELECT
         AND a.attempted_at > $3::timestamptz AND a.attempted_at <= $4::timestamptz)::bigint AS failed,
     (SELECT count(*) FROM billing.subscriptions s
       WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.deleted_at IS NULL
-        AND (s.status = 'canceled' OR s.cancel_at_period_end) AND s.canceled_at > $3::timestamptz AND s.canceled_at <= $4::timestamptz)::bigint AS canceled,
+        AND (s.status = 'ended' OR s.cancel_at_period_end) AND s.canceled_at > $3::timestamptz AND s.canceled_at <= $4::timestamptz)::bigint AS canceled,
     (SELECT count(*) FROM billing.subscriptions s
       WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.deleted_at IS NULL
-        AND s.status = 'unverified')::bigint AS unconfirmed
+        AND s.sync_status <> 'verified')::bigint AS unconfirmed
 `
 
 type PSPCatchUpSummaryParams struct {

@@ -29,7 +29,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+		waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		require.NotNil(t, waiting.Dunning)
 		require.NotNil(t, waiting.Dunning.InvoiceID)
 		require.True(t, waiting.Dunning.WaitingForNewCard)
@@ -43,12 +43,12 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		end := *waiting.Dunning.FinalRetryAt
 		a.clock.advanceTo(end.Add(-time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "awaiting_method")
+		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		require.Len(t, p.effects(t), 1, "only the purchase was charged")
 		// At its due-by it ends unpaid, as a spent case does.
 		a.clock.Advance(2 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "canceled")
+		subscriptionState(t, a, sub.ID, "ended")
 		eventually(t, func() bool {
 			invoice, err = a.alpha.Invoices().Get(t.Context(), *waiting.Dunning.InvoiceID)
 			return err == nil && invoice.Status == billing.InvoiceVoid

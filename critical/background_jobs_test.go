@@ -378,7 +378,7 @@ func TestBackgroundJobs(t *testing.T) {
 			return len(incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalMissed, "")) == 1
 		}, 20*time.Second, 20*time.Millisecond, "the hourly retry reads NMI and records the missed cycle")
 		require.Equal(t, "provider_stalled", renewalMiss(t, a, sub.ID))
-		subscriptionState(t, a, sub.ID, "unverified")
+		subscriptionSyncState(t, a, sub.ID, "unconfirmed")
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "unverified keeps access")
 	})
 	t.Run("OR-J06-S07/psp-import-commits-with-its-job", func(t *testing.T) {

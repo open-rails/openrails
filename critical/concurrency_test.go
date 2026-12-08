@@ -666,7 +666,7 @@ func resumeWaitsForPause(t *testing.T) {
 		return r.Method == http.MethodPost && r.FormValue("recurring") == "update_subscription" && r.FormValue("paused_subscription") == "true"
 	}, nmimock.HoldRequest)
 	n.declineRenewal(t, fleet, "222")
-	subscriptionState(t, n.a, n.sub.ID, "awaiting_method")
+	subscriptionSubState(t, n.a, n.sub.ID, "past_due", "awaiting_method")
 	wakeOperations(t, fleet)
 	select {
 	case <-held.Arrived():

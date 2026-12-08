@@ -623,18 +623,18 @@ func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, rai
 			return err
 		}
 		switch {
-		case remoteAlive && rec.CancelAtPeriodEnd && sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd && !resuming:
+		case remoteAlive && rec.CancelAtPeriodEnd && sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd && !resuming:
 			if err := s.mirrorPortalCancel(ctx, txdb, sub, now); err != nil {
 				return err
 			}
-		case remoteAlive && !rec.CancelAtPeriodEnd && (sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd) && !canceling &&
+		case remoteAlive && !rec.CancelAtPeriodEnd && (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) && !canceling &&
 			sub.CancelType != nil && *sub.CancelType == models.CancelTypeUser:
 			if err := s.mirrorPortalResume(ctx, txdb, sub, now); err != nil {
 				return err
 			}
 		}
 
-		if sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd || ended {
+		if sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd || ended {
 			return nil
 		}
 		if itemsRes.UnmappedPriceID != "" {

@@ -793,7 +793,7 @@ func (p *healthPass) unverifiedFindings(ctx context.Context, scope Scope, now ti
 		// awaiting its provider is our stale record, reported as its PSP's
 		// known-through; only a read that could not tell escalates.
 		since := r.UnverifiedAt
-		if r.UnverifiedReason == string(billing.UnverifiedAwaitingProvider) {
+		if r.SyncStatus == string(billing.SyncStatusUnverified) {
 			continue
 		}
 		if since.IsZero() || now.Sub(since) < unverifiedUnresolvedAfter {

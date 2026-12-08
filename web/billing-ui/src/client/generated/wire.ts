@@ -1482,7 +1482,7 @@ export type DunningPlan = {
 export type DunningPlanCase = {
   subscription_id: string
   customer_id: string
-  status: "active" | "awaiting_method" | "canceled" | "past_due" | "pending" | "unverified"
+  status: "active" | "ended" | "past_due"
   last_paid_at: string | null
   day: number | null
   awaiting_read: boolean
@@ -3491,7 +3491,7 @@ export type SharedCardCustomer = {
 
 export type SharedCardSubscription = {
   id: string
-  status: "active" | "awaiting_method" | "canceled" | "past_due" | "pending" | "unverified"
+  status: "active" | "ended" | "past_due"
   product_id: string
   product_name: string
   amount: string | null
@@ -3681,10 +3681,11 @@ export type Subscription = {
   psp_id: string
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   rail_subscription_id: string | null
-  status: "active" | "awaiting_method" | "canceled" | "past_due" | "pending" | "unverified"
+  status: "active" | "ended" | "past_due"
+  sub_status: "awaiting_method" | "chargeback" | "dunning_exhausted" | "issuer_deferred" | "legacy_unknown" | "merchant_cancel" | "provider_ended" | "refund" | "resumed_backlog" | "retrying" | "unpaid_cutoff" | "upgrade" | "user_cancel" | null
+  sync_status: "unconfirmed" | "unverified" | "verified"
   cancel_at_period_end: boolean
   terms: SubscriptionTerms | null
-  unverified_reason: "awaiting_provider" | "unconfirmed" | null
   scheduled_change: ScheduledChange | null
   payment_method_id: string | null
   mandate_id: string | null
@@ -3841,8 +3842,12 @@ export type SubscriptionHistoryOperation = {
 }
 
 export type SubscriptionHistoryTransition = {
-  from_status: "active" | "awaiting_method" | "canceled" | "past_due" | "pending" | "unverified" | null
-  to_status: "active" | "awaiting_method" | "canceled" | "past_due" | "pending" | "unverified"
+  from_status: "active" | "ended" | "past_due" | null
+  to_status: "active" | "ended" | "past_due"
+  from_sub_status?: "awaiting_method" | "chargeback" | "dunning_exhausted" | "issuer_deferred" | "legacy_unknown" | "merchant_cancel" | "provider_ended" | "refund" | "resumed_backlog" | "retrying" | "unpaid_cutoff" | "upgrade" | "user_cancel"
+  to_sub_status?: "awaiting_method" | "chargeback" | "dunning_exhausted" | "issuer_deferred" | "legacy_unknown" | "merchant_cancel" | "provider_ended" | "refund" | "resumed_backlog" | "retrying" | "unpaid_cutoff" | "upgrade" | "user_cancel"
+  from_sync_status?: "unconfirmed" | "unverified" | "verified"
+  to_sync_status?: "unconfirmed" | "unverified" | "verified"
   decision?: string
   cancel_type?: "abandoned" | "chargeback" | "expired" | "merchant" | "provider" | "unknown" | "upgrade" | "user"
   from_period_end: string | null

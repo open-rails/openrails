@@ -231,6 +231,7 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		PriceID:               DerefUUID(s.PriceID),
 		Quantity:              DerefIntPtr(s.Quantity),
 		Status:                SubscriptionStatus(s.Status),
+		SyncStatus:            SyncStatus(s.SyncStatus),
 		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		StartedAt:             s.StartedAt,
 		EndedAt:               s.EndedAt,
@@ -251,11 +252,14 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		UpdatedAt:             s.UpdatedAt,
 		RowVersion:            s.RowVersion,
 	}
+	if s.SubStatus != nil {
+		ss := SubscriptionSubStatus(*s.SubStatus)
+		m.SubStatus = &ss
+	}
 	if s.CancelType != nil {
 		ct := CancelType(*s.CancelType)
 		m.CancelType = &ct
 	}
-	m.UnverifiedReason = s.UnverifiedReason
 	if err := FromJSONB(s.TierChangeReceipt, &m.TierChangeReceipt, "subscriptions.tier_change_receipt"); err != nil {
 		return nil, err
 	}

@@ -39,14 +39,33 @@ export interface ListPage<T> {
 }
 
 export const subscriptionStatusSchema = z.string()
-/** `pending | active | past_due | awaiting_method | unverified | canceled`; kept open for new values. */
-export type SubscriptionStatus =
-  | "pending"
-  | "active"
-  | "past_due"
+/** `active | past_due | ended`; kept open for new values. */
+export type SubscriptionStatus = "active" | "past_due" | "ended" | (string & {})
+
+export const subscriptionSubStatusSchema = z.string()
+/** Granular detail within `status` (null on `active`); kept open for new values. */
+export type SubscriptionSubStatus =
+  | "retrying"
   | "awaiting_method"
+  | "resumed_backlog"
+  | "issuer_deferred"
+  | "user_cancel"
+  | "merchant_cancel"
+  | "dunning_exhausted"
+  | "unpaid_cutoff"
+  | "provider_ended"
+  | "chargeback"
+  | "refund"
+  | "upgrade"
+  | "legacy_unknown"
+  | (string & {})
+
+export const subscriptionSyncStatusSchema = z.string()
+/** Orthogonal provider verification state: `verified | unverified | unconfirmed`. */
+export type SubscriptionSyncStatus =
+  | "verified"
   | "unverified"
-  | "canceled"
+  | "unconfirmed"
   | (string & {})
 
 /** The provider that owns and runs a provider price. */
@@ -242,6 +261,8 @@ export type SubscriptionDunning = z.infer<typeof subscriptionDunningSchema>
 export const subscriptionSchema = z.object({
   id: z.string(),
   status: subscriptionStatusSchema,
+  sub_status: subscriptionSubStatusSchema.nullish(),
+  sync_status: subscriptionSyncStatusSchema.nullish(),
   cancel_at_period_end: z.boolean().nullish(),
   rail: z.string().nullish(),
   product_id: z.string().nullish(),
@@ -265,7 +286,7 @@ export const subscriptionSchema = z.object({
   cancel_mode: z.string().nullish(),
   cancel_portal_url: z.string().nullish(),
   access: z.object({ starts_at: time, ends_at: time.nullish() }).nullish(),
-  /** Null unless the subscription is `past_due` or `awaiting_method`. */
+  /** Null unless the subscription is `past_due`. */
   dunning: subscriptionDunningSchema.nullish(),
   price: fixedPriceSchema.nullish(),
   product: subscriptionProductSchema.nullish(),
@@ -290,6 +311,8 @@ export const subscriptionSchema = z.object({
 })
 export type Subscription = z.infer<typeof subscriptionSchema> & {
   status: SubscriptionStatus
+  sub_status?: SubscriptionSubStatus | null
+  sync_status?: SubscriptionSyncStatus | null
 }
 
 export const billingDetailsSchema = z.object({

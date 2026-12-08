@@ -210,9 +210,9 @@ func ghostCCBillMembership(t *testing.T, w *world, customer billing.CustomerID, 
 			return err
 		}
 		var id uuid.UUID
-		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id,"+
+		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, sub_status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id,"+
 			" started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, cancel_type, created_at, updated_at)"+
-			" VALUES ($1, $2, $3, $4, 'canceled', 'ccbill', 'provider', false, $5, $6, $7, $7, $8, $9, $8, 'user', $10, $10) RETURNING id",
+			" VALUES ($1, $2, $3, $4, 'ended', 'user_cancel', 'ccbill', 'provider', false, $5, $6, $7, $7, $8, $9, $8, 'user', $10, $10) RETURNING id",
 			w.alpha.MerchantID().UUID(), customer.UUID(), product, price, ref, psp, start, paid, canceled, w.clock.Now()).Scan(&id); err != nil {
 			return err
 		}
@@ -621,7 +621,7 @@ func TestMRR(t *testing.T) {
 		// Canceled at the end of its paid period, which is ahead.
 		ghostCCBillMembership(t, w, gone, psps.Items[0].ID.UUID(), "223344556677889900", start, paid, rebill.Add(24*time.Hour))
 		pruned := onlySubscription(t, w.alpha, gone)
-		require.Equal(t, billing.SubscriptionCanceled, pruned.Status)
+		require.Equal(t, billing.SubscriptionEnded, pruned.Status)
 		scheduledChurn := func() []string {
 			var out []string
 			for _, m := range mrrMoves(t, w, w.alpha, gone) {

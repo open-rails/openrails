@@ -59,7 +59,7 @@ func TestRosterGaps(t *testing.T) {
 
 		landed := c.stored(t, claimed{schedule: gap})
 		require.Equal(t, string(billing.SubscriptionActive), landed.Status)
-		require.Nil(t, landed.Unverified, "its read settled it")
+		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND sync_status = 'verified'", gap), "its read settled it")
 		require.NotNil(t, landed.Started)
 		require.WithinDuration(t, start, *landed.Started, claimDay, "NMI's own start")
 		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND customer_id = $3", gap, member.UUID()), "on the customer whose vault it bills")

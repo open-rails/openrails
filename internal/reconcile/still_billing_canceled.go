@@ -39,7 +39,7 @@ const (
 // non-terminal cancel_type ('unknown', 'expired', 'failed_payment', or NULL)
 // that can be refuted by confirmed subsequent provider charges.
 func IsNonTerminalCanceled(sub *models.Subscription) bool {
-	if sub == nil || sub.Status != models.StatusCanceled {
+	if sub == nil || sub.Status != models.StatusEnded {
 		return false
 	}
 	if sub.CancelType == nil {

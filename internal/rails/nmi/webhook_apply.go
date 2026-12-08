@@ -934,7 +934,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 					cbMetadata["termination_error"] = err.Error()
 					rememberTerminationError(fmt.Errorf("cancel subscription %s: %w", subscriptionID, err))
 				} else {
-					if subscription.Status == models.StatusCanceled {
+					if subscription.Status == models.StatusEnded {
 						effects.alreadyCanceled++
 						cbMetadata["termination_status"] = "already_canceled"
 					} else {

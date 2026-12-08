@@ -25,7 +25,7 @@ func TestQualifiesChargeAfterCancel(t *testing.T) {
 
 	t.Run("genuine terminal cancel within 180d qualifies", func(t *testing.T) {
 		sub := gen.BillingSubscription{
-			Status: "canceled", CancelType: &userCancel,
+			Status: "ended", CancelType: &userCancel,
 			StartedAt: &started, CanceledAt: &validCanceled, EndedAt: &ended,
 		}
 		at, ok := qualifiesChargeAfterCancel(sub, now.Add(-5*24*time.Hour), now)
@@ -36,7 +36,7 @@ func TestQualifiesChargeAfterCancel(t *testing.T) {
 
 	t.Run("dirty canceled_at before started_at rejects charge before ended_at", func(t *testing.T) {
 		sub := gen.BillingSubscription{
-			Status: "canceled", CancelType: &userCancel,
+			Status: "ended", CancelType: &userCancel,
 			StartedAt: &started, CanceledAt: &dirtyCanceled, EndedAt: &ended,
 		}
 		_, ok := qualifiesChargeAfterCancel(sub, now.Add(-15*24*time.Hour), now)
@@ -45,7 +45,7 @@ func TestQualifiesChargeAfterCancel(t *testing.T) {
 
 	t.Run("dirty canceled_at before started_at accepts charge after ended_at using ended_at", func(t *testing.T) {
 		sub := gen.BillingSubscription{
-			Status: "canceled", CancelType: &userCancel,
+			Status: "ended", CancelType: &userCancel,
 			StartedAt: &started, CanceledAt: &dirtyCanceled, EndedAt: &ended,
 		}
 		at, ok := qualifiesChargeAfterCancel(sub, now.Add(-2*24*time.Hour), now)
@@ -58,7 +58,7 @@ func TestQualifiesChargeAfterCancel(t *testing.T) {
 		oldStart := now.Add(-260 * 24 * time.Hour)
 		oldCancel := now.Add(-220 * 24 * time.Hour)
 		sub := gen.BillingSubscription{
-			Status: "canceled", CancelType: &userCancel,
+			Status: "ended", CancelType: &userCancel,
 			StartedAt: &oldStart, CanceledAt: &oldCancel, EndedAt: &oldCancel,
 		}
 		_, ok := qualifiesChargeAfterCancel(sub, now.Add(-200*24*time.Hour), now)
@@ -68,7 +68,7 @@ func TestQualifiesChargeAfterCancel(t *testing.T) {
 	t.Run("non-terminal cancel types do not qualify", func(t *testing.T) {
 		for _, ct := range []*string{nil, &unknownCancel, &expiredCancel} {
 			sub := gen.BillingSubscription{
-				Status: "canceled", CancelType: ct,
+				Status: "ended", CancelType: ct,
 				StartedAt: &started, CanceledAt: &validCanceled, EndedAt: &ended,
 			}
 			_, ok := qualifiesChargeAfterCancel(sub, now.Add(-2*24*time.Hour), now)
@@ -101,7 +101,7 @@ func TestChargeAfterCancelEnrichmentIdempotent(t *testing.T) {
 	custID := uuid.New()
 
 	sub := gen.BillingSubscription{
-		ID: subID, CustomerID: custID, Status: "canceled", CancelType: &userCancel,
+		ID: subID, CustomerID: custID, Status: "ended", CancelType: &userCancel,
 		StartedAt: &started, CanceledAt: &dirtyCanceled, EndedAt: &ended,
 		RailSubscriptionID: &railSub,
 	}

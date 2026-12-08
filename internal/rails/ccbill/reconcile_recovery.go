@@ -157,7 +157,7 @@ func applyRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbillint.Dat
 					return err
 				}
 			}
-			if sub.Status == models.StatusCanceled && sub.ProviderReadAt == nil {
+			if sub.Status == models.StatusEnded && sub.ProviderReadAt == nil {
 				if err := d.Gen(ctx).MarkCCBillSignupRead(ctx, gen.MarkCCBillSignupReadParams{MerchantID: sub.MerchantID, ID: sub.ID, Now: now}); err != nil {
 					return err
 				}

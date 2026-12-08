@@ -491,7 +491,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   // Ended, it takes neither a plan nor a card.
   await open(page, `/subscriptions/${fx.subscription}`)
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "Ended · canceled by you"
+    "Ended · Merchant canceled"
   )
   for (const name of ["Change subscription", "Change payment method"])
     await expect(page.getByRole("button", { name })).toHaveCount(0)
@@ -1556,13 +1556,13 @@ test("console-subscriptions-name-product-amount-and-state", async ({
   ])
   await expect(row(fx.unpriced)).toContainText("NMI membership")
   await expect(row(fx.unpriced)).toContainText("Amount pending provider read")
-  await expect(row(fx.unpriced)).toContainText("Unconfirmed")
+  await expect(row(fx.unpriced)).toContainText("Unverified")
   // Its price bills $10 a week: $43.33 a month, as MRR counts it.
   await expect(row(fx.quit)).toContainText("$43.33 USD / month")
-  await expect(row(fx.quit)).toContainText("Ended · canceled by member")
+  await expect(row(fx.quit)).toContainText("Ended · User canceled")
   // The statuses filter the list, kept in the URL.
   await page.getByRole("tab", { name: "Ended", exact: true }).click()
-  await expect(page).toHaveURL(/status=canceled/)
+  await expect(page).toHaveURL(/status=ended/)
   await expect(page.locator("tbody tr")).toHaveCount(1)
   await expect(row(fx.quit)).toBeVisible()
   // A subscription's page: why it ended, who ended it, what it billed, and
@@ -1572,7 +1572,7 @@ test("console-subscriptions-name-product-amount-and-state", async ({
     "NMI membership"
   )
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "Ended · canceled by member"
+    "Ended · User canceled"
   )
   await expect(page.locator("[data-terms]")).toContainText(
     "$10.00 USD every week"

@@ -419,7 +419,7 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID) err
 		}
 		for _, row := range subs.Items {
 			sub := row.Subscription
-			paid := (sub.Status == models.StatusCanceled && subscriptions.SnapshotOf(sub).EndedAt.After(now)) ||
+			paid := (sub.Status == models.StatusEnded && subscriptions.SnapshotOf(sub).EndedAt.After(now)) ||
 				(sub.CancelAtPeriodEnd && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now))
 			if !sub.Status.Live() && !paid {
 				continue

@@ -172,11 +172,11 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.Equal(t, code, refusal.ResponseCode)
 				require.Empty(t, refusal.Reference)
 				require.Empty(t, refusal.Issuer.IssuerCode)
-				state := "past_due"
+				subStatus := "retrying"
 				if code == 461 {
-					state = "awaiting_method"
+					subStatus = "awaiting_method"
 				}
-				current := subscriptionState(t, a, sub.ID, state)
+				current := subscriptionSubState(t, a, sub.ID, "past_due", subStatus)
 				require.NotNil(t, current.Dunning)
 				if code != 461 {
 					require.NotNil(t, current.Dunning.NextRetryAt)

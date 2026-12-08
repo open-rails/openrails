@@ -234,11 +234,11 @@ FROM billing.psp_reads r
 JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
 WHERE r.merchant_id = $1::uuid AND r.psp_id = $2::uuid AND r.due_at <= $3::timestamptz
   AND r.blocked_by IS NULL
-ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL),
+ORDER BY (s.status = 'ended' OR s.deleted_at IS NOT NULL),
     ('unverified' = ANY(r.reasons) AND r.attempts = 0 AND NOT r.reasons && '{import,resolve_schedule,roster}') DESC,
-    CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN COALESCE(s.ended_at, s.canceled_at) END DESC NULLS LAST,
+    CASE WHEN s.status = 'ended' OR s.deleted_at IS NOT NULL THEN COALESCE(s.ended_at, s.canceled_at) END DESC NULLS LAST,
     r.due_at,
-    CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN r.subscription_id END DESC NULLS LAST,
+    CASE WHEN s.status = 'ended' OR s.deleted_at IS NOT NULL THEN r.subscription_id END DESC NULLS LAST,
     r.subscription_id
 LIMIT $4::int
 `
@@ -409,7 +409,7 @@ func (q *Queries) ListRosterGaps(ctx context.Context, arg ListRosterGapsParams) 
 }
 
 const listSubscriptionRails = `-- name: ListSubscriptionRails :many
-SELECT id, rail, status, rail_subscription_id, started_at, ended_at, price_id
+SELECT id, rail, status, sub_status, sync_status, rail_subscription_id, started_at, ended_at, price_id
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY id
@@ -424,6 +424,8 @@ type ListSubscriptionRailsRow struct {
 	ID                 uuid.UUID
 	Rail               string
 	Status             string
+	SubStatus          *string
+	SyncStatus         string
 	RailSubscriptionID *string
 	StartedAt          *time.Time
 	EndedAt            *time.Time
@@ -444,6 +446,8 @@ func (q *Queries) ListSubscriptionRails(ctx context.Context, arg ListSubscriptio
 			&i.ID,
 			&i.Rail,
 			&i.Status,
+			&i.SubStatus,
+			&i.SyncStatus,
 			&i.RailSubscriptionID,
 			&i.StartedAt,
 			&i.EndedAt,
@@ -554,7 +558,7 @@ WITH settled AS (
         CASE WHEN $1::boolean THEN '{}' ELSE array_remove(r.reasons, 'unverified') END
         || CASE WHEN 'unverified' = ANY(r.reasons) AND EXISTS (
             SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.subscription_id
-              AND s.status = 'unverified' AND s.deleted_at IS NULL) THEN '{unverified}'::text[] ELSE '{}' END AS reasons
+              AND s.sync_status <> 'verified' AND s.deleted_at IS NULL) THEN '{unverified}'::text[] ELSE '{}' END AS reasons
     FROM billing.psp_reads r
     WHERE r.merchant_id = $2::uuid AND r.subscription_id = ANY($3::uuid[])
     FOR UPDATE OF r

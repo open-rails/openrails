@@ -37,7 +37,7 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 		return nil
 	}
 	hasPeriodEnd := sub.CurrentPeriodEndsAt != nil
-	if !hasPeriodEnd && sub.Status != models.StatusUnverified {
+	if !hasPeriodEnd && !sub.IsUnverified() {
 		return nil
 	}
 	var due, anchor, cutoff time.Time
