@@ -83,6 +83,25 @@ func StripeEngineParams(in gen.BillingAction) (rails.EnginePaymentParams, error)
 			return params, err
 		}
 		params.Renewal = &renewal
+	case TypeInvoiceCollection:
+		p, err := DecodeInvoiceCollectionPayload(in)
+		if err != nil {
+			return params, err
+		}
+		inst := toEngineInstrument(p.Instrument)
+		if !inst.Proxied() {
+			if inst.RailCustomerRef == "" {
+				inst.RailCustomerRef = p.ProviderCustomerRef
+			} else if p.ProviderCustomerRef != "" && inst.RailCustomerRef != p.ProviderCustomerRef {
+				return params, errors.New("Stripe invoice collection customer ref contradicts frozen instrument")
+			}
+		}
+		params.CustomerInitiated = p.Initiator == charge.InitiatorCustomer
+		params.Unscheduled = true
+		params.CustomerID = p.CustomerID
+		params.Instrument = inst
+		params.AmountMinor = p.AmountMinor
+		params.Currency = p.Currency
 	default:
 		return params, errors.New("operation has no Stripe engine receipt contract")
 	}

@@ -403,7 +403,7 @@ UPDATE billing.invoices
 SET status = 'open', payment_status = 'requires_payment_method',
     next_collection_attempt_at = $1::timestamptz, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND origin IN ('usage', 'merchant')
-  AND status = 'open' AND payment_status = 'processing' AND collection_id = $5::uuid
+  AND status = 'open' AND payment_status IN ('processing', 'requires_action') AND collection_id = $5::uuid
 `
 
 type EndUsageCollectionParams struct {
@@ -1174,7 +1174,7 @@ func (q *Queries) ListCustomerCashSettlements(ctx context.Context, arg ListCusto
 const listDueUsageCollections = `-- name: ListDueUsageCollections :many
 SELECT merchant_id, id, customer_id, origin, next_collection_attempt_at::timestamptz AS next_collection_attempt_at
 FROM billing.invoices
-WHERE origin IN ('usage', 'merchant') AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing' AND collection_method = 'charge_automatically'
+WHERE origin IN ('usage', 'merchant') AND collection_owner = 'engine' AND status = 'open' AND payment_status NOT IN ('processing', 'requires_action') AND collection_method = 'charge_automatically'
   AND next_collection_attempt_at <= $1::timestamptz
   AND ($2::uuid IS NULL OR merchant_id = $2::uuid)
   AND NOT EXISTS (
@@ -2181,7 +2181,7 @@ UPDATE billing.invoices
 SET status = 'uncollectible', uncollectible_at = $1::timestamptz, next_collection_attempt_at = NULL, dunning_wait = NULL,
     updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND origin = 'usage'
-  AND status = 'open' AND payment_status <> 'processing' AND amount_paid + credited_amount < total
+  AND status = 'open' AND payment_status NOT IN ('processing', 'requires_action') AND amount_paid + credited_amount < total
 `
 
 type MarkUsageInvoiceUncollectibleParams struct {
@@ -2228,7 +2228,7 @@ SET amount_paid = amount_paid + $1::bigint,
     updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND origin = 'usage'
   AND status IN ('draft', 'open', 'uncollectible')
-  AND (payment_status <> 'processing' OR collection_id = $5::uuid)
+  AND (payment_status NOT IN ('processing', 'requires_action') OR collection_id = $5::uuid)
   AND amount_paid + credited_amount + $1::bigint <= total
 RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation
 `
@@ -2348,7 +2348,7 @@ SET status = CASE WHEN $1::boolean AND origin = 'usage' THEN 'uncollectible' ELS
     uncollectible_at = CASE WHEN $1::boolean AND origin = 'usage' THEN $9::timestamptz END,
     updated_at = $9::timestamptz
 WHERE merchant_id = $10::uuid AND id = $11::uuid AND origin IN ('usage', 'merchant')
-  AND status = 'open' AND payment_status = 'processing' AND collection_id = $12::uuid
+  AND status = 'open' AND payment_status IN ('processing', 'requires_action') AND collection_id = $12::uuid
 `
 
 type RecordUsageCollectionFailureParams struct {
@@ -2614,7 +2614,7 @@ UPDATE billing.invoices
 SET status = 'void', payment_status = 'requires_payment_method', voided_at = $1::timestamptz,
     next_collection_attempt_at = NULL, dunning_wait = NULL, uncollectible_at = NULL, updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND origin = 'usage'
-  AND status IN ('open', 'uncollectible') AND payment_status <> 'processing'
+  AND status IN ('open', 'uncollectible') AND payment_status NOT IN ('processing', 'requires_action')
   AND credited_amount = 0
   AND NOT EXISTS (
       SELECT 1 FROM billing.credit_notes cn
@@ -2677,7 +2677,7 @@ SET subtotal = subtotal - $1::bigint,
     dunning_wait = CASE WHEN amount_paid + credited_amount = total - $1::bigint THEN NULL ELSE dunning_wait END,
     updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND origin = 'usage' AND reopens_payment_id IS NOT NULL
-  AND status IN ('open', 'uncollectible') AND payment_status <> 'processing'
+  AND status IN ('open', 'uncollectible') AND payment_status NOT IN ('processing', 'requires_action')
   AND $1::bigint > 0 AND amount_paid + credited_amount <= total - $1::bigint
 RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation
 `

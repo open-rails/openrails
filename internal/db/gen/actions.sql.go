@@ -90,7 +90,7 @@ UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object('resend_armed', $1::int),
     updated_at = now()
 WHERE id = $2::uuid AND merchant_id = $3::uuid
-  AND intent_type IN ('subscription_collection', 'card_sale', 'initial_membership')
+  AND intent_type IN ('subscription_collection', 'card_sale', 'initial_membership', 'invoice_collection')
   AND status IN ('in_flight', 'unknown_needs_verify')
   AND claim_token = $4::int
   AND COALESCE(result_evidence, '{}'::jsonb) ? 'submitted_at'
@@ -4006,7 +4006,7 @@ WHERE id = $3::uuid
            AND (($2::jsonb->>'kind'='not_submitted' AND NOT (coalesce(result_evidence,'{}'::jsonb) ? 'initial_submitted'))
              OR ($2::jsonb->>'kind' IN ('provider_declined','stripe_canceled','not_dispatched') AND result_evidence->>'initial_submitted'='true')
              OR ($2::jsonb->>'kind'='stripe_unconfirmed' AND rail='stripe' AND result_evidence->>'initial_submitted'='true' AND NOT (coalesce(result_evidence,'{}'::jsonb) ? 'stripe_payment_intent_id'))))
-       OR ($1::text='stripe_recurring_decline' AND intent_type='subscription_collection' AND rail='stripe'
+       OR ($1::text='stripe_recurring_decline' AND intent_type IN ('subscription_collection','invoice_collection') AND rail='stripe'
            AND COALESCE(result_evidence->>'submitted_at','') <> ''
            AND $2::jsonb->>'failure_code'='canceled'
            AND NOT (COALESCE(result_evidence,'{}'::jsonb) ?| ARRAY['qualified_receipt','rebill_decline','qualified_collection_nonexecution']))

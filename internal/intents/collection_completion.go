@@ -165,6 +165,24 @@ func (s *Store) completeCollectedPayment(ctx context.Context, in gen.BillingActi
 			}
 		}
 	}
+	if current.IntentType == TypeInvoiceCollection {
+		for _, key := range []string{"submitted_at", stripeRecurringDeclineKey, qualifiedCollectionNonexecutionKey, collectionCandidateKey} {
+			if value, ok := existing[key]; ok {
+				evidence[key] = value
+			}
+		}
+		if outcome.Class == OutcomeTerminal {
+			stripeRefusal, stripeFound, err := LoadStripeRecurringDecline(current)
+			if err != nil {
+				return err
+			}
+			if stripeFound {
+				if outcome.Evidence["declined"] != true || outcome.Evidence["failure_code"] != stripeRefusal.Code || outcome.Evidence["stripe_payment_intent_id"] != stripeRefusal.PaymentIntentID {
+					return errors.New("Stripe terminal result contradicts canceled payment custody")
+				}
+			}
+		}
+	}
 	if record, ok := existing["operator_resolution"]; ok {
 		evidence["operator_resolution"] = record
 	}

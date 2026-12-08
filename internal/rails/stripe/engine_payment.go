@@ -186,7 +186,7 @@ func (pi stripeEngineIntent) matches(p StripeEnginePaymentParams) error {
 	// customer, so customer/method equality is checked only for Stripe-vaulted cards.
 	customerMismatch := !p.Instrument.Proxied() && rawID(pi.Customer) != p.Instrument.RailCustomerRef
 	methodMismatch := !p.Instrument.Proxied() && method != p.Instrument.RailMethodRef && (method != "" || pi.Status == "succeeded")
-	if !stripeEngineID(pi.ID, "pi_") || customerMismatch || methodMismatch || pi.Amount != int64(p.AmountMinor) || !strings.EqualFold(pi.Currency, p.Currency) || pi.CaptureMethod != "automatic" || pi.ConfirmationMethod != "automatic" || (p.Initial && !p.MerchantInitiated || p.SavesNewCard) && pi.SetupFutureUsage != "off_session" {
+	if !stripeEngineID(pi.ID, "pi_") || customerMismatch || methodMismatch || pi.Amount != int64(p.AmountMinor) || !strings.EqualFold(pi.Currency, p.Currency) || pi.CaptureMethod != "automatic" || pi.ConfirmationMethod != "automatic" || (p.Initial && !p.MerchantInitiated || p.SavesNewCard || p.Unscheduled && p.CustomerInitiated && p.Instrument.Mandate == nil) && pi.SetupFutureUsage != "off_session" {
 		return errors.New("Stripe engine payment does not match frozen terms")
 	}
 	expected := engineParamsMetadata(p)

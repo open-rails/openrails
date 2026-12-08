@@ -123,7 +123,7 @@ func (s *Store) ArmLostSubmissionResend(ctx context.Context, in gen.BillingActio
 // writer may send; a crash after it counts toward the cap. The proof it mints
 // stays bound to the operation's original fence and to this claim.
 func (s *Store) BeginLostSubmissionResend(ctx context.Context, in gen.BillingAction, attempt int, now time.Time) (CollectionNonexecutionProof, bool, error) {
-	if in.Rail != "stripe" || in.IntentType != subscriptions.TypeSubscriptionCollection {
+	if in.Rail != "stripe" || (in.IntentType != subscriptions.TypeSubscriptionCollection && in.IntentType != TypeInvoiceCollection) {
 		return CollectionNonexecutionProof{}, false, errors.New("only Stripe engine collections resend lost submissions")
 	}
 	if attempt < 1 || attempt > MaxLostSubmissionResends || evidenceInt(in, resendArmedKey) != attempt {

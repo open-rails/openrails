@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -369,6 +370,24 @@ func (b *MerchantCollectionAdapterBuilder) ConfirmCollectionNotExecuted(ctx cont
 		Rail:       models.Rail(p.Rail),
 	}
 	if p.Rail == string(models.RailStripe) {
+		if isStripeEngineCollection(in) {
+			engine, ok := rails.As[rails.CardEngineAdapter](b.Rails, models.RailStripe)
+			if !ok {
+				return errors.New("Stripe engine adapter is unavailable")
+			}
+			params, err := intents.StripeEngineParams(in)
+			if err != nil {
+				return err
+			}
+			result, found, err := engine.ReadEnginePayment(ctx, target, params, "")
+			if err != nil {
+				return err
+			}
+			if found {
+				return fmt.Errorf("Stripe holds PaymentIntent %s for this collection; resolve with its receipt or wait for verification", result.PaymentIntentID)
+			}
+			return nil
+		}
 		return provider.ConfirmCollectionNotExecuted(ctx, target, p.ProviderCustomerRef, in.ID.String(), rails.CollectionReceiptQuery{})
 	}
 	receipt, found, err := b.ReadCollectionReceipt(ctx, in, "")
@@ -394,5 +413,8 @@ func (b *MerchantCollectionAdapterBuilder) ReadCollectionReceipt(ctx context.Con
 	if p.Rail != string(models.RailStripe) {
 		return intents.ReadNMICollectionReceipt(ctx, in, b.Rails, reference)
 	}
-	return intents.ReadStripeCollectionReceipt(ctx, in, b.Rails, reference)
+	if strings.HasPrefix(strings.TrimSpace(reference), "in_") {
+		return intents.ReadStripeCollectionReceipt(ctx, in, b.Rails, reference)
+	}
+	return intents.ReadStripeEngineReceipt(ctx, in, b.Rails, reference)
 }
