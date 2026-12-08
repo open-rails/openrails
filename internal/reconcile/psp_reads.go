@@ -1130,7 +1130,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		settled[sub.ID] = true
 		if decide {
 			live, snaps[sub.ID] = append(live, sub), read.Snapshot
-			if read.Terms != nil && read.Terms.NextBillingAt != nil {
+			if read.Terms != nil && (read.Terms.NextBillingAt != nil || read.Terms.Paused) {
 				roster = append(roster, *read.Terms)
 			}
 		}

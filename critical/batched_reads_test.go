@@ -1015,3 +1015,127 @@ func TestOneReadsRun(t *testing.T) {
 		eventually(t, func() bool { return c.stored(t, m).Read != nil }, time.Minute, 50*time.Millisecond, "the book's run reads the schedule")
 	})
 }
+
+func TestUnacceptedImportedNMISchedules(t *testing.T) {
+	t.Run("OR-J60-S50/imported-paused-and-readonly-ended-nmi-schedules-record-history-without-unresolved-bills", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-90 * claimDay).Truncate(time.Second)
+		midSale := start.Add(7 * claimDay)
+		futureNext := c.now.Add(14 * claimDay).Truncate(time.Second)
+
+		// 1. Deleted schedule imported as live under readonly posture (cancel held).
+		ended := c.schedule(t, start, futureNext)
+		c.p.core.AddScheduleSale(ended.schedule, start)
+		c.p.core.AddScheduleSale(ended.schedule, midSale)
+		c.p.core.DeleteSchedule(ended.schedule)
+
+		// 2. Paused schedule with two historical approved sales.
+		pausedPaid := c.schedule(t, start, futureNext)
+		c.p.core.AddScheduleSale(pausedPaid.schedule, start)
+		c.p.core.AddScheduleSale(pausedPaid.schedule, midSale)
+		c.p.core.EditSchedule(pausedPaid.schedule, func(s *nmimock.Schedule) { s.Paused = true })
+
+		// 3. Paused schedule whose last attempt was a decline.
+		pausedDeclined := c.schedule(t, start, futureNext)
+		c.p.core.AddScheduleSale(pausedDeclined.schedule, start)
+		c.p.core.AddSale(nmimock.Sale{
+			Vault: pausedDeclined.vault, ScheduleID: pausedDeclined.schedule, Amount: "10.00",
+			Declined: "202", DeclineText: "Insufficient funds", At: midSale,
+		})
+		c.p.core.EditSchedule(pausedDeclined.schedule, func(s *nmimock.Schedule) { s.Paused = true })
+
+		// 4. Normal active schedule read in a second pass to prove partial
+		// batches never wipe out unproven paused findings.
+		other := c.schedule(t, start, futureNext)
+		c.p.core.AddScheduleSale(other.schedule, start)
+
+		book := billing.DeclaredBilling{
+			Customers: []billing.DeclaredCustomer{
+				{Customer: ended.customer},
+				{Customer: pausedPaid.customer},
+				{Customer: pausedDeclined.customer},
+				{Customer: other.customer},
+			},
+			Subscriptions: []billing.DeclaredSubscription{
+				c.subscription(ended, "legacy-"+ended.schedule, nil),
+				c.subscription(pausedPaid, "legacy-"+pausedPaid.schedule, nil),
+				c.subscription(pausedDeclined, "legacy-"+pausedDeclined.schedule, nil),
+				c.subscription(other, "legacy-"+other.schedule, nil),
+			},
+		}
+		res := c.post(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
+		require.NoError(t, c.p.persist(t.Context()))
+
+		mid := c.a.alpha.MerchantID()
+		psp := pspIDOf(t, c.a.alpha, "nmi").UUID()
+		verifier := worldVerifier(c.a.world)
+		drainReads(t, verifier, mid, psp)
+
+		endedSub := onlySubscription(t, c.a.alpha, ended.customer)
+		pausedPaidSub := onlySubscription(t, c.a.alpha, pausedPaid.customer)
+		pausedDeclinedSub := onlySubscription(t, c.a.alpha, pausedDeclined.customer)
+		otherSub := onlySubscription(t, c.a.alpha, other.customer)
+
+		// Under readonly posture, the deleted schedule's cancel is staged, its
+		// two historical sales are recorded, and zero pull.bill.unresolved open.
+		require.Equal(t, billing.SubscriptionUnverified, endedSub.Status)
+		require.Equal(t, 1, c.count(t, "actions", "subscription_id = $2 AND intent_type = 'reconcile_apply' AND status = 'pending'", endedSub.ID.UUID()))
+		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", endedSub.ID.UUID()))
+
+		// Both paused schedules stay unverified, record their pre-pause sales
+		// as history, and raise unproven:paused in subscription.terms.
+		require.Equal(t, billing.SubscriptionUnverified, pausedPaidSub.Status)
+		require.Equal(t, billing.SubscriptionUnverified, pausedDeclinedSub.Status)
+		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", pausedPaidSub.ID.UUID()))
+		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", pausedDeclinedSub.ID.UUID()))
+		require.Equal(t, 2, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL AND body->>'reason' = 'the provider''s schedule is paused'", incidents.SubscriptionTerms))
+		require.Zero(t, c.count(t, "incidents", "type = $2 AND state = 'open'", incidents.PullBillUnresolved), "no pull.bill.unresolved during full read")
+
+		// One hour later, Verify runs on the unverified rows: paused schedules
+		// must NOT be promoted to active or abandoned as psp_read_unreadable.
+		c.a.clock.Advance(2 * time.Hour)
+		drainReads(t, verifier, mid, psp)
+		require.Equal(t, billing.SubscriptionUnverified, onlySubscription(t, c.a.alpha, pausedPaid.customer).Status, "Verify must never promote a paused schedule to active")
+		require.Equal(t, billing.SubscriptionUnverified, onlySubscription(t, c.a.alpha, pausedDeclined.customer).Status, "Verify must never resume/abandon a paused declined schedule")
+		require.Zero(t, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL", incidents.ProviderUnapplied), "paused declined schedule must not become psp_read_unreadable")
+		require.Zero(t, c.count(t, "incidents", "type = $2 AND state = 'open'", incidents.PullBillUnresolved), "no pull.bill.unresolved after Verify")
+
+		// A partial manual read of another subscription must NOT clear the
+		// paused schedules' unproven findings.
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{
+			PSP:           pspIDOf(t, c.a.alpha, "nmi"),
+			Subscriptions: []billing.SubscriptionID{otherSub.ID},
+		})
+		require.NoError(t, err)
+		drainReads(t, verifier, mid, psp)
+		require.Equal(t, 2, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL AND body->>'reason' = 'the provider''s schedule is paused'", incidents.SubscriptionTerms),
+			"partial batch must preserve unproven paused findings for untouched schedules")
+
+		// Deeper psp_history backfill seeing another historical sale on the
+		// readonly-ended and paused schedules must record them cleanly with
+		// zero unresolved bills.
+		laterHistory := midSale.Add(7 * claimDay)
+		c.p.core.AddScheduleSale(ended.schedule, laterHistory)
+		c.p.core.AddScheduleSale(pausedPaid.schedule, laterHistory)
+		require.NoError(t, c.p.persist(t.Context()))
+		readHistory(t, verifier, mid, psp)
+		require.Equal(t, 3, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", endedSub.ID.UUID()), "psp_history places historical sale on readonly-ended schedule")
+		require.Equal(t, 3, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", pausedPaidSub.ID.UUID()), "psp_history places historical sale on paused schedule")
+		require.Zero(t, c.count(t, "incidents", "type = $2 AND state = 'open'", incidents.PullBillUnresolved), "no pull.bill.unresolved during psp_history")
+
+		// Unpausing pausedPaid lets Verify read v5 terms, accept them, clear
+		// its unproven finding, and transition cleanly to active.
+		c.p.core.EditSchedule(pausedPaid.schedule, func(s *nmimock.Schedule) { s.Paused = false })
+		require.NoError(t, c.p.persist(t.Context()))
+		c.a.clock.Advance(2 * time.Hour)
+		drainReads(t, verifier, mid, psp)
+		resumed := onlySubscription(t, c.a.alpha, pausedPaid.customer)
+		require.Equal(t, billing.SubscriptionActive, resumed.Status, "unpaused schedule transitions cleanly to active")
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND terms_source IS NOT NULL", pausedPaidSub.ID.UUID()), "Verify accepts v5 terms once unpaused")
+		require.Equal(t, 1, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL AND body->>'reason' = 'the provider''s schedule is paused'", incidents.SubscriptionTerms),
+			"unpaused schedule clears its unproven finding while the still-paused one remains")
+	})
+}
