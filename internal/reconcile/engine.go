@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -365,9 +366,18 @@ func (e *Engine) evidenceFloor(ctx context.Context) time.Time {
 	return e.Policy.EvidenceFloor(ctx, mid.UUID())
 }
 
-// DisputeRecorder records the dispute cases a pull read on psp.
+// DisputeByIDReader reads a single provider dispute (or early fraud warning)
+// by its provider_ref. found is false only when the provider explicitly reports
+// the record is missing (such as Stripe 404 resource_missing).
+type DisputeByIDReader interface {
+	ReadDisputeByID(ctx context.Context, kind billing.DisputeKind, providerRef string) (raw json.RawMessage, found bool, err error)
+}
+
+// DisputeRecorder records the dispute cases a pull read on psp and verifies
+// dirty (unverified) disputes against the PSP.
 type DisputeRecorder interface {
 	RecordPulledDisputes(ctx context.Context, psp uuid.UUID, provider Provider, cases []json.RawMessage) error
+	VerifyUnverifiedDisputes(ctx context.Context, psp uuid.UUID, provider Provider, reader DisputeByIDReader, snap *RemoteSnapshot) error
 }
 
 // runProvider fetches, diffs, persists, applies (enforce), and auto-resolves
@@ -419,6 +429,12 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	if e.Disputes != nil && len(snap.Disputes) > 0 {
 		if err := e.Disputes.RecordPulledDisputes(ctx, binding.ID, provider, snap.Disputes); err != nil {
 			e.Log.WarnContext(ctx, "reconcile: recording pulled disputes failed; the next pull records them", logx.Err(err), "provider", provider)
+		}
+	}
+	if e.Disputes != nil && params.Mode != ModeAdvisory {
+		reader, _ := UnwrapFetcher(fetcher).(DisputeByIDReader)
+		if err := e.Disputes.VerifyUnverifiedDisputes(ctx, binding.ID, provider, reader, snap); err != nil {
+			e.Log.WarnContext(ctx, "reconcile: verifying unverified disputes failed; the next pull retries them", logx.Err(err), "provider", provider)
 		}
 	}
 	// Strip the absence proof when the pass did not read every active PSP on

@@ -163,8 +163,11 @@ type Dispute struct {
 	PaymentID  *PaymentID    `json:"payment_id"`
 	Kind       DisputeKind   `json:"kind"`
 	Status     DisputeStatus `json:"status"`
-	Network    CardNetwork   `json:"network"`
-	Reason     DisputeReason `json:"reason"`
+	// SyncStatus is whether the stored dispute has been confirmed against its
+	// PSP, orthogonal to Status.
+	SyncStatus RecordSyncStatus `json:"sync_status"`
+	Network    CardNetwork      `json:"network"`
+	Reason     DisputeReason    `json:"reason"`
 	// ReasonCode is the network's code (Visa 10.4, Mastercard 4853) and
 	// ProviderReason the provider's reason (a fraud warning's fraud type),
 	// each verbatim.

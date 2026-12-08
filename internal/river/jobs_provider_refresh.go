@@ -572,6 +572,7 @@ func (w *ProviderRefreshWorker) runPacedWindow(ctx context.Context, mid uuid.UUI
 	}
 	engine := reconcile.NewEngine(w.DB, w.Config, w.Contacts, map[reconcile.Provider]reconcile.RailFetcher{provider: fetcher}, w.DeferDelete) //openrails:pull the provider refresh job, until PSP imports replace it
 	engine.RecoverUsagePayment = w.RecoverUsagePayment
+	engine.Disputes = w.Disputes
 	engine.Now = func() time.Time { return now }
 	res, err := engine.Run(ctx, params)
 	if wait, paced := reconcile.PacedWait(err); paced {

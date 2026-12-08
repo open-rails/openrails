@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -131,7 +132,7 @@ func disputeToAPI(d gen.BillingDispute) (billing.Dispute, error) {
 	var money moneyutil.Wire
 	out := billing.Dispute{
 		ID: billing.DisputeID(d.ID), ProviderRef: d.ProviderRef, Rail: billing.Rail(d.Rail), PSPID: billing.PSPID(d.PspID),
-		Kind: billing.DisputeKind(d.Kind), Status: billing.DisputeStatus(d.Status), Network: billing.CardNetwork(d.Network),
+		Kind: billing.DisputeKind(d.Kind), Status: billing.DisputeStatus(d.Status), SyncStatus: models.NormalizeSyncStatus(d.SyncStatus), Network: billing.CardNetwork(d.Network),
 		Reason: billing.DisputeReason(d.Reason), Amount: money.Ptr(d.Amount, normalize.FromPtr(d.Currency)), DisputedAt: d.DisputedAt.UTC(),
 		ChargebackAt: utcPtr(d.ChargebackAt), ClosedAt: utcPtr(d.ClosedAt), Actionable: d.Actionable,
 	}

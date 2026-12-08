@@ -116,11 +116,189 @@ func (s *Service) RecordPulledDisputes(ctx context.Context, psp uuid.UUID, provi
 			continue
 		}
 		report.Pulled = true
+		report.SyncStatus = models.SyncStatusVerified
 		if _, err := s.Record(ctx, s.DB, report); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+const unverifiedDisputeBatchLimit = 200
+
+// VerifyUnverifiedDisputes re-pulls dirty (sync_status = 'unverified')
+// disputes on psp from the PSP and transitions each to verified on a confirmed
+// read, or unconfirmed when the provider reports the record missing or the
+// read fails.
+func (s *Service) VerifyUnverifiedDisputes(ctx context.Context, psp uuid.UUID, provider reconcile.Provider, reader reconcile.DisputeByIDReader, snap *reconcile.RemoteSnapshot) error {
+	if s == nil || s.DB == nil {
+		return nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	rows, err := ListUnverifiedDisputes(ctx, s.DB.Gen(ctx), mid.UUID(), psp, unverifiedDisputeBatchLimit)
+	if err != nil {
+		return fmt.Errorf("list unverified disputes: %w", err)
+	}
+	var dirty []*models.Dispute
+	for _, row := range rows {
+		if row.SyncStatus == models.SyncStatusUnverified {
+			dirty = append(dirty, row)
+		}
+	}
+	if len(dirty) == 0 {
+		return nil
+	}
+	now := s.now().UTC()
+	ctx = db.WithPSPID(ctx, psp)
+	markUnconfirmed := func(id uuid.UUID) error {
+		return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := MarkDisputeUnconfirmed(ctx, s.DB.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), id, now)
+			return err
+		})
+	}
+	markVerified := func(id uuid.UUID) error {
+		return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := MarkDisputeVerified(ctx, s.DB.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), id, now)
+			return err
+		})
+	}
+
+	switch provider {
+	case reconcile.ProviderStripe:
+		if reader == nil {
+			return nil
+		}
+		var errs []error
+		for _, row := range dirty {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			raw, found, err := reader.ReadDisputeByID(ctx, row.Kind, row.ProviderRef)
+			if err != nil {
+				if ctx.Err() != nil || reconcile.IsCredentialsRefused(err) {
+					return err
+				}
+				if mErr := markUnconfirmed(row.ID); mErr != nil {
+					errs = append(errs, mErr)
+				}
+				errs = append(errs, fmt.Errorf("read stripe dispute %s: %w", row.ProviderRef, err))
+				continue
+			}
+			if !found {
+				if mErr := markUnconfirmed(row.ID); mErr != nil {
+					errs = append(errs, mErr)
+				}
+				continue
+			}
+			if row.Kind == billing.DisputeFraudWarning {
+				if err := s.verifyStripeFraudWarning(ctx, psp, raw); err != nil {
+					if mErr := markUnconfirmed(row.ID); mErr != nil {
+						errs = append(errs, mErr)
+					}
+					errs = append(errs, fmt.Errorf("verify stripe fraud warning %s: %w", row.ProviderRef, err))
+				}
+				continue
+			}
+			var d StripeDispute
+			if err := json.Unmarshal(raw, &d); err != nil {
+				if mErr := markUnconfirmed(row.ID); mErr != nil {
+					errs = append(errs, mErr)
+				}
+				errs = append(errs, fmt.Errorf("parse stripe dispute %s: %w", row.ProviderRef, err))
+				continue
+			}
+			payment, err := StripeCharge(ctx, s.DB, d.Charge, d.PaymentIntent)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			report, err := d.Report(psp, payment, now)
+			if err != nil {
+				if mErr := markUnconfirmed(row.ID); mErr != nil {
+					errs = append(errs, mErr)
+				}
+				errs = append(errs, err)
+				continue
+			}
+			report.Pulled = true
+			report.SyncStatus = models.SyncStatusVerified
+			if _, err := s.Record(ctx, s.DB, report); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		return errors.Join(errs...)
+
+	case reconcile.ProviderCCBill:
+		if snap == nil {
+			return nil
+		}
+		confirmed := make(map[string]bool)
+		for _, txn := range snap.Transactions {
+			if txn.Type != reconcile.TransactionTypeChargeback {
+				continue
+			}
+			if ref := strings.TrimSpace(txn.TransactionID); ref != "" {
+				confirmed[ref] = true
+			}
+			if sub := strings.TrimSpace(txn.SubscriptionID); sub != "" {
+				confirmed[sub] = true
+			}
+		}
+		if len(confirmed) == 0 {
+			return nil
+		}
+		var errs []error
+		for _, row := range dirty {
+			if !confirmed[strings.TrimSpace(row.ProviderRef)] {
+				continue
+			}
+			if err := markVerified(row.ID); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		return errors.Join(errs...)
+
+	default:
+		return nil
+	}
+}
+
+func (s *Service) verifyStripeFraudWarning(ctx context.Context, psp uuid.UUID, raw json.RawMessage) error {
+	var warning struct {
+		ID            string `json:"id"`
+		Charge        string `json:"charge"`
+		PaymentIntent string `json:"payment_intent"`
+		FraudType     string `json:"fraud_type"`
+		Actionable    bool   `json:"actionable"`
+		Created       int64  `json:"created"`
+	}
+	if err := json.Unmarshal(raw, &warning); err != nil {
+		return err
+	}
+	payment, err := StripeCharge(ctx, s.DB, warning.Charge, warning.PaymentIntent)
+	if err != nil {
+		return err
+	}
+	if payment == nil {
+		return errors.New("disputed charge not found locally")
+	}
+	var reportedAt time.Time
+	if warning.Created > 0 {
+		reportedAt = time.Unix(warning.Created, 0).UTC()
+	}
+	_, _, err = s.RecordFraudWarning(ctx, s.DB, FraudWarning{
+		PSPID:       psp,
+		Rail:        models.RailStripe,
+		ProviderRef: warning.ID,
+		Payment:     payment,
+		FraudType:   warning.FraudType,
+		Actionable:  warning.Actionable,
+		ReportedAt:  reportedAt,
+	})
+	return err
 }
 
 // RefundAbsorbed reports whether a case took the provider refund ref of

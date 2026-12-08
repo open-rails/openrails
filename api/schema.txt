@@ -11,6 +11,7 @@ migration 0007_storage_audit_wire_locks_and_imports_contract.up.sql sha256:c1bdf
 migration 0008_rename_card_vault_id_and_card_sale_contract.up.sql sha256:5f94a19e62710989e89f778187d8d92e5107c295ec154f4f0afab68ed0f14313
 migration 0009_provider_record_sync_status.up.sql sha256:660c1872ddf1800a375e2e944782a25320f70cce95b391df0e50ebe61f179331
 migration 0010_subscription_status_sub_status_sync_status_contract.up.sql sha256:175a0a05f9cb78aa99be00e9cd6a810acf178c12fd890f103a5dd49422356c41
+migration 0011_dispute_sync_status.up.sql sha256:af715b7f932d59824526802ebe22092665b903d64f7a39dd7a48e2f6917d834e
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1122,6 +1123,8 @@ table billing.disputes
   column responded_at timestamp with time zone
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  column sync_status text NOT NULL DEFAULT 'verified'::text
+  column sync_checked_at timestamp with time zone
   constraint disputes_absorbed_refund_ref_check CHECK ((absorbed_refund_ref <> ''::text))
   constraint disputes_amount_check CHECK ((amount > 0))
   constraint disputes_amount_currency_check CHECK (((amount IS NULL) = (currency IS NULL)))
@@ -1149,6 +1152,7 @@ table billing.disputes
   constraint disputes_reason_code_check CHECK ((reason_code <> ''::text))
   constraint disputes_response_check CHECK ((response = ANY (ARRAY['pending'::text, 'recorded'::text, 'refunded'::text, 'nothing_to_refund'::text, 'disputed'::text])))
   constraint disputes_status_check CHECK ((status = ANY (ARRAY['open'::text, 'won'::text, 'lost'::text, 'closed'::text, 'unreported'::text])))
+  constraint disputes_sync_status_check CHECK ((sync_status = ANY (ARRAY['verified'::text, 'unverified'::text, 'unconfirmed'::text])))
   index CREATE INDEX disputes_chargeback_at_idx ON billing.disputes USING btree (merchant_id, chargeback_at) WHERE (chargeback_at IS NOT NULL)
   index CREATE INDEX disputes_closed_at_idx ON billing.disputes USING btree (merchant_id, closed_at) WHERE (closed_at IS NOT NULL)
   index CREATE INDEX disputes_customer_id_disputed_at_idx ON billing.disputes USING btree (merchant_id, customer_id, disputed_at DESC) WHERE (customer_id IS NOT NULL)
@@ -1156,6 +1160,7 @@ table billing.disputes
   index CREATE INDEX disputes_payment_id_idx ON billing.disputes USING btree (merchant_id, payment_id) WHERE (payment_id IS NOT NULL)
   index CREATE UNIQUE INDEX disputes_pkey ON billing.disputes USING btree (merchant_id, id)
   index CREATE UNIQUE INDEX disputes_psp_id_provider_ref_key ON billing.disputes USING btree (merchant_id, psp_id, provider_ref)
+  index CREATE INDEX disputes_unverified_idx ON billing.disputes USING btree (merchant_id, psp_id, id) WHERE (sync_status <> 'verified'::text)
   index CREATE INDEX disputes_waiting_idx ON billing.disputes USING btree (merchant_id, id) WHERE ((responded_at IS NULL) AND ((kind = 'chargeback'::text) OR (response = ANY (ARRAY['pending'::text, 'refunded'::text, 'nothing_to_refund'::text]))))
 
 table billing.eventlog_events

@@ -368,3 +368,48 @@ func CollectionFromGen(c gen.BillingPaymentCollection) (*Collection, error) {
 	}
 	return m, nil
 }
+
+// DisputeFromGen converts a sqlc billing.disputes row to a domain Dispute.
+func DisputeFromGen(d gen.BillingDispute) *Dispute {
+	return &Dispute{
+		MerchantID:        d.MerchantID,
+		ID:                d.ID,
+		PspID:             d.PspID,
+		Rail:              Rail(d.Rail),
+		ProviderRef:       d.ProviderRef,
+		CustomerID:        d.CustomerID,
+		PaymentID:         d.PaymentID,
+		Kind:              billing.DisputeKind(d.Kind),
+		Network:           billing.CardNetwork(d.Network),
+		Reason:            billing.DisputeReason(d.Reason),
+		ReasonCode:        DerefStr(d.ReasonCode),
+		ProviderReason:    DerefStr(d.ProviderReason),
+		Amount:            d.Amount,
+		Currency:          d.Currency,
+		Status:            billing.DisputeStatus(d.Status),
+		SyncStatus:        NormalizeSyncStatus(d.SyncStatus),
+		SyncCheckedAt:     d.SyncCheckedAt,
+		DisputedAt:        d.DisputedAt,
+		ChargebackAt:      d.ChargebackAt,
+		ClosedAt:          d.ClosedAt,
+		ReversalPaymentID: d.ReversalPaymentID,
+		RecoveryPaymentID: d.RecoveryPaymentID,
+		AbsorbedRefundRef: DerefStr(d.AbsorbedRefundRef),
+		ObservedVia:       d.ObservedVia,
+		Actionable:        d.Actionable,
+		Response:          d.Response,
+		EndedAt:           d.EndedAt,
+		RespondedAt:       d.RespondedAt,
+		CreatedAt:         d.CreatedAt,
+		UpdatedAt:         d.UpdatedAt,
+	}
+}
+
+// DisputesFromGen converts a slice of sqlc billing.disputes rows.
+func DisputesFromGen(rows []gen.BillingDispute) []*Dispute {
+	out := make([]*Dispute, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, DisputeFromGen(r))
+	}
+	return out
+}

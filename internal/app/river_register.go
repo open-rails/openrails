@@ -56,8 +56,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if r.Verifier == nil {
 		r.Verifier = &reconcile.Verifier{
 			DB: r.DB, Clock: clock, DeferDelete: r.DeferredDeletes,
-			Builder: r.PullClients(),
-			Log:     r.Log,
+			Builder:  r.PullClients(),
+			Disputes: r.Disputes,
+			Log:      r.Log,
 		}
 		r.Verifier.Start()
 	}

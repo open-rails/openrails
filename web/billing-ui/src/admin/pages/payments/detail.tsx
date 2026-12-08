@@ -90,6 +90,16 @@ export function PaymentDetailPage() {
   const config = useMerchantConfig()
   const { data: psps } = useQuery({ ...adminQueries.psps(), enabled: config })
   const pspKey = psps?.data.find((p) => p.id === payment?.psp_id)?.key
+  const disputePaymentId =
+    payment?.kind === "chargeback"
+      ? (payment.refunded_payment_id ?? "")
+      : payment?.kind === "charge"
+        ? payment.id
+        : ""
+  const { data: disputes } = useQuery({
+    ...adminQueries.disputes({ payment_id: disputePaymentId }, 25),
+    enabled: Boolean(disputePaymentId),
+  })
 
   if (loading)
     return (
@@ -225,6 +235,68 @@ export function PaymentDetailPage() {
           <Fact label={adminText("Reason")}>{payment.reason}</Fact>
         ) : null}
       </div>
+
+      {disputes?.data.length ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">
+              <AdminMessage id={"Disputes"} />
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="text-muted-foreground">
+                    <AdminMessage id={"Kind"} />
+                  </TableHead>
+                  <TableHead className="text-muted-foreground">
+                    <AdminMessage id={"Status"} />
+                  </TableHead>
+                  <TableHead className="text-muted-foreground">
+                    <AdminMessage id={"Reason"} />
+                  </TableHead>
+                  <TableHead className="text-muted-foreground">
+                    <AdminMessage id={"Amount"} />
+                  </TableHead>
+                  <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
+                    <AdminMessage id={"Disputed"} />
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {disputes.data.map((d) => (
+                  <TableRow key={d.id}>
+                    <TableCell className="text-xs">
+                      {adminText(statusLabel(d.kind))}
+                    </TableCell>
+                    <TableCell>
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        <StatusBadge status={d.status} />
+                        {d.sync_status && d.sync_status !== "verified" && (
+                          <StatusBadge status={d.sync_status} />
+                        )}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {adminText(statusLabel(d.reason))}
+                      {d.reason_code ? ` (${d.reason_code})` : ""}
+                    </TableCell>
+                    <TableCell>
+                      {d.amount && d.currency
+                        ? formatNativeAmount(d.amount, d.currency)
+                        : "—"}
+                    </TableCell>
+                    <TableCell className="@max-[36rem]/page:hidden">
+                      {formatDate(d.disputed_at)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      ) : null}
 
       <Card>
         <CardHeader>

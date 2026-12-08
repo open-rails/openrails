@@ -20,7 +20,7 @@ import { CursorPager } from "#orba/components/cursor-pager"
 import { CustomerName } from "#orba/components/customer-name"
 import { CustomerSearch } from "#orba/components/customer-search"
 import { DataTable } from "#orba/components/data-table"
-import { statusLabel } from "#orba/components/status-badge"
+import { StatusBadge, statusLabel } from "#orba/components/status-badge"
 import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
 import { Input } from "#orba/components/ui/input"
@@ -142,6 +142,21 @@ export function PaymentsPage() {
     ...adminQueries.payments(paymentFilters, paging.size, paging.cursor || undefined),
     enabled: !charges,
   })
+  const disputeList = useQuery({
+    ...adminQueries.disputes(
+      { customer_id: linked.customer_id },
+      Math.max(paging.size, 50)
+    ),
+    enabled: tab === "disputed",
+  })
+  const disputeByPayment = new Map(
+    (disputeList.data?.data ?? []).flatMap((d) => {
+      const entries: [string, typeof d][] = []
+      if (d.reversal_payment_id) entries.push([d.reversal_payment_id, d])
+      if (d.payment_id) entries.push([d.payment_id, d])
+      return entries
+    })
+  )
   const rows = attempts.data?.data ?? []
   // Each succeeded charge's payment says whether it came back; each invoice
   // what it bought.
@@ -261,11 +276,27 @@ export function PaymentsPage() {
     },
     {
       header: "Status",
-      cell: ({ row }) => (
-        <Badge variant="secondary" className={toneClass.refunded}>
-          {adminText(row.original.kind === "chargeback" ? "Disputed" : "Refunded")}
-        </Badge>
-      ),
+      cell: ({ row }) => {
+        const dispute =
+          row.original.kind === "chargeback"
+            ? (disputeByPayment.get(row.original.id) ??
+              (row.original.refunded_payment_id
+                ? disputeByPayment.get(row.original.refunded_payment_id)
+                : undefined))
+            : undefined
+        return (
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <Badge variant="secondary" className={toneClass.refunded}>
+              {adminText(
+                row.original.kind === "chargeback" ? "Disputed" : "Refunded"
+              )}
+            </Badge>
+            {dispute?.sync_status && dispute.sync_status !== "verified" && (
+              <StatusBadge status={dispute.sync_status} />
+            )}
+          </span>
+        )
+      },
     },
     { header: "Description", cell: ({ row }) => describe(row.original) },
     {

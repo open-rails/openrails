@@ -533,6 +533,21 @@ func (f *Fetcher) StripeGet(ctx context.Context, path string) (json.RawMessage, 
 	return body, true, nil
 }
 
+// ReadDisputeByID reads one Stripe dispute (/v1/disputes/{id}) or early fraud
+// warning (/v1/radar/early_fraud_warnings/{id}). found is false only when
+// Stripe answers 404 resource_missing.
+func (f *Fetcher) ReadDisputeByID(ctx context.Context, kind billing.DisputeKind, providerRef string) (json.RawMessage, bool, error) {
+	ref := strings.TrimSpace(providerRef)
+	if ref == "" {
+		return nil, false, nil
+	}
+	path := "/v1/disputes/" + url.PathEscape(ref)
+	if kind == billing.DisputeFraudWarning {
+		path = "/v1/radar/early_fraud_warnings/" + url.PathEscape(ref)
+	}
+	return f.StripeGet(stripeapi.Bulk(ctx), path)
+}
+
 func (f *Fetcher) getStatus(ctx context.Context, pathAndQuery string) ([]byte, int, error) {
 	return f.getStatusWithLimit(ctx, pathAndQuery, stripeapi.MaxResponseBytes)
 }

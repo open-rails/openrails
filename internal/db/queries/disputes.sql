@@ -6,13 +6,14 @@
 -- same case inserts nothing and reads it with GetDisputeForUpdate.
 INSERT INTO billing.disputes (
     merchant_id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason,
-    amount, currency, status, disputed_at, chargeback_at, closed_at, observed_via
+    amount, currency, status, disputed_at, chargeback_at, closed_at, observed_via, sync_status, sync_checked_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(rail)::text, sqlc.arg(provider_ref)::text,
     sqlc.narg(customer_id)::uuid, sqlc.narg(payment_id)::uuid, sqlc.arg(kind)::text, sqlc.arg(network)::text, sqlc.arg(reason)::text,
     sqlc.narg(reason_code)::text, sqlc.narg(provider_reason)::text, sqlc.narg(amount)::bigint, sqlc.narg(currency)::text,
     sqlc.arg(status)::text, sqlc.arg(disputed_at)::timestamptz, sqlc.narg(chargeback_at)::timestamptz,
-    sqlc.narg(closed_at)::timestamptz, sqlc.arg(observed_via)::text
+    sqlc.narg(closed_at)::timestamptz, sqlc.arg(observed_via)::text,
+    COALESCE(NULLIF(sqlc.arg(sync_status)::text, ''), 'verified'), sqlc.narg(sync_checked_at)::timestamptz
 )
 ON CONFLICT (merchant_id, psp_id, provider_ref) DO NOTHING
 RETURNING *;
@@ -128,6 +129,8 @@ UPDATE billing.disputes SET
     reversal_payment_id = sqlc.narg(reversal_payment_id)::uuid,
     recovery_payment_id = sqlc.narg(recovery_payment_id)::uuid,
     observed_via = sqlc.arg(observed_via)::text,
+    sync_status = COALESCE(NULLIF(sqlc.arg(sync_status)::text, ''), sync_status),
+    sync_checked_at = COALESCE(sqlc.narg(sync_checked_at)::timestamptz, sync_checked_at),
     updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 RETURNING *;
@@ -161,12 +164,13 @@ LIMIT sqlc.arg(row_limit)::int;
 -- report of it inserts nothing and reads it with GetDisputeForUpdate.
 INSERT INTO billing.disputes (
     merchant_id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, provider_reason,
-    amount, currency, status, disputed_at, observed_via, actionable, response
+    amount, currency, status, disputed_at, observed_via, actionable, response, sync_status, sync_checked_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(rail)::text, sqlc.arg(provider_ref)::text,
     sqlc.arg(customer_id)::uuid, sqlc.arg(payment_id)::uuid, 'fraud_warning', sqlc.arg(network)::text, 'fraud',
     sqlc.narg(provider_reason)::text, sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, 'unreported',
-    sqlc.arg(disputed_at)::timestamptz, 'notice', sqlc.arg(actionable)::boolean, sqlc.arg(response)::text
+    sqlc.arg(disputed_at)::timestamptz, 'notice', sqlc.arg(actionable)::boolean, sqlc.arg(response)::text,
+    'verified', sqlc.narg(sync_checked_at)::timestamptz
 )
 ON CONFLICT (merchant_id, psp_id, provider_ref) DO NOTHING
 RETURNING *;
@@ -176,6 +180,8 @@ RETURNING *;
 -- longer actionable before it was answered is recorded only.
 UPDATE billing.disputes SET actionable = actionable AND sqlc.arg(actionable)::boolean,
     response = CASE WHEN response = 'pending' AND NOT sqlc.arg(actionable)::boolean THEN 'recorded' ELSE response END,
+    sync_status = 'verified',
+    sync_checked_at = COALESCE(sqlc.narg(sync_checked_at)::timestamptz, sync_checked_at),
     updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'fraud_warning'
 RETURNING *;
@@ -274,3 +280,42 @@ UPDATE billing.disputes SET
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND payment_id IS NULL
 RETURNING *;
+
+-- name: MarkDisputeUnverified :execrows
+-- Flags a stored dispute as dirty so the next provider read re-pulls its
+-- state from the PSP.
+UPDATE billing.disputes
+SET sync_status = 'unverified',
+    updated_at = sqlc.arg(updated_at)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND sync_status <> 'unverified';
+
+-- name: MarkDisputeVerified :execrows
+-- Records that a provider read confirmed this dispute at its PSP.
+UPDATE billing.disputes
+SET sync_status = 'verified',
+    sync_checked_at = sqlc.arg(checked_at)::timestamptz,
+    updated_at = sqlc.arg(checked_at)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid;
+
+-- name: MarkDisputeUnconfirmed :execrows
+-- Records that a provider read ran for this dispute but the provider record
+-- was missing, ambiguous, or failed to confirm.
+UPDATE billing.disputes
+SET sync_status = 'unconfirmed',
+    sync_checked_at = sqlc.arg(checked_at)::timestamptz,
+    updated_at = sqlc.arg(checked_at)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid;
+
+-- name: ListUnverifiedDisputes :many
+-- Dirty disputes (unverified or unconfirmed) for a merchant's PSP, oldest
+-- first, backed by disputes_unverified_idx.
+SELECT * FROM billing.disputes
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND sync_status <> 'verified'
+ORDER BY id ASC
+LIMIT sqlc.arg(row_limit)::int;
