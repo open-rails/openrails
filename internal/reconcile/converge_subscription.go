@@ -221,7 +221,7 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 	out.Decision = d
 
 	mirror := func() error {
-		backfilled, _, err := applyDecisionSideEffects(ctx, database, sub, d, now, lookback)
+		backfilled, _, err := applyDecisionSideEffects(ctx, database, sub, d, now, lookback, snapshotScheduleActive(sub, snap))
 		out.Backfilled = backfilled
 		return err
 	}
@@ -299,10 +299,34 @@ func snapshotChargesFor(sub *models.Subscription, snap *RemoteSnapshot) []Remote
 	return txns
 }
 
+// snapshotScheduleActive reports whether snap states that sub's provider
+// schedule is still billing (true) or stopped (false); nil when snap states no
+// status for it.
+func snapshotScheduleActive(sub *models.Subscription, snap *RemoteSnapshot) *bool {
+	if sub == nil || snap == nil || sub.RailSubscriptionID == "" {
+		return nil
+	}
+	for i := range snap.Subscriptions {
+		rs := snap.Subscriptions[i]
+		if !rails.SameSubscription(string(sub.Rail), rs.RailSubscriptionID, sub.RailSubscriptionID) {
+			continue
+		}
+		switch rs.Status {
+		case SubscriptionStatusActive, SubscriptionStatusPastDue:
+			active := true
+			return &active
+		case SubscriptionStatusCanceled, SubscriptionStatusExpired:
+			active := false
+			return &active
+		}
+	}
+	return nil
+}
+
 // applyDecisionSideEffects lands a decision's evidence-derived side data:
 // payment backfill and rail-customer materialization. Returns the backfilled
 // payment count and whether a rail customer row was materialized.
-func applyDecisionSideEffects(ctx context.Context, database *db.DB, sub *models.Subscription, d Decision, now time.Time, lookbackCap time.Duration) (int, bool, error) {
+func applyDecisionSideEffects(ctx context.Context, database *db.DB, sub *models.Subscription, d Decision, now time.Time, lookbackCap time.Duration, scheduleActive *bool) (int, bool, error) {
 	q := database.Gen(ctx)
 	backfilled, err := backfillSubscriptionPayments(ctx, database, sub, d.Backfill, now, lookbackCap)
 	var unplaced *UnresolvedReceiptError
@@ -312,7 +336,7 @@ func applyDecisionSideEffects(ctx context.Context, database *db.DB, sub *models.
 	if err := recordScheduleAttempts(ctx, q, sub, d.Backfill); err != nil {
 		return backfilled, false, fmt.Errorf("converge: record schedule attempts %s: %w", sub.ID, err)
 	}
-	if err := refundChargesAfterCancel(ctx, database, sub, d.Backfill, now); err != nil {
+	if err := refundChargesAfterCancel(ctx, database, sub, d.Backfill, now, scheduleActive); err != nil {
 		return backfilled, false, fmt.Errorf("converge: charges after cancel %s: %w", sub.ID, err)
 	}
 
@@ -333,17 +357,17 @@ func applyDecisionSideEffects(ctx context.Context, database *db.DB, sub *models.
 // has not taken effect, or a member's cancel the provider ignored), and
 // makes sure a member's schedule is stopped. Nothing is refunded
 // automatically: a person decides each (refund_charge). Idempotent per charge.
-func refundChargesAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, now time.Time) error {
+func refundChargesAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, now time.Time, scheduleActive *bool) error {
 	cancelType := ""
 	if sub.CancelType != nil {
 		cancelType = string(*sub.CancelType)
 	}
 	charged := false
 	for _, t := range txns {
-		if !t.Success || !chargeAttempt(t.Type) || t.TransactionID == "" || !chargedAfterCancel(string(sub.Status), sub.CancelAtPeriodEnd, cancelType, sub.CanceledAt, t.OccurredAt) {
+		if !t.Success || !chargeAttempt(t.Type) || t.TransactionID == "" || !chargedAfterCancel(string(sub.Status), sub.CancelAtPeriodEnd, cancelType, sub.StartedAt, sub.CanceledAt, sub.EndedAt, t.OccurredAt, now) {
 			continue
 		}
-		if err := RaiseRefundAfterCancel(ctx, database, sub, t.TransactionID); err != nil {
+		if err := raiseRefundAfterCancel(ctx, database, sub, t.TransactionID, now, scheduleActive); err != nil {
 			return err
 		}
 		charged = true

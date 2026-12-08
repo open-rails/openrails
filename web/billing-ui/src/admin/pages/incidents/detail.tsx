@@ -15,8 +15,15 @@ import {
 } from "#orba/components/ui/dialog"
 import { Label } from "#orba/components/ui/label"
 import { Textarea } from "#orba/components/ui/textarea"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "#orba/components/ui/tooltip"
 import { useAdminServices } from "#orba/context"
 import {
+  useAdminArea,
   useAdminUpdates,
   useCatalogWrites,
   useDeploymentIncidentUpdates,
@@ -26,7 +33,12 @@ import {
 } from "#orba/lib/capabilities"
 import { useCursorPages } from "#orba/lib/cursor-pages"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
-import { formatDate, formatStoredAmount } from "#orba/lib/format"
+import {
+  formatDate,
+  formatDay,
+  formatStoredAmount,
+  shortId,
+} from "#orba/lib/format"
 import { Link, useParams } from "#orba/router"
 import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import type {
@@ -49,17 +61,28 @@ import {
   unmappedPrice,
   type ActionGrant,
 } from "./model"
+import {
+  evidenceMatches,
+  extractFactsFromBody,
+  extractIncidentFacts,
+  formatAfterCancelGap,
+  formatCancelType,
+  formatHydratedCustomer,
+  formatRefundableTotals,
+  formatStoredAmountWithCode,
+  hasTicketSummary,
+  isDuplicateRecord,
+  sanitizedRecord,
+  type IncidentFacts,
+} from "./summary"
 
 export function IncidentDetailPage() {
-  return useMerchantConfig() ? <IncidentDetail /> : null
+  return useMerchantConfig() ? <IncidentDetailLoader /> : null
 }
 
-// IncidentDetail is one incident: what OpenRails saw, who fixes it, the
-// records it is about, and what a person does about it. Notices link here.
-function IncidentDetail() {
+function IncidentDetailLoader() {
   const { id = "" } = useParams()
   const { adminQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const {
     data: incident,
     isPending,
@@ -80,95 +103,506 @@ function IncidentDetail() {
         backLabel="Incidents"
       />
     )
-  const facts: [string, React.ReactNode][] = [
+  return <IncidentDetail incident={incident} />
+}
+
+// IncidentDetail is one incident: a plain-English ticket summary with live
+// customer context, primary remediation controls, records it is about, and
+// raw technical details tucked away. Notices link here.
+function IncidentDetail({ incident }: { incident: Incident }) {
+  const { adminQueries } = useAdminServices()
+  const { text } = useAdminUI()
+  const open = incident.status === "open"
+  const pages = useCursorPages(incident.id, 25)
+  const itemsQuery = useQuery(
+    adminQueries.incidentItems(
+      incident.id,
+      { limit: pages.size, cursor: pages.cursor },
+      !open
+    )
+  )
+  const rows = itemsQuery.data?.data ?? []
+  const singleItem =
+    rows.length === 1 && !itemsQuery.data?.next_cursor ? rows[0] : undefined
+  const facts = extractIncidentFacts(incident, singleItem?.body)
+  const showSummary = hasTicketSummary(incident, facts)
+  const sanitizedEvidence = sanitizedRecord(incident.evidence)
+  const evidenceDuplicated = Boolean(
+    singleItem &&
+      sanitizedEvidence &&
+      evidenceMatches(incident.evidence, singleItem.body)
+  )
+
+  const metadataFacts: [string, React.ReactNode][] = [
     ["Opened", formatDate(incident.opened_at)],
     ["Last seen", formatDate(incident.last_seen_at)],
     ["Open records", incident.open_items],
   ]
   if (incident.items_dropped > 0)
-    facts.push(["Not kept past its cap", incident.items_dropped])
-  if (incident.hold) facts.push(["Holds", incident.hold])
+    metadataFacts.push(["Not kept past its cap", incident.items_dropped])
+  if (incident.hold) metadataFacts.push(["Holds", incident.hold])
   if (incident.expires_at)
-    facts.push(["Ends by itself", formatDate(incident.expires_at)])
+    metadataFacts.push(["Ends by itself", formatDate(incident.expires_at)])
   if (incident.acknowledged_at)
-    facts.push([
+    metadataFacts.push([
       "Acknowledged",
       `${formatDate(incident.acknowledged_at)} · ${incident.acknowledged_by ?? ""}`,
     ])
   if (incident.snoozed_until)
-    facts.push(["Snoozed until", formatDate(incident.snoozed_until)])
+    metadataFacts.push(["Snoozed until", formatDate(incident.snoozed_until)])
   if (incident.resolved_at)
-    facts.push([
+    metadataFacts.push([
       incident.status === "dismissed" ? "Dismissed" : "Resolved",
       `${formatDate(incident.resolved_at)} · ${incident.resolved_by ?? "OpenRails"}`,
     ])
-  if (incident.reason) facts.push(["Reason", incident.reason])
+  if (incident.reason) metadataFacts.push(["Reason", incident.reason])
 
   return (
-    <div className="flex flex-col gap-5" data-incident={incident.id}>
-      <Link
-        to={
-          incident.deployment
-            ? "/ops/incidents?scope=deployment"
-            : "/ops/incidents"
-        }
-        className="text-sm underline"
-      >
-        <AdminMessage id={"← Incidents"} />
-      </Link>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="grid min-w-0 gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge
-              variant="secondary"
-              className={severityTone[incident.severity] ?? ""}
-            >
-              {text(incident.severity)}
-            </Badge>
-            <h1 className="text-2xl font-semibold tracking-tight">
-              {incident.label}
-            </h1>
+    <TooltipProvider>
+      <div className="flex flex-col gap-5" data-incident={incident.id}>
+        <Link
+          to={
+            incident.deployment
+              ? "/ops/incidents?scope=deployment"
+              : "/ops/incidents"
+          }
+          className="text-sm underline"
+        >
+          <AdminMessage id={"← Incidents"} />
+        </Link>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="grid min-w-0 gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                variant="secondary"
+                className={severityTone[incident.severity] ?? ""}
+              >
+                {text(incident.severity)}
+              </Badge>
+              <h1 className="text-2xl font-semibold tracking-tight">
+                {incident.label}
+              </h1>
+            </div>
+            <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
+              {[
+                incident.type,
+                incident.subject,
+                incident.provider,
+                incident.psp_id,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+            <IncidentBadges incident={incident} detail />
+            {incident.acknowledged_at && (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="incident-acknowledged-note"
+              >
+                <AdminMessage id={"Acknowledged by "} />
+                {incident.acknowledged_by ?? "—"} ·{" "}
+                {formatDate(incident.acknowledged_at)}
+              </p>
+            )}
           </div>
-          <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
-            {[
-              incident.type,
-              incident.subject,
-              incident.provider,
-              incident.psp_id,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </p>
-          <IncidentBadges incident={incident} />
+          <IncidentControls incident={incident} />
         </div>
-        <IncidentControls incident={incident} />
-      </div>
-      <section className="grid max-w-prose gap-1 text-sm">
-        <p data-testid="incident-fix">{incident.fix}</p>
-        {incident.action && (
-          <p className="[overflow-wrap:anywhere] text-muted-foreground">
-            {incident.action}
-          </p>
+        {showSummary && (
+          <IncidentSummaryCard incident={incident} facts={facts} />
         )}
-      </section>
-      <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
-        {facts.map(([label, value]) => (
-          <div key={label}>
-            <dt className="text-muted-foreground">{text(label)}</dt>
-            <dd className="[overflow-wrap:anywhere]">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {incident.evidence && Object.keys(incident.evidence).length > 0 && (
-        <section className="grid gap-2" data-testid="incident-evidence">
-          <h2 className="text-sm font-medium">
-            <AdminMessage id={"What OpenRails saw"} />
-          </h2>
-          <Body value={incident.evidence} />
+        <section className="grid max-w-prose gap-1 text-sm">
+          <p data-testid="incident-fix">{incident.fix}</p>
+          {incident.action && (
+            <p className="[overflow-wrap:anywhere] text-muted-foreground">
+              {incident.action}
+            </p>
+          )}
         </section>
+        <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+          {metadataFacts.map(([label, value]) => (
+            <div key={label}>
+              <dt className="text-muted-foreground">{text(label)}</dt>
+              <dd className="[overflow-wrap:anywhere]">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        {sanitizedEvidence && !evidenceDuplicated && (
+          showSummary ? (
+            <TechnicalDetails value={sanitizedEvidence} />
+          ) : (
+            <section className="grid gap-2" data-testid="incident-evidence">
+              <h2 className="text-sm font-medium">
+                <AdminMessage id={"What OpenRails saw"} />
+              </h2>
+              <Body value={sanitizedEvidence} />
+            </section>
+          )
+        )}
+        <IncidentItems
+          incident={incident}
+          rows={rows}
+          isPending={itemsQuery.isPending}
+          isFetching={itemsQuery.isFetching}
+          nextCursor={itemsQuery.data?.next_cursor}
+          pages={pages}
+          collapseBody={evidenceDuplicated || showSummary}
+        />
+      </div>
+    </TooltipProvider>
+  )
+}
+
+// IncidentSummaryCard surfaces who is affected and what happened in plain
+// English, hydrating the live customer record at render time without storing
+// PII in incident evidence.
+function IncidentSummaryCard({
+  incident,
+  facts,
+}: {
+  incident: Incident
+  facts: IncidentFacts
+}) {
+  const { adminQueries } = useAdminServices()
+  const { text } = useAdminUI()
+  const canReadCustomers = useAdminArea()
+  const customerId = facts.customerId ?? ""
+  const { data: customer } = useQuery({
+    ...adminQueries.customer(customerId),
+    enabled: Boolean(customerId) && canReadCustomers && !incident.deployment,
+    retry: false,
+  })
+  const customerDisplay = formatHydratedCustomer(customer, customerId)
+  const customerNode = customerId ? (
+    <Link
+      to={`/customers/${encodeURIComponent(customerId)}`}
+      className="font-medium underline underline-offset-2"
+      data-testid="summary-customer-link"
+    >
+      {customerDisplay}
+    </Link>
+  ) : (
+    <span className="font-medium">
+      <AdminMessage id={"A customer"} />
+    </span>
+  )
+
+  const effectiveCancelAt = facts.canceledAt ?? facts.endedAt
+  const afterCancelGap = formatAfterCancelGap(
+    facts.chargedAt,
+    effectiveCancelAt
+  )
+  const cancelTypeLabel = formatCancelType(facts.cancelType)
+  const formattedAmount =
+    facts.amount && facts.currency
+      ? formatStoredAmountWithCode(facts.amount, facts.currency)
+      : null
+  const refundableSummary = formatRefundableTotals(facts.refundableTotals)
+
+  const chips: { label: string; to: string; value: string; testId: string }[] =
+    []
+  if (customerId) {
+    chips.push({
+      label: text("Customer"),
+      to: `/customers/${encodeURIComponent(customerId)}`,
+      value: customerDisplay !== customerId ? customerDisplay : shortId(customerId, 12),
+      testId: "chip-customer",
+    })
+  }
+  if (facts.duplicateSubscriptionId) {
+    chips.push({
+      label: text("Duplicate subscription"),
+      to: `/subscriptions/${encodeURIComponent(facts.duplicateSubscriptionId)}`,
+      value: shortId(facts.duplicateSubscriptionId, 16),
+      testId: "chip-duplicate-subscription",
+    })
+  }
+  if (facts.keptSubscriptionId) {
+    chips.push({
+      label: text("Kept subscription"),
+      to: `/subscriptions/${encodeURIComponent(facts.keptSubscriptionId)}`,
+      value: shortId(facts.keptSubscriptionId, 16),
+      testId: "chip-kept-subscription",
+    })
+  } else if (facts.subscriptionId) {
+    chips.push({
+      label: text("Subscription"),
+      to: `/subscriptions/${encodeURIComponent(facts.subscriptionId)}`,
+      value: shortId(facts.subscriptionId, 16),
+      testId: "chip-subscription",
+    })
+  }
+  if (facts.paymentId) {
+    chips.push({
+      label: text(isDuplicateRecord(facts) ? "Latest payment" : "Payment"),
+      to: `/payments/${encodeURIComponent(facts.paymentId)}`,
+      value: shortId(facts.paymentId, 16),
+      testId: "chip-payment",
+    })
+  }
+  if (facts.invoiceId) {
+    chips.push({
+      label: text("Invoice"),
+      to: `/invoices/${encodeURIComponent(facts.invoiceId)}`,
+      value: shortId(facts.invoiceId, 16),
+      testId: "chip-invoice",
+    })
+  }
+
+  return (
+    <section
+      className="grid gap-3 rounded-lg border bg-card p-4 text-sm"
+      data-testid="incident-summary"
+    >
+      {incident.type === "pull.charge.after_cancel" ? (
+        <div className="grid gap-1">
+          <p className="leading-relaxed">
+            {customerNode}
+            {" was charged "}
+            {formattedAmount ? (
+              <strong>{formattedAmount}</strong>
+            ) : (
+              "again"
+            )}
+            {facts.chargedAt ? (
+              <>
+                {" on "}
+                <strong>{formatDay(facts.chargedAt)}</strong>
+              </>
+            ) : null}
+            {effectiveCancelAt ? (
+              <>
+                {afterCancelGap ? (
+                  <>
+                    {" — "}
+                    <strong>{afterCancelGap}</strong>
+                    {" after canceling on "}
+                  </>
+                ) : (
+                  " after canceling on "
+                )}
+                <strong>{formatDay(effectiveCancelAt)}</strong>
+              </>
+            ) : (
+              " after cancellation"
+            )}
+            {cancelTypeLabel ? ` (canceled by ${cancelTypeLabel})` : ""}
+            {"."}
+          </p>
+          {facts.scheduleActive !== undefined && (
+            <p className="text-xs text-muted-foreground">
+              <AdminMessage id={"Provider schedule"} />
+              {": "}
+              <strong
+                className={
+                  facts.scheduleActive ? "text-failed" : "text-settled"
+                }
+              >
+                <AdminMessage
+                  id={facts.scheduleActive ? "Still active" : "Stopped"}
+                />
+              </strong>
+            </p>
+          )}
+        </div>
+      ) : isDuplicateRecord(facts) ? (
+        <p className="leading-relaxed">
+          {customerNode}
+          {" is billed on two overlapping subscriptions"}
+          {facts.productKey ? (
+            <>
+              {" for "}
+              <strong>{facts.productKey}</strong>
+            </>
+          ) : null}
+          {refundableSummary ? (
+            <>
+              {" — "}
+              <strong>{refundableSummary}</strong>
+              {" refundable"}
+            </>
+          ) : null}
+          {"."}
+        </p>
+      ) : customerId ? (
+        <p className="leading-relaxed">
+          <AdminMessage id={"Customer"} />
+          {": "}
+          {customerNode}
+        </p>
+      ) : null}
+      {chips.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {chips.map((chip) => (
+            <Link
+              key={chip.testId}
+              to={chip.to}
+              data-testid={chip.testId}
+              className="inline-flex items-center gap-1.5 rounded-md border bg-muted/40 px-2.5 py-1 text-xs transition-colors hover:bg-muted"
+            >
+              <span className="text-muted-foreground">{chip.label}</span>
+              <span className="font-mono font-medium">{chip.value}</span>
+            </Link>
+          ))}
+        </div>
       )}
-      <IncidentItems incident={incident} />
+    </section>
+  )
+}
+
+// DuplicateItemSummary presents one billing.duplicate record cleanly with live
+// customer hydration and clickable entity links while preserving structured
+// data-field attributes for assertions.
+function DuplicateItemSummary({
+  facts,
+  deployment,
+}: {
+  facts: IncidentFacts
+  deployment: boolean
+}) {
+  const { adminQueries } = useAdminServices()
+  const { text } = useAdminUI()
+  const canReadCustomers = useAdminArea()
+  const customerId = facts.customerId ?? ""
+  const { data: customer } = useQuery({
+    ...adminQueries.customer(customerId),
+    enabled: Boolean(customerId) && canReadCustomers && !deployment,
+    retry: false,
+  })
+  const customerDisplay = formatHydratedCustomer(customer, customerId)
+  const refundableText = formatRefundableTotals(facts.refundableTotals)
+
+  return (
+    <div
+      className="grid gap-2 rounded-md bg-muted/30 p-3 text-xs sm:grid-cols-2 lg:grid-cols-4"
+      data-testid="duplicate-item-summary"
+    >
+      {customerId && (
+        <div className="grid gap-0.5">
+          <span className="text-muted-foreground">{text("Customer")}</span>
+          <Link
+            to={`/customers/${encodeURIComponent(customerId)}`}
+            className="font-medium [overflow-wrap:anywhere] underline-offset-2 hover:underline"
+          >
+            {customerDisplay}
+          </Link>
+        </div>
+      )}
+      {facts.duplicate && (
+        <div className="grid gap-0.5" data-field="duplicate">
+          <span className="text-muted-foreground">
+            {text("Duplicate subscription")}
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {facts.duplicate.subscriptionId && (
+              <Link
+                to={`/subscriptions/${encodeURIComponent(facts.duplicate.subscriptionId)}`}
+                className="font-mono underline-offset-2 hover:underline"
+              >
+                {facts.duplicate.subscriptionId}
+              </Link>
+            )}
+            {facts.duplicate.amount && facts.duplicate.currency && (
+              <span className="font-medium" data-field="amount">
+                {formatStoredAmount(
+                  facts.duplicate.amount,
+                  facts.duplicate.currency
+                )}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+      {facts.kept && (
+        <div className="grid gap-0.5" data-field="kept">
+          <span className="text-muted-foreground">
+            {text("Kept subscription")}
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {facts.kept.subscriptionId && (
+              <Link
+                to={`/subscriptions/${encodeURIComponent(facts.kept.subscriptionId)}`}
+                className="font-mono underline-offset-2 hover:underline"
+              >
+                {facts.kept.subscriptionId}
+              </Link>
+            )}
+            {facts.kept.amount && facts.kept.currency && (
+              <span className="font-medium" data-field="amount">
+                {formatStoredAmount(facts.kept.amount, facts.kept.currency)}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+      {(refundableText || facts.paymentId) && (
+        <div className="grid gap-1">
+          {refundableText && (
+            <div className="grid gap-0.5">
+              <span className="text-muted-foreground">
+                {text("Refundable total")}
+              </span>
+              <span className="font-medium" data-field="refundable_totals">
+                {refundableText}
+              </span>
+            </div>
+          )}
+          {facts.paymentId && (
+            <div className="grid gap-0.5">
+              <span className="text-muted-foreground">
+                {text("Latest payment")}
+              </span>
+              <Link
+                to={`/payments/${encodeURIComponent(facts.paymentId)}`}
+                className="font-mono underline-offset-2 hover:underline"
+              >
+                {shortId(facts.paymentId, 16)}
+              </Link>
+            </div>
+          )}
+        </div>
+      )}
     </div>
+  )
+}
+
+function TechnicalDetails({ value }: { value: Record<string, unknown> }) {
+  return (
+    <details
+      className="rounded-md border bg-muted/20 px-3 py-2 text-xs"
+      data-testid="technical-details"
+    >
+      <summary className="cursor-pointer font-medium text-muted-foreground select-none hover:text-foreground">
+        <AdminMessage id={"Technical details"} />
+      </summary>
+      <div className="mt-2 grid gap-3">
+        <Body value={value} technical />
+        <div className="grid gap-1">
+          <span className="text-muted-foreground">
+            <AdminMessage id={"Raw JSON"} />
+          </span>
+          <pre className="max-h-64 overflow-auto rounded bg-muted/50 p-2 font-mono text-[11px]">
+            {JSON.stringify(value, null, 2)}
+          </pre>
+        </div>
+      </div>
+    </details>
+  )
+}
+
+function ActionButtonWithTooltip({
+  hint,
+  button,
+}: {
+  hint?: string
+  button: React.ReactElement<React.ComponentProps<typeof Button>>
+}) {
+  if (!hint) return button
+  const withTitle = React.cloneElement(button, { title: hint })
+  return (
+    <Tooltip>
+      <TooltipTrigger render={withTitle} />
+      <TooltipContent>{hint}</TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -200,10 +634,10 @@ type Asked =
 
 // IncidentControls is what a person does with the incident as a whole:
 // acknowledge, snooze, a hold's release or discard, dismiss with why, or
-// resolve. Kept
-// provider facts are decided item by item, or placed by fixing their cause
-// (an unmapped price is mapped in the catalog). A hold lifts when its cause
-// clears, but for a breaker trip or an erasure hold, which a person resolves.
+// resolve. Kept provider facts are decided item by item, or placed by fixing
+// their cause (an unmapped price is mapped in the catalog). A hold lifts when
+// its cause clears, but for a breaker trip or an erasure hold, which a person
+// resolves.
 function IncidentControls({ incident: f }: { incident: Incident }) {
   const { text } = useAdminUI()
   const { adminMutations, toast, toastApiError } = useAdminServices()
@@ -242,39 +676,55 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
       data-testid="incident-controls"
     >
       {canUpdate && open && !f.acknowledged_at && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          onClick={() =>
-            void run(
-              () => acknowledge.mutateAsync(f.id),
-              "Acknowledged",
-              "Acknowledge"
-            )
+        <ActionButtonWithTooltip
+          hint={text(
+            "Marks this ticket as seen/in progress while keeping it open"
+          )}
+          button={
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void run(
+                  () => acknowledge.mutateAsync(f.id),
+                  "Acknowledged",
+                  "Acknowledge"
+                )
+              }
+            >
+              <AdminMessage id={"Acknowledge"} />
+            </Button>
           }
-        >
-          <AdminMessage id={"Acknowledge"} />
-        </Button>
+        />
       )}
       {canUpdate && open && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          onClick={() => {
-            const until = f.snoozed_until
-              ? null
-              : new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
-            void run(
-              () => snooze.mutateAsync({ id: f.id, until }),
-              until ? "Snoozed for a day" : "Woken",
-              "Snooze"
-            )
-          }}
-        >
-          <AdminMessage id={f.snoozed_until ? "Wake" : "Snooze a day"} />
-        </Button>
+        <ActionButtonWithTooltip
+          hint={text(
+            f.snoozed_until
+              ? "Returns this ticket to the active queue immediately"
+              : "Hides for 24h, then returns automatically"
+          )}
+          button={
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                const until = f.snoozed_until
+                  ? null
+                  : new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+                void run(
+                  () => snooze.mutateAsync({ id: f.id, until }),
+                  until ? "Snoozed for a day" : "Woken",
+                  "Snooze"
+                )
+              }}
+            >
+              <AdminMessage id={f.snoozed_until ? "Wake" : "Snooze a day"} />
+            </Button>
+          }
+        />
       )}
       {price && catalogWrites && (
         <Link
@@ -293,32 +743,49 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
         </span>
       )}
       {held.map((action) => (
-        <Button
+        <ActionButtonWithTooltip
           key={action}
-          size="sm"
-          variant={action === "release_held" ? "default" : "outline"}
-          onClick={() => setAsked({ kind: "action", action })}
-        >
-          {text(actionLabel(action))}
-        </Button>
+          hint={ACTIONS[action]?.does ? text(ACTIONS[action].does) : undefined}
+          button={
+            <Button
+              size="sm"
+              variant={action === "release_held" ? "default" : "outline"}
+              onClick={() => setAsked({ kind: "action", action })}
+            >
+              {text(actionLabel(action))}
+            </Button>
+          }
+        />
       ))}
       {dismissible && (
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => setAsked({ kind: "dismiss" })}
-        >
-          <AdminMessage id={"Dismiss"} />
-        </Button>
+        <ActionButtonWithTooltip
+          hint={text(
+            "Not an issue / false positive — suppresses future alerts for this item"
+          )}
+          button={
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setAsked({ kind: "dismiss" })}
+            >
+              <AdminMessage id={"Dismiss"} />
+            </Button>
+          }
+        />
       )}
       {resolvable && (
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => setAsked({ kind: "resolve" })}
-        >
-          <AdminMessage id={"Resolve"} />
-        </Button>
+        <ActionButtonWithTooltip
+          hint={text("Fixed — will reopen if detected again")}
+          button={
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setAsked({ kind: "resolve" })}
+            >
+              <AdminMessage id={"Resolve"} />
+            </Button>
+          }
+        />
       )}
       {asked && (
         <AskedDialog
@@ -335,23 +802,29 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
 // it is open, every one once it closed. Each open record offers the actions
 // it takes now (its actions: none while approved work runs, again once it
 // failed) and its dismissal.
-function IncidentItems({ incident }: { incident: Incident }) {
-  const { adminQueries } = useAdminServices()
+function IncidentItems({
+  incident,
+  rows,
+  isPending,
+  isFetching,
+  nextCursor,
+  pages,
+  collapseBody,
+}: {
+  incident: Incident
+  rows: IncidentItem[]
+  isPending: boolean
+  isFetching: boolean
+  nextCursor?: string | null
+  pages: ReturnType<typeof useCursorPages>
+  collapseBody: boolean
+}) {
   const { text } = useAdminUI()
   const canUpdate = useIncidentUpdates(incident)
   const may = useActionGrant()
   const open = incident.status === "open"
-  const pages = useCursorPages(incident.id, 25)
-  const { data, isPending, isFetching } = useQuery(
-    adminQueries.incidentItems(
-      incident.id,
-      { limit: pages.size, cursor: pages.cursor },
-      !open
-    )
-  )
   const [asked, setAsked] = React.useState<Asked | null>(null)
   const dismissible = canUpdate && open && !incident.hold
-  const rows = data?.data ?? []
   return (
     <section className="grid gap-2" data-testid="incident-items">
       <h2 className="text-sm font-medium">
@@ -368,6 +841,9 @@ function IncidentItems({ incident }: { incident: Incident }) {
       ) : (
         rows.map((item) => {
           const actions = item.actions.filter(may)
+          const sanitizedBody = sanitizedRecord(item.body)
+          const itemFacts = extractFactsFromBody(sanitizedBody)
+          const duplicateSummary = isDuplicateRecord(itemFacts)
           return (
             <div
               key={item.key}
@@ -388,34 +864,59 @@ function IncidentItems({ incident }: { incident: Incident }) {
                   <ItemState item={item} />
                 </div>
                 {!item.cleared_at && (actions.length > 0 || dismissible) && (
-                  <div className="flex flex-wrap items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {actions.map((action) => (
-                      <Button
+                      <ActionButtonWithTooltip
                         key={action}
-                        size="sm"
-                        variant="destructive"
-                        onClick={() =>
-                          setAsked({ kind: "action", action, item })
+                        hint={
+                          ACTIONS[action]?.does
+                            ? text(ACTIONS[action].does)
+                            : undefined
                         }
-                      >
-                        {text(actionLabel(action))}
-                      </Button>
+                        button={
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            onClick={() =>
+                              setAsked({ kind: "action", action, item })
+                            }
+                          >
+                            {text(actionLabel(action))}
+                          </Button>
+                        }
+                      />
                     ))}
                     {dismissible && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setAsked({ kind: "dismiss", item })}
-                      >
-                        <AdminMessage id={"Dismiss"} />
-                      </Button>
+                      <ActionButtonWithTooltip
+                        hint={text(
+                          "Not an issue / false positive — suppresses future alerts for this item"
+                        )}
+                        button={
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setAsked({ kind: "dismiss", item })}
+                          >
+                            <AdminMessage id={"Dismiss"} />
+                          </Button>
+                        }
+                      />
                     )}
                   </div>
                 )}
               </div>
-              {item.body && Object.keys(item.body).length > 0 && (
-                <Body value={item.body} />
+              {duplicateSummary && (
+                <DuplicateItemSummary
+                  facts={itemFacts}
+                  deployment={incident.deployment}
+                />
               )}
+              {sanitizedBody &&
+                (duplicateSummary || collapseBody ? (
+                  <TechnicalDetails value={sanitizedBody} />
+                ) : (
+                  <Body value={sanitizedBody} />
+                ))}
             </div>
           )
         })
@@ -423,7 +924,7 @@ function IncidentItems({ incident }: { incident: Incident }) {
       <CursorPager
         pages={pages}
         rows={rows.length}
-        nextCursor={data?.next_cursor}
+        nextCursor={nextCursor}
         busy={isFetching}
       />
       {asked && (
@@ -527,6 +1028,8 @@ function AskedDialog({
   const holding = asked.kind === "action" && holdAction(asked.action)
   const count = Number(f.evidence?.operations ?? 0)
   const required = asked.kind !== "resolve" || Boolean(f.hold)
+  const actionRecordBody =
+    asked.kind === "action" ? sanitizedRecord(asked.item?.body) : null
 
   const { title, description, confirm } =
     asked.kind === "action"
@@ -613,16 +1116,14 @@ function AskedDialog({
               {text(count === 1 ? " operation." : " operations.")}
             </p>
           )}
-          {asked.kind === "action" &&
-            asked.item?.body &&
-            Object.keys(asked.item.body).length > 0 && (
-              <div
-                className="max-h-64 overflow-y-auto rounded-md border p-2"
-                data-testid="action-record"
-              >
-                <Body value={asked.item.body} />
-              </div>
-            )}
+          {actionRecordBody && (
+            <div
+              className="max-h-64 overflow-y-auto rounded-md border p-2"
+              data-testid="action-record"
+            >
+              <Body value={actionRecordBody} />
+            </div>
+          )}
           {provider && controls?.writes === "readonly" && (
             <p className="font-medium" data-testid="writes-note">
               <AdminMessage
@@ -687,17 +1188,21 @@ function outcomeText(done: IncidentActionDone[]) {
 // amount as money in its currency (a <prefix>_amount's <prefix>_currency
 // beside it, else its object's currency, else the nearest enclosing one), a
 // total by currency as money, an instant as a date, and a customer's,
-// subscription's, payment's or invoice's id as a link to its page.
+// subscription's, payment's or invoice's id as a link to its page. Internal
+// recommendation payloads are omitted.
 function Body({
   value,
   inherited = "",
+  technical = false,
 }: {
   value: Record<string, unknown>
   inherited?: string
+  technical?: boolean
 }) {
   const own = typeof value.currency === "string" ? value.currency : inherited
   const fields = Object.entries(value).filter(
-    ([, v]) => v !== null && v !== "" && v !== undefined
+    ([k, v]) =>
+      k !== "recommendation" && v !== null && v !== "" && v !== undefined
   )
   return (
     <dl className="grid grid-cols-[minmax(6rem,auto)_1fr] gap-x-3 gap-y-0.5 text-xs">
@@ -708,12 +1213,16 @@ function Body({
         return (
           <React.Fragment key={name}>
             <dt className="text-muted-foreground">{name}</dt>
-            <dd className="min-w-0 [overflow-wrap:anywhere]" data-field={name}>
+            <dd
+              className="min-w-0 [overflow-wrap:anywhere]"
+              data-field={technical ? undefined : name}
+            >
               <Field
                 name={name}
                 value={v}
                 currency={typeof sibling === "string" ? sibling : own}
                 inherited={own}
+                technical={technical}
               />
             </dd>
           </React.Fragment>
@@ -728,11 +1237,13 @@ function Field({
   value,
   currency,
   inherited,
+  technical = false,
 }: {
   name: string
   value: unknown
   currency: string
   inherited: string
+  technical?: boolean
 }): React.ReactNode {
   if (Array.isArray(value))
     return value.length ? (
@@ -744,6 +1255,7 @@ function Field({
               value={v}
               currency={currency}
               inherited={inherited}
+              technical={technical}
             />
           </li>
         ))}
@@ -757,7 +1269,7 @@ function Field({
       return Object.entries(entries)
         .map(([c, amount]) => formatStoredAmount(String(amount), c))
         .join(" + ")
-    return <Body value={entries} inherited={inherited} />
+    return <Body value={entries} inherited={inherited} technical={technical} />
   }
   const text = String(value)
   if (currency && /(^|_)amount$/.test(name) && /^-?\d+$/.test(text))

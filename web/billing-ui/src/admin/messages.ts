@@ -2017,4 +2017,26 @@ export const billingAdminMessages = {
   "Select a discount…": "Select a discount…",
   "Enter discount ID manually": "Enter discount ID manually",
   "Choose from list": "Choose from list",
+  "Acknowledged (in progress)": "Acknowledged (in progress)",
+  "Acknowledged by ": "Acknowledged by ",
+  "Marks this ticket as seen/in progress while keeping it open":
+    "Marks this ticket as seen/in progress while keeping it open",
+  "Fixed — will reopen if detected again":
+    "Fixed — will reopen if detected again",
+  "Not an issue / false positive — suppresses future alerts for this item":
+    "Not an issue / false positive — suppresses future alerts for this item",
+  "Hides for 24h, then returns automatically":
+    "Hides for 24h, then returns automatically",
+  "Returns this ticket to the active queue immediately":
+    "Returns this ticket to the active queue immediately",
+  "Technical details": "Technical details",
+  "Raw JSON": "Raw JSON",
+  "Duplicate subscription": "Duplicate subscription",
+  "Kept subscription": "Kept subscription",
+  "Latest payment": "Latest payment",
+  "Refundable total": "Refundable total",
+  "Provider schedule": "Provider schedule",
+  "Still active": "Still active",
+  Stopped: "Stopped",
+  "A customer": "A customer",
 } as const
