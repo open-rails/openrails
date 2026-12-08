@@ -63,7 +63,9 @@ func archiveTarget(t *testing.T, source *world, configure ...func(*world)) (*wor
 	}}, configure...)
 	target := newWorld(t, configure...)
 	id := source.alpha.MerchantID()
-	hostCLI(t, target, "billing", "prepare-target", "--merchant", id.String(), "--slug", "restored-source", "--unbound-merchants")
+	var env string
+	require.NoError(t, source.pool.QueryRow(t.Context(), "SELECT environment FROM "+pgx.Identifier{source.schema, "merchants"}.Sanitize()+" WHERE id = $1", id.UUID()).Scan(&env))
+	hostCLI(t, target, "billing", "prepare-target", "--merchant", id.String(), "--slug", "restored-source", "--environment", env, "--unbound-merchants")
 	catalogsFromDashboard(t, target.pool, target.schema)
 	client, err := target.engine.Merchant(id)
 	require.NoError(t, err)
@@ -71,10 +73,14 @@ func archiveTarget(t *testing.T, source *world, configure ...func(*world)) (*wor
 }
 
 // restoredDeclaration is the restored merchant's declaration at a target:
-// the source's units, which an archive does not carry.
+// the source's environment and units, which an archive does not carry.
 func restoredDeclaration(source *world) billing.MerchantDeclaration {
-	return billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Restored",
-		MerchantSettings: billing.MerchantSettings{PricingUnits: cfgMerchant(source.cfg, "alpha").PricingUnits}}}
+	m := cfgMerchant(source.cfg, "alpha")
+	return billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{
+		Environment:      m.Environment,
+		DisplayName:      "Restored",
+		MerchantSettings: billing.MerchantSettings{PricingUnits: m.PricingUnits},
+	}}
 }
 
 // restoreArchive imports the source's archive into a new deployment and
@@ -455,6 +461,26 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source)
+		// Re-preparing with the same environment is idempotent; a conflicting
+		// environment is refused rather than rebinding the destination row.
+		hostCLI(t, target, "billing", "prepare-target", "--merchant", client.MerchantID().String(), "--slug", "restored-source", "--environment", "test", "--unbound-merchants")
+		out, err := hostCLIResult(t, target, "billing", "prepare-target", "--merchant", client.MerchantID().String(), "--slug", "restored-source", "--environment", "live", "--unbound-merchants")
+		require.Error(t, err, "conflicting environment must refuse: %s", out)
+		require.Contains(t, out, "restore destination identity conflict")
+		// A test archive cannot be restored into a live destination book.
+		liveTarget := newWorld(t)
+		hostCLI(t, liveTarget, "billing", "prepare-target", "--merchant", client.MerchantID().String(), "--slug", "restored-live", "--environment", "live", "--unbound-merchants")
+		liveClient, err := liveTarget.engine.Merchant(client.MerchantID())
+		require.NoError(t, err)
+		_, err = importArchive(t.Context(), liveClient, bytes.NewReader(archive))
+		var envMismatch *billing.StatusError
+		require.ErrorAs(t, err, &envMismatch)
+		require.Equal(t, http.StatusConflict, envMismatch.Status)
+		require.Equal(t, billing.CodeBillingArchiveMerchantMismatch, envMismatch.Code)
+		liveItems, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), liveClient, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Empty(t, liveItems.Items)
+
 		_, err = importArchive(t.Context(), target.beta, bytes.NewReader(archive))
 		require.Error(t, err)
 		for _, invalid := range [][]byte{archive[:len(archive)/2], bytes.Replace(archive, []byte("archive-source"), []byte("archive-forged"), 1)} {
@@ -1084,6 +1110,23 @@ func TestBillingArchiveMoves(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, refused.Status)
 		require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code)
 		require.Equal(t, "actions", refused.Metadata["table"])
+		// Even if an archive header is forged to claim live, restoring a
+		// devnet Solana PSP into a live book is refused atomically.
+		liveSolana := newWorld(t)
+		hostCLI(t, liveSolana, "billing", "prepare-target", "--merchant", s.alpha.MerchantID().String(), "--slug", "restored-live-solana", "--environment", "live", "--unbound-merchants")
+		liveSolanaClient, err := liveSolana.engine.Merchant(s.alpha.MerchantID())
+		require.NoError(t, err)
+		forgedLiveLines := bytes.Split(bytes.TrimSuffix(archive, []byte("\n")), []byte("\n"))
+		var forgedLiveHdr archivewire.Header
+		require.NoError(t, json.Unmarshal(forgedLiveLines[0], &forgedLiveHdr))
+		forgedLiveHdr.Environment = string(billing.MerchantEnvironmentLive)
+		forgedLiveLines[0], err = json.Marshal(forgedLiveHdr)
+		require.NoError(t, err)
+		_, err = importArchive(t.Context(), liveSolanaClient, bytes.NewReader(resealedArchive(t, forgedLiveLines)))
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, http.StatusBadRequest, refused.Status)
+		require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code)
+		require.Equal(t, "psps", refused.Metadata["table"])
 		target, client := restoreSolanaBook(t, s, archive)
 		fleet := quietFleet(t, target)
 		require.NotEmpty(t, operationJobs(t, fleet), "the restore queues the pull's wake")

@@ -349,7 +349,7 @@ func (w *archiveCountingWriter) Write(p []byte) (int, error) {
 }
 
 func newBillingPrepareTargetCmd() *cobra.Command {
-	var rawMerchant, slug, ownerID string
+	var rawMerchant, slug, environment, ownerID string
 	var unbound bool
 	cmd := &cobra.Command{
 		Use:   "prepare-target --merchant UUID",
@@ -363,7 +363,8 @@ func newBillingPrepareTargetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := validateBillingPrepareTarget(unbound, slug, ownerID); err != nil {
+			env, err := validateBillingPrepareTarget(unbound, slug, environment, ownerID)
+			if err != nil {
 				return err
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
@@ -378,7 +379,7 @@ func newBillingPrepareTargetCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if _, _, err := directory.RegisterForRestore(ctx, mid, strings.TrimSpace(slug)); err != nil {
+				if _, _, err := directory.RegisterForRestore(ctx, mid, strings.TrimSpace(slug), env); err != nil {
 					return err
 				}
 			} else {
@@ -390,7 +391,7 @@ func newBillingPrepareTargetCmd() *cobra.Command {
 				}
 				defer resources.close()
 				if _, err := operator.ProvisionMerchantForRestore(ctx, resources.cp, operator.ProvisionMerchantForRestoreRequest{
-					MerchantID: mid, Slug: strings.TrimSpace(slug), OwnerUserID: strings.TrimSpace(ownerID),
+					MerchantID: mid, Slug: strings.TrimSpace(slug), Environment: env, OwnerUserID: strings.TrimSpace(ownerID),
 				}); err != nil {
 					return err
 				}
@@ -402,19 +403,24 @@ func newBillingPrepareTargetCmd() *cobra.Command {
 	cmd.Flags().StringVar(&rawMerchant, "merchant", "", "Exact source merchant UUID to preserve (required)")
 	cmd.Flags().BoolVar(&unbound, "unbound-merchants", false, "Create a host-local merchant without an OpenRails control-plane AuthKit group")
 	cmd.Flags().StringVar(&slug, "slug", "", "Destination merchant name (required)")
+	cmd.Flags().StringVar(&environment, "environment", string(billing.MerchantEnvironmentLive), "Destination merchant environment: live or test")
 	cmd.Flags().StringVar(&ownerID, "owner-user-id", "", "Destination AuthKit user UUID owning the merchant's group (its id is the merchant's)")
 	return cmd
 }
 
-func validateBillingPrepareTarget(unbound bool, slug, ownerID string) error {
+func validateBillingPrepareTarget(unbound bool, slug, environment, ownerID string) (billing.MerchantEnvironment, error) {
 	slug, ownerID = strings.TrimSpace(slug), strings.TrimSpace(ownerID)
 	switch {
 	case slug == "":
-		return fmt.Errorf("--slug is required")
+		return "", fmt.Errorf("--slug is required")
 	case unbound && ownerID != "":
-		return fmt.Errorf("--unbound-merchants cannot use --owner-user-id")
+		return "", fmt.Errorf("--unbound-merchants cannot use --owner-user-id")
 	case !unbound && ownerID == "":
-		return fmt.Errorf("provide --owner-user-id, or use --unbound-merchants")
+		return "", fmt.Errorf("provide --owner-user-id, or use --unbound-merchants")
 	}
-	return nil
+	env, err := billing.NormalizeMerchantEnvironment(billing.MerchantEnvironment(environment))
+	if err != nil {
+		return "", fmt.Errorf("--environment: %w", err)
+	}
+	return env, nil
 }

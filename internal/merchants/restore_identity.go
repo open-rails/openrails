@@ -14,8 +14,9 @@ import (
 	"github.com/open-rails/openrails/internal/eventlog"
 )
 
-// ErrMerchantRestoreConflict refuses a restore destination whose UUID, name or
-// authority is already assigned differently. Existing rows are never rebound.
+// ErrMerchantRestoreConflict refuses a restore destination whose UUID, name,
+// environment or authority is already assigned differently. Existing rows are
+// never rebound.
 var ErrMerchantRestoreConflict = errors.New("merchants: restore destination identity conflict")
 
 // ProvisionForRestore attaches a preserved billing UUID to a destination group
@@ -31,8 +32,8 @@ func (s *Service) ProvisionForRestore(ctx context.Context, id billing.MerchantID
 
 // RegisterForRestore creates an explicitly unbound, host-owned destination.
 // It never adopts a group-bound row, even if its UUID and display name match.
-func (s *Service) RegisterForRestore(ctx context.Context, id billing.MerchantID, slug string) (*Merchant, bool, error) {
-	return s.restoreIdentity(ctx, id, slug, billing.MerchantEnvironmentLive, "")
+func (s *Service) RegisterForRestore(ctx context.Context, id billing.MerchantID, slug string, environment billing.MerchantEnvironment) (*Merchant, bool, error) {
+	return s.restoreIdentity(ctx, id, slug, environment, "")
 }
 
 func (s *Service) restoreIdentity(ctx context.Context, id billing.MerchantID, slug string, environment billing.MerchantEnvironment, groupID string) (*Merchant, bool, error) {
@@ -77,7 +78,7 @@ func (s *Service) restoreIdentity(ctx context.Context, id billing.MerchantID, sl
 	if err != nil {
 		return nil, false, fmt.Errorf("merchants: read restore destination: %w", err)
 	}
-	if m.Status != StatusActive || m.Slug != slug || m.PermissionGroupID != groupID {
+	if m.Status != StatusActive || m.Slug != slug || m.Environment != env || m.PermissionGroupID != groupID {
 		return nil, false, ErrMerchantRestoreConflict
 	}
 	return m, created, nil

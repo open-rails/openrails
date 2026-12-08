@@ -26,7 +26,7 @@ func ptr(s string) *string { return &s }
 func buildSampleArchive(t *testing.T) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	w, err := NewWriter(&buf, testMerchantID, testSchemaDigest(), 7)
+	w, err := NewWriter(&buf, testMerchantID, "live", testSchemaDigest(), 7)
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestRoundTripReaderAndCopyVerified(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadHeader: %v", err)
 	}
-	if hdr.SchemaDigest != testSchemaDigest() || hdr.Version != Version || hdr.CatalogRevision != 7 {
+	if hdr.SchemaDigest != testSchemaDigest() || hdr.Version != Version || hdr.Environment != "live" || hdr.CatalogRevision != 7 {
 		t.Fatalf("unexpected header: %+v", hdr)
 	}
 
@@ -243,7 +243,7 @@ func TestWireRejectionsReturnWireError(t *testing.T) {
 	}
 
 	hdrBytes, _ := json.Marshal(Header{
-		Kind: "header", Version: Version, MerchantID: testMerchantID, SchemaDigest: testSchemaDigest(),
+		Kind: "header", Version: Version, MerchantID: testMerchantID, Environment: "live", SchemaDigest: testSchemaDigest(),
 		Consistency: "repeatable_read", RequiredCutoverCondition: "source_writers_stopped",
 	})
 	hdrLine := string(hdrBytes)
@@ -270,7 +270,15 @@ func TestWireRejectionsReturnWireError(t *testing.T) {
 		},
 		{
 			name: "wrong_version",
-			data: []byte(strings.Replace(string(valid), `"version":11`, `"version":10`, 1)),
+			data: []byte(strings.Replace(string(valid), `"version":12`, `"version":11`, 1)),
+		},
+		{
+			name: "missing_environment",
+			data: []byte(strings.Replace(string(valid), `"environment":"live"`, `"environment":""`, 1)),
+		},
+		{
+			name: "invalid_environment",
+			data: []byte(strings.Replace(string(valid), `"environment":"live"`, `"environment":"sandbox"`, 1)),
 		},
 		{
 			name: "copy_table_without_leading_merchant_id",
@@ -397,10 +405,13 @@ func drainReader(rd *Reader) error {
 }
 
 func TestWriterValidation(t *testing.T) {
-	if _, err := NewWriter(io.Discard, testMerchantID, "not-a-digest", 0); err == nil {
+	if _, err := NewWriter(io.Discard, testMerchantID, "live", "not-a-digest", 0); err == nil {
 		t.Fatal("expected error for invalid schema_digest")
 	}
-	w, err := NewWriter(io.Discard, testMerchantID, testSchemaDigest(), 0)
+	if _, err := NewWriter(io.Discard, testMerchantID, "sandbox", testSchemaDigest(), 0); err == nil {
+		t.Fatal("expected error for invalid environment")
+	}
+	w, err := NewWriter(io.Discard, testMerchantID, "live", testSchemaDigest(), 0)
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
 	}

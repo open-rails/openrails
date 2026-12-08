@@ -19,7 +19,9 @@ import (
 type ProvisionMerchantForRestoreRequest struct {
 	MerchantID billing.MerchantID
 	// Slug is the name the restored merchant claims at the destination.
-	Slug        string
+	Slug string
+	// Environment is the book environment: live (default) or test.
+	Environment billing.MerchantEnvironment
 	OwnerUserID string
 }
 
@@ -60,10 +62,16 @@ func ProvisionMerchantForRestore(ctx context.Context, cp *controlplane.ControlPl
 		return nil, err
 	}
 	m, created, err := directory.ProvisionForRestore(ctx, req.MerchantID, merchants.ProvisionRequest{
-		Slug: req.Slug, PermissionGroupID: group.ID,
+		Slug: req.Slug, Environment: req.Environment, PermissionGroupID: group.ID,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &billing.ProvisionMerchantResult{MerchantID: m.ID, GroupID: group.ID, Created: created}, nil
+	return &billing.ProvisionMerchantResult{
+		MerchantID:       m.ID,
+		Environment:      m.Environment,
+		PairedMerchantID: m.PairedMerchantID,
+		GroupID:          group.ID,
+		Created:          created,
+	}, nil
 }

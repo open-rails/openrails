@@ -181,7 +181,7 @@ func TestCopyFailuresClassify(t *testing.T) {
 
 func TestCopyLineWriterScreensSplitAndMultiLineChunks(t *testing.T) {
 	var out bytes.Buffer
-	w, err := archivewire.NewWriter(&out, testMerchant, strings.Repeat("a", 64), 0)
+	w, err := archivewire.NewWriter(&out, testMerchant, "live", strings.Repeat("a", 64), 0)
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestCopyLineWriterScreensSplitAndMultiLineChunks(t *testing.T) {
 func sampleArchive(t *testing.T, table string, columns []string, lines ...string) []byte {
 	t.Helper()
 	var out bytes.Buffer
-	w, err := archivewire.NewWriter(&out, testMerchant, strings.Repeat("a", 64), 0)
+	w, err := archivewire.NewWriter(&out, testMerchant, "live", strings.Repeat("a", 64), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

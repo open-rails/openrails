@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/intents"
@@ -106,11 +107,40 @@ var restoredStateChecks = []rowCheck{
 	{"usage_backfill_jobs", "status IN ('queued','running')"},
 }
 
-func validateRestoredState(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
+func validateRestoredState(ctx context.Context, tx pgx.Tx, id billing.MerchantID, env billing.MerchantEnvironment) error {
 	for _, c := range restoredStateChecks {
 		if err := refuseRows(ctx, tx, id, c.table, c.predicate); err != nil {
 			return err
 		}
+	}
+	return validateRestoredPSPEnvironments(ctx, tx, id, env)
+}
+
+func validateRestoredPSPEnvironments(ctx context.Context, tx pgx.Tx, id billing.MerchantID, env billing.MerchantEnvironment) error {
+	rows, err := tx.Query(ctx, "SELECT rail, environment FROM billing.psps WHERE merchant_id = $1", id.UUID())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var bad int64
+	var firstErr error
+	for rows.Next() {
+		var rail, pspEnv string
+		if err := rows.Scan(&rail, &pspEnv); err != nil {
+			return err
+		}
+		if err := config.ValidatePSPMerchantEnvironment(env, rail, pspEnv); err != nil {
+			bad++
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if bad > 0 {
+		return &Error{Code: "invalid_artifact", Table: "psps", Count: bad, Err: firstErr}
 	}
 	return nil
 }
