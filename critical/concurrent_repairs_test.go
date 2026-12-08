@@ -202,7 +202,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 100, parseCredits(t, b.Balance), "one spend of 100")
 		var legs int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "wallet_transactions"}.Sanitize()+
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "credit_transactions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND customer_id = $2 AND type = 'spend' AND source_id = $3", w.alpha.MerchantID().UUID(), customer.UUID(), key.SourceID).Scan(&legs))
 		require.Equal(t, 1, legs, "one leg, from the grant the spend drew")
 	})

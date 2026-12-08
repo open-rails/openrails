@@ -142,10 +142,10 @@ SELECT count(*) FROM billing.allowance_balances WHERE merchant_id = $1;
 DELETE FROM billing.allowance_balances WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsChargeCheckpoints :one
-SELECT count(*) FROM billing.charge_checkpoints WHERE merchant_id = $1;
+SELECT count(*) FROM billing.allowance_charge_checkpoints WHERE merchant_id = $1;
 
 -- name: PurgeMerchantRowsChargeCheckpoints :exec
-DELETE FROM billing.charge_checkpoints WHERE merchant_id = $1;
+DELETE FROM billing.allowance_charge_checkpoints WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsUsageRatingFailures :one
 SELECT count(*) FROM billing.usage_rating_failures WHERE merchant_id = $1;
@@ -213,10 +213,10 @@ SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND limits <> '{}'
 UPDATE billing.customers SET limits = '{}'::jsonb WHERE merchant_id = $1 AND limits <> '{}'::jsonb;
 
 -- name: CountMerchantRowsNotifierContacts :one
-SELECT count(*) FROM billing.notifier_contacts WHERE merchant_id = $1;
+SELECT count(*) FROM billing.customer_contacts WHERE merchant_id = $1;
 
 -- name: PurgeMerchantRowsNotifierContacts :exec
-DELETE FROM billing.notifier_contacts WHERE merchant_id = $1;
+DELETE FROM billing.customer_contacts WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsNoticeCircuits :one
 SELECT count(*) FROM billing.notice_circuits WHERE merchant_id = $1;

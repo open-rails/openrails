@@ -15,12 +15,12 @@ import (
 const addUsageChargeLine = `-- name: AddUsageChargeLine :exec
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
-      running_charge_id, period_starts_at, period_ends_at, credit, created_at)
+      usage_session_id, period_starts_at, period_ends_at, credit, created_at)
   VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
       (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $5::uuid),
       $7::text, $2::bigint, $2::bigint, 'running_charge',
       $8::uuid, $9::timestamptz, $10::timestamptz, $11::bigint, $3::timestamptz)
-  ON CONFLICT (merchant_id, invoice_id, running_charge_id) WHERE running_charge_id IS NOT NULL DO UPDATE SET
+  ON CONFLICT (merchant_id, invoice_id, usage_session_id) WHERE usage_session_id IS NOT NULL DO UPDATE SET
       unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount, credit = l.credit + EXCLUDED.credit,
       period_ends_at = GREATEST(l.period_ends_at, EXCLUDED.period_ends_at)
   RETURNING l.id
@@ -30,17 +30,17 @@ SELECT $1::uuid, line.id, $2::bigint, $3::timestamptz FROM line
 `
 
 type AddUsageChargeLineParams struct {
-	MerchantID      uuid.UUID
-	Amount          int64
-	Now             time.Time
-	ID              uuid.UUID
-	InvoiceID       uuid.UUID
-	CustomerID      uuid.UUID
-	Description     string
-	RunningChargeID uuid.UUID
-	StartsAt        time.Time
-	EndsAt          time.Time
-	Credit          int64
+	MerchantID     uuid.UUID
+	Amount         int64
+	Now            time.Time
+	ID             uuid.UUID
+	InvoiceID      uuid.UUID
+	CustomerID     uuid.UUID
+	Description    string
+	UsageSessionID uuid.UUID
+	StartsAt       time.Time
+	EndsAt         time.Time
+	Credit         int64
 }
 
 // What a posting took of one running charge, and what credit paid of it,
@@ -55,7 +55,7 @@ func (q *Queries) AddUsageChargeLine(ctx context.Context, arg AddUsageChargeLine
 		arg.InvoiceID,
 		arg.CustomerID,
 		arg.Description,
-		arg.RunningChargeID,
+		arg.UsageSessionID,
 		arg.StartsAt,
 		arg.EndsAt,
 		arg.Credit,

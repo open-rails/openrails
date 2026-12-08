@@ -83,7 +83,7 @@ const revenueScope = `WITH scope AS (
 // came from (grantOrigin's).
 func testCredit(g string) string {
 	return "(" + livemoney.TestGrant(g+".merchant_id", g+".payment_id") + `
-		OR EXISTS (SELECT 1 FROM billing.wallet_grants tc_o WHERE tc_o.merchant_id = ` + g + `.merchant_id AND tc_o.source <> 'usage_reversal'
+		OR EXISTS (SELECT 1 FROM billing.credit_grants tc_o WHERE tc_o.merchant_id = ` + g + `.merchant_id AND tc_o.source <> 'usage_reversal'
 		AND tc_o.id = CASE WHEN ` + g + `.source = 'usage_reversal' THEN COALESCE(NULLIF(split_part(` + g + `.source_id, ':', 3), ''), NULLIF(split_part(` + g + `.source_id, ':', 2), ''))::uuid END
 		AND ` + livemoney.TestGrant("tc_o.merchant_id", "tc_o.payment_id") + "))"
 }
@@ -124,12 +124,12 @@ ORDER BY p.occurred_at, p.id`
 	// each refunded grant's running balance in a single windowed scan.
 	revenueCreditSQL = `WITH scoped_grants AS (
     SELECT g.merchant_id, g.id AS grant_id, g.payment_id, g.paid_amount, g.amount
-    FROM billing.wallet_grants g
+    FROM billing.credit_grants g
     WHERE g.merchant_id = $1 AND g.payment_id = ANY($2::uuid[]) AND g.funding_source IN ('purchase', 'recurring')
 ), refunded_grants AS (
     SELECT DISTINCT sg.merchant_id, sg.grant_id
     FROM scoped_grants sg
-    JOIN billing.wallet_transactions x ON x.merchant_id = sg.merchant_id AND x.grant_id = sg.grant_id AND x.type = 'refund'
+    JOIN billing.credit_transactions x ON x.merchant_id = sg.merchant_id AND x.grant_id = sg.grant_id AND x.type = 'refund'
     JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payment_id AND r.refunded_payment_id = sg.payment_id
 ), grant_tx AS (
     SELECT y.merchant_id, y.grant_id, y.payment_id, y.type, y.amount,
@@ -139,7 +139,7 @@ ORDER BY p.occurred_at, p.id`
                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
            ), 0)::bigint AS before_balance
     FROM refunded_grants rg
-    JOIN billing.wallet_transactions y ON y.merchant_id = rg.merchant_id AND y.grant_id = rg.grant_id
+    JOIN billing.credit_transactions y ON y.merchant_id = rg.merchant_id AND y.grant_id = rg.grant_id
 )
 SELECT sg.payment_id, sg.paid_amount, sg.amount, x.payment_id, x.amount, x.before_balance
 FROM scoped_grants sg
@@ -154,7 +154,7 @@ LEFT JOIN (
 	// was paid with, by spend, computing each grant's running balance once.
 	revenueUnitSQL = `WITH unit_spends AS (
     SELECT x.merchant_id, x.id, x.grant_id, x.invoice_id, x.source_id, x.amount, x.occurred_at, x.created_at
-    FROM billing.wallet_transactions x
+    FROM billing.credit_transactions x
     WHERE x.merchant_id = $1 AND x.invoice_id = ANY($2::uuid[]) AND x.type = 'spend' AND x.amount < 0 AND x.source = 'order_line'
 ), target_grants AS (
     SELECT DISTINCT merchant_id, grant_id FROM unit_spends
@@ -166,13 +166,13 @@ LEFT JOIN (
                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
            ), 0)::bigint AS before_balance
     FROM target_grants tg
-    JOIN billing.wallet_transactions y ON y.merchant_id = tg.merchant_id AND y.grant_id = tg.grant_id
+    JOIN billing.credit_transactions y ON y.merchant_id = tg.merchant_id AND y.grant_id = tg.grant_id
 )
 SELECT x.invoice_id, x.source_id, x.amount, x.occurred_at, ` + grantPaid + `, COALESCE(g.paid_currency, g.currency), g.amount, g.source,
        gt.before_balance
 FROM unit_spends x
 JOIN grant_tx gt ON gt.merchant_id = x.merchant_id AND gt.id = x.id
-JOIN billing.wallet_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id
+JOIN billing.credit_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id
 ` + grantOrigin + `
 WHERE NOT ` + testCredit("g") + `
 ORDER BY x.created_at, x.id`
@@ -182,7 +182,7 @@ ORDER BY x.created_at, x.id`
 	// first came from was, at face when no draw explains it.
 	grantPaid = `CASE WHEN g.source <> 'usage_reversal' THEN g.paid_amount WHEN o.id IS NULL THEN g.amount
        ELSE (o.paid_amount::numeric * g.amount / o.amount)::bigint END`
-	grantOrigin = `LEFT JOIN billing.wallet_grants o ON o.merchant_id = g.merchant_id AND o.source <> 'usage_reversal'
+	grantOrigin = `LEFT JOIN billing.credit_grants o ON o.merchant_id = g.merchant_id AND o.source <> 'usage_reversal'
     AND o.id = CASE WHEN g.source = 'usage_reversal' THEN COALESCE(NULLIF(split_part(g.source_id, ':', 3), ''), NULLIF(split_part(g.source_id, ':', 2), ''))::uuid END`
 
 	// revenueMovesSQL: the wallet movements that happened in [$2, $3), with
@@ -190,7 +190,7 @@ ORDER BY x.created_at, x.id`
 	// and the usage invoice it pays and whether a posting drew it there.
 	revenueMovesSQL = `WITH window_tx AS (
     SELECT x.merchant_id, x.id, x.grant_id, x.invoice_id, x.type, x.currency, x.amount, x.occurred_at, x.operation
-    FROM billing.wallet_transactions x
+    FROM billing.credit_transactions x
     WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3
 ), target_grants AS (
     SELECT DISTINCT merchant_id, grant_id FROM window_tx
@@ -202,7 +202,7 @@ ORDER BY x.created_at, x.id`
                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
            ), 0)::bigint AS before_balance
     FROM target_grants tg
-    JOIN billing.wallet_transactions y ON y.merchant_id = tg.merchant_id AND y.grant_id = tg.grant_id
+    JOIN billing.credit_transactions y ON y.merchant_id = tg.merchant_id AND y.grant_id = tg.grant_id
 )
 SELECT x.type, x.currency, x.amount, x.occurred_at, COALESCE(xi.origin <> 'usage', false),
        COALESCE(xi.origin = 'usage', false), x.operation = 'usage_posting',
@@ -211,7 +211,7 @@ SELECT x.type, x.currency, x.amount, x.occurred_at, COALESCE(xi.origin <> 'usage
 FROM window_tx x
 JOIN grant_tx gt ON gt.merchant_id = x.merchant_id AND gt.id = x.id
 LEFT JOIN billing.invoices xi ON xi.merchant_id = x.merchant_id AND xi.id = x.invoice_id
-JOIN billing.wallet_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id
+JOIN billing.credit_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id
 ` + grantOrigin + `
 WHERE NOT ` + testCredit("g")
 
@@ -286,8 +286,8 @@ ORDER BY r.refunded_payment_id, r.created_at, r.reversal_kind = 'dispute_reversa
 	// revenueGrantsSQL: the grants with money (bought, or usage given back in
 	// a currency) open at $2, with their movements before $3.
 	revenueGrantsSQL = `SELECT g.id, ` + grantPaid + `, COALESCE(g.paid_currency, g.currency), g.amount, g.source, COALESCE('prod_' || g.product_id::text, ''), x.amount, x.occurred_at
-FROM billing.wallet_grants g
-JOIN billing.wallet_transactions x ON x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.occurred_at < $3
+FROM billing.credit_grants g
+JOIN billing.credit_transactions x ON x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.occurred_at < $3
 ` + grantOrigin + `
 WHERE g.merchant_id = $1 AND COALESCE(g.emptied_at, 'infinity'::timestamptz) > $2
   AND (g.paid_amount > 0 OR g.source = 'usage_reversal') AND NOT ` + testCredit("g") + `
@@ -300,17 +300,17 @@ ORDER BY g.id, x.created_at, x.id`
     SELECT e.edge, e.k::int AS k
     FROM unnest($2::timestamptz[]) WITH ORDINALITY AS e(edge, k)
 ), bal AS (
-    SELECT wl.currency, (sum(wl.balance) - COALESCE((SELECT sum(g.remaining) FROM billing.wallet_grants g
+    SELECT wl.currency, (sum(wl.balance) - COALESCE((SELECT sum(g.remaining) FROM billing.credit_grants g
         WHERE g.merchant_id = $1 AND g.currency = wl.currency AND g.remaining > 0 AND ` + testCredit("g") + `), 0))::bigint AS amount
-    FROM billing.wallets wl
+    FROM billing.credit_balances wl
     WHERE wl.merchant_id = $1 AND wl.opened_at IS NOT NULL
     GROUP BY wl.currency
 ), tx_buckets AS (
     SELECT x.currency,
            width_bucket(x.occurred_at, $2::timestamptz[]) AS k,
            sum(x.amount)::bigint AS amount
-    FROM billing.wallet_transactions x
-    LEFT JOIN billing.wallet_grants hg ON hg.merchant_id = x.merchant_id AND hg.id = x.grant_id
+    FROM billing.credit_transactions x
+    LEFT JOIN billing.credit_grants hg ON hg.merchant_id = x.merchant_id AND hg.id = x.grant_id
     WHERE x.merchant_id = $1 AND x.occurred_at >= $3 AND NOT COALESCE(` + testCredit("hg") + `, false)
     GROUP BY x.currency, 2
 ), grid AS (
@@ -342,7 +342,7 @@ FROM grid g`
     JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
     WHERE p.merchant_id = $1 AND p.posted_at >= $3 AND l.source IS DISTINCT FROM 'chargeback' AND NOT ` + livemoney.Test("i.merchant_id", "i.psp_id") + `
     UNION ALL
-    SELECT x.currency, x.amount, x.occurred_at FROM billing.wallet_transactions x
+    SELECT x.currency, x.amount, x.occurred_at FROM billing.credit_transactions x
     JOIN billing.invoices i ON i.merchant_id = x.merchant_id AND i.id = x.invoice_id AND i.origin = 'usage'
     WHERE x.merchant_id = $1 AND x.occurred_at >= $3 AND x.type = 'spend' AND NOT ` + livemoney.Test("i.merchant_id", "i.psp_id") + `
     UNION ALL

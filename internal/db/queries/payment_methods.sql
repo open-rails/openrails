@@ -24,7 +24,7 @@ SELECT
     NULLIF(sqlc.arg(network_token_status)::text, ''), NULLIF(sqlc.arg(network_token_par)::text, ''),
     COALESCE(NULLIF(sqlc.arg(charge_via)::text, ''), 'pan_proxy'),
     CASE WHEN sqlc.narg(setup_ref)::text IS NULL THEN 'active' ELSE 'requires_action' END, sqlc.narg(setup_ref)::text
-FROM billing.custodians c
+FROM billing.card_vaults c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (c.id = sqlc.narg(custodian_id)::uuid
        OR (sqlc.narg(custodian_id)::uuid IS NULL AND c.psp_id = sqlc.narg(psp_id)::uuid))
@@ -32,7 +32,7 @@ RETURNING custodian, custodian_id, created_at;
 
 -- name: GetPSPVault :one
 -- The custodian a PSP's own vault is.
-SELECT * FROM billing.custodians
+SELECT * FROM billing.card_vaults
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
 
 -- name: GetPaymentMethodByID :one
@@ -56,7 +56,7 @@ SELECT * FROM billing.payment_methods WHERE payment_methods.merchant_id = sqlc.a
 -- after an archive or a new default custodian. Do not re-route to p.custodian_id.
 SELECT sqlc.embed(p), sqlc.embed(c)
 FROM billing.psps p
-JOIN billing.custodians c ON c.merchant_id = p.merchant_id
+JOIN billing.card_vaults c ON c.merchant_id = p.merchant_id
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
   AND p.id = sqlc.arg(psp_id)::uuid
   AND c.id = sqlc.arg(custodian_id)::uuid

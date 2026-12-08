@@ -58,19 +58,19 @@ func MayChargeCard(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ca
 	return MayCharge(ctx, q, gen.BillingPaymentMethod{ID: card.ID, MerchantID: merchantID, PspID: card.PspID, Custodian: card.Custodian, CustodianID: card.CustodianID}, psp)
 }
 
-func loadNeutralVault(ctx context.Context, q *gen.Queries, card gen.BillingPaymentMethod) (gen.BillingCustodian, custodians.Custodian, error) {
+func loadNeutralVault(ctx context.Context, q *gen.Queries, card gen.BillingPaymentMethod) (gen.BillingCardVault, custodians.Custodian, error) {
 	custodian, ok := custodians.Of(card.Custodian)
 	if !ok || custodian.Bound() {
-		return gen.BillingCustodian{}, nil, fmt.Errorf("%w: card %s names no PSP and no neutral vault", ErrPSPCannotCharge, card.ID)
+		return gen.BillingCardVault{}, nil, fmt.Errorf("%w: card %s names no PSP and no neutral vault", ErrPSPCannotCharge, card.ID)
 	}
 	vault, err := q.GetCustodian(ctx, gen.GetCustodianParams{MerchantID: card.MerchantID, ID: card.CustodianID})
 	if err != nil {
-		return gen.BillingCustodian{}, nil, err
+		return gen.BillingCardVault{}, nil, err
 	}
 	return vault, custodian, nil
 }
 
-func reaches(vault gen.BillingCustodian, custodian custodians.Custodian, psp gen.BillingPsp) bool {
+func reaches(vault gen.BillingCardVault, custodian custodians.Custodian, psp gen.BillingPsp) bool {
 	return vault.Environment != nil && custodian.Reaches(models.Rail(psp.Rail)) && config.EnvironmentClass(psp.Rail, psp.Environment) == *vault.Environment
 }
 

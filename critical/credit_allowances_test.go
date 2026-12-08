@@ -172,9 +172,9 @@ type issuedCredit struct {
 func issuedCredits(t *testing.T, w *world, customer billing.CustomerID) []issuedCredit {
 	t.Helper()
 	rows, err := w.pool.Query(t.Context(), "SELECT g.source_id, g.amount, g.remaining, g.effective_at, g.expires_at, g.priority::text, g.funding_source,"+
-		" COALESCE((SELECT -sum(x.amount) FROM "+booksTable(w, "wallet_transactions")+" x WHERE x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.type = 'spend'), 0),"+
-		" COALESCE((SELECT -sum(x.amount) FROM "+booksTable(w, "wallet_transactions")+" x WHERE x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.type = 'expire'), 0)"+
-		" FROM "+booksTable(w, "wallet_grants")+" g WHERE g.merchant_id = $1 AND g.customer_id = $2 AND g.source = 'allowance' ORDER BY g.effective_at, g.created_at",
+		" COALESCE((SELECT -sum(x.amount) FROM "+booksTable(w, "credit_transactions")+" x WHERE x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.type = 'spend'), 0),"+
+		" COALESCE((SELECT -sum(x.amount) FROM "+booksTable(w, "credit_transactions")+" x WHERE x.merchant_id = g.merchant_id AND x.grant_id = g.id AND x.type = 'expire'), 0)"+
+		" FROM "+booksTable(w, "credit_grants")+" g WHERE g.merchant_id = $1 AND g.customer_id = $2 AND g.source = 'allowance' ORDER BY g.effective_at, g.created_at",
 		w.alpha.MerchantID().UUID(), customer.UUID())
 	require.NoError(t, err)
 	defer rows.Close()
@@ -193,8 +193,8 @@ func issuedCredits(t *testing.T, w *world, customer billing.CustomerID) []issued
 func walletRows(t *testing.T, w *world, customer billing.CustomerID) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM "+booksTable(w, "wallet_grants")+" WHERE merchant_id = $1 AND customer_id = $2)"+
-		" + (SELECT count(*) FROM "+booksTable(w, "wallets")+" WHERE merchant_id = $1 AND customer_id = $2)", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&n))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM "+booksTable(w, "credit_grants")+" WHERE merchant_id = $1 AND customer_id = $2)"+
+		" + (SELECT count(*) FROM "+booksTable(w, "credit_balances")+" WHERE merchant_id = $1 AND customer_id = $2)", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&n))
 	return n
 }
 
@@ -1048,7 +1048,7 @@ type givenBack struct {
 // givenBackTo are the customer's grants of usage given back, oldest first.
 func givenBackTo(t *testing.T, w *world, customer billing.CustomerID) []givenBack {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT amount, remaining, expires_at FROM "+booksTable(w, "wallet_grants")+
+	rows, err := w.pool.Query(t.Context(), "SELECT amount, remaining, expires_at FROM "+booksTable(w, "credit_grants")+
 		" WHERE merchant_id = $1 AND customer_id = $2 AND source = 'usage_reversal' ORDER BY created_at, id", w.alpha.MerchantID().UUID(), customer.UUID())
 	require.NoError(t, err)
 	defer rows.Close()
@@ -1194,7 +1194,7 @@ func paidPack(t *testing.T, w *world, customer billing.CustomerID, id string) st
 func packLeft(t *testing.T, w *world, customer billing.CustomerID, id string) int64 {
 	t.Helper()
 	var left int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT remaining FROM "+booksTable(w, "wallet_grants")+" WHERE merchant_id = $1 AND customer_id = $2 AND source_id = $3",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT remaining FROM "+booksTable(w, "credit_grants")+" WHERE merchant_id = $1 AND customer_id = $2 AND source_id = $3",
 		w.alpha.MerchantID().UUID(), customer.UUID(), id).Scan(&left))
 	return left
 }

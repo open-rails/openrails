@@ -36,7 +36,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status IN ('active', 'requires_action');
 
 -- name: LockCustodianDeletionAccount :one
-SELECT * FROM billing.custodians
+SELECT * FROM billing.card_vaults
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 FOR SHARE;
 

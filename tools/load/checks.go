@@ -371,12 +371,12 @@ func (e *env) rowStats(ctx context.Context, w *WorldResult, schema string) *RowS
 		}
 	}
 	t := pgx.Identifier{schema}.Sanitize()
-	q("SELECT count(*), count(DISTINCT customer_id) FROM "+t+".wallet_transactions", &r.Transactions, &r.Customers)
-	q("SELECT coalesce(max(n), 0) FROM (SELECT count(*) n FROM "+t+".wallet_transactions GROUP BY customer_id) x", &r.PerCustomerMax)
+	q("SELECT count(*), count(DISTINCT customer_id) FROM "+t+".credit_transactions", &r.Transactions, &r.Customers)
+	q("SELECT coalesce(max(n), 0) FROM (SELECT count(*) n FROM "+t+".credit_transactions GROUP BY customer_id) x", &r.PerCustomerMax)
 	q("SELECT count(*) FROM "+t+".invoices WHERE origin = 'usage'", &r.UsageInvoices)
 	q("SELECT count(*) FROM "+t+".usage_totals", &r.UsageTotals)
 	q("SELECT count(*) FROM "+t+".usage_accounts WHERE post_due_at IS NOT NULL", &r.Pending)
-	if rows, err := e.pool.Query(ctx, "SELECT type, count(*) FROM "+t+".wallet_transactions GROUP BY 1"); err == nil {
+	if rows, err := e.pool.Query(ctx, "SELECT type, count(*) FROM "+t+".credit_transactions GROUP BY 1"); err == nil {
 		for rows.Next() {
 			var k string
 			var n int64

@@ -579,7 +579,7 @@ products:
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+`
 			(merchant_id, id, customer_id, rail, psp_id, custodian, custodian_id, charge_via, status, rail_method_ref)
-			SELECT $1, $2, $3, 'stripe', c.psp_id, c.kind, c.id, 'pan_proxy', 'active', 'pm_checkout_purge' FROM `+pgx.Identifier{a.schema, "custodians"}.Sanitize()+` c
+			SELECT $1, $2, $3, 'stripe', c.psp_id, c.kind, c.id, 'pan_proxy', 'active', 'pm_checkout_purge' FROM `+pgx.Identifier{a.schema, "card_vaults"}.Sanitize()+` c
 			WHERE c.merchant_id = $1 AND c.psp_id = $4`,
 			merchant, method, customer, psp.ID.UUID())
 		require.NoError(t, err)
@@ -879,7 +879,7 @@ products:
 		contacts := func() int {
 			t.Helper()
 			var n int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "notifier_contacts"}.Sanitize()+
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "customer_contacts"}.Sanitize()+
 				" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}
@@ -911,7 +911,7 @@ products:
 		}
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, purge(&inventory))
-		require.Equal(t, 1, inventory.RowCounts["notifier_contacts"], "the inventory counts the notifier's contacts")
+		require.Equal(t, 1, inventory.RowCounts["customer_contacts"], "the inventory counts the notifier's contacts")
 		require.Equal(t, 3, inventory.RowCounts["import_record_contacts"], "and the imported records holding personal data")
 		require.Equal(t, 1, inventory.RowCounts["customer_keys"], "and the customers' keys")
 		var purged billing.MerchantPurge

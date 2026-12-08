@@ -58,7 +58,7 @@ WHERE cm.merchant_id = sqlc.arg(merchant_id)::uuid
 SELECT COALESCE((SELECT LEAST(
       (SELECT u.opened_at FROM billing.usage_accounts u WHERE u.merchant_id = sqlc.arg(merchant_id)::uuid AND u.customer_id = sqlc.arg(customer_id)::uuid
         AND u.currency = sqlc.arg(currency)::text),
-      (SELECT b.opened_at FROM billing.wallets b WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.customer_id = sqlc.arg(customer_id)::uuid
+      (SELECT b.opened_at FROM billing.credit_balances b WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.customer_id = sqlc.arg(customer_id)::uuid
         AND b.currency = sqlc.arg(currency)::text))),
     (SELECT c.created_at FROM billing.customers c
     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_id)::uuid))::timestamptz AS period_anchor;
@@ -69,6 +69,6 @@ SELECT c.customer_id::uuid AS customer_id, COALESCE(LEAST(u.opened_at, b.opened_
 FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS c(customer_id)
 LEFT JOIN billing.usage_accounts u
   ON u.merchant_id = sqlc.arg(merchant_id)::uuid AND u.customer_id = c.customer_id AND u.currency = sqlc.arg(currency)::text
-LEFT JOIN billing.wallets b
+LEFT JOIN billing.credit_balances b
   ON b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.customer_id = c.customer_id AND b.currency = sqlc.arg(currency)::text
 LEFT JOIN billing.customers k ON k.merchant_id = sqlc.arg(merchant_id)::uuid AND k.id = c.customer_id;

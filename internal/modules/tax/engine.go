@@ -158,7 +158,7 @@ func CustomerIPFromContext(ctx context.Context) string {
 }
 
 // LoadCustomerContact reads a customer's kept display name and email from
-// billing.notifier_contacts for external tax requests (best-effort: absent
+// billing.customer_contacts for external tax requests (best-effort: absent
 // contacts return empty strings).
 func LoadCustomerContact(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) (name, email string) {
 	if q == nil || merchantID == uuid.Nil || customerID == uuid.Nil {

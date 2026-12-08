@@ -23,7 +23,7 @@ type LockCustomerForSpendParams struct {
 	MerchantID uuid.UUID
 }
 
-// modules/money serialization: a balance is balances and wallet_transactions
+// modules/money serialization: a balance is balances and credit_transactions
 // (balance.sql), wallet grants are wallet_grants.sql, and the per-customer spend
 // mutex is a FOR NO KEY UPDATE lock on the customers row.
 // The per-customer spend mutex: every spend, capture and deposit path locks this

@@ -49,6 +49,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND closed_at IS NULL
 
 -- name: ListRunningRatesOf :many
 -- What many customers' running charges accrue per hour, by currency.
-SELECT customer_id, currency, SUM(rate_per_hour)::bigint AS rate_per_hour FROM billing.running_charges
+SELECT customer_id, currency, SUM(rate_per_hour)::bigint AS rate_per_hour FROM billing.usage_sessions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND stopped_at IS NULL
 GROUP BY customer_id, currency;

@@ -161,7 +161,7 @@ func (c *claimWorld) readAll(t *testing.T, ms ...claimed) {
 // provider write.
 func (c *claimWorld) noMoney(t *testing.T) {
 	t.Helper()
-	for _, table := range []string{"payments", "invoices", "wallet_transactions", "actions"} {
+	for _, table := range []string{"payments", "invoices", "credit_transactions", "actions"} {
 		require.Zero(t, c.count(t, table, "true"), "an import writes no %s", table)
 	}
 	require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
@@ -726,7 +726,7 @@ func TestImportBook(t *testing.T) {
 		type contact struct{ Email, UserName, Name *string }
 		kept := func(customer billing.CustomerID) contact {
 			var k contact
-			require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT email, user_name, display_name FROM "+pgx.Identifier{c.a.schema, "notifier_contacts"}.Sanitize()+
+			require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT email, user_name, display_name FROM "+pgx.Identifier{c.a.schema, "customer_contacts"}.Sanitize()+
 				" WHERE merchant_id = $1 AND customer_id = $2", c.a.alpha.MerchantID().UUID(), customer.UUID()).Scan(&k.Email, &k.UserName, &k.Name))
 			return k
 		}

@@ -656,8 +656,8 @@ func View(reg currency.Registry, row gen.BillingCreditNote, lines []gen.BillingC
 		id := billing.ProviderOperationID(*row.RefundActionID)
 		out.RefundActionID = &id
 	}
-	if row.WalletGrantID != nil {
-		id := billing.CreditGrantID(*row.WalletGrantID)
+	if row.CreditGrantID != nil {
+		id := billing.CreditGrantID(*row.CreditGrantID)
 		out.WalletGrantID = &id
 	}
 	for _, l := range lines {

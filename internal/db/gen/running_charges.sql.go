@@ -14,7 +14,7 @@ import (
 
 const getRunningChargeByReference = `-- name: GetRunningChargeByReference :one
 
-SELECT id, merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount, resource, started_at, stopped_at, posted_through_at, posted_amount, created_at, updated_at FROM billing.running_charges
+SELECT id, merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount, resource, started_at, stopped_at, posted_through_at, posted_amount, created_at, updated_at FROM billing.usage_sessions
 WHERE merchant_id = $1::uuid AND reference = $2::text
 `
 
@@ -23,11 +23,11 @@ type GetRunningChargeByReferenceParams struct {
 	Reference  string
 }
 
-// billing.running_charges: a customer charged at a rate per hour until the
+// billing.usage_sessions: a customer charged at a rate per hour until the
 // charge is stopped. Every instant is the caller's clock.
-func (q *Queries) GetRunningChargeByReference(ctx context.Context, arg GetRunningChargeByReferenceParams) (BillingRunningCharge, error) {
+func (q *Queries) GetRunningChargeByReference(ctx context.Context, arg GetRunningChargeByReferenceParams) (BillingUsageSession, error) {
 	row := q.db.QueryRow(ctx, getRunningChargeByReference, arg.MerchantID, arg.Reference)
-	var i BillingRunningCharge
+	var i BillingUsageSession
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
@@ -48,7 +48,7 @@ func (q *Queries) GetRunningChargeByReference(ctx context.Context, arg GetRunnin
 }
 
 const insertRunningCharge = `-- name: InsertRunningCharge :one
-INSERT INTO billing.running_charges (
+INSERT INTO billing.usage_sessions (
     merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount,
     resource, started_at, posted_through_at, posted_amount, created_at, updated_at
 ) VALUES (
@@ -74,7 +74,7 @@ type InsertRunningChargeParams struct {
 }
 
 // No row when the reference is taken: the caller answers the charge it names.
-func (q *Queries) InsertRunningCharge(ctx context.Context, arg InsertRunningChargeParams) (BillingRunningCharge, error) {
+func (q *Queries) InsertRunningCharge(ctx context.Context, arg InsertRunningChargeParams) (BillingUsageSession, error) {
 	row := q.db.QueryRow(ctx, insertRunningCharge,
 		arg.MerchantID,
 		arg.Reference,
@@ -86,7 +86,7 @@ func (q *Queries) InsertRunningCharge(ctx context.Context, arg InsertRunningChar
 		arg.StartedAt,
 		arg.Now,
 	)
-	var i BillingRunningCharge
+	var i BillingUsageSession
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
@@ -107,7 +107,7 @@ func (q *Queries) InsertRunningCharge(ctx context.Context, arg InsertRunningChar
 }
 
 const listActiveRunningCharges = `-- name: ListActiveRunningCharges :many
-SELECT id, merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount, resource, started_at, stopped_at, posted_through_at, posted_amount, created_at, updated_at FROM billing.running_charges
+SELECT id, merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount, resource, started_at, stopped_at, posted_through_at, posted_amount, created_at, updated_at FROM billing.usage_sessions
 WHERE merchant_id = $1::uuid AND stopped_at IS NULL
   AND ($2::uuid IS NULL OR customer_id = $2::uuid)
   AND ($3::uuid IS NULL OR id < $3::uuid)
@@ -123,7 +123,7 @@ type ListActiveRunningChargesParams struct {
 }
 
 // Candidates for live depletion reads, in the list's normal cursor order.
-func (q *Queries) ListActiveRunningCharges(ctx context.Context, arg ListActiveRunningChargesParams) ([]BillingRunningCharge, error) {
+func (q *Queries) ListActiveRunningCharges(ctx context.Context, arg ListActiveRunningChargesParams) ([]BillingUsageSession, error) {
 	rows, err := q.db.Query(ctx, listActiveRunningCharges,
 		arg.MerchantID,
 		arg.CustomerID,
@@ -134,9 +134,9 @@ func (q *Queries) ListActiveRunningCharges(ctx context.Context, arg ListActiveRu
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingRunningCharge
+	var items []BillingUsageSession
 	for rows.Next() {
-		var i BillingRunningCharge
+		var i BillingUsageSession
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
@@ -164,7 +164,7 @@ func (q *Queries) ListActiveRunningCharges(ctx context.Context, arg ListActiveRu
 }
 
 const listRunningCharges = `-- name: ListRunningCharges :many
-SELECT id, merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount, resource, started_at, stopped_at, posted_through_at, posted_amount, created_at, updated_at FROM billing.running_charges
+SELECT id, merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount, resource, started_at, stopped_at, posted_through_at, posted_amount, created_at, updated_at FROM billing.usage_sessions
 WHERE merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR customer_id = $2::uuid)
   AND ($3::boolean IS NULL OR (stopped_at IS NULL) = $3::boolean)
@@ -182,7 +182,7 @@ type ListRunningChargesParams struct {
 }
 
 // Newest first: ids are uuidv7, so the primary key is the invoice.
-func (q *Queries) ListRunningCharges(ctx context.Context, arg ListRunningChargesParams) ([]BillingRunningCharge, error) {
+func (q *Queries) ListRunningCharges(ctx context.Context, arg ListRunningChargesParams) ([]BillingUsageSession, error) {
 	rows, err := q.db.Query(ctx, listRunningCharges,
 		arg.MerchantID,
 		arg.CustomerID,
@@ -194,9 +194,9 @@ func (q *Queries) ListRunningCharges(ctx context.Context, arg ListRunningCharges
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingRunningCharge
+	var items []BillingUsageSession
 	for rows.Next() {
-		var i BillingRunningCharge
+		var i BillingUsageSession
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
@@ -224,7 +224,7 @@ func (q *Queries) ListRunningCharges(ctx context.Context, arg ListRunningCharges
 }
 
 const listRunningChargesByCustomer = `-- name: ListRunningChargesByCustomer :many
-SELECT id, merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount, resource, started_at, stopped_at, posted_through_at, posted_amount, created_at, updated_at FROM billing.running_charges
+SELECT id, merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount, resource, started_at, stopped_at, posted_through_at, posted_amount, created_at, updated_at FROM billing.usage_sessions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND stopped_at IS NULL
 ORDER BY started_at, id
@@ -237,15 +237,15 @@ type ListRunningChargesByCustomerParams struct {
 }
 
 // A customer's running charges in one currency, oldest first.
-func (q *Queries) ListRunningChargesByCustomer(ctx context.Context, arg ListRunningChargesByCustomerParams) ([]BillingRunningCharge, error) {
+func (q *Queries) ListRunningChargesByCustomer(ctx context.Context, arg ListRunningChargesByCustomerParams) ([]BillingUsageSession, error) {
 	rows, err := q.db.Query(ctx, listRunningChargesByCustomer, arg.MerchantID, arg.CustomerID, arg.Currency)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingRunningCharge
+	var items []BillingUsageSession
 	for rows.Next() {
-		var i BillingRunningCharge
+		var i BillingUsageSession
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
@@ -273,7 +273,7 @@ func (q *Queries) ListRunningChargesByCustomer(ctx context.Context, arg ListRunn
 }
 
 const listUnpostedRunningCharges = `-- name: ListUnpostedRunningCharges :many
-SELECT id, merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount, resource, started_at, stopped_at, posted_through_at, posted_amount, created_at, updated_at FROM billing.running_charges
+SELECT id, merchant_id, reference, customer_id, currency, rate_per_hour, overdraft_amount, resource, started_at, stopped_at, posted_through_at, posted_amount, created_at, updated_at FROM billing.usage_sessions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND stopped_at IS DISTINCT FROM posted_through_at
 ORDER BY started_at, id
@@ -287,15 +287,15 @@ type ListUnpostedRunningChargesParams struct {
 
 // A customer's charges in one currency a posting may take, oldest first: the
 // running ones and those stopped after their last posting.
-func (q *Queries) ListUnpostedRunningCharges(ctx context.Context, arg ListUnpostedRunningChargesParams) ([]BillingRunningCharge, error) {
+func (q *Queries) ListUnpostedRunningCharges(ctx context.Context, arg ListUnpostedRunningChargesParams) ([]BillingUsageSession, error) {
 	rows, err := q.db.Query(ctx, listUnpostedRunningCharges, arg.MerchantID, arg.CustomerID, arg.Currency)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingRunningCharge
+	var items []BillingUsageSession
 	for rows.Next() {
-		var i BillingRunningCharge
+		var i BillingUsageSession
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
@@ -323,7 +323,7 @@ func (q *Queries) ListUnpostedRunningCharges(ctx context.Context, arg ListUnpost
 }
 
 const postRunningCharge = `-- name: PostRunningCharge :one
-UPDATE billing.running_charges
+UPDATE billing.usage_sessions
 SET posted_through_at = $1::timestamptz,
     posted_amount = $2::bigint,
     updated_at = $3::timestamptz
@@ -344,7 +344,7 @@ type PostRunningChargeParams struct {
 // Moves a charge's posting to an instant, no later than its stop.
 // posted_amount is the caller's total through it, which the table checks
 // against running_charge_total. The caller holds the customer lock.
-func (q *Queries) PostRunningCharge(ctx context.Context, arg PostRunningChargeParams) (BillingRunningCharge, error) {
+func (q *Queries) PostRunningCharge(ctx context.Context, arg PostRunningChargeParams) (BillingUsageSession, error) {
 	row := q.db.QueryRow(ctx, postRunningCharge,
 		arg.Through,
 		arg.PostedAmount,
@@ -352,7 +352,7 @@ func (q *Queries) PostRunningCharge(ctx context.Context, arg PostRunningChargePa
 		arg.MerchantID,
 		arg.ID,
 	)
-	var i BillingRunningCharge
+	var i BillingUsageSession
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
@@ -373,7 +373,7 @@ func (q *Queries) PostRunningCharge(ctx context.Context, arg PostRunningChargePa
 }
 
 const stopRunningCharge = `-- name: StopRunningCharge :one
-UPDATE billing.running_charges
+UPDATE billing.usage_sessions
 SET stopped_at = $1::timestamptz, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
   AND stopped_at IS NULL AND posted_through_at <= $1::timestamptz
@@ -389,14 +389,14 @@ type StopRunningChargeParams struct {
 
 // Stops a running charge at an instant not before its last posting; what it
 // accrued since posts later. The caller holds the customer lock.
-func (q *Queries) StopRunningCharge(ctx context.Context, arg StopRunningChargeParams) (BillingRunningCharge, error) {
+func (q *Queries) StopRunningCharge(ctx context.Context, arg StopRunningChargeParams) (BillingUsageSession, error) {
 	row := q.db.QueryRow(ctx, stopRunningCharge,
 		arg.StoppedAt,
 		arg.Now,
 		arg.MerchantID,
 		arg.ID,
 	)
-	var i BillingRunningCharge
+	var i BillingUsageSession
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,

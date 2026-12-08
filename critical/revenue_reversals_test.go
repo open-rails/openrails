@@ -546,7 +546,7 @@ func balancesAudited(t *testing.T, w *world) {
 func creditAdjustmentUnits(t *testing.T, w *world, reversal uuid.UUID) int64 {
 	t.Helper()
 	var units int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(-sum(amount), 0)::bigint FROM "+booksTable(w, "wallet_transactions")+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(-sum(amount), 0)::bigint FROM "+booksTable(w, "credit_transactions")+
 		" WHERE merchant_id=$1 AND payment_id=$2 AND type='refund' AND operation='credit_adjustment'",
 		w.alpha.MerchantID().UUID(), reversal).Scan(&units))
 	return units

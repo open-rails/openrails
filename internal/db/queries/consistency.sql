@@ -162,8 +162,8 @@ WITH scope AS (
     SELECT sqlc.narg(customer_id)::uuid AS customer_id
     WHERE sqlc.narg(customer_id)::uuid IS NOT NULL
     UNION
-    SELECT o.customer_id FROM billing.notifier_contacts me
-    JOIN billing.notifier_contacts o ON o.merchant_id = me.merchant_id AND lower(o.email) = lower(me.email)
+    SELECT o.customer_id FROM billing.customer_contacts me
+    JOIN billing.customer_contacts o ON o.merchant_id = me.merchant_id AND lower(o.email) = lower(me.email)
     WHERE me.merchant_id = sqlc.arg(merchant_id)::uuid AND me.customer_id = sqlc.narg(customer_id)::uuid AND me.email IS NOT NULL
 ), live AS MATERIALIZED (
     SELECT s.id, s.customer_id, s.product_id, s.tier_group, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
@@ -171,7 +171,7 @@ WITH scope AS (
            COALESCE(p.entitlements, '{}')::text[] AS entitlements
     FROM billing.subscriptions s
     LEFT JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
-    LEFT JOIN billing.notifier_contacts cc ON cc.merchant_id = s.merchant_id AND cc.customer_id = s.customer_id
+    LEFT JOIN billing.customer_contacts cc ON cc.merchant_id = s.merchant_id AND cc.customer_id = s.customer_id
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
       AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.canceled_at IS NULL
       AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id IN (SELECT customer_id FROM scope))
