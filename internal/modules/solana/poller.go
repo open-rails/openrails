@@ -366,8 +366,10 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentColle
 	now := p.clock.Now()
 	next, end := watchStep(w, began, readErr)
 	if end {
-		_, err := EndWatch(ctx, p.db.Gen(ctx), mid.UUID(), w.ID, lease, now)
-		return 0, true, err
+		if err := p.finishWatch(ctx, mid, w, lease, now); err != nil {
+			return 0, false, err
+		}
+		return 0, true, nil
 	}
 	if why := unreadable(w, began, readErr); why != "" {
 		if err := p.abandon(ctx, mid, w, session.PspID, lease, why, now); err != nil {
@@ -376,6 +378,28 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentColle
 		return 0, true, nil
 	}
 	return next, false, readErr
+}
+
+// finishWatch ends a watch whose chain history was cleanly read past its end
+// (or a subscribe once paid). An unpaid collection still waiting on its
+// customer closes expired on that chain evidence so retention can prune it.
+func (p *SolanaPayPoller) finishWatch(ctx context.Context, mid billing.MerchantID, w Watch, lease, now time.Time) error {
+	return p.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		ended, err := EndWatch(ctx, q, mid.UUID(), w.ID, lease, now)
+		if err != nil || !ended || w.Paid() {
+			return err
+		}
+		reason := "the customer did not pay before it expired"
+		_, err = q.CloseCollection(ctx, gen.CloseCollectionParams{
+			MerchantID: mid.UUID(),
+			ID:         w.ID,
+			Status:     models.OperationExpired,
+			Reason:     &reason,
+			Now:        now,
+		})
+		return err
+	})
 }
 
 // watchReadGrace is how long past its end a watch whose reads keep failing

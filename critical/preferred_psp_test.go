@@ -115,7 +115,7 @@ func TestPreferredPSP(t *testing.T) {
 	t.Run("OR-J12-S97/a-card-change-moves-the-subscription-and-its-open-invoice-to-the-preferred-psp", func(t *testing.T) {
 		v, backup := preferredWorld(t)
 		card := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
-		sub := v.subscribe(t, v.aliceToken, "preferred-renewal", 24, 23_000_000, card)
+		sub := v.subscribe(t, v.aliceToken, "preferred-renewal", 7*24, 23_000_000, card)
 		require.Equal(t, v.psp, sub.PSPID, "bought through the account purchases route to")
 		v.journal.money(t, 1, 2300)
 		fleet := startVaultFleet(t, v)
@@ -327,7 +327,7 @@ func TestPreferredPSP(t *testing.T) {
 	t.Run("OR-J12-S102/paying-a-renewal-invoice-with-another-card-moves-the-subscription", func(t *testing.T) {
 		v, backup := preferredWorld(t)
 		card := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
-		sub := v.subscribe(t, v.aliceToken, "paid-renewal", 24, 23_000_000, card)
+		sub := v.subscribe(t, v.aliceToken, "paid-renewal", 7*24, 23_000_000, card)
 		fleet := startVaultFleet(t, v)
 		v.journal.core.SetDecline("1111", "202")
 		due := *sub.CurrentPeriodEndsAt

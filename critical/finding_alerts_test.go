@@ -261,18 +261,20 @@ func TestFindingAlerts(t *testing.T) {
 	})
 
 	t.Run("OR-J06-S70/a-held-terminal-outcome-tells-the-operator-once", func(t *testing.T) {
-		// The switch is off, as it ships: a lost card's final retry passing
-		// keeps the member's access, and tells the operator once.
-		a, p, sub := purchasedMembershipWith(t, 7*24)
-		p.core.SetDecline("4242", "lost_card")
-		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
+		// The switch is off, as it ships: a terminal dunning ending applies
+		// locally, while its external NMI schedule delete waits on destructive
+		// arming and tells the operator once.
+		a, p, sub := nmiMembership(t)
+		schedule := *sub.RailSubscriptionID
+		n := &nmiEnds{a: a, p: p, sub: sub, schedule: schedule, vault: p.core.Schedule(schedule).Vault, due: *sub.CurrentPeriodEndsAt}
 		fleet := quietFleet(t, a.world)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
-		a.clock.advanceTo(waiting.Dunning.FinalRetryAt.Add(2 * time.Hour))
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		// It waits on the merchant's destructive arming, under that cause's
-		// incident.
+		n.declineRenewal(t, fleet, "202")
+		n.dunToEnd(t, fleet)
+		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "ending it queues the NMI schedule's delete")
+		a.clock.Advance(8 * 24 * time.Hour)
+		wakeOperations(t, fleet)
+		// The external schedule delete waits on the merchant's destructive
+		// arming, under that cause's incident.
 		var held billing.Incident
 		eventually(t, func() bool {
 			for _, f := range incidentsOf(t, a.alpha, incidents.HoldControls, "", "") {
@@ -284,9 +286,11 @@ func TestFindingAlerts(t *testing.T) {
 			return false
 		}, 20*time.Second, 20*time.Millisecond, "the held outcome raises its cause's incident")
 		require.Equal(t, 1, incidentNoticeJobs(t, fleet, held.ID), "the operator is told")
-		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
+		require.True(t, p.core.ScheduleLive(schedule), "disarmed: the NMI schedule stays live")
 		a.clock.Advance(time.Hour)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		wakeOperations(t, fleet)
+		settleOperations(t, fleet)
+		require.True(t, p.core.ScheduleLive(schedule), "still held after waking again")
 		require.Equal(t, 1, incidentNoticeJobs(t, fleet, held.ID), "once per case")
 	})
 }

@@ -249,7 +249,7 @@ func TestDefaultCard(t *testing.T) {
 		v := newVaultCards(t, false, false)
 		first := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
 		second := v.saveCard(t, v.aliceToken, "4242424242424242", "visa", "4242")
-		sub := v.subscribe(t, v.aliceToken, "paid-renewal", 24, 10_000_000, first)
+		sub := v.subscribe(t, v.aliceToken, "paid-renewal", 7*24, 10_000_000, first)
 		fleet := startVaultFleet(t, v)
 		v.journal.core.SetDecline("1111", "202")
 		due := *sub.CurrentPeriodEndsAt

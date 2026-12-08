@@ -89,7 +89,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 -- name: ExpireWaitingCollections :execrows
 -- Invoice collections still waiting on their customer past their deadline, a
 -- bounded batch. A checkout session's expire with it; a Stripe page closes only
--- on Stripe's word (ListLapsedStripePages).
+-- on Stripe's word (ListLapsedStripePages), and a Solana Pay collection only on
+-- chain evidence (a fresh quote or the poller's finished read).
 UPDATE billing.payment_collections
 SET status = 'expired', last_failure_reason = 'the customer did not pay before it expired', updated_at = sqlc.arg(now)::timestamptz
 WHERE status = 'requires_action'
@@ -97,7 +98,7 @@ WHERE status = 'requires_action'
     SELECT w.ctid FROM billing.payment_collections w
     WHERE w.merchant_id = sqlc.arg(merchant_id)::uuid
       AND w.status = 'requires_action' AND w.expires_at < sqlc.arg(now)::timestamptz AND w.checkout_session_id IS NULL
-      AND w.collection_type <> 'stripe_checkout'
+      AND w.collection_type NOT IN ('stripe_checkout', 'solana_pay')
     LIMIT sqlc.arg(row_limit)::int
 );
 

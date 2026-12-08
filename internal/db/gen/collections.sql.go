@@ -327,7 +327,7 @@ WHERE status = 'requires_action'
     SELECT w.ctid FROM billing.payment_collections w
     WHERE w.merchant_id = $2::uuid
       AND w.status = 'requires_action' AND w.expires_at < $1::timestamptz AND w.checkout_session_id IS NULL
-      AND w.collection_type <> 'stripe_checkout'
+      AND w.collection_type NOT IN ('stripe_checkout', 'solana_pay')
     LIMIT $3::int
 )
 `
@@ -340,7 +340,8 @@ type ExpireWaitingCollectionsParams struct {
 
 // Invoice collections still waiting on their customer past their deadline, a
 // bounded batch. A checkout session's expire with it; a Stripe page closes only
-// on Stripe's word (ListLapsedStripePages).
+// on Stripe's word (ListLapsedStripePages), and a Solana Pay collection only on
+// chain evidence (a fresh quote or the poller's finished read).
 func (q *Queries) ExpireWaitingCollections(ctx context.Context, arg ExpireWaitingCollectionsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, expireWaitingCollections, arg.Now, arg.MerchantID, arg.RowLimit)
 	if err != nil {
