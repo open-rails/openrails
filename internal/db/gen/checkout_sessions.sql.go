@@ -586,6 +586,10 @@ WHERE (c.merchant_id, c.id) IN (
           SELECT 1 FROM billing.discount_redemptions dr
           WHERE dr.merchant_id = pending.merchant_id AND dr.checkout_session_id = pending.id
       )
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = pending.merchant_id AND pa.checkout_session_id = pending.id
+      )
     ORDER BY pending.expired_at
     LIMIT $3::int
 )

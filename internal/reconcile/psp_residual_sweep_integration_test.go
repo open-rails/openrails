@@ -195,15 +195,22 @@ func TestReadHistoryQueuesResidualSweepOnlyAfterPhase2bCompletionAndSkipsArchive
 	require.NoError(t, err)
 	require.Equal(t, 0, countResidualJobs(pspActive), "durable state must prevent duplicate Phase 3 enqueue")
 
-	// Advisory credentials refusal must NOT mutate psp_sync_state!
+	// Advisory credentials refusal must NOT record failure or stale state on psp_sync_state!
 	stub.sweepErr = rails.ErrKeyRefused
 	_, _, err = v.StepResidualSweep(ctx, mid, pspActive, uuid.Nil, true)
 	require.ErrorIs(t, err, rails.ErrKeyRefused)
 	var syncFailure *string
+	var syncFailedAt, syncStaleSince *time.Time
+	var syncSweepState *string
 	err = database.DataPool().QueryRow(ctx,
-		`SELECT failure FROM `+schema+`.psp_sync_state WHERE merchant_id = $1 AND psp_id = $2`,
-		mid.UUID(), pspActive).Scan(&syncFailure)
-	require.ErrorIs(t, err, pgx.ErrNoRows, "advisory mode must never mutate psp_sync_state even on credentials refusal")
+		`SELECT failure, failed_at, stale_since, residual_sweep_state FROM `+schema+`.psp_sync_state WHERE merchant_id = $1 AND psp_id = $2`,
+		mid.UUID(), pspActive).Scan(&syncFailure, &syncFailedAt, &syncStaleSince, &syncSweepState)
+	require.NoError(t, err)
+	require.Nil(t, syncFailure, "advisory mode must never record failure on psp_sync_state")
+	require.Nil(t, syncFailedAt, "advisory mode must never record failed_at on psp_sync_state")
+	require.Nil(t, syncStaleSince, "advisory mode must never open stale_since on psp_sync_state")
+	require.NotNil(t, syncSweepState)
+	require.Equal(t, jobargs.ResidualSweepQueued, *syncSweepState)
 	stub.sweepErr = nil
 
 	// Active PSP executes StepResidualSweep and advances durable state to ResidualSweepDone (2).

@@ -1,0 +1,367 @@
+//go:build integration
+
+package riverjobs
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jonboulle/clockwork"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/migrate"
+	"github.com/open-rails/openrails/internal/retention"
+)
+
+func TestCleanupExpiredDataWorkerRetentionSweeps(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("OPENRAILS_E2E_DSN"))
+	}
+	if dsn == "" {
+		t.Skip("OPENRAILS_CRITICAL_DSN and OPENRAILS_E2E_DSN are not set")
+	}
+	ctx := t.Context()
+	rawPool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(rawPool.Close)
+
+	schema := "cleanup_ret_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, Logger: logger}))
+	t.Cleanup(func() {
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
+	})
+
+	database, err := db.NewWithPGXPool(logger, rawPool, schema)
+	require.NoError(t, err)
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	mid := billing.MerchantID(uuid.New())
+	custID := uuid.New()
+	pspID := uuid.New()
+	discID := uuid.New()
+	discID2 := uuid.New()
+	discID3 := uuid.New()
+	discID4 := uuid.New()
+	discID5 := uuid.New()
+
+	tbl := func(name string) string {
+		return pgx.Identifier{schema, name}.Sanitize()
+	}
+
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("merchants")+` (id, slug, status, writes, destructive_armed) VALUES ($1, $2, 'active', 'full', true)`,
+		mid.UUID(), "ret-"+mid.UUID().String()[:8])
+	require.NoError(t, err)
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("customers")+` (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+	require.NoError(t, err)
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("psps")+` (merchant_id, id, key, rail, environment, account_id) VALUES ($1, $2, 'nmi-1', 'nmi', 'test', 'gw-1')`,
+		mid.UUID(), pspID)
+	require.NoError(t, err)
+
+	for i, id := range []uuid.UUID{discID, discID2, discID3, discID4, discID5} {
+		_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("discounts")+` (merchant_id, id, name, kind, percent_bps, duration) VALUES ($1, $2, $3, 'percent', 1000, 'once')`,
+			mid.UUID(), id, fmt.Sprintf("Promo %d", i))
+		require.NoError(t, err)
+	}
+
+	// 1. Outbox intents: the 3 newly added stateless operational types older than 761d are pruned;
+	// permanent financial/mandate/suppression-guard types and fresh rows stay.
+	oldActionAt := now.Add(-retention.ProviderWrites - 24*time.Hour)
+	freshActionAt := now.Add(-10 * 24 * time.Hour)
+
+	insertAction := func(intentType, rail string, psp *uuid.UUID, updatedAt time.Time) uuid.UUID {
+		t.Helper()
+		id := uuid.New()
+		_, ierr := rawPool.Exec(ctx, `INSERT INTO `+tbl("actions")+`
+			(id, merchant_id, rail, psp_id, intent_type, idempotency_key, status, next_attempt_at, origin, executed_at, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'succeeded', $7, 'system', $7, $7, $7)`,
+			id, mid.UUID(), rail, psp, intentType, intentType+":"+id.String(), updatedAt)
+		require.NoError(t, ierr)
+		return id
+	}
+
+	prunedActions := []uuid.UUID{
+		insertAction("reconcile_apply", "local", nil, oldActionAt),
+		insertAction("price_migration_release", "nmi", &pspID, oldActionAt),
+		insertAction("nmi_vault_discard", "nmi", &pspID, oldActionAt),
+	}
+	keptActions := []uuid.UUID{
+		insertAction("reconcile_apply", "local", nil, freshActionAt),
+		insertAction("price_migration_push", "nmi", &pspID, oldActionAt),
+		insertAction("subscription_end", "local", nil, oldActionAt),
+		insertAction("period_end_cancel", "local", nil, oldActionAt),
+		insertAction("nmi_recurring_confirmation", "nmi", &pspID, oldActionAt),
+		insertAction("stripe_subscription_item", "nmi", &pspID, oldActionAt),
+		insertAction("refund", "nmi", &pspID, oldActionAt),
+	}
+
+	// 2. payment_collections (card_charge): old expired/failed_terminal unpaid rows pruned (invoice.collection_id nulled);
+	// fresh closed, processing, and succeeded rows stay. Also verify an expired checkout_session past 397d whose
+	// closed card_charge collection is pruned does not fail DeleteExpiredUnattemptedCheckouts when a payment_attempt
+	// still references the checkout_session (retained 761d).
+	oldCollAt := now.Add(-retention.AbandonedCollections - 24*time.Hour)
+	freshCollAt := now.Add(-10 * 24 * time.Hour)
+	oldCheckoutAt := now.Add(-retention.AbandonedCheckouts - 24*time.Hour)
+
+	invID := uuid.New()
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("invoices")+`
+		(merchant_id, id, customer_id, origin, status, payment_status, currency, subtotal, discount_amount, shipping_amount, shipping_provider,
+		 tax_amount, tax_inclusive_amount, tax_provider, tax_exempt, total, number, finalized_at, collection_method)
+		VALUES ($1, $2, $3, 'merchant', 'open', 'requires_payment_method', 'USD', 1000000, 0, 0, 'none', 0, 0, 'none', 'none', 1000000, 1, $4, 'send_invoice')`,
+		mid.UUID(), invID, custID, oldCollAt)
+	require.NoError(t, err)
+
+	insertCardCharge := func(status string, updatedAt time.Time, txID *string) uuid.UUID {
+		t.Helper()
+		id := uuid.New()
+		var execAt *time.Time
+		if status == "succeeded" {
+			execAt = &updatedAt
+		}
+		_, ierr := rawPool.Exec(ctx, `INSERT INTO `+tbl("payment_collections")+`
+			(id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, amount, currency, transaction_id, status, bound_at, executed_at, created_at, updated_at)
+			VALUES ($1, $2, 'nmi', 'card_charge', $3, $4, $5, 1000000, 'USD', $6, $7, $8, $9, $8, $8)`,
+			id, mid.UUID(), pspID, custID, invID, txID, status, updatedAt, execAt)
+		require.NoError(t, ierr)
+		return id
+	}
+
+	prunedCardExpired := insertCardCharge("expired", oldCollAt, nil)
+	prunedCardFailed := insertCardCharge("failed_terminal", oldCollAt, nil)
+	_, err = rawPool.Exec(ctx, `UPDATE `+tbl("invoices")+` SET collection_id = $3 WHERE merchant_id = $1 AND id = $2`,
+		mid.UUID(), invID, prunedCardFailed)
+	require.NoError(t, err)
+
+	txStr := "tx-settled-1"
+	keptCardFresh := insertCardCharge("failed_terminal", freshCollAt, nil)
+	keptCardProcessing := insertCardCharge("processing", oldCollAt, nil)
+	keptCardSucceeded := insertCardCharge("succeeded", oldCollAt, &txStr)
+
+	// Expired checkout session (>397d) with a declined card_charge collection and a retained payment_attempt (<761d).
+	attemptedCheckoutID := uuid.New()
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("checkout_sessions")+`
+		(merchant_id, id, customer_id, origin, status, currency, subtotal, discount_amount, tax_amount, tax_inclusive_amount,
+		 tax_provider, tax_exempt, total, payment_status, expires_at, expired_at, created_at, updated_at)
+		VALUES ($1, $2, $3, 'customer', 'expired', 'USD', 1000000, 0, 0, 0, 'none', 'none', 1000000, 'requires_payment_method', $4, $4, $4, $4)`,
+		mid.UUID(), attemptedCheckoutID, custID, oldCheckoutAt)
+	require.NoError(t, err)
+
+	prunedCheckoutCardColl := uuid.New()
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("payment_collections")+`
+		(id, merchant_id, rail, collection_type, psp_id, customer_id, checkout_session_id, amount, currency, status, bound_at, created_at, updated_at)
+		VALUES ($1, $2, 'nmi', 'card_charge', $3, $4, $5, 1000000, 'USD', 'failed_terminal', $6, $6, $6)`,
+		prunedCheckoutCardColl, mid.UUID(), pspID, custID, attemptedCheckoutID, oldCheckoutAt)
+	require.NoError(t, err)
+	_, err = rawPool.Exec(ctx, `UPDATE `+tbl("checkout_sessions")+` SET collection_id = $3 WHERE merchant_id = $1 AND id = $2`,
+		mid.UUID(), attemptedCheckoutID, prunedCheckoutCardColl)
+	require.NoError(t, err)
+
+	attemptID := uuid.New()
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("payment_attempts")+`
+		(id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via,
+		 amount, currency, attempted_at, step, checkout_session_id, outcome, decline_cause, reason, action)
+		VALUES ($1, $2, $3, $4, 'nmi', 'initial', 'engine', 'new', 'openrails', 'response',
+		        1000000, 'USD', $5, 'sale', $6, 'declined', 'issuer', 'insufficient_funds', 'retry')`,
+		attemptID, mid.UUID(), custID, pspID, oldCheckoutAt, attemptedCheckoutID)
+	require.NoError(t, err)
+
+	// Open checkout session for testing that reserved active customer_discounts are not expired mid-checkout.
+	openCheckoutID := uuid.New()
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("checkout_sessions")+`
+		(merchant_id, id, customer_id, origin, status, currency, subtotal, discount_amount, tax_amount, tax_inclusive_amount,
+		 tax_provider, tax_exempt, total, payment_status, expires_at, created_at, updated_at)
+		VALUES ($1, $2, $3, 'customer', 'open', 'USD', 1000000, 0, 0, 0, 'none', 'none', 1000000, 'requires_payment_method', $4, $5, $5)`,
+		mid.UUID(), openCheckoutID, custID, now.Add(time.Hour), now.Add(-time.Hour))
+	require.NoError(t, err)
+
+	// 3. usage_rating_failures: resolved rows older than 90d pruned; unresolved and fresh resolved stay.
+	oldFailAt := now.Add(-retention.UsageRatingFailures - 24*time.Hour)
+	freshFailAt := now.Add(-10 * 24 * time.Hour)
+	prunedFailID := uuid.New()
+	keptFailUnresolvedID := uuid.New()
+	keptFailFreshID := uuid.New()
+
+	for _, tc := range []struct {
+		id         uuid.UUID
+		resolvedAt *time.Time
+	}{
+		{prunedFailID, &oldFailAt},
+		{keptFailUnresolvedID, nil},
+		{keptFailFreshID, &freshFailAt},
+	} {
+		_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("usage_rating_failures")+`
+			(merchant_id, event_id, event_type, customer_key, occurred_at, code, reason, first_failed_at, last_failed_at, resolved_at)
+			VALUES ($1, $2, 'api.call', 'cust-1', $3, 'invalid_param', 'bad', $3, $3, $4)`,
+			mid.UUID(), tc.id, oldFailAt, tc.resolvedAt)
+		require.NoError(t, err)
+	}
+
+	// 4. usage_backfill_jobs: completed/failed older than 90d (including failed with NULL completed_at) pruned;
+	// running/queued/fresh stay.
+	oldJobAt := now.Add(-retention.UsageBackfillJobs - 24*time.Hour)
+	freshJobAt := now.Add(-10 * 24 * time.Hour)
+	prunedJobCompleted := uuid.New()
+	prunedJobFailed := uuid.New()
+	prunedJobFailedNullCompleted := uuid.New()
+	keptJobRunning := uuid.New()
+	keptJobFresh := uuid.New()
+
+	for _, tc := range []struct {
+		id          uuid.UUID
+		status      string
+		completedAt *time.Time
+	}{
+		{prunedJobCompleted, "completed", &oldJobAt},
+		{prunedJobFailed, "failed", &oldJobAt},
+		{prunedJobFailedNullCompleted, "failed", nil},
+		{keptJobRunning, "running", nil},
+		{keptJobFresh, "completed", &freshJobAt},
+	} {
+		_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("usage_backfill_jobs")+`
+			(merchant_id, id, reason, status, total_events, created_at, completed_at)
+			VALUES ($1, $2, 'backfill', $3, 1, $4, $5)`,
+			mid.UUID(), tc.id, tc.status, oldJobAt, tc.completedAt)
+		require.NoError(t, err)
+	}
+
+	// 5. customer_discounts: past-due unreserved active expires; past-due active reserved by an open checkout stays active;
+	// old expired/revoked pruned; redeemed, active non-expired, and freshly expired/revoked stay.
+	oldDiscAt := now.Add(-retention.CustomerDiscounts - 24*time.Hour)
+	freshDiscAt := now.Add(-10 * 24 * time.Hour)
+	pastDueExp := now.Add(-1 * time.Hour)
+	futureExp := now.Add(24 * time.Hour)
+
+	cdToExpire := uuid.New()
+	cdActiveReservedPastDue := uuid.New()
+	cdActiveFuture := uuid.New()
+	cdPrunedExpired := uuid.New()
+	cdPrunedRevoked := uuid.New()
+	cdKeptFreshExpired := uuid.New()
+	cdKeptRedeemed := uuid.New()
+
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("customer_discounts")+`
+		(merchant_id, id, customer_id, discount_id, status, source, expires_at, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, 'active', 'staff', $5, $6, $6)`,
+		mid.UUID(), cdToExpire, custID, discID, pastDueExp, oldDiscAt)
+	require.NoError(t, err)
+
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("customer_discounts")+`
+		(merchant_id, id, customer_id, discount_id, status, source, checkout_session_id, expires_at, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, 'active', 'staff', $5, $6, $7, $7)`,
+		mid.UUID(), cdActiveReservedPastDue, custID, discID5, openCheckoutID, pastDueExp, oldDiscAt)
+	require.NoError(t, err)
+
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("customer_discounts")+`
+		(merchant_id, id, customer_id, discount_id, status, source, expires_at, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, 'active', 'staff', $5, $6, $6)`,
+		mid.UUID(), cdActiveFuture, custID, discID2, futureExp, oldDiscAt)
+	require.NoError(t, err)
+
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("customer_discounts")+`
+		(merchant_id, id, customer_id, discount_id, status, source, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, 'expired', 'staff', $5, $5)`,
+		mid.UUID(), cdPrunedExpired, custID, discID, oldDiscAt)
+	require.NoError(t, err)
+
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("customer_discounts")+`
+		(merchant_id, id, customer_id, discount_id, status, source, revoked_at, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, 'revoked', 'staff', $5, $5, $5)`,
+		mid.UUID(), cdPrunedRevoked, custID, discID2, oldDiscAt)
+	require.NoError(t, err)
+
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("customer_discounts")+`
+		(merchant_id, id, customer_id, discount_id, status, source, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, 'expired', 'staff', $5, $5)`,
+		mid.UUID(), cdKeptFreshExpired, custID, discID3, freshDiscAt)
+	require.NoError(t, err)
+
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("customer_discounts")+`
+		(merchant_id, id, customer_id, discount_id, status, source, invoice_id, redeemed_at, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, 'redeemed', 'staff', $5, $6, $6, $6)`,
+		mid.UUID(), cdKeptRedeemed, custID, discID4, invID, oldDiscAt)
+	require.NoError(t, err)
+
+	// Run cleanup worker!
+	w := CleanupExpiredDataWorker{
+		DB:     database,
+		Clock:  clockwork.NewFakeClockAt(now),
+		Config: DefaultCleanupConfig(),
+		Log:    logger,
+	}
+	next, err := w.sweep(ctx, nil)
+	require.NoError(t, err)
+	require.Nil(t, next)
+
+	existsByID := func(table, idCol string, id uuid.UUID) bool {
+		t.Helper()
+		var n int
+		require.NoError(t, rawPool.QueryRow(ctx,
+			"SELECT count(*) FROM "+tbl(table)+" WHERE merchant_id = $1 AND "+idCol+" = $2",
+			mid.UUID(), id).Scan(&n))
+		return n == 1
+	}
+
+	// Verify 1: actions
+	for _, id := range prunedActions {
+		require.False(t, existsByID("actions", "id", id), "stateless operational action %s should be pruned", id)
+	}
+	for _, id := range keptActions {
+		require.True(t, existsByID("actions", "id", id), "permanent/fresh action %s should be kept", id)
+	}
+
+	// Verify 2: payment_collections (card_charge) and checkout_session with retained payment_attempt
+	require.False(t, existsByID("payment_collections", "id", prunedCardExpired))
+	require.False(t, existsByID("payment_collections", "id", prunedCardFailed))
+	require.False(t, existsByID("payment_collections", "id", prunedCheckoutCardColl))
+	require.True(t, existsByID("payment_collections", "id", keptCardFresh))
+	require.True(t, existsByID("payment_collections", "id", keptCardProcessing))
+	require.True(t, existsByID("payment_collections", "id", keptCardSucceeded))
+
+	var invCollID *uuid.UUID
+	require.NoError(t, rawPool.QueryRow(ctx, `SELECT collection_id FROM `+tbl("invoices")+` WHERE merchant_id = $1 AND id = $2`, mid.UUID(), invID).Scan(&invCollID))
+	require.Nil(t, invCollID, "invoice collection_id must be nulled via ON DELETE SET NULL when closed card_charge collection is pruned")
+
+	var csCollID *uuid.UUID
+	require.NoError(t, rawPool.QueryRow(ctx, `SELECT collection_id FROM `+tbl("checkout_sessions")+` WHERE merchant_id = $1 AND id = $2`, mid.UUID(), attemptedCheckoutID).Scan(&csCollID))
+	require.Nil(t, csCollID, "checkout_session collection_id must be nulled when its closed card_charge collection is pruned")
+	require.True(t, existsByID("checkout_sessions", "id", attemptedCheckoutID), "expired checkout_session referenced by retained payment_attempt must not be deleted or cause FK failure")
+
+	// Verify 3: usage_rating_failures
+	require.False(t, existsByID("usage_rating_failures", "event_id", prunedFailID))
+	require.True(t, existsByID("usage_rating_failures", "event_id", keptFailUnresolvedID))
+	require.True(t, existsByID("usage_rating_failures", "event_id", keptFailFreshID))
+
+	// Verify 4: usage_backfill_jobs
+	require.False(t, existsByID("usage_backfill_jobs", "id", prunedJobCompleted))
+	require.False(t, existsByID("usage_backfill_jobs", "id", prunedJobFailed))
+	require.False(t, existsByID("usage_backfill_jobs", "id", prunedJobFailedNullCompleted), "failed usage_backfill_jobs with NULL completed_at must be pruned via COALESCE(completed_at, created_at)")
+	require.True(t, existsByID("usage_backfill_jobs", "id", keptJobRunning))
+	require.True(t, existsByID("usage_backfill_jobs", "id", keptJobFresh))
+
+	// Verify 5: customer_discounts
+	var expiredStatus string
+	require.NoError(t, rawPool.QueryRow(ctx, `SELECT status FROM `+tbl("customer_discounts")+` WHERE merchant_id = $1 AND id = $2`, mid.UUID(), cdToExpire).Scan(&expiredStatus))
+	require.Equal(t, "expired", expiredStatus, "past-due unreserved active customer discount must transition to expired")
+
+	var reservedStatus string
+	require.NoError(t, rawPool.QueryRow(ctx, `SELECT status FROM `+tbl("customer_discounts")+` WHERE merchant_id = $1 AND id = $2`, mid.UUID(), cdActiveReservedPastDue).Scan(&reservedStatus))
+	require.Equal(t, "active", reservedStatus, "past-due active customer discount reserved by an open checkout must not expire mid-checkout")
+
+	require.True(t, existsByID("customer_discounts", "id", cdActiveFuture))
+	require.False(t, existsByID("customer_discounts", "id", cdPrunedExpired))
+	require.False(t, existsByID("customer_discounts", "id", cdPrunedRevoked))
+	require.True(t, existsByID("customer_discounts", "id", cdKeptFreshExpired))
+	require.True(t, existsByID("customer_discounts", "id", cdKeptRedeemed))
+}

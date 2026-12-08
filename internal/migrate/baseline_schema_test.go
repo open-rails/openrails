@@ -166,6 +166,45 @@ func TestMigration0005SchemaRewrite(t *testing.T) {
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
 }
 
+func TestMigration0006SchemaRewrite(t *testing.T) {
+	raw, err := fs.ReadFile(postgresmigrations.FS, "0006_storage_audit_retention_and_triggers_contract.up.sql")
+	require.NoError(t, err)
+
+	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
+	require.NoError(t, err)
+
+	for _, want := range []string{
+		"DROP INDEX tenant_billing.actions_updated_at_idx;",
+		"CREATE INDEX actions_updated_at_idx ON tenant_billing.actions (merchant_id, updated_at)",
+		"COMMENT ON TABLE tenant_billing.actions",
+		"ON tenant_billing.payment_collections (merchant_id, updated_at)",
+		"COMMENT ON TABLE tenant_billing.payment_collections",
+		"ON tenant_billing.usage_rating_failures (merchant_id, resolved_at)",
+		"COMMENT ON TABLE tenant_billing.usage_rating_failures",
+		"ON tenant_billing.usage_backfill_jobs (merchant_id, COALESCE(completed_at, created_at))",
+		"COMMENT ON TABLE tenant_billing.usage_backfill_jobs",
+		"ON tenant_billing.customer_discounts (merchant_id, expires_at)",
+		"ON tenant_billing.customer_discounts (merchant_id, updated_at)",
+		"COMMENT ON TABLE tenant_billing.customer_discounts",
+		"ALTER TABLE tenant_billing.psp_sync_state",
+		"COMMENT ON COLUMN tenant_billing.psp_sync_state.vault_hydration_state",
+		"COMMENT ON COLUMN tenant_billing.psp_sync_state.residual_sweep_state",
+		"INSERT INTO tenant_billing.psp_sync_state",
+		"FROM tenant_billing.psp_refresh_watermarks w",
+		"UPDATE tenant_billing.psp_refresh_watermarks",
+		"ALTER TABLE tenant_billing.psp_refresh_watermarks",
+		"CREATE OR REPLACE FUNCTION tenant_billing.guard_subscription_item()",
+		"SET search_path TO 'pg_catalog', 'tenant_billing', 'pg_temp'",
+		"FROM tenant_billing.subscriptions s",
+		"tenant_billing.subscription_is_live_engine",
+	} {
+		require.Contains(t, relocated, want)
+	}
+
+	stripped := stripSQLCommentsAndStrings(relocated)
+	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+}
+
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))
@@ -333,4 +372,98 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 		require.True(t, errors.As(err, &pgErr))
 		require.Equal(t, "23514", pgErr.Code)
 	}
+
+	// Migration 0006 constraints: psp_refresh_watermarks.rows_read domain check,
+	// psp_sync_state hydration/sweep columns & custodian check, and guard_subscription_item.
+	pspID := uuid.New()
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.psps (merchant_id, id, key, rail, environment, account_id)
+		 VALUES ($1, $2, 'stripe-1', 'stripe', 'test', 'acct_test')`,
+		merchantID, pspID,
+	)
+	require.NoError(t, err)
+
+	// Non-transactions event_domain rejects non-NULL rows_read (23514).
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at, rows_read)
+		 VALUES ($1, $2, 'history', now(), 1)`,
+		merchantID, pspID,
+	)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
+
+	// Transactions event_domain accepts rows_read.
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at, rows_read)
+		 VALUES ($1, $2, 'transactions', now(), 42)`,
+		merchantID, pspID,
+	)
+	require.NoError(t, err)
+
+	// Custodian rows in psp_sync_state reject vault_hydration_state/residual_sweep_state (23514).
+	vaultID := uuid.New()
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.card_vaults (merchant_id, id, key, kind, environment, account_id)
+		 VALUES ($1, $2, 'cv-1', 'basis_theory', 'test', 'acc-1')`,
+		merchantID, vaultID,
+	)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.psp_sync_state (merchant_id, custodian_id, vault_hydration_state)
+		 VALUES ($1, $2, 'queued')`,
+		merchantID, vaultID,
+	)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
+
+	// guard_subscription_item propagates subscription_live_engine via sync trigger and still enforces
+	// the parent invariant on direct UPDATE of subscription_items.
+	prodID := uuid.New()
+	priceID := uuid.New()
+	subID := uuid.New()
+	itemID := uuid.New()
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.products (merchant_id, id, key, display_name, tier_rank, archived)
+		 VALUES ($1, $2, 'prod-1', 'Prod 1', 0, false)`,
+		merchantID, prodID,
+	)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.prices (merchant_id, id, product_id, key, kind, currency, amount, billing_interval_hours, archived, revision, public_id, edits)
+		 VALUES ($1, $2, $3, 'price-1', 'fixed', 'USD', 1000000, 720, false, 1, 'prc_test_1', 0)`,
+		merchantID, priceID, prodID,
+	)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.subscriptions
+		    (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, status, started_at, current_period_starts_at, current_period_ends_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'stripe', 'engine', true, 'active', now(), now(), now() + interval '30 days')`,
+		merchantID, subID, customerID, prodID, priceID, pspID,
+	)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.subscription_items (merchant_id, id, subscription_id, customer_id, "position", is_primary, product_id, price_id)
+		 VALUES ($1, $2, $3, $4, 0, true, $5, $6)`,
+		merchantID, itemID, subID, customerID, prodID, priceID,
+	)
+	require.NoError(t, err)
+
+	var liveFlag bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT subscription_live_engine FROM billing.subscription_items WHERE merchant_id = $1 AND id = $2`, merchantID, itemID).Scan(&liveFlag))
+	require.True(t, liveFlag)
+
+	// Canceling the subscription flips subscription_live_engine to false through the sync trigger.
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'canceled', cancel_type = 'user', canceled_at = now(), ended_at = now() WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	require.NoError(t, err)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT subscription_live_engine FROM billing.subscription_items WHERE merchant_id = $1 AND id = $2`, merchantID, itemID).Scan(&liveFlag))
+	require.False(t, liveFlag)
+
+	// Direct UPDATE trying to spoof subscription_live_engine = true on a canceled subscription
+	// does NOT short-circuit (pg_trigger_depth() = 1) and is corrected back to false.
+	_, err = pool.Exec(ctx, `UPDATE billing.subscription_items SET subscription_live_engine = true WHERE merchant_id = $1 AND id = $2`, merchantID, itemID)
+	require.NoError(t, err)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT subscription_live_engine FROM billing.subscription_items WHERE merchant_id = $1 AND id = $2`, merchantID, itemID).Scan(&liveFlag))
+	require.False(t, liveFlag, "direct UPDATE must not bypass guard_subscription_item")
 }

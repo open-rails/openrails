@@ -561,7 +561,7 @@ func (q *Queries) ListStalePSPs(ctx context.Context, arg ListStalePSPsParams) ([
 }
 
 const lockPSPFreshness = `-- name: LockPSPFreshness :one
-SELECT merchant_id, psp_id, custodian_id, read_at, failing_since, failed_at, failure, stale_since, notified_at, caught_up_at, catch_up, last_webhook_at, last_pull_at, created_at, updated_at FROM billing.psp_sync_state
+SELECT merchant_id, psp_id, custodian_id, read_at, failing_since, failed_at, failure, stale_since, notified_at, caught_up_at, catch_up, last_webhook_at, last_pull_at, created_at, updated_at, vault_hydration_state, residual_sweep_state FROM billing.psp_sync_state
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
 FOR UPDATE
 `
@@ -590,6 +590,8 @@ func (q *Queries) LockPSPFreshness(ctx context.Context, arg LockPSPFreshnessPara
 		&i.LastPullAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.VaultHydrationState,
+		&i.ResidualSweepState,
 	)
 	return i, err
 }

@@ -326,10 +326,13 @@ func TestPSPResidualSweepWorkerGuardsAndContinuationHandoff(t *testing.T) {
 
 	t.Run("multi_batch_incomplete_pass_prevents_premature_done_mark", func(t *testing.T) {
 		cleanupJobs()
-		// Reset durable residual sweep state to Queued (1).
+		// Reset durable residual sweep state to Queued on psp_sync_state.
 		_, err := rawPool.Exec(ctx,
-			`UPDATE `+schema+`.psp_refresh_watermarks SET rows_read = $1 WHERE merchant_id = $2 AND psp_id = $3 AND event_domain = 'history_rows'`,
-			jobargs.ResidualSweepQueued, mid.UUID(), pspID)
+			`INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, residual_sweep_state)
+			 VALUES ($1, $2, $3)
+			 ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE
+			 SET residual_sweep_state = EXCLUDED.residual_sweep_state, updated_at = now()`,
+			mid.UUID(), pspID, jobargs.ResidualSweepQueued)
 		require.NoError(t, err)
 
 		var batch2Done atomic.Bool
@@ -372,10 +375,10 @@ func TestPSPResidualSweepWorkerGuardsAndContinuationHandoff(t *testing.T) {
 		}, 5*time.Second, 25*time.Millisecond)
 
 		// Because batch 1 had ProbeErrors > 0, IncompletePass=true must prevent
-		// batch 2 from prematurely advancing durable state to ResidualSweepDone (2)!
-		var state int32
+		// batch 2 from prematurely advancing durable state to ResidualSweepDone!
+		var state string
 		require.NoError(t, rawPool.QueryRow(ctx,
-			`SELECT rows_read FROM `+schema+`.psp_refresh_watermarks WHERE merchant_id = $1 AND psp_id = $2 AND event_domain = 'history_rows'`,
+			`SELECT residual_sweep_state FROM `+schema+`.psp_sync_state WHERE merchant_id = $1 AND psp_id = $2`,
 			mid.UUID(), pspID).Scan(&state))
 		require.Equal(t, jobargs.ResidualSweepQueued, state, "multi-batch pass with earlier ProbeErrors must NOT stamp ResidualSweepDone")
 	})
