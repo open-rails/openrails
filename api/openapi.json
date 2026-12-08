@@ -35548,6 +35548,14 @@
               "requires_action"
             ]
           },
+          "sync_status": {
+            "type": "string",
+            "enum": [
+              "unconfirmed",
+              "unverified",
+              "verified"
+            ]
+          },
           "next_action": {
             "oneOf": [
               {
@@ -35634,6 +35642,7 @@
           "rail",
           "psp_id",
           "status",
+          "sync_status",
           "next_action",
           "replaced_by",
           "card",

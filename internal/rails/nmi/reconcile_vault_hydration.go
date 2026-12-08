@@ -61,6 +61,11 @@ func stepVaultHydrationPages(ctx context.Context, d *db.DB, client *nmiint.NMICl
 	if err != nil {
 		return res, fmt.Errorf("nmi vault hydration: %w", err)
 	}
+	if !advisory && !res.HasMore {
+		if _, err := VerifyUnverifiedPaymentMethods(mctx, d, client, merchantID, psp, nmiUnverifiedMethodBatchLimit, now); err != nil {
+			return res, fmt.Errorf("nmi verify unverified payment methods: %w", err)
+		}
+	}
 	if d.Log != nil {
 		d.Log.InfoContext(ctx, "psp vault hydration: NMI step",
 			"psp_id", psp, "pages", res.Pages, "vaults", res.VaultsSeen,
@@ -126,9 +131,19 @@ func hydrateVaultPage(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, 
 			}
 			held := matchVaultCardForHydration(pm, cards)
 			if held == nil || !held.Complete {
+				if !advisory && models.NormalizeSyncStatus(pm.SyncStatus) == models.SyncStatusUnverified {
+					if _, err := payments.MarkPaymentMethodUnconfirmed(ctx, q, merchantID, pm.ID, now); err != nil {
+						return hydrated, linked, fmt.Errorf("mark payment method %s unconfirmed: %w", pm.ID, err)
+					}
+				}
 				continue
 			}
 			if cardMetadataContradicts(pm, held.Card) {
+				if !advisory && models.NormalizeSyncStatus(pm.SyncStatus) == models.SyncStatusVerified {
+					if _, err := payments.MarkPaymentMethodUnconfirmed(ctx, q, merchantID, pm.ID, now); err != nil {
+						return hydrated, linked, fmt.Errorf("mark payment method %s unconfirmed: %w", pm.ID, err)
+					}
+				}
 				continue
 			}
 			missingBrand := pm.Status == payments.CardStatusActive && strings.TrimSpace(models.DerefStr(pm.CardBrand)) == "" && strings.TrimSpace(held.Card.Brand) != ""
@@ -139,6 +154,11 @@ func hydrateVaultPage(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, 
 				missingMethodRef = held.BillingID
 			}
 			if !missingBrand && !missingLast4 && !missingExp && missingMethodRef == "" {
+				if !advisory && models.NormalizeSyncStatus(pm.SyncStatus) != models.SyncStatusVerified {
+					if _, err := payments.MarkPaymentMethodVerified(ctx, q, merchantID, pm.ID, now); err != nil {
+						return hydrated, linked, fmt.Errorf("mark payment method %s verified: %w", pm.ID, err)
+					}
+				}
 				continue
 			}
 			if advisory {
@@ -477,4 +497,142 @@ func linkUnambiguousVaultSubscriptions(ctx context.Context, d *db.DB, merchantID
 		return nil
 	})
 	return linked, err
+}
+
+const nmiUnverifiedMethodBatchLimit = 200
+
+// VerifyUnverifiedPaymentMethods re-pulls dirty (sync_status = 'unverified')
+// NMI payment methods on psp directly from NMI's vault API via
+// ListUnverifiedPaymentMethods, restoring PSP ground truth through
+// ApplyCardLifecycle and transitioning each record to verified (or unconfirmed
+// when the vault or matching billing entry is missing or ambiguous).
+func VerifyUnverifiedPaymentMethods(ctx context.Context, d *db.DB, client *nmiint.NMIClient, merchantID, psp uuid.UUID, limit int32, now time.Time) (int, error) {
+	if client == nil || d == nil {
+		return 0, nil
+	}
+	now = now.UTC().Truncate(time.Second)
+	mctx := merchant.WithID(ctx, billing.MerchantID(merchantID))
+	rows, err := d.Gen(mctx).ListUnverifiedPaymentMethods(mctx, gen.ListUnverifiedPaymentMethodsParams{
+		MerchantID: merchantID,
+		PspID:      psp,
+		RowLimit:   limit,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("list unverified payment methods: %w", err)
+	}
+	var dirty []gen.BillingPaymentMethod
+	vaultOrder := make([]string, 0, len(rows))
+	seenVault := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if models.NormalizeSyncStatus(row.SyncStatus) != models.SyncStatusUnverified {
+			continue
+		}
+		dirty = append(dirty, row)
+		if vault := strings.TrimSpace(models.DerefStr(row.RailCustomerRef)); vault != "" && !seenVault[vault] {
+			seenVault[vault] = true
+			vaultOrder = append(vaultOrder, vault)
+		}
+	}
+	if len(dirty) == 0 {
+		return 0, nil
+	}
+	fetched := make(map[string]*vaultRead, len(vaultOrder))
+	for _, vault := range vaultOrder {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		customer, found, err := client.GetCustomer(nmiint.Bulk(ctx), vault)
+		if err != nil {
+			if shouldAbortRead(ctx, err) {
+				return 0, fmt.Errorf("nmi vault verify: %w", err)
+			}
+			fetched[vault] = &vaultRead{err: err}
+			continue
+		}
+		fetched[vault] = &vaultRead{cards: vaultCardsOf(customer), found: found}
+	}
+
+	verified := 0
+	for _, pm := range dirty {
+		vault := strings.TrimSpace(models.DerefStr(pm.RailCustomerRef))
+		vr := fetched[vault]
+		if vault == "" || vr == nil || vr.err != nil || !vr.found {
+			if err := d.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := payments.MarkPaymentMethodUnconfirmed(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, pm.ID, now)
+				return err
+			}); err != nil {
+				return verified, err
+			}
+			continue
+		}
+		held := matchVaultCardForVerify(pm, vr.cards)
+		if held == nil || !held.Complete {
+			if err := d.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := payments.MarkPaymentMethodUnconfirmed(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, pm.ID, now)
+				return err
+			}); err != nil {
+				return verified, err
+			}
+			continue
+		}
+		if err := d.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			txq := d.NewWithPgxTx(tx).Gen(ctx)
+			card := payments.Card{Card: held.Card}
+			if strings.TrimSpace(models.DerefStr(pm.RailMethodRef)) == "" && held.BillingID != "" {
+				card.RailMethodRef = held.BillingID
+			}
+			if pm.Status == payments.CardStatusActive {
+				sp, spErr := tx.Begin(ctx)
+				if spErr != nil {
+					return spErr
+				}
+				_, err := payments.ApplyCardLifecycle(ctx, d.NewWithPgxTx(sp).Gen(ctx), payments.CardEvent{
+					MerchantID:      merchantID,
+					PaymentMethodID: pm.ID,
+					Source:          payments.SourceProviderRead,
+					Card:            card,
+					At:              now,
+				})
+				if isInstrumentUniqueViolation(err) {
+					_ = sp.Rollback(ctx)
+					card.RailMethodRef = ""
+					if _, err := payments.ApplyCardLifecycle(ctx, txq, payments.CardEvent{
+						MerchantID:      merchantID,
+						PaymentMethodID: pm.ID,
+						Source:          payments.SourceProviderRead,
+						Card:            card,
+						At:              now,
+					}); err != nil {
+						return err
+					}
+				} else if err != nil {
+					_ = sp.Rollback(ctx)
+					return err
+				} else if cErr := sp.Commit(ctx); cErr != nil {
+					return cErr
+				}
+			}
+			_, err := payments.MarkPaymentMethodVerified(ctx, txq, merchantID, pm.ID, now)
+			return err
+		}); err != nil {
+			return verified, err
+		}
+		verified++
+	}
+	return verified, nil
+}
+
+// matchVaultCardForVerify resolves the NMI billing card for a targeted
+// verification read: by rail_method_ref when set, otherwise the primary card
+// when unambiguous.
+func matchVaultCardForVerify(pm gen.BillingPaymentMethod, cards []vaultCard) *vaultCard {
+	if ref := strings.TrimSpace(models.DerefStr(pm.RailMethodRef)); ref != "" {
+		for i := range cards {
+			if cards[i].BillingID == ref {
+				return &cards[i]
+			}
+		}
+		return nil
+	}
+	return primaryCard(cards)
 }

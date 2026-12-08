@@ -2657,6 +2657,7 @@ export type PaymentMethod = {
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   psp_id: string | null
   status: "active" | "closed" | "disputed" | "removed" | "replaced" | "requires_action"
+  sync_status: "unconfirmed" | "unverified" | "verified"
   next_action: NextAction | null
   replaced_by: string | null
   card: CardDetails | null

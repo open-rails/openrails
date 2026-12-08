@@ -323,6 +323,27 @@ func TestMigration0008SchemaRewrite(t *testing.T) {
 	}
 }
 
+func TestMigration0009SchemaRewrite(t *testing.T) {
+	raw, err := fs.ReadFile(postgresmigrations.FS, "0009_provider_record_sync_status.up.sql")
+	require.NoError(t, err)
+
+	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
+	require.NoError(t, err)
+
+	for _, want := range []string{
+		"ALTER TABLE tenant_billing.payment_methods",
+		"COMMENT ON COLUMN tenant_billing.payment_methods.sync_status",
+		"COMMENT ON COLUMN tenant_billing.payment_methods.sync_checked_at",
+		"ON tenant_billing.payment_methods (merchant_id, psp_id, updated_at, id)",
+		"COMMENT ON INDEX tenant_billing.payment_methods_unverified_idx",
+	} {
+		require.Contains(t, relocated, want)
+	}
+
+	stripped := stripSQLCommentsAndStrings(relocated)
+	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+}
+
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))

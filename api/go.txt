@@ -1074,7 +1074,10 @@ pkg openrails/billing, const SyncStatusDrifted SyncStatus = "drifted"
 pkg openrails/billing, const SyncStatusInSync SyncStatus = "in_sync"
 pkg openrails/billing, const SyncStatusMissing SyncStatus = "missing"
 pkg openrails/billing, const SyncStatusSyncDisabled SyncStatus = "sync_disabled"
+pkg openrails/billing, const SyncStatusUnconfirmed RecordSyncStatus = "unconfirmed"
 pkg openrails/billing, const SyncStatusUnknown SyncStatus = "unknown"
+pkg openrails/billing, const SyncStatusUnverified RecordSyncStatus = "unverified"
+pkg openrails/billing, const SyncStatusVerified RecordSyncStatus = "verified"
 pkg openrails/billing, const TaxBehaviorExclusive TaxBehavior = "exclusive"
 pkg openrails/billing, const TaxBehaviorInclusive TaxBehavior = "inclusive"
 pkg openrails/billing, const TaxExemptExempt TaxExempt = "exempt"
@@ -1193,6 +1196,7 @@ pkg openrails/billing, func ParseUsageSessionID(string) (UsageSessionID, error)
 pkg openrails/billing, func PaymentFailureFrom(error) (*PaymentFailure, bool)
 pkg openrails/billing, func PendingActionCategories() []PendingActionCategory
 pkg openrails/billing, func Permissions() []Permission
+pkg openrails/billing, func RecordSyncStatuses() []RecordSyncStatus
 pkg openrails/billing, func ReservedMerchantSlugs() []string
 pkg openrails/billing, func SignStandardWebhook(string, time.Time, []byte, ...string) string
 pkg openrails/billing, func SubscriptionSorts() []SubscriptionSort
@@ -3987,6 +3991,7 @@ pkg openrails/billing, type PaymentMethod struct, ReplacedBy *PaymentMethodID `j
 pkg openrails/billing, type PaymentMethod struct, Reusable bool `json:"reusable"`
 pkg openrails/billing, type PaymentMethod struct, Status PaymentMethodStatus `json:"status"`
 pkg openrails/billing, type PaymentMethod struct, Subscriptions []PaymentMethodSubscription `json:"subscriptions"`
+pkg openrails/billing, type PaymentMethod struct, SyncStatus RecordSyncStatus `json:"sync_status"`
 pkg openrails/billing, type PaymentMethodHealth struct
 pkg openrails/billing, type PaymentMethodHealth struct, Active bool `json:"active"`
 pkg openrails/billing, type PaymentMethodHealth struct, ExpiryStatus *CardExpiryStatus `json:"expiry_status"`
@@ -4510,6 +4515,7 @@ pkg openrails/billing, type RecordExternalPaymentParams struct, Amount catalog.D
 pkg openrails/billing, type RecordExternalPaymentParams struct, InvoiceID InvoiceID `json:"invoice_id"`
 pkg openrails/billing, type RecordExternalPaymentParams struct, PaidAt *time.Time `json:"paid_at,omitempty"`
 pkg openrails/billing, type RecordExternalPaymentParams struct, TransactionID string `json:"transaction_id"`
+pkg openrails/billing, type RecordSyncStatus string
 pkg openrails/billing, type RefillCustomerAllowanceParams struct
 pkg openrails/billing, type RefillCustomerAllowanceParams struct, Allowance string `json:"allowance"`
 pkg openrails/billing, type RefillCustomerAllowanceParams struct, Reason string `json:"reason"`

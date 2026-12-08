@@ -1008,13 +1008,14 @@ func primaryCard(cards []vaultCard) *vaultCard {
 const streamVaultConcurrency = 4
 
 // cardsComplete reports whether every stored card on the vault already carries
-// brand, last four, and expiry.
+// brand, last four, expiry, and verified sync_status.
 func cardsComplete(methods []gen.BillingPaymentMethod) bool {
 	if len(methods) == 0 {
 		return false
 	}
 	for _, m := range methods {
-		if strings.TrimSpace(models.DerefStr(m.CardBrand)) == "" ||
+		if models.NormalizeSyncStatus(m.SyncStatus) != models.SyncStatusVerified ||
+			strings.TrimSpace(models.DerefStr(m.CardBrand)) == "" ||
 			strings.TrimSpace(models.DerefStr(m.CardLast4)) == "" ||
 			m.CardExpMonth == nil || *m.CardExpMonth < 1 || *m.CardExpMonth > 12 ||
 			m.CardExpYear == nil || *m.CardExpYear <= 0 {
@@ -1179,6 +1180,9 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 			continue
 		}
 		if !v.found {
+			for _, m := range p.methods {
+				r.out.Cards = append(r.out.Cards, reconcile.PSPCard{PaymentMethodID: m.ID, Unconfirmed: true})
+			}
 			continue
 		}
 		for _, m := range p.methods {
@@ -1196,6 +1200,8 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 			}
 			if held != nil && held.Complete {
 				r.out.Cards = append(r.out.Cards, reconcile.PSPCard{PaymentMethodID: m.ID, Card: held.Card})
+			} else {
+				r.out.Cards = append(r.out.Cards, reconcile.PSPCard{PaymentMethodID: m.ID, Unconfirmed: true})
 			}
 		}
 		if r.sub.PaymentMethodID == nil {
