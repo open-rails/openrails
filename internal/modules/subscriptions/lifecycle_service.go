@@ -654,11 +654,16 @@ func membershipCharge(params *CreateMembershipParams, price *models.Price) (int6
 	return amount, currency
 }
 
+// LateChargeReview is the refund review of an accepted renewal charge that
+// completes after its subscription's lifecycle moved on.
+const LateChargeReview = "accepted charge completed after lifecycle changed"
+
 // RecordConfirmedChargeWithoutRenewal records a provider-confirmed renewal
 // charge whose lifecycle must be preserved: a later period is already applied
 // or the subscription was terminally canceled meanwhile. The completed payment
 // uses its accepted terms; current price, benefits, access and period stay intact.
-// A terminal cancellation alone flags the charge for refund review.
+// A terminal cancellation flags the charge for refund review; a caller flags
+// any other case with PaymentMetadata (LateChargeReview).
 func (s *SubscriptionLifecycleService) RecordConfirmedChargeWithoutRenewal(ctx context.Context, params *RenewMembershipParams) error {
 	if params == nil || strings.TrimSpace(params.TransactionID) == "" {
 		return errors.New("confirmed charge requires a transaction id")
@@ -700,7 +705,7 @@ func (s *SubscriptionLifecycleService) RecordConfirmedChargeWithoutRenewal(ctx c
 		}
 
 		var metadata map[string]any
-		if params.PreviousPeriodEnd != nil && len(params.PaymentMetadata) > 0 {
+		if len(params.PaymentMetadata) > 0 {
 			metadata = make(map[string]any, len(params.PaymentMetadata))
 			for key, value := range params.PaymentMetadata {
 				metadata[key] = value
