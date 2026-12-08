@@ -40,8 +40,8 @@ func TestEnabled(t *testing.T) {
 
 func TestAnEndingConfirmsTheCancellationsItWasCausedBy(t *testing.T) {
 	for reason, want := range map[string]bool{
-		"user_cancel": true, "admin": true, "expired": true, "non_recoverable": true,
-		"refund": false, "chargeback": false, "rail_cancel": false, "access_ended": false, "unknown": false, "": false,
+		"user_cancel": true, "admin": true, "expired": true, "non_recoverable": true, "access_ended": true,
+		"refund": false, "chargeback": false, "rail_cancel": false, "unknown": false, "": false,
 	} {
 		if got := Enabled(billing.MessageSettings{}, "subscription_ended", models.NotificationData{Reason: reason}); got != want {
 			t.Errorf("subscription_ended %q: %v", reason, got)
@@ -54,6 +54,9 @@ func TestAnEndingConfirmsTheCancellationsItWasCausedBy(t *testing.T) {
 	}
 	if Enabled(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_ended": {Enabled: &off}}}, "subscription_ended", models.NotificationData{Reason: "admin"}) {
 		t.Error("the merchant's enabled overrides the default")
+	}
+	if Enabled(billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_ended": {Enabled: &off}}}, "subscription_ended", models.NotificationData{Reason: "access_ended"}) {
+		t.Error("the merchant's enabled overrides the access_ended default")
 	}
 	ended := models.NotificationData{RetryStatus: billing.NotificationRetryStopped, RecoveryAction: billing.NotificationRecoveryResubscribe}
 	if Enabled(billing.MessageSettings{}, "payment_method_failed", ended) {

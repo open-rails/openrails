@@ -279,7 +279,11 @@ func tellAccessEnded(ctx context.Context, txDB *db.DB, ents *entitlements.Entitl
 			subscriptionID = billing.SubscriptionID(id)
 		}
 	}
-	return subscriptions.RecordAccessEnded(ctx, txDB, window.CustomerID, billing.ProductID(window.ProductID), subscriptionID, window.RevokedAt.UTC(), now, "admin_manual")
+	var revokeReason models.AccessRevokeReason
+	if window.RevokeReason != nil {
+		revokeReason = *window.RevokeReason
+	}
+	return subscriptions.RecordAccessEnded(ctx, txDB, window.CustomerID, billing.ProductID(window.ProductID), subscriptionID, window.RevokedAt.UTC(), now, "admin_manual", subscriptions.EndReasonForAccessRevoke(revokeReason))
 }
 
 // HasPermanentAccess reports whether the customer holds the product
