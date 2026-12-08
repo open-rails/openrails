@@ -14,6 +14,9 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/modules/allowances"
+	"github.com/open-rails/openrails/internal/nmimock"
 )
 
 // A metered price belongs to a product. One on a product in a tier group (a
@@ -29,6 +32,7 @@ func TestPlanMeteredPrices(t *testing.T) {
 	t.Run("OR-J24-S152/a-plan-change-judges-each-plans-usage-at-the-amount-held-when-used-and-rates-it-on-its-own-tiers-whenever-it-posts", planChangeOwnTerms)
 	t.Run("OR-J24-S153/a-customer-whose-plan-lapsed-or-was-revoked-is-refused-on-a-meter-only-plans-price", planOnlyRefused)
 	t.Run("OR-J05-S36/a-document-renaming-a-tier-group-and-swapping-its-ranks-applies", planGroupRenamed)
+	t.Run("OR-J24-S246/imported-access-history-does-not-affect-usage-rating-or-allowance-levels", planImportedHistoryIgnored)
 }
 
 // computeMeter declares the compute meter, summing units.
@@ -384,4 +388,109 @@ func planGroupRenamed(t *testing.T) {
 		require.Equal(t, rank, product.TierRank, key)
 		require.False(t, priceByKey(t, w.alpha, key, "compute").Archived, key)
 	}
+}
+
+// Closed historical access windows landed from a legacy book import never
+// rate usage under their product's plan price and never elevate allowance
+// levels, while provisional book grace for an active imported subscription
+// continues to grant both.
+func planImportedHistoryIgnored(t *testing.T) {
+	a, p := newNMIWorld(t, calendarMonthsAtMonthEnd)
+	p.core.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
+	require.NoError(t, p.persist(t.Context()))
+
+	computeMeter(t, a.alpha)
+	_, fallback := meteredProduct(t, a.alpha, "payg", "", 0, 150)
+	pro, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+		Key: "pro", DisplayName: "Pro", TierGroup: ptr("plans"), TierRank: 2, Entitlements: []string{"pro"},
+	})
+	require.NoError(t, err)
+	proRate, err := meterPrice(t, a.alpha, pro.ID, 60)
+	require.NoError(t, err)
+	proWeekly, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{
+		ProductID: pro.ID, Key: "pro-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD",
+	})
+	require.NoError(t, err)
+	_, err = invoke[*billing.Allowance](t.Context(), a.alpha, "SetAllowance", "compute-weekly", billing.SetAllowanceParams{
+		Meter:       "compute",
+		Amount:      "10",
+		Overage:     catalog.OverageCharge,
+		UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"},
+		Levels:      []catalog.AllowanceLevel{{Entitlement: "pro", Amount: "100"}},
+	})
+	require.NoError(t, err)
+
+	base := a.clock.Now().UTC()
+	histStart := base.Add(time.Hour)
+	asOfProvisional := base.Add(2 * time.Hour)
+	eventAt := base.Add(3 * time.Hour)
+	histEnd := base.Add(5 * time.Hour)
+	a.clock.Advance(6 * time.Hour)
+	importNow := a.clock.Now().UTC()
+
+	histOnly := billing.CustomerID(uuid.New())
+	livePro := billing.CustomerID(uuid.New())
+	fund(t, a.alpha, histOnly, "funded-hist-only", 100_000)
+	fund(t, a.alpha, livePro, "funded-live-pro", 100_000)
+
+	// Land an active imported subscription first so its provisional grace
+	// anchors at asOfProvisional (before eventAt).
+	resLive, err := a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+		AsOf:       asOfProvisional,
+		DefaultPSP: billing.PSPRef{Key: "nmi"},
+		Subscriptions: []billing.DeclaredSubscription{{
+			SourceID:           "sub-live-pro",
+			Customer:           livePro,
+			Price:              proWeekly.ID,
+			Rail:               billing.RailNMI,
+			RailSubscriptionID: "sched-live-pro",
+		}},
+	})
+	require.NoError(t, err)
+	require.Empty(t, resLive.Blocked, "%v", resLive.Reasons)
+
+	// Land an ended subscription with a closed historical access window
+	// spanning [histStart, histEnd], which covers eventAt.
+	resHist, err := a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+		AsOf:       importNow,
+		DefaultPSP: billing.PSPRef{Key: "nmi"},
+		Subscriptions: []billing.DeclaredSubscription{{
+			SourceID:           "sub-hist-only",
+			Customer:           histOnly,
+			Price:              proWeekly.ID,
+			Rail:               billing.RailNMI,
+			RailSubscriptionID: "sched-hist-only",
+			StartedAt:          &histStart,
+			End:                &billing.DeclaredEnd{At: histEnd, CancelType: billing.CancelTypeUser},
+			History:            []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: histEnd}},
+		}},
+	})
+	require.NoError(t, err)
+	require.Empty(t, resHist.Blocked, "%v", resHist.Reasons)
+
+	// Point-in-time allowance level lookup at eventAt ignores the closed
+	// historical grace window while honoring live provisional grace.
+	q := internalengine.Graph(a.engine).Runtime.DB.Gen(t.Context())
+	entitled, err := allowances.LoadEntitled(t.Context(), q, a.alpha.MerchantID().UUID(), eventAt, []uuid.UUID{histOnly.UUID(), livePro.UUID()})
+	require.NoError(t, err)
+	require.False(t, entitled[histOnly.UUID()].Entitlements["pro"], "closed historical grace must not grant allowance level entitlements")
+	require.True(t, entitled[livePro.UUID()].Entitlements["pro"], "provisional book grace must grant allowance level entitlements")
+
+	// Back-dated usage at eventAt falls inside both windows:
+	// - histOnly used 20 units: default allowance (10) leaves 10 units billed at fallback (150/unit = 1500).
+	// - livePro used 110 units: pro allowance (100) leaves 10 units billed at proRate (60/unit = 600).
+	histUse := usageInput(histOnly, "hist-use", 20)
+	histUse.Timestamp = eventAt
+	liveUse := usageInput(livePro, "live-use", 110)
+	liveUse.Timestamp = eventAt
+	settleUsage(t, a.alpha, newStream(), histUse, liveUse)
+
+	month, _ := monthOf(eventAt)
+	fleet := quietFleet(t, a.world)
+	nextDay(a.world)
+	postDays(t, fleet)
+	same(t, []meteredLine{{meter: "compute", price: fallback, period: month, quantity: qty("10"), amount: 1500}},
+		computeLines(t, a.alpha, histOnly), "closed historical grace must not rate at Pro or apply Pro allowance")
+	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: qty("10"), amount: 600}},
+		computeLines(t, a.alpha, livePro), "live provisional grace still rates at Pro and applies Pro allowance")
 }

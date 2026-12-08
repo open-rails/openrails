@@ -8,8 +8,9 @@ import (
 // DeclaredBilling is one batch of a merchant's book from another billing
 // system: only what its provider cannot tell OpenRails. Customers, their links
 // to provider records, which product each provider subscription grants, how
-// and why one ended, comps and one-off sales' access. It carries no money and
-// no provider-statable dates: a read of the provider supplies those.
+// and why one ended, comps and one-off sales' access. It carries no money;
+// optional pre-import subscription starts and closed historical access windows
+// reconstruct history until a read of the provider settles live truth.
 //
 // A book is keyed by its rows' source ids, a provider subscription by its PSP
 // and provider id, and is a delta: post only what is new or changed, as often

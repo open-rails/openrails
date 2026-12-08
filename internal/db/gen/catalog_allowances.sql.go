@@ -401,7 +401,9 @@ WITH c AS (
     FROM billing.product_access pa
     JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
     WHERE pa.merchant_id = $2::uuid AND pa.customer_id = ANY($1::uuid[])
-      AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL AND pa.starts_at <= $3::timestamptz
+      AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+      AND (pa.source_type <> 'grace' OR pa.provisional OR pa.granted_ends_at IS NULL OR pa.granted_ends_at > pa.created_at)
+      AND pa.starts_at <= $3::timestamptz
       AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz)
 )
 SELECT DISTINCT h.customer_id::uuid AS customer_id, n.key::text AS entitlement, 'epoch'::timestamptz AS since
@@ -426,7 +428,8 @@ type ListCustomersLevelEntitlementsRow struct {
 
 // The boolean entitlements the allowances' levels name that customers hold
 // at at, one row per customer and entitlement: every customer's
-// (default_entitlements), or a live window's product. Each customer also has
+// (default_entitlements), or a live window's product (excluding closed
+// historical grace windows landed from a book import). Each customer also has
 // one row with an empty entitlement: since is when its record began (the
 // epoch without one).
 func (q *Queries) ListCustomersLevelEntitlements(ctx context.Context, arg ListCustomersLevelEntitlementsParams) ([]ListCustomersLevelEntitlementsRow, error) {
@@ -460,6 +463,7 @@ FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
 JOIN named n ON p.entitlements @> ARRAY[n.key]::text[]
 WHERE pa.merchant_id = $1::uuid AND pa.customer_id = ANY($2::uuid[]) AND pa.deleted_at IS NULL
+  AND (pa.source_type <> 'grace' OR pa.provisional OR pa.granted_ends_at IS NULL OR pa.granted_ends_at > pa.created_at)
   AND (LEAST(pa.ends_at, pa.revoked_at) IS NULL OR LEAST(pa.ends_at, pa.revoked_at) > $3::timestamptz)
 ORDER BY 1, 2, 3
 `
@@ -479,7 +483,8 @@ type ListCustomersProductEntitlementIntervalsRow struct {
 
 // When customers' products gave them the boolean entitlements the
 // allowances' levels name, from held_from on: a product's access from its
-// start until it ended or was revoked (ends_at NULL: still).
+// start until it ended or was revoked (ends_at NULL: still). Closed
+// historical grace windows landed from a book import do not elevate levels.
 func (q *Queries) ListCustomersProductEntitlementIntervals(ctx context.Context, arg ListCustomersProductEntitlementIntervalsParams) ([]ListCustomersProductEntitlementIntervalsRow, error) {
 	rows, err := q.db.Query(ctx, listCustomersProductEntitlementIntervals, arg.MerchantID, arg.CustomerIds, arg.HeldFrom)
 	if err != nil {

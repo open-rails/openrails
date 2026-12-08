@@ -80,7 +80,8 @@ ORDER BY l.key;
 
 -- The boolean entitlements the allowances' levels name that customers hold
 -- at at, one row per customer and entitlement: every customer's
--- (default_entitlements), or a live window's product. Each customer also has
+-- (default_entitlements), or a live window's product (excluding closed
+-- historical grace windows landed from a book import). Each customer also has
 -- one row with an empty entitlement: since is when its record began (the
 -- epoch without one).
 -- name: ListCustomersLevelEntitlements :many
@@ -99,7 +100,9 @@ WITH c AS (
     FROM billing.product_access pa
     JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
     WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-      AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL AND pa.starts_at <= sqlc.arg(at)::timestamptz
+      AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+      AND (pa.source_type <> 'grace' OR pa.provisional OR pa.granted_ends_at IS NULL OR pa.granted_ends_at > pa.created_at)
+      AND pa.starts_at <= sqlc.arg(at)::timestamptz
       AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at)::timestamptz)
 )
 SELECT DISTINCT h.customer_id::uuid AS customer_id, n.key::text AS entitlement, 'epoch'::timestamptz AS since
@@ -112,7 +115,8 @@ ORDER BY 1, 2;
 -- name: ListCustomersProductEntitlementIntervals :many
 -- When customers' products gave them the boolean entitlements the
 -- allowances' levels name, from held_from on: a product's access from its
--- start until it ended or was revoked (ends_at NULL: still).
+-- start until it ended or was revoked (ends_at NULL: still). Closed
+-- historical grace windows landed from a book import do not elevate levels.
 WITH named AS (
     SELECT DISTINCT lv->>'entitlement' AS key
     FROM billing.catalog_allowances l CROSS JOIN LATERAL jsonb_array_elements(l.levels) AS lv
@@ -123,6 +127,7 @@ FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
 JOIN named n ON p.entitlements @> ARRAY[n.key]::text[]
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND pa.deleted_at IS NULL
+  AND (pa.source_type <> 'grace' OR pa.provisional OR pa.granted_ends_at IS NULL OR pa.granted_ends_at > pa.created_at)
   AND (LEAST(pa.ends_at, pa.revoked_at) IS NULL OR LEAST(pa.ends_at, pa.revoked_at) > sqlc.arg(held_from)::timestamptz)
 ORDER BY 1, 2, 3;
 
