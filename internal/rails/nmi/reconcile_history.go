@@ -512,15 +512,25 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 		case c.customer != uuid.Nil:
 			action, _ := c.raw.Authorization()
 			chargedAt, _ := action.At()
+			var postEndNonTerminal []gen.ListCustomerPSPSubscriptionsRow
 			for _, s := range subsOf[c.customer] {
 				if spans(s, chargedAt) {
 					c.candidates = append(c.candidates, s)
+				} else if mayStillBillAfterEnd(s, chargedAt) {
+					postEndNonTerminal = append(postEndNonTerminal, s)
 				}
 			}
-			switch len(c.candidates) {
-			case 1:
+			switch {
+			case len(postEndNonTerminal) > 0:
+				// A non-terminal canceled schedule may still be billing at NMI
+				// past ended_at: verify the exact schedule via NMI's filtered
+				// transaction report rather than mis-attaching to a live peer
+				// or dropping the charge as unplaced.
+				c.candidates = append(c.candidates, postEndNonTerminal...)
+				ambiguous = append(ambiguous, c)
+			case len(c.candidates) == 1:
 				c.sub = c.candidates[0].ID
-			case 0:
+			case len(c.candidates) == 0:
 			default:
 				ambiguous = append(ambiguous, c)
 			}
@@ -658,6 +668,29 @@ func spans(s gen.ListCustomerPSPSubscriptionsRow, at time.Time) bool {
 		return false
 	}
 	return s.EndedAt == nil || !at.After(s.EndedAt.Add(reconcile.BoundarySlack))
+}
+
+// mayStillBillAfterEnd reports whether s is a non-terminal canceled schedule
+// that began before at (with boundary slack) and ended before at: NMI may still
+// be billing it past ended_at, so it must be checked via a filtered report.
+func mayStillBillAfterEnd(s gen.ListCustomerPSPSubscriptionsRow, at time.Time) bool {
+	if s.Status != string(models.StatusCanceled) || s.RailSubscriptionID == nil || strings.TrimSpace(*s.RailSubscriptionID) == "" {
+		return false
+	}
+	if s.EndedAt == nil || !at.After(s.EndedAt.Add(reconcile.BoundarySlack)) {
+		return false
+	}
+	if begin := s.StartedAt; begin != nil && at.Before(begin.Add(-reconcile.BoundarySlack)) {
+		return false
+	}
+	if s.CancelType == nil {
+		return true
+	}
+	switch models.CancelType(*s.CancelType) {
+	case models.CancelTypeUnknown, models.CancelTypeExpired, models.CancelType("failed_payment"):
+		return true
+	}
+	return false
 }
 
 // tieByFilteredReport places each ambiguous charge on the candidate whose

@@ -48,17 +48,19 @@ func (k Kind) pattern() string {
 
 // The kinds the passes report.
 var (
-	KindAccessMissing   = Kind{"grant.missing", incidents.AccessMissing, ""}
-	KindGrantExcess     = Kind{"grant.excess", incidents.AccessUnjustified, "excess"}
-	KindGrantEffect     = Kind{"grant_effect.mismatch", incidents.AccessUnjustified, "grant_effect"}
-	KindSourceGone      = Kind{"source_reference", incidents.AccessUnjustified, "source_gone"}
-	KindDuplicateOwner  = Kind{"duplicate.ownership", incidents.BillingDuplicate, "ownership"}
-	KindDuplicateCharge = Kind{"duplicate.provider_charge", incidents.BillingDuplicate, "charge"}
-	KindDuplicateSub    = Kind{"subscription.duplicate", incidents.BillingDuplicate, "subscription"}
-	KindRenewalHeld     = Kind{"renewal.held", incidents.RenewalStalled, incidents.RenewalHeld}
-	KindUnverified      = Kind{"unverified.unresolved", incidents.SubscriptionTerms, "unverified"}
-	KindIntentStuck     = Kind{"provider_intent.stuck", incidents.OperationUnsettled, incidents.OperationStuck}
-	KindIntentAbandoned = Kind{"provider_intent.abandoned", incidents.OperationUnsettled, incidents.OperationAbandoned}
+	KindAccessMissing             = Kind{"grant.missing", incidents.AccessMissing, ""}
+	KindGrantExcess               = Kind{"grant.excess", incidents.AccessUnjustified, "excess"}
+	KindGrantEffect               = Kind{"grant_effect.mismatch", incidents.AccessUnjustified, "grant_effect"}
+	KindSourceGone                = Kind{"source_reference", incidents.AccessUnjustified, "source_gone"}
+	KindDuplicateOwner            = Kind{"duplicate.ownership", incidents.BillingDuplicate, "ownership"}
+	KindDuplicateCharge           = Kind{"duplicate.provider_charge", incidents.BillingDuplicate, "charge"}
+	KindDuplicateSub              = Kind{"subscription.duplicate", incidents.BillingDuplicate, "subscription"}
+	KindStillBillingDuplicate     = Kind{"subscription.still_billing_canceled", incidents.BillingDuplicate, "still_billing_canceled"}
+	KindStillBillingAccessMissing = Kind{"still_billing_canceled.access_missing", incidents.AccessMissing, "still_billing_canceled"}
+	KindRenewalHeld               = Kind{"renewal.held", incidents.RenewalStalled, incidents.RenewalHeld}
+	KindUnverified                = Kind{"unverified.unresolved", incidents.SubscriptionTerms, "unverified"}
+	KindIntentStuck               = Kind{"provider_intent.stuck", incidents.OperationUnsettled, incidents.OperationStuck}
+	KindIntentAbandoned           = Kind{"provider_intent.abandoned", incidents.OperationUnsettled, incidents.OperationAbandoned}
 	// Repairs only.
 	KindSubscriptionGrant = Kind{Name: "subscription.missing"}
 	KindAccessEndedNotice = Kind{Name: "access_ended.missing"}

@@ -655,6 +655,12 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 		return nil, err
 	}
 	out = append(out, dups...)
+
+	stillBilling, err := p.stillBillingCanceledFindings(ctx, scope, now)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, stillBilling...)
 	return out, nil
 }
 
@@ -827,7 +833,7 @@ func HealthTypes() []string {
 func (*notifyPass) Standing() []Kind { return nil }
 
 func (*conPass) Standing() []Kind {
-	return []Kind{KindSourceGone, KindDuplicateCharge, KindDuplicateOwner, KindDuplicateSub}
+	return []Kind{KindSourceGone, KindDuplicateCharge, KindDuplicateOwner, KindDuplicateSub, KindStillBillingDuplicate, KindStillBillingAccessMissing}
 }
 
 // heldRenewals is held renewals' record under the finding of the control

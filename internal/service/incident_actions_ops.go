@@ -202,21 +202,30 @@ func (s *Service) queuedCancel(ctx context.Context, subscription string, result 
 type duplicatePlan struct {
 	dupID, keptID billing.SubscriptionID
 	dup           *models.Subscription
+	// reviveKept is set when the winning kept subscription is locally marked
+	// canceled with a non-terminal cancel_type but proven still billing live at
+	// its provider; executeCancelDuplicate restores it to active alongside
+	// canceling dup.
+	reviveKept       *models.Subscription
+	keptLatestCharge *gen.GetLatestStillBillingChargeRow
 	// refunds are the charges re-read settled at their PSPs, or a CCBill
 	// subscription's one charge, which DataLink refunds; atCCBill are the
 	// other CCBill charges, each reported refused with why.
 	refunds  []uuid.UUID
 	atCCBill map[uuid.UUID]string
-	// attempt is the approval's (approvalAttempt); stop, a retry's admitted
-	// stop of a duplicate canceled already whose provider still bills it.
-	attempt string
-	stop    *destructive.Command
+	// attempt is the approval's (approvalAttempt); stop, an admitted stop of a
+	// duplicate already canceled locally whose provider still bills it.
+	attempt     string
+	stop        *destructive.Command
+	stopPending bool
 }
 
 // cancelAndRefund cancels a duplicate of the kept subscription its params
-// name and refunds its charges since that began, each re-read at its PSP
-// first and what the duplicate keeps re-checked (checkDuplicate). A retry
-// keys its refunds and its provider stop to the attempt.
+// name and refunds its charges since that began (or only the single most recent
+// duplicate charge when refund_scope is "latest" / refund_payment_id is named),
+// each re-read at its PSP first and what the duplicate keeps re-checked
+// (checkDuplicate). A retry keys its refunds and its provider stop to the
+// attempt.
 func (s *Service) cancelAndRefund(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
 	plan, err := s.checkDuplicate(ctx, row, item, params)
 	if err != nil {
@@ -230,9 +239,10 @@ func (s *Service) cancelAndRefund(ctx context.Context, row gen.BillingIncident, 
 }
 
 // checkDuplicate re-checks a duplicate subscription's facts, sending
-// nothing: the subscription it duplicates is live, each charge it refunds
-// since that began is held settled and unrefunded at its PSP, and, on a
-// retry of a duplicate canceled already, its provider still bills it.
+// nothing: the subscription it duplicates is live (or a non-terminal canceled
+// schedule proven still billing live at its provider), each charge it refunds
+// is held settled and unrefunded at its PSP, and when dup is already canceled
+// locally its provider still bills it.
 func (s *Service) checkDuplicate(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any) (duplicatePlan, error) {
 	plan := duplicatePlan{attempt: approvalAttempt(item)}
 	var err error
@@ -260,73 +270,188 @@ func (s *Service) checkDuplicate(ctx context.Context, row gen.BillingIncident, i
 		return plan, paramErrorf("kept subscription %s not found", plan.keptID)
 	}
 	if !kept.Status.Live() {
-		return plan, factsMovedf("%s, the subscription kept, has ended: dismiss this record instead", plan.keptID)
-	}
-	if _, bills := intents.ProviderCancelType(plan.dup); bills && plan.attempt != "" && plan.dup.Status == models.StatusCanceled {
-		if plan.stop, err = s.retryStop(ctx, row, item, mid, plan.dup, plan.attempt); err != nil {
+		if err := s.checkRevivableKept(ctx, mid, kept, &plan); err != nil {
 			return plan, err
 		}
 	}
+	if _, bills := intents.ProviderCancelType(plan.dup); bills && plan.dup.Status == models.StatusCanceled {
+		if plan.stop, plan.stopPending, err = s.retryStop(ctx, row, item, mid, plan.dup, plan.attempt); err != nil {
+			return plan, err
+		}
+	}
+	if err := s.selectDuplicateRefunds(ctx, mid, kept, params, &plan); err != nil {
+		return plan, err
+	}
+	if plan.dup.Status == models.StatusCanceled && plan.stop == nil && !plan.stopPending && plan.reviveKept == nil && len(plan.refunds) == 0 && len(plan.atCCBill) == 0 {
+		return plan, factsMovedf("schedule %s is no longer billing and no refundable duplicate charges remain", plan.dup.RailSubscriptionID)
+	}
+	return plan, nil
+}
+
+// checkRevivableKept verifies that a non-live kept subscription is a
+// non-terminal canceled schedule with a confirmed recent provider rail charge
+// after ended_at whose provider schedule is still live, so executeCancelDuplicate
+// can safely revive it to keep the customer's older/lower-priced plan.
+func (s *Service) checkRevivableKept(ctx context.Context, mid billing.MerchantID, kept *models.Subscription, plan *duplicatePlan) error {
+	if !reconcile.IsNonTerminalCanceled(kept) {
+		return factsMovedf("%s, the subscription kept, has ended: dismiss this record instead", plan.keptID)
+	}
+	end := reconcile.CanceledEndBoundary(kept)
+	if end == nil {
+		return factsMovedf("%s, the subscription kept, has ended: dismiss this record instead", plan.keptID)
+	}
+	latest, err := s.rt.DB.Gen(ctx).GetLatestStillBillingCharge(ctx, gen.GetLatestStillBillingChargeParams{
+		MerchantID:     mid.UUID(),
+		SubscriptionID: kept.ID,
+		AfterAt:        end.UTC(),
+		Since:          s.now().UTC().Add(-reconcile.StillBillingActiveWindow),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return factsMovedf("%s, the subscription kept, has ended: dismiss this record instead", plan.keptID)
+	}
+	if err != nil {
+		return fmt.Errorf("read latest charge of kept %s: %w", plan.keptID, err)
+	}
+	live, err := s.scheduleBills(ctx, mid, kept)
+	if err != nil {
+		return err
+	}
+	if !live {
+		return factsMovedf("the provider no longer bills kept schedule %s: dismiss this record instead", kept.RailSubscriptionID)
+	}
+	plan.reviveKept = kept
+	plan.keptLatestCharge = &latest
+	return nil
+}
+
+func (s *Service) selectDuplicateRefunds(ctx context.Context, mid billing.MerchantID, kept *models.Subscription, params map[string]any, plan *duplicatePlan) error {
+	refundScope := paramString(params, "refund_scope")
+	refundPayID, hasRefundPayID, err := paramOptionalTypedID(params, "refund_payment_id", billing.ParsePaymentID)
+	if err != nil {
+		return err
+	}
+	if refundScope != "" && refundScope != "latest" {
+		return paramErrorf("unsupported refund_scope %q", refundScope)
+	}
+	if hasRefundPayID || refundScope == "latest" {
+		return s.selectLatestDuplicateRefund(ctx, mid, refundPayID, hasRefundPayID, plan)
+	}
+
 	since := kept.CreatedAt
 	if kept.StartedAt != nil {
 		since = *kept.StartedAt
 	}
 	charges, err := s.rt.DB.Gen(ctx).DuplicateSubscriptionCharges(ctx, gen.DuplicateSubscriptionChargesParams{MerchantID: mid.UUID(), SubscriptionID: plan.dup.ID, Since: since})
 	if err != nil {
-		return plan, fmt.Errorf("read the charges of %s: %w", plan.dupID, err)
+		return fmt.Errorf("read the charges of %s: %w", plan.dupID, err)
 	}
 	for _, c := range charges {
-		switch {
-		case c.Amount <= c.Returned:
-		case models.DerefStr(c.Rail) == string(models.RailCCBill):
-			if why := s.CCBillRefundable(ctx, c.ID); why != nil {
-				if plan.atCCBill == nil {
-					plan.atCCBill = map[uuid.UUID]string{}
-				}
-				plan.atCCBill[c.ID] = why.Error()
-				continue
-			}
-			plan.refunds = append(plan.refunds, c.ID)
-		default:
-			if err := s.rereadCharge(ctx, c.ID); err != nil {
-				return plan, err
-			}
-			plan.refunds = append(plan.refunds, c.ID)
+		if err := s.addRefundableCharge(ctx, c.ID, c.Amount, c.Returned, models.DerefStr(c.Rail), plan); err != nil {
+			return err
 		}
 	}
-	return plan, nil
+	return nil
 }
 
-// retryStop is a retry's stop of dup, canceled already: none while another
-// stop of it may still run (a customer's deferred delete), or once its
-// provider no longer bills it.
-func (s *Service) retryStop(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, mid billing.MerchantID, dup *models.Subscription, attempt string) (*destructive.Command, error) {
+// selectLatestDuplicateRefund chooses at most one charge — the single most
+// recent refundable duplicate payment within StillBillingRefundWindow (180d).
+func (s *Service) selectLatestDuplicateRefund(ctx context.Context, mid billing.MerchantID, refundPayID billing.PaymentID, hasRefundPayID bool, plan *duplicatePlan) error {
+	cutoff := s.now().UTC().Add(-reconcile.StillBillingRefundWindow)
+	if hasRefundPayID {
+		pay, err := s.rt.PaymentService.GetByID(ctx, refundPayID.UUID())
+		if err != nil {
+			return paramErrorf("refund payment %s not found", refundPayID)
+		}
+		if pay.SubscriptionID == nil || *pay.SubscriptionID != plan.dup.ID {
+			return paramErrorf("refund payment %s does not belong to duplicate subscription %s", refundPayID, plan.dupID)
+		}
+		if pay.Amount <= 0 || pay.ReversalKind != nil {
+			return paramErrorf("refund payment %s is not a refundable charge", refundPayID)
+		}
+		if pay.OccurredAt.Before(cutoff) {
+			return nil
+		}
+		returned, err := s.rt.PaymentService.GetRefundTotalByPaymentID(ctx, pay.ID)
+		if err != nil {
+			return fmt.Errorf("read refund total for %s: %w", refundPayID, err)
+		}
+		return s.addRefundableCharge(ctx, pay.ID, pay.Amount, returned, string(pay.Rail), plan)
+	}
+	var afterAt *time.Time
+	if plan.dup.Status == models.StatusCanceled {
+		afterAt = reconcile.CanceledEndBoundary(plan.dup)
+	}
+	charges, err := s.rt.DB.Gen(ctx).ListSubscriptionRecentRefundableCharges(ctx, gen.ListSubscriptionRecentRefundableChargesParams{
+		MerchantID:     mid.UUID(),
+		SubscriptionID: plan.dup.ID,
+		Since:          cutoff,
+		AfterAt:        afterAt,
+	})
+	if err != nil {
+		return fmt.Errorf("read recent charges of %s: %w", plan.dupID, err)
+	}
+	for _, c := range charges {
+		if c.Amount <= c.Returned {
+			continue
+		}
+		return s.addRefundableCharge(ctx, c.ID, c.Amount, c.Returned, models.DerefStr(c.Rail), plan)
+	}
+	return nil
+}
+
+func (s *Service) addRefundableCharge(ctx context.Context, id uuid.UUID, amount, returned int64, rail string, plan *duplicatePlan) error {
+	switch {
+	case amount <= returned:
+		return nil
+	case rail == string(models.RailCCBill):
+		if why := s.CCBillRefundable(ctx, id); why != nil {
+			if plan.atCCBill == nil {
+				plan.atCCBill = map[uuid.UUID]string{}
+			}
+			plan.atCCBill[id] = why.Error()
+			return nil
+		}
+		plan.refunds = append(plan.refunds, id)
+	default:
+		if err := s.rereadCharge(ctx, id); err != nil {
+			return err
+		}
+		plan.refunds = append(plan.refunds, id)
+	}
+	return nil
+}
+
+// retryStop prepares a provider stop for dup when dup is already canceled
+// locally: none while another stop of it may still run (pending=true), or once
+// its provider no longer bills it.
+func (s *Service) retryStop(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, mid billing.MerchantID, dup *models.Subscription, attempt string) (*destructive.Command, bool, error) {
 	var moved *factsMoved
 	if err := stopPending(ctx, s.rt.DB.Gen(ctx), dup); errors.As(err, &moved) {
-		return nil, nil
+		return nil, true, nil
 	} else if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	live, err := s.scheduleBills(ctx, mid, dup)
 	if err != nil || !live {
-		return nil, err
+		return nil, false, err
 	}
 	stop, err := providerStop(ctx, row, item, incidents.ActionCancelAndRefund, mid, dup, attempt)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return &stop, nil
+	return &stop, false, nil
 }
 
 // executeCancelDuplicate cancels a subscription that bills one account a
 // second time beside the one kept (one customer, or customers sharing an
-// email: each keeps its own), now and as the merchant's, or on a retry stops
-// its provider schedule, and refunds the charges its check re-read, keyed to
-// the approval's attempt. The cancel and refunds are admitted together.
-// While destructive provider actions are disarmed the cancel lands and its
-// provider stop waits for arming; while writes are read-only the stop and
-// the refunds wait on the intent ledger: the approval stands and the writes
-// are held. Each refund's outcome is reported; one the provider refuses
+// email: each keeps its own), now and as the merchant's, or stops its provider
+// schedule when already canceled locally, revives kept when kept is a
+// still-billing non-terminal canceled schedule, and refunds the charges its
+// check re-read, keyed to the approval's attempt. The cancel and refunds are
+// admitted together. While destructive provider actions are disarmed the cancel
+// lands and its provider stop waits for arming; while writes are read-only the
+// stop and the refunds wait on the intent ledger: the approval stands and the
+// writes are held. Each refund's outcome is reported; one the provider refuses
 // leaves the others standing.
 func (s *Service) executeCancelDuplicate(ctx context.Context, incident gen.BillingIncident, plan duplicatePlan, notes string, result map[string]any) error {
 	dup, dupID, keptID, refunds, atCCBill := plan.dup, plan.dupID, plan.keptID, plan.refunds, plan.atCCBill
@@ -385,6 +510,18 @@ func (s *Service) executeCancelDuplicate(ctx context.Context, incident gen.Billi
 		if dup.RailSubscriptionID != "" {
 			result["provider_cancel"] = "queued"
 		}
+	}
+	if plan.reviveKept != nil && plan.keptLatestCharge != nil {
+		lc := subscriptions.NewSubscriptionLifecycleService(s.rt.DB, nil, nil, nil, nil, s.rt.Clock)
+		lc.SetConfig(s.rt.Config)
+		revived, err := reconcile.ReviveStillBillingSubscription(
+			ctx, s.rt.DB, lc, plan.reviveKept.ID,
+			plan.keptLatestCharge.OccurredAt, plan.keptLatestCharge.InvoiceID, nil, s.now(), true,
+		)
+		if err != nil {
+			return fmt.Errorf("revive kept subscription %s: %w", keptID, err)
+		}
+		result["kept_revived"] = revived
 	}
 	outcomes := make([]map[string]any, 0, len(refunds)+len(atCCBill))
 	defer func() { result["refunds"] = outcomes }()
