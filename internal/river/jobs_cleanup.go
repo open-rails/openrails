@@ -39,8 +39,9 @@ const (
 	cleanupDeleteBatch = 1000
 
 	// cleanupIndexedMaxBatches bounds one pass's deletes of one indexed
-	// table across merchants (event log, draft checkouts, idempotency keys, Solana Pay
-	// references); a larger backlog drains over the following passes.
+	// table across merchants (draft checkouts, idempotency keys, customer
+	// sessions, deployment incidents and signal counts); a larger backlog
+	// drains over the following passes.
 	cleanupIndexedMaxBatches = 50
 
 	// cleanupMerchantRowBudget bounds one merchant's share of one pass across
@@ -144,9 +145,9 @@ type CleanupResult struct {
 }
 
 // Work is the one retention owner. A pass's first job runs the
-// deployment-wide sweeps (event log, reservations,
-// draft checkouts, idempotency keys, Solana Pay references and orphan
-// leases); every job then runs each retention sweep once per
+// deployment-wide sweeps (deployment incidents and signal counts,
+// draft checkouts, idempotency keys and expired customer sessions);
+// every job then runs each retention sweep once per
 // merchant with due work, inside that merchant's scope and with the merchant
 // predicate in the SQL:
 //
@@ -183,11 +184,12 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 
 	directory := w.DB.GenDirectory()
 	if after == nil {
-		w.sweepDeployment(ctx, now, config, &result, &cleanupErr)
+		w.sweepDeployment(ctx, now, &result, &cleanupErr)
 	}
 
 	dueWork := func(after *uuid.UUID, limit int32) ([]uuid.UUID, error) {
 		return directory.ListRetentionWorkMerchants(ctx, gen.ListRetentionWorkMerchantsParams{
+			EventLogCutoff:            now.Add(-retention.EventLog),
 			WebhookCutoff:             now.Add(-config.WebhookEventRetention),
 			AttemptCutoff:             now.Add(-config.PaymentAttemptRetention),
 			SubscriptionChangeCutoff:  now.Add(-retention.SubscriptionChanges),
@@ -240,19 +242,8 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 }
 
 // sweepDeployment runs the deployment-wide sweeps, once per pass.
-func (w CleanupExpiredDataWorker) sweepDeployment(ctx context.Context, now time.Time, config CleanupConfig, result *CleanupResult, cleanupErr *error) {
+func (w CleanupExpiredDataWorker) sweepDeployment(ctx context.Context, now time.Time, result *CleanupResult, cleanupErr *error) {
 	logger := w.Log.With("worker", KindCleanupExpiredData)
-	for batch := 0; batch < cleanupIndexedMaxBatches; batch++ {
-		n, err := eventlog.Prune(ctx, w.DB, now, cleanupDeleteBatch)
-		if err != nil {
-			logger.ErrorContext(ctx, "Cleanup: prune event log failed", logx.Err(err))
-			*cleanupErr = errors.Join(*cleanupErr, err)
-		}
-		result.EventLog += int64(n)
-		if n < cleanupDeleteBatch {
-			break
-		}
-	}
 
 	// Indexed, bounded deletes across merchants.
 	global := func(name string, total *int64, fn func(limit int32) (int64, error)) {
@@ -340,6 +331,11 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 		}
 		capped = true
 	}
+
+	// Event log facts past retention.
+	sweep("prune event log", &result.EventLog, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
+		return eventlog.PruneMerchantTx(ctx, q, mid, now, limit)
+	})
 
 	// Webhook dedup marks.
 	sweep("delete webhook events", &result.WebhookEvents, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {

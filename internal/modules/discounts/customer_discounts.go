@@ -114,7 +114,7 @@ func (s *Service) attachByDiscountID(ctx context.Context, customerID billing.Cus
 		} else if err != nil && !db.IsNotFound(err) {
 			return err
 		}
-		d, err := q.LockDiscount(ctx, gen.LockDiscountParams{MerchantID: mid.UUID(), ID: discountID.UUID()})
+		d, err := lockDiscountForRead(ctx, q, mid.UUID(), discountID.UUID())
 		if db.IsNotFound(err) {
 			return ErrNotFound
 		}
@@ -267,11 +267,11 @@ func (s *Service) claimCustomerDiscount(ctx context.Context, customerID billing.
 		} else if err != nil && !db.IsNotFound(err) {
 			return err
 		}
-		d, err := q.LockDiscount(ctx, gen.LockDiscountParams{MerchantID: mid.UUID(), ID: codeRow.DiscountID})
+		d, err := lockDiscountForRead(ctx, q, mid.UUID(), codeRow.DiscountID)
 		if err != nil {
 			return err
 		}
-		codeRow, err = q.LockDiscountCode(ctx, gen.LockDiscountCodeParams{MerchantID: mid.UUID(), ID: codeRow.ID})
+		codeRow, err = lockDiscountCodeForRead(ctx, q, mid.UUID(), codeRow)
 		if err != nil {
 			return err
 		}
@@ -628,8 +628,10 @@ func (s *Service) RevokeCustomerDiscount(ctx context.Context, customerID billing
 //  3. Soonest expires_at (non-null before null)
 //  4. Oldest created_at, then smallest UUID
 //
-// When lock is true, locks are acquired in strict deterministic order:
-// customer_discounts (by id ASC) -> discounts (by id ASC) -> discount_codes (by id ASC).
+// When lock is true (caller holds LockCustomerForSpend for customerID), locks
+// are acquired in strict deterministic order: customer_discounts (by id ASC) ->
+// discounts (by id ASC) -> discount_codes (by id ASC), using FOR SHARE on
+// uncapped rows and FOR UPDATE on globally capped rows.
 func SelectCustomerDiscount(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, lines []PriceCandidate, now time.Time, lock bool) (*Applied, error) {
 	if customerID == uuid.Nil || len(lines) == 0 || currency == "" {
 		return nil, nil
@@ -674,7 +676,7 @@ func SelectCustomerDiscount(ctx context.Context, q *gen.Queries, merchantID, cus
 
 	var dRows []gen.BillingDiscount
 	if lock {
-		dRows, err = q.LockDiscountsByIDs(ctx, gen.LockDiscountsByIDsParams{MerchantID: merchantID, Ids: discountIDs})
+		dRows, err = lockDiscountsForRead(ctx, q, merchantID, discountIDs)
 	} else {
 		dRows, err = q.ListDiscountsByIDs(ctx, gen.ListDiscountsByIDsParams{MerchantID: merchantID, Ids: discountIDs})
 	}
@@ -690,7 +692,7 @@ func SelectCustomerDiscount(ctx context.Context, q *gen.Queries, merchantID, cus
 	if len(codeIDs) > 0 {
 		var cRows []gen.BillingDiscountCode
 		if lock {
-			cRows, err = q.LockDiscountCodesByIDs(ctx, gen.LockDiscountCodesByIDsParams{MerchantID: merchantID, Ids: codeIDs})
+			cRows, err = lockDiscountCodesForRead(ctx, q, merchantID, codeIDs)
 		} else {
 			cRows, err = q.ListDiscountCodesByIDs(ctx, gen.ListDiscountCodesByIDsParams{MerchantID: merchantID, Ids: codeIDs})
 		}
@@ -750,6 +752,52 @@ func SelectCustomerDiscount(ctx context.Context, q *gen.Queries, merchantID, cus
 		return nil, nil
 	}
 	return best.applied, nil
+}
+
+func sortedUniqueIDs(ids []uuid.UUID) []uuid.UUID {
+	sorted := slices.Clone(ids)
+	slices.SortFunc(sorted, func(a, b uuid.UUID) int {
+		return bytes.Compare(a[:], b[:])
+	})
+	return slices.Compact(sorted)
+}
+
+// lockDiscountsForRead locks each discount strictly in ascending UUID order
+// (FOR SHARE when uncapped, FOR UPDATE when capped) so mixed capped/uncapped
+// sets never invert lock order.
+func lockDiscountsForRead(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID) ([]gen.BillingDiscount, error) {
+	ordered := sortedUniqueIDs(ids)
+	out := make([]gen.BillingDiscount, 0, len(ordered))
+	for _, id := range ordered {
+		d, err := lockDiscountForRead(ctx, q, merchantID, id)
+		if db.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// lockDiscountCodesForRead locks each discount code strictly in ascending UUID
+// order (FOR SHARE when uncapped, FOR UPDATE when capped) so mixed
+// capped/uncapped sets never invert lock order.
+func lockDiscountCodesForRead(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID) ([]gen.BillingDiscountCode, error) {
+	ordered := sortedUniqueIDs(ids)
+	out := make([]gen.BillingDiscountCode, 0, len(ordered))
+	for _, id := range ordered {
+		c, err := lockDiscountCodeByIDForRead(ctx, q, merchantID, id)
+		if db.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 func betterCustomerDiscount(a gen.BillingCustomerDiscount, ap *Applied, b gen.BillingCustomerDiscount, bp *Applied) bool {

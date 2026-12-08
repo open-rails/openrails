@@ -10,6 +10,10 @@ FROM billing.merchants m
 WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
   AND (
     EXISTS (
+        SELECT 1 FROM billing.eventlog_events el
+        WHERE el.merchant_id = m.id AND el.recorded_at < sqlc.arg(event_log_cutoff)::timestamptz
+    )
+    OR EXISTS (
         SELECT 1 FROM billing.webhook_events we
         WHERE we.merchant_id = m.id AND we.completed_at < sqlc.arg(webhook_cutoff)::timestamptz
     )

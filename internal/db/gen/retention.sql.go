@@ -316,16 +316,20 @@ FROM billing.merchants m
 WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
   AND (
     EXISTS (
+        SELECT 1 FROM billing.eventlog_events el
+        WHERE el.merchant_id = m.id AND el.recorded_at < $2::timestamptz
+    )
+    OR EXISTS (
         SELECT 1 FROM billing.webhook_events we
-        WHERE we.merchant_id = m.id AND we.completed_at < $2::timestamptz
+        WHERE we.merchant_id = m.id AND we.completed_at < $3::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.payment_attempts pa
-        WHERE pa.merchant_id = m.id AND pa.attempted_at < $3::timestamptz
+        WHERE pa.merchant_id = m.id AND pa.attempted_at < $4::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.subscription_changes sc
-        WHERE sc.merchant_id = m.id AND sc.occurred_at < $4::timestamptz
+        WHERE sc.merchant_id = m.id AND sc.occurred_at < $5::timestamptz
           AND sc.kind NOT IN ('terms', 'pending_change')
     )
     OR EXISTS (
@@ -333,14 +337,14 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
         WHERE ca.merchant_id = m.id
           AND ca.status = 'expired' AND ca.collection_type IN ('stripe_checkout', 'solana_pay')
           AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
-          AND ca.expires_at < $5::timestamptz
+          AND ca.expires_at < $6::timestamptz
           AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
     )
     OR EXISTS (
         SELECT 1 FROM billing.checkout_sessions c
         WHERE c.merchant_id = m.id
           AND c.status = 'expired' AND c.payment_id IS NULL AND c.collection_id IS NULL
-          AND c.expired_at < $6::timestamptz
+          AND c.expired_at < $7::timestamptz
           AND NOT EXISTS (
               SELECT 1 FROM billing.payment_collections ca
               WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
@@ -352,45 +356,46 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
     )
     OR EXISTS (
         SELECT 1 FROM billing.signal_counts sg
-        WHERE sg.merchant_id = m.id AND sg.hour_at < $7::timestamptz
+        WHERE sg.merchant_id = m.id AND sg.hour_at < $8::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.incidents rf
         WHERE rf.merchant_id = m.id AND rf.state = 'resolved'
-          AND GREATEST(rf.resolved_at, rf.last_seen_at) < $8::timestamptz
+          AND GREATEST(rf.resolved_at, rf.last_seen_at) < $9::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.actions pi
         WHERE pi.merchant_id = m.id
           AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
           AND pi.intent_type IN ('provider_cancel', 'stripe_resume_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
-          AND pi.updated_at < $9::timestamptz
+          AND pi.updated_at < $10::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.incident_items kr
         WHERE kr.merchant_id = m.id AND (kr.body ? 'event' OR kr.body ? 'transaction')
-          AND kr.last_seen_at < $10::timestamptz
+          AND kr.last_seen_at < $11::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.allowance_log al
-        WHERE al.merchant_id = m.id AND al.created_at < $11::timestamptz
+        WHERE al.merchant_id = m.id AND al.created_at < $12::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.usage_streams us
-        WHERE us.merchant_id = m.id AND us.last_sync_at < $12::timestamptz
+        WHERE us.merchant_id = m.id AND us.last_sync_at < $13::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.usage_totals ut
         WHERE ut.merchant_id = m.id
-          AND ut.period_starts_at < $13::timestamptz
+          AND ut.period_starts_at < $14::timestamptz
     )
   )
 ORDER BY m.id
-LIMIT $14::int
+LIMIT $15::int
 `
 
 type ListRetentionWorkMerchantsParams struct {
 	After                     *uuid.UUID
+	EventLogCutoff            time.Time
 	WebhookCutoff             time.Time
 	AttemptCutoff             time.Time
 	SubscriptionChangeCutoff  time.Time
@@ -414,6 +419,7 @@ type ListRetentionWorkMerchantsParams struct {
 func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetentionWorkMerchantsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listRetentionWorkMerchants,
 		arg.After,
+		arg.EventLogCutoff,
 		arg.WebhookCutoff,
 		arg.AttemptCutoff,
 		arg.SubscriptionChangeCutoff,

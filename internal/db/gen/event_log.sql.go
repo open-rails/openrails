@@ -463,7 +463,7 @@ const pruneEventLog = `-- name: PruneEventLog :one
 WITH gone AS (
     DELETE FROM billing.eventlog_events WHERE merchant_id=$1::uuid AND position IN (
         SELECT position FROM billing.eventlog_events WHERE merchant_id=$1::uuid
-        AND recorded_at<$2::timestamptz ORDER BY position LIMIT $3::int
+        AND recorded_at<$2::timestamptz ORDER BY recorded_at,position LIMIT $3::int
     ) RETURNING position,id
 )
 SELECT count(*)::bigint AS removed,coalesce(max(position),0)::bigint AS position,

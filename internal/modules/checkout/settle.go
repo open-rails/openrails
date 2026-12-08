@@ -165,11 +165,16 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 		return "", fmt.Errorf("checkout %s cannot complete without a bound customer", row.ID)
 	}
 	custID := *row.CustomerID
+	var (
+		checkoutLines []gen.BillingCheckoutSessionLine
+		linesLoaded   bool
+	)
 	if charge != nil && (!charge.ProviderBills() || row.Status != string(billing.CheckoutSessionOpen)) {
 		lines, err := q.ListCheckoutSessionLines(ctx, gen.ListCheckoutSessionLinesParams{MerchantID: row.MerchantID, CheckoutSessionID: row.ID})
 		if err != nil {
 			return "", err
 		}
+		checkoutLines, linesLoaded = lines, true
 		owned, err := invoices.Owned(ctx, q, row.MerchantID, custID, invoices.CheckoutLines(lines), now)
 		if err != nil {
 			return "", err
@@ -195,10 +200,6 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 		}
 	}
 	id := uuidutil.NewV7()
-	number, err := q.NextInvoiceNumber(ctx, row.MerchantID)
-	if err != nil {
-		return "", err
-	}
 	var discountSnap []byte
 	if row.DiscountID != nil {
 		snap, err := discounts.SnapshotForIDs(ctx, q, row.MerchantID, row.DiscountID, row.DiscountCodeID)
@@ -211,6 +212,33 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 				return "", err
 			}
 		}
+	}
+	var chargePSPID *uuid.UUID
+	if charge != nil && charge.PSPID != uuid.Nil {
+		psp := charge.PSPID
+		chargePSPID = &psp
+	}
+	if !linesLoaded {
+		var err error
+		checkoutLines, err = q.ListCheckoutSessionLines(ctx, gen.ListCheckoutSessionLinesParams{
+			MerchantID:        row.MerchantID,
+			CheckoutSessionID: row.ID,
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	completedPayload, err := buildSessionEventPayloadWithLines(ctx, q, row, checkoutLines, &id, chargePSPID)
+	if err != nil {
+		return "", err
+	}
+	completedEventBody, err := json.Marshal(completedPayload)
+	if err != nil {
+		return "", err
+	}
+	number, err := q.NextInvoiceNumber(ctx, row.MerchantID)
+	if err != nil {
+		return "", err
 	}
 	n, err := q.CreateCheckoutInvoice(ctx, gen.CreateCheckoutInvoiceParams{
 		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id,
@@ -299,12 +327,7 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 	if n != 1 {
 		return "", fmt.Errorf("checkout %s did not record its completion", row.ID)
 	}
-	var chargePSPID *uuid.UUID
-	if charge != nil && charge.PSPID != uuid.Nil {
-		psp := charge.PSPID
-		chargePSPID = &psp
-	}
-	return outcome, sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionCompleted, &id, chargePSPID, now)
+	return outcome, recordSessionEvent(ctx, q, row, billing.HostEventCheckoutSessionCompleted, completedEventBody, now)
 }
 
 func sessionEvent(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, kind billing.HostEventType, invoice *uuid.UUID, pspID *uuid.UUID, at time.Time) error {
@@ -316,6 +339,10 @@ func sessionEvent(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSe
 	if err != nil {
 		return err
 	}
+	return recordSessionEvent(ctx, q, row, kind, body, at)
+}
+
+func recordSessionEvent(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, kind billing.HostEventType, body []byte, at time.Time) error {
 	return hostevents.Record(ctx, q, hostevents.Fact{
 		MerchantID: row.MerchantID, EventType: string(kind), SubjectType: "checkout_session", SubjectID: row.ID,
 		Amount: row.Total, Currency: row.Currency, OccurredAt: at, Data: body, DedupeKey: string(kind) + ":" + row.ID.String(),
@@ -330,6 +357,10 @@ func buildSessionEventPayload(ctx context.Context, q *gen.Queries, row gen.Billi
 	if err != nil {
 		return hostevents.CheckoutSession{}, err
 	}
+	return buildSessionEventPayloadWithLines(ctx, q, row, lines, invoice, pspID)
+}
+
+func buildSessionEventPayloadWithLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, lines []gen.BillingCheckoutSessionLine, invoice *uuid.UUID, pspID *uuid.UUID) (hostevents.CheckoutSession, error) {
 	productIDs := make([]billing.ProductID, 0, len(lines))
 	for _, line := range lines {
 		pid := billing.ProductID(line.ProductID)
