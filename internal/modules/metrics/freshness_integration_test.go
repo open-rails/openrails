@@ -533,3 +533,162 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 		require.True(t, k.bookThrough[billing.PSPID(pspB)].Equal(dec5), "PSP B must get its own Dec 5 book_as_of")
 	})
 }
+
+func TestFreshnessNonLivePSPDoesNotGateLiveMoney(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	if dsn == "" {
+		t.Skip("OPENRAILS_CRITICAL_DSN is not set")
+	}
+	ctx := t.Context()
+	rawPool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(rawPool.Close)
+
+	schema := "metrics_live_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:20]
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, Logger: logger}))
+	t.Cleanup(func() {
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
+	})
+
+	database, err := db.NewWithPGXPool(logger, rawPool, schema)
+	require.NoError(t, err)
+
+	mid := billing.MerchantID(uuid.New())
+	pspLive := uuid.New()
+	pspTest := uuid.New()
+	prodID := uuid.New()
+	priceID := uuid.New()
+	custLive := uuid.New()
+	custTest := uuid.New()
+	subLive := uuid.New()
+	subTest := uuid.New()
+	itemLive := uuid.New()
+	invID := uuid.New()
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	bookAsOf := time.Date(2026, 12, 5, 20, 34, 33, 0, time.UTC)
+
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "mlive-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+
+	mctx := merchant.WithID(ctx, mid)
+	require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.psps (merchant_id, id, key, rail, environment, account_id)
+			VALUES ($1, $2, 'mobius', 'nmi', 'live', 'acct_live'),
+			       ($1, $3, 'ccbill', 'ccbill', 'test', 'acct_test')`, mid.UUID(), pspLive, pspTest)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, stale_since, read_at, caught_up_at, failing_since, failed_at, failure)
+			VALUES ($1, $2, NULL, $4, $4, NULL, NULL, NULL),
+			       ($1, $3, $5, NULL, NULL, $5, $5, 'not_configured')`, mid.UUID(), pspLive, pspTest, now, bookAsOf)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2), ($1, $3)`, mid.UUID(), custLive, custTest)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, entitlements, tier_rank, archived)
+			VALUES ($1, $2, 'pro', 'Pro', ARRAY['premium'], 0, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.prices (merchant_id, id, product_id, key, public_id, kind, amount, currency, billing_interval_hours, archived, revision, edits)
+			VALUES ($1, $2, $3, 'pro-usd', 'price_pro_usd', 'fixed', 2000, 'USD', 720, false, 1, 0)`, mid.UUID(), priceID, prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.imports (merchant_id, id, kind, status, as_of, imported, updated, skipped, blocked)
+			VALUES ($1, $2, 'book', 'landed', $3, 1, 0, 0, 0)`, mid.UUID(), uuid.New(), bookAsOf)
+		require.NoError(t, err)
+
+		// Current live NMI subscription with MRR and settled payment after bookAsOf.
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
+			merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
+			status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'active', $7, $8, $9, $10)`,
+			mid.UUID(), subLive, custLive, prodID, priceID, pspLive,
+			now.AddDate(0, -3, 0), now.AddDate(0, 0, -2), now.AddDate(0, 0, 28), now)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
+			VALUES ($1, $2, $3, $4, $5, $6, NULL, true)`, mid.UUID(), itemLive, subLive, custLive, prodID, priceID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.mrr_log (
+			merchant_id, subscription_id, subscription_item_id, customer_id, product_id, price_id,
+			change_id, currency, kind, cause, mrr_before, mrr, occurred_at, imported, returned)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', 'level', 'subscribed', 0, 2000, $8, false, false)`,
+			mid.UUID(), subLive, itemLive, custLive, prodID, priceID, uuid.New(), now.AddDate(0, -3, 0))
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.invoices (
+			merchant_id, id, customer_id, psp_id, origin, status, currency, subtotal, total, number,
+			payment_status, collection_method, collection_owner, finalized_at, completed_at)
+			VALUES ($1, $2, $3, $4, 'merchant', 'paid', 'USD', 2000, 2000, 1001, 'succeeded', 'charge_automatically', 'provider', $5, $5)`,
+			mid.UUID(), invID, custLive, pspLive, now.Add(-24*time.Hour))
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.payments (
+			merchant_id, id, customer_id, psp_id, invoice_id, channel, rail, transaction_id, amount, currency, occurred_at)
+			VALUES ($1, $2, $3, $4, $5, 'rail', 'nmi', 'txn_live_1', 2000, 'USD', $6)`,
+			mid.UUID(), uuid.New(), custLive, pspLive, invID, now.Add(-24*time.Hour))
+		require.NoError(t, err)
+
+		// Unconfigured stale non-live CCBill subscription with price_id = NULL and product access.
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
+			merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
+			status, sync_status, started_at, provider_read_at)
+			VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', 'unverified', $6, NULL)`,
+			mid.UUID(), subTest, custTest, prodID, pspTest, bookAsOf.AddDate(0, -1, 0))
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.product_access (
+			merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at, provisional)
+			VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6, false),
+			       ($1, $7, $3, 'grace', $8, $5, $9, $9, false),
+			       ($1, $7, $3, 'grace', $8, $9, NULL, NULL, true)`,
+			mid.UUID(), custLive, prodID, subLive.String(), now.AddDate(0, -3, 0), now.AddDate(0, 0, 28),
+			custTest, subTest.String(), bookAsOf)
+		return err
+	}))
+
+	svc := NewService(database)
+
+	mrrSeriesPlan, verr := ValidateAt(&Query{
+		Measures: []string{"mrr"},
+		By:       []string{"time", "currency"},
+		Grain:    "day",
+		Range:    &QueryRange{Last: "7d"},
+	}, now)
+	require.Nil(t, verr)
+
+	k, err := svc.knownAt(mctx, mrrSeriesPlan)
+	require.NoError(t, err)
+	require.True(t, k.testExcluded[billing.PSPID(pspTest)], "non-live PSP must be marked testExcluded when a live PSP exists")
+	require.False(t, k.testExcluded[billing.PSPID(pspLive)])
+
+	mrrSeriesRes, err := svc.Execute(mctx, mrrSeriesPlan)
+	require.NoError(t, err)
+	require.Nil(t, mrrSeriesRes.KnownThrough, "live MRR series must be current, not dragged back to bookAsOf by stale non-live PSP")
+	require.NotEmpty(t, mrrSeriesRes.Rows)
+	for _, row := range mrrSeriesRes.Rows {
+		require.Equal(t, MoneyCell{Amount: 2000, Scale: 6}, row[2], "every daily MRR bucket through now must remain populated")
+	}
+
+	mrrFigPlan, verr := ValidateAt(&Query{Measures: []string{"mrr"}, Range: &QueryRange{Last: "30d"}}, now)
+	require.Nil(t, verr)
+	mrrFigRes, err := svc.Execute(mctx, mrrFigPlan)
+	require.NoError(t, err)
+	require.Nil(t, mrrFigRes.KnownThrough)
+	require.Len(t, mrrFigRes.Rows, 1)
+	require.Equal(t, MoneyCell{Amount: 2000, Scale: 6}, mrrFigRes.Rows[0][1])
+
+	cashPlan, verr := ValidateAt(&Query{Measures: []string{"cash", "payments"}, Range: &QueryRange{Last: "7d"}}, now)
+	require.Nil(t, verr)
+	cashRes, err := svc.Execute(mctx, cashPlan)
+	require.NoError(t, err)
+	require.Nil(t, cashRes.KnownThrough, "live cash/payments must not be held by stale non-live PSP")
+	require.Len(t, cashRes.Rows, 1)
+	require.Equal(t, MoneyCell{Amount: 2000, Scale: 6}, cashRes.Rows[0][1])
+	require.Equal(t, int64(1), cashRes.Rows[0][2])
+
+	membersPlan, verr := ValidateAt(&Query{
+		Measures: []string{"members"},
+		By:       []string{"time"},
+		Grain:    "day",
+		Range:    &QueryRange{Last: "7d"},
+	}, now)
+	require.Nil(t, verr)
+	membersRes, err := svc.Execute(mctx, membersPlan)
+	require.NoError(t, err)
+	require.NotNil(t, membersRes.KnownThrough, "members counts product_access from non-live PSP and exposes bookAsOf for projected band")
+	require.True(t, membersRes.KnownThrough.Equal(bookAsOf))
+}

@@ -2,7 +2,7 @@
 -- with no stale episode is complete through now; a stale one through its
 -- latest evidence.
 -- name: ListPSPFreshness :many
-SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
+SELECT p.id AS psp_id, p.key, p.rail, p.live, p.superseded_at,
        f.read_at, f.failing_since, f.failed_at, f.failure, f.stale_since, f.notified_at, f.caught_up_at, f.catch_up,
        f.last_webhook_at, f.last_pull_at,
        h.watermark_at AS history_known_from,
