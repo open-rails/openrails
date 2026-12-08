@@ -2790,6 +2790,7 @@ pkg openrails/billing, type EffectiveRateLimits struct, Subscribe EffectiveRateL
 pkg openrails/billing, type EffectiveRateLimits struct, Webhook EffectiveRateLimit `json:"webhook"`
 pkg openrails/billing, type EffectiveSolana struct
 pkg openrails/billing, type EffectiveSolana struct, Crankers []EffectiveSolanaCranker `json:"crankers"`
+pkg openrails/billing, type EffectiveSolana struct, Owners []EffectiveSolanaCranker `json:"owners,omitempty"`
 pkg openrails/billing, type EffectiveSolanaCranker struct
 pkg openrails/billing, type EffectiveSolanaCranker struct, Key string `json:"key,omitempty"`
 pkg openrails/billing, type EffectiveSolanaCranker struct, Mode string `json:"mode"`
@@ -4842,6 +4843,7 @@ pkg openrails/billing, type SnoozeIncidentParams struct
 pkg openrails/billing, type SnoozeIncidentParams struct, Until *time.Time `json:"until"`
 pkg openrails/billing, type SolanaConfig struct
 pkg openrails/billing, type SolanaConfig struct, Crankers []SolanaCrankerConfig `yaml:"crankers"`
+pkg openrails/billing, type SolanaConfig struct, Owners []SolanaCrankerConfig `yaml:"owners"`
 pkg openrails/billing, type SolanaCrankerConfig struct
 pkg openrails/billing, type SolanaCrankerConfig struct, Key string `yaml:"key"`
 pkg openrails/billing, type SolanaCrankerConfig struct, Mode string `yaml:"mode"`
@@ -4853,6 +4855,7 @@ pkg openrails/billing, type SolanaCrankerInput struct, PrivateKey string `json:"
 pkg openrails/billing, type SolanaCrankerInput struct, PublicKey string `json:"public_key,omitempty"`
 pkg openrails/billing, type SolanaPatch struct
 pkg openrails/billing, type SolanaPatch struct, Crankers *[]SolanaCrankerInput `json:"crankers,omitempty"`
+pkg openrails/billing, type SolanaPatch struct, Owners *[]SolanaCrankerInput `json:"owners,omitempty"`
 pkg openrails/billing, type SolanaPaymentConfig struct
 pkg openrails/billing, type SolanaPaymentConfig struct, Chain string `json:"chain"`
 pkg openrails/billing, type SolanaPaymentConfig struct, Network string `json:"network"`

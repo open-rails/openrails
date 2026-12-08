@@ -199,7 +199,11 @@ func (s *PrepareTierChangeService) Prepare(ctx context.Context, in PrepareTierCh
 	// The cranker signs the fiat quote in the same message. Confirmation must
 	// not reconstruct the quote using a later clock or rate.
 	quoted := []byte(fmt.Sprintf("%s%s:%d", tierChangeQuotePrefix, moneyutil.NormalizeCurrency(in.Currency), in.FirstChargeMicros))
-	signer, err := s.submitter.Signer(ctx, merchant)
+	planPullers, err := readPlanPullers(ctx, s.rpc, newPlanPDA, merchant)
+	if err != nil {
+		return nil, err
+	}
+	signer, caller, err := s.submitter.Puller(ctx, merchant, planPullers)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +212,7 @@ func (s *PrepareTierChangeService) Prepare(ctx context.Context, in PrepareTierCh
 		// Downgrade: cancel old + subscribe new, no immediate charge; the
 		// cranker defers the first pull to the old period end. Nothing else in
 		// it needs the cranker, so the quote memo names it as a signer.
-		quote := solanago.NewInstruction(solanago.MemoProgramID, solanago.AccountMetaSlice{solanago.NewAccountMeta(merchant, false, true)}, quoted)
+		quote := solanago.NewInstruction(solanago.MemoProgramID, solanago.AccountMetaSlice{solanago.NewAccountMeta(caller, false, true)}, quoted)
 		ixs, err := withReference([]solanago.Instruction{cancelOld, subscribeNew, quote}, subscriber, in.Reference)
 		if err != nil {
 			return nil, err
@@ -246,7 +250,7 @@ func (s *PrepareTierChangeService) Prepare(ctx context.Context, in PrepareTierCh
 		SubscriptionAuthority: saPDA,
 		DelegatorATA:          delegatorATA,
 		ReceiverATA:           receiverATA,
-		Caller:                merchant,
+		Caller:                caller,
 		Mint:                  mint,
 		TokenProgram:          solanago.TokenProgramID,
 		EventAuthority:        eventAuth,

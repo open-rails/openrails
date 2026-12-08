@@ -300,7 +300,8 @@ The server emails customer notices direct, and account email, through `helpers/m
 | `vault.auth_mount` | where the auth method is mounted, without `auth/`; default its name |
 | `card_vault.tenant_id` | the operator's hosted card vault, which a PSP stores its cards in with `card_vault: platform`: its Basis Theory tenant |
 | `card_vault.kv_mount` | where its credential document lives (`platform_vault/<tenant_id>`); default `vault.kv_mount`. Setting only this keeps merchant configuration in files |
-| `solana.crankers` | the deployment's Solana crankers, in order: `{mode: vault_transit, key}` (the key never leaves Transit) or `{mode: local_keypair, private_key}`. The first publishes new plans; each pulls the plans its key owns, known by the public key it holds now; none turns Solana rebilling off. A plan's owner is fixed when it is published: a plan whose owner no listed cranker holds (a removed cranker, a rotated Transit key) is never signed for, and its pulls wait on its `solana.cranker` incident until one does. `SOLANA_CRANKERS` takes the list as JSON |
+| `solana.owners` | the deployment's Solana plan authority keys, in order: `{mode: vault_transit, key}` (recommended: the key never leaves Vault Transit) or `{mode: local_keypair, private_key}`. The first owns newly published plans (`create_plan`), and each listed owner may sign `update_plan` to rotate `Pullers[4]` on plans it owns. Keeping `solana.owners` separate from `solana.crankers` lets hot puller keys rotate without losing existing subscriptions; when omitted, the first listed entry in `solana.crankers` acts as the plan owner. `SOLANA_OWNERS` takes the list as JSON |
+| `solana.crankers` | the deployment's hot Solana puller keys, in order (up to four non-owner keys): `{mode: vault_transit, key}` or `{mode: local_keypair, private_key}`. Populated into `pullers[0..3]` at `create_plan` and updated across active plans via `openrails solana sync-pullers` (`update_plan`). The first authorized puller (or the plan's `owner` for legacy plans with empty `pullers`) signs `transfer_subscription` pulls. Empty (with no `solana.owners`) turns Solana rebilling off; a plan with no held owner or whitelisted puller waits on its `hold.solana_plan_owner` incident until one is held. `SOLANA_CRANKERS` takes the list as JSON |
 | `hyperswitch.api_base_url`, `hyperswitch.sdk_url` | a deployment's HyperSwitch custodian endpoints; http only on a loopback IP literal, a fixture refused beside a live PSP |
 
 **Abuse limits**
@@ -357,7 +358,7 @@ mounted file or the environment, named like its key's variable.
 | ClickHouse | `CLICKHOUSE_URL` |
 | SMTP | `EMAIL_SMTP_PASSWORD` |
 | Vault | `VAULT_TOKEN`, or `VAULT_SECRET_ID` re-read from `vault.secrets_path` |
-| Solana local keypairs | `SOLANA_CRANKERS` |
+| Solana local keypairs | `SOLANA_OWNERS`, `SOLANA_CRANKERS` |
 | AuthKit's signing key and TOTP key | `keys.json` and `totp.key` under `auth.keys.path` |
 | PSP and custodian credentials | Vault, or the merchant manifest mounted from a secret |
 
@@ -377,7 +378,7 @@ openssl rand -base64 32 > totp.key
 |---|---|
 | merchant configuration, credentials included | `vault.kv_mount` (KV v2) |
 | the operator's platform card vault credentials | `card_vault.kv_mount`, default `vault.kv_mount` |
-| Solana `vault_transit` crankers: Vault signs, the key never leaves | `vault.transit_mount`, default `transit` |
+| Solana `vault_transit` owners and crankers: Vault signs, the key never leaves | `vault.transit_mount`, default `transit` |
 
 **Document paths**, one JSON document per object under the merchant's id
 (`openrails merchants get <name>` prints it; a rename never moves it):
@@ -1042,6 +1043,20 @@ typing back its id, row count and confirmation phrase (`--inventory`,
 `--expect-rows`, `--confirm`) with its destructive actions armed deletes the merchant's rows
 permanently and queues its Vault cleanup. No deletion revokes cards at the PSP.
 
+## Solana recurring plans and cranker rotation
+
+Solana recurring billing uses the official Solana Foundation Subscriptions Delegation Program (`De1egAFMkMWZSN5rYXRj9CAdheBamobVNubTsi9avR44`).
+
+> **Immutable plan `owner` and `destinations` (treasury) limitation:** On `De1egAFMkMWZSN5rYXRj9CAdheBamobVNubTsi9avR44`, both the plan `owner` (part of the PDA seeds `["plan", owner, planId]`) and `destinations` (the merchant's treasury addresses) are permanently locked once a `Plan` PDA is created. Neither can be changed by `update_plan`. Changing a merchant's Solana `treasury` only affects newly published plans; existing subscribers continue paying into the original treasury frozen on their `Plan` PDA until they subscribe to a new price/plan. Keep a durable, non-exportable Vault Transit key as `solana.owners[0]` and never destroy or rotate a Vault Transit key version that owns live plans.
+
+**Separating the plan `owner` from disposable hot pullers (`pullers[4]`).** The on-chain `update_plan` instruction lets the plan `owner` update up to four whitelisted puller keys (`pullers[0..3]`) without touching existing subscribers. Configure a durable authority key under `solana.owners` (typically pinned in `config.yaml` to a Vault Transit key) and disposable hot puller keys under `solana.crankers` (mutable in Vault deployment configuration or `config.yaml`). New plans are published by `solana.owners[0]` with `solana.crankers` populated into `pullers[0..3]`, and day-to-day `transfer_subscription` pulls are signed by the hot puller key. Legacy plans created before `pullers` was populated continue working without interruption because the plan `owner` is always authorized to pull on-chain and can sign `update_plan` to adopt a new hot puller.
+
+**Zero-downtime cranker rotation runbook:**
+
+1. Generate or add the new hot cranker key to `solana.crankers` (for example ahead of the retiring key in Vault deployment configuration or `config.yaml`) and fund it with SOL for transaction fees.
+2. Run `openrails solana sync-pullers --dry-run` to preview the `pullers` updates, then `openrails solana sync-pullers` to submit `update_plan` (signed by the plan `owner`) across every active plan so both the new and old pullers are whitelisted. Pulls immediately begin signing with the new cranker.
+3. Remove the retiring key from `solana.crankers` and run `openrails solana sync-pullers` again to remove it from on-chain `pullers`. The retired key is immediately refused on-chain (`Unauthorized`) while existing subscriptions continue renewing seamlessly on the new cranker.
+
 ## Commands
 
 The image is the CLI. Every command takes `--config`/`-c` (default
@@ -1066,6 +1081,7 @@ the merchant the token is bound to.
 | `openrails apply-merchant-config --merchant NAME --file PATH` | apply configuration metadata by revision (Vault only) |
 | `openrails deployment-config` (`deployment-config get`, `deployment-config export [--clean]`, `deployment-config history [--limit N]`) | inspect the effective Vault-backed deployment runtime configuration, locks, redacted YAML export and revision history (remote: `--server-url`, `--token-file`) |
 | `openrails catalog apply FILE --merchant NAME` | make the catalog the file: what it declares, whole, and what it drops archived; startup never does |
+| `openrails solana sync-pullers [--merchant NAME] [--dry-run]` | reconcile on-chain Solana Plan `pullers` whitelists via `update_plan` (signed by the plan `owner`) to match `solana.crankers` without disrupting existing subscriptions |
 | `openrails billing export`, `openrails billing import`, `openrails billing prepare-target` | move one merchant's billing ([backup and restore](#backup-and-restore)) |
 | `openrails merchants list`, `merchants get`, `merchants create`, `merchants rename`, `merchants delete`, `merchants restore` | the merchant directory; delete is soft, a renamed merchant answers only at its new name |
 | `openrails merchant controls`, `merchant writes`, `merchant destructive` | a merchant's controls ([merchant controls](#merchant-controls)) |

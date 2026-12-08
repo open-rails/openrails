@@ -44,6 +44,29 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.rail = 'solana' AND s.co
   AND s.status <> 'ended' AND s.deleted_at IS NULL AND s.rail_subscription_id IS NOT NULL
 GROUP BY s.psp_id, b.configuration ->> 'merchant_address';
 
+-- name: ListActiveSolanaPlans :many
+-- Every Solana plan PDA belonging to the merchant that is either sellable
+-- (non-archived price) or still backs a non-ended subscription.
+SELECT DISTINCT b.psp_id, b.plan_pda::text AS plan_pda, COALESCE(b.configuration ->> 'merchant_address', '')::text AS owner
+FROM billing.price_psp_bindings b
+JOIN billing.prices p ON p.merchant_id = b.merchant_id AND p.id = b.price_id
+WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND b.rail = 'solana'
+  AND b.plan_pda IS NOT NULL
+  AND (
+    (NOT p.archived AND p.deleted_at IS NULL)
+    OR EXISTS (
+      SELECT 1 FROM billing.subscriptions s
+      WHERE s.merchant_id = b.merchant_id
+        AND s.price_id = b.price_id
+        AND s.psp_id = b.psp_id
+        AND s.rail = 'solana'
+        AND s.status <> 'ended'
+        AND s.deleted_at IS NULL
+    )
+  )
+ORDER BY b.psp_id, b.plan_pda::text;
+
 -- name: ListSolanaSubscriptionRefs :many
 -- Every Solana subscription the merchant holds: its program account, wallet
 -- and plan.

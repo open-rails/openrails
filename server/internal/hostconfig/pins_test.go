@@ -76,6 +76,7 @@ captcha:
 		config.LockKeyRateLimitsPayment,
 		config.LockKeyRateLimitsSubscribe,
 		config.LockKeyRateLimitsWebhook,
+		config.LockKeySolanaOwners,
 		config.LockKeySolanaCrankers,
 	} {
 		if _, exists := loaded.Pinned[unlocked]; exists {
@@ -106,6 +107,9 @@ solana: {}
 	}
 	if _, pinned := loaded.Pinned[config.LockKeyCardVault]; pinned {
 		t.Fatalf("unknown env var CARD_VAULT_FOO must not pin card_vault, got %+v", loaded.Pinned)
+	}
+	if _, pinned := loaded.Pinned[config.LockKeySolanaOwners]; pinned {
+		t.Fatalf("bare solana: {} must not pin solana.owners, got %+v", loaded.Pinned)
 	}
 	if _, pinned := loaded.Pinned[config.LockKeySolanaCrankers]; pinned {
 		t.Fatalf("bare solana: {} must not pin solana.crankers, got %+v", loaded.Pinned)

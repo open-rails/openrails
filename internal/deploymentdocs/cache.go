@@ -402,6 +402,21 @@ func Merge(base billing.Config, pins map[string]config.LockSource, doc Document)
 			}
 		}
 	}
+	if doc.Solana != nil && doc.Solana.Owners != nil {
+		if _, locked := pins[config.LockKeySolanaOwners]; locked {
+			shadowed[config.LockKeySolanaOwners] = true
+		} else {
+			owners := make([]billing.SolanaCrankerConfig, 0, len(doc.Solana.Owners))
+			for _, k := range doc.Solana.Owners {
+				owners = append(owners, billing.SolanaCrankerConfig{
+					Mode:       strings.TrimSpace(k.Mode),
+					Key:        strings.TrimSpace(k.Key),
+					PrivateKey: strings.TrimSpace(k.PrivateKey),
+				})
+			}
+			eff.Solana.Owners = owners
+		}
+	}
 	if doc.Solana != nil && doc.Solana.Crankers != nil {
 		if _, locked := pins[config.LockKeySolanaCrankers]; locked {
 			shadowed[config.LockKeySolanaCrankers] = true
@@ -455,30 +470,38 @@ func (c *Cache) snapshotState(ctx context.Context) billing.DeploymentConfigurati
 		auditCopy = &a
 	}
 
-	crankers := make([]billing.EffectiveSolanaCranker, 0, len(eff.Solana.Crankers))
-	for _, k := range eff.Solana.Crankers {
-		entry := billing.EffectiveSolanaCranker{
-			Mode: strings.TrimSpace(k.Mode),
-		}
-		switch entry.Mode {
-		case config.CrankerVaultTransit:
-			entry.Key = strings.TrimSpace(k.Key)
-			if transit != nil && entry.Key != "" {
-				if rawPub, err := transit.PublicKey(ctx, entry.Key); err == nil && len(rawPub) == 32 {
-					entry.PublicKey = solanago.PublicKeyFromBytes(rawPub).String()
+	toEffective := func(list []billing.SolanaCrankerConfig) []billing.EffectiveSolanaCranker {
+		out := make([]billing.EffectiveSolanaCranker, 0, len(list))
+		for _, k := range list {
+			entry := billing.EffectiveSolanaCranker{
+				Mode: strings.TrimSpace(k.Mode),
+			}
+			switch entry.Mode {
+			case config.CrankerVaultTransit:
+				entry.Key = strings.TrimSpace(k.Key)
+				if transit != nil && entry.Key != "" {
+					if rawPub, err := transit.PublicKey(ctx, entry.Key); err == nil && len(rawPub) == 32 {
+						entry.PublicKey = solanago.PublicKeyFromBytes(rawPub).String()
+					}
+				}
+			case config.CrankerLocalKeypair:
+				entry.PrivateKeySet = strings.TrimSpace(k.PrivateKey) != ""
+				if pk, err := solanago.PrivateKeyFromBase58(strings.TrimSpace(k.PrivateKey)); err == nil {
+					entry.PublicKey = pk.PublicKey().String()
 				}
 			}
-		case config.CrankerLocalKeypair:
-			entry.PrivateKeySet = strings.TrimSpace(k.PrivateKey) != ""
-			if pk, err := solanago.PrivateKeyFromBase58(strings.TrimSpace(k.PrivateKey)); err == nil {
-				entry.PublicKey = pk.PublicKey().String()
-			}
+			out = append(out, entry)
 		}
-		crankers = append(crankers, entry)
+		return out
 	}
+	var owners []billing.EffectiveSolanaCranker
+	if len(eff.Solana.Owners) > 0 {
+		owners = toEffective(eff.Solana.Owners)
+	}
+	crankers := toEffective(eff.Solana.Crankers)
 
 	transitAvail := transit != nil && transit.Available(ctx)
-	solanaArmed := len(eff.Solana.Crankers) > 0
+	solanaArmed := len(eff.Solana.Owners) > 0 || len(eff.Solana.Crankers) > 0
 	if solanaArmedFn != nil {
 		solanaArmed = solanaArmedFn()
 	}
@@ -511,6 +534,7 @@ func (c *Cache) snapshotState(ctx context.Context) billing.DeploymentConfigurati
 				SDKURL:     strings.TrimSpace(eff.HyperSwitch.SDKURL),
 			},
 			Solana: billing.EffectiveSolana{
+				Owners:   owners,
 				Crankers: crankers,
 			},
 			SolanaRebillingArmed:  solanaArmed,
@@ -652,7 +676,7 @@ func (c *Cache) GenerateSolanaCranker(ctx context.Context, params billing.Genera
 	}
 
 	existingCrankers := current.Envelope.Config.Solana
-	if existingCrankers == nil && len(c.base.Solana.Crankers) > 0 {
+	if (existingCrankers == nil || existingCrankers.Crankers == nil) && len(c.base.Solana.Crankers) > 0 {
 		inherited := make([]SolanaCrankerDoc, 0, len(c.base.Solana.Crankers))
 		for _, k := range c.base.Solana.Crankers {
 			inherited = append(inherited, SolanaCrankerDoc{
@@ -661,7 +685,13 @@ func (c *Cache) GenerateSolanaCranker(ctx context.Context, params billing.Genera
 				PrivateKey: strings.TrimSpace(k.PrivateKey),
 			})
 		}
-		existingCrankers = &SolanaDoc{Crankers: inherited}
+		if existingCrankers == nil {
+			existingCrankers = &SolanaDoc{Crankers: inherited}
+		} else {
+			cloned := *existingCrankers
+			cloned.Crankers = inherited
+			existingCrankers = &cloned
+		}
 	}
 
 	var newCranker SolanaCrankerDoc
@@ -708,10 +738,13 @@ func (c *Cache) GenerateSolanaCranker(ctx context.Context, params billing.Genera
 
 	nextDoc := current.Envelope.Config.Clone()
 	if nextDoc.Solana == nil {
-		if existingCrankers != nil {
-			nextDoc.Solana = &SolanaDoc{Crankers: slices.Clone(existingCrankers.Crankers)}
+		nextDoc.Solana = &SolanaDoc{}
+	}
+	if nextDoc.Solana.Crankers == nil {
+		if existingCrankers != nil && existingCrankers.Crankers != nil {
+			nextDoc.Solana.Crankers = slices.Clone(existingCrankers.Crankers)
 		} else {
-			nextDoc.Solana = &SolanaDoc{Crankers: []SolanaCrankerDoc{}}
+			nextDoc.Solana.Crankers = []SolanaCrankerDoc{}
 		}
 	}
 	nextDoc.Solana.Crankers = append(nextDoc.Solana.Crankers, newCranker)
@@ -794,6 +827,9 @@ func (c *Cache) checkLocked(params billing.UpdateDeploymentConfigurationParams) 
 	}
 	if params.HyperSwitch != nil {
 		check(config.LockKeyHyperSwitch)
+	}
+	if params.Solana != nil && params.Solana.Owners != nil {
+		check(config.LockKeySolanaOwners)
 	}
 	if params.Solana != nil && params.Solana.Crankers != nil {
 		check(config.LockKeySolanaCrankers)
@@ -879,10 +915,10 @@ func (c *Cache) mergePatch(cur Document, params billing.UpdateDeploymentConfigur
 		next.HyperSwitch = &hsDoc
 	}
 
-	if params.Solana != nil && params.Solana.Crankers != nil {
+	if params.Solana != nil && (params.Solana.Owners != nil || params.Solana.Crankers != nil) {
 		existingByPub := map[string]string{}
-		if cur.Solana != nil {
-			for _, k := range cur.Solana.Crankers {
+		collectLocal := func(docs []SolanaCrankerDoc) {
+			for _, k := range docs {
 				if strings.TrimSpace(k.Mode) == config.CrankerLocalKeypair {
 					if pk, err := solanago.PrivateKeyFromBase58(strings.TrimSpace(k.PrivateKey)); err == nil {
 						existingByPub[pk.PublicKey().String()] = strings.TrimSpace(k.PrivateKey)
@@ -890,56 +926,84 @@ func (c *Cache) mergePatch(cur Document, params billing.UpdateDeploymentConfigur
 				}
 			}
 		}
-		for _, k := range c.base.Solana.Crankers {
-			if strings.TrimSpace(k.Mode) == config.CrankerLocalKeypair {
-				if pk, err := solanago.PrivateKeyFromBase58(strings.TrimSpace(k.PrivateKey)); err == nil {
-					if _, exists := existingByPub[pk.PublicKey().String()]; !exists {
-						existingByPub[pk.PublicKey().String()] = strings.TrimSpace(k.PrivateKey)
+		collectBase := func(cfgs []billing.SolanaCrankerConfig) {
+			for _, k := range cfgs {
+				if strings.TrimSpace(k.Mode) == config.CrankerLocalKeypair {
+					if pk, err := solanago.PrivateKeyFromBase58(strings.TrimSpace(k.PrivateKey)); err == nil {
+						if _, exists := existingByPub[pk.PublicKey().String()]; !exists {
+							existingByPub[pk.PublicKey().String()] = strings.TrimSpace(k.PrivateKey)
+						}
 					}
 				}
 			}
+		}
+		if cur.Solana != nil {
+			collectLocal(cur.Solana.Owners)
+			collectLocal(cur.Solana.Crankers)
+		}
+		collectBase(c.base.Solana.Owners)
+		collectBase(c.base.Solana.Crankers)
+
+		resolveList := func(prefix string, inputs []billing.SolanaCrankerInput) ([]SolanaCrankerDoc, error) {
+			list := make([]SolanaCrankerDoc, 0, len(inputs))
+			for i, in := range inputs {
+				mode := strings.TrimSpace(in.Mode)
+				switch mode {
+				case config.CrankerVaultTransit:
+					list = append(list, SolanaCrankerDoc{
+						Mode: mode,
+						Key:  strings.TrimSpace(in.Key),
+					})
+				case config.CrankerLocalKeypair:
+					priv := strings.TrimSpace(in.PrivateKey)
+					if priv == "" {
+						pub := strings.TrimSpace(in.PublicKey)
+						if pub == "" {
+							return nil, &ValidationError{
+								Param:   fmt.Sprintf("%s[%d]", prefix, i),
+								Message: "local_keypair requires private_key or an existing public_key",
+							}
+						}
+						storedPriv, ok := existingByPub[pub]
+						if !ok {
+							return nil, &ValidationError{
+								Param:   fmt.Sprintf("%s[%d].public_key", prefix, i),
+								Message: fmt.Sprintf("unknown local_keypair public_key %q; provide private_key", pub),
+							}
+						}
+						priv = storedPriv
+					}
+					list = append(list, SolanaCrankerDoc{
+						Mode:       mode,
+						PrivateKey: priv,
+					})
+				default:
+					return nil, &ValidationError{
+						Param:   fmt.Sprintf("%s[%d].mode", prefix, i),
+						Message: fmt.Sprintf("mode must be %s or %s", config.CrankerVaultTransit, config.CrankerLocalKeypair),
+					}
+				}
+			}
+			return list, nil
 		}
 
-		list := make([]SolanaCrankerDoc, 0, len(*params.Solana.Crankers))
-		for i, in := range *params.Solana.Crankers {
-			mode := strings.TrimSpace(in.Mode)
-			switch mode {
-			case config.CrankerVaultTransit:
-				list = append(list, SolanaCrankerDoc{
-					Mode: mode,
-					Key:  strings.TrimSpace(in.Key),
-				})
-			case config.CrankerLocalKeypair:
-				priv := strings.TrimSpace(in.PrivateKey)
-				if priv == "" {
-					pub := strings.TrimSpace(in.PublicKey)
-					if pub == "" {
-						return Document{}, &ValidationError{
-							Param:   fmt.Sprintf("solana.crankers[%d]", i),
-							Message: "local_keypair requires private_key or an existing public_key",
-						}
-					}
-					storedPriv, ok := existingByPub[pub]
-					if !ok {
-						return Document{}, &ValidationError{
-							Param:   fmt.Sprintf("solana.crankers[%d].public_key", i),
-							Message: fmt.Sprintf("unknown local_keypair public_key %q; provide private_key", pub),
-						}
-					}
-					priv = storedPriv
-				}
-				list = append(list, SolanaCrankerDoc{
-					Mode:       mode,
-					PrivateKey: priv,
-				})
-			default:
-				return Document{}, &ValidationError{
-					Param:   fmt.Sprintf("solana.crankers[%d].mode", i),
-					Message: fmt.Sprintf("mode must be %s or %s", config.CrankerVaultTransit, config.CrankerLocalKeypair),
-				}
-			}
+		if next.Solana == nil {
+			next.Solana = &SolanaDoc{}
 		}
-		next.Solana = &SolanaDoc{Crankers: list}
+		if params.Solana.Owners != nil {
+			list, err := resolveList("solana.owners", *params.Solana.Owners)
+			if err != nil {
+				return Document{}, err
+			}
+			next.Solana.Owners = list
+		}
+		if params.Solana.Crankers != nil {
+			list, err := resolveList("solana.crankers", *params.Solana.Crankers)
+			if err != nil {
+				return Document{}, err
+			}
+			next.Solana.Crankers = list
+		}
 	}
 
 	return next, nil
@@ -978,6 +1042,9 @@ func cloneBillingConfig(in billing.Config) billing.Config {
 	if in.RateLimits.Webhook != nil {
 		v := *in.RateLimits.Webhook
 		out.RateLimits.Webhook = &v
+	}
+	if in.Solana.Owners != nil {
+		out.Solana.Owners = slices.Clone(in.Solana.Owners)
 	}
 	if in.Solana.Crankers != nil {
 		out.Solana.Crankers = slices.Clone(in.Solana.Crankers)

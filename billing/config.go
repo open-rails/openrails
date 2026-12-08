@@ -204,10 +204,20 @@ type HyperSwitchConfig struct {
 
 // SolanaConfig is the deployment's Solana configuration.
 type SolanaConfig struct {
-	// Crankers sign Solana rebilling, in order: the first publishes new plans,
-	// and each pulls the renewals of the plans it owns, whose owner is fixed
-	// on-chain. A plan no listed cranker owns cannot be pulled. Empty turns
-	// Solana rebilling off; one-time payments still work.
+	// Owners are the deployment's Solana plan authority keys, in order: the
+	// first owns newly published plans (signs create_plan) and each listed
+	// owner may sign update_plan for plans it owns (rotating Pullers[4]). Keep
+	// Owners separate from Crankers (for example, a Vault Transit key) so hot
+	// cranker keys can rotate via update_plan without losing existing
+	// subscriptions. When empty, the first listed Cranker acts as the plan
+	// owner.
+	Owners []SolanaCrankerConfig `yaml:"owners"`
+	// Crankers are the deployment's hot Solana puller keys, in order: up to
+	// four are whitelisted in each plan's Pullers[4] slot at create_plan and
+	// updated via update_plan. The first authorized cranker (or the plan's
+	// owner when Pullers is empty) signs transfer_subscription pulls. Empty
+	// (with no Owners) turns Solana rebilling off; one-time payments still
+	// work.
 	Crankers []SolanaCrankerConfig `yaml:"crankers"`
 }
 

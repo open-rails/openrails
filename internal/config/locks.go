@@ -29,6 +29,7 @@ const (
 	LockKeyCaptcha             = "captcha"
 	LockKeyCardVault           = "card_vault"
 	LockKeyHyperSwitch         = "hyperswitch"
+	LockKeySolanaOwners        = "solana.owners"
 	LockKeySolanaCrankers      = "solana.crankers"
 )
 
@@ -43,6 +44,7 @@ var AllRuntimeLockKeys = []string{
 	LockKeyRateLimitsSubscribe,
 	LockKeyRateLimitsWebhook,
 	LockKeySolanaCrankers,
+	LockKeySolanaOwners,
 }
 
 // LockPrecedence returns the relative precedence of a lock source:
@@ -99,6 +101,8 @@ func CanonicalLockKey(rawKey string) (string, bool) {
 		return LockKeyCardVault, true
 	case key == LockKeyHyperSwitch || strings.HasPrefix(key, LockKeyHyperSwitch+"."):
 		return LockKeyHyperSwitch, true
+	case key == LockKeySolanaOwners || strings.HasPrefix(key, LockKeySolanaOwners+"."):
+		return LockKeySolanaOwners, true
 	case key == LockKeySolanaCrankers || strings.HasPrefix(key, LockKeySolanaCrankers+"."):
 		return LockKeySolanaCrankers, true
 	default:

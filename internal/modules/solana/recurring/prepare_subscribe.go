@@ -126,14 +126,23 @@ type PrepareSubscribeResult struct {
 	Mint            string
 }
 
-// Holds refuses a plan owner no listed cranker holds: its plan cannot be
-// pulled, so it is not sold.
-func (s *PrepareSubscribeService) Holds(ctx context.Context, owner string) error {
+// Holds refuses a plan for which no listed cranker holds either a whitelisted
+// Pullers[4] key or the plan owner's key: its plan cannot be pulled, so it is
+// not sold.
+func (s *PrepareSubscribeService) Holds(ctx context.Context, owner string, planID uint64) error {
 	key, err := parseKey("plan owner", owner)
 	if err != nil {
 		return err
 	}
-	_, err = s.submitter.Signer(ctx, key)
+	var pullers [4]solanago.PublicKey
+	if s.rpc != nil {
+		if planPDA, _, derr := subscriptions.DerivePlanPDA(key, planID); derr == nil {
+			if pullers, err = readPlanPullers(ctx, s.rpc, planPDA, key); err != nil {
+				return err
+			}
+		}
+	}
+	_, _, err = s.submitter.Puller(ctx, key, pullers)
 	return err
 }
 
@@ -165,10 +174,6 @@ func (s *PrepareSubscribeService) Prepare(ctx context.Context, in PrepareSubscri
 	if err != nil {
 		return nil, err
 	}
-	signer, err := s.submitter.Signer(ctx, merchant)
-	if err != nil {
-		return nil, err
-	}
 	treasury, err := parseKey("treasury", in.Treasury)
 	if err != nil {
 		return nil, err
@@ -178,6 +183,7 @@ func (s *PrepareSubscribeService) Prepare(ctx context.Context, in PrepareSubscri
 	if err != nil {
 		return nil, err
 	}
+	var planPullers [4]solanago.PublicKey
 	if data, err := s.rpc.GetAccountData(ctx, planPDA); err != nil {
 		return nil, fmt.Errorf("recurring: read plan %s: %w", planPDA, err)
 	} else if len(data) > 0 {
@@ -188,6 +194,13 @@ func (s *PrepareSubscribeService) Prepare(ctx context.Context, in PrepareSubscri
 		if err := planPaysInto(planPDA, plan.Destinations, treasury); err != nil {
 			return nil, err
 		}
+		if plan.Owner.Equals(merchant) {
+			planPullers = plan.Pullers
+		}
+	}
+	signer, caller, err := s.submitter.Puller(ctx, merchant, planPullers)
+	if err != nil {
+		return nil, err
 	}
 	subPDA, _, err := subscriptions.DeriveSubscriptionPDA(planPDA, subscriber)
 	if err != nil {
@@ -276,7 +289,7 @@ func (s *PrepareSubscribeService) Prepare(ctx context.Context, in PrepareSubscri
 		SubscriptionAuthority: saPDA,
 		DelegatorATA:          subscriberATA,
 		ReceiverATA:           receiverATA,
-		Caller:                merchant,
+		Caller:                caller,
 		Mint:                  mint,
 		TokenProgram:          solanago.TokenProgramID,
 		EventAuthority:        eventAuth,

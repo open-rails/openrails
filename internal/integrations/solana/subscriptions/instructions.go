@@ -64,6 +64,68 @@ func encodeCreatePlan(p CreatePlanParams) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// UpdatePlanParams are the inputs for update_plan (discriminator 8). Only the
+// plan's immutable owner may sign it. The Expected* fields must match the live
+// on-chain PlanAccount (a mismatch is rejected with StalePlanApproval, 522).
+type UpdatePlanParams struct {
+	Owner          solanago.PublicKey // signer; plan owner
+	PlanPDA        solanago.PublicKey // writable; plan PDA being updated
+	EventAuthority solanago.PublicKey // derive via DeriveEventAuthority()
+
+	Status      uint8                 // PlanStatusSunset (0) or PlanStatusActive (1)
+	EndTs       int64                 // 0 = perpetual (active only); finite end_ts can only be shortened
+	Pullers     [4]solanago.PublicKey // updated whitelisted callers (zero pubkey = unused slot)
+	MetadataURI string                // <= 128 bytes
+
+	ExpectedCreatedAt   int64                 // live PlanAccount.CreatedAt
+	ExpectedEndTs       int64                 // live PlanAccount.EndTs
+	ExpectedPullers     [4]solanago.PublicKey // live PlanAccount.Pullers
+	ExpectedMetadataURI string                // live PlanAccount.MetadataURI (<= 128 bytes)
+}
+
+// BuildUpdatePlan builds the update_plan instruction. Accounts (IDL order):
+// owner(s), planPda(w), eventAuthority, selfProgram.
+func BuildUpdatePlan(p UpdatePlanParams) (solanago.Instruction, error) {
+	data, err := encodeUpdatePlan(p)
+	if err != nil {
+		return nil, err
+	}
+	accounts := solanago.AccountMetaSlice{
+		solanago.NewAccountMeta(p.Owner, false, true),
+		solanago.NewAccountMeta(p.PlanPDA, true, false),
+		solanago.NewAccountMeta(p.EventAuthority, false, false),
+		solanago.NewAccountMeta(ProgramID, false, false),
+	}
+	return solanago.NewInstruction(ProgramID, accounts, data), nil
+}
+
+func encodeUpdatePlan(p UpdatePlanParams) ([]byte, error) {
+	uri, err := writeFixedString(p.MetadataURI, metadataURILen)
+	if err != nil {
+		return nil, err
+	}
+	expectedURI, err := writeFixedString(p.ExpectedMetadataURI, metadataURILen)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	buf.Grow(UpdatePlanDataSize)
+	buf.WriteByte(discUpdatePlan)
+	buf.WriteByte(p.Status)
+	buf.Write(i64le(p.EndTs))
+	for _, puller := range p.Pullers {
+		buf.Write(puller.Bytes())
+	}
+	buf.Write(uri)
+	buf.Write(i64le(p.ExpectedCreatedAt))
+	buf.Write(i64le(p.ExpectedEndTs))
+	for _, puller := range p.ExpectedPullers {
+		buf.Write(puller.Bytes())
+	}
+	buf.Write(expectedURI)
+	return buf.Bytes(), nil
+}
+
 // InitSubscriptionAuthorityParams are inputs for initialize_subscription_authority (0).
 type InitSubscriptionAuthorityParams struct {
 	Owner                 solanago.PublicKey // signer + writable

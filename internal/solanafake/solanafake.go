@@ -51,9 +51,22 @@ func (e *programError) Error() string { return e.msg }
 
 // Custom codes the fake answers with; any other refusal is Custom 1.
 const (
-	codeTokenOwnerMismatch   = 4
-	codeSubscriptionCanceled = 508
-	codePeriodAlreadyPaid    = 400
+	codeTokenOwnerMismatch       = 4
+	codeNotSigner                = 100
+	codeUnauthorized             = 130
+	codeAccountNotWritable       = 131
+	codePeriodAlreadyPaid        = 400
+	codePlanExpired              = 501
+	codeNotPlanOwner             = 504
+	codeUnauthorizedDestination  = 506
+	codeSubscriptionCanceled     = 508
+	codeInvalidPlanStatus        = 512
+	codePlanImmutableAfterSunset = 513
+	codeSunsetRequiresEndTs      = 514
+	codePlanEndTsCannotExtend    = 520
+	codeStalePlanApproval        = 522
+	codeInvalidEventAuthority    = 600
+	codeInvalidSelfProgram       = 604
 )
 
 type Node struct {
@@ -582,6 +595,9 @@ func (n *Node) apply(tx *solanago.Transaction, inst solanago.CompiledInstruction
 		}
 		return "", "", errors.New("revoke refused: not the account's owner")
 	case program.Equals(subscriptions.ProgramID) && len(data) >= 9 && data[0] == 10 && len(accounts) >= 6: // transfer_subscription
+		if !accounts[5].IsSigner {
+			return "", "", &programError{codeNotSigner, "transfer_subscription refused: caller is not a signer"}
+		}
 		if err := n.mayPull(accounts[1].PublicKey, accounts[5].PublicKey, accounts[4].PublicKey); err != nil {
 			return "", "", err
 		}
@@ -605,6 +621,8 @@ func (n *Node) apply(tx *solanago.Transaction, inst solanago.CompiledInstruction
 	case program.Equals(subscriptions.ProgramID) && len(data) == createPlanDataSize && data[0] == 7 && len(accounts) >= 3: // create_plan
 		address, err := n.createPlan(accounts, data, blockTime)
 		return address, "", err
+	case program.Equals(subscriptions.ProgramID) && len(data) == subscriptions.UpdatePlanDataSize && data[0] == 8 && len(accounts) >= 4: // update_plan
+		return "", "", n.updatePlan(accounts, data, blockTime)
 	case program.Equals(subscriptions.AssociatedTokenProgramID) && len(data) == 1 && data[0] == 1 && len(accounts) >= 4: // CreateIdempotent
 		ata := accounts[1].PublicKey.String()
 		if n.tokens[ata] != nil {
@@ -617,8 +635,9 @@ func (n *Node) apply(tx *solanago.Transaction, inst solanago.CompiledInstruction
 }
 
 // mayPull refuses a pull the program would: its caller must be the plan's
-// owner, and its receiver's owner one of the plan's destinations when it
-// names any. A plan this node does not hold is not checked. n.mu held.
+// owner or a non-zero entry in its pullers[4] whitelist, and its receiver's
+// owner one of the plan's destinations when it names any. A plan this node
+// does not hold is not checked. n.mu held.
 func (n *Node) mayPull(planAddress, caller, receiver solanago.PublicKey) error {
 	stored, ok := n.accounts[planAddress.String()]
 	if !ok {
@@ -628,8 +647,17 @@ func (n *Node) mayPull(planAddress, caller, receiver solanago.PublicKey) error {
 	if err != nil {
 		return err
 	}
-	if !plan.Owner.Equals(caller) {
-		return errors.New("transfer_subscription refused: Unauthorized")
+	authorized := plan.Owner.Equals(caller)
+	if !authorized && !caller.IsZero() {
+		for _, p := range plan.Pullers {
+			if !p.IsZero() && p.Equals(caller) {
+				authorized = true
+				break
+			}
+		}
+	}
+	if !authorized {
+		return &programError{codeUnauthorized, "transfer_subscription refused: Unauthorized"}
 	}
 	named := false
 	for _, d := range plan.Destinations {
@@ -642,7 +670,7 @@ func (n *Node) mayPull(planAddress, caller, receiver solanago.PublicKey) error {
 		}
 	}
 	if named {
-		return errors.New("transfer_subscription refused: UnauthorizedDestination")
+		return &programError{codeUnauthorizedDestination, "transfer_subscription refused: UnauthorizedDestination"}
 	}
 	return nil
 }
@@ -742,6 +770,97 @@ func (n *Node) createPlan(accounts []*solanago.AccountMeta, data []byte, blockTi
 	plan = append(plan, data[65:]...)
 	n.accounts[address.String()] = account{owner: subscriptions.ProgramID, data: plan}
 	return address.String(), nil
+}
+
+// Plan account mutable field offsets (491-byte layout).
+const (
+	planStatusOffset      = 1 + 32 + 1
+	planEndTsOffset       = planStatusOffset + 1 + 8 + 32 + 8 + 8 + 8
+	planPullersOffset     = planEndTsOffset + 8 + 4*32
+	planMetadataURIOffset = planPullersOffset + 4*32
+)
+
+// updatePlan mutates a plan's status, end_ts, pullers and metadata_uri,
+// enforcing owner signature, stale-approval checks, and sunset rules as the
+// official program does. n.mu held.
+func (n *Node) updatePlan(accounts []*solanago.AccountMeta, data []byte, blockTime time.Time) error {
+	if !accounts[0].IsSigner {
+		return &programError{codeNotSigner, "update_plan refused: owner is not a signer"}
+	}
+	if !accounts[1].IsWritable {
+		return &programError{codeAccountNotWritable, "update_plan refused: plan_pda is not writable"}
+	}
+	eventAuth, _, err := subscriptions.DeriveEventAuthority()
+	if err != nil || !accounts[2].PublicKey.Equals(eventAuth) {
+		return &programError{codeInvalidEventAuthority, "update_plan refused: invalid event authority"}
+	}
+	if !accounts[3].PublicKey.Equals(subscriptions.ProgramID) {
+		return &programError{codeInvalidSelfProgram, "update_plan refused: invalid self program"}
+	}
+	u, err := subscriptions.DecodeUpdatePlanData(data)
+	if err != nil {
+		return err
+	}
+	planAddr := accounts[1].PublicKey.String()
+	stored, ok := n.accounts[planAddr]
+	if !ok || !stored.owner.Equals(subscriptions.ProgramID) {
+		return errors.New("update_plan refused: plan account missing")
+	}
+	plan, err := subscriptions.DecodePlanAccount(stored.data)
+	if err != nil {
+		return err
+	}
+	if !plan.Owner.Equals(accounts[0].PublicKey) {
+		return &programError{codeNotPlanOwner, "update_plan refused: caller is not the plan owner"}
+	}
+	if plan.CreatedAt != u.ExpectedCreatedAt ||
+		plan.EndTs != u.ExpectedEndTs ||
+		plan.Pullers != u.ExpectedPullers ||
+		plan.MetadataURI != u.ExpectedMetadataURI {
+		return &programError{codeStalePlanApproval, "update_plan refused: stale plan approval"}
+	}
+	if plan.Status == subscriptions.PlanStatusSunset {
+		if u.Status != subscriptions.PlanStatusSunset || u.EndTs != plan.EndTs || u.MetadataURI != plan.MetadataURI {
+			return &programError{codePlanImmutableAfterSunset, "update_plan refused: plan immutable after sunset"}
+		}
+		for _, np := range u.Pullers {
+			if np.IsZero() {
+				continue
+			}
+			found := false
+			for _, cp := range plan.Pullers {
+				if cp.Equals(np) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return &programError{codePlanImmutableAfterSunset, "update_plan refused: sunset plan can only remove pullers"}
+			}
+		}
+	} else {
+		if u.Status != subscriptions.PlanStatusSunset && u.Status != subscriptions.PlanStatusActive {
+			return &programError{codeInvalidPlanStatus, "update_plan refused: invalid plan status"}
+		}
+		if u.Status == subscriptions.PlanStatusSunset && u.EndTs == 0 {
+			return &programError{codeSunsetRequiresEndTs, "update_plan refused: sunset requires non-zero end_ts"}
+		}
+		if plan.EndTs != 0 && blockTime.Unix() > plan.EndTs {
+			return &programError{codePlanExpired, "update_plan refused: plan expired"}
+		}
+		if plan.EndTs != 0 && (u.EndTs == 0 || u.EndTs > plan.EndTs) {
+			return &programError{codePlanEndTsCannotExtend, "update_plan refused: finite end_ts cannot extend"}
+		}
+	}
+	stored.data[planStatusOffset] = u.Status
+	binary.LittleEndian.PutUint64(stored.data[planEndTsOffset:planEndTsOffset+8], uint64(u.EndTs)) // #nosec G115 -- signed i64 unix timestamp serialized little-endian
+	for i, p := range u.Pullers {
+		copy(stored.data[planPullersOffset+i*32:planPullersOffset+(i+1)*32], p[:])
+	}
+	clear(stored.data[planMetadataURIOffset : planMetadataURIOffset+128])
+	copy(stored.data[planMetadataURIOffset:planMetadataURIOffset+128], u.MetadataURI)
+	n.accounts[planAddr] = stored
+	return nil
 }
 
 // Account is the program account stored at address.

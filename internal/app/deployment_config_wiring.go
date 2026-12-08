@@ -103,7 +103,7 @@ func (r *Runtime) applyDeploymentConfigChange(ctx context.Context, eff *billing.
 		}
 		r.Merchants.UpdatePlatformVault(pv, pkv)
 	}
-	r.ReloadSolanaCrankers(eff.Solana.Crankers)
+	r.ReloadSolanaCrankers(eff.Solana)
 }
 
 func (r *Runtime) reportDeploymentConfigIncident(ctx context.Context, reason string) {

@@ -125,9 +125,10 @@ type HyperSwitchDoc struct {
 	SDKURL     string `json:"sdk_url,omitempty"`
 }
 
-// SolanaDoc stores Solana cranker list overrides in Vault.
+// SolanaDoc stores Solana plan owner and cranker list overrides in Vault.
 type SolanaDoc struct {
-	Crankers []SolanaCrankerDoc `json:"crankers"`
+	Owners   []SolanaCrankerDoc `json:"owners,omitempty"`
+	Crankers []SolanaCrankerDoc `json:"crankers,omitempty"`
 }
 
 // SolanaCrankerDoc is one cranker entry stored in Vault.
@@ -178,6 +179,9 @@ func (d Document) Clone() Document {
 	}
 	if d.Solana != nil {
 		s := &SolanaDoc{}
+		if d.Solana.Owners != nil {
+			s.Owners = slices.Clone(d.Solana.Owners)
+		}
 		if d.Solana.Crankers != nil {
 			s.Crankers = slices.Clone(d.Solana.Crankers)
 		}
@@ -426,35 +430,45 @@ func ValidateDocument(base *billing.Config, doc Document) error {
 			}
 		}
 	}
-	if doc.Solana != nil && len(doc.Solana.Crankers) > 0 {
-		seen := make(map[string]bool, len(doc.Solana.Crankers))
-		for i, c := range doc.Solana.Crankers {
-			mode := strings.TrimSpace(c.Mode)
-			switch mode {
-			case config.CrankerVaultTransit:
-				key := strings.TrimSpace(c.Key)
-				if key == "" || c.PrivateKey != "" {
-					return &ValidationError{Param: fmt.Sprintf("solana.crankers[%d]", i), Message: "vault_transit names its Transit key and no private_key"}
-				}
-				if !transitKeyNameRe.MatchString(key) {
-					return &ValidationError{Param: fmt.Sprintf("solana.crankers[%d].key", i), Message: "key must start with an alphanumeric character and contain only letters, digits, '.', '_' or '-'"}
-				}
-			case config.CrankerLocalKeypair:
-				if c.Key != "" {
-					return &ValidationError{Param: fmt.Sprintf("solana.crankers[%d]", i), Message: "local_keypair takes private_key, not key"}
-				}
-				if _, err := solanago.PrivateKeyFromBase58(strings.TrimSpace(c.PrivateKey)); err != nil {
-					return &ValidationError{Param: fmt.Sprintf("solana.crankers[%d].private_key", i), Message: "private_key is not a base58 Solana keypair"}
-				}
-			default:
-				return &ValidationError{Param: fmt.Sprintf("solana.crankers[%d].mode", i), Message: fmt.Sprintf("mode must be %s or %s", config.CrankerVaultTransit, config.CrankerLocalKeypair)}
-			}
-			name := config.SolanaCrankerName(billing.SolanaCrankerConfig{Mode: mode, Key: c.Key, PrivateKey: c.PrivateKey})
-			if seen[name] {
-				return &ValidationError{Param: fmt.Sprintf("solana.crankers[%d]", i), Message: name + " is listed twice"}
-			}
-			seen[name] = true
+	if doc.Solana != nil {
+		if err := validateSolanaKeyDocs("solana.owners", doc.Solana.Owners); err != nil {
+			return err
 		}
+		if err := validateSolanaKeyDocs("solana.crankers", doc.Solana.Crankers); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateSolanaKeyDocs(prefix string, list []SolanaCrankerDoc) error {
+	seen := make(map[string]bool, len(list))
+	for i, c := range list {
+		mode := strings.TrimSpace(c.Mode)
+		switch mode {
+		case config.CrankerVaultTransit:
+			key := strings.TrimSpace(c.Key)
+			if key == "" || c.PrivateKey != "" {
+				return &ValidationError{Param: fmt.Sprintf("%s[%d]", prefix, i), Message: "vault_transit names its Transit key and no private_key"}
+			}
+			if !transitKeyNameRe.MatchString(key) {
+				return &ValidationError{Param: fmt.Sprintf("%s[%d].key", prefix, i), Message: "key must start with an alphanumeric character and contain only letters, digits, '.', '_' or '-'"}
+			}
+		case config.CrankerLocalKeypair:
+			if c.Key != "" {
+				return &ValidationError{Param: fmt.Sprintf("%s[%d]", prefix, i), Message: "local_keypair takes private_key, not key"}
+			}
+			if _, err := solanago.PrivateKeyFromBase58(strings.TrimSpace(c.PrivateKey)); err != nil {
+				return &ValidationError{Param: fmt.Sprintf("%s[%d].private_key", prefix, i), Message: "private_key is not a base58 Solana keypair"}
+			}
+		default:
+			return &ValidationError{Param: fmt.Sprintf("%s[%d].mode", prefix, i), Message: fmt.Sprintf("mode must be %s or %s", config.CrankerVaultTransit, config.CrankerLocalKeypair)}
+		}
+		name := config.SolanaCrankerName(billing.SolanaCrankerConfig{Mode: mode, Key: c.Key, PrivateKey: c.PrivateKey})
+		if seen[name] {
+			return &ValidationError{Param: fmt.Sprintf("%s[%d]", prefix, i), Message: name + " is listed twice"}
+		}
+		seen[name] = true
 	}
 	return nil
 }

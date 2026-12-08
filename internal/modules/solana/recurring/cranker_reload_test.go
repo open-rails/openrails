@@ -32,8 +32,10 @@ func TestCrankersAtomicHotReload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	next, err := BuildCrankers([]billing.SolanaCrankerConfig{
-		{Mode: config.CrankerLocalKeypair, PrivateKey: k1.String()},
+	next, err := BuildCrankers(billing.SolanaConfig{
+		Crankers: []billing.SolanaCrankerConfig{
+			{Mode: config.CrankerLocalKeypair, PrivateKey: k1.String()},
+		},
 	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -49,9 +51,11 @@ func TestCrankersAtomicHotReload(t *testing.T) {
 	}
 
 	// Concurrent Replace + Publisher/Owner/Len under -race.
-	next2, err := BuildCrankers([]billing.SolanaCrankerConfig{
-		{Mode: config.CrankerLocalKeypair, PrivateKey: k2.String()},
-		{Mode: config.CrankerLocalKeypair, PrivateKey: k1.String()},
+	next2, err := BuildCrankers(billing.SolanaConfig{
+		Crankers: []billing.SolanaCrankerConfig{
+			{Mode: config.CrankerLocalKeypair, PrivateKey: k2.String()},
+			{Mode: config.CrankerLocalKeypair, PrivateKey: k1.String()},
+		},
 	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)

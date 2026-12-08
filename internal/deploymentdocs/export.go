@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 )
 
@@ -99,28 +100,35 @@ func (c *Cache) ExportYAML(ctx context.Context, clean bool) ([]byte, error) {
 	}
 
 	// solana
-	if len(state.Effective.Solana.Crankers) > 0 {
+	if len(state.Effective.Solana.Owners) > 0 || len(state.Effective.Solana.Crankers) > 0 {
 		b.WriteString("\nsolana:\n")
-		b.WriteString("  crankers:" + comment(sourceOf(config.LockKeySolanaCrankers, doc.Solana != nil && doc.Solana.Crankers != nil)) + "\n")
-		for _, k := range state.Effective.Solana.Crankers {
-			fmt.Fprintf(&b, "    - mode: %s\n", yamlScalar(k.Mode))
-			switch k.Mode {
-			case config.CrankerVaultTransit:
-				fmt.Fprintf(&b, "      key: %s\n", yamlScalar(k.Key))
-				if !clean && k.PublicKey != "" {
-					fmt.Fprintf(&b, "      # public_key: %s\n", k.PublicKey)
-				}
-			case config.CrankerLocalKeypair:
-				if !clean {
-					if state.VaultPath != "" {
-						fmt.Fprintf(&b, "      # public_key: %s; private_key stored in Vault at %s\n", k.PublicKey, state.VaultPath)
-					} else {
-						fmt.Fprintf(&b, "      # public_key: %s; private_key redacted\n", k.PublicKey)
+		writeKeyList := func(name, lockKey string, inVault bool, list []billing.EffectiveSolanaCranker) {
+			if len(list) == 0 {
+				return
+			}
+			b.WriteString("  " + name + ":" + comment(sourceOf(lockKey, inVault)) + "\n")
+			for _, k := range list {
+				fmt.Fprintf(&b, "    - mode: %s\n", yamlScalar(k.Mode))
+				switch k.Mode {
+				case config.CrankerVaultTransit:
+					fmt.Fprintf(&b, "      key: %s\n", yamlScalar(k.Key))
+					if !clean && k.PublicKey != "" {
+						fmt.Fprintf(&b, "      # public_key: %s\n", k.PublicKey)
 					}
+				case config.CrankerLocalKeypair:
+					if !clean {
+						if state.VaultPath != "" {
+							fmt.Fprintf(&b, "      # public_key: %s; private_key stored in Vault at %s\n", k.PublicKey, state.VaultPath)
+						} else {
+							fmt.Fprintf(&b, "      # public_key: %s; private_key redacted\n", k.PublicKey)
+						}
+					}
+					b.WriteString("      private_key: \"\"\n")
 				}
-				b.WriteString("      private_key: \"\"\n")
 			}
 		}
+		writeKeyList("owners", config.LockKeySolanaOwners, doc.Solana != nil && doc.Solana.Owners != nil, state.Effective.Solana.Owners)
+		writeKeyList("crankers", config.LockKeySolanaCrankers, doc.Solana != nil && doc.Solana.Crankers != nil, state.Effective.Solana.Crankers)
 	}
 
 	return b.Bytes(), nil

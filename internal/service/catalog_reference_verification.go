@@ -120,7 +120,7 @@ func verifySolanaCatalogReference(ctx context.Context, plan *recurring.PlanServi
 	if account.Owner != owner || derived != pda || account.Bump != bump {
 		return nil, apperr.Invalidf("Solana plan is not owned by %s at its program address", owner)
 	}
-	if err := plan.Owns(ctx, owner); err != nil {
+	if err := plan.CanPull(ctx, account.Owner, account.Pullers); err != nil {
 		return nil, apperr.Invalidf("Solana plan %s: %v", pdaText, err)
 	}
 	if err := plan.PaysInto(ctx, mid, pda, account.Destinations); err != nil {

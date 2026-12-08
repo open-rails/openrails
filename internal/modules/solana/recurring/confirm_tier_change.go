@@ -374,7 +374,7 @@ func (s *ConfirmTierChangeService) verifyLanded(ctx context.Context, payment *la
 		subscriber: subscriber, owner: owner, treasury: treasury, mint: mint, planID: in.NewPlanID,
 		amount: in.NewAmountBaseUnits, periodHours: in.NewPeriodHours, createdAt: in.NewPlanCreatedAt,
 	}
-	_, newSub, _, err := terms.addresses()
+	newPlan, newSub, _, err := terms.addresses()
 	if err != nil {
 		return 0, err
 	}
@@ -385,9 +385,23 @@ func (s *ConfirmTierChangeService) verifyLanded(ctx context.Context, payment *la
 		return 0, err
 	}
 	if !in.IsUpgrade {
-		// The cranker co-signed the message, so the wallet could not alter it.
+		// The plan's owner or a whitelisted puller co-signed the message, so
+		// the wallet could not alter it.
 		if !payment.signedBy(owner) {
-			return 0, fmt.Errorf("%w: not co-signed by the plan's cranker", ErrPaymentUnverified)
+			pullers, perr := readPlanPullers(ctx, s.chain, newPlan, owner)
+			if perr != nil {
+				return 0, perr
+			}
+			cosigned := false
+			for _, p := range pullers {
+				if !p.IsZero() && payment.signedBy(p) {
+					cosigned = true
+					break
+				}
+			}
+			if !cosigned {
+				return 0, fmt.Errorf("%w: not co-signed by the plan's cranker", ErrPaymentUnverified)
+			}
 		}
 		return 0, nil
 	}

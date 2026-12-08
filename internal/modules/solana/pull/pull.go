@@ -219,10 +219,10 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingAction) intents
 
 	// Nothing signed is pending. Freeze what this attempt pulls from the
 	// subscription as it stands now.
-	// Only the cranker holding the plan owner's key signs its pulls: a plan
-	// whose owner no listed cranker holds waits, signing nothing, until one
-	// does.
-	if err := h.Cranker.Owns(ctx, row.MerchantAddress); errors.Is(err, recurring.ErrUnheldPlan) {
+	// A pull requires a configured cranker authorized for the plan (either a
+	// whitelisted Pullers[4] entry or Plan.Owner): otherwise it waits, signing
+	// nothing, until one is held.
+	if err := h.Cranker.CanPull(ctx, row.PlanPDA, row.MerchantAddress); errors.Is(err, recurring.ErrUnheldPlan) {
 		return intents.Blocked(holds.SolanaPlanOwner(intent.MerchantID, row.MerchantAddress, err.Error()))
 	} else if err != nil {
 		return intents.Retryable("read the crankers' keys: " + err.Error())

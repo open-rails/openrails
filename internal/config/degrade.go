@@ -47,12 +47,27 @@ func Degrade(cfg *billing.Config) []Degradation {
 		cfg.HyperSwitch = billing.HyperSwitchConfig{}
 		off("hyperswitch", fmt.Errorf("%w; HyperSwitch is off", err))
 	}
+	if owners := SolanaOwners(cfg); len(owners) > 0 {
+		var kept []billing.SolanaCrankerConfig
+		for i, c := range owners {
+			if err := validateSolanaCranker(cfg, kept, c); err != nil {
+				next := ""
+				if i == 0 {
+					next = "; the next listed owner publishes new plans"
+				}
+				off(fmt.Sprintf("solana.owners[%d]", i), fmt.Errorf("%w; it owns none of its plans%s", err, next))
+				continue
+			}
+			kept = append(kept, c)
+		}
+		cfg.Solana.Owners = kept
+	}
 	if crankers := SolanaCrankers(cfg); len(crankers) > 0 {
 		var kept []billing.SolanaCrankerConfig
 		for i, c := range crankers {
 			if err := validateSolanaCranker(cfg, kept, c); err != nil {
 				next := ""
-				if i == 0 {
+				if i == 0 && len(cfg.Solana.Owners) == 0 {
 					next = "; the next listed cranker publishes new plans"
 				}
 				off(fmt.Sprintf("solana.crankers[%d]", i), fmt.Errorf("%w; it pulls none of its plans%s", err, next))
@@ -60,7 +75,7 @@ func Degrade(cfg *billing.Config) []Degradation {
 			}
 			kept = append(kept, c)
 		}
-		cfg.Solana = billing.SolanaConfig{Crankers: kept}
+		cfg.Solana.Crankers = kept
 	}
 	if err := validateCardVault(cfg); err != nil {
 		cfg.CardVault = billing.CardVaultConfig{}

@@ -207,12 +207,15 @@ func (l *landedTx) pulls(s subscription, amount uint64) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if !l.signedBy(s.owner) {
-		return 0, fmt.Errorf("%w: no pull co-signed by the cranker", ErrPaymentUnverified)
-	}
+	// The on-chain program enforces that Caller (accounts[5]) is Plan.Owner or
+	// in Plan.Pullers[4] when transfer_subscription succeeds.
 	for _, ix := range l.instructions(subscriptions.KindTransferSubscription) {
 		d, err := subscriptions.DecodeTransferData(ix.data)
-		if err != nil || !accountsAre(ix.accounts, sub, plan, authority, from, to, s.owner, s.mint) {
+		if err != nil || len(ix.accounts) < 7 {
+			continue
+		}
+		caller := ix.accounts[5]
+		if caller.IsZero() || !l.signedBy(caller) || !accountsAre(ix.accounts[:5], sub, plan, authority, from, to) || !ix.accounts[6].Equals(s.mint) {
 			continue
 		}
 		if !d.Delegator.Equals(s.subscriber) || !d.Mint.Equals(s.mint) || d.Amount == 0 || (amount != 0 && d.Amount != amount) {

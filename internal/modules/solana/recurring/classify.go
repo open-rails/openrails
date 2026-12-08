@@ -21,6 +21,14 @@ const (
 	// revoked the token delegate (the trustless cancel), so pulls cannot move
 	// funds -> terminal. cancel_subscription alone does not block pulls.
 	onchainTokenOwnerMismatch = 4
+	// onchainUnauthorized — subscriptions program Unauthorized: caller is
+	// neither the plan's owner nor in Pullers[4] (for example, a retired hot
+	// cranker before or after rotation). Operational -> never dun the subscriber.
+	onchainUnauthorized = 130
+	// onchainUnauthorizedDestination — subscriptions program
+	// UnauthorizedDestination: receiver is not in Plan.Destinations[4].
+	// Operational -> never dun the subscriber.
+	onchainUnauthorizedDestination = 506
 	// onchainSubscriptionCanceled — the pull is past expires_at_ts, which
 	// cancel_subscription sets to the period end -> terminal: stop and mark the
 	// membership canceled, never dun.
@@ -61,6 +69,8 @@ func ClassifyCrankError(err error) CrankFailure {
 	}
 	code := parseOnChainCode(crankErrorCause(err).Error())
 	switch code {
+	case onchainUnauthorized, onchainUnauthorizedDestination:
+		return CrankFailure{Code: MerchantConfigurationError, Category: Operational, OnChainCode: code, Raw: raw}
 	case onchainCapReached:
 		return CrankFailure{Code: DuplicateTransaction, Category: AlreadyPaid, OnChainCode: code, Raw: raw}
 	case onchainTokenOwnerMismatch:
