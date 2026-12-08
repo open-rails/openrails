@@ -130,7 +130,7 @@ var Tables = map[string]Table{
 // migrations' TTLs state them.
 var EventStoreTTLs = map[string]string{
 	"usage_events":       "Config.ClickHouse.EventsKeptDays (7) after ingested_at, by whole days",
-	"usage_events_by_id": "max(Config.ClickHouse.EventsKeptDays, 30) after ingested_at, by whole days",
+	"usage_events_by_id": "max(Config.ClickHouse.EventsKeptDays, 40) after ingested_at, by whole days",
 	"raw_usage_events":   "max(Config.ClickHouse.EventsKeptDays, 30) after ingested_at, by whole days; decoupled raw usage telemetry before rating",
 	"usage_periods":      "kept: no TTL, per pricing period, meter cell and price version; a merchant purge deletes its rows",
 	"usage_periods_tail": "7 days after ingest_window; pre-aggregated tail for view reads, a merchant purge deletes its rows",

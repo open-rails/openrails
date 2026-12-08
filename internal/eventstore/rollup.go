@@ -44,8 +44,10 @@ func (w window) end() time.Time { return (w + 1).start() }
 // at or after from, and before to unless it is zero, refused ones left out:
 // an event with a copy stored before from, however long before and in
 // whichever partition, counts in that copy's window, not here. The earlier
-// copies are looked up by primary key in usage_events_by_id, so the anti-join
-// avoids scanning usage_events across every customer.
+// copies are looked up by primary key in usage_events_by_id (kept at least
+// DefaultEventDedupKeptDays = 40 days, exceeding the 35-day usage ingest
+// window), so the anti-join avoids scanning usage_events across every customer
+// and continues deduplicating past raw usage_events retention.
 func dedupedEvents(where string, from, to time.Time) string {
 	in := where + ` AND ingested_at >= ` + timeLiteral(from)
 	if !to.IsZero() {

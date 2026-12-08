@@ -153,9 +153,14 @@ func (s *Store) markDown() {
 const DefaultEventsKeptDays = 7
 
 // DefaultRawEventsKeptDays is the minimum retention of decoupled
-// raw_usage_events and the usage_events_by_id lookup index so deduplication
-// and QueryMeter anti-joins always cover raw_usage_events' full lifetime.
+// raw_usage_events.
 const DefaultRawEventsKeptDays = 30
+
+// DefaultEventDedupKeptDays is the minimum retention of the merchant-wide
+// usage_events_by_id deduplication index: 40 days, exceeding the 35-day usage
+// ingest window (and raw_usage_events' 30-day retention) with a 5-day margin
+// so deduplication and rollup anti-joins hold past raw usage_events expiry.
+const DefaultEventDedupKeptDays = 40
 
 // Usage is counted by ingest window: RollupWindow of the time the store took
 // each copy of an event (ingested_at, ClickHouse's clock). An event counts in
@@ -249,14 +254,23 @@ func (s *Store) ID() uuid.UUID { return s.id }
 // reads by invoker reach back to.
 func (s *Store) EventsKept() time.Duration { return time.Duration(s.eventsKept) * 24 * time.Hour }
 
-// RawEventsKeptDays is how many days raw_usage_events and usage_events_by_id
-// are kept: always at least DefaultRawEventsKeptDays (30) and never shorter
-// than EventsKeptDays.
+// RawEventsKeptDays is how many days raw_usage_events is kept: always at least
+// DefaultRawEventsKeptDays (30) and never shorter than EventsKeptDays.
 func (s *Store) RawEventsKeptDays() int { return max(s.eventsKept, DefaultRawEventsKeptDays) }
 
-// RawEventsKept is how long raw_usage_events and usage_events_by_id are kept.
+// RawEventsKept is how long raw_usage_events is kept.
 func (s *Store) RawEventsKept() time.Duration {
 	return time.Duration(s.RawEventsKeptDays()) * 24 * time.Hour
+}
+
+// EventDedupKeptDays is how many days usage_events_by_id is kept: always at
+// least DefaultEventDedupKeptDays (40) and never shorter than EventsKeptDays.
+func (s *Store) EventDedupKeptDays() int { return max(s.eventsKept, DefaultEventDedupKeptDays) }
+
+// EventDedupKept is how long usage_events_by_id keeps event identities for
+// deduplication past raw usage_events retention.
+func (s *Store) EventDedupKept() time.Duration {
+	return time.Duration(s.EventDedupKeptDays()) * 24 * time.Hour
 }
 
 // RequireEventsKept refuses a read of raw usage events from before what the
@@ -510,10 +524,11 @@ func eventsTTL(days int) string {
 	return fmt.Sprintf("TTL toDateTime(ingested_at) + toIntervalDay(%d)", days)
 }
 
-// keepEvents sets usage_events' TTL to EventsKeptDays and, once
-// raw_usage_events exists, keeps both raw_usage_events and usage_events_by_id
-// at max(EventsKeptDays, DefaultRawEventsKeptDays) so deduplication never
-// expires before raw telemetry. Parts are dropped whole, by day of ingestion.
+// keepEvents sets usage_events' TTL to EventsKeptDays, usage_events_by_id's to
+// max(EventsKeptDays, DefaultEventDedupKeptDays) (40d), and raw_usage_events'
+// to max(EventsKeptDays, DefaultRawEventsKeptDays) (30d) so deduplication
+// covers the full 35-day ingest window and raw telemetry's lifetime. Parts are
+// dropped whole, by day of ingestion.
 func (s *Store) keepEvents(ctx context.Context, logger *slog.Logger) error {
 	rows, err := s.conn.Query(ctx, "SELECT name, engine_full FROM system.tables WHERE database = "+stringLiteral(s.database)+
 		" AND name IN ('usage_events', 'usage_events_by_id', 'raw_usage_events') ORDER BY name")
@@ -539,15 +554,10 @@ func (s *Store) keepEvents(ctx context.Context, logger *slog.Logger) error {
 		table string
 		days  int
 	}
-	_, hasRaw := engines["raw_usage_events"]
 	targets := []ttlTarget{
 		{table: "usage_events", days: s.eventsKept},
-		{table: "usage_events_by_id", days: s.eventsKept},
-	}
-	if hasRaw {
-		rawDays := s.RawEventsKeptDays()
-		targets[1].days = rawDays
-		targets = append(targets, ttlTarget{table: "raw_usage_events", days: rawDays})
+		{table: "usage_events_by_id", days: s.EventDedupKeptDays()},
+		{table: "raw_usage_events", days: s.RawEventsKeptDays()},
 	}
 	changed := false
 	for _, target := range targets {
@@ -565,7 +575,7 @@ func (s *Store) keepEvents(ctx context.Context, logger *slog.Logger) error {
 		changed = true
 	}
 	if changed {
-		logger.InfoContext(ctx, "event store: raw usage events are kept", "database", s.database, "days", s.eventsKept, "raw_days", s.RawEventsKeptDays())
+		logger.InfoContext(ctx, "event store: raw usage events are kept", "database", s.database, "days", s.eventsKept, "dedup_days", s.EventDedupKeptDays(), "raw_days", s.RawEventsKeptDays())
 	}
 	return nil
 }

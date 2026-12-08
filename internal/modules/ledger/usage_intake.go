@@ -848,12 +848,17 @@ func (u *UsageCurrencies) Supported(ctx context.Context, code string) bool {
 // StoredUsage settles an intake's events an earlier copy already stored, as
 // those copies hold them (the first copy wins): the copies whose postings
 // intake queues, each dated by its period's end. Nothing is taken again.
+// Dedup-only hits whose raw usage_events copy already expired carry an empty
+// currency and require no account opening or posting re-queue.
 func (s *Service) StoredUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, copies []eventstore.UsageEvent) ([]eventstore.UsageEvent, error) {
 	var accounts []account
 	for _, e := range copies {
-		if e.Outcome != eventstore.UsageRefused {
+		if e.Outcome != eventstore.UsageRefused && e.Currency != "" {
 			accounts = append(accounts, account{e.CustomerID.UUID(), e.Currency})
 		}
+	}
+	if len(accounts) == 0 {
+		return nil, nil
 	}
 	// The attempt that stored them may have opened their accounts in a
 	// transaction that rolled back.
@@ -863,7 +868,7 @@ func (s *Service) StoredUsage(ctx context.Context, q *gen.Queries, merchantID uu
 	}
 	var queued []eventstore.UsageEvent
 	for _, e := range copies {
-		if e.Outcome == eventstore.UsageRefused || !postsUsage(e) {
+		if e.Outcome == eventstore.UsageRefused || e.Currency == "" || !postsUsage(e) {
 			continue
 		}
 		_, end, err := anchors[account{e.CustomerID.UUID(), e.Currency}].period(e.PeriodStartsAt)

@@ -525,8 +525,8 @@ func (s Syncer) backfillBatchTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, 
 		probe = append(probe, ids[i])
 	}
 
-	realNow := time.Now() //openrails:clock raw event retention uses wall clock
-	stored, err := store.StoredSince(ctx, realNow.Add(-store.EventsKept()).UTC(), probe)
+	realNow := time.Now() //openrails:clock event dedup retention uses wall clock
+	stored, err := store.StoredSince(ctx, realNow.Add(-store.EventDedupKept()).UTC(), probe)
 	if err != nil {
 		return nil, err
 	}

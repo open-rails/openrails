@@ -58,11 +58,17 @@ func TestStoredSinceTwoStepLookup(t *testing.T) {
 					func(dest ...any) error {
 						*(dest[0].(*uuid.UUID)) = e1
 						*(dest[1].(*uuid.UUID)) = c1.UUID()
+						*(dest[2].(*time.Time)) = occurred
+						*(dest[3].(*string)) = string(UsageSucceeded)
+						*(dest[4].(*string)) = ""
 						return nil
 					},
 					func(dest ...any) error {
 						*(dest[0].(*uuid.UUID)) = e1
 						*(dest[1].(*uuid.UUID)) = c2.UUID()
+						*(dest[2].(*time.Time)) = occurred.Add(time.Minute)
+						*(dest[3].(*string)) = string(UsageSucceeded)
+						*(dest[4].(*string)) = ""
 						return nil
 					},
 				},
@@ -119,6 +125,69 @@ func TestStoredSinceTwoStepLookup(t *testing.T) {
 		require.Contains(t, conn.queries[1], "ORDER BY event_id, ingested_at LIMIT 1 BY event_id")
 	})
 
+	t.Run("expired raw row resolves from usage_events_by_id with outcome and refusal", func(t *testing.T) {
+		conn := &recordingConn{
+			results: [][]func(dest ...any) error{
+				{
+					// e1 succeeded (raw row expired from usage_events).
+					func(dest ...any) error {
+						*(dest[0].(*uuid.UUID)) = e1
+						*(dest[1].(*uuid.UUID)) = c1.UUID()
+						*(dest[2].(*time.Time)) = occurred
+						*(dest[3].(*string)) = string(UsageSucceeded)
+						*(dest[4].(*string)) = ""
+						return nil
+					},
+					// e2 refused (raw row expired from usage_events).
+					func(dest ...any) error {
+						*(dest[0].(*uuid.UUID)) = e2
+						*(dest[1].(*uuid.UUID)) = c2.UUID()
+						*(dest[2].(*time.Time)) = occurred.Add(time.Minute)
+						*(dest[3].(*string)) = string(UsageRefused)
+						*(dest[4].(*string)) = string(billing.CodeInvalidParam)
+						return nil
+					},
+				},
+				// Step 2 returns zero rows from usage_events (expired past 7d raw TTL).
+				nil,
+			},
+		}
+		s := &Store{conn: conn, database: "billing", downCh: make(chan struct{}, 1)}
+		got, err := s.StoredSince(ctx, since, []uuid.UUID{e1, e2})
+		require.NoError(t, err)
+		require.Len(t, got, 2)
+		require.Equal(t, c1, got[e1].CustomerID)
+		require.Equal(t, UsageSucceeded, got[e1].Outcome)
+		require.Empty(t, got[e1].Refusal)
+		require.Empty(t, got[e1].Currency)
+		require.True(t, occurred.Equal(got[e1].IngestedAt))
+		require.Equal(t, c2, got[e2].CustomerID)
+		require.Equal(t, UsageRefused, got[e2].Outcome)
+		require.Equal(t, billing.CodeInvalidParam, got[e2].Refusal)
+		require.Empty(t, got[e2].Currency)
+
+		// LookupUsageEvents ignores expired index-only rows (callers need full raw rows).
+		connLookup := &recordingConn{
+			results: [][]func(dest ...any) error{
+				{
+					func(dest ...any) error {
+						*(dest[0].(*uuid.UUID)) = e1
+						*(dest[1].(*uuid.UUID)) = c1.UUID()
+						*(dest[2].(*time.Time)) = occurred
+						*(dest[3].(*string)) = string(UsageSucceeded)
+						*(dest[4].(*string)) = ""
+						return nil
+					},
+				},
+				nil,
+			},
+		}
+		sLookup := &Store{conn: connLookup, database: "billing", downCh: make(chan struct{}, 1)}
+		gotLookup, err := sLookup.LookupUsageEvents(ctx, []uuid.UUID{e1})
+		require.NoError(t, err)
+		require.Empty(t, gotLookup)
+	})
+
 	t.Run("pair chunking keeps same event_id copies in one Step 2 query", func(t *testing.T) {
 		// Create storedPairChunk distinct event IDs plus a second customer copy
 		// for the last event so the boundary falls right between its two copies.
@@ -135,6 +204,9 @@ func TestStoredSinceTwoStepLookup(t *testing.T) {
 			step1Rows = append(step1Rows, func(dest ...any) error {
 				*(dest[0].(*uuid.UUID)) = id
 				*(dest[1].(*uuid.UUID)) = c1.UUID()
+				*(dest[2].(*time.Time)) = occurred
+				*(dest[3].(*string)) = string(UsageSucceeded)
+				*(dest[4].(*string)) = ""
 				return nil
 			})
 		}
@@ -142,6 +214,9 @@ func TestStoredSinceTwoStepLookup(t *testing.T) {
 		step1Rows = append(step1Rows, func(dest ...any) error {
 			*(dest[0].(*uuid.UUID)) = lastEvent
 			*(dest[1].(*uuid.UUID)) = c2.UUID()
+			*(dest[2].(*time.Time)) = occurred.Add(time.Minute)
+			*(dest[3].(*string)) = string(UsageSucceeded)
+			*(dest[4].(*string)) = ""
 			return nil
 		})
 		conn := &recordingConn{
@@ -173,7 +248,7 @@ func TestKeepEventsSynchronizesBothTablesTTL(t *testing.T) {
 						},
 						func(dest ...any) error {
 							*(dest[0].(*string)) = "usage_events_by_id"
-							*(dest[1].(*string)) = "MergeTree PARTITION BY toDate(ingested_at) ORDER BY (merchant_id, event_id) TTL toDateTime(ingested_at) + toIntervalDay(7) SETTINGS ttl_only_drop_parts = 1"
+							*(dest[1].(*string)) = "MergeTree PARTITION BY toDate(ingested_at) ORDER BY (merchant_id, event_id) TTL toDateTime(ingested_at) + toIntervalDay(30) SETTINGS ttl_only_drop_parts = 1"
 							return nil
 						},
 					},
@@ -184,7 +259,7 @@ func TestKeepEventsSynchronizesBothTablesTTL(t *testing.T) {
 		require.NoError(t, s.keepEvents(t.Context(), logger))
 		require.Equal(t, []string{
 			"ALTER TABLE `billing`.usage_events MODIFY TTL toDateTime(ingested_at) + INTERVAL 30 DAY",
-			"ALTER TABLE `billing`.usage_events_by_id MODIFY TTL toDateTime(ingested_at) + INTERVAL 30 DAY",
+			"ALTER TABLE `billing`.usage_events_by_id MODIFY TTL toDateTime(ingested_at) + INTERVAL 40 DAY",
 		}, conn.execs)
 	})
 
@@ -200,7 +275,7 @@ func TestKeepEventsSynchronizesBothTablesTTL(t *testing.T) {
 						},
 						func(dest ...any) error {
 							*(dest[0].(*string)) = "usage_events_by_id"
-							*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(7)"
+							*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(40)"
 							return nil
 						},
 					},
@@ -233,7 +308,7 @@ func TestKeepEventsSynchronizesBothTablesTTL(t *testing.T) {
 		}, conn.execs)
 	})
 
-	t.Run("keeps usage_events_by_id and raw_usage_events at max(EventsKeptDays, 30)", func(t *testing.T) {
+	t.Run("keeps usage_events_by_id at max(EventsKeptDays, 40) and raw_usage_events at max(EventsKeptDays, 30)", func(t *testing.T) {
 		conn := &execRecordingConn{
 			recordingConn: recordingConn{
 				results: [][]func(dest ...any) error{
@@ -245,7 +320,7 @@ func TestKeepEventsSynchronizesBothTablesTTL(t *testing.T) {
 						},
 						func(dest ...any) error {
 							*(dest[0].(*string)) = "usage_events_by_id"
-							*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(7) SETTINGS ttl_only_drop_parts = 1"
+							*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(30) SETTINGS ttl_only_drop_parts = 1"
 							return nil
 						},
 						func(dest ...any) error {
@@ -260,7 +335,7 @@ func TestKeepEventsSynchronizesBothTablesTTL(t *testing.T) {
 		s := &Store{conn: conn, database: "billing", eventsKept: 7}
 		require.NoError(t, s.keepEvents(t.Context(), logger))
 		require.Equal(t, []string{
-			"ALTER TABLE `billing`.usage_events_by_id MODIFY TTL toDateTime(ingested_at) + INTERVAL 30 DAY",
+			"ALTER TABLE `billing`.usage_events_by_id MODIFY TTL toDateTime(ingested_at) + INTERVAL 40 DAY",
 		}, conn.execs)
 
 		conn2 := &execRecordingConn{
@@ -274,7 +349,7 @@ func TestKeepEventsSynchronizesBothTablesTTL(t *testing.T) {
 						},
 						func(dest ...any) error {
 							*(dest[0].(*string)) = "usage_events_by_id"
-							*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(30)"
+							*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(40)"
 							return nil
 						},
 						func(dest ...any) error {
@@ -325,10 +400,29 @@ func TestBaselineCreatesUsageEventsByID(t *testing.T) {
 	require.Contains(t, usageTables, "usage_events_by_id")
 }
 
+func TestMigration0003ExtendsEventDedupRetention(t *testing.T) {
+	migrations, err := Migrations()
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(migrations), 3)
+	m := migrations[2]
+	require.Equal(t, uint32(3), m.Version)
+	require.Equal(t, "0003_event_dedup.sql", m.Name)
+
+	joined := strings.Join(m.Statements, "\n;\n")
+	require.Contains(t, joined, "ADD COLUMN IF NOT EXISTS outcome Enum8('succeeded' = 1, 'refused' = 3) DEFAULT 'succeeded'")
+	require.Contains(t, joined, "ADD COLUMN IF NOT EXISTS refusal LowCardinality(String) DEFAULT ''")
+	require.Contains(t, joined, "MODIFY TTL toDateTime(ingested_at) + INTERVAL 40 DAY")
+	require.Contains(t, joined, "DROP VIEW IF EXISTS {database}.usage_events_by_id_mv SYNC")
+	require.Contains(t, joined, "CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_events_by_id_mv TO {database}.usage_events_by_id")
+	require.Contains(t, joined, "outcome")
+	require.Contains(t, joined, "refusal")
+	require.NotContains(t, strings.ToUpper(joined), "DROP TABLE")
+}
+
 func TestMigrateDoesNotDowngradeUsageEventsByIDTTL(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 
-	t.Run("eventsKept between 7 and 30 never downgrades usage_events_by_id below 30 days", func(t *testing.T) {
+	t.Run("eventsKept between 7 and 40 never downgrades usage_events_by_id below 40 days", func(t *testing.T) {
 		conn := &execRecordingConn{
 			recordingConn: recordingConn{
 				results: [][]func(dest ...any) error{
@@ -341,7 +435,7 @@ func TestMigrateDoesNotDowngradeUsageEventsByIDTTL(t *testing.T) {
 						},
 						func(dest ...any) error {
 							*(dest[0].(*string)) = "usage_events_by_id"
-							*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(30) SETTINGS ttl_only_drop_parts = 1"
+							*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(40) SETTINGS ttl_only_drop_parts = 1"
 							return nil
 						},
 						func(dest ...any) error {
@@ -357,12 +451,12 @@ func TestMigrateDoesNotDowngradeUsageEventsByIDTTL(t *testing.T) {
 		require.NoError(t, s.migrate(t.Context(), logger, Chain()))
 
 		for _, stmt := range conn.execs {
-			require.NotContains(t, stmt, "usage_events_by_id MODIFY TTL", "migrate must not alter usage_events_by_id when it already meets max(eventsKept, 30)")
+			require.NotContains(t, stmt, "usage_events_by_id MODIFY TTL", "migrate must not alter usage_events_by_id when it already meets max(eventsKept, 40)")
 		}
 		require.Contains(t, conn.execs, "ALTER TABLE `billing`.usage_events MODIFY TTL toDateTime(ingested_at) + INTERVAL 14 DAY")
 	})
 
-	t.Run("eventsKept above 30 raises all three tables via keepEvents", func(t *testing.T) {
+	t.Run("eventsKept above 40 raises all three tables via keepEvents", func(t *testing.T) {
 		conn := &execRecordingConn{
 			recordingConn: recordingConn{
 				results: [][]func(dest ...any) error{
@@ -375,7 +469,7 @@ func TestMigrateDoesNotDowngradeUsageEventsByIDTTL(t *testing.T) {
 						},
 						func(dest ...any) error {
 							*(dest[0].(*string)) = "usage_events_by_id"
-							*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(30) SETTINGS ttl_only_drop_parts = 1"
+							*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(40) SETTINGS ttl_only_drop_parts = 1"
 							return nil
 						},
 						func(dest ...any) error {
