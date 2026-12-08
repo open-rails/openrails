@@ -40,11 +40,17 @@ func SubscriptionStateOf(sub *models.Subscription) SubscriptionState {
 			hours = *p.BillingIntervalHours
 		}
 	}
+	var subStatus string
+	if sub.SubStatus != nil {
+		subStatus = string(*sub.SubStatus)
+	}
 	return SubscriptionState{
 		CycleHours:         hours,
 		CycleMonths:        months,
 		CollectionPolicy:   sub.CollectionPolicy,
 		Status:             string(sub.Status),
+		SubStatus:          subStatus,
+		SyncStatus:         string(sub.SyncStatus),
 		CancelAtPeriodEnd:  sub.CancelAtPeriodEnd,
 		Rail:               string(sub.Rail),
 		RailSubscriptionID: sub.RailSubscriptionID,

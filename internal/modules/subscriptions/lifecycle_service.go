@@ -1727,8 +1727,8 @@ func (s *SubscriptionLifecycleService) ApplyLocalUnknown(ctx context.Context, db
 	}
 	belief := sub.CurrentPeriodEndsAt
 	return withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
-		if !slices.Contains(from, sub.Status) || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) {
-			return nil // idempotent: only active/past_due rows (narrowed by from) enter verification limbo
+		if !slices.Contains(from, sub.Status) || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) || sub.IsAwaitingMethod() {
+			return nil // idempotent: only active/past_due rows (excluding awaiting_method, narrowed by from) enter verification limbo
 		}
 		if !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) {
 			return nil // the caller decided on a period that has since moved (a renewal landed)

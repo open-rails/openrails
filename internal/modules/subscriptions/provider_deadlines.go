@@ -21,7 +21,7 @@ import (
 func (s *SubscriptionLifecycleService) AskProviderPastGrace(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (bool, error) {
 	period := sub.CurrentPeriodEndsAt
 	return s.Decide(ctx, d, sub.ID, lifecycle.DunningStale{}, EffectOptions{}, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
-		if locked.Status != models.StatusPastDue || locked.CollectionPolicy == models.CollectionPolicyEngine || !samePeriodEnd(period, locked.CurrentPeriodEndsAt) {
+		if locked.Status != models.StatusPastDue || locked.IsAwaitingMethod() || locked.CollectionPolicy == models.CollectionPolicyEngine || !samePeriodEnd(period, locked.CurrentPeriodEndsAt) {
 			return false, nil
 		}
 		// A provider-run row is asked once its provider's grace passed unread

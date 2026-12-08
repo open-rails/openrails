@@ -260,7 +260,16 @@ func (v *Verifier) completeCatchUp(ctx context.Context, mid, psp uuid.UUID, prov
 		if _, err := q.CompletePSPCatchUp(ctx, gen.CompletePSPCatchUpParams{MerchantID: mid, PspID: psp, StaleSince: episode, Through: through, CatchUp: data}); err != nil {
 			return err
 		}
+		wokenIDs, err := q.WakeDeferredLocalActionsForPSP(ctx, gen.WakeDeferredLocalActionsForPSPParams{MerchantID: mid, PspID: psp, Now: through})
+		if err != nil {
+			return err
+		}
 		if txdb.RiverProducerBound() {
+			for _, actionID := range wokenIDs {
+				if _, err := txdb.InsertRiverJobTx(ctx, tx, jobargs.ProviderOperationArgs{MerchantID: mid, IntentID: actionID}, jobargs.ProviderOperationOpts(through)); err != nil {
+					return err
+				}
+			}
 			if _, ok := rails.As[TransactionsProvider](v.Builder.Rails, models.Rail(provider)); ok {
 				if _, err := txdb.InsertRiverJob(ctx, PSPTransactionsArgs{MerchantID: mid, PSPID: psp}, nil); err != nil {
 					return err
