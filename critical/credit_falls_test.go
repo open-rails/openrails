@@ -25,6 +25,7 @@ func TestCreditFalls(t *testing.T) {
 	t.Run("OR-J24-S242/a-fall-paid-in-cash-is-refunded-never-given-back-as-credit-a-later-period-drew", func(t *testing.T) { twoPeriodFalls(t, true) })
 	t.Run("OR-J24-S243/what-a-lapsed-grant-paid-of-a-fall-is-recorded-once-and-the-cash-share-of-each-fall-is-refunded", lapsedCreditFalls)
 	t.Run("OR-J24-S244/an-earlier-releases-line-of-units-bought-on-account-is-no-usage-revenue", unitsOnAccountLineEarnsNothing)
+	t.Run("OR-J24-S248/a-unit-falls-lapsed-share-never-nets-against-the-same-postings-rises", unitLapsedFallNeverNetsAgainstRises)
 }
 
 // fallWorld is alice on dollar usage terms billed on the 25th with a $1,000
@@ -210,6 +211,109 @@ func unitsOnAccountLineEarnsNothing(t *testing.T) {
 
 	owedIsReceivable(t, a, customer, amount("40 USD"))
 	require.EqualValues(t, amount("30 USD"), revenueIn(t, a.alpha, window(w), "USD")["usage_revenue"], "the units' line is the grant they are, not usage")
+	booksAudited(t, w)
+}
+
+// In a merchant's unit, a price fall plans what paid the fallen period before
+// netting against the same posting's rises: only live credit (and the fallen
+// period's own unpaid overdraft share) nets or reduces overdraft; what a
+// lapsed grant paid never revives against new rises or overdraft and is
+// recorded lapsed once.
+func unitLapsedFallNeverNetsAgainstRises(t *testing.T) {
+	const threeTier = `schema_version: 1
+meters:
+  compute: {event_type: compute, value_property: units, aggregation: sum}
+products:
+  compute:
+    display_name: Compute
+    prices:
+      units: {kind: metered, currency: CREDITS, metered: {meter: compute, pricing: {model: tiered, tiered: {mode: volume, tiers: [{up_to: '10', unit_amount: '10 CREDITS'}, {up_to: '20', unit_amount: '5 CREDITS'}, {unit_amount: '2 CREDITS'}]}}}}
+`
+	w, _ := creditsWorld(t, threeTier)
+	fleet := quietFleet(t, w)
+	first := w.clock.Now()
+	monthEnd := time.Date(first.Year(), first.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+	lapse := monthEnd.Add(48 * time.Hour)
+	promo := func(c billing.CustomerID, id string, amount int64) {
+		t.Helper()
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: c, Currency: walletUnit, Amount: decCredits(amount),
+			Source: "critical", SourceID: id, ExpiresAt: &lapse}})
+		require.NoError(t, err)
+	}
+
+	lapsed, smallerRise, mixed, overdrawn, otherOverdraft := creditCustomer(), creditCustomer(), creditCustomer(), creditCustomer(), creditCustomer()
+	promo(lapsed, "s248-lapsed", 100*credit)
+	promo(smallerRise, "s248-smaller", 100*credit)
+	promo(mixed, "s248-mixed-lapsed", 50*credit)
+	paidPack(t, w, mixed, "s248-mixed-live")
+	promo(overdrawn, "s248-overdrawn", 50*credit)
+	promo(otherOverdraft, "s248-other-overdraft", 100*credit)
+
+	for _, c := range []billing.CustomerID{lapsed, smallerRise, mixed, overdrawn, otherOverdraft} {
+		settleUsage(t, w.alpha, newStream(), computeUse(c, "s248-m1", 8))
+	}
+	// Close Month 1 at its end so its issued invoice ends at monthEnd; Month 2's
+	// posting then takes late Month 1 falls and Month 2 rises in one posting.
+	nextMonth(w)
+	postDays(t, fleet)
+	require.Equal(t, decCredits(30*credit), overdraftIn(t, w.alpha, overdrawn, walletUnit), "50 paid by the lapsing grant, 30 overdrawn")
+
+	w.clock.advanceTo(lapse.Add(time.Hour))
+	require.False(t, runPass(t, fleet))
+	fund(t, w.alpha, lapsed, "s248-lapsed-m2", 100*credit)
+	fund(t, w.alpha, smallerRise, "s248-smaller-m2", 100*credit)
+
+	late := func(c billing.CustomerID, id string, units int64) {
+		t.Helper()
+		e := computeUse(c, id, units)
+		e.Timestamp = first.Add(time.Hour)
+		settleUsage(t, w.alpha, newStream(), e)
+	}
+
+	// Rise (30) > fall (20), 100% lapsed: full 30 draws from the live grant;
+	// 20 is recorded lapsed.
+	late(lapsed, "s248-lapsed-late", 4)
+	settleUsage(t, w.alpha, newStream(), computeUse(lapsed, "s248-lapsed-rise", 3))
+	billNow(t, w, lapsed, walletUnit)
+	walletBalance(t, w.alpha, lapsed, 70*credit, 0, 70*credit)
+	lapsedBack(t, w, lapsed, 20*credit, lapse)
+
+	// Rise (10) < fall (20), 100% lapsed: full 10 draws from the live grant;
+	// all 20 is recorded lapsed.
+	late(smallerRise, "s248-smaller-late", 4)
+	settleUsage(t, w.alpha, newStream(), computeUse(smallerRise, "s248-smaller-rise", 1))
+	billNow(t, w, smallerRise, walletUnit)
+	walletBalance(t, w.alpha, smallerRise, 90*credit, 0, 90*credit)
+	lapsedBack(t, w, smallerRise, 20*credit, lapse)
+
+	// Mixed live (30) + lapsed (8) fall of 38 with a 40 rise: only the 30 live
+	// share nets against the rise (10 drawn from the pack's remaining 20), and
+	// the 8 lapsed share is recorded lapsed.
+	late(mixed, "s248-mixed-late", 13)
+	settleUsage(t, w.alpha, newStream(), computeUse(mixed, "s248-mixed-rise", 4))
+	billNow(t, w, mixed, walletUnit)
+	walletBalance(t, w.alpha, mixed, 10*credit, 0, 10*credit)
+	lapsedBack(t, w, mixed, 8*credit, lapse)
+
+	// Period 1 was 5/8 lapsed credit (50) and 3/8 unpaid overdraft (30); a 20
+	// fall and 10 rise in one posting leaves 30 - 7.50 + 10 = 32.50 overdrawn
+	// and records the 12.50 lapsed share.
+	late(overdrawn, "s248-overdrawn-late", 4)
+	settleUsage(t, w.alpha, newStream(), computeUse(overdrawn, "s248-overdrawn-rise", 1))
+	billNow(t, w, overdrawn, walletUnit)
+	require.Equal(t, decCredits(3250), overdraftIn(t, w.alpha, overdrawn, walletUnit))
+	lapsedBack(t, w, overdrawn, 1250, lapse)
+
+	// Period 1 was 100% lapsed credit; Period 2 overdraws 30 first, then Period
+	// 1 falls by 20. The lapsed credit never reduces Period 2's overdraft.
+	settleUsage(t, w.alpha, newStream(), computeUse(otherOverdraft, "s248-other-m2", 3))
+	billNow(t, w, otherOverdraft, walletUnit)
+	require.Equal(t, decCredits(30*credit), overdraftIn(t, w.alpha, otherOverdraft, walletUnit))
+	late(otherOverdraft, "s248-other-late", 4)
+	billNow(t, w, otherOverdraft, walletUnit)
+	require.Equal(t, decCredits(30*credit), overdraftIn(t, w.alpha, otherOverdraft, walletUnit))
+	lapsedBack(t, w, otherOverdraft, 20*credit, lapse)
+
 	booksAudited(t, w)
 }
 

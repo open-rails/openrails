@@ -23,8 +23,8 @@ import (
 // a real currency the cash that paid them comes off what is due or is
 // refunded. Each fallen period splits its fall in the proportion its lines
 // were paid: the credit they took less what earlier falls gave back as
-// credit (invoice_lines.credit), against what they billed. A merchant's unit
-// has no cash: its fall is all credit.
+// credit (invoice_lines.credit), against what they billed. In a merchant's
+// unit, what credit did not pay was the wallet's overdraft.
 
 // priceDropSource is the line of a fall's cash moved off the draft.
 const priceDropSource = "price_drop"
@@ -32,10 +32,11 @@ const priceDropSource = "price_drop"
 // fallSplit is a posting's falls split by what paid them.
 type fallSplit struct {
 	// credit is each fallen period's credit share, by its start in
-	// microseconds; cash is the falls' cash share in all.
-	credit       map[int64]int64
-	creditShare  int64
-	cash, amount int64
+	// microseconds; unpaid is the falls' non-credit share in all (cash in a
+	// real currency, overdraft in a merchant's unit).
+	credit         map[int64]int64
+	creditShare    int64
+	unpaid, amount int64
 	// invoices carry the fallen periods' lines.
 	invoices []uuid.UUID
 }
@@ -66,20 +67,16 @@ func (s *Service) splitFalls(ctx context.Context, q *gen.Queries, a *usageAccoun
 			}
 		}
 	}
-	unit := IsMerchantUnit(a.currency)
 	for _, p := range r.periods {
 		if p.amount >= 0 {
 			continue
 		}
 		fall := -p.amount
-		credit := fall
-		if !unit {
-			row := paid[p.start.UnixMicro()]
-			credit = min(MulDiv(fall, min(row.Credit, row.Billed), row.Billed), max(row.Credit, 0), fall)
-		}
+		row := paid[p.start.UnixMicro()]
+		credit := min(MulDiv(fall, min(row.Credit, row.Billed), row.Billed), max(row.Credit, 0), fall)
 		out.credit[p.start.UnixMicro()] = credit
 		out.creditShare = addSat(out.creditShare, credit)
-		out.cash = addSat(out.cash, fall-credit)
+		out.unpaid = addSat(out.unpaid, fall-credit)
 		out.amount = addSat(out.amount, fall)
 	}
 	slices.SortFunc(out.invoices, compareUUID)
