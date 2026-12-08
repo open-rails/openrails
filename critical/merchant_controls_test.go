@@ -297,7 +297,9 @@ func TestMerchantControls(t *testing.T) {
 		require.Contains(t, retiredOut+err.Error(), "openrails merchant writes limited")
 	})
 	t.Run("OR-J06-S79/destructive-arming-is-each-merchants-own", func(t *testing.T) {
-		a, p, sub := purchasedMembership(t, 7*24)
+		a, p, sub := nmiMembership(t)
+		schedule := *sub.RailSubscriptionID
+		n := &nmiEnds{a: a, p: p, sub: sub, schedule: schedule, vault: p.core.Schedule(schedule).Vault, due: *sub.CurrentPeriodEndsAt}
 		database := worldDB(t, a.world)
 		gate := destructive.New(database)
 		for _, id := range []billing.MerchantID{a.alpha.MerchantID(), a.beta.MerchantID()} {
@@ -308,15 +310,16 @@ func TestMerchantControls(t *testing.T) {
 		operator(t, a.world, "destructive", "arm", "beta", "beta reviewed")
 		require.True(t, gate.CheckMerchant(t.Context(), a.beta.MerchantID().UUID()).Allowed)
 		require.False(t, gate.CheckMerchant(t.Context(), a.alpha.MerchantID().UUID()).Allowed, "arming beta arms nothing of alpha's")
-		due := *sub.CurrentPeriodEndsAt
-		p.core.SetDecline("4242", "lost_card")
-		a.clock.advanceTo(due)
 		fleet := quietFleet(t, a.world)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
-		a.clock.advanceTo(*waiting.Dunning.FinalRetryAt)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
+		n.declineRenewal(t, fleet, "202")
+		n.dunToEnd(t, fleet)
+		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "ending it queues the NMI schedule's delete")
+		a.clock.Advance(8 * 24 * time.Hour)
+		wakeOperations(t, fleet)
+		eventually(t, func() bool {
+			return allHeld(t, a.world, a.alpha, "provider_cancel", 1, incidents.HoldControls, incidents.ControlDisarmed)
+		}, 20*time.Second, 50*time.Millisecond, "alpha's provider delete waits while only beta is armed")
+		require.True(t, p.core.ScheduleLive(schedule), "arming beta sends nothing of alpha's")
 		operator(t, a.world, "destructive", "arm", "alpha", "alpha reviewed")
 		v := gate.CheckMerchant(t.Context(), a.alpha.MerchantID().UUID())
 		require.True(t, v.Allowed)
@@ -324,9 +327,7 @@ func TestMerchantControls(t *testing.T) {
 		operator(t, a.world, "destructive", "disarm", "beta", "beta incident")
 		require.False(t, gate.CheckMerchant(t.Context(), a.beta.MerchantID().UUID()).Allowed)
 		require.True(t, gate.CheckMerchant(t.Context(), a.alpha.MerchantID().UUID()).Allowed, "disarming beta leaves alpha armed")
-		a.clock.Advance(time.Hour)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "ended")
+		eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 20*time.Millisecond, "arming alpha sends its held delete")
 	})
 	t.Run("OR-J06-S80/export-and-restore-set-writes-readonly-and-an-armed-destination-is-refused", func(t *testing.T) {
 		source := newWorld(t, fullWrites)

@@ -1028,9 +1028,12 @@ func TestSolanaContracts(t *testing.T) {
 			id, ends := s.watchOf(t, invoice)
 			// Every history read fails, as a node fallen behind answers.
 			s.wire.refuse("getSignaturesForAddress")
-			startFleet(t, s.world)
+			fleet := startFleet(t, s.world)
 			// Past its end the watch reads on through a failure that may pass.
 			s.advance(t, ends.Add(time.Hour).Sub(s.clock.Now()))
+			// An hourly billing pass running past the quote deadline must not
+			// expire an unread Solana Pay collection without chain evidence.
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			reads := s.wire.count("getSignaturesForAddress")
 			eventually(t, func() bool {
 				s.advance(t, time.Minute)
@@ -1039,6 +1042,11 @@ func TestSolanaContracts(t *testing.T) {
 			require.True(t, s.watching(t, id))
 			// A day past its end it stops and is raised.
 			s.unwatched(t, invoice, id, ends.Add(watchReadGrace), "read_failing")
+			// Even after the watch is abandoned, a billing pass leaves it open.
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			var after string
+			require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{s.schema, "payment_collections"}.Sanitize()+" WHERE id = $1", id).Scan(&after))
+			require.Equal(t, "requires_action", after, "no evidence, no action: billing pass must not close an unwatched Solana Pay collection")
 		})
 		t.Run("a-node-without-the-history", func(t *testing.T) {
 			s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})

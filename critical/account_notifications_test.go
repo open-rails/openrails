@@ -572,8 +572,8 @@ func TestNoticesFollowState(t *testing.T) {
 		v := newVaultCards(t, false, true, accountInbox(t, &inbox))
 		method := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
 		subs := []billing.Subscription{
-			v.subscribe(t, v.aliceToken, "card-a", 24, 23_000_000, method),
-			v.subscribe(t, v.aliceToken, "card-b", 24, 17_000_000, method),
+			v.subscribe(t, v.aliceToken, "card-a", 7*24, 23_000_000, method),
+			v.subscribe(t, v.aliceToken, "card-b", 7*24, 17_000_000, method),
 		}
 		fleet := startVaultFleet(t, v)
 		checkAhead(t, v, fleet, 1)
