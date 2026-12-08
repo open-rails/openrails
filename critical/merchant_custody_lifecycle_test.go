@@ -598,3 +598,122 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 		})
 	}
 }
+
+func TestBasisTheoryNMIEngineUpgrade(t *testing.T) {
+	t.Run("OR-J12-S221/an-engine-subscription-paid-with-a-basis-theory-card-on-nmi-upgrades-cleanly", func(t *testing.T) {
+		vendor := newMerchantBT(t)
+		t.Setenv(vaulttest.AddrEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"))
+		t.Setenv(vaulttest.TokenEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN"))
+		vault := vaulttest.New(t)
+		a, journal := newNMIWorld(t, func(w *world) {
+			w.cfg.Vault = vault.Config()
+			w.deps.Vault = vault.Client()
+			vendor.gateway = w.deps.NMITransport
+			target, err := url.Parse(vendor.server.URL)
+			require.NoError(t, err)
+			wire := http.DefaultTransport.(*http.Transport).Clone()
+			t.Cleanup(wire.CloseIdleConnections)
+			w.deps.BasisTheoryTransport = custodianProbeWire{loopback: loopbackWire{target: target, wire: wire}, wire: wire}
+			for i := range w.cfg.Merchants {
+				w.cfg.Merchants[i].MerchantDocument = billing.MerchantDocument{Slug: w.cfg.Merchants[i].Slug}
+			}
+		})
+		_, err := invoke[*billing.CardVault](t.Context(), a.alphaRemote, "SetCardVault", "owned", billing.SetCardVaultParams{
+			ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant,
+			Settings:    map[string]any{"public_api_key": "public-merchant"},
+			Credentials: map[string]string{"api_key": "private-merchant"},
+		})
+		require.NoError(t, err)
+		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{
+			Key: "nmi", Rail: billing.RailNMI, Environment: "test", CardVault: "owned",
+			PSPAccount:      billing.PSPAccount{GatewayID: "critical-gateway"},
+			TokenizationKey: "critical-collect-key",
+			Credentials:     map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"},
+		})
+		require.NoError(t, err)
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psps.Items[0].ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
+		require.NoError(t, err)
+
+		collected := vendor.collect(merchantBTTenant)
+		input := billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID, Token: collected, BillingDetails: billedTo("US", "10001")}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, input)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var method billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &method))
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method.ID})
+		require.Equal(t, http.StatusOK, status, string(raw))
+
+		starter, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "bt-starter", DisplayName: "Starter", TierGroup: ptr("bt-tiers"), TierRank: 1, Entitlements: []string{"bt:starter"},
+		})
+		require.NoError(t, err)
+		starterPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: starter.ID, Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)},
+		})
+		require.NoError(t, err)
+		pro, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "bt-pro", DisplayName: "Pro", TierGroup: ptr("bt-tiers"), TierRank: 2, Entitlements: []string{"bt:pro"},
+		})
+		require.NoError(t, err)
+		proPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: pro.ID, Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(25_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)},
+		})
+		require.NoError(t, err)
+
+		buy := billing.CreateMyCheckoutSessionParams{
+			Lines:         []billing.LineParams{{PriceID: starterPrice.ID}},
+			ExpectedTotal: ptr(decUSD(10_000_000)),
+			Payment:       &billing.PaymentParams{PaymentMethodID: &method.ID},
+		}
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, buy, map[string]string{"Idempotency-Key": "bt-starter-buy"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		checkout := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionComplete, checkout.Status)
+		journal.money(t, 1, 1000)
+
+		subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: method.CustomerID})
+		require.NoError(t, err)
+		require.Len(t, subs.Items, 1)
+		sub := subs.Items[0]
+		require.Equal(t, "engine", string(sub.CollectionPolicy))
+		require.NotNil(t, sub.PriceID)
+		require.Equal(t, starterPrice.ID, *sub.PriceID)
+
+		// Upgrade midway through the period: must charge via the Basis Theory
+		// proxy without stalling on an NMI vault readback.
+		a.clock.Advance(12 * time.Hour)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken,
+			map[string]any{"price_id": proPrice.ID}, map[string]string{"Idempotency-Key": "bt-upgrade-to-pro"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var changed map[string]any
+		require.NoError(t, json.Unmarshal(raw, &changed))
+		require.Equal(t, "succeeded", changed["status"], string(raw))
+		require.Equal(t, "now", changed["effective"], string(raw))
+
+		upgraded, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, upgraded.Status)
+		require.NotNil(t, upgraded.PriceID)
+		require.Equal(t, proPrice.ID, *upgraded.PriceID)
+		require.True(t, entitledTo(t, a.alpha, method.CustomerID, "bt:pro"))
+		require.NotNil(t, upgraded.CurrentPeriodEndsAt)
+		// Initial $10.00 + prorated upgrade ($25.00 - $5.00 unused = $20.00) = $30.00.
+		journal.money(t, 2, 3000)
+
+		// Renewal on the upgraded price bills $25.00 via the Basis Theory proxy.
+		due := *upgraded.CurrentPeriodEndsAt
+		a.clock.advanceTo(due)
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
+		}, 15*time.Second, 20*time.Millisecond, "upgraded Basis Theory NMI engine subscription renews cleanly")
+		journal.money(t, 3, 5500)
+	})
+}

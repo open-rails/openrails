@@ -243,7 +243,10 @@ type Cancel struct {
 	At        time.Time
 }
 
-// Resume reverses a user's period-end cancellation inside the paid period.
+// Resume reverses a period-end user or merchant cancellation (or lapse) inside
+// the paid period. API resumes remain gated by subscriptions.Resumable;
+// CCBill's UserReactivation uses Resume directly so a customer reactivation
+// inside a paid period revives a staff (merchant) cancel as well.
 type Resume struct{ At time.Time }
 
 // PeriodEnded finalizes a scheduled period-end cancellation once PaidThrough

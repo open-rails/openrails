@@ -31,7 +31,7 @@ func (s *CCBillWebhookService) ccbillMirrorTransition(ctx context.Context, d *db
 	if err != nil {
 		return false, err
 	}
-	changed := sub.Status != before.Status || !sameTime(sub.EndedAt, before.EndedAt) || !sameTime(sub.CurrentPeriodEndsAt, before.CurrentPeriodEndsAt)
+	changed := sub.Status != before.Status || sub.CancelAtPeriodEnd != before.CancelAtPeriodEnd || !sameTime(sub.EndedAt, before.EndedAt) || !sameTime(sub.CurrentPeriodEndsAt, before.CurrentPeriodEndsAt)
 	if !changed && len(effects) == 0 {
 		return false, nil
 	}

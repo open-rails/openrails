@@ -14,7 +14,10 @@ import (
 // Notifier is where the built-in notifier reaches a merchant's customers:
 // the host's directory (Deps.Contacts), asked for each customer by its
 // issuer, and for the customers it does not hold the notifier's own
-// contacts (Kept). A customer the host holds is read from it alone.
+// contacts (Kept). Host-supplied directory emails (Deps.Contacts,
+// Deps.UserInfo, and AuthKit SCIM) are trusted as given; token claims stored
+// in Kept require email_verified. A customer the host holds is read from it
+// alone.
 type Notifier struct {
 	// Host is the host's directory; nil reads only Kept.
 	Host message.Contacts

@@ -758,6 +758,57 @@ func TestCCBillIdentity(t *testing.T) {
 		require.Equal(t, billing.IncidentResolved, closed.Status, "the rebill resolves the reactivation's incident")
 	})
 
+	t.Run("OR-J38-S166/a-ccbill-reactivation-inside-the-paid-period-revives-a-staff-cancel", func(t *testing.T) {
+		dataLink := ccbillmock.New()
+		t.Cleanup(dataLink.Close)
+		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
+		a := ccbillWebhookWorld(t, func(w *world) {
+			declareCCBillAccount(w, account, dataLink.URL())
+			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
+			dataLink.SetClock(w.clock.Now)
+			w.posture = "full"
+		})
+		armDestructive(t, a, true)
+		price := ccbillMemberPrice(t, a.alpha)
+		alice := customerOf(a.alice)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		paid := now.Add(5 * 24 * time.Hour)
+		const ref = "0889900112233445566"
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ref[1:], "0812233445566778866", paid))
+		dataLink.SetStatus(ccbillmock.Status{SubscriptionID: ref, Status: 2, Recurring: true, Signup: now.Add(-25 * 24 * time.Hour), Expires: paid})
+
+		sub := onlySubscription(t, a.alpha, alice)
+		_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "staff period-end cancel"})
+		require.NoError(t, err)
+		canceled := onlySubscription(t, a.alpha, alice)
+		require.Equal(t, billing.SubscriptionActive, canceled.Status)
+		require.True(t, canceled.CancelAtPeriodEnd)
+		require.NotNil(t, canceled.CancelType)
+		require.Equal(t, billing.CancelTypeMerchant, *canceled.CancelType)
+
+		// Staff/API resume stays refused for a merchant cancel.
+		_, err = invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", sub.ID)
+		require.Error(t, err)
+
+		// CCBill UserReactivation inside the paid period revives the staff
+		// cancel cleanly and supersedes the queued provider cancel.
+		status, body := ccbillNoticeTo(t, a, account, "0001", "UserReactivation", map[string]any{"subscriptionId": ref, "transactionId": "0912233445566778866"})
+		require.Equal(t, http.StatusOK, status, body)
+		revived := onlySubscription(t, a.alpha, alice)
+		require.Equal(t, billing.SubscriptionActive, revived.Status)
+		require.False(t, revived.CancelAtPeriodEnd)
+		require.Nil(t, revived.CancelType)
+		require.Nil(t, revived.CanceledAt)
+		require.True(t, entitledTo(t, a.alpha, alice, "ccbill:member"))
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.ProviderUnapplied, "ccbill_reactivation", ""))
+
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		eventually(t, func() bool {
+			return recoveryCount(t, a.world, "actions", "subscription_id = $2 AND status = 'superseded'", sub.ID.UUID()) == 1
+		}, 15*time.Second, 20*time.Millisecond, "queued CCBill cancel is superseded once reactivated")
+	})
+
 	t.Run("OR-J38-S163/a-ccbill-cancellation-older-than-a-rebill-is-ignored-and-older-than-a-reactivation-is-held-for-ccbills-read", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
