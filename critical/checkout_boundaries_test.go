@@ -762,7 +762,7 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.Len(t, p.core.Attempts(), 1)
 		p.money(t, 1, 500)
 	})
-	t.Run("OR-J09-S74/empty-order-releases-after-a-day-and-expires", func(t *testing.T) {
+	t.Run("OR-J09-S74/empty-order-stays-unresolved-past-a-day-until-operator-attests-release", func(t *testing.T) {
 		a, p := newNMIWorld(t)
 		first := nmiCheckoutInvoice(t, a, "released", false)
 		expiring := openPurchase(t, a, nmiCheckoutPrice(t, a, "released-expiring", false), 1)
@@ -779,24 +779,38 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperationFor(t, a, expiring.ID.UUID(), true).Status)
 		rt := internalengine.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		a.clock.Advance(time.Hour)
+		// Even past 24h, an empty order search must NOT release automatically.
+		a.clock.Advance(2 * time.Hour)
 		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error { return rt.Checkouts.ExpireDue(ctx, a.clock.Now(), 100) }))
 		currentCheckout, err := a.alpha.Checkouts().Get(t.Context(), expiring.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionOpen, currentCheckout.Status)
 		require.Equal(t, billing.PaymentIntentProcessing, currentCheckout.Payment.Status)
-		p.core.QueryUnavailable(true)
-		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperation(t, a, first, true).Status)
-		p.core.QueryUnavailable(false)
 		for _, id := range []uuid.UUID{first.ID.UUID(), expiring.ID.UUID()} {
 			row := nmiCheckoutOperationFor(t, a, id, true)
-			require.Equal(t, intents.StatusFailedTerminal, row.Status)
+			require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status, "empty order search never auto-releases past 24h")
+		}
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, checkout.SaleReleased, ""))
+		require.Len(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, checkout.SaleUnresolved, ""), 1)
+
+		// Operator attestation (--not-executed with actor and reason) releases them.
+		for _, id := range []uuid.UUID{first.ID.UUID(), expiring.ID.UUID()} {
+			row := nmiCheckoutOperationFor(t, a, id, false)
+			var resolved gen.BillingAction
+			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+				var rerr error
+				resolved, rerr = rt.IntentRunner().Resolve(ctx, row.ID, intents.Resolution{
+					NotExecuted: true, Actor: "operator", Reason: "Confirmed empty NMI order past 24h",
+				})
+				return rerr
+			}))
+			require.Equal(t, intents.StatusFailedTerminal, resolved.Status)
 			var evidence map[string]any
-			require.NoError(t, json.Unmarshal(row.ResultEvidence, &evidence))
+			require.NoError(t, json.Unmarshal(resolved.ResultEvidence, &evidence))
 			require.Equal(t, true, evidence["released_unconfirmed"])
 			require.NotEmpty(t, evidence["submitted_at"])
 			require.NotContains(t, evidence, "not_executed")
-			require.NoError(t, intents.ValidateNMISaleTerminal(row))
+			require.NoError(t, intents.ValidateNMISaleTerminal(resolved))
 		}
 		current, err := a.alpha.Invoices().Get(t.Context(), first.ID)
 		require.NoError(t, err)
@@ -820,6 +834,34 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.Len(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, checkout.SaleUnresolved, billing.IncidentResolved), 1, "both releases cleared it")
 		require.NotEmpty(t, archiveBytes(t, a.alpha))
 		p.money(t, 0, 0)
+	})
+	t.Run("OR-J09-S89/late-appearing-nmi-sale-after-a-day-still-verifies-and-settles", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		invoice := nmiCheckoutInvoice(t, a, "late-nmi-sale", false)
+		p.core.HideSales(1)
+		invoice = payNMICheckout(t, a, invoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false)
+		require.Equal(t, billing.InvoiceOpen, invoice.Status)
+		require.Equal(t, billing.PaymentIntentProcessing, invoice.Payment.Status)
+
+		// Past 24h while NMI still hides the sale, verification keeps it unresolved
+		// rather than releasing the invoice for a second charge.
+		a.clock.Advance(25 * time.Hour)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperation(t, a, invoice, true).Status)
+		current, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentIntentProcessing, current.Payment.Status)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, checkout.SaleReleased, ""))
+
+		// When the late NMI sale becomes visible, verification settles it cleanly.
+		p.core.Reveal()
+		require.Equal(t, intents.StatusSucceeded, nmiCheckoutOperation(t, a, invoice, true).Status)
+		current, err = a.alpha.Invoices().Get(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, current.Status)
+		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customerOf(a.alice)})
+		require.NoError(t, err)
+		require.Len(t, paid.Items, 1)
+		p.money(t, 1, 500)
 	})
 	t.Run("OR-J09-S75/operator-attests-an-empty-order-release", func(t *testing.T) {
 		a, p := newNMIWorld(t)

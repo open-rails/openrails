@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/iam"
 
@@ -81,5 +82,26 @@ func TestRunTimeKeyURLsArePublic(t *testing.T) {
 		if err := PublicHTTPS(raw); err == nil || !strings.Contains(err.Error(), raw) {
 			t.Errorf("%s: want refused, got %v", raw, err)
 		}
+	}
+}
+
+func TestSessionDialConfigPrefersDirectSession(t *testing.T) {
+	direct, err := pgxpool.ParseConfig("postgres://user:pass@direct-db.internal:5432/openrails")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := &ControlPlane{direct: direct}
+	got := cp.SessionDialConfig()
+	if got == nil {
+		t.Fatal("expected direct session dial config")
+	}
+	if got.ConnConfig.Host != "direct-db.internal" {
+		t.Fatalf("got host %q, want direct-db.internal", got.ConnConfig.Host)
+	}
+	if tz := got.ConnConfig.RuntimeParams["timezone"]; tz != "UTC" {
+		t.Fatalf("got timezone %q, want UTC", tz)
+	}
+	if got == direct {
+		t.Fatal("SessionDialConfig must return a copy")
 	}
 }

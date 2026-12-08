@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/stretchr/testify/require"
 )
@@ -68,5 +69,81 @@ func TestCCBillRefunds(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, unbooked.Items, 1)
 		require.Equal(t, charge().ID.String(), unbooked.Items[0].Evidence["original_payment_id"])
+	})
+
+	t.Run("OR-J20-S214/a-ccbill-refund-before-its-charge-is-kept-as-orphan-and-booked-when-the-charge-lands", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		fleet := quietFleet(t, a.world)
+		price := ccbillMemberPrice(t, a.alpha)
+		alice := customerOf(a.alice)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		const ref, oldSale, renewalSale = "556677889900112244", "0812233445566778812", "0812233445566778898"
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ref, oldSale, now.Add(5*24*time.Hour)))
+		sub := onlySubscription(t, a.alpha, alice)
+		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, paid.Items, 1)
+		oldPayment := paid.Items[0]
+
+		// Refund arrives before its renewal charge is recorded: it is kept as a
+		// charge.unknown orphan rather than dropped.
+		renewedAt := now.Add(5 * 24 * time.Hour)
+		status, body := ccbillNotice(t, a, "Refund", map[string]any{
+			"subscriptionId": ref, "transactionId": renewalSale,
+			"amount": "10.00", "currencyCode": "840", "reason": "customer request",
+			"timestamp": renewedAt.Add(time.Minute).Format(time.DateTime),
+		})
+		require.Equal(t, http.StatusOK, status, body)
+
+		readOld, err := a.alpha.Payments().Get(t.Context(), oldPayment.ID)
+		require.NoError(t, err)
+		require.Equal(t, catalog.Decimal("0"), readOld.AmountRefunded)
+		require.Empty(t, readOld.Refunds)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", ""))
+		unknown := incidentsOf(t, a.alpha, incidents.OrphanUnplaced, "charge.unknown:", "")
+		require.Len(t, unknown, 1, "refund before its charge is kept as an orphan")
+
+		// The renewal charge lands: the kept refund replays and books against it.
+		a.clock.advanceTo(renewedAt)
+		status, body = ccbillNotice(t, a, "RenewalSuccess", map[string]any{
+			"subscriptionId": ref, "transactionId": renewalSale,
+			"billedAmount": "10.00", "billedCurrencyCode": "840",
+			"timestamp": renewedAt.Format(time.DateTime), "renewalDate": renewedAt.Format(time.DateOnly),
+			"nextRenewalDate": renewedAt.Add(30 * 24 * time.Hour).Format(time.DateOnly),
+			"cardType":        "VISA", "last4": "1111",
+		})
+		require.Equal(t, http.StatusOK, status, body)
+		wakeJobs(t, fleet, kindPlace)
+
+		var renewalPayment *billing.Payment
+		eventually(t, func() bool {
+			listed, lerr := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
+			if lerr != nil {
+				return false
+			}
+			for _, item := range listed.Items {
+				if item.TransactionID == renewalSale[1:] {
+					full, gerr := a.alpha.Payments().Get(t.Context(), item.ID)
+					if gerr == nil && len(full.Refunds) == 1 {
+						renewalPayment = full
+						return true
+					}
+				}
+			}
+			return false
+		}, 30*time.Second, 50*time.Millisecond, "the replayed refund books against its named renewal charge")
+
+		require.Equal(t, decUSD(10_000_000), renewalPayment.AmountRefunded)
+		require.Len(t, renewalPayment.Refunds, 1)
+		require.Equal(t, billing.PaymentRefund, renewalPayment.Refunds[0].Kind)
+		require.Equal(t, billing.PaymentSucceeded, renewalPayment.Refunds[0].Status)
+
+		readOld, err = a.alpha.Payments().Get(t.Context(), oldPayment.ID)
+		require.NoError(t, err)
+		require.Equal(t, catalog.Decimal("0"), readOld.AmountRefunded)
+		require.Empty(t, readOld.Refunds)
+
+		eventually(t, func() bool { return len(openOrphans(t, a.world)) == 0 }, 20*time.Second, 50*time.Millisecond, "the refund orphan clears")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", ""))
 	})
 }

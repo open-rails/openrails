@@ -31,6 +31,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -104,6 +105,7 @@ func TestConcurrency(t *testing.T) {
 	t.Run("OR-J09-S90/a-lost-stripe-sale-post-resends-with-the-same-key-and-settles", stripeSaleLostPostResends)
 	t.Run("OR-J18-S204/a-lost-stripe-upgrade-post-resends-with-the-same-key-and-completes", stripeUpgradeLostPostResends)
 	t.Run("OR-J08-S140/a-concurrent-decline-is-never-overwritten-back-to-processing", concurrentDeclineNotOverwrittenPending)
+	t.Run("OR-J15-S320/nmi-transactions-watermark-never-regresses-and-refuses-future-mark", nmiTransactionsWatermarkGuard)
 }
 
 // A claims a refund and stalls past its lease. B recovers it, reads Stripe
@@ -1262,4 +1264,64 @@ func concurrentDeclineNotOverwrittenPending(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
 	}
+}
+
+// The NMI transactions watermark advances monotonically (GREATEST) so a slower
+// concurrent read never regresses it, and refuses a watermark skewed beyond the
+// future tolerance so healthy replicas never silently skip a span.
+func nmiTransactionsWatermarkGuard(t *testing.T) {
+	a, _ := newNMIWorld(t)
+	mid := a.alpha.MerchantID()
+	psp := onlyPSP(t, a.alpha).UUID()
+	verifier := worldVerifier(a.world)
+	rt := internalengine.Graph(a.engine).Runtime
+	mctx := merchant.WithID(t.Context(), mid)
+
+	require.NoError(t, verifier.ReadNewTransactions(t.Context(), mid, psp))
+	var firstMark time.Time
+	require.NoError(t, rt.DB.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		var marked bool
+		var err error
+		firstMark, marked, err = reconcile.TransactionsMarkOf(ctx, rt.DB.Gen(ctx), mid.UUID(), psp)
+		require.True(t, marked)
+		return err
+	}))
+
+	a.clock.Advance(2 * time.Hour)
+	require.NoError(t, verifier.ReadNewTransactions(t.Context(), mid, psp))
+	var advancedMark time.Time
+	require.NoError(t, rt.DB.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		var marked bool
+		var err error
+		advancedMark, marked, err = reconcile.TransactionsMarkOf(ctx, rt.DB.Gen(ctx), mid.UUID(), psp)
+		require.True(t, marked)
+		return err
+	}))
+	require.True(t, advancedMark.After(firstMark))
+
+	// A stale upsert with an earlier timestamp must not move the watermark back.
+	rows := int32(99)
+	require.NoError(t, rt.DB.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		return rt.DB.Gen(ctx).UpsertPSPTransactionsMark(ctx, gen.UpsertPSPTransactionsMarkParams{
+			MerchantID: mid.UUID(), PspID: psp, WatermarkAt: firstMark, RowsRead: &rows,
+		})
+	}))
+	require.NoError(t, rt.DB.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		got, marked, err := reconcile.TransactionsMarkOf(ctx, rt.DB.Gen(ctx), mid.UUID(), psp)
+		require.NoError(t, err)
+		require.True(t, marked)
+		sameInstant(t, advancedMark, got)
+		return nil
+	}))
+
+	// A watermark skewed into the future past the tolerance is refused loudly.
+	futureMark := a.clock.Now().Truncate(time.Second).Add(30 * time.Minute)
+	require.NoError(t, rt.DB.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		return rt.DB.Gen(ctx).UpsertPSPTransactionsMark(ctx, gen.UpsertPSPTransactionsMarkParams{
+			MerchantID: mid.UUID(), PspID: psp, WatermarkAt: futureMark,
+		})
+	}))
+	err := verifier.ReadNewTransactions(t.Context(), mid, psp)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "future-dated transactions watermark")
 }

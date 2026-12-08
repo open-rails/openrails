@@ -503,8 +503,6 @@ func (h *CardSaleIntentHandler) collect(ctx context.Context, in gen.BillingActio
 // customer cannot pay it again, until the sale is resolved.
 const SaleUnresolved = incidents.OperationSale
 
-const saleUnconfirmedWindow = 24 * time.Hour
-
 // SaleReleased is the operation.unsettled subject of releases without proof
 // of nonexecution.
 const SaleReleased = incidents.OperationReleasedUnconfirmed
@@ -519,7 +517,8 @@ const SaleVaultMissing = "sale_vault"
 
 // absentSale settles a submitted sale without a qualified receipt. After the
 // observation delay, NMI's definitive decline ends it. An empty order search
-// releases it after the unconfirmed window, without proof of nonexecution.
+// never releases automatically: the sale stays unresolved until NMI shows it
+// or an operator attests release with --not-executed.
 func (h *CardSaleIntentHandler) absentSale(ctx context.Context, in gen.BillingAction, receiptErr error) intents.Outcome {
 	// The row as stored: a sale just sent holds the submission time its
 	// caller's copy predates.
@@ -552,10 +551,6 @@ func (h *CardSaleIntentHandler) absentSale(ctx context.Context, in gen.BillingAc
 		}
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence("NMI declined this sale; nothing was charged", evidence))
 	case order.Transactions == 0:
-		submitted, err := time.Parse(time.RFC3339Nano, intents.EvidenceString(in, "submitted_at"))
-		if err == nil && !h.Collector.now().Before(submitted.Add(saleUnconfirmedWindow)) {
-			return h.releaseUnconfirmed(ctx, in, "24h window elapsed and NMI's order search shows zero transactions")
-		}
 		return h.unresolvedSale(ctx, in, p, "NMI shows no transaction under the sale's order, which does not prove nothing was charged")
 	case receiptErr != nil:
 		return h.unresolvedSale(ctx, in, p, fmt.Sprintf("NMI holds %d transaction(s) under the sale's order but its receipt does not qualify: %v", order.Transactions, receiptErr))
@@ -588,7 +583,7 @@ func (h *CardSaleIntentHandler) unresolvedSale(ctx context.Context, in gen.Billi
 	evidence := map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, "order_reference": reference, "reason": reason, kind + "_id": id}
 	subject := "the card sale for " + kind + " " + id
 	raw, _ := json.Marshal(evidence)
-	action := fmt.Sprintf("NMI cannot confirm %s (customer %s): %s. Nothing is resent, and the customer cannot pay for it again while this stands. Look up order reference %s at NMI, then run `openrails intents resolve --intent %s --receipt <transaction id>` if it was charged; `--not-executed` accepts NMI's definitive decline or an empty order search with an actor and reason attesting release without proof. An empty order search releases automatically after 24h from submission.", subject, p.UserID, reason, reference, in.ID)
+	action := fmt.Sprintf("NMI cannot confirm %s (customer %s): %s. Nothing is resent, and the customer cannot pay for it again while this stands. Look up order reference %s at NMI, then run `openrails intents resolve --intent %s --receipt <transaction id>` if it was charged; `--not-executed` accepts NMI's definitive decline or an empty order search with an actor and reason attesting release without proof.", subject, p.UserID, reason, reference, in.ID)
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
 	if _, err := incidents.Raise(wctx, h.database().Gen(wctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.OperationUnsettled,

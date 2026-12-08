@@ -38,6 +38,11 @@ const PSPTransactionsInterval = 24 * time.Hour
 // a transaction some time after it happens, and recording is idempotent.
 const TransactionsOverlap = time.Hour
 
+// TransactionsFutureTolerance is the maximum skew tolerated when loading a
+// PSP's transactions watermark; a mark further ahead is refused so a skewed
+// replica never causes healthy replicas to skip a span.
+const TransactionsFutureTolerance = 5 * time.Minute
+
 // PSPTransactionsArgs names one PSP; none is the daily pass. From and To,
 // when set, are a window a person asked to read again (ReadTransactionsWindow).
 type PSPTransactionsArgs = jobargs.PSPTransactionsArgs

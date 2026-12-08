@@ -33,6 +33,9 @@ func ReadNewTransactions(ctx context.Context, d *db.DB, lc *subscriptions.Subscr
 		// Never read: what happens from now is read from now.
 		return setMark(now, nil)
 	}
+	if mark.After(now.Add(reconcile.TransactionsFutureTolerance)) {
+		return fmt.Errorf("psp %s has future-dated transactions watermark %s", psp, mark.Format(time.RFC3339))
+	}
 	from := mark.Add(-reconcile.TransactionsOverlap)
 	total, err := streamNMITransactionRange(ctx, d, lc, client, merchantID, psp, from, now, false, now)
 	if err != nil {

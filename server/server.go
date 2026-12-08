@@ -320,6 +320,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	if err != nil {
 		return fail(fmt.Errorf("server: build AuthKit: %w", err))
 	}
+	opts.SessionConfig = s.graph.Runtime.DB.SessionConfig()
 	if s.cp, err = controlplane.New(logger, ak, s.graph.Config, akCfg, akDeps.Postgres, opts); err != nil {
 		_ = ak.Close(context.WithoutCancel(ctx))
 		return fail(err)

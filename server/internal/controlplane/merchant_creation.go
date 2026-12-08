@@ -13,7 +13,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/pgsession"
 )
 
 // MerchantCreationConfig declares a hosted deployment's policy for merchant
@@ -129,7 +128,7 @@ func (c *ControlPlane) AdmitMerchantCreation(ctx context.Context, name, ownerUse
 // a connection of its own, since the claim's reads and its creation need the
 // pool and claims holding pooled slots while they wait would starve it.
 func (c *ControlPlane) lockMerchantCreator(ctx context.Context, ownerUserID string) (func(), error) {
-	conn, err := pgsession.Dial(ctx, c.pool.Raw().Config())
+	conn, err := c.ConnectSession(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("merchant creation: connect lock: %w", err)
 	}

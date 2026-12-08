@@ -1042,6 +1042,8 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 	amount := int64(moneyutil.CentsToMicros(moneyutil.Cents(refundAmountCents)))
 
 	unknown := false
+	unknownCharge := false
+	canonicalRefundRef := ccbillint.TransactionID(refundTransactionID)
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := s.DB.NewWithPgxTx(tx)
 		svc := payments.NewPaymentService(txdb, s.Clock)
@@ -1093,6 +1095,10 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 			return unbooked(nil, fmt.Errorf("CCBill refund has no timestamp to tell it from another refund of the transaction"))
 		}
 		if original == nil {
+			if canonicalRefundRef != "" {
+				unknownCharge = true
+				return nil
+			}
 			// The notice does not prove which paid period was refunded. Never
 			// substitute the latest charge: it may fund unrelated newer access.
 			return unbooked(nil, fmt.Errorf("CCBill refund does not identify a recorded original payment"))
@@ -1122,6 +1128,11 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 		// Its subscription may yet land (the sale's notice racing it): the
 		// refund applies then; until then a person sees it kept.
 		return s.keepForSubscription(ctx, pSubscriptionID)
+	}
+	if unknownCharge {
+		// Its charge may yet land (a renewal notice racing it): the refund
+		// applies once the charge is recorded.
+		return s.keepForCharge(ctx, canonicalRefundRef)
 	}
 	return nil
 }
@@ -1153,6 +1164,8 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 	}
 
 	unknown := false
+	unknownCharge := false
+	canonicalVoidRef := ccbillint.TransactionID(voidTransactionID)
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := s.DB.NewWithPgxTx(tx)
 		repo := subscriptions.NewSubscriptionRepo(txdb)
@@ -1204,6 +1217,9 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 					return fmt.Errorf("cancel voided subscription %s: %w", voided.ID, err)
 				}
 			}
+		} else if canonicalVoidRef != "" {
+			unknownCharge = true
+			return nil
 		} else {
 			s.Log.WarnContext(ctx, "Unable to resolve original payment for CCBill void", "void_transaction_id", voidTransactionID, "subscription_id", sub.ID)
 			return fmt.Errorf("unable to resolve original payment for CCBill void transaction %q", voidTransactionID)
@@ -1220,6 +1236,10 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 		// so the sale never grants access for a voided charge.
 		return s.keepForSubscription(ctx, pSubscriptionID)
 	}
+	if unknownCharge {
+		// The void may race a renewal notice: it applies once the charge lands.
+		return s.keepForCharge(ctx, canonicalVoidRef)
+	}
 	return nil
 }
 
@@ -1231,6 +1251,18 @@ func (s *CCBillWebhookService) keepForSubscription(ctx context.Context, subscrip
 		return err
 	}
 	cause := blocks.SubscriptionUnknown(psp, rails.SubscriptionKey(string(models.RailCCBill), subscriptionID))
+	body := webhooks.PickedFields(s.Data.EventBody, "transactionId", "subscriptionId", "clientAccnum", "clientSubacc", "timestamp", "amount", "currency", "currencyCode", "reason", "cardType")
+	return webhooks.KeepEvent(ctx, s.DB, cause, string(models.RailCCBill), string(s.Data.EventType), s.stableDedupeEventKey(), body, s.now())
+}
+
+// keepForCharge keeps the event, which names a charge OpenRails has no record
+// of yet, until that charge is recorded.
+func (s *CCBillWebhookService) keepForCharge(ctx context.Context, transactionID string) error {
+	psp, err := db.RequirePSPID(ctx)
+	if err != nil {
+		return err
+	}
+	cause := blocks.ChargeUnknown(psp, ccbillint.TransactionID(transactionID))
 	body := webhooks.PickedFields(s.Data.EventBody, "transactionId", "subscriptionId", "clientAccnum", "clientSubacc", "timestamp", "amount", "currency", "currencyCode", "reason", "cardType")
 	return webhooks.KeepEvent(ctx, s.DB, cause, string(models.RailCCBill), string(s.Data.EventType), s.stableDedupeEventKey(), body, s.now())
 }
@@ -1258,6 +1290,8 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 	var ledgerErr error
 	var chargebackRepairAlert *incidents.LedgerRepair
 	unknown := false
+	unknownCharge := false
+	canonicalChargeRef := ccbillint.TransactionID(chargebackTransactionID)
 
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
@@ -1276,15 +1310,6 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		if paymentErr != nil && !db.IsNotFound(paymentErr) {
 			return fmt.Errorf("lookup original payment for CCBill chargeback: %w", paymentErr)
 		}
-		if originalPayment == nil {
-			originalPayment, paymentErr = paymentService.GetLatestChargeBySubscriptionID(ctx, sub.ID)
-			if paymentErr != nil && !db.IsNotFound(paymentErr) {
-				return fmt.Errorf("lookup latest payment for CCBill chargeback: %w", paymentErr)
-			}
-			if originalPayment != nil && (originalPayment.Currency != currency || int64(moneyutil.CentsToMicros(moneyutil.Cents(chargebackAmountCents))) > originalPayment.Amount) {
-				originalPayment = nil
-			}
-		}
 		if originalPayment != nil {
 			reversalID := "chargeback:" + strings.TrimSpace(chargebackTransactionID)
 			if reversalID == "chargeback:" {
@@ -1292,6 +1317,9 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 			}
 			if existingChargeback, lookupErr := paymentService.GetByPSPTransactionID(ctx, models.RailCCBill, reversalID); lookupErr == nil && existingChargeback != nil {
 				s.Log.InfoContext(ctx, "CCBill chargeback reversal already recorded", "chargeback_transaction_id", reversalID)
+				if err := s.recordCCBillChargeback(ctx, txdb, data, sub.CustomerID, originalPayment, existingChargeback, int64(moneyutil.CentsToMicros(moneyutil.Cents(chargebackAmountCents))), currency); err != nil {
+					return err
+				}
 			} else if lookupErr != nil && !db.IsNotFound(lookupErr) {
 				return fmt.Errorf("lookup existing CCBill chargeback reversal: %w", lookupErr)
 			} else {
@@ -1308,13 +1336,21 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 					return err
 				}
 			}
+			if _, err := incidents.Clear(ctx, txdb.Gen(ctx), sub.MerchantID, incidents.PullChargeAfterCancel, "payment:"+originalPayment.ID.String()); err != nil {
+				return fmt.Errorf("clear charge-after-cancel for charged-back payment %s: %w", originalPayment.ID, err)
+			}
 		} else {
-			// Counted although no charge it names is known.
+			// Counted although no charge it names is known yet; never fall back
+			// to another charge on the subscription.
 			if err := s.recordCCBillChargeback(ctx, txdb, data, sub.CustomerID, nil, nil, int64(moneyutil.CentsToMicros(moneyutil.Cents(chargebackAmountCents))), currency); err != nil {
 				return err
 			}
-			ledgerErr = fmt.Errorf("resolve original payment for CCBill chargeback ledger reversal")
-			s.Log.WarnContext(ctx, "Unable to resolve original payment for CCBill chargeback ledger reversal", "subscription_id", sub.ID, "rail_subscription_id", pSubscriptionID, "chargeback_transaction_id", chargebackTransactionID)
+			if canonicalChargeRef != "" {
+				unknownCharge = true
+			} else {
+				ledgerErr = fmt.Errorf("resolve original payment for CCBill chargeback ledger reversal")
+				s.Log.WarnContext(ctx, "Unable to resolve original payment for CCBill chargeback ledger reversal", "subscription_id", sub.ID, "rail_subscription_id", pSubscriptionID, "chargeback_transaction_id", chargebackTransactionID)
+			}
 		}
 
 		// A chargeback ends access now, even inside a paid period.
@@ -1376,6 +1412,12 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		// subscription once the sale lands.
 		s.Log.WarnContext(ctx, "Chargeback event for unknown subscription; kept until the sale lands", "rail_subscription_id", pSubscriptionID, "chargeback_amount", moneyutil.FormatRailMinor(chargebackAmountCents, currency))
 		return s.keepForSubscription(ctx, pSubscriptionID)
+	}
+	if unknownCharge {
+		// The chargeback may race its charge webhook: keep it as an orphan
+		// until the named charge lands rather than booking against another charge.
+		s.Log.WarnContext(ctx, "Chargeback event for unknown charge; kept until the charge lands", "rail_subscription_id", pSubscriptionID, "chargeback_transaction_id", canonicalChargeRef)
+		return s.keepForCharge(ctx, canonicalChargeRef)
 	}
 	if chargebackRepairAlert != nil {
 		if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), *chargebackRepairAlert); err != nil {
@@ -1559,6 +1601,37 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 		return err
 	}
 	if blocked == nil {
+		return nil
+	}
+	var chargedBack bool
+	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := db.NewWithPgxTx(s.Log, tx)
+		q := d.Gen(ctx)
+		if disp, err := q.GetDisputeForUpdate(ctx, gen.GetDisputeForUpdateParams{MerchantID: sub.MerchantID, PspID: sub.PspID, ProviderRef: ccbillint.TransactionID(transactionID)}); err == nil && disp.Kind == string(billing.DisputeChargeback) {
+			chargedBack = true
+			return nil
+		} else if err != nil && !db.IsNotFound(err) {
+			return err
+		}
+		rail := string(models.RailCCBill)
+		payment, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: sub.MerchantID, PspID: &sub.PspID, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: transactionID})
+		if db.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		decides, err := q.PaymentDisputeDecides(ctx, gen.PaymentDisputeDecidesParams{MerchantID: sub.MerchantID, PaymentID: payment.ID})
+		if err != nil {
+			return err
+		}
+		chargedBack = decides
+		return nil
+	}); err != nil {
+		return err
+	}
+	if chargedBack {
+		s.Log.InfoContext(ctx, "CCBill RenewalSuccess arrived for a charge already under chargeback; skipping refund review", "rail_subscription_id", railSubID, "transaction_id", transactionID)
 		return nil
 	}
 	s.Log.WarnContext(ctx, "CCBill RenewalSuccess on a canceled subscription; charge recorded for refund review", logx.Err(blocked), "rail_subscription_id", railSubID, "transaction_id", transactionID)
