@@ -517,7 +517,7 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 		}
 		if row.CreditGrantID != nil {
 			id := billing.CreditGrantID(*row.CreditGrantID)
-			payload.WalletGrantID = &id
+			payload.CreditGrantID = &id
 		}
 		rawPayload, err := json.Marshal(payload)
 		if err != nil {

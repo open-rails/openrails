@@ -18,7 +18,7 @@ WITH line AS (
       usage_session_id, period_starts_at, period_ends_at, credit, created_at)
   VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
       (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $5::uuid),
-      $7::text, $2::bigint, $2::bigint, 'running_charge',
+      $7::text, $2::bigint, $2::bigint, 'usage_session',
       $8::uuid, $9::timestamptz, $10::timestamptz, $11::bigint, $3::timestamptz)
   ON CONFLICT (merchant_id, invoice_id, usage_session_id) WHERE usage_session_id IS NOT NULL DO UPDATE SET
       unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount, credit = l.credit + EXCLUDED.credit,

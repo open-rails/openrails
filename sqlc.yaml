@@ -9,6 +9,7 @@ sql:
       - "internal/migrate/postgres/0004_storage_audit_table_consolidations_contract.up.sql"
       - "internal/migrate/postgres/0005_align_table_names_contract.up.sql"
       - "internal/migrate/postgres/0006_storage_audit_retention_and_triggers_contract.up.sql"
+      - "internal/migrate/postgres/0007_storage_audit_wire_locks_and_imports_contract.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

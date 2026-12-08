@@ -95,6 +95,10 @@ const (
 	// CustomerDiscounts keeps terminal expired or revoked customer discount
 	// attachments 90 days past updated_at.
 	CustomerDiscounts = 90 * Day
+	// ImportRecordPayloads keeps raw JSONB facts and data payloads on settled
+	// non-subscription import records 180 days past updated_at before scrubbing
+	// them while retaining provenance columns.
+	ImportRecordPayloads = 180 * Day
 )
 
 // Days is a period as the whole days the sweep statements take.

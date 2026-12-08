@@ -876,7 +876,7 @@ export type CreditNote = {
   refund_payment_id: string | null
   refund_action_id: string | null
   refund_status: "failed" | "partially_refunded" | "pending" | "refunded" | "succeeded" | null
-  wallet_grant_id: string | null
+  credit_grant_id: string | null
   reason: "billing_error" | "duplicate" | "fraudulent" | "goodwill" | "order_change" | "other" | "product_unsatisfactory"
   memo: string | null
   lines: CreditNoteLine[]

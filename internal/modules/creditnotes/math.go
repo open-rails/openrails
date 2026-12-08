@@ -658,7 +658,7 @@ func View(reg currency.Registry, row gen.BillingCreditNote, lines []gen.BillingC
 	}
 	if row.CreditGrantID != nil {
 		id := billing.CreditGrantID(*row.CreditGrantID)
-		out.WalletGrantID = &id
+		out.CreditGrantID = &id
 	}
 	for _, l := range lines {
 		wl := billing.CreditNoteLine{

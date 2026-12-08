@@ -34,6 +34,7 @@ var excludedTables = map[string]string{
 	"incident_items":           "an incident's records: what an approved action did moves as its refund, change and operations; a kept provider fact refuses the export until placed or dismissed",
 	"incidents":                "the source's observations of its reads, holds and gates: the destination's raise what still holds; what an approved action did moves as its refund, change and operation; a deployment's incident is no merchant's",
 	"maintenance_runs":         "the deployment's maintenance receipts: a restore writes its own, and prunes, approvals and purges stay where they ran",
+	"merchant_cancel_windows":  "deployment-local convergence cancellation rate window; destination tracks its own",
 	"merchants":                "destination identity is explicitly provisioned; its operator controls are never moved: export sets the source's writes readonly, restore the destination's",
 	"mrr_cancel_episodes":      "derived: recomputed deterministically from mrr_log at the destination",
 	"mrr_checkpoint_daily":     "derived: recomputed deterministically from mrr_log at the destination",
