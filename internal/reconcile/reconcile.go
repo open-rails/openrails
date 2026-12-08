@@ -172,7 +172,17 @@ type RemoteTransaction struct {
 	ObservedBill *observed.Bill `json:"-"`
 	// PlacedInvoice is the cycle invoice a backfill placed the receipt on:
 	// its attempt names it, so a replay binds it there.
-	PlacedInvoice                  *uuid.UUID   `json:"-"`
+	PlacedInvoice *uuid.UUID `json:"-"`
+	// HistoricalRenewalInvoice and HistoricalRenewalPayment link a settled
+	// pre-schedule renewal charge (SourceHistory with Kind == "renewal") so
+	// RecordScheduleAttempts records its approved rebill attempt without
+	// letting RenewFromRecordedCharges advance current_period_ends_at.
+	HistoricalRenewalInvoice *uuid.UUID `json:"-"`
+	HistoricalRenewalPayment *uuid.UUID `json:"-"`
+	// HistoricalRenewalDecline marks a pre-schedule decline after the
+	// subscription's start day within attempt retention so Phase 2b records
+	// historical declines symmetrically with approved historical renewals.
+	HistoricalRenewalDecline       bool         `json:"-"`
 	ProviderBill                   ProviderBill `json:"-"`
 	NextBillingAt                  *time.Time   `json:"next_billing_at,omitempty"`
 	BillPeriodStart, BillPeriodEnd *time.Time   `json:"-"`

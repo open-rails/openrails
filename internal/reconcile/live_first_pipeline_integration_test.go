@@ -585,3 +585,141 @@ func TestAdoptPaymentMethodFillMissingOnlyTOCTOU(t *testing.T) {
 	require.NotNil(t, gotYear)
 	require.Equal(t, int16(2029), *gotYear)
 }
+
+func TestRecordScheduleAttemptsHistoricalRenewalsAndRecovery(t *testing.T) {
+	database, schema := testReconcilePostgresWithRiver(t, "reconcile_hist_att")
+	ctx := t.Context()
+	now := time.Date(2026, 12, 8, 16, 0, 0, 0, time.UTC)
+	mid := billing.MerchantID(uuid.New())
+	pspID := uuid.New()
+	prodID := uuid.New()
+	priceID := uuid.New()
+
+	custRenewed := uuid.New()
+	custRecovered := uuid.New()
+	custInitialOnly := uuid.New()
+	subRenewed := uuid.New()
+	subRecovered := uuid.New()
+	subInitialOnly := uuid.New()
+
+	nextDue := now.Add(20 * 24 * time.Hour)
+	cycle1 := nextDue.Add(-720 * time.Hour)     // now - 10d (Phase 2a)
+	cycle2 := nextDue.Add(-2 * 720 * time.Hour) // now - 40d (Phase 2a)
+	cycle3 := nextDue.Add(-3 * 720 * time.Hour) // now - 70d (Phase 2b, post-settlement)
+
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "histatt-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+	mctx := merchant.WithID(ctx, mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
+		_, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{ID: pspID, MerchantID: mid.UUID(), Key: "nmi-main", Rail: "nmi", Environment: "test", AccountID: "gw-histatt"})
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 0, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.prices (merchant_id, id, key, revision, edits, public_id, product_id, kind, archived, provider_owned, provider_psp_id, provider_snapshot, amount, currency, billing_interval_hours, provider_access_default, created_at, updated_at)
+			 VALUES ($1, $2, 'monthly', 1, 0, 'pro_monthly_v1', $3, 'fixed', false, true, $5::uuid, jsonb_build_object('psp_id', ($5::uuid)::text), 10000000, 'USD', 720, true, $4, $4)`,
+			mid.UUID(), priceID, prodID, now, pspID)
+		require.NoError(t, err)
+		for _, c := range []uuid.UUID{custRenewed, custRecovered, custInitialOnly} {
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), c)
+			require.NoError(t, err)
+		}
+		insertSub := func(id, custID uuid.UUID, ref string, started time.Time) {
+			_, err := tx.Exec(ctx,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, sync_status, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, 'active', 'unverified', $6, $7, 'nmi', 'nmi_schedule', true, $8, $9)`,
+				mid.UUID(), id, custID, prodID, priceID, started, now, ref, pspID)
+			require.NoError(t, err)
+			require.NoError(t, observed.AcceptTerms(ctx, txdb, "nmi_subscription:"+ref, observed.Terms{
+				SubscriptionID: id, PriceID: priceID, Amount: 10_000_000, Currency: "USD",
+				FromDue: nextDue, Hours: 720,
+			}, now))
+		}
+		insertSub(subRenewed, custRenewed, "s_hist_ren", now.Add(-180*24*time.Hour))
+		insertSub(subRecovered, custRecovered, "s_hist_rec", now.Add(-180*24*time.Hour))
+		insertSub(subInitialOnly, custInitialOnly, "s_hist_init", cycle1)
+		return nil
+	})
+	require.NoError(t, err)
+
+	runHistoryBatch := func(subID uuid.UUID, txns []RemoteTransaction) {
+		t.Helper()
+		err := database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+			sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
+			require.NoError(t, err)
+			_, err = BackfillSubscriptionPayments(ctx, database, sub, txns, now, HistoryLookback)
+			require.NoError(t, err)
+			return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), sub, txns)
+		})
+		require.NoError(t, err)
+	}
+
+	// Phase 2a (unverified, current_period_ends_at IS NULL):
+	// 1) subRenewed has two approved renewals in the hot window.
+	runHistoryBatch(subRenewed, []RemoteTransaction{
+		{TransactionID: "ren_c1", SubscriptionID: "s_hist_ren", Type: TransactionTypeSale, Success: true, AmountCents: 1000, Currency: "USD", OccurredAt: cycle1},
+		{TransactionID: "ren_c2", SubscriptionID: "s_hist_ren", Type: TransactionTypeSale, Success: true, AmountCents: 1000, Currency: "USD", OccurredAt: cycle2},
+	})
+	// 2) subRecovered declined at cycle1 then succeeded 2 days later on retry.
+	runHistoryBatch(subRecovered, []RemoteTransaction{
+		{TransactionID: "rec_decl", SubscriptionID: "s_hist_rec", Type: TransactionTypeSale, Success: false, AmountCents: 1000, Currency: "USD", OccurredAt: cycle1.Add(time.Hour), DeclineCode: "200", DeclineReason: "Declined"},
+		{TransactionID: "rec_ok", SubscriptionID: "s_hist_rec", Type: TransactionTypeSale, Success: true, AmountCents: 1000, Currency: "USD", OccurredAt: cycle1.Add(48 * time.Hour)},
+	})
+	// 3) subInitialOnly had ONLY its initial signup charge on started_at's day.
+	runHistoryBatch(subInitialOnly, []RemoteTransaction{
+		{TransactionID: "init_only", SubscriptionID: "s_hist_init", Type: TransactionTypeSale, Success: true, AmountCents: 1000, Currency: "USD", OccurredAt: cycle1},
+	})
+
+	// Simulate Phase 2a settlement (subRenewed now verified with current_period_ends_at = nextDue),
+	// then Phase 2b pulls an older historical renewal at cycle3 (before cutoff).
+	_, err = database.DataPool().Exec(ctx,
+		`UPDATE `+schema+`.subscriptions SET sync_status = 'verified', current_period_starts_at = $3, current_period_ends_at = $4
+		 WHERE merchant_id = $1 AND id = $2`,
+		mid.UUID(), subRenewed, cycle1, nextDue)
+	require.NoError(t, err)
+	runHistoryBatch(subRenewed, []RemoteTransaction{
+		{TransactionID: "ren_c3", SubscriptionID: "s_hist_ren", Type: TransactionTypeSale, Success: true, AmountCents: 1000, Currency: "USD", OccurredAt: cycle3},
+	})
+	// Replay of ren_c1 (like ReadTransactionsWindow) must be idempotent.
+	runHistoryBatch(subRenewed, []RemoteTransaction{
+		{TransactionID: "ren_c1", SubscriptionID: "s_hist_ren", Type: TransactionTypeSale, Success: true, AmountCents: 1000, Currency: "USD", OccurredAt: cycle1},
+	})
+
+	// Verify subInitialOnly has ZERO payment_attempts (initial signup is never a rebill).
+	var initAttempts int
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT count(*) FROM `+schema+`.payment_attempts WHERE merchant_id = $1 AND subscription_id = $2`,
+		mid.UUID(), subInitialOnly).Scan(&initAttempts))
+	require.Zero(t, initAttempts, "initial signup charge must never become a synthetic rebill attempt")
+
+	// Verify subRenewed has 3 approved rebill attempts across Phase 2a + Phase 2b with invoice_id & payment_id linked.
+	var renApproved int
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT count(*) FROM `+schema+`.payment_attempts
+		 WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'rebill' AND outcome = 'approved'
+		   AND invoice_id IS NOT NULL AND payment_id IS NOT NULL`,
+		mid.UUID(), subRenewed).Scan(&renApproved))
+	require.Equal(t, 3, renApproved, "all 3 historical renewals across Phase 2a and Phase 2b must record approved attempts")
+
+	// Verify subRecovered's decline and retry share the exact same renewal_due_at and resolve as collected (recovered).
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		renewals, err := database.Gen(ctx).ListRenewals(ctx, gen.ListRenewalsParams{
+			MerchantID:            mid.UUID(),
+			SubscriptionIds:       []uuid.UUID{subRecovered},
+			Now:                   now,
+			EngineDeadlineSeconds: 3600,
+			SolanaDeadlineSeconds: 3600,
+			RowLimit:              10,
+		})
+		require.NoError(t, err)
+		require.Len(t, renewals, 1, "decline and approved retry must collapse onto one renewal cycle")
+		require.True(t, renewals[0].DueAt.Equal(cycle1))
+		require.Equal(t, "declined", renewals[0].FirstOutcome)
+		require.Equal(t, "collected", renewals[0].Outcome)
+		require.Equal(t, "late_provider_charge", renewals[0].RecoveredBy)
+		return nil
+	})
+	require.NoError(t, err)
+}

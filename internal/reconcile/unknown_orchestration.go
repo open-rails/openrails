@@ -113,6 +113,10 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 				return err
 			}
 			if history.Skip {
+				if !t.Success && current.StartedAt != nil &&
+					t.OccurredAt.UTC().Truncate(24*time.Hour).After(current.StartedAt.UTC().Truncate(24*time.Hour)) {
+					t.HistoricalRenewalDecline = true
+				}
 				return nil
 			}
 			var bill observed.Bill
@@ -151,6 +155,11 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 				t.ObservedBill = &bill
 				if bill.SourceKind == observed.SourceCycle {
 					t.PlacedInvoice = &result.Invoice.ID
+				}
+			} else if t.Success && bill.Kind == "renewal" && !t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
+				t.HistoricalRenewalInvoice = &result.Invoice.ID
+				if result.Payment != nil {
+					t.HistoricalRenewalPayment = &result.Payment.ID
 				}
 			}
 			return nil
