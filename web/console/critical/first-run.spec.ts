@@ -195,9 +195,10 @@ test("one-merchant-switcher-and-the-profile-menu", async ({ page }, info) => {
     page.getByRole("combobox", { name: "Merchant", exact: true })
   ).toHaveCount(0)
   await switcher.click()
+  await expect(page.getByRole("menuitem", { name: /Deployment/ })).toBeVisible()
   await expect(
     page.getByRole("menuitem", { name: "New merchant" })
-  ).toBeVisible()
+  ).toHaveCount(0)
   await page.keyboard.press("Escape")
   // Escape closes it: its menu leaves once its exit animation ends.
   await expect(
@@ -275,6 +276,7 @@ test("the-team-is-the-merchants-and-server-operators-are-apart", async ({
   await page.getByRole("menuitem", { name: /Deployment/ }).click()
   await expect(link("Operators")).toBeVisible()
   await expect(link("Merchants")).toBeVisible()
+  await expect(link("Telemetry")).toHaveCount(0)
   await link("Operators").click()
   await expect(page).toHaveURL(/\/admin\/deployment\/operators/)
   await expect(page.getByRole("heading", { name: "Operators" })).toBeVisible()

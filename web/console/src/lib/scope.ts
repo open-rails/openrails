@@ -24,7 +24,6 @@ export function isDeploymentPath(pathname: string): boolean {
   return (
     pathname === "/deployment" ||
     pathname.startsWith("/deployment/") ||
-    pathname === "/merchants/new" ||
     pathname === "/operators" ||
     pathname.startsWith("/operators/") ||
     pathname === "/server" ||
@@ -104,7 +103,6 @@ export function buildDeploymentSections(options: {
   }
   if (options.root) {
     items.push({ title: "Merchants", href: "/admin/deployment/merchants" })
-    items.push({ title: "Telemetry", href: "/admin/deployment/telemetry" })
   }
   return items.length ? [{ label: "Deployment", items }] : []
 }

@@ -33,7 +33,7 @@ import {
 import type { AuthClient } from "@openrails/auth-ui/client"
 import { useIdentity } from "./lib/identity"
 import { useMerchantDirectory } from "./lib/directory"
-import { NewMerchantPage } from "./pages/new-merchant"
+import { SetupMerchantPage } from "./pages/setup-merchant"
 import { DeploymentMerchantsPage } from "./pages/deployment-merchants"
 import { useOwnAccounts } from "./lib/own-accounts"
 import { takeMerchantFromHash } from "./lib/merchant"
@@ -51,7 +51,6 @@ import {
   type ConsoleScope,
 } from "./lib/scope"
 import {
-  BILLING_APPEARANCE,
   ConsoleFrame,
   ConsoleLoading,
   PageLoading,
@@ -68,11 +67,6 @@ const AccessPage = lazy(() =>
 const ServerOperatorsPage = lazy(() =>
   import("./pages/server-operators").then((m) => ({
     default: m.ServerOperatorsPage,
-  }))
-)
-const OperatorTelemetryPage = lazy(() =>
-  import("./pages/operator-telemetry").then((m) => ({
-    default: m.OperatorTelemetryPage,
   }))
 )
 const DeploymentSettingsPage = lazy(() =>
@@ -172,12 +166,16 @@ export function MerchantWorkspace({
   const alert = directory.data.error ? (
     <div role="alert" className="console-empty">
       {directory.data.error.message}{" "}
-      <button onClick={directory.retry}>Try again</button>
+      <button type="button" onClick={directory.retry}>
+        Try again
+      </button>
     </div>
   ) : !deploymentMode && billingAccess.error ? (
     <div role="alert" className="console-empty">
       {billingAccess.error.message}{" "}
-      <button onClick={billingAccess.refetch}>Try again</button>
+      <button type="button" onClick={billingAccess.refetch}>
+        Try again
+      </button>
     </div>
   ) : null
   return (
@@ -305,13 +303,13 @@ function Workspace({
         }
       : undefined
 
+  const billingAppearance = useMemo(() => ({ theme }), [theme])
   const shell = {
     navigation,
     deployment: deploymentScope,
     merchants,
     merchant,
     onMerchantChange,
-    newMerchantHref: root ? "/admin/merchants/new" : undefined,
     account: {
       name: user?.username || user?.email || "Account",
       detail: user?.username ? user.email : undefined,
@@ -319,7 +317,7 @@ function Workspace({
       onSignOut: () => void identity.signOut(),
     },
     onThemeChange: setTheme,
-    appearance: BILLING_APPEARANCE,
+    appearance: billingAppearance,
   }
 
   // Strictly merchant-scoped Team navigation (zero Deployment / Server clutter).
@@ -426,38 +424,11 @@ function Workspace({
               />
             }
           />
-          <Route
-            path="deployment/merchants/new"
-            element={<Redirect to="/merchants/new" />}
-          />
-          <Route
-            path="deployment/telemetry"
-            element={
-              loading ? (
-                <PageLoading />
-              ) : root ? (
-                <OperatorTelemetryPage
-                  auth={auth}
-                  config={config}
-                  merchant={merchant}
-                  onSelectMerchant={selectMerchant}
-                />
-              ) : (
-                <p className="console-empty">
-                  Only this deployment's operators see operator telemetry.
-                </p>
-              )
-            }
-          />
           {/* Backwards-compatible redirects from legacy Server/Operators paths. */}
           <Route path="operators/*" element={<DeploymentOperatorsRedirect />} />
           <Route
             path="server/operators/*"
             element={<DeploymentOperatorsRedirect />}
-          />
-          <Route
-            path="server/telemetry"
-            element={<DeploymentTelemetryRedirect />}
           />
           <Route
             path="billing/*"
@@ -496,21 +467,6 @@ function Workspace({
               <MerchantBillingRedirect selectMerchant={selectMerchant} />
             }
           />
-          <Route
-            path="merchants/new"
-            element={
-              loading ? (
-                <PageLoading />
-              ) : (
-                <NewMerchantPage
-                  auth={auth}
-                  apiBaseURL={config.api_base_url}
-                  root={root}
-                  onCreated={merchantCreated}
-                />
-              )
-            }
-          />
           {/* The first run's second step, after the owner's setup: only
               while the directory is empty. */}
           <Route
@@ -519,11 +475,10 @@ function Workspace({
               loading ? (
                 <PageLoading />
               ) : root && merchants.length === 0 ? (
-                <NewMerchantPage
+                <SetupMerchantPage
                   auth={auth}
                   apiBaseURL={config.api_base_url}
                   root={root}
-                  firstRun
                   onCreated={merchantCreated}
                 />
               ) : (
@@ -556,7 +511,7 @@ function Workspace({
           navigation={navigation}
           exchange={config.exchange ?? undefined}
           access={billingAccess}
-          appearance={BILLING_APPEARANCE}
+          appearance={billingAppearance}
         >
           <BillingShell {...shell} team={teamSection}>
             {pages}
@@ -586,11 +541,6 @@ function DeploymentOperatorsRedirect() {
   const location = useLocation()
   const suffix = rest ? `/${rest}` : ""
   return <Redirect to={`/deployment/operators${suffix}${location.search}`} />
-}
-
-function DeploymentTelemetryRedirect() {
-  const location = useLocation()
-  return <Redirect to={`/deployment/telemetry${location.search}`} />
 }
 
 // MerchantBillingRedirect switches to the target merchant and opens its

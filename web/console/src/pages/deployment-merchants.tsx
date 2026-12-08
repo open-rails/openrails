@@ -1,4 +1,4 @@
-import { Link, useNavigate } from "react-router-dom"
+import { useNavigate } from "react-router-dom"
 import type { BillingAdminMerchant } from "@openrails/billing-ui/admin"
 
 export interface DeploymentMerchantsPageProps {
@@ -16,7 +16,7 @@ export function DeploymentMerchantsPage({
   if (!root) {
     return (
       <p className="console-empty">
-        Only deployment operators can view and create merchants.
+        Only deployment operators can view merchants.
       </p>
     )
   }
@@ -33,31 +33,15 @@ export function DeploymentMerchantsPage({
             manage its billing, catalog, payment providers, and team.
           </p>
         </div>
-        <div className="telemetry-controls">
-          <Link
-            to="/merchants/new"
-            className="deploy-btn-primary deploy-link-btn"
-          >
-            Add a merchant
-          </Link>
-        </div>
       </header>
 
       {merchants.length === 0 ? (
         <article className="telemetry-panel deploy-section">
           <h2>No merchants yet</h2>
           <p className="deploy-section-desc">
-            You can configure deployment-wide settings first or add your first
-            merchant whenever you are ready.
+            You can configure deployment-wide settings first, or create a
+            merchant with the openrails CLI.
           </p>
-          <div className="deploy-form-actions">
-            <Link
-              to="/merchants/new"
-              className="deploy-btn-primary deploy-link-btn"
-            >
-              Add a merchant
-            </Link>
-          </div>
         </article>
       ) : (
         <article className="telemetry-panel">

@@ -24,6 +24,8 @@ let SaqDConfirmDialog
 let RemoveCrankerConfirmDialog
 let DeploymentErrorAlert
 let DeploymentMerchantsPage
+let SetupMerchantPage
+let ConsoleFrame
 
 const baseConfigState = {
   writable: true,
@@ -137,6 +139,10 @@ before(async () => {
   ;({ DeploymentMerchantsPage } = await ssr.ssrLoadModule(
     "/src/pages/deployment-merchants.tsx"
   ))
+  ;({ SetupMerchantPage } = await ssr.ssrLoadModule(
+    "/src/pages/setup-merchant.tsx"
+  ))
+  ;({ ConsoleFrame } = await ssr.ssrLoadModule("/src/frame.tsx"))
 })
 
 after(async () => {
@@ -180,7 +186,7 @@ describe("console deployment scope switcher and navigation", () => {
       "merchant"
     )
 
-    // Root operator in Deployment scope sees Settings, Operators, Merchants (zero billing nav, works with 0 merchants).
+    // Root operator in Deployment scope sees Settings, Operators, Merchants (zero billing or telemetry nav, works with 0 merchants).
     const deploymentSections = scopeMod.buildDeploymentSections({
       root: true,
       operators: true,
@@ -189,9 +195,21 @@ describe("console deployment scope switcher and navigation", () => {
     assert.equal(deploymentSections.length, 1)
     assert.equal(deploymentSections[0].label, "Deployment")
     const depHrefs = deploymentSections[0].items.map((item) => item.href)
-    assert.ok(depHrefs.includes("/admin/deployment/settings"))
-    assert.ok(depHrefs.includes("/admin/deployment/operators"))
-    assert.ok(depHrefs.includes("/admin/deployment/merchants"))
+    assert.deepEqual(depHrefs, [
+      "/admin/deployment/settings",
+      "/admin/deployment/operators",
+      "/admin/deployment/merchants",
+    ])
+    assert.equal(
+      depHrefs.some((href) => href.includes("/telemetry")),
+      false,
+      "Deployment sidebar must not expose removed Telemetry route"
+    )
+    assert.equal(
+      scopeMod.isDeploymentPath("/merchants/new"),
+      false,
+      "Removed /merchants/new route must not be treated as a deployment path"
+    )
     assert.equal(
       depHrefs.some((href) => href.includes("/billing")),
       false,
@@ -315,7 +333,16 @@ describe("console deployment scope switcher and navigation", () => {
       )
     )
     assert.ok(emptyHtml.includes("No merchants yet"))
-    assert.ok(emptyHtml.includes("Add a merchant"))
+    assert.equal(
+      emptyHtml.includes("Add a merchant"),
+      false,
+      "DeploymentMerchantsPage must not render removed Add a merchant links"
+    )
+    assert.equal(
+      emptyHtml.includes("/merchants/new"),
+      false,
+      "DeploymentMerchantsPage must not link to removed /merchants/new route"
+    )
 
     const populatedHtml = renderToStaticMarkup(
       React.createElement(
@@ -337,6 +364,45 @@ describe("console deployment scope switcher and navigation", () => {
     )
     assert.ok(populatedHtml.includes("Doujins"))
     assert.ok(populatedHtml.includes("doujins"))
+    assert.equal(populatedHtml.includes("Add a merchant"), false)
+    assert.equal(populatedHtml.includes("/merchants/new"), false)
+  })
+
+  it("renders SetupMerchantPage for first-run setup and sets dark class on ConsoleFrame in dark mode", () => {
+    const setupHtml = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(SetupMerchantPage, {
+          auth: { authFetch: async () => new Response("", { status: 200 }) },
+          apiBaseURL: "https://example.test/v1",
+          root: true,
+          onCreated: () => {},
+        })
+      )
+    )
+    assert.ok(setupHtml.includes("Name your first merchant"))
+    assert.ok(setupHtml.includes("Skip for now"))
+
+    const lightFrameHtml = renderToStaticMarkup(
+      React.createElement(
+        ConsoleFrame,
+        { theme: "light" },
+        React.createElement("div", null, "body")
+      )
+    )
+    assert.ok(lightFrameHtml.includes('class="console-shell"'))
+    assert.ok(lightFrameHtml.includes('data-theme="light"'))
+
+    const darkFrameHtml = renderToStaticMarkup(
+      React.createElement(
+        ConsoleFrame,
+        { theme: "dark" },
+        React.createElement("div", null, "body")
+      )
+    )
+    assert.ok(darkFrameHtml.includes('class="console-shell dark"'))
+    assert.ok(darkFrameHtml.includes('data-theme="dark"'))
   })
 })
 
