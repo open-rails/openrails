@@ -30079,6 +30079,13 @@
           "merchant_id": {
             "type": "string"
           },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "live",
+              "test"
+            ]
+          },
           "source": {
             "type": "string"
           },
@@ -30111,6 +30118,7 @@
         "required": [
           "id",
           "merchant_id",
+          "environment",
           "source",
           "type",
           "version",
@@ -32361,6 +32369,23 @@
               }
             ]
           },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "live",
+              "test"
+            ]
+          },
+          "paired_merchant_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "display_name": {
             "type": "string"
           },
@@ -32441,6 +32466,8 @@
         "required": [
           "revision",
           "refused_revision",
+          "environment",
+          "paired_merchant_id",
           "display_name"
         ]
       },
@@ -37977,6 +38004,13 @@
           "display_name": {
             "type": "string"
           },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "live",
+              "test"
+            ]
+          },
           "logo_url": {
             "oneOf": [
               {
@@ -38046,6 +38080,7 @@
         },
         "required": [
           "display_name",
+          "environment",
           "logo_url",
           "support_url",
           "terms_url",

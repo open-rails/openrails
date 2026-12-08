@@ -46,8 +46,10 @@ type MerchantConfigurationState struct {
 	// its checks (its consistency.merchant_config.not_served finding says why),
 	// so Revision keeps serving. Until it is gone, only an update naming it as
 	// ExpectedRevision is written, replacing it; null when there is none.
-	RefusedRevision *int64 `json:"refused_revision"`
-	DisplayName     string `json:"display_name"`
+	RefusedRevision  *int64              `json:"refused_revision"`
+	Environment      MerchantEnvironment `json:"environment"`
+	PairedMerchantID *MerchantID         `json:"paired_merchant_id"`
+	DisplayName      string              `json:"display_name"`
 	MerchantSettings
 }
 

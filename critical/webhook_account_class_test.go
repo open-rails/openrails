@@ -143,14 +143,19 @@ func TestWebhookAccountClasses(t *testing.T) {
 
 		a.restartWith(t, func(cfg *embedded.Config) {
 			declaration := cfgMerchant(*cfg, "beta")
+			declaration.Environment = billing.MerchantEnvironmentTest
 			declaration.PSPs = billing.PSPs{"squat": embedded.StripePSP{AccountID: "acct_owned", Environment: billing.EnvironmentTest, SecretKey: "sk_test_squat", WebhookSigningSecret: "whsec_squat"}.PSPConfig()}
 			declaration.CardVaults = billing.CardVaults{"cards": {Kind: "basis_theory", Environment: "test", AccountID: "00000000-0000-4000-8000-0000000000c1",
 				Settings: map[string]any{"public_api_key": "public-squat"}, Secrets: map[string]string{"api_key": "private-squat"}}}
 			setCfgMerchant(cfg, "beta", declaration)
 		})
-		require.Empty(t, pspIDs(t, a.beta), "a file-declared claim of another merchant's account in the other class is not served")
+		betaTest, err := declaredMerchant(a.engine, "beta:test")
+		require.NoError(t, err)
+		require.Empty(t, pspIDs(t, betaTest), "a file-declared claim of another merchant's account in the other class is not served")
 		require.Equal(t, map[string]uuid.UUID{"stripe": owner}, pspIDs(t, a.alpha))
-		custodians, err := invoke[*billing.ListPage[billing.CardVault]](t.Context(), a.betaRemote, "ListCardVaults")
+		betaTestRemote := a.remote(t, betaTest.MerchantID(), a.betaKey.Secret)
+		_ = betaTestRemote
+		custodians, err := invoke[*billing.ListPage[billing.CardVault]](t.Context(), betaTest, "ListCardVaults")
 		require.NoError(t, err)
 		require.Empty(t, custodians.Items, "a custodian tenant another merchant holds in the other class is not served")
 		custodians, err = invoke[*billing.ListPage[billing.CardVault]](t.Context(), a.alphaRemote, "ListCardVaults")
@@ -168,12 +173,22 @@ func TestWebhookAccountClasses(t *testing.T) {
 		t.Run("stripe", func(t *testing.T) {
 			a := newAccountClassWorld(t, billing.PSPs{
 				"stripe-live": embedded.StripePSP{AccountID: "acct_classes", Environment: billing.EnvironmentLive, SecretKey: "sk_live_classes", WebhookSigningSecret: "whsec_live_classes"}.PSPConfig(),
-				"stripe-test": embedded.StripePSP{AccountID: "acct_classes", Environment: billing.EnvironmentTest, SecretKey: "sk_test_classes", WebhookSigningSecret: "whsec_test_classes"}.PSPConfig(),
 				"one-live":    embedded.StripePSP{AccountID: "acct_one_secret", Environment: billing.EnvironmentLive, SecretKey: "sk_live_one", WebhookSigningSecret: "whsec_one_secret"}.PSPConfig(),
-				"one-test":    embedded.StripePSP{AccountID: "acct_one_secret", Environment: billing.EnvironmentTest, SecretKey: "sk_test_one", WebhookSigningSecret: "whsec_one_secret"}.PSPConfig(),
-			}, nil)
-			ids := pspIDs(t, a.alpha)
-			require.Len(t, ids, 4)
+			}, nil, func(w *world) {
+				w.cfg.Merchants = append(w.cfg.Merchants, billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{
+					Slug: "alpha", Environment: billing.MerchantEnvironmentTest, DisplayName: "Alpha Test",
+					PSPs: billing.PSPs{
+						"stripe-test": embedded.StripePSP{AccountID: "acct_classes", Environment: billing.EnvironmentTest, SecretKey: "sk_test_classes", WebhookSigningSecret: "whsec_test_classes"}.PSPConfig(),
+						"one-test":    embedded.StripePSP{AccountID: "acct_one_secret", Environment: billing.EnvironmentTest, SecretKey: "sk_test_one", WebhookSigningSecret: "whsec_one_secret"}.PSPConfig(),
+					},
+				}})
+			})
+			alphaTest, err := declaredMerchant(a.engine, "alpha:test")
+			require.NoError(t, err)
+			liveIDs := pspIDs(t, a.alpha)
+			testIDs := pspIDs(t, alphaTest)
+			require.Len(t, liveIDs, 2)
+			require.Len(t, testIDs, 2)
 			fleet := hostFleet(t, a.world)
 			for _, d := range []struct {
 				account, id, product, secret string
@@ -199,17 +214,27 @@ func TestWebhookAccountClasses(t *testing.T) {
 				require.Equal(t, http.StatusUnauthorized, status, raw)
 			}
 			require.Equal(t, map[string]uuid.UUID{
-				"prod_live": ids["stripe-live"], "prod_test": ids["stripe-test"],
-				"prod_one_live": ids["one-live"], "prod_one_test": ids["one-test"],
+				"prod_live": liveIDs["stripe-live"], "prod_test": testIDs["stripe-test"],
+				"prod_one_live": liveIDs["one-live"], "prod_one_test": testIDs["one-test"],
 			}, woken(t, fleet, "openrails.provider_object_observe"))
 		})
 		t.Run("nmi", func(t *testing.T) {
 			a := newAccountClassWorld(t, billing.PSPs{
 				"nmi-live": embedded.NMIPSP{GatewayID: "classes-gateway", Environment: billing.EnvironmentLive, SecurityKey: "live-security-key", WebhookSigningSecret: "nmi-live-secret"}.PSPConfig(),
-				"nmi-test": embedded.NMIPSP{GatewayID: "classes-gateway", Environment: billing.EnvironmentTest, SecurityKey: "test-security-key", WebhookSigningSecret: "nmi-test-secret"}.PSPConfig(),
-			}, nil)
-			ids := pspIDs(t, a.alpha)
-			require.Len(t, ids, 2)
+			}, nil, func(w *world) {
+				w.cfg.Merchants = append(w.cfg.Merchants, billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{
+					Slug: "alpha", Environment: billing.MerchantEnvironmentTest, DisplayName: "Alpha Test",
+					PSPs: billing.PSPs{
+						"nmi-test": embedded.NMIPSP{GatewayID: "classes-gateway", Environment: billing.EnvironmentTest, SecurityKey: "test-security-key", WebhookSigningSecret: "nmi-test-secret"}.PSPConfig(),
+					},
+				}})
+			})
+			alphaTest, err := declaredMerchant(a.engine, "alpha:test")
+			require.NoError(t, err)
+			liveIDs := pspIDs(t, a.alpha)
+			testIDs := pspIDs(t, alphaTest)
+			require.Len(t, liveIDs, 1)
+			require.Len(t, testIDs, 1)
 			fleet := hostFleet(t, a.world)
 			status, raw := nmiRecurringNotice(t, a, "classes-gateway", "evt_nmi_live", "schedule-live", "nmi-live-secret")
 			require.Equal(t, http.StatusOK, status, raw)
@@ -217,7 +242,7 @@ func TestWebhookAccountClasses(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, raw)
 			status, raw = nmiRecurringNotice(t, a, "classes-gateway", "evt_nmi_forged", "schedule-forged", "nmi-foreign-secret")
 			require.Equal(t, http.StatusUnauthorized, status, raw)
-			require.Equal(t, map[string]uuid.UUID{"schedule-live": ids["nmi-live"], "schedule-test": ids["nmi-test"]}, woken(t, fleet, "openrails.subscription_converge"))
+			require.Equal(t, map[string]uuid.UUID{"schedule-live": liveIDs["nmi-live"], "schedule-test": testIDs["nmi-test"]}, woken(t, fleet, "openrails.subscription_converge"))
 		})
 	})
 	t.Run("OR-J28-S28/each-rail-reads-a-webhook-up-to-its-cap-and-solana-or-an-unknown-rail-takes-none", func(t *testing.T) {
@@ -285,10 +310,13 @@ func TestWebhookAccountClasses(t *testing.T) {
 				})
 				a.restartWith(t, func(cfg *embedded.Config) {
 					declaration := cfgMerchant(*cfg, "beta")
+					declaration.Environment = billing.MerchantEnvironmentTest
 					declaration.PSPs = billing.PSPs{"squat": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-squat"}.PSPConfig()}
 					setCfgMerchant(cfg, "beta", declaration)
 				})
-				require.Empty(t, pspIDs(t, a.beta), "another merchant's claim of the account in the other class is not served")
+				betaTest, err := declaredMerchant(a.engine, "beta:test")
+				require.NoError(t, err)
+				require.Empty(t, pspIDs(t, betaTest), "another merchant's claim of the account in the other class is not served")
 
 				status, body := ccbillTokenNotice(t, a, "ccbill", "", "64.38.212.10", "UserReactivationProbe", nil)
 				switch name {

@@ -26,21 +26,25 @@ func (s *Service) ProvisionForRestore(ctx context.Context, id billing.MerchantID
 	if groupID == "" {
 		return nil, false, ErrPermissionGroupRequired
 	}
-	return s.restoreIdentity(ctx, id, req.Slug, groupID)
+	return s.restoreIdentity(ctx, id, req.Slug, req.Environment, groupID)
 }
 
 // RegisterForRestore creates an explicitly unbound, host-owned destination.
 // It never adopts a group-bound row, even if its UUID and display name match.
 func (s *Service) RegisterForRestore(ctx context.Context, id billing.MerchantID, slug string) (*Merchant, bool, error) {
-	return s.restoreIdentity(ctx, id, slug, "")
+	return s.restoreIdentity(ctx, id, slug, billing.MerchantEnvironmentLive, "")
 }
 
-func (s *Service) restoreIdentity(ctx context.Context, id billing.MerchantID, slug, groupID string) (*Merchant, bool, error) {
+func (s *Service) restoreIdentity(ctx context.Context, id billing.MerchantID, slug string, environment billing.MerchantEnvironment, groupID string) (*Merchant, bool, error) {
 	if id.IsZero() {
 		return nil, false, fmt.Errorf("merchants: restore merchant_id is required")
 	}
 	slug = normalizeSlug(slug)
 	if err := billing.ValidateMerchantSlug(slug); err != nil {
+		return nil, false, err
+	}
+	env, err := billing.NormalizeMerchantEnvironment(environment)
+	if err != nil {
 		return nil, false, err
 	}
 	if s == nil || s.pool == nil {
@@ -52,7 +56,7 @@ func (s *Service) restoreIdentity(ctx context.Context, id billing.MerchantID, sl
 	// another binding, resurrect a deleted row, or rename an existing
 	// destination.
 	q := gen.New(s.pool)
-	_, err := q.InsertRestoredMerchant(ctx, gen.InsertRestoredMerchantParams{ID: id.UUID(), Slug: slug, GroupID: groupID})
+	_, err = q.InsertRestoredMerchant(ctx, gen.InsertRestoredMerchantParams{ID: id.UUID(), Slug: slug, Environment: string(env), GroupID: groupID})
 	if isUniqueViolation(err) {
 		return nil, false, ErrMerchantRestoreConflict
 	}
@@ -66,7 +70,7 @@ func (s *Service) restoreIdentity(ctx context.Context, id billing.MerchantID, sl
 		}
 	}
 	row, err := q.GetLiveMerchant(ctx, id.UUID())
-	m, err := toMerchant(row.ID, row.Slug, row.Status, row.PermissionGroupID, err)
+	m, err := toMerchant(row.ID, row.Slug, row.Status, row.PermissionGroupID, row.Environment, row.PairedMerchantID, err)
 	if errors.Is(err, billing.ErrMerchantNotFound) {
 		return nil, false, ErrMerchantRestoreConflict
 	}

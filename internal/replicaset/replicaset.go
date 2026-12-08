@@ -96,7 +96,11 @@ func NewMember(c Config) *Member {
 	}
 	docs := make(map[string]billing.MerchantDocument, len(c.Declarations))
 	for _, d := range c.Declarations {
-		docs[d.Slug] = d.MerchantDocument
+		key := billing.NormalizeMerchantSlug(d.Slug)
+		if d.Environment == billing.MerchantEnvironmentTest {
+			key += ":test"
+		}
+		docs[key] = d.MerchantDocument
 	}
 	m.Declare(docs)
 	if c.Redis == nil {

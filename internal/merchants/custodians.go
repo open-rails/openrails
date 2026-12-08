@@ -165,7 +165,11 @@ func (s *Service) AssertCustodianUnowned(ctx context.Context, q *gen.Queries, me
 		otherClass = config.ClassLive
 	}
 	other, found, err := resolveCustodianOwner(ctx, q, kind, otherClass, accountID)
-	if err != nil || !found || uuid.UUID(other.MerchantID) == merchantID {
+	if err != nil || !found {
+		return err
+	}
+	sameOrPaired, err := s.sameOrPairedMerchant(ctx, q, merchantID, other.MerchantID.UUID())
+	if err != nil || sameOrPaired {
 		return err
 	}
 	current, err := s.custodianCurrent(ctx, other)

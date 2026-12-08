@@ -6,8 +6,48 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
+	"github.com/open-rails/openrails/internal/db"
 	boot "github.com/open-rails/openrails/internal/merchantbootstrap"
 )
+
+// prePairDeclared registers and pairs live/test merchant rows that share a
+// slug before SyncConfig reconciles their PSPs and custodians, so a merchant's
+// live and test books can claim the same provider account across classes on
+// first boot.
+func prePairDeclared(ctx context.Context, a *app.App, declarations []billing.MerchantDeclaration) {
+	if a == nil || a.Runtime == nil || a.Runtime.DB == nil || a.Runtime.Merchants == nil {
+		return
+	}
+	type pair struct{ hasLive, hasTest bool }
+	bySlug := map[string]pair{}
+	for _, m := range declarations {
+		env, err := billing.NormalizeMerchantEnvironment(m.Environment)
+		if err != nil {
+			continue
+		}
+		p := bySlug[m.Slug]
+		if env == billing.MerchantEnvironmentTest {
+			p.hasTest = true
+		} else {
+			p.hasLive = true
+		}
+		bySlug[m.Slug] = p
+	}
+	for slug, p := range bySlug {
+		if !p.hasLive || !p.hasTest {
+			continue
+		}
+		liveID, err := db.RegisterUnboundMerchant(ctx, a.Runtime.DB.Qx(ctx), db.RegisterUnboundMerchantOptions{Slug: slug, Environment: billing.MerchantEnvironmentLive})
+		if err != nil {
+			continue
+		}
+		testID, err := db.RegisterUnboundMerchant(ctx, a.Runtime.DB.Qx(ctx), db.RegisterUnboundMerchantOptions{Slug: slug, Environment: billing.MerchantEnvironmentTest})
+		if err != nil {
+			continue
+		}
+		_ = a.Runtime.Merchants.Pair(ctx, liveID, testID)
+	}
+}
 
 // upsertMerchantConfig provisions one declared merchant before HTTP routes or
 // workers can observe a partially configured runtime. A document it cannot

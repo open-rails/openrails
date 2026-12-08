@@ -223,7 +223,11 @@ func TestCustomerSessions(t *testing.T) {
 	})
 
 	t.Run("public-pricing-table-redaction-and-caching", func(t *testing.T) {
-		a := newAuthorityWorld(t)
+		a := newAuthorityWorld(t, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.Environment = billing.MerchantEnvironmentLive
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
 		ctx := t.Context()
 		rt := internalengine.Graph(a.engine).Runtime
 

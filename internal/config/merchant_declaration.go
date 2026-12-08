@@ -378,30 +378,48 @@ func declaredTenants(tenants []string) []string {
 // Issuer that is not an absolute https URL (http on a loopback host) is bound
 // to no merchant. Each PSP is checked as its merchant is provisioned.
 func DeclaredMerchants(cfg *billing.Config) (out []billing.MerchantDeclaration, refused []Degradation) {
-	bySlug := map[string][]int{}
+	type key struct {
+		slug string
+		env  billing.MerchantEnvironment
+	}
+	byKey := map[key][]int{}
 	for i, m := range cfg.Merchants {
 		if err := billing.ValidateMerchantSlug(m.Slug); err != nil {
 			refused = append(refused, Degradation{Field: fmt.Sprintf("merchants[%d]", i), Err: fmt.Errorf("%w; the merchant is not provisioned", err)})
 			continue
 		}
-		slug := billing.NormalizeMerchantSlug(m.Slug)
-		bySlug[slug] = append(bySlug[slug], i)
-	}
-	for _, slug := range slices.Sorted(maps.Keys(bySlug)) {
-		if entries := bySlug[slug]; len(entries) > 1 {
-			names := make([]string, len(entries))
-			for k, i := range entries {
-				names[k] = strconv.Itoa(i)
-			}
-			refused = append(refused, Degradation{Field: "merchants." + slug, Err: fmt.Errorf("declared by merchants[%s]: a slug names one merchant, so none is provisioned", strings.Join(names, "], merchants["))})
+		env, err := billing.NormalizeMerchantEnvironment(m.Environment)
+		if err != nil {
+			refused = append(refused, Degradation{Field: fmt.Sprintf("merchants[%d].environment", i), Err: fmt.Errorf("%w; the merchant is not provisioned", err)})
 			continue
 		}
-		m := cfg.Merchants[bySlug[slug][0]]
-		m.Slug = slug
+		slug := billing.NormalizeMerchantSlug(m.Slug)
+		k := key{slug: slug, env: env}
+		byKey[k] = append(byKey[k], i)
+	}
+	keys := slices.SortedFunc(maps.Keys(byKey), func(a, b key) int {
+		if c := strings.Compare(a.slug, b.slug); c != 0 {
+			return c
+		}
+		return strings.Compare(string(a.env), string(b.env))
+	})
+	for _, k := range keys {
+		if entries := byKey[k]; len(entries) > 1 {
+			names := make([]string, len(entries))
+			for j, i := range entries {
+				names[j] = strconv.Itoa(i)
+			}
+			field := "merchants." + k.slug
+			refused = append(refused, Degradation{Field: field, Err: fmt.Errorf("declared by merchants[%s]: a slug names one merchant, so none is provisioned", strings.Join(names, "], merchants["))})
+			continue
+		}
+		m := cfg.Merchants[byKey[k][0]]
+		m.Slug = k.slug
+		m.Environment = k.env
 		m.Issuer, m.Tenants = strings.TrimSpace(m.Issuer), declaredTenants(m.Tenants)
 		if m.Issuer != "" {
 			if err := validateIssuer(m.Issuer); err != nil {
-				refused = append(refused, Degradation{Field: "merchants." + slug + ".issuer", Err: fmt.Errorf("%w; no credential is bound to the merchant by issuer", err)})
+				refused = append(refused, Degradation{Field: "merchants." + k.slug + ".issuer", Err: fmt.Errorf("%w; no credential is bound to the merchant by issuer", err)})
 				m.Issuer, m.Tenants = "", nil
 			}
 		}

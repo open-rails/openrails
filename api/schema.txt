@@ -12,6 +12,7 @@ migration 0008_rename_card_vault_id_and_card_sale_contract.up.sql sha256:5f94a19
 migration 0009_provider_record_sync_status.up.sql sha256:660c1872ddf1800a375e2e944782a25320f70cce95b391df0e50ebe61f179331
 migration 0010_subscription_status_sub_status_sync_status_contract.up.sql sha256:175a0a05f9cb78aa99be00e9cd6a810acf178c12fd890f103a5dd49422356c41
 migration 0011_dispute_sync_status.up.sql sha256:af715b7f932d59824526802ebe22092665b903d64f7a39dd7a48e2f6917d834e
+migration 0012_merchant_environments.up.sql sha256:77a24d8532b30d612aa0262911914f5d4745213049e89dfc44ec73dc4e73044e
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1851,17 +1852,23 @@ table billing.merchants
   column manifest_bound_at timestamp with time zone
   column allowances_folded_through timestamp with time zone
   column customer_account_mode text NOT NULL DEFAULT 'isolated'::text
+  column environment text NOT NULL DEFAULT 'live'::text
+  column paired_merchant_id uuid
   constraint merchants_catalog_revision_check CHECK ((catalog_revision >= 0))
   constraint merchants_catalog_source_check CHECK ((catalog_source = ANY (ARRAY['file'::text, 'dashboard'::text])))
   constraint merchants_customer_account_mode_check CHECK ((customer_account_mode = ANY (ARRAY['isolated'::text, 'shared'::text])))
+  constraint merchants_environment_check CHECK ((environment = ANY (ARRAY['live'::text, 'test'::text])))
+  constraint merchants_paired_merchant_id_fkey FOREIGN KEY (paired_merchant_id) REFERENCES billing.merchants(id) ON DELETE SET NULL
+  constraint merchants_paired_not_self_check CHECK (((paired_merchant_id IS NULL) OR (paired_merchant_id <> id)))
   constraint merchants_permission_group_deleted_check CHECK (((permission_group_deleted_at IS NULL) OR ((deleted_at IS NOT NULL) AND (permission_group_id IS NOT NULL))))
   constraint merchants_pkey PRIMARY KEY (id)
   constraint merchants_status_check CHECK ((status = ANY (ARRAY['active'::text, 'deleted'::text])))
   constraint merchants_writes_check CHECK ((writes = ANY (ARRAY['full'::text, 'limited'::text, 'readonly'::text])))
+  index CREATE UNIQUE INDEX merchants_paired_merchant_id_key ON billing.merchants USING btree (paired_merchant_id) WHERE (paired_merchant_id IS NOT NULL)
   index CREATE INDEX merchants_pending_group_deletion_idx ON billing.merchants USING btree (deleted_at, id) WHERE ((deleted_at IS NOT NULL) AND (permission_group_id IS NOT NULL) AND (permission_group_deleted_at IS NULL))
   index CREATE UNIQUE INDEX merchants_permission_group_id_key ON billing.merchants USING btree (permission_group_id) WHERE (permission_group_id IS NOT NULL)
   index CREATE UNIQUE INDEX merchants_pkey ON billing.merchants USING btree (id)
-  index CREATE UNIQUE INDEX merchants_slug_key ON billing.merchants USING btree (slug) WHERE (deleted_at IS NULL)
+  index CREATE UNIQUE INDEX merchants_slug_key ON billing.merchants USING btree (slug, environment) WHERE (deleted_at IS NULL)
   trigger CREATE TRIGGER immutable_merchant_group_binding BEFORE UPDATE OF permission_group_id ON billing.merchants FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_group_binding()
 
 table billing.mrr_cancel_episodes

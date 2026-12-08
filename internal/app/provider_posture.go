@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -279,6 +280,18 @@ func (r *Runtime) verifyPSPPostureScope(ctx context.Context, mid billing.Merchan
 	}
 	pspID := scope.ID
 	fields := []any{"merchant_id", mid.String(), "psp_id", pspID.String(), "rail", scope.Rail, "account_id", scope.AccountID}
+	if r.Merchants != nil {
+		if merchantEnv, _, err := r.Merchants.MerchantEnvironment(ctx, mid); err == nil {
+			if envErr := config.ValidatePSPMerchantEnvironment(merchantEnv, scope.Rail, scope.Environment); envErr != nil {
+				key := providerposture.Key{Rail: scope.Rail, MerchantID: mid.UUID(), PSPID: pspID, AccountID: scope.AccountID}
+				r.providerPosture.RefusePSP(mid.UUID(), pspID, key, envErr)
+				if postureNoted.Changed(pspID.String(), "environment: "+envErr.Error()) {
+					r.Log.With(fields...).ErrorContext(ctx, "provider posture: PSP environment conflicts with merchant book; PSP disarmed", logx.Err(envErr))
+				}
+				return true, false
+			}
+		}
+	}
 	verifier, ok := rails.As[rails.PostureVerifier](r.Rails, models.Rail(scope.Rail))
 	if !ok {
 		return true, true

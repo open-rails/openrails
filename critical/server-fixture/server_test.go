@@ -324,8 +324,12 @@ func TestServerFixture(t *testing.T) {
 	out := ready{DirectoryURL: httpServer.URL + "/directory/scim/v2", URL: httpServer.URL, ControlURL: httpServer.URL + controlPath, AliceID: users["alice"].ID, BobID: users["bob"].ID, AliceToken: alice.AccessToken, BobToken: bob.AccessToken, Merchants: map[string]merchant{}}
 	clients := map[string]*openrails.Client{}
 	issuerKeys := map[string]ed25519.PrivateKey{}
+	env := billing.MerchantEnvironmentLive
+	if cfg.NMIURL != "" {
+		env = billing.MerchantEnvironmentTest
+	}
 	for _, slug := range []string{"alpha", "beta"} {
-		created, err := srv.ProvisionMerchant(t.Context(), billing.ProvisionMerchantParams{Slug: slug})
+		created, err := srv.ProvisionMerchant(t.Context(), billing.ProvisionMerchantParams{Slug: slug, Environment: env})
 		require.NoError(t, err)
 		// A hosted merchant's catalog is its dashboard's.
 		host, err := srv.Engine().Merchant(created.MerchantID)

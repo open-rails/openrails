@@ -337,6 +337,11 @@ type ProvisionMerchantParams struct {
 func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (_ *merchants.Merchant, refused map[string]string, _ error) {
 	slug := billing.NormalizeMerchantSlug(req.Slug)
 	mt := req.Merchant
+	env, err := billing.NormalizeMerchantEnvironment(mt.Environment)
+	if err != nil {
+		return nil, nil, fmt.Errorf("merchant bootstrap: %q: %w", slug, err)
+	}
+	mt.Environment = env
 	if err := config.RefuseDeclarationBesideVault(req.Config, slug, mt); err != nil {
 		return nil, nil, err
 	}
@@ -345,18 +350,18 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (_ *mer
 	}
 	directory := req.Merchants
 	var tn *merchants.Merchant
-	var err error
 	if !req.MerchantID.IsZero() {
 		tn, err = directory.Get(ctx, req.MerchantID)
 		if err == nil {
 			tn.Slug = slug
+			mt.Environment = tn.Environment
 		}
 	} else {
-		tn, err = directory.GetBySlug(ctx, slug)
+		tn, err = directory.GetBySlugAndEnvironment(ctx, slug, env)
 	}
 	switch {
 	case errors.Is(err, billing.ErrMerchantNotFound) && req.MerchantID.IsZero() && req.Insert:
-		id, err := db.RegisterUnboundMerchant(ctx, req.Database.Qx(ctx), db.RegisterUnboundMerchantOptions{Slug: slug})
+		id, err := db.RegisterUnboundMerchant(ctx, req.Database.Qx(ctx), db.RegisterUnboundMerchantOptions{Slug: slug, Environment: env})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -455,8 +460,12 @@ func ScopeDeclaration(cfg *billing.Config, mt billing.MerchantDocument) (billing
 		mt.PSPs, mt.CardVaults, mt.TaxProviders, mt.ShippingProviders = nil, nil, nil, nil
 		return mt, refused
 	}
+	merchantEnv, _ := billing.NormalizeMerchantEnvironment(mt.Environment)
 	for key, account := range mt.PSPs {
 		normalized, err := validatePSPDeclaration(key, account)
+		if err == nil {
+			err = config.ValidatePSPMerchantEnvironment(merchantEnv, string(normalized.Rail), string(normalized.Environment))
+		}
 		if err == nil {
 			err = validatePSPCustody(cfg, mt, key)
 		}
@@ -519,6 +528,9 @@ func checkFallbackPSPs(mt billing.MerchantDocument) error {
 // validateMerchantDocument checks the merchant document a declaration names
 // before it is served.
 func validateMerchantDocument(mt billing.MerchantDocument) error {
+	if _, err := billing.NormalizeMerchantEnvironment(mt.Environment); err != nil {
+		return err
+	}
 	if _, err := merchantconfig.Normalize(mt.DisplayName, mt.MerchantSettings); err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}

@@ -178,18 +178,29 @@ func TestCCBillWebhookToken(t *testing.T) {
 	})
 	t.Run("OR-J28-S22/a-tokenless-delivery-is-never-handed-to-a-sibling-psp-without-a-token", func(t *testing.T) {
 		a := newAccountClassWorld(t, billing.PSPs{
-			"ccbill-live":    embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", WebhookToken: ccbillToken}.PSPConfig(),
-			"ccbill-sandbox": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig(),
-		}, nil, func(w *world) { w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"} })
-		ids := pspIDs(t, a.alpha)
-		require.Len(t, ids, 2)
+			"ccbill-live": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", WebhookToken: ccbillToken}.PSPConfig(),
+		}, nil, func(w *world) {
+			w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
+			w.cfg.Merchants = append(w.cfg.Merchants, billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{
+				Slug: "alpha", Environment: billing.MerchantEnvironmentTest, DisplayName: "Alpha Test",
+				PSPs: billing.PSPs{
+					"ccbill-sandbox": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig(),
+				},
+			}})
+		})
+		alphaTest, err := declaredMerchant(a.engine, "alpha:test")
+		require.NoError(t, err)
+		liveIDs := pspIDs(t, a.alpha)
+		testIDs := pspIDs(t, alphaTest)
+		require.Len(t, liveIDs, 1)
+		require.Len(t, testIDs, 1)
 		const fromCCBill = "64.38.212.10"
 		status, body := ccbillTokenNotice(t, a, "ccbill", "", fromCCBill, "UserReactivationProbe", nil)
 		requireInvalidToken(t, status, body)
 		require.Empty(t, webhookAccepted(t, a.world), "neither PSP took the tokenless delivery")
 		status, body = ccbillTokenNotice(t, a, "ccbill", ccbillToken, fromCCBill, "UserReactivationProbe", nil)
 		require.Equal(t, http.StatusOK, status, body)
-		require.Equal(t, []uuid.UUID{ids["ccbill-live"]}, webhookAccepted(t, a.world))
+		require.Equal(t, []uuid.UUID{liveIDs["ccbill-live"]}, webhookAccepted(t, a.world))
 	})
 	t.Run("OR-J28-S24/through-cloudflare-the-source-address-is-cf-connecting-ip-never-a-written-x-forwarded-for", func(t *testing.T) {
 		a := ccbillTokenWorld(t, func(w *world, psp *embedded.CCBillPSP) {

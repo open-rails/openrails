@@ -227,6 +227,11 @@ func ReconcileMerchantManifestData(ctx context.Context, logger *slog.Logger, cfg
 func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merchants.Merchant, error) {
 	slug := billing.NormalizeMerchantSlug(req.Slug)
 	mt := req.Merchant
+	env, err := billing.NormalizeMerchantEnvironment(mt.Environment)
+	if err != nil {
+		return nil, err
+	}
+	mt.Environment = env
 	if req.Refuse == nil {
 		if err := merchantbootstrap.ValidateMerchantDeclaration(req.Config, mt.MerchantDocument); err != nil {
 			return nil, err
@@ -238,7 +243,7 @@ func ProvisionMerchant(ctx context.Context, req ProvisionMerchantParams) (*merch
 	id := req.MerchantID
 	var existing *merchants.Merchant
 	if id.IsZero() {
-		tn, err := req.Merchants.GetBySlug(ctx, slug)
+		tn, err := req.Merchants.GetBySlugAndEnvironment(ctx, slug, env)
 		switch {
 		case err == nil:
 			if err := bindDeclared(ctx, req.Database, req.ControlPlane, tn); err != nil {
@@ -346,14 +351,18 @@ func bindDeclared(ctx context.Context, database *db.DB, cp *controlplane.Control
 }
 
 func provisionMerchantIdentity(ctx context.Context, database *db.DB, cp *controlplane.ControlPlane, slug string, mt MerchantConfig) (*merchants.Merchant, error) {
+	env, err := billing.NormalizeMerchantEnvironment(mt.Environment)
+	if err != nil {
+		return nil, err
+	}
 	if cp == nil {
 		// Embedded: OpenRails runs no AuthKit, so it records no permission-group;
 		// permission_group_id stays NULL and the host owns authority.
-		id, err := db.RegisterUnboundMerchant(ctx, database.Qx(ctx), db.RegisterUnboundMerchantOptions{Slug: slug})
+		id, err := db.RegisterUnboundMerchant(ctx, database.Qx(ctx), db.RegisterUnboundMerchantOptions{Slug: slug, Environment: env})
 		if err != nil {
 			return nil, err
 		}
-		return &merchants.Merchant{ID: id, Slug: slug}, nil
+		return &merchants.Merchant{ID: id, Slug: slug, Environment: env}, nil
 	}
 
 	// The merchant IS a top-level permission-group (child of root). When
@@ -364,7 +373,7 @@ func provisionMerchantIdentity(ctx context.Context, database *db.DB, cp *control
 	if err := billing.ValidateMerchantSlug(slug); err != nil {
 		return nil, err
 	}
-	tn, err := cp.CreateManifestMerchant(ctx, slug, func(ctx context.Context, tx pgx.Tx, group iam.GroupRef) error {
+	tn, err := cp.CreateManifestMerchantIn(ctx, slug, env, func(ctx context.Context, tx pgx.Tx, group iam.GroupRef) error {
 		return configureMerchantRemoteApplication(ctx, cp, group, mt.RemoteApplication, authkit.InTx(tx))
 	})
 	if err != nil {

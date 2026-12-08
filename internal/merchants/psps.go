@@ -44,9 +44,9 @@ var (
 	// ErrRevisionMismatch refuses an edit naming a revision the document has
 	// moved past.
 	ErrRevisionMismatch = apperr.New(http.StatusConflict, billing.CodeRevisionMismatch, "the configuration changed since the revision the request names; read it again")
-	// ErrPSPEnvironmentRefused: a live PSP where the deployment wires fake
-	// providers.
-	ErrPSPEnvironmentRefused = apperr.New(http.StatusConflict, billing.CodePSPEnvironmentRefused, "a live PSP never talks to a fake provider")
+	// ErrPSPEnvironmentRefused: a PSP environment refused by the merchant's
+	// live/test firewall or by a deployment wiring fake providers.
+	ErrPSPEnvironmentRefused = apperr.New(http.StatusConflict, billing.CodePSPEnvironmentRefused, "PSP environment is refused for this merchant or deployment")
 	// ErrConfigReadOnly refuses an edit of configuration read from a file.
 	ErrConfigReadOnly = apperr.New(http.StatusConflict, billing.CodeMerchantConfigReadOnly, "the merchant's configuration is read from a file; change the file")
 )
@@ -253,7 +253,9 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 	}
 	// An identity this merchant declared under the same key (imported
 	// history) is armed by its document; any other owner refuses.
-	if why := s.environmentRefusal(rail, environment); why != "" {
+	if why, err := s.merchantEnvironmentRefusal(ctx, id, rail, environment); err != nil {
+		return billing.PSP{}, err
+	} else if why != "" {
 		return billing.PSP{}, fmt.Errorf("%w: %s", ErrPSPEnvironmentRefused, why)
 	}
 	if owner, found, err := s.ResolvePSPByIdentity(ctx, rail, environment, accountID); err != nil {
@@ -519,7 +521,9 @@ func (s *Service) checkRestorePSP(ctx context.Context, id billing.MerchantID, j 
 	if err := s.refusePSPCustody(ctx, id, j.set.PSPs, key, next); err != nil {
 		return err
 	}
-	if why := s.environmentRefusal(next.Rail, next.Environment); why != "" {
+	if why, err := s.merchantEnvironmentRefusal(ctx, id, next.Rail, next.Environment); err != nil {
+		return err
+	} else if why != "" {
 		return fmt.Errorf("%w: %s", ErrPSPEnvironmentRefused, why)
 	}
 	if err := refuseDuplicateDeclaredIdentity(j.set.PSPs, key, next); err != nil {
@@ -560,15 +564,22 @@ func (s *Service) checkRestorePSP(ctx context.Context, id billing.MerchantID, j 
 		}
 	}
 	live := config.LiveEnvironment(next.Rail, next.Environment)
-	if other, found, err := resolvePSPOwner(ctx, gen.New(s.pool), want.rail, !live, want.account); err != nil {
+	q := gen.New(s.pool)
+	if other, found, err := resolvePSPOwner(ctx, q, want.rail, !live, want.account); err != nil {
 		return err
-	} else if found && other.MerchantID != id {
-		held, err := s.holdsOtherClass(ctx, other)
+	} else if found {
+		sameOrPaired, err := s.sameOrPairedMerchant(ctx, q, id.UUID(), other.MerchantID.UUID())
 		if err != nil {
 			return err
 		}
-		if held {
-			return fmt.Errorf("PSP %s:%s: %w", next.Rail, next.AccountID, ErrPSPExists)
+		if !sameOrPaired {
+			held, err := s.holdsOtherClass(ctx, other)
+			if err != nil {
+				return err
+			}
+			if held {
+				return fmt.Errorf("PSP %s:%s: %w", next.Rail, next.AccountID, ErrPSPExists)
+			}
 		}
 	}
 	return s.refuseCCBillAccountElsewhere(ctx, id, next.Rail, next.Environment, next.AccountID)

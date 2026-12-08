@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/configdocument"
 )
 
@@ -85,4 +86,53 @@ func TestManifestScopesShippingProviderTypoToShippingProviderDocument(t *testing
 	require.Contains(t, refused, "shipping_providers/primary")
 	require.NotContains(t, refused, "merchant")
 	require.Contains(t, refused["shipping_providers/primary"], "carrier_filter")
+}
+
+func TestScopeDeclarationEnforcesMerchantEnvironmentFirewall(t *testing.T) {
+	const treasury = "11111111111111111111111111111112"
+
+	liveDoc := billing.MerchantDocument{
+		Slug:        "acme",
+		Environment: billing.MerchantEnvironmentLive,
+		PSPs: billing.PSPs{
+			"stripe-live":    {Rail: billing.RailStripe, Environment: billing.EnvironmentLive, AccountID: "acct_live"},
+			"stripe-test":    {Rail: billing.RailStripe, Environment: billing.EnvironmentTest, AccountID: "acct_test"},
+			"nmi-test":       {Rail: billing.RailNMI, Environment: billing.EnvironmentTest, AccountID: "gw-test"},
+			"ccbill-sandbox": {Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox, AccountID: "999999-0000"},
+			"sol-main":       {Rail: billing.RailSolana, Environment: billing.EnvironmentMainnet, AccountID: treasury},
+			"sol-dev":        {Rail: billing.RailSolana, Environment: billing.EnvironmentDevnet, AccountID: treasury},
+			"sol-test":       {Rail: billing.RailSolana, Environment: billing.EnvironmentTestnet, AccountID: treasury},
+		},
+	}
+	scopedLive, refusedLive := ScopeDeclaration(nil, liveDoc)
+	require.Contains(t, scopedLive.PSPs, "stripe-live")
+	require.Contains(t, scopedLive.PSPs, "sol-main")
+	for _, key := range []string{"stripe-test", "nmi-test", "ccbill-sandbox", "sol-dev", "sol-test"} {
+		require.NotContains(t, scopedLive.PSPs, key)
+		require.Contains(t, refusedLive, "psps/"+key)
+	}
+
+	testDoc := billing.MerchantDocument{
+		Slug:        "acme",
+		Environment: billing.MerchantEnvironmentTest,
+		PSPs: billing.PSPs{
+			"stripe-live":    {Rail: billing.RailStripe, Environment: billing.EnvironmentLive, AccountID: "acct_live"},
+			"stripe-test":    {Rail: billing.RailStripe, Environment: billing.EnvironmentTest, AccountID: "acct_test"},
+			"nmi-live":       {Rail: billing.RailNMI, Environment: billing.EnvironmentLive, AccountID: "gw-live"},
+			"ccbill-live":    {Rail: billing.RailCCBill, Environment: billing.EnvironmentLive, AccountID: "999999-0000"},
+			"ccbill-sandbox": {Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox, AccountID: "999999-0000"},
+			"sol-main":       {Rail: billing.RailSolana, Environment: billing.EnvironmentMainnet, AccountID: treasury},
+			"sol-dev":        {Rail: billing.RailSolana, Environment: billing.EnvironmentDevnet, AccountID: treasury},
+			"sol-test":       {Rail: billing.RailSolana, Environment: billing.EnvironmentTestnet, AccountID: treasury},
+		},
+	}
+	scopedTest, refusedTest := ScopeDeclaration(nil, testDoc)
+	require.Contains(t, scopedTest.PSPs, "stripe-test")
+	require.Contains(t, scopedTest.PSPs, "ccbill-sandbox")
+	require.Contains(t, scopedTest.PSPs, "sol-dev")
+	require.Contains(t, scopedTest.PSPs, "sol-test")
+	for _, key := range []string{"stripe-live", "nmi-live", "ccbill-live", "sol-main"} {
+		require.NotContains(t, scopedTest.PSPs, key)
+		require.Contains(t, refusedTest, "psps/"+key)
+	}
 }

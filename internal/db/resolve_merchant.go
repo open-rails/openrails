@@ -25,16 +25,23 @@ func RegisterUnboundMerchant(ctx context.Context, qx gen.DBTX, opts RegisterUnbo
 	if err := billing.ValidateMerchantSlug(slug); err != nil {
 		return billing.MerchantID{}, err
 	}
-	id, err := gen.New(qx).RegisterUnboundMerchant(ctx, slug)
+	env, err := billing.NormalizeMerchantEnvironment(opts.Environment)
+	if err != nil {
+		return billing.MerchantID{}, err
+	}
+	id, err := gen.New(qx).RegisterUnboundMerchant(ctx, gen.RegisterUnboundMerchantParams{
+		Slug:        slug,
+		Environment: string(env),
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return billing.MerchantID{}, fmt.Errorf("register merchant slug %q: the name belongs to a group-bound merchant", slug)
+		return billing.MerchantID{}, fmt.Errorf("register merchant slug %q (%s): the name belongs to a group-bound merchant", slug, env)
 	}
 	if err != nil {
-		return billing.MerchantID{}, fmt.Errorf("register merchant slug %q: %w", slug, err)
+		return billing.MerchantID{}, fmt.Errorf("register merchant slug %q (%s): %w", slug, env, err)
 	}
 	// Its event stream exists from registration, so a reader has its epoch.
 	if err := gen.New(qx).EnsureEventLogStream(ctx, id); err != nil {
-		return billing.MerchantID{}, fmt.Errorf("register merchant slug %q: event stream: %w", slug, err)
+		return billing.MerchantID{}, fmt.Errorf("register merchant slug %q (%s): event stream: %w", slug, env, err)
 	}
 	return billing.MerchantID(id), nil
 }
@@ -43,7 +50,8 @@ func RegisterUnboundMerchant(ctx context.Context, qx gen.DBTX, opts RegisterUnbo
 // RegisterUnboundMerchant. It carries NO auth/issuer/JWKS — auth is the host's
 // (embedded) or AuthKit's (standalone) — and no configuration.
 type RegisterUnboundMerchantOptions struct {
-	Slug string
+	Slug        string
+	Environment billing.MerchantEnvironment
 }
 
 // RequireMerchantID verifies an explicit internal UUID without interpreting any

@@ -51,6 +51,8 @@ var (
 type ProvisionMerchantParams struct {
 	// Slug is the merchant name to claim.
 	Slug string
+	// Environment is the book environment: live (default) or test.
+	Environment MerchantEnvironment
 	// DisplayName, when set, becomes the merchant's display name: an
 	// existing one's only for the operator (no OwnerUserID).
 	DisplayName string
@@ -63,6 +65,10 @@ type ProvisionMerchantParams struct {
 // ProvisionMerchantResult reports what ProvisionMerchant ensured.
 type ProvisionMerchantResult struct {
 	MerchantID MerchantID
+	// Environment is the provisioned book's environment (live or test).
+	Environment MerchantEnvironment
+	// PairedMerchantID is the paired twin book's ID when paired.
+	PairedMerchantID *MerchantID
 	// GroupID is the merchant permission group's AuthKit ID; empty for an
 	// existing merchant without one.
 	GroupID string
@@ -82,10 +88,12 @@ const (
 
 // Merchant is one merchant of the operator's directory.
 type Merchant struct {
-	ID          MerchantID     `json:"id"`
-	Slug        string         `json:"slug"`
-	DisplayName *string        `json:"display_name"`
-	Status      MerchantStatus `json:"status"`
+	ID               MerchantID          `json:"id"`
+	Slug             string              `json:"slug"`
+	Environment      MerchantEnvironment `json:"environment"`
+	PairedMerchantID *MerchantID         `json:"paired_merchant_id"`
+	DisplayName      *string             `json:"display_name"`
+	Status           MerchantStatus      `json:"status"`
 	// CustomerAccountMode is isolated (default) or shared.
 	CustomerAccountMode CustomerAccountMode `json:"customer_account_mode,omitempty"`
 	// RailsArmed is the distinct rails of its live PSPs, as declared.
@@ -107,20 +115,24 @@ type MerchantListParams struct {
 
 // MerchantRef is a merchant's directory identity.
 type MerchantRef struct {
-	ID          MerchantID `json:"id"`
-	Slug        string     `json:"slug"`
-	DisplayName string     `json:"display_name"`
+	ID               MerchantID          `json:"id"`
+	Slug             string              `json:"slug"`
+	Environment      MerchantEnvironment `json:"environment"`
+	PairedMerchantID *MerchantID         `json:"paired_merchant_id"`
+	DisplayName      string              `json:"display_name"`
 }
 
 // UserMerchant is a merchant a user may act on: the role they hold
 // (owner, support or viewer; custom for an issuer's permissions that match
 // no role) and its permissions.
 type UserMerchant struct {
-	ID          MerchantID `json:"id"`
-	Slug        string     `json:"slug"`
-	DisplayName string     `json:"display_name"`
-	Role        string     `json:"role"`
-	Permissions []string   `json:"permissions"`
+	ID               MerchantID          `json:"id"`
+	Slug             string              `json:"slug"`
+	Environment      MerchantEnvironment `json:"environment"`
+	PairedMerchantID *MerchantID         `json:"paired_merchant_id"`
+	DisplayName      string              `json:"display_name"`
+	Role             string              `json:"role"`
+	Permissions      []string            `json:"permissions"`
 }
 
 // FleetMerchantFunnel counts merchants by lifecycle stage: provisioned, armed

@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"context"
-	"maps"
 	"testing"
 	"time"
 
@@ -15,7 +14,6 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
@@ -127,38 +125,36 @@ func liveMoneyOnly(t *testing.T) {
 	require.NoError(t, err)
 	project()
 
-	// Before launch the test account's money is the books.
+	// Before launch the test account's money is the test book's own metrics,
+	// while live fleet tiles exclude test books completely.
 	assert.Equal(t, map[string]int64{"cash": 35_000_000, "mrr": 20_000_000, "credits_sold": 10_000_000}, money("cash", "mrr", "credits_sold"))
 	before := revenueIn(t, a.alpha, span(), "USD")
 	assert.EqualValues(t, 5_000_000, before["one_time_revenue"], "the transfer")
 	assert.Positive(t, before["usage_revenue"], "the credit spent: %v", before)
 	assert.EqualValues(t, 20_000_000, rolled(), "the plan's MRR is projected")
-	assert.EqualValues(t, 5_000_000, fleetUSD(), "a fleet tile counts no test money, before launch either")
+	assert.Zero(t, fleetUSD(), "a fleet tile counts no test-environment money")
 	assert.Empty(t, railHealth(), "nor rail health its attempts")
 	assert.EqualValues(t, 3_000_000, held("usage_receivable", "USD", "1d"), "the usage owed")
 	assert.EqualValues(t, 9_000_000, held("customer_units", walletUnit, "1d"), "the pack's nine credits left")
 
-	// Go live: the declaration registers a live CCBill account. A live PSP
-	// is refused beside a test seam, so the engine boots once without them.
-	seams := a.deps
-	a.deps.Clock, a.deps.StripeTransport, a.deps.NMITransport, a.deps.FXTransport, a.deps.BasisTheoryTransport = nil, nil, nil, nil, nil
-	a.deps.ProviderEndpoints = embedded.ProviderEndpoints{}
-	a.restartWith(t, func(cfg *embedded.Config) {
-		m := cfgMerchant(*cfg, "alpha")
-		m.PSPs = maps.Clone(m.PSPs)
-		m.PSPs["ccbill-live"] = embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt"}.PSPConfig()
-		setCfgMerchant(cfg, "alpha", m)
-	})
+	// Defense-in-depth for pre-firewall upgraded books: once a live merchant
+	// row holds a live PSP alongside historical test-PSP rows, livemoney
+	// excludes the test PSP's MRR, cash, revenue, receivables and liabilities.
+	_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" SET environment = 'live' WHERE id = $1", a.alpha.MerchantID().UUID())
+	require.NoError(t, err)
+	livePSPID := uuid.New()
+	require.NoError(t, booksTx(t, a.world, func(ctx context.Context, q *gen.Queries) error {
+		row, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{
+			ID: livePSPID, MerchantID: a.alpha.MerchantID().UUID(), Key: "ccbill-live", Rail: "ccbill", Environment: "live", AccountID: "999999-0000",
+		})
+		if err != nil {
+			return err
+		}
+		return q.EnqueueTestPSPMRRRecompute(ctx, gen.EnqueueTestPSPMRRRecomputeParams{MerchantID: a.alpha.MerchantID().UUID(), PspID: row.ID})
+	}))
 	var live int
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "psps"}.Sanitize()+" WHERE merchant_id = $1 AND live", a.alpha.MerchantID().UUID()).Scan(&live))
-	require.Equal(t, 1, live, "the declaration registered the live account")
-	a.deps = seams
-	a.restartWith(t, func(cfg *embedded.Config) {
-		m := cfgMerchant(*cfg, "alpha")
-		m.PSPs = maps.Clone(m.PSPs)
-		delete(m.PSPs, "ccbill-live")
-		setCfgMerchant(cfg, "alpha", m)
-	})
+	require.Equal(t, 1, live, "the live account is recorded")
 	project()
 	assert.Zero(t, rolled(), "the first live PSP projects the plan's MRR out of the rollups")
 

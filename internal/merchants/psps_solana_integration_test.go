@@ -78,7 +78,7 @@ func testSolanaPostgres(t *testing.T) (*Service, *db.DB, *memWritableSource, bil
 		{alphaID, "alpha-" + uuid.NewString()[:8]},
 		{betaID, "beta-" + uuid.NewString()[:8]},
 	} {
-		_, err := pool.Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, m.id.UUID(), m.slug)
+		_, err := pool.Exec(ctx, `INSERT INTO billing.merchants (id, slug, environment, status) VALUES ($1, $2, 'test', 'active')`, m.id.UUID(), m.slug)
 		require.NoError(t, err)
 		_, err = src.PutMerchant(ctx, m.id, merchantdocs.Merchant{DisplayName: m.slug}, 0)
 		require.NoError(t, err)

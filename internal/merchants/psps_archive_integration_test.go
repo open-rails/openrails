@@ -361,11 +361,13 @@ func TestUpdatePSPRestoreRefusesConflictingActiveAccounts(t *testing.T) {
 	})
 
 	t.Run("cross-merchant other-money-class conflict", func(t *testing.T) {
-		svc, _, src, alpha, beta := testSolanaPostgres(t)
+		svc, database, src, alpha, beta := testSolanaPostgres(t)
 		ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")
+		_, err := database.DataPool().Exec(ctx, `UPDATE billing.merchants SET environment = 'live' WHERE id = $1`, beta.UUID())
+		require.NoError(t, err)
 
 		// Alpha has an archived Stripe test PSP on acct_cross_class.
-		_, err := src.PutPSP(ctx, alpha, "stripe-test", merchantdocs.PSP{
+		_, err = src.PutPSP(ctx, alpha, "stripe-test", merchantdocs.PSP{
 			Rail:        "stripe",
 			Environment: "test",
 			AccountID:   "acct_cross_class",
@@ -493,11 +495,13 @@ func TestUpdatePSPRestoreRefusesConflictingActiveAccounts(t *testing.T) {
 	})
 
 	t.Run("platform vault mixed class and fake provider environment refusal", func(t *testing.T) {
-		svc, _, src, alpha, _ := testSolanaPostgres(t)
+		svc, database, src, alpha, beta := testSolanaPostgres(t)
 		svc.platformVault = &billing.CardVaultConfig{TenantID: "tenant-1"}
 		ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")
 
-		// Seed an archived test NMI PSP on platform vault and an active live NMI PSP on platform vault.
+		// Alpha (test) has an archived test NMI PSP on platform vault; flipping
+		// the merchant row to live (simulating a pre-firewall mixed book) refuses
+		// restoring the test PSP.
 		_, err := src.PutPSP(ctx, alpha, "nmi-test-archived", merchantdocs.PSP{
 			Rail:        "nmi",
 			Environment: "test",
@@ -507,28 +511,23 @@ func TestUpdatePSPRestoreRefusesConflictingActiveAccounts(t *testing.T) {
 			Secrets:     map[string]string{"security_key": "nmi_sec_test"},
 		}, 0)
 		require.NoError(t, err)
-		_, err = src.PutPSP(ctx, alpha, "nmi-live", merchantdocs.PSP{
-			Rail:        "nmi",
-			Environment: "live",
-			AccountID:   "gw_live_1",
-			Custodian:   billing.PlatformCardVault,
-			Archived:    false,
-			Secrets:     map[string]string{"security_key": "nmi_sec_live"},
-		}, 0)
-		require.NoError(t, err)
 		_, err = svc.config.Reload(ctx, alpha)
 		require.NoError(t, err)
-
 		testPSP, err := svc.pspByKey(ctx, alpha, "nmi-test-archived")
+		require.NoError(t, err)
+
+		_, err = database.DataPool().Exec(ctx, `UPDATE billing.merchants SET environment = 'live' WHERE id = $1`, alpha.UUID())
 		require.NoError(t, err)
 		_, err = svc.UpdatePSP(ctx, alpha, testPSP.ID, billing.UpdatePSPParams{
 			ExpectedRevision: &testPSP.Revision,
 			Archived:         boolPtr(false),
 		})
-		require.ErrorIs(t, err, ErrPlatformVaultMixedClass)
+		require.ErrorIs(t, err, ErrPSPEnvironmentRefused)
 
-		// Fake provider deployment refuses restoring a live PSP.
-		_, err = src.PutPSP(ctx, alpha, "stripe-live-archived", merchantdocs.PSP{
+		// Fake provider deployment refuses restoring a live PSP on a live merchant.
+		_, err = database.DataPool().Exec(ctx, `UPDATE billing.merchants SET environment = 'live' WHERE id = $1`, beta.UUID())
+		require.NoError(t, err)
+		_, err = src.PutPSP(ctx, beta, "stripe-live-archived", merchantdocs.PSP{
 			Rail:        "stripe",
 			Environment: "live",
 			AccountID:   "acct_live_fake_refuse",
@@ -536,13 +535,13 @@ func TestUpdatePSPRestoreRefusesConflictingActiveAccounts(t *testing.T) {
 			Secrets:     map[string]string{"secret_key": "sk_live_fake_refuse"},
 		}, 0)
 		require.NoError(t, err)
-		_, err = svc.config.Reload(ctx, alpha)
+		_, err = svc.config.Reload(ctx, beta)
 		require.NoError(t, err)
-		livePSP, err := svc.pspByKey(ctx, alpha, "stripe-live-archived")
+		livePSP, err := svc.pspByKey(ctx, beta, "stripe-live-archived")
 		require.NoError(t, err)
 
 		svc.WithFakeProviders("fake-stripe")
-		_, err = svc.UpdatePSP(ctx, alpha, livePSP.ID, billing.UpdatePSPParams{
+		_, err = svc.UpdatePSP(ctx, beta, livePSP.ID, billing.UpdatePSPParams{
 			ExpectedRevision: &livePSP.Revision,
 			Archived:         boolPtr(false),
 		})

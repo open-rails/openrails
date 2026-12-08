@@ -370,7 +370,11 @@ func (s *Service) AssertPSPUnowned(ctx context.Context, q *gen.Queries, merchant
 		return nil
 	}
 	other, found, err := resolvePSPOwner(ctx, q, rail, !live, accountID)
-	if err != nil || !found || uuid.UUID(other.MerchantID) == merchantID {
+	if err != nil || !found {
+		return err
+	}
+	sameOrPaired, err := s.sameOrPairedMerchant(ctx, q, merchantID, other.MerchantID.UUID())
+	if err != nil || sameOrPaired {
 		return err
 	}
 	held, err := s.holdsOtherClass(ctx, other)

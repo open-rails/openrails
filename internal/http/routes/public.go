@@ -76,11 +76,14 @@ func (e *Env) merchantByPaymentDocument(route Route) router.Middleware {
 }
 
 // merchantBySlug binds a public request naming {slug} to one active merchant.
+// Bare "<slug>" resolves the live book; "<slug>:test" or "<slug>:live" selects
+// that environment explicitly.
 func (e *Env) merchantBySlug(route Route) router.Middleware {
 	return func(next router.Handler) router.Handler {
 		return func(r *httprequest.Request) {
-			slug := strings.TrimSpace(r.Param("slug"))
-			if slug == "" {
+			raw := strings.TrimSpace(r.Param("slug"))
+			slug, env, _, parseErr := billing.ParseMerchantSelector(raw)
+			if parseErr != nil || slug == "" {
 				r.AbortAPIError(api.Coded(billing.CodeResourceNotFound, "merchant not found").WithParam("merchant"))
 				return
 			}
@@ -89,7 +92,10 @@ func (e *Env) merchantBySlug(route Route) router.Middleware {
 				r.AbortCode(billing.CodeServiceUnavailable, "")
 				return
 			}
-			row, err := dir.GetLiveMerchantBySlug(r.Request.Context(), slug)
+			row, err := dir.GetLiveMerchantBySlugAndEnvironment(r.Request.Context(), gen.GetLiveMerchantBySlugAndEnvironmentParams{
+				Slug:        slug,
+				Environment: string(env),
+			})
 			switch {
 			case errors.Is(err, pgx.ErrNoRows):
 				r.AbortAPIError(api.Coded(billing.CodeResourceNotFound, "merchant not found").WithParam("merchant"))
