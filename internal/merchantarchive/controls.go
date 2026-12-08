@@ -30,7 +30,7 @@ func fenceExport(ctx context.Context, database *db.DB, clock clockwork.Clock, id
 	var previous controls.Mode
 	var fenced bool
 	err = database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := scope(ctx, tx, id); err != nil {
+		if _, err := scope(ctx, tx, id); err != nil {
 			return err
 		}
 		q := gen.New(tx)
@@ -52,7 +52,7 @@ func fenceExport(ctx context.Context, database *db.DB, clock clockwork.Clock, id
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			if err := scope(ctx, tx, id); err != nil {
+			if _, err := scope(ctx, tx, id); err != nil {
 				return err
 			}
 			q := gen.New(tx)

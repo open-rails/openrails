@@ -21,7 +21,7 @@ import (
 
 const (
 	// Version is the merchant export format, the only one import reads.
-	Version              = 11
+	Version              = 12
 	MaxBytes       int64 = 1 << 30
 	MaxRecordBytes       = 8 << 20
 )
@@ -51,6 +51,7 @@ type Header struct {
 	Kind                     string `json:"kind"`
 	Version                  int    `json:"version"`
 	MerchantID               string `json:"merchant_id"`
+	Environment              string `json:"environment"`
 	SchemaDigest             string `json:"schema_digest"`
 	Consistency              string `json:"consistency"`
 	RequiredCutoverCondition string `json:"required_cutover_condition"`
@@ -79,6 +80,7 @@ func validHeader(h Header) bool {
 		h.RequiredCutoverCondition == "source_writers_stopped" &&
 		uuidPattern.MatchString(h.MerchantID) &&
 		h.MerchantID != "00000000-0000-0000-0000-000000000000" &&
+		(h.Environment == "live" || h.Environment == "test") &&
 		schemaDigestPattern.MatchString(h.SchemaDigest)
 }
 
@@ -606,13 +608,14 @@ type Writer struct {
 	merchantID string
 }
 
-// NewWriter records the merchant, schema digest and catalog revision in the
-// archive header.
-func NewWriter(w io.Writer, merchantID, schemaDigest string, catalogRevision int64) (*Writer, error) {
+// NewWriter records the merchant, its environment, schema digest and catalog
+// revision in the archive header.
+func NewWriter(w io.Writer, merchantID, environment, schemaDigest string, catalogRevision int64) (*Writer, error) {
 	h := Header{
 		Kind:                     "header",
 		Version:                  Version,
 		MerchantID:               merchantID,
+		Environment:              environment,
 		SchemaDigest:             schemaDigest,
 		CatalogRevision:          catalogRevision,
 		Consistency:              "repeatable_read",

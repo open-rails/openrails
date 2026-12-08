@@ -180,7 +180,8 @@ func Export(ctx context.Context, database *db.DB, clock clockwork.Clock, id bill
 	}
 	// One read-only snapshot: its isolation is set before any query.
 	err = database.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := scope(ctx, tx, id); err != nil {
+		env, err := scope(ctx, tx, id)
+		if err != nil {
 			return err
 		}
 		plan, err := introspectSchema(ctx, tx)
@@ -199,7 +200,7 @@ func Export(ctx context.Context, database *db.DB, clock clockwork.Clock, id bill
 		if err != nil {
 			return err
 		}
-		w, err := archivewire.NewWriter(out, id.String(), plan.SchemaDigest, catalogRevision)
+		w, err := archivewire.NewWriter(out, id.String(), string(env), plan.SchemaDigest, catalogRevision)
 		if err != nil {
 			return err
 		}
@@ -258,8 +259,12 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 	}
 	restoreNow := clock.Now()
 	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := scope(ctx, tx, id); err != nil {
+		env, err := scope(ctx, tx, id)
+		if err != nil {
 			return err
+		}
+		if header.Environment != string(env) {
+			return &Error{Code: "merchant_mismatch", Err: fmt.Errorf("archive environment %q does not match destination %q", header.Environment, env)}
 		}
 		plan, err := introspectSchema(ctx, tx)
 		if err != nil {
@@ -309,7 +314,7 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 			return err
 		}
 		result = Result{MerchantID: info.MerchantID, Digest: info.Digest, Rows: info.Rows}
-		if err := validateRestoredState(ctx, tx, id); err != nil {
+		if err := validateRestoredState(ctx, tx, id, env); err != nil {
 			return err
 		}
 		if err := refuseNumbersPastCounter(ctx, tx, id); err != nil {
@@ -466,20 +471,24 @@ func queueWakes(ctx context.Context, database *db.DB, tx pgx.Tx, q *gen.Queries,
 	}
 }
 
-func scope(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
+func scope(ctx context.Context, tx pgx.Tx, id billing.MerchantID) (billing.MerchantEnvironment, error) {
 	q := gen.New(tx)
 	if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: db.MerchantGUC, Value: id.String(), IsLocal: true}); err != nil {
-		return err
+		return "", err
 	}
 	if _, err := tx.Exec(ctx, "SET LOCAL TIME ZONE 'UTC'; SET LOCAL DateStyle TO 'ISO, YMD'; SET LOCAL IntervalStyle TO 'iso_8601'; SET LOCAL extra_float_digits TO 3; SET LOCAL bytea_output TO 'hex'"); err != nil {
-		return err
+		return "", err
 	}
-	active, err := q.LiveMerchantExists(ctx, id.UUID())
+	row, err := q.GetLiveMerchant(ctx, id.UUID())
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.Status != "active") {
+		return "", &Error{Code: "merchant_mismatch"}
+	}
 	if err != nil {
-		return err
+		return "", err
 	}
-	if !active {
-		return &Error{Code: "merchant_mismatch"}
+	env, err := billing.NormalizeMerchantEnvironment(billing.MerchantEnvironment(row.Environment))
+	if err != nil {
+		return "", err
 	}
-	return nil
+	return env, nil
 }
