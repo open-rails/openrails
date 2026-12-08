@@ -66,7 +66,7 @@ func (q *Queries) AcceptSubscriptionTerms(ctx context.Context, arg AcceptSubscri
 }
 
 const getSubscriptionLastLine = `-- name: GetSubscriptionLastLine :one
-SELECT l.merchant_id, l.id, l.invoice_id, l.customer_id, l.position, l.price_id, l.product_id, l.description, l.quantity, l.unit_amount, l.amount, l.ownership, l.claim_key, l.billing_interval_hours, l.access_duration_hours, l.credit_grant, l.subscription_id, l.product_access_id, l.created_at, l.source, l.provider_amount, l.provider_access_default, l.billing_interval_months, l.service_starts_at, l.service_ends_at, l.service_ended_at, l.period_starts_at, l.period_ends_at, l.cell, l.metered_quantity, l.running_charge_id, l.credit, l.discount_amount, l.tax_amount, l.tax_inclusive_amount, l.subscription_item_id FROM billing.invoice_lines l
+SELECT l.merchant_id, l.id, l.invoice_id, l.customer_id, l.position, l.price_id, l.product_id, l.description, l.quantity, l.unit_amount, l.amount, l.ownership, l.claim_key, l.billing_interval_hours, l.access_duration_hours, l.credit_grant, l.subscription_id, l.product_access_id, l.created_at, l.source, l.provider_amount, l.provider_access_default, l.billing_interval_months, l.service_starts_at, l.service_ends_at, l.service_ended_at, l.period_starts_at, l.period_ends_at, l.cell, l.metered_quantity, l.usage_session_id, l.credit, l.discount_amount, l.tax_amount, l.tax_inclusive_amount, l.subscription_item_id FROM billing.invoice_lines l
 JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
 WHERE l.merchant_id = $1::uuid AND l.subscription_id = $2::uuid
   AND l.product_id = $3::uuid AND l.source IS NULL
@@ -115,7 +115,7 @@ func (q *Queries) GetSubscriptionLastLine(ctx context.Context, arg GetSubscripti
 		&i.PeriodEndsAt,
 		&i.Cell,
 		&i.MeteredQuantity,
-		&i.RunningChargeID,
+		&i.UsageSessionID,
 		&i.Credit,
 		&i.DiscountAmount,
 		&i.TaxAmount,
@@ -123,6 +123,55 @@ func (q *Queries) GetSubscriptionLastLine(ctx context.Context, arg GetSubscripti
 		&i.SubscriptionItemID,
 	)
 	return i, err
+}
+
+const hasNoLiveProviderSchedule = `-- name: HasNoLiveProviderSchedule :one
+SELECT (
+    EXISTS (
+        SELECT 1
+        FROM billing.subscriptions s
+        WHERE s.merchant_id = $1::uuid
+          AND s.id = $2::uuid
+          AND s.status = 'canceled'
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM billing.actions a
+        WHERE a.merchant_id = $1::uuid
+          AND a.subscription_id = $2::uuid
+          AND a.intent_type = 'reconcile_apply'
+          AND a.status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
+          AND a.payload ->> 'kind' = 'apply_decision'
+          AND a.payload -> 'decision' ->> 'Kind' = 'cancel'
+          AND a.payload -> 'decision' ->> 'RemoteGone' = 'true'
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM billing.incident_items ii
+        WHERE ii.merchant_id = $1::uuid
+          AND ii.type = 'subscription.terms'
+          AND ii.key = 'subscription:' || $2::uuid::text
+          AND ii.cleared_at IS NULL
+          AND ii.body ->> 'reason' = $3::text
+    )
+)::boolean AS no_live_schedule
+`
+
+type HasNoLiveProviderScheduleParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	PausedReason   string
+}
+
+// Reports whether a subscription without accepted terms has already been
+// confirmed by its provider to hold no live recurring billing schedule: a
+// canceled subscription, a pending reconcile_apply cancel with RemoteGone=true,
+// or an open unproven subscription.terms finding stating the schedule is paused.
+func (q *Queries) HasNoLiveProviderSchedule(ctx context.Context, arg HasNoLiveProviderScheduleParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasNoLiveProviderSchedule, arg.MerchantID, arg.SubscriptionID, arg.PausedReason)
+	var no_live_schedule bool
+	err := row.Scan(&no_live_schedule)
+	return no_live_schedule, err
 }
 
 const listOpenIncidentSubjects = `-- name: ListOpenIncidentSubjects :many

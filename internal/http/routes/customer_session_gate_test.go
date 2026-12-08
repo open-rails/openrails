@@ -204,6 +204,39 @@ func TestCustomerSessionGate(t *testing.T) {
 		require.False(t, admitted)
 	})
 
+	t.Run("customer discount routes enforce read_only, checkout, and portal scopes", func(t *testing.T) {
+		listDiscounts := Route{Method: GET, Path: "/v1/me/discounts", Group: Customer, Auth: AuthCustomer}
+		claimDiscount := Route{Method: POST, Path: "/v1/me/discounts/claim", Group: Customer, Auth: AuthCustomer}
+
+		readOnly := makeRow([]string{"read_only"}, baseTime.Add(30*time.Minute), nil)
+		status, _, admitted, _, _ := run(listDiscounts, secret, nil, &readOnly, baseTime, true)
+		require.Equal(t, http.StatusOK, status)
+		require.True(t, admitted)
+
+		status, code, admitted, _, _ := run(claimDiscount, secret, nil, &readOnly, baseTime, true)
+		require.Equal(t, http.StatusForbidden, status)
+		require.Equal(t, string(billing.CodePermissionRequired), code)
+		require.False(t, admitted)
+
+		checkoutOnly := makeRow([]string{"checkout"}, baseTime.Add(30*time.Minute), nil)
+		status, _, admitted, _, _ = run(listDiscounts, secret, nil, &checkoutOnly, baseTime, true)
+		require.Equal(t, http.StatusOK, status)
+		require.True(t, admitted)
+
+		status, _, admitted, _, _ = run(claimDiscount, secret, nil, &checkoutOnly, baseTime, true)
+		require.Equal(t, http.StatusOK, status)
+		require.True(t, admitted)
+
+		portalOnly := makeRow([]string{"portal"}, baseTime.Add(30*time.Minute), nil)
+		status, _, admitted, _, _ = run(listDiscounts, secret, nil, &portalOnly, baseTime, true)
+		require.Equal(t, http.StatusOK, status)
+		require.True(t, admitted)
+
+		status, _, admitted, _, _ = run(claimDiscount, secret, nil, &portalOnly, baseTime, true)
+		require.Equal(t, http.StatusOK, status)
+		require.True(t, admitted)
+	})
+
 	t.Run("cross-merchant context binding rejected", func(t *testing.T) {
 		row := makeRow([]string{"portal"}, baseTime.Add(30*time.Minute), nil)
 		status, code, admitted, _, _ := run(getMe, secret, func(req *http.Request) {

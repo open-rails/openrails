@@ -51,7 +51,7 @@ func methodDeleteKeyMatches(key string, id uuid.UUID) bool {
 
 // revivable reports a removal a person's retry starts again: one set aside
 // (superseded) or expired before it finished. Admitting it again revives the
-// same operation (EnqueueProviderIntent).
+// same operation (EnqueueAction).
 func revivable(in gen.BillingAction) bool {
 	return in.Status == StatusSuperseded || in.Status == StatusExpired
 }

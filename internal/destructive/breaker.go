@@ -102,7 +102,7 @@ func (a *Admissions) AdmitTx(ctx context.Context, tx pgx.Tx, s Spend) error {
 // wrote in tx, after AdmitTx admitted it, with the breaker's clock: the
 // breaker counts the removal by it, on the same clock as its windows.
 func (a *Admissions) StampAdmission(ctx context.Context, tx pgx.Tx, merchantID, operationID uuid.UUID) error {
-	return gen.New(tx).StampProviderIntentAdmission(ctx, gen.StampProviderIntentAdmissionParams{MerchantID: merchantID, ID: operationID, At: a.clock.Now()})
+	return gen.New(tx).StampActionAdmission(ctx, gen.StampActionAdmissionParams{MerchantID: merchantID, ID: operationID, At: a.clock.Now()})
 }
 
 // AdmitWrite decides a queued irreversible provider write at execution, in

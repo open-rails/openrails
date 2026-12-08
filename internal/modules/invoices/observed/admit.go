@@ -97,10 +97,6 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: b.CustomerID}); err != nil {
 		return gen.BillingInvoice{}, false, err
 	}
-	number, err := q.NextInvoiceNumber(ctx, merchantID)
-	if err != nil {
-		return gen.BillingInvoice{}, false, err
-	}
 	var discountTotal int64
 	for _, line := range b.Lines {
 		discountTotal += line.DiscountAmount
@@ -125,8 +121,56 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 	if err != nil {
 		return gen.BillingInvoice{}, false, err
 	}
+	invoiceID := uuidutil.NewV7()
+	preparedLines := make([]gen.CreateObservedInvoiceLineParams, 0, len(b.Lines))
+	lineIDs := make([]uuid.UUID, 0, len(b.Lines))
+	for i, line := range b.Lines {
+		lp, err := prepareLine(ctx, q, merchantID, invoiceID, b.CustomerID, b.SubscriptionID, i, line, now)
+		if err != nil {
+			return gen.BillingInvoice{}, false, err
+		}
+		preparedLines = append(preparedLines, lp)
+		lineIDs = append(lineIDs, lp.ID)
+	}
+	preparedTaxLines := make([]gen.CreateInvoiceTaxLineParams, 0, len(b.TaxLines))
+	for _, tl := range b.TaxLines {
+		var invLineID *uuid.UUID
+		if tl.LinePosition != nil && *tl.LinePosition >= 0 && *tl.LinePosition < len(lineIDs) {
+			id := lineIDs[*tl.LinePosition]
+			invLineID = &id
+		}
+		position, err := safecast.Convert[int32](tl.Position)
+		if err != nil {
+			return gen.BillingInvoice{}, false, err
+		}
+		ratePPM, err := safecast.Convert[int32](tl.RatePPM)
+		if err != nil {
+			return gen.BillingInvoice{}, false, err
+		}
+		preparedTaxLines = append(preparedTaxLines, gen.CreateInvoiceTaxLineParams{
+			MerchantID:       merchantID,
+			ID:               uuidutil.NewV7(),
+			InvoiceID:        invoiceID,
+			Position:         position,
+			InvoiceLineID:    invLineID,
+			DisplayName:      tl.DisplayName,
+			Jurisdiction:     tl.Jurisdiction,
+			TaxType:          string(tl.TaxType),
+			RatePpm:          ratePPM,
+			Inclusive:        tl.Inclusive,
+			TaxableAmount:    tl.TaxableAmount,
+			TaxAmount:        tl.TaxAmount,
+			TaxabilityReason: string(tl.TaxabilityReason),
+			ProviderRef:      tl.ProviderRef,
+			Now:              now,
+		})
+	}
+	number, err := q.NextInvoiceNumber(ctx, merchantID)
+	if err != nil {
+		return gen.BillingInvoice{}, false, err
+	}
 	params := gen.CreateObservedInvoiceParams{
-		MerchantID: merchantID, ID: uuidutil.NewV7(), CustomerID: b.CustomerID, Origin: "subscription", Currency: b.Currency,
+		MerchantID: merchantID, ID: invoiceID, CustomerID: b.CustomerID, Origin: "subscription", Currency: b.Currency,
 		Subtotal: b.Total + discountTotal - b.TaxAmount, DiscountAmount: discountTotal,
 		TaxAmount: b.TaxAmount, TaxInclusiveAmount: b.TaxInclusiveAmount, TaxProvider: taxProvider,
 		TaxProviderKey: b.TaxProviderKey, TaxBehavior: tax.BehaviorStringPtr(b.TaxBehavior), TaxValuation: taxValRaw,
@@ -154,45 +198,13 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 	if err != nil {
 		return invoice, false, err
 	}
-	lineIDs := make([]uuid.UUID, 0, len(b.Lines))
-	for i, line := range b.Lines {
-		lineID, err := createLine(ctx, q, invoice, b.SubscriptionID, i, line, now)
-		if err != nil {
+	for _, lp := range preparedLines {
+		if err := q.CreateObservedInvoiceLine(ctx, lp); err != nil {
 			return invoice, false, err
 		}
-		lineIDs = append(lineIDs, lineID)
 	}
-	for _, tl := range b.TaxLines {
-		var invLineID *uuid.UUID
-		if tl.LinePosition != nil && *tl.LinePosition >= 0 && *tl.LinePosition < len(lineIDs) {
-			id := lineIDs[*tl.LinePosition]
-			invLineID = &id
-		}
-		position, err := safecast.Convert[int32](tl.Position)
-		if err != nil {
-			return invoice, false, err
-		}
-		ratePPM, err := safecast.Convert[int32](tl.RatePPM)
-		if err != nil {
-			return invoice, false, err
-		}
-		if err := q.CreateInvoiceTaxLine(ctx, gen.CreateInvoiceTaxLineParams{
-			MerchantID:       merchantID,
-			ID:               uuidutil.NewV7(),
-			InvoiceID:        invoice.ID,
-			Position:         position,
-			InvoiceLineID:    invLineID,
-			DisplayName:      tl.DisplayName,
-			Jurisdiction:     tl.Jurisdiction,
-			TaxType:          string(tl.TaxType),
-			RatePpm:          ratePPM,
-			Inclusive:        tl.Inclusive,
-			TaxableAmount:    tl.TaxableAmount,
-			TaxAmount:        tl.TaxAmount,
-			TaxabilityReason: string(tl.TaxabilityReason),
-			ProviderRef:      tl.ProviderRef,
-			Now:              now,
-		}); err != nil {
+	for _, tlp := range preparedTaxLines {
+		if err := q.CreateInvoiceTaxLine(ctx, tlp); err != nil {
 			return invoice, false, err
 		}
 	}
@@ -258,14 +270,14 @@ func platformRenewalAttempt(ctx context.Context, q *gen.Queries, merchantID uuid
 	if in.InvoiceID == nil || *in.InvoiceID != invoice.ID || in.CustomerID != b.CustomerID || in.Amount != b.Total || in.Currency != b.Currency || in.Rail != string(b.Payment.Rail) || in.ActionID == nil {
 		return ErrConflict
 	}
-	act, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: merchantID, ID: *in.ActionID})
+	act, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: merchantID, ID: *in.ActionID})
 	if err != nil {
 		return err
 	}
-	if act.IntentType != "subscription_collection" || !sameID(act.SubscriptionID, b.SubscriptionID) || act.PspID == nil || *act.PspID != b.PSPID || act.CustodianID == nil {
+	if act.IntentType != "subscription_collection" || !sameID(act.SubscriptionID, b.SubscriptionID) || act.PspID == nil || *act.PspID != b.PSPID || act.CardVaultID == nil {
 		return ErrConflict
 	}
-	custodian, err := q.GetCustodian(ctx, gen.GetCustodianParams{MerchantID: merchantID, ID: *act.CustodianID})
+	custodian, err := q.GetCustodian(ctx, gen.GetCustodianParams{MerchantID: merchantID, ID: *act.CardVaultID})
 	if err != nil {
 		return err
 	}
@@ -275,33 +287,33 @@ func platformRenewalAttempt(ctx context.Context, q *gen.Queries, merchantID uuid
 	return nil
 }
 
-func createLine(ctx context.Context, q *gen.Queries, o gen.BillingInvoice, sub *uuid.UUID, position int, l Line, now time.Time) (uuid.UUID, error) {
+func prepareLine(ctx context.Context, q *gen.Queries, merchantID, invoiceID, customerID uuid.UUID, sub *uuid.UUID, position int, l Line, now time.Time) (gen.CreateObservedInvoiceLineParams, error) {
 	if l.Source == "" && l.PriceID != nil {
-		price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: o.MerchantID, ID: *l.PriceID})
+		price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: merchantID, ID: *l.PriceID})
 		if err != nil {
-			return uuid.Nil, err
+			return gen.CreateObservedInvoiceLineParams{}, err
 		}
 		if price.ProductID != *l.ProductID {
-			return uuid.Nil, ErrConflict
+			return gen.CreateObservedInvoiceLineParams{}, ErrConflict
 		}
 	}
-	if err := freezeLineOwnership(ctx, q, o.MerchantID, &l, sub != nil); err != nil {
-		return uuid.Nil, err
+	if err := freezeLineOwnership(ctx, q, merchantID, &l, sub != nil); err != nil {
+		return gen.CreateObservedInvoiceLineParams{}, err
 	}
 	quantity, err := int32Ptr(l.Quantity)
 	if err != nil {
-		return uuid.Nil, err
+		return gen.CreateObservedInvoiceLineParams{}, err
 	}
 	interval, err := int32Ptr(l.BillingIntervalHours)
 	if err != nil {
-		return uuid.Nil, err
+		return gen.CreateObservedInvoiceLineParams{}, err
 	}
 	months, err := int32Ptr(l.BillingIntervalMonths)
 	if err != nil {
-		return uuid.Nil, err
+		return gen.CreateObservedInvoiceLineParams{}, err
 	}
 	if months != nil && (interval != nil || *months > 1200) {
-		return uuid.Nil, errors.New("provider line calendar cadence is invalid")
+		return gen.CreateObservedInvoiceLineParams{}, errors.New("provider line calendar cadence is invalid")
 	}
 	// Catalog lines with neither an hourly nor a calendar-month cadence (for
 	// example one-off items or undated provider lines) default to quantity 1 to
@@ -312,15 +324,21 @@ func createLine(ctx context.Context, q *gen.Queries, o gen.BillingInvoice, sub *
 	}
 	access, err := int32Ptr(l.AccessDurationHours)
 	if err != nil {
-		return uuid.Nil, err
+		return gen.CreateObservedInvoiceLineParams{}, err
 	}
 	position32, err := int32Value(position)
 	if err != nil {
-		return uuid.Nil, err
+		return gen.CreateObservedInvoiceLineParams{}, err
 	}
-	lineID := uuidutil.NewV7()
-	err = q.CreateObservedInvoiceLine(ctx, gen.CreateObservedInvoiceLineParams{MerchantID: o.MerchantID, ID: lineID, InvoiceID: o.ID, CustomerID: o.CustomerID, Position: position32, PriceID: l.PriceID, ProductID: l.ProductID, Description: l.Description, Quantity: quantity, UnitAmount: l.UnitAmount, Amount: l.Amount, DiscountAmount: l.DiscountAmount, TaxAmount: l.TaxAmount, TaxInclusiveAmount: l.TaxInclusiveAmount, Ownership: optional(l.Ownership), ClaimKey: optional(l.ClaimKey), BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, ProviderAccessDefault: l.ProviderAccessDefault, SubscriptionID: sub, SubscriptionItemID: l.SubscriptionItemID, Source: optional(l.Source), Now: now})
-	return lineID, err
+	return gen.CreateObservedInvoiceLineParams{
+		MerchantID: merchantID, ID: uuidutil.NewV7(), InvoiceID: invoiceID, CustomerID: customerID,
+		Position: position32, PriceID: l.PriceID, ProductID: l.ProductID, Description: l.Description,
+		Quantity: quantity, UnitAmount: l.UnitAmount, Amount: l.Amount, DiscountAmount: l.DiscountAmount,
+		TaxAmount: l.TaxAmount, TaxInclusiveAmount: l.TaxInclusiveAmount, Ownership: optional(l.Ownership),
+		ClaimKey: optional(l.ClaimKey), BillingIntervalHours: interval, BillingIntervalMonths: months,
+		AccessDurationHours: access, ProviderAccessDefault: l.ProviderAccessDefault,
+		SubscriptionID: sub, SubscriptionItemID: l.SubscriptionItemID, Source: optional(l.Source), Now: now,
+	}, nil
 }
 
 // freezeLineOwnership resolves ownership once at acceptance. An accepted

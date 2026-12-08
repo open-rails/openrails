@@ -87,7 +87,7 @@ func PendingChanges(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) ([]
 	rail := string(models.RailSolana)
 	var pending []gen.BillingAction
 	for offset := int64(0); ; offset += pendingChangePage {
-		page, err := d.Gen(ctx).ListProviderIntents(ctx, gen.ListProviderIntentsParams{
+		page, err := d.Gen(ctx).ListActions(ctx, gen.ListActionsParams{
 			MerchantID: mid.UUID(), Rail: &rail, IntentType: &kind, SubscriptionID: &subscriptionID, PageOffset: offset, PageLimit: pendingChangePage,
 		})
 		if err != nil {

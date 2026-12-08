@@ -55,6 +55,12 @@ export type {
   CheckoutSession,
   CustomerAddress,
   CustomerAddressList,
+  CustomerDiscount,
+  CustomerDiscountStatus,
+  Discount,
+  DiscountDuration,
+  DiscountKind,
+  DiscountSnapshot,
   DeliveryEstimate,
   PostalAddress,
   ShippingAddress,
@@ -130,3 +136,17 @@ export {
   type Amount,
 } from "../lib/money"
 export { cardBrandLabel, resolveCardBrand, type CardBrand } from "../lib/card-brands"
+export {
+  DEFAULT_PENDING_OFFER_COOKIE_NAME,
+  DEFAULT_PENDING_OFFER_PARAM,
+  DEFAULT_PENDING_OFFER_STORAGE_KEY,
+  DEFAULT_PENDING_OFFER_TTL_MS,
+  captureOfferFromUrl,
+  claimPendingOffer,
+  clearPendingOffer,
+  readPendingOffer,
+  savePendingOffer,
+  type PendingOffer,
+  type PendingOfferOptions,
+  type PendingOfferStorage,
+} from "../lib/pending-offer"

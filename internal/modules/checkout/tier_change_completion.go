@@ -37,11 +37,11 @@ func prepareTierCompletion(ctx context.Context, d *db.DB, in gen.BillingAction, 
 	if outcome.Class != intents.OutcomeSucceeded && outcome.Class != intents.OutcomeTerminal {
 		return nil, errors.New("tier completion requires a terminal outcome")
 	}
-	current, err := d.Gen(ctx).LockProviderIntentForTierCompletion(ctx, gen.LockProviderIntentForTierCompletionParams{ID: in.ID, MerchantID: in.MerchantID})
+	current, err := d.Gen(ctx).LockActionForTierCompletion(ctx, gen.LockActionForTierCompletionParams{ID: in.ID, MerchantID: in.MerchantID})
 	if err != nil {
 		return nil, err
 	}
-	if current.IntentType != in.IntentType || current.Rail != in.Rail || current.IdempotencyKey != in.IdempotencyKey || current.Origin != in.Origin || !reflect.DeepEqual(current.Actor, in.Actor) || !reflect.DeepEqual(current.CustodianID, in.CustodianID) || !reflect.DeepEqual(current.PspID, in.PspID) || !reflect.DeepEqual(current.SubscriptionID, in.SubscriptionID) || !reflect.DeepEqual(current.PriceID, in.PriceID) || !bytes.Equal(current.Payload, in.Payload) {
+	if current.IntentType != in.IntentType || current.Rail != in.Rail || current.IdempotencyKey != in.IdempotencyKey || current.Origin != in.Origin || !reflect.DeepEqual(current.Actor, in.Actor) || !reflect.DeepEqual(current.CardVaultID, in.CardVaultID) || !reflect.DeepEqual(current.PspID, in.PspID) || !reflect.DeepEqual(current.SubscriptionID, in.SubscriptionID) || !reflect.DeepEqual(current.PriceID, in.PriceID) || !bytes.Equal(current.Payload, in.Payload) {
 		return nil, errors.New("tier completion no longer names the accepted operation")
 	}
 	expected, err := json.Marshal(outcome.Evidence)

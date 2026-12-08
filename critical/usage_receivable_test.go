@@ -325,7 +325,7 @@ func usageLinesAreTheOwedLog(t *testing.T) {
 	runUsageDue(t, fleet)
 	invoice, err := a.alpha.Invoices().Get(t.Context(), oneUsageInvoice(t, a, customer).ID)
 	require.NoError(t, err)
-	want := map[string]int64{"metered:compute": 10_000_000, "metered:storage": 6_000_000, "running_charge": 4_321_000}
+	want := map[string]int64{"metered:compute": 10_000_000, "metered:storage": 6_000_000, "usage_session": 4_321_000}
 	require.Equal(t, want, usageLines(invoice))
 	logged, _ := billedOwed(t, w, invoice.ID)
 	require.Equal(t, want, logged, "each line is the owed accruals that name it")

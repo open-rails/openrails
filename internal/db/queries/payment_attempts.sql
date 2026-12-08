@@ -16,7 +16,7 @@ INSERT INTO billing.payment_attempts (
     sqlc.narg(card_brand)::text, sqlc.narg(card_last4)::text, sqlc.narg(token_type)::text,
     sqlc.arg(amount)::bigint, sqlc.narg(currency)::text, sqlc.arg(attempted_at)::timestamptz,
     sqlc.narg(purchase_id)::uuid, sqlc.narg(purchase_target)::text, sqlc.narg(subscription_id)::uuid,
-    sqlc.narg(payment_method_id)::uuid, sqlc.narg(payment_id)::uuid, sqlc.narg(provider_intent_id)::uuid,
+    sqlc.narg(payment_method_id)::uuid, sqlc.narg(payment_id)::uuid, sqlc.narg(action_id)::uuid,
     sqlc.arg(step)::text, sqlc.narg(renewal_due_at)::timestamptz,
     sqlc.narg(card_bin)::text, sqlc.narg(issuer_code)::text, sqlc.narg(issuer_text)::text,
     sqlc.narg(mandate_id)::uuid, sqlc.narg(sent_initial_transaction_id)::text,

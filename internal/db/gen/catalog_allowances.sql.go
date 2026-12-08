@@ -50,7 +50,7 @@ SELECT (EXISTS (
     WHERE p.merchant_id = $1::uuid AND p.entitlements @> ARRAY[$2::text]
 ) OR EXISTS (
     SELECT 1 FROM billing.catalog_grants g
-    WHERE g.merchant_id = $1::uuid AND g.entitlements @> ARRAY[$2::text]
+    WHERE g.merchant_id = $1::uuid AND g.superseded_at IS NULL AND g.entitlements @> ARRAY[$2::text]
 ))::boolean AS granted
 `
 
@@ -316,7 +316,7 @@ func (q *Queries) ListCatalogAllowancesUsingMeters(ctx context.Context, arg List
 
 const listCatalogGrantVersions = `-- name: ListCatalogGrantVersions :many
 SELECT entitlements::text[] AS entitlements, effective_from
-FROM billing.catalog_grant_versions
+FROM billing.catalog_grants
 WHERE merchant_id = $1::uuid
 ORDER BY revision
 `
@@ -350,7 +350,7 @@ func (q *Queries) ListCatalogGrantVersions(ctx context.Context, merchantID uuid.
 const listCatalogGrants = `-- name: ListCatalogGrants :many
 SELECT entitlements, revision, created_at, updated_at
 FROM billing.catalog_grants
-WHERE merchant_id = $1::uuid
+WHERE merchant_id = $1::uuid AND superseded_at IS NULL
 `
 
 type ListCatalogGrantsRow struct {
@@ -395,7 +395,7 @@ WITH c AS (
 ), held AS (
     SELECT c.id AS customer_id, g.entitlements
     FROM c
-    JOIN billing.catalog_grants g ON g.merchant_id = $2::uuid
+    JOIN billing.catalog_grants g ON g.merchant_id = $2::uuid AND g.superseded_at IS NULL
     UNION ALL
     SELECT pa.customer_id, p.entitlements
     FROM billing.product_access pa
@@ -597,14 +597,21 @@ func (q *Queries) PageCatalogAllowances(ctx context.Context, arg PageCatalogAllo
 }
 
 const upsertCatalogAllowance = `-- name: UpsertCatalogAllowance :execrows
-WITH up AS (
+WITH prev AS (
+    SELECT v.amount, v.levels
+    FROM billing.catalog_allowance_versions v
+    WHERE v.merchant_id = $1::uuid
+      AND v.allowance_key = $2::text
+    ORDER BY v.revision DESC
+    LIMIT 1
+), up AS (
     INSERT INTO billing.catalog_allowances AS prior (merchant_id, key, meter_key, rated_spend, currency, amount, levels,
         usage_period_interval, usage_period_kind, overage, overrun, max_rollover_amount, min_rollover_amount, preserve_overage_at_reset)
     VALUES (
-        $2::uuid, $3::text, $4::text, $5::boolean, $6::text,
-        $7::bigint, $8::jsonb, $9::text, $10::text,
-        $11::text, $12::text, $13::bigint,
-        $14::bigint, $15::boolean
+        $1::uuid, $2::text, $3::text, $4::boolean, $5::text,
+        $6::bigint, $7::jsonb, $8::text, $9::text,
+        $10::text, $11::text, $12::bigint,
+        $13::bigint, $14::boolean
     )
     ON CONFLICT (merchant_id, key) DO UPDATE SET
         meter_key = EXCLUDED.meter_key, rated_spend = EXCLUDED.rated_spend, currency = EXCLUDED.currency, amount = EXCLUDED.amount, levels = EXCLUDED.levels,
@@ -617,14 +624,20 @@ WITH up AS (
         IS DISTINCT FROM ROW(EXCLUDED.meter_key, EXCLUDED.rated_spend, EXCLUDED.currency, EXCLUDED.amount, EXCLUDED.levels, EXCLUDED.usage_period_interval,
             EXCLUDED.usage_period_kind, EXCLUDED.overage, EXCLUDED.overrun, EXCLUDED.max_rollover_amount,
             EXCLUDED.min_rollover_amount, EXCLUDED.preserve_overage_at_reset)
-    RETURNING prior.merchant_id, prior.key, prior.revision, prior.amount, prior.levels
+    RETURNING prior.merchant_id, prior.key, prior.revision, prior.amount, prior.levels, prior.overage, prior.meter_key, prior.rated_spend
+), ver AS (
+    INSERT INTO billing.catalog_allowance_versions (merchant_id, allowance_key, revision, amount, levels, effective_from)
+    SELECT up.merchant_id, up.key, up.revision, up.amount, up.levels, $15::timestamptz
+    FROM up
+    LEFT JOIN prev ON true
+    WHERE (up.overage = 'charge' OR (up.meter_key IS NULL AND NOT up.rated_spend))
+      AND (prev.amount IS NULL OR ROW(prev.amount, prev.levels) IS DISTINCT FROM ROW(up.amount, up.levels))
+    RETURNING 1
 )
-INSERT INTO billing.catalog_allowance_versions (merchant_id, allowance_key, revision, amount, levels, effective_from)
-SELECT up.merchant_id, up.key, up.revision, up.amount, up.levels, $1::timestamptz FROM up
+SELECT up.revision FROM up LEFT JOIN ver ON true
 `
 
 type UpsertCatalogAllowanceParams struct {
-	EffectiveFrom          time.Time
 	MerchantID             uuid.UUID
 	AllowanceKey           string
 	MeterKey               *string
@@ -639,13 +652,14 @@ type UpsertCatalogAllowanceParams struct {
 	MaxRolloverAmount      int64
 	MinRolloverAmount      int64
 	PreserveOverageAtReset bool
+	EffectiveFrom          time.Time
 }
 
-// Writes an allowance and, when it changed, its revision's version, in
-// force from effective_from.
+// Writes an allowance and, when it is a versioned kind (overage = 'charge' or
+// a credit allowance) and has no version yet or its (amount, levels) changed,
+// records its revision in catalog_allowance_versions from effective_from.
 func (q *Queries) UpsertCatalogAllowance(ctx context.Context, arg UpsertCatalogAllowanceParams) (int64, error) {
 	result, err := q.db.Exec(ctx, upsertCatalogAllowance,
-		arg.EffectiveFrom,
 		arg.MerchantID,
 		arg.AllowanceKey,
 		arg.MeterKey,
@@ -660,6 +674,7 @@ func (q *Queries) UpsertCatalogAllowance(ctx context.Context, arg UpsertCatalogA
 		arg.MaxRolloverAmount,
 		arg.MinRolloverAmount,
 		arg.PreserveOverageAtReset,
+		arg.EffectiveFrom,
 	)
 	if err != nil {
 		return 0, err
@@ -668,28 +683,40 @@ func (q *Queries) UpsertCatalogAllowance(ctx context.Context, arg UpsertCatalogA
 }
 
 const upsertCatalogGrant = `-- name: UpsertCatalogGrant :execrows
-WITH up AS (
-    INSERT INTO billing.catalog_grants AS prior (merchant_id, entitlements)
-    VALUES ($2::uuid, $3::text[])
-    ON CONFLICT (merchant_id) DO UPDATE SET
-        entitlements = EXCLUDED.entitlements, updated_at = now(), revision = prior.revision + 1
-    WHERE prior.entitlements IS DISTINCT FROM EXCLUDED.entitlements
-    RETURNING prior.merchant_id, prior.revision, prior.entitlements
+WITH cur AS (
+    SELECT revision, entitlements
+    FROM billing.catalog_grants
+    WHERE merchant_id = $1::uuid AND superseded_at IS NULL
+    FOR UPDATE
+), retired AS (
+    UPDATE billing.catalog_grants g
+    SET superseded_at = $3::timestamptz,
+        updated_at = now()
+    FROM cur
+    WHERE g.merchant_id = $1::uuid
+      AND g.revision = cur.revision
+      AND cur.entitlements IS DISTINCT FROM $2::text[]
+    RETURNING cur.revision
 )
-INSERT INTO billing.catalog_grant_versions (merchant_id, revision, entitlements, effective_from)
-SELECT up.merchant_id, up.revision, up.entitlements, $1::timestamptz FROM up
+INSERT INTO billing.catalog_grants (merchant_id, revision, entitlements, effective_from)
+SELECT $1::uuid,
+       COALESCE((SELECT revision + 1 FROM retired), 1),
+       $2::text[],
+       $3::timestamptz
+WHERE NOT EXISTS (SELECT 1 FROM cur)
+   OR EXISTS (SELECT 1 FROM retired)
 `
 
 type UpsertCatalogGrantParams struct {
-	EffectiveFrom time.Time
 	MerchantID    uuid.UUID
 	Entitlements  []string
+	EffectiveFrom time.Time
 }
 
-// Writes a grant and, when it changed, its revision's version, in force
-// from effective_from.
+// Writes a grant revision in force from effective_from when entitlements
+// changed (or none exists yet), superseding the prior current row.
 func (q *Queries) UpsertCatalogGrant(ctx context.Context, arg UpsertCatalogGrantParams) (int64, error) {
-	result, err := q.db.Exec(ctx, upsertCatalogGrant, arg.EffectiveFrom, arg.MerchantID, arg.Entitlements)
+	result, err := q.db.Exec(ctx, upsertCatalogGrant, arg.MerchantID, arg.Entitlements, arg.EffectiveFrom)
 	if err != nil {
 		return 0, err
 	}

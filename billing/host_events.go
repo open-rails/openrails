@@ -406,7 +406,7 @@ type CreditNoteHostEvent struct {
 	OutOfBandAmount        catalog.Decimal      `json:"out_of_band_amount"`
 	RefundPaymentID        *PaymentID           `json:"refund_payment_id,omitempty"`
 	RefundActionID         *ProviderOperationID `json:"refund_action_id,omitempty"`
-	WalletGrantID          *CreditGrantID       `json:"wallet_grant_id,omitempty"`
+	CreditGrantID          *CreditGrantID       `json:"credit_grant_id,omitempty"`
 	Reason                 CreditNoteReason     `json:"reason"`
 	IssuedAt               time.Time            `json:"issued_at"`
 }

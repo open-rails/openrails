@@ -1006,7 +1006,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		// subscription end processed late is.
 		w.clock.Advance(90 * time.Minute)
 		now := w.clock.Now()
-		require.NoError(t, subscriptions.RecordAccessEnded(ctx, database, customer.UUID(), productB.ID, billing.SubscriptionID{}, now, now, "critical"))
+		require.NoError(t, subscriptions.RecordAccessEnded(ctx, database, customer.UUID(), productB.ID, billing.SubscriptionID{}, now, now, "critical", subscriptions.SubscriptionEndReasonAccessEnded))
 		require.Equal(t, 1, accessEndedNotices(t, w, customer))
 		id := customer.UUID()
 		_, err = converge.NewConvergeEngine(database, w.clock).Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})

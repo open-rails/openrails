@@ -26,13 +26,13 @@ ON CONFLICT (merchant_id, customer_id, allowance_key) DO UPDATE SET
 -- Where customers' charged meters stood at their checkpoints.
 -- name: ListChargeCheckpoints :many
 SELECT customer_id, meter_key, checkpoint_at, windows, excess
-FROM billing.charge_checkpoints
+FROM billing.allowance_charge_checkpoints
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
 ORDER BY customer_id, meter_key;
 
 -- Moves charged meters' checkpoints forward, never back.
 -- name: SaveChargeCheckpoints :exec
-INSERT INTO billing.charge_checkpoints AS c (merchant_id, customer_id, meter_key, checkpoint_at, windows, excess)
+INSERT INTO billing.allowance_charge_checkpoints AS c (merchant_id, customer_id, meter_key, checkpoint_at, windows, excess)
 SELECT sqlc.arg(merchant_id)::uuid, x.customer_id, x.meter_key, x.checkpoint_at, x.windows, x.excess
 FROM jsonb_to_recordset(sqlc.arg(checkpoints)::jsonb) AS x(customer_id uuid, meter_key text, checkpoint_at timestamptz, windows jsonb, excess jsonb)
 ORDER BY x.customer_id, x.meter_key

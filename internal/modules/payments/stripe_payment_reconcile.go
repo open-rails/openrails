@@ -71,10 +71,21 @@ func ObserveStripeCard(ctx context.Context, database *db.DB, clock clockwork.Clo
 	if clock != nil {
 		now = clock.Now()
 	}
-	return ApplyCardLifecycle(ctx, database.Gen(ctx), CardEvent{
+	q := database.Gen(ctx)
+	life, err := ApplyCardLifecycle(ctx, q, CardEvent{
 		MerchantID: mid.UUID(), PaymentMethodID: methodID, Source: source, At: now,
 		Card: Card{Card: *truth.Card, Fingerprint: truth.Fingerprint},
 	})
+	if err != nil {
+		return life, err
+	}
+	if _, err := MarkPaymentMethodVerified(ctx, q, mid.UUID(), methodID, now); err != nil {
+		return life, err
+	}
+	checkedAt := now.UTC()
+	life.Method.SyncStatus = string(models.SyncStatusVerified)
+	life.Method.SyncCheckedAt = &checkedAt
+	return life, nil
 }
 
 // ConvergeStripeCustomerPaymentState applies Stripe's current subscription

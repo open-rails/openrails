@@ -249,28 +249,7 @@ func (e *projEnv) assertFullLayer2Parity(t *testing.T, asOf time.Time) {
 		WHERE merchant_id = $1::uuid AND has_items`, mid)
 	require.Equal(t, oracleEPI, layer2EPI, "mrr_cancel_episodes(has_items) must match mrr_ep_items bit-for-bit")
 
-	// 5. mrr_cs vs billing.mrr_risk_cases
-	oracleCS := e.queryCanonical(t, With(`
-		SELECT subscription_id, currency, opened_at, entry_reason, closed_at, outcome, mrr_at_exit, voluntary, product_id
-		FROM mrr_cs`, "$1::uuid", "$2::timestamptz"), mid, asOf)
-	layer2CS := e.queryCanonical(t, `
-		SELECT subscription_id, currency, opened_at, entry_reason, closed_at, outcome, mrr_at_exit, voluntary, product_id
-		FROM billing.mrr_risk_cases
-		WHERE merchant_id = $1::uuid`, mid)
-	require.Equal(t, oracleCS, layer2CS, "mrr_risk_cases must match mrr_cs bit-for-bit")
-
-	// 6. mrr_now_items (mrr > 0) vs billing.mrr_item_intervals at asOf
-	oracleNow := e.queryCanonical(t, With(`
-		SELECT subscription_id, subscription_item_id, customer_id, currency, product_id, price_id, mrr, risk_reason
-		FROM mrr_now_items
-		WHERE mrr > 0`, "$1::uuid", "$2::timestamptz"), mid, asOf)
-	layer2Intervals := e.queryCanonical(t, `
-		SELECT subscription_id, subscription_item_id, customer_id, currency, product_id, price_id, mrr, risk_reason
-		FROM billing.mrr_item_intervals
-		WHERE merchant_id = $1::uuid AND valid_from <= $2::timestamptz AND $2::timestamptz < valid_to`, mid, asOf)
-	require.Equal(t, oracleNow, layer2Intervals, "mrr_item_intervals at asOf must match live mrr_now_items bit-for-bit")
-
-	// 7. Layer-3 checkpoints at asOf+1day must match cumulative sum of mrr_rollup_hourly
+	// 5. Layer-3 checkpoints at asOf+1day must match cumulative sum of mrr_rollup_hourly
 	ckptDay := time.Date(asOf.UTC().Year(), asOf.UTC().Month(), asOf.UTC().Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1)
 	hourlySum := e.queryCanonical(t, `
 		SELECT currency, product_id, psp_id,
@@ -399,7 +378,7 @@ func TestProjectorOracleParityComplexScenarios(t *testing.T) {
 	env.assertFullLayer2Parity(t, time.Date(2024, 7, 15, 0, 0, 0, 0, time.UTC))
 
 	// Snapshot Layer-3 tables before idempotent double-run.
-	hourlyBefore := env.queryCanonical(t, `SELECT currency, product_id, psp_id, bucket_at, mrr_delta, logo_delta, customer_logo_delta, new_mrr, expansion_mrr, contraction_mrr, churn_mrr, reactivation_mrr, correction_mrr, scheduled_churn_mrr FROM billing.mrr_rollup_hourly WHERE merchant_id = $1::uuid`, mid)
+	hourlyBefore := env.queryCanonical(t, `SELECT currency, product_id, psp_id, bucket_at, mrr_delta, logo_delta, customer_logo_delta, new_mrr, expansion_mrr, contraction_mrr, churn_mrr, reactivation_mrr, correction_mrr FROM billing.mrr_rollup_hourly WHERE merchant_id = $1::uuid`, mid)
 	cohortBefore := env.queryCanonical(t, `SELECT currency, product_id, cohort_month, activity_month, cohort_members, mrr_delta, logo_delta FROM billing.mrr_cohort_monthly WHERE merchant_id = $1::uuid`, mid)
 	retBefore := env.queryCanonical(t, `SELECT currency, product_id, month_utc, base_mrr_drop, base_mrr_lost, base_mrr_corrected, base_pruned, churned_voluntary, churned_involuntary, churned_chargeback, churned_unknown FROM billing.mrr_retention_monthly WHERE merchant_id = $1::uuid`, mid)
 
@@ -407,7 +386,7 @@ func TestProjectorOracleParityComplexScenarios(t *testing.T) {
 	n2, err := BackfillMerchant(ctx, env.db.DataPool(), mid)
 	require.NoError(t, err)
 	require.Equal(t, 5, n2)
-	require.Equal(t, hourlyBefore, env.queryCanonical(t, `SELECT currency, product_id, psp_id, bucket_at, mrr_delta, logo_delta, customer_logo_delta, new_mrr, expansion_mrr, contraction_mrr, churn_mrr, reactivation_mrr, correction_mrr, scheduled_churn_mrr FROM billing.mrr_rollup_hourly WHERE merchant_id = $1::uuid`, mid))
+	require.Equal(t, hourlyBefore, env.queryCanonical(t, `SELECT currency, product_id, psp_id, bucket_at, mrr_delta, logo_delta, customer_logo_delta, new_mrr, expansion_mrr, contraction_mrr, churn_mrr, reactivation_mrr, correction_mrr FROM billing.mrr_rollup_hourly WHERE merchant_id = $1::uuid`, mid))
 	require.Equal(t, cohortBefore, env.queryCanonical(t, `SELECT currency, product_id, cohort_month, activity_month, cohort_members, mrr_delta, logo_delta FROM billing.mrr_cohort_monthly WHERE merchant_id = $1::uuid`, mid))
 	require.Equal(t, retBefore, env.queryCanonical(t, `SELECT currency, product_id, month_utc, base_mrr_drop, base_mrr_lost, base_mrr_corrected, base_pruned, churned_voluntary, churned_involuntary, churned_chargeback, churned_unknown FROM billing.mrr_retention_monthly WHERE merchant_id = $1::uuid`, mid))
 

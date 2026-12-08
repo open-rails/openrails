@@ -230,7 +230,7 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 			return nil
 		}
 		if opts.operationKey != "" {
-			prior, err := q.GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: tid.UUID(), IdempotencyKey: opts.operationKey})
+			prior, err := q.GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{MerchantID: tid.UUID(), IdempotencyKey: opts.operationKey})
 			switch {
 			case err == nil:
 				frozen, err := intents.DecodeInvoiceCollectionPayload(prior)
@@ -251,7 +251,7 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 				return nil
 			}
 			if invoice.CollectionID != nil {
-				live, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: tid.UUID(), ID: *invoice.CollectionID})
+				live, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: tid.UUID(), ID: *invoice.CollectionID})
 				if err == nil && live.Status == intents.StatusUnknownNeedsVerify {
 					return ErrCollectionOutcomeUnknown
 				}

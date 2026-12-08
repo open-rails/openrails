@@ -89,7 +89,7 @@ func (s *Store) LeaseLeft(ctx context.Context, id uuid.UUID) (time.Duration, err
 	if err != nil {
 		return 0, err
 	}
-	seconds, err := s.db.Gen(ctx).ProviderIntentLeaseLeft(ctx, gen.ProviderIntentLeaseLeftParams{MerchantID: mid.UUID(), ID: id})
+	seconds, err := s.db.Gen(ctx).ActionLeaseLeft(ctx, gen.ActionLeaseLeftParams{MerchantID: mid.UUID(), ID: id})
 	if err != nil {
 		return 0, err
 	}
@@ -116,7 +116,7 @@ func (s *Store) RequireClaim(ctx context.Context, id uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	held, err := s.db.Gen(ctx).ProviderIntentClaimHeld(ctx, gen.ProviderIntentClaimHeldParams{
+	held, err := s.db.Gen(ctx).ActionClaimHeld(ctx, gen.ActionClaimHeldParams{
 		MerchantID: mid.UUID(), ID: id, Status: c.status, ClaimToken: c.token, HoldSeconds: ProviderCallHold.Seconds(),
 	})
 	if err != nil {
@@ -158,7 +158,7 @@ func (s *Store) fenced(ctx context.Context, in gen.BillingAction, status, reason
 		return err
 	}
 	q := s.db.Gen(ctx)
-	current, err := q.RecordProviderIntentFencedOutcome(ctx, gen.RecordProviderIntentFencedOutcomeParams{MerchantID: mid.UUID(), ID: in.ID, ClaimToken: in.ClaimToken, Outcome: raw})
+	current, err := q.RecordActionFencedOutcome(ctx, gen.RecordActionFencedOutcomeParams{MerchantID: mid.UUID(), ID: in.ID, ClaimToken: in.ClaimToken, Outcome: raw})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return refused
 	}

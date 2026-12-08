@@ -64,7 +64,12 @@ type Orphan struct {
 	// RaceEnds, set, is an event about an object it may have raced: until
 	// then its item needs no person.
 	RaceEnds time.Time
-	// Severity escalates the item above its incident type's.
+	// Passive: kept silently to place automatically once its cause clears
+	// (such as historical NMI transactions on an unlinked vault); no person is
+	// asked unless an actionable fact joins the cause or placement fails.
+	Passive bool
+	// Severity overrides the default High severity (e.g. Low for passive
+	// historical transaction backfill on an unlinked vault).
 	Severity string
 }
 
@@ -114,8 +119,12 @@ func Keep(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, o Orphan) e
 	if err != nil {
 		return err
 	}
+	severity := incidents.Severity(o.Severity)
+	if severity == "" {
+		severity = incidents.High
+	}
 	row, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: o.Cause.IncidentType(), PSP: &psp, Subject: string(o.Cause),
-		Severity: incidents.Severity(o.Severity), Repairing: racing, Action: Remedy(o.Cause), Evidence: raw}, incidents.Item{Key: o.Subject(), Body: raw})
+		Severity: severity, Repairing: racing || o.Passive, Action: Remedy(o.Cause), Evidence: raw}, incidents.Item{Key: o.Subject(), Body: raw})
 	if err != nil {
 		return fmt.Errorf("keep %s under %s: %w", o.Subject(), o.Cause, err)
 	}
@@ -310,7 +319,7 @@ func review(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cau
 		}
 		psp, _ := cause.PSP()
 		_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: cause.IncidentType(), PSP: &psp, Subject: string(cause),
-			Action: Remedy(cause), Evidence: raw}, incidents.Item{Key: r.Key, Body: raw})
+			Severity: incidents.High, Action: Remedy(cause), Evidence: raw}, incidents.Item{Key: r.Key, Body: raw})
 		return err
 	})
 }

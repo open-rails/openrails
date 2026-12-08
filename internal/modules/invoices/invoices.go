@@ -347,8 +347,8 @@ func usageLine(l gen.BillingInvoiceLine) *billing.InvoiceLineUsage {
 			out.MeterKey = &meter
 		}
 	}
-	if l.RunningChargeID != nil {
-		id := billing.UsageSessionID(*l.RunningChargeID)
+	if l.UsageSessionID != nil {
+		id := billing.UsageSessionID(*l.UsageSessionID)
 		out.UsageSessionID = &id
 	}
 	return out

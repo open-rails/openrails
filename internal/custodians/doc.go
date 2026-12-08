@@ -1,5 +1,5 @@
 // Package custodians is the registry of custodian kinds. A custodian holds a
-// card; a PSP charges it. Every card names one (payment_methods.custodian_id,
+// card; a PSP charges it. Every card names one (payment_methods.card_vault_id,
 // and custodian its kind). A PSP's own vault (nmi, stripe) is a custodian
 // bound to its PSP (custodians.psp_id): the card names that PSP too and only
 // it charges the card. A neutral vault (basis_theory, hyperswitch, platform)

@@ -1,7 +1,7 @@
 -- billing.payment_methods.
 
 -- name: CreatePaymentMethod :one
--- A card is saved into one vault: custodian_id names a neutral vault, else
+-- A card is saved into one vault: card_vault_id names a neutral vault, else
 -- psp_id the PSP whose own vault holds it. Its custodian and psp_id are that
 -- vault's kind and PSP; no row is written when the merchant has no such vault.
 -- A new method is active, or requires_action while setup_ref awaits the
@@ -10,8 +10,8 @@ INSERT INTO billing.payment_methods (
     id, merchant_id, customer_id, rail, rail_customer_ref, rail_method_ref,
     card_brand, card_last4, card_exp_month, card_exp_year,
     billing_details, created_at, updated_at, psp_id,
-    custodian, custodian_id, fingerprint, network_token_id, network_token_status,
-    network_token_par, charge_via, status, setup_ref
+    custodian, card_vault_id, fingerprint, network_token_id, network_token_status,
+    network_token_par, charge_via, status, setup_ref, sync_status
 )
 SELECT
     sqlc.arg(id)::uuid, c.merchant_id, sqlc.arg(customer_id)::uuid, sqlc.arg(rail)::text, NULLIF(sqlc.arg(rail_customer_ref)::text, ''), NULLIF(sqlc.arg(rail_method_ref)::text, ''),
@@ -23,16 +23,17 @@ SELECT
     NULLIF(sqlc.arg(fingerprint)::text, ''), NULLIF(sqlc.arg(network_token_id)::text, ''),
     NULLIF(sqlc.arg(network_token_status)::text, ''), NULLIF(sqlc.arg(network_token_par)::text, ''),
     COALESCE(NULLIF(sqlc.arg(charge_via)::text, ''), 'pan_proxy'),
-    CASE WHEN sqlc.narg(setup_ref)::text IS NULL THEN 'active' ELSE 'requires_action' END, sqlc.narg(setup_ref)::text
-FROM billing.custodians c
+    CASE WHEN sqlc.narg(setup_ref)::text IS NULL THEN 'active' ELSE 'requires_action' END, sqlc.narg(setup_ref)::text,
+    COALESCE(NULLIF(sqlc.arg(sync_status)::text, ''), 'verified')
+FROM billing.card_vaults c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (c.id = sqlc.narg(custodian_id)::uuid
-       OR (sqlc.narg(custodian_id)::uuid IS NULL AND c.psp_id = sqlc.narg(psp_id)::uuid))
-RETURNING custodian, custodian_id, created_at;
+  AND (c.id = sqlc.narg(card_vault_id)::uuid
+       OR (sqlc.narg(card_vault_id)::uuid IS NULL AND c.psp_id = sqlc.narg(psp_id)::uuid))
+RETURNING custodian, card_vault_id, created_at;
 
 -- name: GetPSPVault :one
 -- The custodian a PSP's own vault is.
-SELECT * FROM billing.custodians
+SELECT * FROM billing.card_vaults
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
 
 -- name: GetPaymentMethodByID :one
@@ -53,13 +54,13 @@ SELECT * FROM billing.payment_methods WHERE payment_methods.merchant_id = sqlc.a
 
 -- name: GetCollectionCustodianAccountsForShare :one
 -- Existing obligations retain the saved card's explicit custody/account, even
--- after an archive or a new default custodian. Do not re-route to p.custodian_id.
+-- after an archive or a new default custodian. Do not re-route to p.card_vault_id.
 SELECT sqlc.embed(p), sqlc.embed(c)
 FROM billing.psps p
-JOIN billing.custodians c ON c.merchant_id = p.merchant_id
+JOIN billing.card_vaults c ON c.merchant_id = p.merchant_id
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
   AND p.id = sqlc.arg(psp_id)::uuid
-  AND c.id = sqlc.arg(custodian_id)::uuid
+  AND c.id = sqlc.arg(card_vault_id)::uuid
 FOR SHARE OF p, c;
 
 -- name: ListPaymentMethodsByCustomer :many
@@ -155,7 +156,7 @@ ORDER BY a.payment_method_id, a.attempted_at DESC, a.id DESC;
 SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)
   AND pm.customer_id = sqlc.arg(customer_id)::uuid
-  AND pm.custodian_id = sqlc.arg(custodian_id)::uuid
+  AND pm.card_vault_id = sqlc.arg(card_vault_id)::uuid
   AND pm.status = 'active'
   AND pm.fingerprint = sqlc.arg(fingerprint)::text
 ORDER BY pm.created_at
@@ -180,7 +181,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 FOR UPDATE;
 
 -- name: GetPaymentMethodByPSPRefs :one
--- A card in the PSP's own vault by the payment_methods_custodian_instrument_key
+-- A card in the PSP's own vault by the payment_methods_card_vault_instrument_key
 -- identity: an empty ref is the stored NULL, which the key treats as a value.
 -- OR, unlike IS NOT DISTINCT FROM, keeps each ref an index condition.
 SELECT id, customer_id, rail FROM billing.payment_methods
@@ -248,14 +249,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 -- name: ListPaymentMethodsByCustodianRef :many
 -- The methods a custodian token names, live or not.
 SELECT id FROM billing.payment_methods
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND custodian_id = sqlc.arg(custodian_id)::uuid
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND card_vault_id = sqlc.arg(card_vault_id)::uuid
   AND rail_method_ref = sqlc.arg(rail_method_ref)::text
 ORDER BY created_at, id;
 
 -- name: ListPaymentMethodsByNetworkToken :many
 -- The methods a custodian's network token stands in for.
 SELECT id FROM billing.payment_methods
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND custodian_id = sqlc.arg(custodian_id)::uuid
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND card_vault_id = sqlc.arg(card_vault_id)::uuid
   AND network_token_id = sqlc.arg(network_token_id)::text
 ORDER BY created_at, id;
 
@@ -317,3 +318,43 @@ FROM (
       )
 ) v
 ORDER BY v.customer_id, v.vault;
+
+-- name: MarkPaymentMethodUnverified :execrows
+-- Flags a stored payment method as dirty so the next provider read re-pulls
+-- its vault state from the PSP.
+UPDATE billing.payment_methods
+SET sync_status = 'unverified',
+    updated_at = sqlc.arg(updated_at)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND sync_status <> 'unverified';
+
+-- name: MarkPaymentMethodVerified :execrows
+-- Records that a provider read confirmed this payment method at its PSP.
+UPDATE billing.payment_methods
+SET sync_status = 'verified',
+    sync_checked_at = sqlc.arg(checked_at)::timestamptz,
+    updated_at = sqlc.arg(checked_at)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid;
+
+-- name: MarkPaymentMethodUnconfirmed :execrows
+-- Records that a provider read ran for this payment method but the vault was
+-- missing, ambiguous, or failed to confirm.
+UPDATE billing.payment_methods
+SET sync_status = 'unconfirmed',
+    sync_checked_at = sqlc.arg(checked_at)::timestamptz,
+    updated_at = sqlc.arg(checked_at)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid;
+
+-- name: ListUnverifiedPaymentMethods :many
+-- Dirty payment methods (unverified or unconfirmed) for a merchant's PSP,
+-- oldest-updated first, backed by payment_methods_unverified_idx.
+SELECT * FROM billing.payment_methods
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND sync_status <> 'verified'
+  AND status <> 'removed'
+ORDER BY updated_at ASC, id ASC
+LIMIT sqlc.arg(row_limit)::int;

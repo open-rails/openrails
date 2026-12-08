@@ -87,7 +87,7 @@ func Allocate(currency string, lines []LineTarget, terms Terms) (Allocation, err
 		if terms.PercentBps == nil || *terms.PercentBps < 1 || *terms.PercentBps > 10000 {
 			return Allocation{}, apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "Percent discount basis points must be between 1 and 10000.").WithParam("discount_code")
 		}
-	} else {
+	} else if terms.Kind != billing.DiscountKindFreeShipping {
 		return Allocation{}, apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "Unknown discount kind.").WithParam("discount_code")
 	}
 
@@ -107,6 +107,11 @@ func Allocate(currency string, lines []LineTarget, terms Terms) (Allocation, err
 	}
 	if out.EligibleCount == 0 || out.EligibleSubtotal == 0 {
 		return Allocation{}, apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "Discount does not apply to any eligible item in this purchase.").WithParam("discount_code")
+	}
+	if terms.Kind == billing.DiscountKindFreeShipping {
+		out.DiscountAmount = 0
+		out.Total = out.Subtotal
+		return out, nil
 	}
 
 	step := quantizationStep(currency, lines, eligibleIndices, terms)

@@ -154,6 +154,9 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 		if err := q.DeleteCustomerAddressesForCustomer(ctx, gen.DeleteCustomerAddressesForCustomerParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
 			return err
 		}
+		if err := q.DeleteCustomerDiscountsForCustomer(ctx, gen.DeleteCustomerDiscountsForCustomerParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
+			return err
+		}
 		inline, err := eraseUsage(ctx, q, action.MerchantID, customer, customerKey)
 		if err != nil {
 			return err

@@ -727,7 +727,7 @@ func TestUpdatePSPUnarchiveResumesIncompleteVaultHydration(t *testing.T) {
 		q := database.Gen(ctx)
 		for _, tc := range []struct {
 			pid   uuid.UUID
-			state int32
+			state string
 		}{
 			{queuedPSP.ID.UUID(), jobargs.VaultHydrationQueued},
 			{donePSP.ID.UUID(), jobargs.VaultHydrationDone},

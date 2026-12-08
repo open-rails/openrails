@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -67,15 +68,16 @@ type NMIClient struct {
 // an unknown outcome the caller must verify, so its bound is generous: a card
 // authorization can take double-digit seconds. A single-object v5 read that
 // times out is retried quickly to free the worker slot. Paginated v5 bulk list
-// reads get a slightly roomier bound so page 1 on large accounts has headroom
-// under load while still bounding hung pages. A Query API XML report can take
-// tens of seconds on large live accounts, so query.php gets its own longer
-// bound. A shorter or canceled caller ctx always wins.
+// reads and Query API XML reports can take tens of seconds on large live
+// accounts, so both get 60s bounds. The http.Client backstop sits strictly
+// above the longest per-request deadline so context.WithTimeout always wins
+// with context.DeadlineExceeded. A shorter or canceled caller ctx always wins.
 const (
-	nmiMutationTimeout = 25 * time.Second
-	nmiReadTimeout     = 10 * time.Second
-	nmiBulkListTimeout = 15 * time.Second
-	nmiQueryTimeout    = 60 * time.Second
+	nmiMutationTimeout       = 25 * time.Second
+	nmiReadTimeout           = 10 * time.Second
+	nmiBulkListTimeout       = 60 * time.Second
+	nmiQueryTimeout          = 60 * time.Second
+	nmiClientBackstopTimeout = 75 * time.Second
 )
 
 // The most a response may hold: a Direct Post answer is a short form, a
@@ -210,12 +212,15 @@ func newClient(logger *slog.Logger, provider string, cfg *config.NMIProviderSett
 		V5BaseURL:     v5BaseURL,
 		Environment:   cfg.Environment,
 		httpClient: &http.Client{
-			// Backstop only; the real bound is the per-request context
-			// deadline (nmiMutationTimeout / nmiReadTimeout / nmiQueryTimeout).
-			Timeout:       nmiQueryTimeout,
+			// Backstop strictly above the longest per-request context deadline
+			// (nmiMutationTimeout / nmiReadTimeout / nmiBulkListTimeout / nmiQueryTimeout)
+			// so context.WithTimeout always fires cleanly with context.DeadlineExceeded.
+			Timeout:       nmiClientBackstopTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
 				Proxy:                 http.ProxyFromEnvironment,
+				DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				ForceAttemptHTTP2:     true,
 				MaxIdleConns:          20,
 				MaxIdleConnsPerHost:   10,
 				IdleConnTimeout:       90 * time.Second,
@@ -233,7 +238,7 @@ func (c *NMIClient) client() *http.Client {
 	if c.httpClient != nil {
 		return c.httpClient
 	}
-	return &http.Client{Timeout: nmiQueryTimeout}
+	return &http.Client{Timeout: nmiClientBackstopTimeout}
 }
 
 // newRequest builds every outbound NMI request (direct, query and v5): it
@@ -623,7 +628,7 @@ func NewAccountClient(logger *slog.Logger, merchantID, pspID uuid.UUID, provider
 // exempts nothing: posture is still verified through the same transport.
 func (c *NMIClient) UseTransport(transport http.RoundTripper) {
 	if c.httpClient == nil {
-		c.httpClient = &http.Client{Timeout: nmiQueryTimeout}
+		c.httpClient = &http.Client{Timeout: nmiClientBackstopTimeout}
 	}
 	c.httpClient.Transport = transport
 }

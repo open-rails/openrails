@@ -2,7 +2,7 @@ import type {
   AdminNavItem,
   AdminNavSection,
   useBillingNav,
-} from "@openrails/billing-admin"
+} from "@openrails/billing-ui/admin"
 import type { DeploymentConfigAccess } from "../config"
 
 export type ConsoleScope = "deployment" | "merchant"

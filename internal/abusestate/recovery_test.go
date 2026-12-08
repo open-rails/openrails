@@ -23,23 +23,27 @@ import (
 type fakeRedisHook struct {
 	down atomic.Bool
 
-	mu     sync.Mutex
-	counts map[string]int64
-	holds  map[string]time.Time
-	slots  map[string]int64
-	values map[string][]byte
-	sets   map[string]map[string]float64
-	now    func() time.Time
+	mu       sync.Mutex
+	counts   map[string]int64
+	holds    map[string]time.Time
+	slots    map[string]int64
+	values   map[string][]byte
+	sets     map[string]map[string]float64
+	setTTLs  map[string]time.Duration
+	keysSeen []string
+	evals    int
+	now      func() time.Time
 }
 
 func newFakeRedisHook(now func() time.Time) *fakeRedisHook {
 	return &fakeRedisHook{
-		counts: map[string]int64{},
-		holds:  map[string]time.Time{},
-		slots:  map[string]int64{},
-		values: map[string][]byte{},
-		sets:   map[string]map[string]float64{},
-		now:    now,
+		counts:  map[string]int64{},
+		holds:   map[string]time.Time{},
+		slots:   map[string]int64{},
+		values:  map[string][]byte{},
+		sets:    map[string]map[string]float64{},
+		setTTLs: map[string]time.Duration{},
+		now:     now,
 	}
 }
 
@@ -91,19 +95,10 @@ func (h *fakeRedisHook) exec(cmd redis.Cmder) error {
 		cmd.(*redis.StatusCmd).SetVal("PONG")
 	case "set":
 		key := fmt.Sprint(args[1])
+		h.keysSeen = append(h.keysSeen, key)
 		val := fmt.Sprint(args[2])
-		if bcmd, ok := cmd.(*redis.BoolCmd); ok {
-			// SetNX sends SET key val EX/PX ttl NX as a BoolCmd.
-			if _, exists := h.counts[key]; !exists {
-				h.counts[key] = 0
-				bcmd.SetVal(true)
-			} else {
-				bcmd.SetVal(false)
-			}
-			return nil
-		}
+		var ttl time.Duration
 		if len(args) >= 5 {
-			var ttl time.Duration
 			switch strings.ToLower(fmt.Sprint(args[3])) {
 			case "px":
 				ms, _ := strconv.ParseInt(fmt.Sprint(args[4]), 10, 64)
@@ -112,9 +107,28 @@ func (h *fakeRedisHook) exec(cmd redis.Cmder) error {
 				sec, _ := strconv.ParseInt(fmt.Sprint(args[4]), 10, 64)
 				ttl = time.Duration(sec) * time.Second
 			}
+		}
+		if bcmd, ok := cmd.(*redis.BoolCmd); ok {
+			// SetNX sends SET key val EX/PX ttl NX as a BoolCmd.
 			if val == "1" {
+				if exp, exists := h.holds[key]; exists && exp.After(h.now()) {
+					bcmd.SetVal(false)
+					return nil
+				}
 				h.holds[key] = h.now().Add(ttl)
+				bcmd.SetVal(true)
+				return nil
 			}
+			if _, exists := h.counts[key]; !exists {
+				h.counts[key] = 0
+				bcmd.SetVal(true)
+			} else {
+				bcmd.SetVal(false)
+			}
+			return nil
+		}
+		if ttl > 0 && val == "1" {
+			h.holds[key] = h.now().Add(ttl)
 		}
 		switch v := args[2].(type) {
 		case []byte:
@@ -125,6 +139,7 @@ func (h *fakeRedisHook) exec(cmd redis.Cmder) error {
 		cmd.(*redis.StatusCmd).SetVal("OK")
 	case "pttl":
 		key := fmt.Sprint(args[1])
+		h.keysSeen = append(h.keysSeen, key)
 		if exp, ok := h.holds[key]; ok && exp.After(h.now()) {
 			cmd.(*redis.DurationCmd).SetVal(exp.Sub(h.now()))
 		} else {
@@ -132,17 +147,9 @@ func (h *fakeRedisHook) exec(cmd redis.Cmder) error {
 		}
 	case "get":
 		key := fmt.Sprint(args[1])
+		h.keysSeen = append(h.keysSeen, key)
 		if v, ok := h.slots[key]; ok {
 			cmd.(*redis.StringCmd).SetVal(strconv.FormatInt(v, 10))
-		} else {
-			cmd.(*redis.StringCmd).SetErr(redis.Nil)
-			return redis.Nil
-		}
-	case "getdel":
-		key := fmt.Sprint(args[1])
-		if v, ok := h.values[key]; ok {
-			delete(h.values, key)
-			cmd.(*redis.StringCmd).SetVal(string(v))
 		} else {
 			cmd.(*redis.StringCmd).SetErr(redis.Nil)
 			return redis.Nil
@@ -150,15 +157,18 @@ func (h *fakeRedisHook) exec(cmd redis.Cmder) error {
 	case "del":
 		for _, a := range args[1:] {
 			k := fmt.Sprint(a)
+			h.keysSeen = append(h.keysSeen, k)
 			delete(h.counts, k)
 			delete(h.holds, k)
 			delete(h.slots, k)
 			delete(h.values, k)
 			delete(h.sets, k)
+			delete(h.setTTLs, k)
 		}
 		cmd.(*redis.IntCmd).SetVal(1)
 	case "setnx":
 		key := fmt.Sprint(args[1])
+		h.keysSeen = append(h.keysSeen, key)
 		if _, ok := h.counts[key]; !ok {
 			h.counts[key] = 0
 			cmd.(*redis.BoolCmd).SetVal(true)
@@ -167,31 +177,13 @@ func (h *fakeRedisHook) exec(cmd redis.Cmder) error {
 		}
 	case "incrby":
 		key := fmt.Sprint(args[1])
+		h.keysSeen = append(h.keysSeen, key)
 		n, _ := strconv.ParseInt(fmt.Sprint(args[2]), 10, 64)
 		h.counts[key] += n
 		cmd.(*redis.IntCmd).SetVal(h.counts[key])
-	case "zadd":
-		set := fmt.Sprint(args[1])
-		score, _ := strconv.ParseFloat(fmt.Sprint(args[2]), 64)
-		member := fmt.Sprint(args[3])
-		if h.sets[set] == nil {
-			h.sets[set] = map[string]float64{}
-		}
-		h.sets[set][member] = score
-		cmd.(*redis.IntCmd).SetVal(1)
-	case "zremrangebyscore":
-		set := fmt.Sprint(args[1])
-		maxScore, _ := strconv.ParseFloat(fmt.Sprint(args[3]), 64)
-		for m, sc := range h.sets[set] {
-			if sc <= maxScore {
-				delete(h.sets[set], m)
-			}
-		}
-		cmd.(*redis.IntCmd).SetVal(0)
-	case "pexpire":
-		cmd.(*redis.BoolCmd).SetVal(true)
 	case "zcount":
 		set := fmt.Sprint(args[1])
+		h.keysSeen = append(h.keysSeen, set)
 		minRaw := strings.TrimPrefix(fmt.Sprint(args[2]), "(")
 		minScore, _ := strconv.ParseFloat(minRaw, 64)
 		var n int64
@@ -211,6 +203,8 @@ func (h *fakeRedisHook) execScript(cmd redis.Cmder) error {
 	args := cmd.Args()
 	// args: [evalsha, sha, numkeys, key, argv...]
 	key := fmt.Sprint(args[3])
+	h.keysSeen = append(h.keysSeen, key)
+	h.evals++
 	sha := fmt.Sprint(args[1])
 	switch sha {
 	case claimSlot.Hash():
@@ -249,9 +243,61 @@ func (h *fakeRedisHook) execScript(cmd redis.Cmder) error {
 			cmd.(*redis.Cmd).SetVal(string(kept))
 			return nil
 		}
-		val := fmt.Sprint(args[4])
+		var val string
+		if b, ok := args[4].([]byte); ok {
+			val = string(b)
+		} else {
+			val = fmt.Sprint(args[4])
+		}
 		h.values[key] = []byte(val)
 		cmd.(*redis.Cmd).SetVal(val)
+	case decrCount.Hash():
+		n, _ := strconv.ParseInt(fmt.Sprint(args[4]), 10, 64)
+		cur, ok := h.counts[key]
+		if !ok || cur <= 0 {
+			cmd.(*redis.Cmd).SetVal(int64(0))
+			return nil
+		}
+		next := cur - n
+		if next <= 0 {
+			delete(h.counts, key)
+			cmd.(*redis.Cmd).SetVal(int64(0))
+			return nil
+		}
+		h.counts[key] = next
+		cmd.(*redis.Cmd).SetVal(next)
+	case markMember.Hash():
+		expireMS, _ := strconv.ParseFloat(fmt.Sprint(args[4]), 64)
+		member := fmt.Sprint(args[5])
+		nowMS, _ := strconv.ParseFloat(fmt.Sprint(args[6]), 64)
+		ttlMS, _ := strconv.ParseInt(fmt.Sprint(args[7]), 10, 64)
+		capN, _ := strconv.ParseInt(fmt.Sprint(args[8]), 10, 64)
+		if h.sets[key] == nil {
+			h.sets[key] = map[string]float64{}
+		}
+		h.sets[key][member] = expireMS
+		for m, sc := range h.sets[key] {
+			if sc <= nowMS {
+				delete(h.sets[key], m)
+			}
+		}
+		if capN > 0 {
+			for int64(len(h.sets[key])) > capN {
+				var oldestM string
+				var oldestScore float64
+				first := true
+				for m, sc := range h.sets[key] {
+					if first || sc < oldestScore {
+						first, oldestM, oldestScore = false, m, sc
+					}
+				}
+				delete(h.sets[key], oldestM)
+			}
+		}
+		if ttl := time.Duration(ttlMS) * time.Millisecond; ttl > h.setTTLs[key] {
+			h.setTTLs[key] = ttl
+		}
+		cmd.(*redis.Cmd).SetVal(int64(1))
 	default:
 		return fmt.Errorf("unexpected script %s", sha)
 	}
@@ -296,7 +342,8 @@ func TestRedisRecoveryClearsLocalFallbackTables(t *testing.T) {
 	podA.Mark(ctx, now, Mark{Set: "card:burst", Member: "f1", TTL: 24 * time.Hour})
 	require.Equal(t, []int64{1}, podA.Marked(ctx, now, "card:burst"))
 
-	podA.Put(ctx, "challenge:tok", []byte("local-only"), time.Hour)
+	require.Equal(t, "local-only", string(podA.Keep(ctx, "kept:tok", []byte("local-only"), time.Hour)))
+	require.True(t, podA.ClaimOnce(ctx, "once:tok", time.Hour))
 
 	// Redis recovers on Pod A (while Pod B never had those local entries, or
 	// executed Unlock / ResetCounts / Reopen in Redis).
@@ -314,8 +361,8 @@ func TestRedisRecoveryClearsLocalFallbackTables(t *testing.T) {
 	_, ok = podA.Reserve(ctx, "slot:pace", now, 100*time.Millisecond, time.Second)
 	require.True(t, ok)
 	require.Equal(t, []int64{0}, podA.Marked(ctx, now, "card:burst"), "stale local mark must not add phantom count")
-	_, took := podA.Take(ctx, "challenge:tok")
-	require.False(t, took, "stale local value must not be returned after Redis recovery")
+	require.Equal(t, "redis-value", string(podA.Keep(ctx, "kept:tok", []byte("redis-value"), time.Hour)), "stale local kept value must not survive Redis recovery")
+	require.True(t, podA.ClaimOnce(ctx, "once:tok", time.Hour), "stale local ClaimOnce must not block after Redis recovery")
 
 	// Even if Redis goes down a second time, the cleared local fallback tables
 	// must NOT resurrect the first outage's entries.
@@ -323,8 +370,8 @@ func TestRedisRecoveryClearsLocalFallbackTables(t *testing.T) {
 	require.Error(t, podA.Probe(ctx))
 	require.Zero(t, podA.Held(ctx, "lockout:alice"))
 	require.Equal(t, []int64{0}, podA.Marked(ctx, now, "card:burst"))
-	_, took = podA.Take(ctx, "challenge:tok")
-	require.False(t, took)
+	require.Equal(t, "fresh-local", string(podA.Keep(ctx, "kept:tok", []byte("fresh-local"), time.Hour)))
+	require.True(t, podA.ClaimOnce(ctx, "once:tok", time.Hour))
 	_, openHeld = podA.Opens(ctx, "slot:ccbill", now)
 	require.False(t, openHeld)
 }
@@ -369,8 +416,8 @@ func TestRedisRecoveryConcurrentRace(t *testing.T) {
 				_, _ = s.Reserve(ctx, "res:"+key, now, 10*time.Millisecond, time.Second)
 				s.Mark(ctx, now, Mark{Set: "set:" + key, Member: "m", TTL: time.Hour})
 				_ = s.Marked(ctx, now, "set:"+key)
-				s.Put(ctx, "val:"+key, []byte("x"), time.Minute)
-				_, _ = s.Take(ctx, "val:"+key)
+				_ = s.Keep(ctx, "val:"+key, []byte("x"), time.Minute)
+				_ = s.ClaimOnce(ctx, "once:"+key, time.Minute)
 			}
 		}(g)
 	}

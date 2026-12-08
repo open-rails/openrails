@@ -25,8 +25,10 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// ExternalCalculateTimeout caps synchronous calls to TaxCalculator.Calculate.
-const ExternalCalculateTimeout = 5 * time.Second
+// ExternalCalculateTimeout caps synchronous calls to TaxCalculator.Calculate,
+// matching taxhttp.DefaultTimeout so the outer deadline does not prematurely
+// cut off provider requests.
+const ExternalCalculateTimeout = 10 * time.Second
 
 // LineInput is one post-discount taxable line passed into Calculate.
 type LineInput struct {
@@ -156,7 +158,7 @@ func CustomerIPFromContext(ctx context.Context) string {
 }
 
 // LoadCustomerContact reads a customer's kept display name and email from
-// billing.notifier_contacts for external tax requests (best-effort: absent
+// billing.customer_contacts for external tax requests (best-effort: absent
 // contacts return empty strings).
 func LoadCustomerContact(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) (name, email string) {
 	if q == nil || merchantID == uuid.Nil || customerID == uuid.Nil {

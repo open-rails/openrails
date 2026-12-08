@@ -112,8 +112,14 @@ func TestCancellationsAndEndingsSayTheirCause(t *testing.T) {
 	requireText(t, ended("expired", amount(10_000_000)), "Your subscription to Alpha has ended",
 		"We couldn't take your renewal payment of 10.00 USD, so your subscription to Pro has ended.", "Your access ended on December 23, 2026. You won't be charged again.")
 	requireText(t, ended("non_recoverable", nil), "Your subscription to Alpha has ended", "Your bank told us your card can no longer be charged")
-	if neutral := ended("access_ended", nil); strings.Contains(text(neutral), "charged") {
-		t.Errorf("an ending with no cause makes no promise about charges:\n%s", text(neutral))
+	neutral := ended("access_ended", nil)
+	requireText(t, neutral, "Your subscription to Alpha has ended",
+		"Your subscription to Pro has ended.",
+		"Your access ended on December 23, 2026.",
+		"We'd love to have you back. Subscribe again any time.",
+		"Subscribe again: https://alpha.example/plans")
+	if strings.Contains(text(neutral), "charged") || strings.Contains(text(neutral), "payment") {
+		t.Errorf("an access_ended notice makes no claim about charges or failed payments:\n%s", text(neutral))
 	}
 	stopped := alpha(models.NotificationInvoiceCollectionStopped, models.NotificationData{Reason: "schedule_exhausted", AmountDue: amount(30_000_000), Currency: "USD"})
 	requireText(t, stopped, "We stopped charging your card for Alpha", "Your payments failed several times, so we have stopped trying to collect the 30.00 USD you owe.")

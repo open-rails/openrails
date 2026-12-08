@@ -184,10 +184,13 @@ type PSPBilledCard struct {
 	Card                   models.Card
 }
 
-// PSPCard is a stored card as its provider now holds it.
+// PSPCard is a stored card as its provider now holds it. When Unconfirmed is
+// true, the provider read ran for the card's vault but the vault or matching
+// card was missing or ambiguous.
 type PSPCard struct {
 	PaymentMethodID uuid.UUID
 	Card            models.Card
+	Unconfirmed     bool
 }
 
 // pspReader is the batch reader of a PSP's rail, falling back to a
@@ -765,7 +768,18 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			return err
 		}
 		if unread {
-			next = unreadNextDue(next, v.Clock.Now())
+			nowAt := v.Clock.Now()
+			next = unreadNextDue(next, nowAt)
+			if next != nil {
+				if err := q.CooldownPSPReads(ctx, gen.CooldownPSPReadsParams{
+					MerchantID: mid.UUID(),
+					PspID:      psp,
+					Now:        nowAt,
+					DueAt:      *next,
+				}); err != nil {
+					return err
+				}
+			}
 			return nil
 		}
 		if !hadFull {
@@ -1077,13 +1091,19 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		case read.Err != nil:
 		case mode != readFull:
 			// A decision read states no terms: a schedule its provider says
-			// it never held is a finding, and nothing is decided of it. The
-			// read still settles the row, dating what it holds from its own
-			// evidence.
+			// it never held is a finding, and nothing is decided of it.
+			// Already-ended rows settle normally; live unheld rows stamp
+			// provider_read_at and evidence-based started_at without marking
+			// their unresolved import_record as read so import.review
+			// (unreadable:absent) stays open.
 			if read.Unheld {
 				read.Err = recordProviderRecordAbsent(ctx, q, sub)
 				if read.Err == nil {
-					read.Err = subscriptions.StampProviderRead(ctx, q, sub.MerchantID, sub.ID, now)
+					if liveStatus(sub.Status) {
+						read.Err = subscriptions.StampUnheldProviderRead(ctx, q, sub.MerchantID, sub.ID, now)
+					} else {
+						read.Err = subscriptions.StampProviderRead(ctx, q, sub.MerchantID, sub.ID, now)
+					}
 				}
 			}
 		case TraitsFor(provider).SettlesFullRead:
@@ -1099,6 +1119,12 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			// It is decided as its read settled it (its price and start), on
 			// the terms the read states: its charges then land in their cycles.
 			sub, read.Err = acceptReadTerms(ctx, w, repo, sub, read.Terms)
+		} else if read.Err == nil && !read.Unheld && !liveStatus(sub.Status) && read.Terms != nil {
+			if revived, ok, err := maybeReviveSoloCanceledOnRead(ctx, v.DB, lc, w, sub, read, now); err != nil {
+				read.Err = err
+			} else if ok {
+				sub = revived
+			}
 		}
 		if read.Err != nil {
 			failed.Add(billing.SubscriptionID(sub.ID).String(), read.Err)
@@ -1107,7 +1133,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		settled[sub.ID] = true
 		if decide {
 			live, snaps[sub.ID] = append(live, sub), read.Snapshot
-			if read.Terms != nil && read.Terms.NextBillingAt != nil {
+			if read.Terms != nil && (read.Terms.NextBillingAt != nil || read.Terms.Paused) {
 				roster = append(roster, *read.Terms)
 			}
 		}
@@ -1507,17 +1533,28 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 	return err
 }
 
-// applyPSPCards gives each stored card the details its provider now holds.
+// applyPSPCards gives each stored card the details its provider now holds
+// and stamps its verification standing (verified or unconfirmed).
 func applyPSPCards(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, merchantID uuid.UUID, cards []PSPCard, now time.Time) error {
 	if len(cards) == 0 {
 		return nil
 	}
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := d.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
 		for _, c := range cards {
+			if c.Unconfirmed {
+				if _, err := payments.MarkPaymentMethodUnconfirmed(ctx, q, merchantID, c.PaymentMethodID, now); err != nil {
+					return err
+				}
+				continue
+			}
 			ev := payments.CardEvent{MerchantID: merchantID, PaymentMethodID: c.PaymentMethodID, Source: payments.SourceProviderRead,
 				Card: payments.Card{Card: c.Card}, At: now}
 			if _, _, err := lc.ApplyCardLifecycle(ctx, txdb, ev); err != nil {
+				return err
+			}
+			if _, err := payments.MarkPaymentMethodVerified(ctx, q, merchantID, c.PaymentMethodID, now); err != nil {
 				return err
 			}
 		}

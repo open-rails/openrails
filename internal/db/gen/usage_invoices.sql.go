@@ -15,12 +15,12 @@ import (
 const addUsageChargeLine = `-- name: AddUsageChargeLine :exec
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
-      running_charge_id, period_starts_at, period_ends_at, credit, created_at)
+      usage_session_id, period_starts_at, period_ends_at, credit, created_at)
   VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
       (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $5::uuid),
-      $7::text, $2::bigint, $2::bigint, 'running_charge',
+      $7::text, $2::bigint, $2::bigint, 'usage_session',
       $8::uuid, $9::timestamptz, $10::timestamptz, $11::bigint, $3::timestamptz)
-  ON CONFLICT (merchant_id, invoice_id, running_charge_id) WHERE running_charge_id IS NOT NULL DO UPDATE SET
+  ON CONFLICT (merchant_id, invoice_id, usage_session_id) WHERE usage_session_id IS NOT NULL DO UPDATE SET
       unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount, credit = l.credit + EXCLUDED.credit,
       period_ends_at = GREATEST(l.period_ends_at, EXCLUDED.period_ends_at)
   RETURNING l.id
@@ -30,17 +30,17 @@ SELECT $1::uuid, line.id, $2::bigint, $3::timestamptz FROM line
 `
 
 type AddUsageChargeLineParams struct {
-	MerchantID      uuid.UUID
-	Amount          int64
-	Now             time.Time
-	ID              uuid.UUID
-	InvoiceID       uuid.UUID
-	CustomerID      uuid.UUID
-	Description     string
-	RunningChargeID uuid.UUID
-	StartsAt        time.Time
-	EndsAt          time.Time
-	Credit          int64
+	MerchantID     uuid.UUID
+	Amount         int64
+	Now            time.Time
+	ID             uuid.UUID
+	InvoiceID      uuid.UUID
+	CustomerID     uuid.UUID
+	Description    string
+	UsageSessionID uuid.UUID
+	StartsAt       time.Time
+	EndsAt         time.Time
+	Credit         int64
 }
 
 // What a posting took of one running charge, and what credit paid of it,
@@ -55,7 +55,7 @@ func (q *Queries) AddUsageChargeLine(ctx context.Context, arg AddUsageChargeLine
 		arg.InvoiceID,
 		arg.CustomerID,
 		arg.Description,
-		arg.RunningChargeID,
+		arg.UsageSessionID,
 		arg.StartsAt,
 		arg.EndsAt,
 		arg.Credit,
@@ -1311,7 +1311,7 @@ func (q *Queries) ListInvoiceCashSettlements(ctx context.Context, arg ListInvoic
 }
 
 const listInvoiceCollectionsForArchive = `-- name: ListInvoiceCollectionsForArchive :many
-SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payment_method_id, i.customer_id, i.invoice_id, i.amount, i.currency, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.claim_token, i.irreversible, i.category, a.id AS payment_id, a.customer_id AS payment_customer_id, a.invoice_id AS payment_invoice_id,
+SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payment_method_id, i.customer_id, i.invoice_id, i.amount, i.currency, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.card_vault_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.claim_token, i.irreversible, i.category, a.id AS payment_id, a.customer_id AS payment_customer_id, a.invoice_id AS payment_invoice_id,
     a.psp_id AS payment_psp_id, a.rail AS payment_rail, a.transaction_id AS payment_transaction_id, a.amount AS payment_amount,
     a.currency AS payment_currency, a.status AS payment_status
 FROM billing.actions i
@@ -1381,7 +1381,7 @@ func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg List
 			&i.BillingAction.ExecutedAt,
 			&i.BillingAction.UpdatedAt,
 			&i.BillingAction.PspID,
-			&i.BillingAction.CustodianID,
+			&i.BillingAction.CardVaultID,
 			&i.BillingAction.Subject,
 			&i.BillingAction.Credential,
 			&i.BillingAction.DestructiveActionID,

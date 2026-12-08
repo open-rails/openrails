@@ -31,6 +31,8 @@ import (
 func TestDestructiveSafeguards(t *testing.T) {
 	t.Run("OR-J34-S39/a-spent-solana-schedule-waits-past-due-while-the-switch-is-off", func(t *testing.T) {
 		// This policy retries no weekly renewal: the first refused pull spends it.
+		// Solana subscriptions are engine-owned with no external schedule delete:
+		// local ending applies immediately even while destructive_armed=false.
 		s := newSolanaWorld(t, true, solanaFixtureOptions{dunning: &billing.DunningPolicy{Tiers: []billing.DunningTier{{}}}})
 		_, sub := s.subscribe(t)
 		due := *sub.CurrentPeriodEndsAt
@@ -42,15 +44,13 @@ func TestDestructiveSafeguards(t *testing.T) {
 		sends := s.wire.sends()
 		wakeOperations(t, fleet)
 		eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is sent and the chain refuses it")
-		held := func() []billing.Incident {
-			return incidentsOf(t, s.alpha, incidents.HoldControls, incidents.ControlDisarmed, "")
-		}
-		eventually(t, func() bool { return len(held()) == 1 }, 20*time.Second, 20*time.Millisecond, "the spent schedule's cancellation is refused")
+		eventually(t, func() bool {
+			current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && current.Status == billing.SubscriptionCanceled
+		}, 20*time.Second, 20*time.Millisecond, "the spent engine-owned Solana schedule ends locally immediately while disarmed")
 		settleOperations(t, fleet)
-		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionPastDue, current.Status, "with the switch off a spent schedule cancels nothing")
-		require.True(t, s.entitled(t, sub.CustomerID, "chain:paid"), "and the member keeps access")
+		require.False(t, s.entitled(t, sub.CustomerID, "chain:paid"), "local access is revoked")
+		require.Empty(t, incidentsOf(t, s.alpha, incidents.HoldControls, incidents.ControlDisarmed, ""))
 	})
 
 	t.Run("OR-J34-S37/a-merchants-books-land-one-at-a-time", func(t *testing.T) {

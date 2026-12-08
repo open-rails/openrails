@@ -226,7 +226,7 @@ func (s *MerchantsSource) RailConfig(ctx context.Context, rail, accountID string
 			return nil, err
 		}
 		if (dlUser == "") != (dlPass == "") {
-			return nil, fmt.Errorf("ccbill account %s: datalink_username and datalink_password must be set together", scope.AccountID)
+			return nil, fmt.Errorf("%w: ccbill account %s: datalink_username and datalink_password must be set together", ErrRailNotArmed, scope.AccountID)
 		}
 		out.CCBill = &config.CCBillRailConfig{
 			Salt:             salt,

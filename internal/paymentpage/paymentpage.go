@@ -151,7 +151,7 @@ func SavedCards(methods []billing.PaymentMethod) []billing.PaymentMethod {
 			continue
 		}
 		out = append(out, billing.PaymentMethod{
-			ID: m.ID, CustomerID: m.CustomerID, Rail: m.Rail, PSPID: m.PSPID, Status: m.Status, Card: m.Card,
+			ID: m.ID, CustomerID: m.CustomerID, Rail: m.Rail, PSPID: m.PSPID, Status: m.Status, SyncStatus: m.SyncStatus, Card: m.Card,
 			Health: m.Health, Reusable: true, Mandates: []billing.Mandate{}, Subscriptions: []billing.PaymentMethodSubscription{},
 			CreatedAt: m.CreatedAt,
 		})

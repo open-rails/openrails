@@ -402,6 +402,17 @@ func (w *UsageRatingWorker) rateEventType(
 	return total, nil
 }
 
+type usageRatingRetryReader interface {
+	ReadRawUsageByEventIDs(ctx context.Context, eventIDs []uuid.UUID, since time.Time) ([]eventstore.RawUsageEvent, error)
+	StoredUsageEventIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error)
+}
+
+type usageRatingRetrySyncer interface {
+	ResolveAlreadyRatedFailures(ctx context.Context, merchantID uuid.UUID, eventIDs []uuid.UUID) error
+	ExpireUnrateableFailures(ctx context.Context, merchantID uuid.UUID, eventIDs []uuid.UUID) error
+	RateRawUsageBatch(ctx context.Context, merchantID uuid.UUID, batch []eventstore.RawUsageEvent) (usagestreams.RateWindowResult, error)
+}
+
 func (w *UsageRatingWorker) retryFailures(
 	ctx context.Context,
 	store *eventstore.Store,
@@ -412,7 +423,6 @@ func (w *UsageRatingWorker) retryFailures(
 	immediate bool,
 	now time.Time,
 ) (usagestreams.RateWindowResult, error) {
-	var total usagestreams.RateWindowResult
 	var retryBefore *time.Time
 	if !immediate {
 		t := now.Add(-usageRatingRetryBackoff).UTC()
@@ -425,7 +435,22 @@ func (w *UsageRatingWorker) retryFailures(
 		PageLimit:   usageRatingRetryPage,
 	})
 	if err != nil || len(rows) == 0 {
-		return total, err
+		return usagestreams.RateWindowResult{}, err
+	}
+	return retryFailureRows(ctx, store, syncer, merchantID, rows, dedupFloor)
+}
+
+func retryFailureRows(
+	ctx context.Context,
+	store usageRatingRetryReader,
+	syncer usageRatingRetrySyncer,
+	merchantID uuid.UUID,
+	rows []gen.ListRetryableUsageRatingFailuresRow,
+	dedupFloor time.Time,
+) (usagestreams.RateWindowResult, error) {
+	var total usagestreams.RateWindowResult
+	if len(rows) == 0 {
+		return total, nil
 	}
 
 	ids := make([]uuid.UUID, len(rows))
@@ -441,8 +466,10 @@ func (w *UsageRatingWorker) retryFailures(
 		foundRaw[r.EventID] = true
 	}
 
-	// If a previously failed event was already rated via another path after its
-	// raw row aged out, resolve its failure row cleanly too.
+	// Missing raw rows have either already been rated via another path, or are
+	// no longer available within the dedup horizon (aged out or customer erased).
+	// ClickHouse read errors return above/below so transient outages never expire
+	// unresolved failures.
 	var missingRawIDs []uuid.UUID
 	for _, id := range ids {
 		if !foundRaw[id] {
@@ -454,12 +481,21 @@ func (w *UsageRatingWorker) retryFailures(
 		if err != nil {
 			return total, err
 		}
-		var resolveIDs []uuid.UUID
-		for id := range already {
-			resolveIDs = append(resolveIDs, id)
+		var resolveIDs, expireIDs []uuid.UUID
+		for _, id := range missingRawIDs {
+			if already[id] {
+				resolveIDs = append(resolveIDs, id)
+			} else {
+				expireIDs = append(expireIDs, id)
+			}
 		}
 		if len(resolveIDs) > 0 {
 			if err := syncer.ResolveAlreadyRatedFailures(ctx, merchantID, resolveIDs); err != nil {
+				return total, err
+			}
+		}
+		if len(expireIDs) > 0 {
+			if err := syncer.ExpireUnrateableFailures(ctx, merchantID, expireIDs); err != nil {
 				return total, err
 			}
 		}

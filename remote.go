@@ -61,12 +61,13 @@ type RemoteOptions struct {
 	// success must name the merchant in OpenRails-Bound-Merchant.
 	Credentials map[billing.MerchantID]RemoteCredential
 	// HTTPClient is the transport (custom TLS or connection pooling). Nil
-	// uses Go's default. The client never follows a redirect: a copy of it
-	// is used.
+	// uses Go's default transport. The client never follows a redirect: a copy
+	// of it is used.
 	HTTPClient *http.Client
 	// Timeout bounds each call without extending the caller's deadline, also
 	// through HTTPClient. Zero leaves the caller's context and the transport
-	// in charge.
+	// in charge, defaulting to 30s for JSON calls and 10s for Ready when
+	// neither sets a deadline.
 	Timeout time.Duration
 	// ReadCache overrides how long catalog and configuration reads are
 	// served from memory; nil keeps the defaults.
@@ -79,12 +80,18 @@ type RemoteOptions struct {
 	Logger *slog.Logger
 }
 
+const (
+	defaultRemoteTimeout      = 30 * time.Second
+	defaultRemoteReadyTimeout = 10 * time.Second
+)
+
 // Remote is a standalone or hosted OpenRails server reached over HTTP, for
 // the merchants the process holds credentials for. It has nothing that spans
 // merchants: Merchant returns each one's handle.
 type Remote struct {
 	baseURL string
 	client  *http.Client
+	timeout time.Duration
 	handles map[billing.MerchantID]*Client
 	reads   *clientcache.Reads
 }
@@ -100,7 +107,7 @@ func NewRemote(baseURL string, opts RemoteOptions) (*Remote, error) {
 	if len(opts.Credentials) == 0 {
 		return nil, fmt.Errorf("openrails: RemoteOptions.Credentials names no merchant")
 	}
-	r := &Remote{baseURL: baseURL, client: noRedirects(opts.HTTPClient), handles: make(map[billing.MerchantID]*Client, len(opts.Credentials))}
+	r := &Remote{baseURL: baseURL, client: noRedirects(opts.HTTPClient), timeout: opts.Timeout, handles: make(map[billing.MerchantID]*Client, len(opts.Credentials))}
 	entitlementChecks, err := newEntitlementCheckCache(opts.EntitlementCheckCache)
 	if err != nil {
 		return nil, err
@@ -167,6 +174,17 @@ func (r *Remote) Merchant(id billing.MerchantID) (*Client, error) {
 
 // Ready reports whether the server can serve: its /health/ready.
 func (r *Remote) Ready(ctx context.Context) error {
+	timeout := r.timeout
+	if timeout <= 0 {
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			timeout = defaultRemoteReadyTimeout
+		}
+	}
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.baseURL+"/health/ready", nil)
 	if err != nil {
 		return err
@@ -230,7 +248,9 @@ func (c *Client) checkBound(resp *http.Response) error {
 }
 
 // noRedirects is a copy of client, Go's default when nil, that follows no
-// redirect: a credential is never replayed to another URL.
+// redirect: a credential is never replayed to another URL. Timeout stays
+// caller-controlled so streaming calls are never clipped; doRaw and Ready apply
+// default per-call context deadlines when neither the client nor ctx sets one.
 func noRedirects(client *http.Client) *http.Client {
 	out := &http.Client{}
 	if client != nil {
@@ -315,6 +335,13 @@ func responseLimit(method, path string) int64 {
 // is an error. Transport failures wrap ErrUnreachable; an answer longer than
 // its route's limit is ErrResponseTooLarge.
 func (c *Client) doRaw(ctx context.Context, method, path string, body any, headers http.Header) (*clientResponse, error) {
+	if c != nil && c.timeout <= 0 && (c.client == nil || c.client.Timeout <= 0) {
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, defaultRemoteTimeout)
+			defer cancel()
+		}
+	}
 	var rdr io.Reader
 	var raw []byte
 	headers = headers.Clone()

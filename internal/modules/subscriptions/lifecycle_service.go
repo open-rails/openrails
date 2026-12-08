@@ -823,7 +823,6 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		db := db.NewWithPgxTx(s.Log, tx)
-		priceService := catalog.NewPriceService(db)
 		productService := catalog.NewProductService(db)
 		paymentService := payments.NewPaymentService(db, s.Clock())
 
@@ -970,27 +969,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			subscription.PriceID, subscription.ProductID = price.ID, price.ProductID
 			subscription.Quantity = CloneQuantity(plan.Quantity)
 		} else {
-			// A due scheduled change applies at this renewal: its first on or
-			// after effective_at.
-			if change := subscription.Pending; change.IsDue(s.now()) && change.FromPriceID == subscription.PriceID {
-				price, err = priceService.GetByID(ctx, change.PriceID)
-				if err != nil {
-					return fmt.Errorf("failed to get the scheduled price: %w", err)
-				}
-				if price.ProductID != subscription.ProductID {
-					if newProduct, err = productService.GetByID(ctx, price.ProductID); err != nil {
-						return fmt.Errorf("failed to get the scheduled product: %w", err)
-					}
-				}
-				s.Log.DebugContext(ctx, "Applying the scheduled change on renewal", "subscription_id", subscription.ID, "old_price_id", subscription.PriceID, "new_price_id", price.ID)
-				if err := ApplyChange(ctx, db, subscription, s.now()); err != nil {
-					return fmt.Errorf("failed to mark the scheduled change applied: %w", err)
-				}
-				applyingDowngrade = change.PriceID != subscription.PriceID
-				subscription.PriceID, subscription.ProductID = price.ID, price.ProductID
-			} else if price, err = priceService.GetByID(ctx, subscription.PriceID); err != nil {
-				return fmt.Errorf("failed to get price: %w", err)
-			}
+			return errors.New("renewal has neither accepted terms nor a provider bill")
 		}
 
 		if params.Prepared == nil {
@@ -1094,11 +1073,8 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 
 		// Both observed and accepted inputs share one local effect writer.
 		// A payment row alone does not finish an accepted renewal.
-		productName := ""
+		productName := newProduct.DisplayName
 		fromProductName := ""
-		if newProduct != nil {
-			productName = newProduct.DisplayName
-		}
 		if applyingDowngrade {
 			previous, err := productService.GetByID(ctx, fromProductID)
 			if err != nil {
@@ -1205,7 +1181,7 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 			}
 			observedInstrument := payments.FreezeInstrument(method, subscription.PspID)
 			if method.PspID == nil {
-				handle := payments.CustodianHandle{Custodian: method.CustodianID, Method: models.DerefStr(method.RailMethodRef)}
+				handle := payments.CustodianHandle{Custodian: method.CardVaultID, Method: models.DerefStr(method.RailMethodRef)}
 				if err := payments.LockCustodianHandles(ctx, q, subscription.MerchantID, handle); err != nil {
 					return err
 				}

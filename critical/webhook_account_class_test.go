@@ -257,19 +257,25 @@ func TestWebhookAccountClasses(t *testing.T) {
 		// A CCBill postback is signed by nothing and names no money class:
 		// another merchant's PSP of the account in the other class would
 		// verify alpha's tokenless postbacks too, archived or not.
-		owned := func(subacc string, archived bool) billing.PSPConfig {
-			return embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subacc, Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", Archived: archived}.PSPConfig()
+		// Owner decision (2026-12-06): Disabled (archived) PSPs stop all reads,
+		// writes, and webhook processing immediately (returning 200 ignored) while
+		// still holding the CCBill account against another merchant;
+		// takes_new_payments=false is the draining control.
+		owned := func(subacc string, archived bool, takesNew *bool) billing.PSPConfig {
+			return embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subacc, Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", Archived: archived, TakesNewPayments: takesNew}.PSPConfig()
 		}
 		for name, release := range map[string]billing.PSPs{
 			// Alpha drains it: its members' postbacks still come.
-			"archived": {"ccbill": owned("0000", true)},
+			"draining": {"ccbill": owned("0000", false, ptr(false))},
+			// Alpha archives it: another merchant still cannot claim it, and its postbacks are ignored.
+			"archived": {"ccbill": owned("0000", true, nil)},
 			// Alpha's label names another subaccount: the account is superseded.
-			"superseded": {"ccbill": owned("0001", false)},
+			"superseded": {"ccbill": owned("0001", false, nil)},
 			// Alpha's documents no longer declare it.
 			"undeclared": {},
 		} {
 			t.Run(name, func(t *testing.T) {
-				a := newAccountClassWorld(t, billing.PSPs{"ccbill": owned("0000", false)}, nil, func(w *world) { w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"} })
+				a := newAccountClassWorld(t, billing.PSPs{"ccbill": owned("0000", false, nil)}, nil, func(w *world) { w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"} })
 				owner := pspIDs(t, a.alpha)["ccbill"]
 				require.NotEqual(t, uuid.Nil, owner)
 				a.restartWith(t, func(cfg *embedded.Config) {
@@ -285,9 +291,15 @@ func TestWebhookAccountClasses(t *testing.T) {
 				require.Empty(t, pspIDs(t, a.beta), "another merchant's claim of the account in the other class is not served")
 
 				status, body := ccbillTokenNotice(t, a, "ccbill", "", "64.38.212.10", "UserReactivationProbe", nil)
-				if name == "archived" {
+				switch name {
+				case "draining":
 					require.Equal(t, http.StatusOK, status, "the draining owner takes its postback: %s", body)
 					require.Equal(t, []uuid.UUID{owner}, webhookAccepted(t, a.world))
+					return
+				case "archived":
+					require.Equal(t, http.StatusOK, status, "archived PSP returns 200 ignored: %s", body)
+					require.Contains(t, body, `"status":"ignored"`)
+					require.Empty(t, webhookAccepted(t, a.world), "archived PSP stops webhook processing immediately")
 					return
 				}
 				require.NotEqual(t, http.StatusOK, status, body)

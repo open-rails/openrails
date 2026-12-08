@@ -38,7 +38,7 @@ func (t *queryCounterTracer) recordSQL(sql string) {
 	if strings.Contains(sql, "credentials_validated_at") && strings.Contains(sql, "ORDER BY created_at, id") {
 		t.listPSPs.Add(1)
 	}
-	if strings.Contains(sql, "custodians") && strings.Contains(sql, "ORDER BY kind, key, id") {
+	if strings.Contains(sql, "card_vaults") && strings.Contains(sql, "ORDER BY kind, key, id") {
 		t.listCustodians.Add(1)
 	}
 }

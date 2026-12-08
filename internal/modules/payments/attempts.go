@@ -98,8 +98,8 @@ type Attempt struct {
 	At       time.Time
 	// Target groups a buyer's new-card attempts into one purchase: a price id,
 	// or CardSave. Empty for rebills.
-	Target                                                       string
-	SubscriptionID, PaymentMethodID, PaymentID, ProviderIntentID *uuid.UUID
+	Target                                               string
+	SubscriptionID, PaymentMethodID, PaymentID, ActionID *uuid.UUID
 	// InvoiceID is the invoice the attempt tried to pay.
 	InvoiceID *uuid.UUID
 	// CheckoutSessionID is the purchase the attempt tried to pay.
@@ -179,7 +179,7 @@ func InsertAttempt(ctx context.Context, q *gen.Queries, a Attempt) (bool, error)
 		Kind: string(a.Kind), Owner: string(OwnerNone), CardEntry: "saved", Source: "openrails", ObservedVia: "response",
 		Amount: a.Amount, Currency: optional(strings.ToUpper(a.Currency)), AttemptedAt: a.At.UTC(),
 		SubscriptionID: a.SubscriptionID, PaymentMethodID: a.PaymentMethodID, PaymentID: a.PaymentID,
-		ProviderIntentID: a.ProviderIntentID, Step: a.Step, InvoiceID: a.InvoiceID, CheckoutSessionID: a.CheckoutSessionID,
+		ActionID: a.ActionID, Step: a.Step, InvoiceID: a.InvoiceID, CheckoutSessionID: a.CheckoutSessionID,
 		TransactionID: optional(a.TransactionID), ResponseText: optional(truncate(a.Answer.Text, 128)),
 		ClientNetwork: optional(a.ClientNetwork),
 	}

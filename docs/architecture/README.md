@@ -28,7 +28,7 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 | Customer notices | Notices to customers through the merchant's destination (an endpoint, the host's publisher or direct email), their keyed fields, per-event settings, ongoing notices | [customer-messages.md](customer-messages.md) |
 | Incidents | Every problem OpenRails sees (orphans, holds, actions) and the notices that tell operators | [incidents.md](incidents.md) |
 | Reporting | The metrics engine and its measures, the dashboard and its health overview | [reporting.md](reporting.md) |
-| UI libraries | `@openrails/billing-ui` (customer self-service) and `@openrails/billing-admin` (admin pages) | [billing-ui.md](billing-ui.md) |
+| UI library | `@openrails/billing-ui` (customer self-service and `./admin` pages) | [billing-ui.md](billing-ui.md) |
 | Standalone server | The `openrails` binary, CLI, configuration, the AuthKit control plane, the console | [standalone-server.md](standalone-server.md) |
 
 AuthKit is a library OpenRails uses, not one of its systems: OpenRails does no authentication of its own. Route permissions are OpenRails' own, under guarantee 4.

@@ -456,6 +456,14 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.TaxProviders().Set(ctx, "primary", billing.SetTaxProviderParams{Kind: billing.TaxProviderHTTP, Environment: billing.EnvironmentLive, Active: new(true)})
 			return err
 		}},
+		{"GET /v1/shipping-providers", "/v1/shipping-providers", "", nil, func(c *Client) error {
+			_, err := c.ShippingProviders().List(ctx)
+			return err
+		}},
+		{"PUT /v1/shipping-providers/{key}", "/v1/shipping-providers/primary", "", billing.SetShippingProviderParams{Kind: billing.ShippingProviderKind("custom"), Environment: billing.EnvironmentLive, Active: new(true)}, func(c *Client) error {
+			_, err := c.ShippingProviders().Set(ctx, "primary", billing.SetShippingProviderParams{Kind: billing.ShippingProviderKind("custom"), Environment: billing.EnvironmentLive, Active: new(true)})
+			return err
+		}},
 		{"POST /v1/shipping-rates", "/v1/shipping-rates", "", billing.CreateShippingRateParams{Code: "standard", DisplayName: "US Standard", Currency: "USD", Country: "US", BaseAmount: "5.99"}, func(c *Client) error {
 			_, err := c.ShippingRates().Create(ctx, billing.CreateShippingRateParams{Code: "standard", DisplayName: "US Standard", Currency: "USD", Country: "US", BaseAmount: "5.99"})
 			return err
@@ -504,6 +512,17 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 		}},
 		{"POST /v1/customers/{customer_id}/addresses/{address_id}/default", "/v1/customers/" + customer.String() + "/addresses/" + address.String() + "/default", "", nil, func(c *Client) error {
 			_, err := c.Customers().UpdateDefaultAddress(ctx, customer, address)
+			return err
+		}},
+		{"POST /v1/customers/{customer_id}/discounts", "/v1/customers/" + customer.String() + "/discounts", "", billing.CreateCustomerDiscountParams{DiscountID: discount}, func(c *Client) error {
+			_, err := c.Customers().CreateDiscount(ctx, customer, billing.CreateCustomerDiscountParams{DiscountID: discount})
+			return err
+		}},
+		{"GET /v1/customers/{customer_id}/discounts", "/v1/customers/" + customer.String() + "/discounts", "", billing.CustomerDiscountListParams{Status: billing.CustomerDiscountStatusActive}, func(c *Client) error {
+			return drain(c.Customers().ListDiscounts(ctx, customer, billing.CustomerDiscountListParams{Status: billing.CustomerDiscountStatusActive}))
+		}},
+		{"DELETE /v1/customers/{customer_id}/discounts/{attachment_id}", "/v1/customers/" + customer.String() + "/discounts/" + billing.CustomerDiscountID(uuid.MustParse("01900000-0000-7000-8000-000000000099")).String(), "", nil, func(c *Client) error {
+			_, err := c.Customers().RevokeDiscount(ctx, customer, billing.CustomerDiscountID(uuid.MustParse("01900000-0000-7000-8000-000000000099")))
 			return err
 		}},
 	} {

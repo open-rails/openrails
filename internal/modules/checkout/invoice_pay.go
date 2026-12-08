@@ -977,7 +977,7 @@ func (s *Collector) prepareTokenVaultCard(ctx context.Context, in InvoicePayInpu
 	}
 	if fingerprint := strings.TrimSpace(intent.Fingerprint); fingerprint != "" {
 		held, err := s.deps.db.Gen(ctx).GetPaymentMethodByFingerprint(ctx, gen.GetPaymentMethodByFingerprintParams{MerchantID: mid.UUID(), CustomerID: customer,
-			CustodianID: *option.CustodianID, Fingerprint: fingerprint})
+			CardVaultID: *option.CustodianID, Fingerprint: fingerprint})
 		switch {
 		case err == nil && payments.Chargeable(held):
 			return &newCard{saved: held.ID, collected: token}, nil

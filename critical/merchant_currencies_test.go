@@ -292,7 +292,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: potion.ID, Key: "gold", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: catalog.Decimal("50")}})
 		require.NoError(t, err)
 		var grants int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "wallet_grants"}.Sanitize()+" WHERE merchant_id = $1 AND currency = 'GOLD'",
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "credit_grants"}.Sanitize()+" WHERE merchant_id = $1 AND currency = 'GOLD'",
 			a.alpha.MerchantID().UUID()).Scan(&grants))
 		require.Zero(t, grants, "a price records no scale: only a grant does")
 
@@ -333,7 +333,7 @@ func TestMerchantCurrencies(t *testing.T) {
 func countedScale(t *testing.T, w *world, merchant billing.MerchantID, unit string) int {
 	t.Helper()
 	var scale int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+" WHERE merchant_id = $1 AND currency = $2",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+pgx.Identifier{w.schema, "credit_grants"}.Sanitize()+" WHERE merchant_id = $1 AND currency = $2",
 		merchant.UUID(), unit).Scan(&scale))
 	return scale
 }

@@ -79,3 +79,45 @@ func (s *Service) UpdateDiscountCode(ctx context.Context, id billing.DiscountCod
 		return svc.UpdateDiscountCode(ctx, id, p)
 	})
 }
+
+// AttachCustomerDiscount attaches an active discount (or claims an offer code)
+// onto a customer for automatic application on their next eligible checkout.
+func (s *Service) AttachCustomerDiscount(ctx context.Context, customerID billing.CustomerID, p billing.CreateCustomerDiscountParams) (*billing.CustomerDiscount, bool, error) {
+	if s.rt.Discounts == nil {
+		return nil, false, errDiscountsUnwired
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	return s.rt.Discounts.AttachCustomerDiscount(ctx, customerID, p)
+}
+
+// ClaimCustomerDiscount claims a campaign offer code onto the customer's
+// account for automatic application on their next eligible checkout.
+func (s *Service) ClaimCustomerDiscount(ctx context.Context, customerID billing.CustomerID, p billing.ClaimDiscountParams) (*billing.CustomerDiscount, bool, error) {
+	if s.rt.Discounts == nil {
+		return nil, false, errDiscountsUnwired
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	return s.rt.Discounts.ClaimCustomerDiscount(ctx, customerID, p)
+}
+
+// ListCustomerDiscounts lists a customer's attached discounts newest first.
+func (s *Service) ListCustomerDiscounts(ctx context.Context, customerID billing.CustomerID, p billing.CustomerDiscountListParams) (billing.ListPage[billing.CustomerDiscount], error) {
+	return discountCall(s, ctx, func(ctx context.Context, svc *discounts.Service) (billing.ListPage[billing.CustomerDiscount], error) {
+		return svc.ListCustomerDiscounts(ctx, customerID, p)
+	})
+}
+
+// RevokeCustomerDiscount revokes an active customer-attached discount.
+func (s *Service) RevokeCustomerDiscount(ctx context.Context, customerID billing.CustomerID, attachmentID billing.CustomerDiscountID) (*billing.DeleteResult, error) {
+	return discountCall(s, ctx, func(ctx context.Context, svc *discounts.Service) (*billing.DeleteResult, error) {
+		return svc.RevokeCustomerDiscount(ctx, customerID, attachmentID)
+	})
+}

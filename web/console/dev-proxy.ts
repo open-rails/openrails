@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import type http from "node:http"
-import type net from "node:net"
+import net from "node:net"
 import { stripVTControlCharacters } from "node:util"
 import type { ProxyOptions } from "vite"
 
@@ -135,6 +135,39 @@ export function createDevProxyErrorHandler(
     })
     res.end(json)
   }
+}
+
+const LOOPBACK_IPV4_RE = /^127\./
+
+function isLoopbackHostname(hostname: string): boolean {
+  if (hostname === "localhost" || hostname.endsWith(".localhost")) {
+    return true
+  }
+  if (hostname === "[::1]" || hostname === "::1") {
+    return true
+  }
+  return net.isIPv4(hostname) && LOOPBACK_IPV4_RE.test(hostname)
+}
+
+export function createDevAllowedHosts(
+  publicUrl: string | undefined
+): string[] | undefined {
+  const trimmed = publicUrl?.trim()
+  if (!trimmed) return undefined
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return undefined
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return undefined
+  }
+  const hostname = parsed.hostname.toLowerCase()
+  if (!hostname || hostname.startsWith(".") || isLoopbackHostname(hostname)) {
+    return undefined
+  }
+  return [hostname]
 }
 
 export function createDevProxyConfig(

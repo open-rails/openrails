@@ -85,13 +85,14 @@ func EventTypes() []string {
 	return out
 }
 
-// confirmedEndings are the reasons whose subscription_ended confirms a
-// cancellation: the customer's, failed payments' or staff's. An ending
-// caused by a chargeback, the provider or the end of the paid term sends
-// none by default.
+// confirmedEndings are the reasons whose subscription_ended sends an email by
+// default: the customer's cancellation, failed payments', staff's or an access
+// end (including a lapsed or provider-absent subscription). An ending caused by
+// a refund, a chargeback or a provider-side cancel sends none by default.
 var confirmedEndings = []subscriptions.SubscriptionEndReason{
 	subscriptions.SubscriptionEndReasonUserCancel, subscriptions.SubscriptionEndReasonAdmin,
 	subscriptions.SubscriptionEndReasonExpired, subscriptions.SubscriptionEndReasonNonRecoverable,
+	subscriptions.SubscriptionEndReasonAccessEnded,
 }
 
 // checkoutSources are the payment issues a customer meets in checkout,

@@ -39,12 +39,12 @@ func balanceAgrees(t *testing.T, w *world, customer billing.CustomerID, currency
 	mid := w.alpha.MerchantID().UUID()
 	var amount, grants, logged, owed, due int64
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT b.balance,"+
-		" (SELECT COALESCE(sum(l.remaining), 0) FROM "+booksTable(w, "wallet_grants")+" l WHERE l.merchant_id = b.merchant_id AND l.customer_id = b.customer_id AND l.currency = b.currency)::bigint,"+
-		" (SELECT COALESCE(sum(x.amount), 0) FROM "+booksTable(w, "wallet_transactions")+" x WHERE x.merchant_id = b.merchant_id AND x.customer_id = b.customer_id AND x.currency = b.currency)::bigint,"+
+		" (SELECT COALESCE(sum(l.remaining), 0) FROM "+booksTable(w, "credit_grants")+" l WHERE l.merchant_id = b.merchant_id AND l.customer_id = b.customer_id AND l.currency = b.currency)::bigint,"+
+		" (SELECT COALESCE(sum(x.amount), 0) FROM "+booksTable(w, "credit_transactions")+" x WHERE x.merchant_id = b.merchant_id AND x.customer_id = b.customer_id AND x.currency = b.currency)::bigint,"+
 		" COALESCE((SELECT r.amount_due FROM "+booksTable(w, "receivables")+" r WHERE r.merchant_id = b.merchant_id AND r.customer_id = b.customer_id AND r.currency = b.currency), 0)::bigint,"+
 		" (SELECT COALESCE(sum(i.total - i.amount_paid), 0) FROM "+booksTable(w, "invoices")+" i WHERE i.merchant_id = b.merchant_id AND i.customer_id = b.customer_id"+
 		"   AND i.currency = b.currency AND i.origin = 'usage' AND i.status IN ('draft', 'open', 'uncollectible'))::bigint"+
-		" FROM "+booksTable(w, "wallets")+" b WHERE b.merchant_id = $1 AND b.customer_id = $2 AND b.currency = $3",
+		" FROM "+booksTable(w, "credit_balances")+" b WHERE b.merchant_id = $1 AND b.customer_id = $2 AND b.currency = $3",
 		mid, customer.UUID(), currency).Scan(&amount, &grants, &logged, &owed, &due))
 	require.Equal(t, grants, amount, "the wallet is its grants' remaining amounts")
 	require.Equal(t, logged, amount, "the wallet is its transactions")
@@ -52,8 +52,8 @@ func balanceAgrees(t *testing.T, w *world, customer billing.CustomerID, currency
 	endingBalancesRun(t, w, customer, currency, amount)
 
 	rows, err := w.pool.Query(t.Context(), "SELECT l.id, l.amount, l.remaining, l.emptied_at IS NOT NULL,"+
-		" (SELECT COALESCE(sum(x.amount), 0) FROM "+booksTable(w, "wallet_transactions")+" x WHERE x.merchant_id = l.merchant_id AND x.grant_id = l.id)::bigint"+
-		" FROM "+booksTable(w, "wallet_grants")+" l WHERE l.merchant_id = $1 AND l.customer_id = $2 AND l.currency = $3", mid, customer.UUID(), currency)
+		" (SELECT COALESCE(sum(x.amount), 0) FROM "+booksTable(w, "credit_transactions")+" x WHERE x.merchant_id = l.merchant_id AND x.grant_id = l.id)::bigint"+
+		" FROM "+booksTable(w, "credit_grants")+" l WHERE l.merchant_id = $1 AND l.customer_id = $2 AND l.currency = $3", mid, customer.UUID(), currency)
 	require.NoError(t, err)
 	type grant struct {
 		ID                uuid.UUID
@@ -95,7 +95,7 @@ func balanceAgrees(t *testing.T, w *world, customer billing.CustomerID, currency
 // amounts up to it, and the last at balance.
 func endingBalancesRun(t *testing.T, w *world, customer billing.CustomerID, currency string, balance int64) {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT amount, ending_balance FROM "+booksTable(w, "wallet_transactions")+
+	rows, err := w.pool.Query(t.Context(), "SELECT amount, ending_balance FROM "+booksTable(w, "credit_transactions")+
 		" WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3 ORDER BY created_at, id", w.alpha.MerchantID().UUID(), customer.UUID(), currency)
 	require.NoError(t, err)
 	type step struct{ Amount, Ending int64 }
@@ -152,17 +152,17 @@ func balanceIsGrantsAndTransactions(t *testing.T) {
 	// transaction never ends below zero, and nothing is owed below zero.
 	mid := w.alpha.MerchantID().UUID()
 	for _, statement := range []string{
-		"UPDATE " + booksTable(w, "wallet_transactions") + " SET amount = amount + 1 WHERE merchant_id = $1",
-		"DELETE FROM " + booksTable(w, "wallet_transactions") + " WHERE merchant_id = $1",
-		"UPDATE " + booksTable(w, "wallet_grants") + " SET remaining = remaining + 1 WHERE merchant_id = $1 AND remaining < amount",
-		"UPDATE " + booksTable(w, "wallet_grants") + " SET amount = amount + 1 WHERE merchant_id = $1",
-		"UPDATE " + booksTable(w, "wallets") + " SET balance = -1 WHERE merchant_id = $1",
-		"INSERT INTO " + booksTable(w, "wallet_transactions") + " (merchant_id, customer_id, currency, type, grant_id, amount, ending_balance, operation, source, source_id, occurred_at)" +
-			" SELECT merchant_id, customer_id, currency, 'deposit', id, amount, amount, 'deposit', 'grant', id::text || '/again', now() FROM " + booksTable(w, "wallet_grants") + " WHERE merchant_id = $1",
-		"INSERT INTO " + booksTable(w, "wallet_transactions") + " (merchant_id, customer_id, currency, type, grant_id, amount, ending_balance, operation, source, source_id, occurred_at)" +
-			" SELECT merchant_id, customer_id, currency, 'spend', id, -1, -1, 'spend', 'critical', id::text || '/below', now() FROM " + booksTable(w, "wallet_grants") + " WHERE merchant_id = $1",
+		"UPDATE " + booksTable(w, "credit_transactions") + " SET amount = amount + 1 WHERE merchant_id = $1",
+		"DELETE FROM " + booksTable(w, "credit_transactions") + " WHERE merchant_id = $1",
+		"UPDATE " + booksTable(w, "credit_grants") + " SET remaining = remaining + 1 WHERE merchant_id = $1 AND remaining < amount",
+		"UPDATE " + booksTable(w, "credit_grants") + " SET amount = amount + 1 WHERE merchant_id = $1",
+		"UPDATE " + booksTable(w, "credit_balances") + " SET balance = -1 WHERE merchant_id = $1",
+		"INSERT INTO " + booksTable(w, "credit_transactions") + " (merchant_id, customer_id, currency, type, grant_id, amount, ending_balance, operation, source, source_id, occurred_at)" +
+			" SELECT merchant_id, customer_id, currency, 'deposit', id, amount, amount, 'deposit', 'grant', id::text || '/again', now() FROM " + booksTable(w, "credit_grants") + " WHERE merchant_id = $1",
+		"INSERT INTO " + booksTable(w, "credit_transactions") + " (merchant_id, customer_id, currency, type, grant_id, amount, ending_balance, operation, source, source_id, occurred_at)" +
+			" SELECT merchant_id, customer_id, currency, 'spend', id, -1, -1, 'spend', 'critical', id::text || '/below', now() FROM " + booksTable(w, "credit_grants") + " WHERE merchant_id = $1",
 		"INSERT INTO " + booksTable(w, "receivables") + " (merchant_id, customer_id, currency, amount_due) SELECT merchant_id, customer_id, 'USD', -1 FROM " +
-			booksTable(w, "wallet_grants") + " WHERE merchant_id = $1",
+			booksTable(w, "credit_grants") + " WHERE merchant_id = $1",
 	} {
 		_, err := w.pool.Exec(t.Context(), statement, mid)
 		require.Error(t, err, statement)
@@ -233,7 +233,7 @@ func concurrentBalanceMoves(t *testing.T) {
 		t.Fatal("another customer's spend waited on the held customer")
 	}
 	var moved int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "wallet_transactions")+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "credit_transactions")+
 		" WHERE merchant_id = $1 AND customer_id = $2 AND type IN ('spend', 'expire', 'refund')", mid, s.customer.UUID()).Scan(&moved))
 	require.Zero(t, moved, "nothing moves the held customer's balance")
 	require.NoError(t, hold.Rollback(t.Context()))
@@ -256,7 +256,7 @@ func concurrentBalanceMoves(t *testing.T) {
 
 	// The transactions are in commit order: a running sum never goes below
 	// zero.
-	rows, err := w.pool.Query(t.Context(), "SELECT amount FROM "+booksTable(w, "wallet_transactions")+
+	rows, err := w.pool.Query(t.Context(), "SELECT amount FROM "+booksTable(w, "credit_transactions")+
 		" WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3 ORDER BY created_at, id", mid, s.customer.UUID(), walletUnit)
 	require.NoError(t, err)
 	amounts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
@@ -278,7 +278,7 @@ func unitScaleIsItsGrants(t *testing.T) {
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: decIn(400, "GOLD"), Source: "critical", SourceID: "s66-gold"}})
 	require.NoError(t, err)
 	var scale int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+booksTable(a.world, "wallet_grants")+" WHERE merchant_id = $1 AND currency = 'GOLD'",
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+booksTable(a.world, "credit_grants")+" WHERE merchant_id = $1 AND currency = 'GOLD'",
 		a.alpha.MerchantID().UUID()).Scan(&scale))
 	require.Equal(t, goldUnit.Scale, scale, "the grant records the scale its units were written at")
 	potion, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "s66-potion", DisplayName: "Potion", Ownership: "consumable"})

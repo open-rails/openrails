@@ -61,56 +61,55 @@ ON CONFLICT (merchant_id, psp_id, event_domain)
 DO UPDATE SET watermark_at = EXCLUDED.watermark_at, rows_read = EXCLUDED.rows_read, updated_at = now();
 
 -- name: GetPSPVaultHydrationState :one
--- Background vault-card hydration state stored on the PSP's history watermark
--- row: NULL = not yet queued, 1 = queued/in-progress, 2 = completed.
-SELECT rows_read FROM billing.psp_refresh_watermarks
+-- Background vault-card hydration state on the PSP's sync-state row:
+-- NULL = not yet queued, 'queued' = queued/in-progress, 'completed' = done.
+SELECT vault_hydration_state FROM billing.psp_sync_state
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND psp_id = sqlc.arg(psp_id)::uuid
-  AND event_domain = 'history';
+  AND psp_id = sqlc.arg(psp_id)::uuid;
 
 -- name: LockPSPVaultHydrationState :one
--- Locks the PSP's history watermark row so vault hydration enqueue and state
--- transition execute atomically in one transaction.
-SELECT rows_read FROM billing.psp_refresh_watermarks
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND psp_id = sqlc.arg(psp_id)::uuid
-  AND event_domain = 'history'
-FOR UPDATE;
+-- Ensures the PSP's sync-state row exists and locks it for update so vault
+-- hydration enqueue and state transition execute atomically in one transaction.
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid)
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
+SET updated_at = psp_sync_state.updated_at
+RETURNING vault_hydration_state;
 
 -- name: SetPSPVaultHydrationState :execrows
--- Monotonically advances the vault hydration state (1 = queued, 2 = completed)
--- on the PSP's history watermark row without altering watermark_at.
-UPDATE billing.psp_refresh_watermarks
-SET rows_read = sqlc.arg(state)::int, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND psp_id = sqlc.arg(psp_id)::uuid
-  AND event_domain = 'history'
-  AND (rows_read IS NULL OR rows_read < sqlc.arg(state)::int);
+-- Monotonically advances vault_hydration_state ('queued' -> 'completed') on
+-- the PSP's sync-state row.
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, vault_hydration_state)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(state)::text)
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
+SET vault_hydration_state = EXCLUDED.vault_hydration_state,
+    updated_at = now()
+WHERE psp_sync_state.vault_hydration_state IS NULL
+   OR (psp_sync_state.vault_hydration_state = 'queued' AND EXCLUDED.vault_hydration_state = 'completed');
 
 -- name: GetPSPResidualSweepState :one
--- Phase 3 post-history residual sweep state stored on the PSP's history_rows
--- watermark row: NULL = not yet queued, 1 = queued/in-progress, 2 = completed.
-SELECT rows_read FROM billing.psp_refresh_watermarks
+-- Phase 3 post-history residual sweep state on the PSP's sync-state row:
+-- NULL = not yet queued, 'queued' = queued/in-progress, 'completed' = done.
+SELECT residual_sweep_state FROM billing.psp_sync_state
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND psp_id = sqlc.arg(psp_id)::uuid
-  AND event_domain = 'history_rows';
+  AND psp_id = sqlc.arg(psp_id)::uuid;
 
 -- name: LockPSPResidualSweepState :one
--- Locks the PSP's history_rows watermark row so residual sweep enqueue and
--- state transition execute atomically in one transaction.
-SELECT rows_read FROM billing.psp_refresh_watermarks
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND psp_id = sqlc.arg(psp_id)::uuid
-  AND event_domain = 'history_rows'
-FOR UPDATE;
+-- Ensures the PSP's sync-state row exists and locks it for update so residual
+-- sweep enqueue and state transition execute atomically in one transaction.
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid)
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
+SET updated_at = psp_sync_state.updated_at
+RETURNING residual_sweep_state;
 
 -- name: SetPSPResidualSweepState :execrows
--- Monotonically advances the Phase 3 residual sweep state (1 = queued,
--- 2 = completed) on the PSP's history_rows watermark row without altering
--- watermark_at.
-UPDATE billing.psp_refresh_watermarks
-SET rows_read = sqlc.arg(state)::int, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND psp_id = sqlc.arg(psp_id)::uuid
-  AND event_domain = 'history_rows'
-  AND (rows_read IS NULL OR rows_read < sqlc.arg(state)::int);
+-- Monotonically advances residual_sweep_state ('queued' -> 'completed') on
+-- the PSP's sync-state row.
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, residual_sweep_state)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(state)::text)
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
+SET residual_sweep_state = EXCLUDED.residual_sweep_state,
+    updated_at = now()
+WHERE psp_sync_state.residual_sweep_state IS NULL
+   OR (psp_sync_state.residual_sweep_state = 'queued' AND EXCLUDED.residual_sweep_state = 'completed');

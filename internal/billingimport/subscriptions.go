@@ -771,8 +771,9 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 				EndsAt:         w.EndsAt.UTC(),
 			})
 		}
+		accessStart := l.accessStart()
 		if r.Status == string(models.StatusCanceled) {
-			if f.d.End.At.After(l.now) {
+			if f.d.End.At.After(accessStart) {
 				kept = append(kept, member{r.ID, r.CustomerID, r.ProductID, &f.d.End.At})
 			}
 		} else {
@@ -817,16 +818,32 @@ type member struct {
 	until                           *time.Time
 }
 
-// keepAccess opens each row's product to its member from now as renewal grace:
-// until its book's end, or open-ended until a read of its provider decides it
-// (its paid period supersedes the window from its start; its end revokes it).
-// The window is provisional: the read that dates the row's paid-through ends
-// it there (subscriptions.SettleBookAccess). A row whose window is open
-// keeps it.
+// accessStart is when provisional grace access begins for imported
+// subscriptions: book.AsOf when the dump predates now, so historical access
+// clamped to as_of hands off cleanly to projected provisional access without
+// an artificial cliff between as_of and now.
+func (l *landing) accessStart() time.Time {
+	if !l.book.AsOf.IsZero() && l.book.AsOf.Before(l.now) {
+		return l.book.AsOf.UTC()
+	}
+	return l.now.UTC()
+}
+
+// keepAccess opens each row's product to its member from book.AsOf (capped at
+// now) as renewal grace: until its book's end, or open-ended until a read of
+// its provider decides it (its paid period supersedes the window from its
+// start; its end revokes it). The window is provisional: the read that dates
+// the row's paid-through ends it there (subscriptions.SettleBookAccess). A row
+// whose window is open keeps it.
 func (l *landing) keepAccess(ctx context.Context, rows []member) error {
+	return l.keepAccessFrom(ctx, rows, l.accessStart())
+}
+
+func (l *landing) keepAccessFrom(ctx context.Context, rows []member, start time.Time) error {
+	at := start.UTC()
 	for _, r := range rows {
 		if _, err := l.ent.PushAccess(ctx, entitlements.PushAccessParams{UserID: r.customer.String(), CustomerID: r.customer, ProductID: r.product,
-			NotBefore: &l.now, Indefinite: r.until == nil, EndsAt: r.until, SourceType: models.AccessSourceGrace, SourceID: r.subscription.String(),
+			NotBefore: &at, Indefinite: r.until == nil, EndsAt: r.until, SourceType: models.AccessSourceGrace, SourceID: r.subscription.String(),
 			Provisional: true}); err != nil {
 			return fmt.Errorf("keep subscription %s's access: %w", billing.SubscriptionID(r.subscription), err)
 		}
@@ -845,7 +862,7 @@ func (l *landing) endAccess(ctx context.Context, sub gen.BillingSubscription, en
 		return err
 	}
 	if end.At.After(l.now) {
-		return l.keepAccess(ctx, []member{{sub.ID, sub.CustomerID, sub.ProductID, &end.At}})
+		return l.keepAccessFrom(ctx, []member{{sub.ID, sub.CustomerID, sub.ProductID, &end.At}}, l.now)
 	}
 	return nil
 }

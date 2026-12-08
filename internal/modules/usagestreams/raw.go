@@ -432,6 +432,38 @@ func (s Syncer) ResolveAlreadyRatedFailures(ctx context.Context, merchantID uuid
 	return nil
 }
 
+// ExpireUnrateableFailures marks dead-lettered failure rows whose raw usage
+// event is no longer available within the dedup horizon (aged out or erased)
+// and was never rated as expired, clearing their incident items in batches.
+func (s Syncer) ExpireUnrateableFailures(ctx context.Context, merchantID uuid.UUID, eventIDs []uuid.UUID) error {
+	if len(eventIDs) == 0 {
+		return nil
+	}
+	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
+	now := s.Now().UTC()
+	var expired []gen.ExpireUsageRatingFailuresRow
+	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := gen.New(tx).ExpireUsageRatingFailures(ctx, gen.ExpireUsageRatingFailuresParams{
+			MerchantID: merchantID,
+			EventIds:   eventIDs,
+			Now:        now,
+		})
+		if err != nil {
+			return err
+		}
+		expired = rows
+		return nil
+	}); err != nil {
+		return err
+	}
+	resolved := make([]gen.ResolveUsageRatingFailuresRow, len(expired))
+	for i, r := range expired {
+		resolved[i] = gen.ResolveUsageRatingFailuresRow{EventID: r.EventID, EventType: r.EventType}
+	}
+	s.clearResolvedIncidents(ctx, resolved)
+	return nil
+}
+
 func (s Syncer) rateRawChunk(ctx context.Context, merchantID uuid.UUID, chunk []eventstore.RawUsageEvent) (RateWindowResult, error) {
 	res := RateWindowResult{Scanned: len(chunk)}
 	store := s.DB.EventStore()

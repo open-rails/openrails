@@ -115,7 +115,7 @@ func capacityFloors(arrears bool, creditLimit, owed, overdraft int64) (floor, sp
 }
 
 // runningCharges are the customer's running charges in bal's currency.
-func runningCharges(ctx context.Context, q *gen.Queries, bal *models.MoneyBalance) ([]gen.BillingRunningCharge, error) {
+func runningCharges(ctx context.Context, q *gen.Queries, bal *models.MoneyBalance) ([]gen.BillingUsageSession, error) {
 	return q.ListRunningChargesByCustomer(ctx, gen.ListRunningChargesByCustomerParams{
 		MerchantID: bal.MerchantID, CustomerID: bal.CustomerID, Currency: bal.Currency,
 	})
@@ -123,7 +123,7 @@ func runningCharges(ctx context.Context, q *gen.Queries, bal *models.MoneyBalanc
 
 // viewBalance reads what projecting bal needs, given the customer's running
 // charges in its currency.
-func (s *Service) viewBalance(ctx context.Context, q *gen.Queries, bal *models.MoneyBalance, charges []gen.BillingRunningCharge) (balanceView, error) {
+func (s *Service) viewBalance(ctx context.Context, q *gen.Queries, bal *models.MoneyBalance, charges []gen.BillingUsageSession) (balanceView, error) {
 	v := balanceView{asOf: bal.AsOf, available: bal.Available()}
 	var err error
 	lines := runningLines(charges)

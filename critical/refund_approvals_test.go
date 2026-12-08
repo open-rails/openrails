@@ -49,7 +49,7 @@ func refundIncident(t *testing.T) (*authorityWorld, *nmiJournal, billing.Inciden
 		if err != nil {
 			return err
 		}
-		return reconcile.RaiseRefundAfterCancel(ctx, rt.DB, current, payment.TransactionID)
+		return reconcile.RaiseRefundAfterCancel(ctx, rt.DB, current, payment.TransactionID, a.clock.Now())
 	}))
 	incident := onlyIncident(t, a.world, incidents.PullChargeAfterCancel)
 	require.Equal(t, []string{string(incidents.ActionRefundCharge)}, incident.Actions)

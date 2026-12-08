@@ -9,6 +9,7 @@ import {
   BACKEND_TARGET,
   BACKEND_UNREACHABLE_ERROR,
   BACKEND_UNREACHABLE_HINT,
+  createDevAllowedHosts,
   createDevProxyConfig,
   createDevProxyErrorHandler,
   extractDevLogError,
@@ -301,5 +302,40 @@ describe("createDevProxyConfig", () => {
       ),
       "/admin/merchants/new?from=nav"
     )
+  })
+})
+
+describe("createDevAllowedHosts", () => {
+  it("returns undefined for unset, blank, invalid, or non-http(s) URLs", () => {
+    assert.equal(createDevAllowedHosts(undefined), undefined)
+    assert.equal(createDevAllowedHosts(""), undefined)
+    assert.equal(createDevAllowedHosts("   "), undefined)
+    assert.equal(createDevAllowedHosts("not-a-url"), undefined)
+    assert.equal(createDevAllowedHosts("ftp://tunnel.ngrok.app"), undefined)
+    assert.equal(createDevAllowedHosts("javascript:alert(1)"), undefined)
+    assert.equal(createDevAllowedHosts("https://.ngrok.app"), undefined)
+  })
+
+  it("returns undefined for loopback URLs so plain task dev keeps defaults", () => {
+    assert.equal(createDevAllowedHosts("http://localhost:3054"), undefined)
+    assert.equal(createDevAllowedHosts("https://LOCALHOST:3054"), undefined)
+    assert.equal(createDevAllowedHosts("http://app.localhost:3054"), undefined)
+    assert.equal(createDevAllowedHosts("http://127.0.0.1:3054"), undefined)
+    assert.equal(createDevAllowedHosts("http://127.0.0.2:3054"), undefined)
+    assert.equal(createDevAllowedHosts("http://[::1]:3054"), undefined)
+  })
+
+  it("allows only the exact normalized hostname for non-loopback http(s) URLs", () => {
+    assert.deepEqual(
+      createDevAllowedHosts("https://openrails-dev-3053.ngrok.app"),
+      ["openrails-dev-3053.ngrok.app"]
+    )
+    assert.deepEqual(
+      createDevAllowedHosts("  https://AbC-123.ngrok-free.app:8443/admin/  "),
+      ["abc-123.ngrok-free.app"]
+    )
+    assert.deepEqual(createDevAllowedHosts("http://dev.example.com:3054"), [
+      "dev.example.com",
+    ])
   })
 })

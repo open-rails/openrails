@@ -26,7 +26,7 @@ func (r *Runner) recordInvoiceCardDecline(ctx context.Context, in gen.BillingAct
 		return
 	}
 	switch in.IntentType {
-	case "nmi_sale", "subscription_collection", "manual_rebill", TypeInvoiceCollection:
+	case "card_sale", "subscription_collection", "manual_rebill", TypeInvoiceCollection:
 	default:
 		return
 	}

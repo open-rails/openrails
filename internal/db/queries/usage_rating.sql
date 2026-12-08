@@ -130,6 +130,20 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND resolved_at IS NULL
 RETURNING event_id, event_type;
 
+-- name: ExpireUsageRatingFailures :many
+-- Marks unresolved failures whose raw usage event is no longer available within
+-- the rating dedup horizon (aged out or erased) and was never rated as expired
+-- so they stop occupying the retry window, returning only rows actually updated
+-- so incident clearing runs solely for newly closed failures.
+UPDATE billing.usage_rating_failures
+SET code = 'usage_expired',
+    reason = 'raw usage event expired or erased before rating (prior failure: ' || code || ')',
+    resolved_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND event_id = ANY(sqlc.arg(event_ids)::uuid[])
+  AND resolved_at IS NULL
+RETURNING event_id, event_type;
+
 -- name: ListRetryableUsageRatingFailures :many
 -- Lists unresolved dead-lettered events for active billable event_types
 -- eligible for automatic re-rating, oldest-retried first.

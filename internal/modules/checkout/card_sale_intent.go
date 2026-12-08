@@ -673,7 +673,7 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 		if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: customer}); err != nil {
 			return err
 		}
-		current, err := d.Gen(ctx).LockProviderIntentForSaleCompletion(ctx, gen.LockProviderIntentForSaleCompletionParams{MerchantID: in.MerchantID, ID: in.ID})
+		current, err := d.Gen(ctx).LockActionForSaleCompletion(ctx, gen.LockActionForSaleCompletionParams{MerchantID: in.MerchantID, ID: in.ID})
 		if err != nil {
 			return err
 		}
@@ -860,7 +860,7 @@ func recordSaleAttempt(ctx context.Context, d *db.DB, in gen.BillingAction, p pa
 		a.InvoiceID = &p.InvoiceID
 	}
 	a.NewCard, a.ClientNetwork = p.NewCard, p.ClientNetwork
-	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Amount, p.Currency, method, &in.ID
+	a.Amount, a.Currency, a.PaymentMethodID, a.ActionID = p.Amount, p.Currency, method, &in.ID
 	a.TokenType = saleTokenType(p)
 	a.Sent = p.Instrument.Mandate
 	return payments.RecordAttempt(ctx, d.Gen(ctx), a)

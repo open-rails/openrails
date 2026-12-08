@@ -295,7 +295,7 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	// A decline is not one: a customer leaving a declined card is ordinary, and
 	// the new-card decline rule watches the rate.
 	// Surface-only; it closes once its operation is no longer abandoned.
-	abandoned, err := q.ListAbandonedProviderIntents(ctx, gen.ListAbandonedProviderIntentsParams{
+	abandoned, err := q.ListAbandonedActions(ctx, gen.ListAbandonedActionsParams{
 		MerchantID: mid, Since: now.Add(-abandonedLookback), Now: now, RowLimit: convergeScanCap,
 	})
 	if err != nil {
@@ -328,7 +328,7 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	// anything else means provider failures or a lost job. Never repaired
 	// here: the intent's job owns it.
 	actionCutoff, verifyCutoff := now.Add(-stuckActionableAge), now.Add(-stuckVerifyAge)
-	stuck, err := q.ListStuckProviderIntents(ctx, gen.ListStuckProviderIntentsParams{
+	stuck, err := q.ListStuckActions(ctx, gen.ListStuckActionsParams{
 		MerchantID: mid, ActionCutoff: actionCutoff, VerifyCutoff: verifyCutoff, RowLimit: convergeScanCap,
 	})
 	if err != nil {
@@ -495,10 +495,15 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		// Staff revokes tell in their transaction unless future-dated or stale;
 		// the pass delivers lapses, payment reversals and deferred revokes.
 		// Subscription transitions tell themselves, so only those can be missed.
+		var revokeReason models.AccessRevokeReason
+		if c.RevokeReason != nil {
+			revokeReason = models.AccessRevokeReason(*c.RevokeReason)
+		}
+		endReason := subscriptions.EndReasonForAccessRevoke(revokeReason)
 		grantOrPurchase := c.SourceType == string(models.AccessSourceGrant) || c.SourceType == string(models.AccessSourcePurchase)
-		paymentRevoke := c.RevokeReason != nil && (*c.RevokeReason == string(models.AccessRevokeRefund) || *c.RevokeReason == string(models.AccessRevokeChargeback) || *c.RevokeReason == string(models.AccessRevokeFraud))
+		paymentRevoke := revokeReason == models.AccessRevokeRefund || revokeReason == models.AccessRevokeChargeback || revokeReason == models.AccessRevokeFraud
 		if grantOrPurchase || paymentRevoke {
-			if err := subscriptions.RecordAccessEnded(merchant.WithID(ctx, scope.Merchant), p.e.DB, cust, product, subscriptionID, closedAt, now, "converge_notify"); err != nil {
+			if err := subscriptions.RecordAccessEnded(merchant.WithID(ctx, scope.Merchant), p.e.DB, cust, product, subscriptionID, closedAt, now, "converge_notify", endReason); err != nil {
 				return nil, fmt.Errorf("notify: record access ended: %w", err)
 			}
 			continue
@@ -516,7 +521,7 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			},
 			Repair: func(ctx context.Context) error {
 				ctx = merchant.WithID(ctx, scope.Merchant)
-				return subscriptions.RecordAccessEnded(ctx, p.e.DB, cust, product, subscriptionID, closedAt, now, "converge_notify")
+				return subscriptions.RecordAccessEnded(ctx, p.e.DB, cust, product, subscriptionID, closedAt, now, "converge_notify", endReason)
 			},
 		})
 	}
@@ -655,6 +660,12 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 		return nil, err
 	}
 	out = append(out, dups...)
+
+	stillBilling, err := p.stillBillingCanceledFindings(ctx, scope, now)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, stillBilling...)
 	return out, nil
 }
 
@@ -827,7 +838,7 @@ func HealthTypes() []string {
 func (*notifyPass) Standing() []Kind { return nil }
 
 func (*conPass) Standing() []Kind {
-	return []Kind{KindSourceGone, KindDuplicateCharge, KindDuplicateOwner, KindDuplicateSub}
+	return []Kind{KindSourceGone, KindDuplicateCharge, KindDuplicateOwner, KindDuplicateSub, KindStillBillingDuplicate, KindStillBillingAccessMissing}
 }
 
 // heldRenewals is held renewals' record under the finding of the control

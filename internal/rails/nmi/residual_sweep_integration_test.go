@@ -5,6 +5,7 @@ package nmi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -339,9 +340,9 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 		require.Equal(t, 1, queuedReads)
 
 		// Verify durable ResidualSweepDone stamped!
-		var sweepState *int32
+		var sweepState *string
 		require.NoError(t, database.DataPool().QueryRow(ctx,
-			`SELECT rows_read FROM `+schema+`.psp_refresh_watermarks WHERE merchant_id = $1 AND psp_id = $2 AND event_domain = 'history_rows'`,
+			`SELECT residual_sweep_state FROM `+schema+`.psp_sync_state WHERE merchant_id = $1 AND psp_id = $2`,
 			mid.UUID(), pspID).Scan(&sweepState))
 		require.NotNil(t, sweepState)
 		require.Equal(t, jobargs.ResidualSweepDone, *sweepState)
@@ -464,11 +465,14 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 			require.Nil(t, del, "malformed 200 or route-404 must NEVER soft-delete")
 		}
 		// Must NOT mark ResidualSweepDone when ProbeErrors > 0!
-		var sweepState *int32
-		require.NoError(t, database.DataPool().QueryRow(ctx,
-			`SELECT rows_read FROM `+schema+`.psp_refresh_watermarks WHERE merchant_id = $1 AND psp_id = $2 AND event_domain = 'history_rows'`,
-			mid.UUID(), pspID).Scan(&sweepState))
-		require.Nil(t, sweepState)
+		var sweepState *string
+		qErr := database.DataPool().QueryRow(ctx,
+			`SELECT residual_sweep_state FROM `+schema+`.psp_sync_state WHERE merchant_id = $1 AND psp_id = $2`,
+			mid.UUID(), pspID).Scan(&sweepState)
+		if !errors.Is(qErr, pgx.ErrNoRows) {
+			require.NoError(t, qErr)
+			require.Nil(t, sweepState)
+		}
 
 		// Now test 401 credentials refusal on a fresh PSP.
 		mid401, psp401, prod401, price401, imp401, ver401, _, _ := setupEnv(t, "cred401", false, func(w http.ResponseWriter, _ string) {

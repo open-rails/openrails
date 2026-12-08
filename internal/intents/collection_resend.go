@@ -108,7 +108,7 @@ func (s *Store) ArmLostSubmissionResend(ctx context.Context, in gen.BillingActio
 	if err != nil {
 		return err
 	}
-	n, err := s.db.Gen(ctx).ArmProviderIntentResend(ctx, gen.ArmProviderIntentResendParams{ID: in.ID, MerchantID: in.MerchantID, Attempt: int32(attempt), ClaimToken: token})
+	n, err := s.db.Gen(ctx).ArmActionResend(ctx, gen.ArmActionResendParams{ID: in.ID, MerchantID: in.MerchantID, Attempt: int32(attempt), ClaimToken: token})
 	if err != nil {
 		return err
 	}

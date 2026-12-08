@@ -19,18 +19,32 @@ import (
 // the read recorded. Call it in the read's transaction, after its decision
 // applied.
 func StampProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, readAt time.Time) error {
-	return db.Atomic(ctx, q, func(q *gen.Queries) error { return stampProviderRead(ctx, q, merchantID, subscriptionID, readAt) })
+	return db.Atomic(ctx, q, func(q *gen.Queries) error {
+		return stampProviderRead(ctx, q, merchantID, subscriptionID, readAt, true)
+	})
 }
 
-func stampProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, readAt time.Time) error {
+// StampUnheldProviderRead records that a provider read checked a live
+// subscription whose schedule the provider never held: provider_read_at and
+// evidence-based started_at are stamped without marking its unresolved
+// import_record as read, keeping any import.review (unreadable:absent) open.
+func StampUnheldProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, readAt time.Time) error {
+	return db.Atomic(ctx, q, func(q *gen.Queries) error {
+		return stampProviderRead(ctx, q, merchantID, subscriptionID, readAt, false)
+	})
+}
+
+func stampProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, readAt time.Time, markImportRead bool) error {
 	stamped, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.StampProviderRead(ctx, gen.StampProviderReadParams{ReadAt: readAt.UTC(), MerchantID: merchantID, ID: subscriptionID})
 	})
 	if err != nil || len(stamped) == 0 {
 		return err
 	}
-	if _, err := q.ReadSubscriptionImportRecords(ctx, gen.ReadSubscriptionImportRecordsParams{MerchantID: merchantID, ID: subscriptionID, Status: stamped[0].Status}); err != nil {
-		return err
+	if markImportRead {
+		if _, err := q.ReadSubscriptionImportRecords(ctx, gen.ReadSubscriptionImportRecordsParams{MerchantID: merchantID, ID: subscriptionID, Status: stamped[0].Status}); err != nil {
+			return err
+		}
 	}
 	if err := applyPendingImportEnd(ctx, q, merchantID, subscriptionID); err != nil {
 		return err

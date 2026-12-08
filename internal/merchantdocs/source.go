@@ -21,6 +21,7 @@ type Source interface {
 	PutPSP(ctx context.Context, id billing.MerchantID, key string, doc PSP, cas int64) (Doc[PSP], error)
 	PutCustodian(ctx context.Context, id billing.MerchantID, key string, doc Custodian, cas int64) (Doc[Custodian], error)
 	PutTaxProvider(ctx context.Context, id billing.MerchantID, key string, doc TaxProvider, cas int64) (Doc[TaxProvider], error)
+	PutShippingProvider(ctx context.Context, id billing.MerchantID, key string, doc ShippingProvider, cas int64) (Doc[ShippingProvider], error)
 	// Delete removes every document of the merchant.
 	Delete(ctx context.Context, id billing.MerchantID) error
 }
@@ -73,6 +74,10 @@ func (f *FileSource) PutCustodian(context.Context, billing.MerchantID, string, C
 
 func (f *FileSource) PutTaxProvider(context.Context, billing.MerchantID, string, TaxProvider, int64) (Doc[TaxProvider], error) {
 	return Doc[TaxProvider]{}, ErrReadOnly
+}
+
+func (f *FileSource) PutShippingProvider(context.Context, billing.MerchantID, string, ShippingProvider, int64) (Doc[ShippingProvider], error) {
+	return Doc[ShippingProvider]{}, ErrReadOnly
 }
 
 // Delete holds nothing to delete: the file stays the operator's.

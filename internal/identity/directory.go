@@ -2,7 +2,7 @@
 // live from the host's directory (Deps.UserInfo; a standalone server's is
 // AuthKit's, which issuers push to over SCIM) and, for every customer it does
 // not name, from the built-in notifier's contacts (Kept,
-// billing.notifier_contacts): what the merchant's book declared, and where no
+// billing.customer_contacts): what the merchant's book declared, and where no
 // live directory exists, what the access tokens of the customers it admits
 // claimed (Kept.Record).
 package identity
@@ -568,7 +568,7 @@ func (d Layered) SearchCustomers(ctx context.Context, mid billing.MerchantID, qu
 	return ranked(found, created, strings.TrimSpace(query), limit), nil
 }
 
-// Kept reads the built-in notifier's contacts (billing.notifier_contacts).
+// Kept reads the built-in notifier's contacts (billing.customer_contacts).
 type Kept struct{ DB *db.DB }
 
 func (k Kept) Contacts(ctx context.Context, merchantID billing.MerchantID, ids []uuid.UUID) (map[uuid.UUID]Contact, error) {
@@ -662,7 +662,7 @@ const maxSearch = 1000
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // KeptContact is a kept row as a contact; an erased one is none.
-func KeptContact(row gen.BillingNotifierContact) (Contact, bool) {
+func KeptContact(row gen.BillingCustomerContact) (Contact, bool) {
 	if row.Email == nil && row.DisplayName == nil && row.UserName == nil {
 		return Contact{}, false
 	}

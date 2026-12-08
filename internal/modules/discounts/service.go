@@ -41,10 +41,12 @@ const (
 var codePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 var (
-	ErrNotFound          = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Discount not found.").WithParam("discount")
-	ErrCodeNotFound      = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Discount code not found.").WithParam("discount_code")
-	ErrNotApplicable     = apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "The discount does not apply to this purchase.").WithParam("discount_code")
-	ErrCodeAlreadyExists = apperr.New(http.StatusConflict, billing.CodeDiscountCodeAlreadyExists, "A discount code with that code already exists.").WithParam("code")
+	ErrNotFound                 = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Discount not found.").WithParam("discount")
+	ErrCodeNotFound             = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Discount code not found.").WithParam("discount_code")
+	ErrCustomerDiscountNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Customer discount not found.").WithParam("attachment_id")
+	ErrCustomerDiscountRaced    = errors.New("discounts: customer discount attachment changed concurrently")
+	ErrNotApplicable            = apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "The discount does not apply to this purchase.").WithParam("discount_code")
+	ErrCodeAlreadyExists        = apperr.New(http.StatusConflict, billing.CodeDiscountCodeAlreadyExists, "A discount code with that code already exists.").WithParam("code")
 )
 
 // ReleaseReason explains why a reserved redemption was released back to the cap.
@@ -125,8 +127,18 @@ func (s *Service) CreateDiscount(ctx context.Context, p billing.CreateDiscountPa
 		}
 		amount = &native
 		currency = &cur
+	case billing.DiscountKindFreeShipping:
+		if p.PercentBps != nil {
+			return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "Free shipping discounts must not set percent_bps.").WithParam("percent_bps")
+		}
+		if p.Amount != nil || p.Currency != nil {
+			return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "Free shipping discounts must not set amount or currency.").WithParam("kind")
+		}
+		if p.Duration != billing.DiscountDurationOnce {
+			return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "Free shipping discounts only support duration \"once\".").WithParam("duration")
+		}
 	default:
-		return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "kind must be percent or fixed.").WithParam("kind")
+		return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "kind must be percent, fixed, or free_shipping.").WithParam("kind")
 	}
 
 	var durationCycles *int32
@@ -718,21 +730,64 @@ type PriceCandidate struct {
 	Recurring     bool
 	ProviderOwned bool
 	Credit        bool
+	Shippable     bool
 }
 
-// Applied is a validated discount + code + computed line allocation ready for
-// preview or atomic checkout reservation.
+// Applied is a validated discount + optional code + optional customer
+// attachment + computed line allocation ready for preview or atomic checkout
+// reservation.
 type Applied struct {
-	Discount   gen.BillingDiscount
-	Code       gen.BillingDiscountCode
-	Allocation Allocation
-	Snapshot   models.DiscountSnapshot
+	Discount           gen.BillingDiscount
+	Code               *gen.BillingDiscountCode
+	CustomerDiscountID *uuid.UUID
+	Allocation         Allocation
+	Snapshot           models.DiscountSnapshot
+}
+
+// lockDiscountForRead acquires FOR SHARE on an uncapped discount (so concurrent
+// checkouts and claims do not block one another while still serializing with
+// UpdateDiscount's FOR UPDATE) and FOR UPDATE when max_redemptions is set.
+func lockDiscountForRead(ctx context.Context, q *gen.Queries, merchantID, discountID uuid.UUID) (gen.BillingDiscount, error) {
+	row, err := q.ShareLockUncappedDiscount(ctx, gen.ShareLockUncappedDiscountParams{
+		MerchantID: merchantID,
+		ID:         discountID,
+	})
+	if db.IsNotFound(err) {
+		return q.LockDiscount(ctx, gen.LockDiscountParams{MerchantID: merchantID, ID: discountID})
+	}
+	return row, err
+}
+
+// lockDiscountCodeForRead acquires FOR SHARE on an uncapped discount code and
+// FOR UPDATE when max_redemptions is set, skipping the initial share-lock probe
+// when the caller's hint already shows a global cap.
+func lockDiscountCodeForRead(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, hint gen.BillingDiscountCode) (gen.BillingDiscountCode, error) {
+	if hint.MaxRedemptions != nil {
+		return q.LockDiscountCode(ctx, gen.LockDiscountCodeParams{MerchantID: merchantID, ID: hint.ID})
+	}
+	return lockDiscountCodeByIDForRead(ctx, q, merchantID, hint.ID)
+}
+
+// lockDiscountCodeByIDForRead acquires FOR SHARE on an uncapped discount code
+// and FOR UPDATE when max_redemptions is set.
+func lockDiscountCodeByIDForRead(ctx context.Context, q *gen.Queries, merchantID, codeID uuid.UUID) (gen.BillingDiscountCode, error) {
+	row, err := q.ShareLockUncappedDiscountCode(ctx, gen.ShareLockUncappedDiscountCodeParams{
+		MerchantID: merchantID,
+		ID:         codeID,
+	})
+	if db.IsNotFound(err) {
+		return q.LockDiscountCode(ctx, gen.LockDiscountCodeParams{MerchantID: merchantID, ID: codeID})
+	}
+	return row, err
 }
 
 // ValidateAndPrice validates a promo code against a customer and set of priced
-// lines. When lock is true, it acquires FOR UPDATE locks in deterministic order
-// (discounts before discount_codes) so concurrent redemption-cap checks serialize
-// cleanly inside the caller's transaction.
+// lines. When lock is true (caller holds LockCustomerForSpend for customerID),
+// locks are acquired in deterministic order (discounts before discount_codes):
+// FOR UPDATE for globally capped rows (max_redemptions IS NOT NULL) and FOR
+// SHARE for uncapped rows so concurrent checkouts do not serialize on uncapped
+// discounts while still serializing with admin updates. Per-customer caps and
+// first_time_only serialize under the caller's customer spend lock.
 func ValidateAndPrice(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, rawCode, currency string, lines []PriceCandidate, now time.Time, lock bool) (*Applied, error) {
 	trimmed := strings.TrimSpace(rawCode)
 	if trimmed == "" {
@@ -755,11 +810,11 @@ func ValidateAndPrice(ctx context.Context, q *gen.Queries, merchantID, customerI
 	var discountRow gen.BillingDiscount
 	if lock {
 		// Deterministic lock ordering: discounts before discount_codes.
-		discountRow, err = q.LockDiscount(ctx, gen.LockDiscountParams{MerchantID: merchantID, ID: codeRow.DiscountID})
+		discountRow, err = lockDiscountForRead(ctx, q, merchantID, codeRow.DiscountID)
 		if err != nil {
 			return nil, err
 		}
-		codeRow, err = q.LockDiscountCode(ctx, gen.LockDiscountCodeParams{MerchantID: merchantID, ID: codeRow.ID})
+		codeRow, err = lockDiscountCodeForRead(ctx, q, merchantID, codeRow)
 		if err != nil {
 			return nil, err
 		}
@@ -770,20 +825,26 @@ func ValidateAndPrice(ctx context.Context, q *gen.Queries, merchantID, customerI
 		}
 	}
 
+	return validateDiscountForPurchase(ctx, q, merchantID, customerID, discountRow, &codeRow, currency, lines, now)
+}
+
+func validateDiscountForPurchase(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, discountRow gen.BillingDiscount, codeRow *gen.BillingDiscountCode, currency string, lines []PriceCandidate, now time.Time) (*Applied, error) {
 	if discountRow.Status != string(billing.DiscountStatusActive) {
 		return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "Discount is archived.").WithParam("discount_code")
 	}
-	if codeRow.Status != string(billing.DiscountCodeStatusActive) {
-		return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "Discount code is inactive.").WithParam("discount_code")
+	if codeRow != nil {
+		if codeRow.Status != string(billing.DiscountCodeStatusActive) {
+			return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "Discount code is inactive.").WithParam("discount_code")
+		}
+		if codeRow.ExpiresAt != nil && !codeRow.ExpiresAt.After(now) {
+			return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountExpired, "Discount code has expired.").WithParam("discount_code")
+		}
+		if codeRow.CustomerID != nil && *codeRow.CustomerID != customerID {
+			return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "Discount code is restricted to another customer.").WithParam("discount_code")
+		}
 	}
 	if discountRow.RedeemBy != nil && !discountRow.RedeemBy.After(now) {
 		return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountExpired, "Discount has expired.").WithParam("discount_code")
-	}
-	if codeRow.ExpiresAt != nil && !codeRow.ExpiresAt.After(now) {
-		return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountExpired, "Discount code has expired.").WithParam("discount_code")
-	}
-	if codeRow.CustomerID != nil && *codeRow.CustomerID != customerID {
-		return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "Discount code is restricted to another customer.").WithParam("discount_code")
 	}
 	if discountRow.FirstTimeOnly && customerID != uuid.Nil {
 		hasPrior, err := q.CustomerHasPriorPaidPurchase(ctx, gen.CustomerHasPriorPaidPurchaseParams{
@@ -828,6 +889,19 @@ func ValidateAndPrice(ctx context.Context, q *gen.Queries, merchantID, customerI
 		return nil, err
 	}
 
+	if terms.Kind == billing.DiscountKindFreeShipping {
+		hasEligibleShippable := false
+		for i, l := range lines {
+			if alloc.Eligible[i] && l.Shippable {
+				hasEligibleShippable = true
+				break
+			}
+		}
+		if !hasEligibleShippable {
+			return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "Free shipping discounts require at least one shippable item.").WithParam("discount_code")
+		}
+	}
+
 	eligibleRecurring := 0
 	for i, l := range lines {
 		if !alloc.Eligible[i] {
@@ -856,10 +930,15 @@ func ValidateAndPrice(ctx context.Context, q *gen.Queries, merchantID, customerI
 		}
 	}
 
+	var codeIDPtr *uuid.UUID
+	if codeRow != nil {
+		id := codeRow.ID
+		codeIDPtr = &id
+	}
 	live, err := q.CountLiveDiscountRedemptions(ctx, gen.CountLiveDiscountRedemptionsParams{
 		MerchantID:     merchantID,
 		DiscountID:     discountRow.ID,
-		DiscountCodeID: &codeRow.ID,
+		DiscountCodeID: codeIDPtr,
 		CustomerID:     customerID,
 	})
 	if err != nil {
@@ -874,49 +953,87 @@ func ValidateAndPrice(ctx context.Context, q *gen.Queries, merchantID, customerI
 	if discountRow.MaxRedemptionsPerCustomer != nil && live.DiscountCustomer >= int64(*discountRow.MaxRedemptionsPerCustomer) {
 		return nil, apperr.New(http.StatusConflict, billing.CodeDiscountExhausted, "Customer redemption limit for this discount has been reached.").WithParam("discount_code")
 	}
-	if codeRow.MaxRedemptions != nil && live.CodeGlobal >= int64(*codeRow.MaxRedemptions) {
-		return nil, apperr.New(http.StatusConflict, billing.CodeDiscountExhausted, "Discount code redemption limit has been reached.").WithParam("discount_code")
-	}
-	if codeRow.MaxRedemptionsPerCustomer != nil && live.CodeCustomer >= int64(*codeRow.MaxRedemptionsPerCustomer) {
-		return nil, apperr.New(http.StatusConflict, billing.CodeDiscountExhausted, "Customer redemption limit for this discount code has been reached.").WithParam("discount_code")
+	if codeRow != nil {
+		if codeRow.MaxRedemptions != nil && live.CodeGlobal >= int64(*codeRow.MaxRedemptions) {
+			return nil, apperr.New(http.StatusConflict, billing.CodeDiscountExhausted, "Discount code redemption limit has been reached.").WithParam("discount_code")
+		}
+		if codeRow.MaxRedemptionsPerCustomer != nil && live.CodeCustomer >= int64(*codeRow.MaxRedemptionsPerCustomer) {
+			return nil, apperr.New(http.StatusConflict, billing.CodeDiscountExhausted, "Customer redemption limit for this discount code has been reached.").WithParam("discount_code")
+		}
 	}
 
+	var codeCopy *gen.BillingDiscountCode
+	if codeRow != nil {
+		c := *codeRow
+		codeCopy = &c
+	}
 	return &Applied{
 		Discount:   discountRow,
-		Code:       codeRow,
+		Code:       codeCopy,
 		Allocation: alloc,
-		Snapshot:   SnapshotFromRows(discountRow, &codeRow),
+		Snapshot:   SnapshotFromRows(discountRow, codeCopy),
 	}, nil
 }
 
 // Reserve inserts a 'reserved' discount redemption for a newly frozen checkout
-// session inside the caller's transaction.
+// session inside the caller's transaction, and atomically binds any
+// customer-attached discount to the session.
 func Reserve(ctx context.Context, q *gen.Queries, merchantID, checkoutSessionID, customerID uuid.UUID, currency string, applied *Applied, now time.Time) error {
 	if applied == nil {
 		return nil
 	}
-	codeID := applied.Code.ID
+	var codeID *uuid.UUID
+	if applied.Code != nil {
+		id := applied.Code.ID
+		codeID = &id
+	}
 	_, err := q.ReserveDiscountRedemption(ctx, gen.ReserveDiscountRedemptionParams{
 		MerchantID:        merchantID,
 		ID:                uuidutil.NewV7(),
 		DiscountID:        applied.Discount.ID,
-		DiscountCodeID:    &codeID,
+		DiscountCodeID:    codeID,
 		CustomerID:        customerID,
 		CheckoutSessionID: checkoutSessionID,
 		Currency:          currency,
 		DiscountAmount:    applied.Allocation.DiscountAmount,
 		Now:               now,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if applied.CustomerDiscountID != nil {
+		n, err := q.ReserveCustomerDiscountForCheckout(ctx, gen.ReserveCustomerDiscountForCheckoutParams{
+			MerchantID:        merchantID,
+			ID:                *applied.CustomerDiscountID,
+			CustomerID:        customerID,
+			CheckoutSessionID: checkoutSessionID,
+			Now:               now,
+		})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrCustomerDiscountRaced
+		}
+	}
+	return nil
 }
 
-// ReleaseForCheckout releases any reserved redemption held by a checkout session.
-// Redeemed redemptions are terminal and unaffected.
+// ReleaseForCheckout releases any reserved redemption and customer-attached
+// discount held by a checkout session. Redeemed records are terminal and
+// unaffected.
 func ReleaseForCheckout(ctx context.Context, q *gen.Queries, merchantID, checkoutSessionID uuid.UUID, reason ReleaseReason, now time.Time) error {
-	_, err := q.ReleaseCheckoutDiscountRedemption(ctx, gen.ReleaseCheckoutDiscountRedemptionParams{
+	if _, err := q.ReleaseCheckoutDiscountRedemption(ctx, gen.ReleaseCheckoutDiscountRedemptionParams{
 		MerchantID:        merchantID,
 		CheckoutSessionID: checkoutSessionID,
 		ReleaseReason:     string(reason),
+		Now:               now,
+	}); err != nil {
+		return err
+	}
+	_, err := q.ReleaseCheckoutCustomerDiscount(ctx, gen.ReleaseCheckoutCustomerDiscountParams{
+		MerchantID:        merchantID,
+		CheckoutSessionID: checkoutSessionID,
 		Now:               now,
 	})
 	return err
@@ -933,10 +1050,11 @@ func ReleaseForInvoice(ctx context.Context, q *gen.Queries, merchantID, invoiceI
 	return err
 }
 
-// RedeemForCheckout transitions a checkout's reserved redemption to terminal
-// 'redeemed' status with its invoice (and optional subscription) attached. If a
-// late payment settled an expired checkout whose reservation was previously
-// released, a fresh terminal 'redeemed' row is recorded.
+// RedeemForCheckout transitions a checkout's reserved redemption (and any
+// bound customer-attached discount) to terminal 'redeemed' status with its
+// invoice (and optional subscription) attached. If a late payment settled an
+// expired checkout whose reservation was previously released, a fresh terminal
+// 'redeemed' row is recorded.
 func RedeemForCheckout(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, invoiceID uuid.UUID, subscriptionID *uuid.UUID, now time.Time) error {
 	if row.DiscountID == nil {
 		return nil
@@ -951,25 +1069,47 @@ func RedeemForCheckout(ctx context.Context, q *gen.Queries, row gen.BillingCheck
 	if err != nil {
 		return err
 	}
-	if n > 0 {
-		return nil
+	if n == 0 {
+		if row.CustomerID == nil {
+			return fmt.Errorf("discounts: checkout session %s has no customer_id at redemption", row.ID)
+		}
+		if err := q.InsertRedeemedCheckoutDiscountRedemption(ctx, gen.InsertRedeemedCheckoutDiscountRedemptionParams{
+			MerchantID:        row.MerchantID,
+			ID:                uuidutil.NewV7(),
+			DiscountID:        *row.DiscountID,
+			DiscountCodeID:    row.DiscountCodeID,
+			CustomerID:        *row.CustomerID,
+			CheckoutSessionID: row.ID,
+			InvoiceID:         invoiceID,
+			SubscriptionID:    subscriptionID,
+			Currency:          models.DerefStr(row.Currency),
+			DiscountAmount:    models.DerefInt64(row.DiscountAmount),
+			Now:               now,
+		}); err != nil {
+			return err
+		}
 	}
-	if row.CustomerID == nil {
-		return fmt.Errorf("discounts: checkout session %s has no customer_id at redemption", row.ID)
-	}
-	return q.InsertRedeemedCheckoutDiscountRedemption(ctx, gen.InsertRedeemedCheckoutDiscountRedemptionParams{
+	cn, err := q.RedeemCheckoutCustomerDiscount(ctx, gen.RedeemCheckoutCustomerDiscountParams{
 		MerchantID:        row.MerchantID,
-		ID:                uuidutil.NewV7(),
-		DiscountID:        *row.DiscountID,
-		DiscountCodeID:    row.DiscountCodeID,
-		CustomerID:        *row.CustomerID,
 		CheckoutSessionID: row.ID,
 		InvoiceID:         invoiceID,
-		SubscriptionID:    subscriptionID,
-		Currency:          models.DerefStr(row.Currency),
-		DiscountAmount:    models.DerefInt64(row.DiscountAmount),
 		Now:               now,
 	})
+	if err != nil {
+		return err
+	}
+	if cn == 0 && row.CustomerID != nil {
+		_, err = q.RedeemUnpinnedCheckoutCustomerDiscount(ctx, gen.RedeemUnpinnedCheckoutCustomerDiscountParams{
+			MerchantID:        row.MerchantID,
+			CustomerID:        *row.CustomerID,
+			DiscountID:        *row.DiscountID,
+			DiscountCodeID:    row.DiscountCodeID,
+			CheckoutSessionID: row.ID,
+			InvoiceID:         invoiceID,
+			Now:               now,
+		})
+	}
+	return err
 }
 
 // AttachSubscriptionDiscount freezes a repeating or forever discount onto a

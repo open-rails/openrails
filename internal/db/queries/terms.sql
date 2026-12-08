@@ -55,3 +55,38 @@ SELECT id, psp_id, quantity FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_id = sqlc.arg(price_id)::uuid AND deleted_at IS NULL
   AND status <> 'canceled' AND NOT cancel_at_period_end AND terms_source IS NOT NULL
 ORDER BY id;
+
+-- name: HasNoLiveProviderSchedule :one
+-- Reports whether a subscription without accepted terms has already been
+-- confirmed by its provider to hold no live recurring billing schedule: a
+-- canceled subscription, a pending reconcile_apply cancel with RemoteGone=true,
+-- or an open unproven subscription.terms finding stating the schedule is paused.
+SELECT (
+    EXISTS (
+        SELECT 1
+        FROM billing.subscriptions s
+        WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+          AND s.id = sqlc.arg(subscription_id)::uuid
+          AND s.status = 'canceled'
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM billing.actions a
+        WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
+          AND a.subscription_id = sqlc.arg(subscription_id)::uuid
+          AND a.intent_type = 'reconcile_apply'
+          AND a.status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
+          AND a.payload ->> 'kind' = 'apply_decision'
+          AND a.payload -> 'decision' ->> 'Kind' = 'cancel'
+          AND a.payload -> 'decision' ->> 'RemoteGone' = 'true'
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM billing.incident_items ii
+        WHERE ii.merchant_id = sqlc.arg(merchant_id)::uuid
+          AND ii.type = 'subscription.terms'
+          AND ii.key = 'subscription:' || sqlc.arg(subscription_id)::uuid::text
+          AND ii.cleared_at IS NULL
+          AND ii.body ->> 'reason' = sqlc.arg(paused_reason)::text
+    )
+)::boolean AS no_live_schedule;

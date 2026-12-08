@@ -192,7 +192,7 @@ type CreatePSPParams struct {
 }
 
 // UpdatePSPParams changes a PSP's public keys, updates a Solana PSP's treasury
-// wallet address, rotates its credentials, or archives/restores it.
+// wallet address, rotates or clears its credentials, or archives/restores it.
 // ExpectedRevision, when set, is the revision the caller read: a PSP changed
 // since is refused with revision_mismatch. Omitted credentials and keys keep
 // their values; an empty key removes it.
@@ -209,6 +209,18 @@ type UpdatePSPParams struct {
 	TokenizationKey *string           `json:"tokenization_key,omitempty"`
 	PublishableKey  *string           `json:"publishable_key,omitempty"`
 	Credentials     map[string]string `json:"credentials"`
+	// ClearCredentials removes stored Vault credential values for the named
+	// merchant-writable slots without archiving the PSP. Omitted slots keep
+	// their values. Clearing a required account credential (security_key,
+	// secret_key, salt) transitions the PSP back to not_configured, turns
+	// takes_new_payments off, and pauses provider reads and writes until new
+	// credentials are saved. Clearing a webhook signing secret or token stops
+	// webhook verification (retiring any active overlap) and unbinds any
+	// managed webhook endpoint; clearing only Stripe's webhook_signing_secret
+	// while secret_key stays configured triggers managed webhook
+	// reconciliation. A slot cannot appear in both Credentials and
+	// ClearCredentials in the same request.
+	ClearCredentials []string `json:"clear_credentials,omitempty"`
 	// CardVault changes where the PSP stores the cards it takes next, one of
 	// its CardStorageOptions; empty selects its own vault. It moves no saved
 	// card: existing cards and subscriptions keep where they are.

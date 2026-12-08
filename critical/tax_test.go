@@ -56,10 +56,10 @@ func formatCentsDecimal(cents int64) catalog.Decimal {
 }
 
 func (m *mockExternalTaxCalculator) Calculate(ctx context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
-	m.calcCalls.Add(1)
 	m.mu.Lock()
 	m.lastCalc = req
 	m.mu.Unlock()
+	m.calcCalls.Add(1)
 	if m.onCalc != nil {
 		if err := m.onCalc(ctx, req); err != nil {
 			return billing.TaxCalculationResult{}, err
@@ -132,18 +132,18 @@ func (m *mockExternalTaxCalculator) Calculate(ctx context.Context, req billing.T
 }
 
 func (m *mockExternalTaxCalculator) Commit(_ context.Context, req billing.TaxCommitRequest) (billing.TaxCommitResult, error) {
-	m.commitCalls.Add(1)
 	m.mu.Lock()
 	m.lastCommit = req
 	m.mu.Unlock()
+	m.commitCalls.Add(1)
 	return billing.TaxCommitResult{TransactionID: "ext_txn_" + req.InvoiceID.String()}, nil
 }
 
 func (m *mockExternalTaxCalculator) Reverse(_ context.Context, req billing.TaxReversalRequest) (billing.TaxReversalResult, error) {
-	m.reverseCalls.Add(1)
 	m.mu.Lock()
 	m.reversals = append(m.reversals, req)
 	m.mu.Unlock()
+	m.reverseCalls.Add(1)
 	return billing.TaxReversalResult{ReversalID: "ext_rev_" + uuid.NewString()[:8]}, nil
 }
 
@@ -1518,6 +1518,9 @@ func TestTax(t *testing.T) {
 		require.NoError(t, err)
 
 		// 1 SOL @ $200/SOL -> $200 USD taxable -> 10% tax = $20 USD -> 0.1 SOL tax -> total 1.1 SOL.
+		// Capture commit count before creating the invoice because TaxCommitWorker
+		// is already running and may commit before Create returns.
+		prevCommits := calc.commitCalls.Load()
 		solInv, err := a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
 			CustomerID: aliceID,
 			Lines:      []billing.LineParams{{PriceID: solPrice.ID}},
@@ -1533,7 +1536,6 @@ func TestTax(t *testing.T) {
 		require.Equal(t, catalog.Decimal("200"), solInv.TaxValuation.Rate)
 
 		// Wait for TaxCommitWorker to commit the SOL invoice in exact sale-time USD ($200 subtotal + $20 tax = $220 total).
-		prevCommits := calc.commitCalls.Load()
 		eventually(t, func() bool {
 			return calc.commitCalls.Load() > prevCommits
 		}, 15*time.Second, 25*time.Millisecond, "SOL invoice must commit in exact sale-time USD")

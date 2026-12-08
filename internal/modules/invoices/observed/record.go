@@ -136,18 +136,44 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 			return result, err
 		}
 		terminal := models.CancelType(models.DerefStr(sub.CancelType)).Terminal()
-		// An undated cancel uses its end.
-		canceled := sub.CanceledAt
-		if canceled == nil {
-			canceled = sub.EndedAt
-		}
-		before := canceled != nil && !result.Payment.OccurredAt.After(*canceled)
+		canceled := incidents.EffectiveCancelAt(sub.Status == "canceled", sub.StartedAt, sub.CanceledAt, sub.EndedAt)
 		// An engine charge after cancellation is its collection's; this
-		// names the provider's.
-		if sub.Status == "canceled" && !before && !bill.Restores && bill.Owner != OwnerEngine && terminal {
-			evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "payment_id": billing.PaymentID(result.Payment.ID).String(), "subscription_id": billing.SubscriptionID(*bill.SubscriptionID).String(),
-				recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(result.Payment.ID), 0, billing.RefundChargedAfterCancel).Map()})
-			action := "Review this confirmed charge after cancellation and refund it if appropriate (refund_charge); billing and access remain canceled."
+		// names the provider's. Only charges within the 180-day refund window
+		// raise an actionable refund review.
+		if sub.Status == "canceled" && canceled != nil && result.Payment.OccurredAt.After(*canceled) && !bill.Restores && bill.Owner != OwnerEngine && terminal &&
+			incidents.WithinRefundWindow(result.Payment.OccurredAt, now) {
+			cancelType := models.DerefStr(sub.CancelType)
+			ev := map[string]any{
+				"customer_id":         billing.CustomerID(result.Payment.CustomerID).String(),
+				"subscription_id":     billing.SubscriptionID(*bill.SubscriptionID).String(),
+				"payment_id":          billing.PaymentID(result.Payment.ID).String(),
+				"invoice_id":          billing.InvoiceID(result.Invoice.ID).String(),
+				"amount":              strconv.FormatInt(result.Payment.Amount, 10),
+				"currency":            result.Payment.Currency,
+				"charged_at":          result.Payment.OccurredAt.UTC().Format(time.RFC3339),
+				"cancel_type":         cancelType,
+				recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(result.Payment.ID), 0, billing.RefundChargedAfterCancel).Map(),
+			}
+			if validCanceled := incidents.ValidCanceledAt(sub.StartedAt, sub.CanceledAt); validCanceled != nil {
+				ev["canceled_at"] = validCanceled.UTC().Format(time.RFC3339)
+			}
+			if sub.EndedAt != nil {
+				ev["ended_at"] = sub.EndedAt.UTC().Format(time.RFC3339)
+			}
+			if sub.RailSubscriptionID != nil && *sub.RailSubscriptionID != "" {
+				ev["rail_subscription_id"] = *sub.RailSubscriptionID
+			}
+			if result.Payment.TransactionID != "" {
+				ev["transaction_id"] = result.Payment.TransactionID
+			}
+			var scheduleActive *bool
+			if sub.DeletionScheduledAt != nil {
+				active := true
+				scheduleActive = &active
+				ev["schedule_active"] = true
+			}
+			evidence, _ := json.Marshal(ev)
+			action := incidents.ChargeAfterCancelAction(result.Payment.Amount, result.Payment.Currency, result.Payment.OccurredAt, canceled, cancelType, scheduleActive)
 			if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: &bill.PSPID, Type: incidents.PullChargeAfterCancel,
 				Subject: "payment:" + result.Payment.ID.String(), Action: action, Evidence: evidence}); err != nil {
 				return result, err

@@ -99,6 +99,12 @@ SELECT count(*) FROM billing.subscription_discounts WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsSubscriptionDiscounts :exec
 DELETE FROM billing.subscription_discounts WHERE merchant_id = $1;
 
+-- name: CountMerchantRowsCustomerDiscounts :one
+SELECT count(*) FROM billing.customer_discounts WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsCustomerDiscounts :exec
+DELETE FROM billing.customer_discounts WHERE merchant_id = $1;
+
 -- name: CountMerchantRowsSubscriptionItems :one
 SELECT count(*) FROM billing.subscription_items WHERE merchant_id = $1;
 
@@ -136,10 +142,10 @@ SELECT count(*) FROM billing.allowance_balances WHERE merchant_id = $1;
 DELETE FROM billing.allowance_balances WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsChargeCheckpoints :one
-SELECT count(*) FROM billing.charge_checkpoints WHERE merchant_id = $1;
+SELECT count(*) FROM billing.allowance_charge_checkpoints WHERE merchant_id = $1;
 
 -- name: PurgeMerchantRowsChargeCheckpoints :exec
-DELETE FROM billing.charge_checkpoints WHERE merchant_id = $1;
+DELETE FROM billing.allowance_charge_checkpoints WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsUsageRatingFailures :one
 SELECT count(*) FROM billing.usage_rating_failures WHERE merchant_id = $1;
@@ -201,16 +207,16 @@ WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR due_alert_amount IS NOT 
     OR delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL);
 
 -- name: CountMerchantRowsCustomerLimits :one
-SELECT count(*) FROM billing.customer_limits WHERE merchant_id = $1;
+SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND limits <> '{}'::jsonb;
 
 -- name: PurgeMerchantRowsCustomerLimits :exec
-DELETE FROM billing.customer_limits WHERE merchant_id = $1;
+UPDATE billing.customers SET limits = '{}'::jsonb WHERE merchant_id = $1 AND limits <> '{}'::jsonb;
 
 -- name: CountMerchantRowsNotifierContacts :one
-SELECT count(*) FROM billing.notifier_contacts WHERE merchant_id = $1;
+SELECT count(*) FROM billing.customer_contacts WHERE merchant_id = $1;
 
 -- name: PurgeMerchantRowsNotifierContacts :exec
-DELETE FROM billing.notifier_contacts WHERE merchant_id = $1;
+DELETE FROM billing.customer_contacts WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsNoticeCircuits :one
 SELECT count(*) FROM billing.notice_circuits WHERE merchant_id = $1;

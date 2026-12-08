@@ -131,3 +131,49 @@ UPDATE billing.incident_items
 SET body = body - 'event' - 'transaction', updated_at = now()
 WHERE incident_id = sqlc.arg(incident_id)::uuid AND key = sqlc.arg(key)::text
   AND (body ? 'event' OR body ? 'transaction');
+
+-- name: ListUnlinkedNoMoneyTransactionOrphans :many
+-- CROSS-MERCHANT: open NMI kept transaction items on open customer.unlinked
+-- orphan.unplaced incidents whose stored transaction has no succeeded
+-- money-moving action (sale, refund or credit), keyset-paged by
+-- (incident_id, key).
+SELECT r.*
+FROM billing.incident_items r
+JOIN billing.incidents f ON f.id = r.incident_id
+WHERE f.type = 'orphan.unplaced' AND f.state = 'open' AND f.merchant_id IS NOT NULL
+  AND left(f.subject, 18) = 'customer.unlinked:'
+  AND r.cleared_at IS NULL
+  AND r.body->>'orphan' = 'transaction'
+  AND r.body->>'rail' = 'nmi'
+  AND jsonb_typeof(r.body->'transaction'->'Actions') = 'array'
+  AND NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements(r.body->'transaction'->'Actions') a
+      WHERE lower(btrim(a->>'ActionType')) IN ('sale', 'refund', 'credit')
+        AND btrim(a->>'Success') = '1'
+  )
+  AND (r.incident_id, r.key) > (sqlc.arg(after_incident_id)::uuid, sqlc.arg(after_key)::text)
+ORDER BY r.incident_id, r.key
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: ListHighTransactionOnlyUnlinkedOrphans :many
+-- CROSS-MERCHANT: open customer.unlinked orphan.unplaced incidents still
+-- above low severity or needing a person while holding only kept transaction
+-- items (no live subscription, price, event, or placement_error), keyset-paged
+-- by id.
+SELECT f.id, f.merchant_id::uuid AS merchant_id
+FROM billing.incidents f
+WHERE f.type = 'orphan.unplaced' AND f.state = 'open' AND f.merchant_id IS NOT NULL
+  AND left(f.subject, 18) = 'customer.unlinked:'
+  AND (f.severity <> 'low' OR f.needs_person)
+  AND EXISTS (
+      SELECT 1 FROM billing.incident_items r
+      WHERE r.incident_id = f.id AND r.cleared_at IS NULL
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.incident_items r
+      WHERE r.incident_id = f.id AND r.cleared_at IS NULL
+        AND (COALESCE(r.body->>'orphan', '') <> 'transaction' OR r.body ? 'placement_error')
+  )
+  AND f.id > sqlc.arg(after_id)::uuid
+ORDER BY f.id
+LIMIT sqlc.arg(row_limit)::int;

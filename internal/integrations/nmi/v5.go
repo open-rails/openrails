@@ -1028,7 +1028,7 @@ func (c *NMIClient) ListRecurringPlans(ctx context.Context) ([]V5Plan, error) {
 			path += "?" + q.Encode()
 		}
 		var page PlanPage
-		if err := c.sendV5Request(ctx, http.MethodGet, path, nil, &page); err != nil {
+		if err := c.sendV5RequestWithTimeout(ctx, http.MethodGet, path, nil, &page, c.v5ListTimeout(ctx)); err != nil {
 			return nil, err
 		}
 		out = append(out, page.Plans...)

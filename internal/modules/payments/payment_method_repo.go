@@ -141,13 +141,14 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 			BillingDetails:     details,
 			CreatedAt:          m.CreatedAt,
 			UpdatedAt:          m.UpdatedAt,
-			CustodianID:        vault,
+			CardVaultID:        vault,
 			Fingerprint:        m.Fingerprint,
 			NetworkTokenID:     m.NetworkTokenID,
 			NetworkTokenStatus: m.NetworkTokenStatus,
 			NetworkTokenPar:    m.NetworkTokenPAR,
 			ChargeVia:          m.ChargeVia, // "" -> 'pan_proxy'
 			SetupRef:           normalize.OptionalString(m.SetupRef),
+			SyncStatus:         string(m.SyncStatus),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("create payment method: the merchant has no such vault: %w", ErrPSPUnavailable)
@@ -155,7 +156,8 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 		if err != nil {
 			return err
 		}
-		m.Custodian, m.CustodianID = held.Custodian, held.CustodianID
+		m.Custodian, m.CustodianID = held.Custodian, held.CardVaultID
+		m.SyncStatus = models.NormalizeSyncStatus(string(m.SyncStatus))
 		// The status the row was stored with: active, or requires_action while
 		// its setup awaits the customer.
 		m.Status = CardStatusActive

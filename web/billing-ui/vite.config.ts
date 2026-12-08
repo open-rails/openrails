@@ -53,6 +53,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "#orck": path.resolve(root, "src"),
+      "#orba": path.resolve(root, "src/admin"),
     },
   },
   build: {

@@ -249,7 +249,7 @@ func queueRunningCharge(ctx context.Context, q *gen.Queries, merchantID, custome
 
 // replayRunningChargeStart answers a repeated start with the charge as it
 // stands, or refuses a changed term. The minimum is a gate, not a term.
-func replayRunningChargeStart(reg currency.Registry, row gen.BillingRunningCharge, in billing.StartUsageSessionParams, parsed parsedRunningChargeStart, now time.Time) (*billing.UsageSession, bool, error) {
+func replayRunningChargeStart(reg currency.Registry, row gen.BillingUsageSession, in billing.StartUsageSessionParams, parsed parsedRunningChargeStart, now time.Time) (*billing.UsageSession, bool, error) {
 	resource := ""
 	if row.Resource != nil {
 		resource = *row.Resource
@@ -435,7 +435,7 @@ func (s *Service) ListRunningCharges(ctx context.Context, params billing.UsageSe
 	}
 	args.MerchantID = merchantID.UUID()
 	now := s.now()
-	var rows []gen.BillingRunningCharge
+	var rows []gen.BillingUsageSession
 	if err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		if !params.Depleted {
 			rows, err = s.db.Gen(ctx).ListRunningCharges(ctx, args)
@@ -470,7 +470,7 @@ func (s *Service) ListRunningCharges(ctx context.Context, params billing.UsageSe
 
 // listDepletedCharges walks active candidates until a full page of matches or
 // the end. A skipped candidate advances only the internal scan cursor.
-func (s *Service) listDepletedCharges(ctx context.Context, page gen.ListRunningChargesParams) ([]gen.BillingRunningCharge, error) {
+func (s *Service) listDepletedCharges(ctx context.Context, page gen.ListRunningChargesParams) ([]gen.BillingUsageSession, error) {
 	const batchSize = 200
 	type account struct {
 		customer uuid.UUID
@@ -480,7 +480,7 @@ func (s *Service) listDepletedCharges(ctx context.Context, page gen.ListRunningC
 	args := gen.ListActiveRunningChargesParams{
 		MerchantID: page.MerchantID, CustomerID: page.CustomerID, AfterID: page.AfterID, RowLimit: batchSize,
 	}
-	rows := make([]gen.BillingRunningCharge, 0, page.RowLimit)
+	rows := make([]gen.BillingUsageSession, 0, page.RowLimit)
 	for len(rows) < int(page.RowLimit) {
 		batch, err := q.ListActiveRunningCharges(ctx, args)
 		if err != nil {
@@ -524,7 +524,7 @@ func (s *Service) listDepletedCharges(ctx context.Context, page gen.ListRunningC
 
 // runningChargeFromRow is the charge as of now: a running one has charged its
 // total through now, a stopped one its total through the stop, posted or not.
-func runningChargeFromRow(reg currency.Registry, row gen.BillingRunningCharge, now time.Time) (*billing.UsageSession, error) {
+func runningChargeFromRow(reg currency.Registry, row gen.BillingUsageSession, now time.Time) (*billing.UsageSession, error) {
 	w := moneyutil.Wire{Reg: reg}
 	out := &billing.UsageSession{
 		ID: billing.UsageSessionID(row.ID), Reference: row.Reference, CustomerID: billing.CustomerID(row.CustomerID),
@@ -556,7 +556,7 @@ type runningChargeLines struct {
 	ratePerHour, overdraft int64
 }
 
-func runningLines(charges []gen.BillingRunningCharge) runningChargeLines {
+func runningLines(charges []gen.BillingUsageSession) runningChargeLines {
 	var lines runningChargeLines
 	for i, c := range charges {
 		lines.ratePerHour = satAdd(lines.ratePerHour, c.RatePerHour)

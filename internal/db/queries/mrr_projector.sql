@@ -15,10 +15,10 @@ FROM (
 ) sub;
 
 -- name: ClaimMRRRecomputeRows :many
--- Claims visible queue rows for up to batch_limit distinct customers using
--- FOR UPDATE SKIP LOCKED so concurrent workers drain disjoint customers without
--- blocking, and returns the exact claimed row IDs so concurrent writers with
--- lower bigserial IDs committing later are never deleted unprojected.
+-- Claims visible queue rows for up to batch_limit distinct customers under
+-- DrainQueue's per-merchant exclusive advisory lock (LockMRRMerchantCheckpoint),
+-- returning the exact claimed row IDs so concurrent writers with lower
+-- bigserial IDs committing later are never deleted unprojected.
 WITH unlocked AS (
     SELECT q.id, q.customer_id
     FROM billing.mrr_recompute_queue q
@@ -43,27 +43,14 @@ DELETE FROM billing.mrr_recompute_queue
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = ANY(sqlc.arg(ids)::bigint[]);
 
--- name: LockMRRMerchantCheckpointShared :exec
-SELECT pg_advisory_xact_lock_shared(
-    hashtextextended('mrr_ckpt:' || sqlc.arg(merchant_id)::text, 0)
-);
-
--- name: LockMRRCustomers :exec
-SELECT pg_advisory_xact_lock(
-    hashtextextended('mrr_proj:' || sqlc.arg(merchant_id)::text || ':' || c.customer_id::text, 0)
-)
-FROM (
-    SELECT DISTINCT customer_id
-    FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS u(customer_id)
-    ORDER BY customer_id
-) c;
-
 -- name: LockMRRMerchantCheckpoint :exec
 SELECT pg_advisory_xact_lock(
     hashtextextended('mrr_ckpt:' || sqlc.arg(merchant_id)::text, 0)
 );
 
 -- name: ListCustomerMRRLogs :many
+-- A subscription on a test PSP of a merchant that has a live one projects
+-- nothing (internal/shared/livemoney).
 SELECT r.merchant_id, r.id, r.subscription_id, r.subscription_item_id, r.customer_id, r.kind,
        r.occurred_at, r.change_id, r.currency, r.product_id, r.price_id,
        r.mrr_before, r.mrr, r.cause, r.imported, r.returned,
@@ -71,7 +58,23 @@ SELECT r.merchant_id, r.id, r.subscription_id, r.subscription_item_id, r.custome
 FROM billing.mrr_log r
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
   AND r.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.subscriptions s
+      JOIN billing.psps t ON t.merchant_id = s.merchant_id AND t.id = s.psp_id AND NOT t.live
+      WHERE s.merchant_id = r.merchant_id AND s.id = r.subscription_id
+        AND EXISTS (SELECT 1 FROM billing.psps l WHERE l.merchant_id = s.merchant_id AND l.live))
 ORDER BY r.customer_id, r.occurred_at, r.id;
+
+-- name: EnqueueTestPSPMRRRecompute :exec
+-- A merchant's first live PSP, registered in this transaction, takes its
+-- test PSPs' subscriptions out of MRR: their customers project again.
+INSERT INTO billing.mrr_recompute_queue (merchant_id, customer_id)
+SELECT DISTINCT s.merchant_id, s.customer_id
+FROM billing.subscriptions s
+JOIN billing.psps t ON t.merchant_id = s.merchant_id AND t.id = s.psp_id AND NOT t.live
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND EXISTS (SELECT 1 FROM billing.psps n WHERE n.merchant_id = s.merchant_id AND n.id = sqlc.arg(psp_id)::uuid AND n.live AND n.created_at = now())
+  AND NOT EXISTS (SELECT 1 FROM billing.psps o WHERE o.merchant_id = s.merchant_id AND o.id <> sqlc.arg(psp_id)::uuid AND o.live);
 
 -- name: ListCustomerMRRSubPSPs :many
 SELECT s.id, s.psp_id
@@ -79,40 +82,9 @@ FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.id = ANY(sqlc.arg(subscription_ids)::uuid[]);
 
--- name: ListMRRProductGroups :many
-SELECT p.id, COALESCE('tier_group:' || p.tier_group, 'prod_' || p.id::text)::text AS product_group
-FROM billing.products p
-WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND p.id = ANY(sqlc.arg(product_ids)::uuid[]);
-
--- name: ListMRRPricePlans :many
-SELECT p.id, (split_part(r.public_id, ':', 1) || ':' || split_part(r.public_id, ':', 2))::text AS plan_key
-FROM billing.prices p
-CROSS JOIN LATERAL (
-    SELECT o.public_id
-    FROM billing.prices o
-    WHERE o.merchant_id = p.merchant_id
-      AND o.product_id = p.product_id
-      AND (
-          o.id = p.id
-          OR (
-              p.provider_owned
-              AND o.currency = p.currency
-              AND o.amount = p.amount
-              AND o.billing_interval_hours IS NOT DISTINCT FROM p.billing_interval_hours
-              AND o.billing_interval_months IS NOT DISTINCT FROM p.billing_interval_months
-              AND o.quantity IS NOT DISTINCT FROM p.quantity
-          )
-      )
-    ORDER BY o.provider_owned, o.key, o.revision
-    LIMIT 1
-) r
-WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND p.id = ANY(sqlc.arg(price_ids)::uuid[]);
-
 -- name: ListPersistedMRRMovementsByCustomers :many
 SELECT merchant_id, id, customer_id, currency, occurred_at, delta, mrr_before, mrr_after,
-       logo_delta, customer_logo_delta, cohort_at, run_started_at, cause, kind, voluntary, scheduled
+       logo_delta, customer_logo_delta, cohort_at, cause, kind, voluntary, scheduled
 FROM billing.mrr_movements
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
@@ -120,18 +92,13 @@ ORDER BY customer_id, occurred_at, id, currency;
 
 -- name: ListPersistedMRRMovementLinesByCustomers :many
 SELECT merchant_id, id, movement_id, subscription_id, subscription_item_id, customer_id,
-       psp_id, currency, product_id, product_group, price_id, plan_key, occurred_at,
-       mrr_before, mrr_after, delta, subscriber_delta, sub_run_started_at,
+       psp_id, currency, product_id, price_id, occurred_at,
+       mrr_before, mrr_after, delta, subscriber_delta,
        cause, imported, returned, scheduled
 FROM billing.mrr_movement_lines
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
 ORDER BY customer_id, occurred_at, id, subscription_item_id;
-
--- name: DeletePersistedMRRItemIntervalsByCustomers :exec
-DELETE FROM billing.mrr_item_intervals
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]);
 
 -- name: DeletePersistedMRRMovementsByCustomers :exec
 DELETE FROM billing.mrr_movements
@@ -148,56 +115,37 @@ DELETE FROM billing.mrr_cancel_episodes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]);
 
--- name: DeletePersistedMRRRiskCasesByCustomers :exec
-DELETE FROM billing.mrr_risk_cases
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]);
-
--- name: InsertMRRItemIntervals :exec
-INSERT INTO billing.mrr_item_intervals (
-    merchant_id, subscription_id, subscription_item_id, customer_id,
-    valid_from, valid_to, currency, product_id, price_id, mrr, risk_reason
-)
-SELECT sqlc.arg(merchant_id)::uuid, r.subscription_id, r.subscription_item_id, r.customer_id,
-       r.valid_from, COALESCE(r.valid_to, 'infinity'::timestamptz),
-       r.currency, r.product_id, r.price_id, r.mrr, r.risk_reason
-FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(
-    subscription_id uuid, subscription_item_id uuid, customer_id uuid,
-    valid_from timestamptz, valid_to timestamptz,
-    currency text, product_id uuid, price_id uuid, mrr bigint, risk_reason text
-);
-
 -- name: InsertMRRMovements :exec
 INSERT INTO billing.mrr_movements (
     merchant_id, id, customer_id, currency, occurred_at, delta, mrr_before, mrr_after,
-    logo_delta, customer_logo_delta, cohort_at, run_started_at, cause, kind, voluntary, scheduled
+    logo_delta, customer_logo_delta, cohort_at, cause, kind, voluntary, scheduled
 )
 SELECT sqlc.arg(merchant_id)::uuid, r.id, r.customer_id, r.currency, r.occurred_at, r.delta,
        r.mrr_before, r.mrr_after, r.logo_delta, r.customer_logo_delta, r.cohort_at,
-       r.run_started_at, r.cause, r.kind, r.voluntary, r.scheduled
+       r.cause, r.kind, r.voluntary, r.scheduled
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(
     id uuid, customer_id uuid, currency text, occurred_at timestamptz, delta bigint,
     mrr_before bigint, mrr_after bigint, logo_delta integer, customer_logo_delta integer,
-    cohort_at timestamptz, run_started_at timestamptz, cause text, kind text,
+    cohort_at timestamptz, cause text, kind text,
     voluntary boolean, scheduled boolean
 );
 
 -- name: InsertMRRMovementLines :exec
 INSERT INTO billing.mrr_movement_lines (
     merchant_id, id, movement_id, subscription_id, subscription_item_id, customer_id,
-    psp_id, currency, product_id, product_group, price_id, plan_key, occurred_at,
-    mrr_before, mrr_after, delta, subscriber_delta, sub_run_started_at,
+    psp_id, currency, product_id, price_id, occurred_at,
+    mrr_before, mrr_after, delta, subscriber_delta,
     cause, imported, returned, scheduled
 )
 SELECT sqlc.arg(merchant_id)::uuid, r.id, r.movement_id, r.subscription_id, r.subscription_item_id,
-       r.customer_id, r.psp_id, r.currency, r.product_id, r.product_group, r.price_id, r.plan_key,
-       r.occurred_at, r.mrr_before, r.mrr_after, r.delta, r.subscriber_delta, r.sub_run_started_at,
+       r.customer_id, r.psp_id, r.currency, r.product_id, r.price_id,
+       r.occurred_at, r.mrr_before, r.mrr_after, r.delta, r.subscriber_delta,
        r.cause, r.imported, r.returned, r.scheduled
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(
     id uuid, movement_id uuid, subscription_id uuid, subscription_item_id uuid, customer_id uuid,
-    psp_id uuid, currency text, product_id uuid, product_group text, price_id uuid, plan_key text,
+    psp_id uuid, currency text, product_id uuid, price_id uuid,
     occurred_at timestamptz, mrr_before bigint, mrr_after bigint, delta bigint,
-    subscriber_delta integer, sub_run_started_at timestamptz,
+    subscriber_delta integer,
     cause text, imported boolean, returned boolean, scheduled boolean
 );
 
@@ -214,41 +162,22 @@ FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(
     reversed_at timestamptz, has_items boolean
 );
 
--- name: InsertMRRRiskCases :exec
-INSERT INTO billing.mrr_risk_cases (
-    merchant_id, subscription_id, customer_id, currency, case_no,
-    opened_at, entry_reason, closed_at, outcome, mrr_at_exit, voluntary, product_id
-)
-SELECT sqlc.arg(merchant_id)::uuid, r.subscription_id, r.customer_id, r.currency, r.case_no,
-       r.opened_at, r.entry_reason, r.closed_at, r.outcome, r.mrr_at_exit, r.voluntary, r.product_id
-FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(
-    subscription_id uuid, customer_id uuid, currency text, case_no integer,
-    opened_at timestamptz, entry_reason text, closed_at timestamptz,
-    outcome text, mrr_at_exit bigint, voluntary boolean, product_id uuid
-);
-
 -- name: ApplyMRRRollupHourlyDeltas :exec
 INSERT INTO billing.mrr_rollup_hourly (
     merchant_id, currency, product_id, psp_id, bucket_at,
     mrr_delta, logo_delta, customer_logo_delta,
     new_mrr, expansion_mrr, contraction_mrr, churn_mrr, reactivation_mrr, correction_mrr,
-    new_logos, reactivation_logos, churn_logos, correction_logos,
-    voluntary_churn_logos, involuntary_churn_logos, chargeback_churn_logos, unknown_churn_logos,
-    scheduled_churn_mrr
+    new_logos, reactivation_logos, churn_logos, correction_logos
 )
 SELECT sqlc.arg(merchant_id)::uuid, r.currency, r.product_id, r.psp_id, r.bucket_at,
        r.mrr_delta, r.logo_delta, r.customer_logo_delta,
        r.new_mrr, r.expansion_mrr, r.contraction_mrr, r.churn_mrr, r.reactivation_mrr, r.correction_mrr,
-       r.new_logos, r.reactivation_logos, r.churn_logos, r.correction_logos,
-       r.voluntary_churn_logos, r.involuntary_churn_logos, r.chargeback_churn_logos, r.unknown_churn_logos,
-       r.scheduled_churn_mrr
+       r.new_logos, r.reactivation_logos, r.churn_logos, r.correction_logos
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(
     currency text, product_id uuid, psp_id uuid, bucket_at timestamptz,
     mrr_delta bigint, logo_delta bigint, customer_logo_delta bigint,
     new_mrr bigint, expansion_mrr bigint, contraction_mrr bigint, churn_mrr bigint, reactivation_mrr bigint, correction_mrr bigint,
-    new_logos bigint, reactivation_logos bigint, churn_logos bigint, correction_logos bigint,
-    voluntary_churn_logos bigint, involuntary_churn_logos bigint, chargeback_churn_logos bigint, unknown_churn_logos bigint,
-    scheduled_churn_mrr bigint
+    new_logos bigint, reactivation_logos bigint, churn_logos bigint, correction_logos bigint
 )
 ON CONFLICT (merchant_id, currency, product_id, psp_id, bucket_at) DO UPDATE SET
     mrr_delta               = billing.mrr_rollup_hourly.mrr_delta               + EXCLUDED.mrr_delta,
@@ -263,12 +192,7 @@ ON CONFLICT (merchant_id, currency, product_id, psp_id, bucket_at) DO UPDATE SET
     new_logos               = billing.mrr_rollup_hourly.new_logos               + EXCLUDED.new_logos,
     reactivation_logos      = billing.mrr_rollup_hourly.reactivation_logos      + EXCLUDED.reactivation_logos,
     churn_logos             = billing.mrr_rollup_hourly.churn_logos             + EXCLUDED.churn_logos,
-    correction_logos        = billing.mrr_rollup_hourly.correction_logos        + EXCLUDED.correction_logos,
-    voluntary_churn_logos   = billing.mrr_rollup_hourly.voluntary_churn_logos   + EXCLUDED.voluntary_churn_logos,
-    involuntary_churn_logos = billing.mrr_rollup_hourly.involuntary_churn_logos + EXCLUDED.involuntary_churn_logos,
-    chargeback_churn_logos  = billing.mrr_rollup_hourly.chargeback_churn_logos  + EXCLUDED.chargeback_churn_logos,
-    unknown_churn_logos     = billing.mrr_rollup_hourly.unknown_churn_logos     + EXCLUDED.unknown_churn_logos,
-    scheduled_churn_mrr     = billing.mrr_rollup_hourly.scheduled_churn_mrr     + EXCLUDED.scheduled_churn_mrr;
+    correction_logos        = billing.mrr_rollup_hourly.correction_logos        + EXCLUDED.correction_logos;
 
 -- name: PruneZeroMRRRollupHourly :exec
 DELETE FROM billing.mrr_rollup_hourly h
@@ -290,12 +214,7 @@ WHERE h.merchant_id = sqlc.arg(merchant_id)::uuid
   AND h.new_logos = 0
   AND h.reactivation_logos = 0
   AND h.churn_logos = 0
-  AND h.correction_logos = 0
-  AND h.voluntary_churn_logos = 0
-  AND h.involuntary_churn_logos = 0
-  AND h.chargeback_churn_logos = 0
-  AND h.unknown_churn_logos = 0
-  AND h.scheduled_churn_mrr = 0;
+  AND h.correction_logos = 0;
 
 -- name: ApplyMRRCohortMonthlyDeltas :exec
 INSERT INTO billing.mrr_cohort_monthly (
@@ -366,7 +285,7 @@ WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid
   AND m.churned_unknown = 0;
 
 -- name: GetMRRCheckpointWatermark :one
-SELECT merchant_id, dirty_from, checkpoint_through, projected_through_id,
+SELECT merchant_id, dirty_from, projected_through_id,
        max_log_occurred_at, backfill_cursor, backfilled_at, updated_at
 FROM billing.mrr_checkpoint_watermark
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
@@ -467,10 +386,6 @@ ON CONFLICT (merchant_id, currency, product_id, psp_id, day_utc) DO UPDATE SET
 -- name: ClearMRRCheckpointDirty :exec
 UPDATE billing.mrr_checkpoint_watermark
 SET dirty_from = NULL,
-    checkpoint_through = GREATEST(
-        checkpoint_through,
-        (SELECT max(day_utc) FROM billing.mrr_checkpoint_daily WHERE merchant_id = sqlc.arg(merchant_id)::uuid)
-    ),
     updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
 
@@ -481,11 +396,6 @@ FROM (
     FROM billing.mrr_log l
     WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
       AND l.customer_id > sqlc.arg(after_customer_id)::uuid
-    UNION
-    SELECT DISTINCT i.customer_id
-    FROM billing.mrr_item_intervals i
-    WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND i.customer_id > sqlc.arg(after_customer_id)::uuid
     UNION
     SELECT DISTINCT m.customer_id
     FROM billing.mrr_movements m
@@ -501,11 +411,6 @@ FROM (
     FROM billing.mrr_cancel_episodes ep
     WHERE ep.merchant_id = sqlc.arg(merchant_id)::uuid
       AND ep.customer_id > sqlc.arg(after_customer_id)::uuid
-    UNION
-    SELECT DISTINCT rc.customer_id
-    FROM billing.mrr_risk_cases rc
-    WHERE rc.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND rc.customer_id > sqlc.arg(after_customer_id)::uuid
 ) u
 ORDER BY customer_id ASC
 LIMIT sqlc.arg(chunk_limit)::integer;
@@ -513,11 +418,15 @@ LIMIT sqlc.arg(chunk_limit)::integer;
 -- name: ListUnbackfilledMRRMerchants :many
 -- CROSS-MERCHANT: merchants that have mrr_log rows but have not yet finished
 -- initial Layer-2/Layer-3 backfill.
-SELECT l.merchant_id
-FROM (SELECT DISTINCT merchant_id FROM billing.mrr_log) l
-LEFT JOIN billing.mrr_checkpoint_watermark w ON w.merchant_id = l.merchant_id
+SELECT m.id AS merchant_id
+FROM billing.merchants m
+LEFT JOIN billing.mrr_checkpoint_watermark w ON w.merchant_id = m.id
 WHERE w.backfilled_at IS NULL
-ORDER BY l.merchant_id ASC
+  AND EXISTS (
+      SELECT 1 FROM billing.mrr_log l
+      WHERE l.merchant_id = m.id
+  )
+ORDER BY m.id ASC
 LIMIT sqlc.arg(max_merchants)::integer;
 
 -- name: ListMRRWorkMerchants :many

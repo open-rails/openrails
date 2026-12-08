@@ -49,7 +49,7 @@ func (s *Service) join(ctx context.Context, id billing.MerchantID, set merchantd
 	// write never waits on the pool for the book id.
 	booktag.Ensure(id.UUID(), s.database.GenDirectory()).Tag(ctx)
 	var pspRows []gen.BillingPsp
-	var custodianRows []gen.BillingCustodian
+	var custodianRows []gen.BillingCardVault
 	if err := s.database.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
 		q := s.database.Gen(ctx)
 		var err error

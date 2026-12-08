@@ -81,6 +81,10 @@ func (f *fakeTaxProviderSource) PutTaxProvider(_ context.Context, _ billing.Merc
 	return next, nil
 }
 
+func (f *fakeTaxProviderSource) PutShippingProvider(context.Context, billing.MerchantID, string, merchantdocs.ShippingProvider, int64) (merchantdocs.Doc[merchantdocs.ShippingProvider], error) {
+	return merchantdocs.Doc[merchantdocs.ShippingProvider]{}, nil
+}
+
 func (f *fakeTaxProviderSource) Delete(context.Context, billing.MerchantID) error { return nil }
 
 func TestDocumentNamesIncludesTaxProviders(t *testing.T) {

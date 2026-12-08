@@ -289,7 +289,7 @@ func (s *Store) RetainRecurringDecline(ctx context.Context, in gen.BillingAction
 	}
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
-	n, err := s.db.Gen(ctx).RetainProviderIntentRebillDecline(ctx, gen.RetainProviderIntentRebillDeclineParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, Payload: in.Payload, ClaimToken: token, Decline: raw})
+	n, err := s.db.Gen(ctx).RetainActionRebillDecline(ctx, gen.RetainActionRebillDeclineParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, Payload: in.Payload, ClaimToken: token, Decline: raw})
 	if err != nil {
 		return err
 	}

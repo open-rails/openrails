@@ -15,14 +15,14 @@ INSERT INTO billing.credit_notes (
     sequence_number, number, currency,
     subtotal, tax_amount, tax_inclusive_amount, total,
     refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount,
-    refund_payment_id, refund_action_id, wallet_grant_id,
+    refund_payment_id, refund_action_id, credit_grant_id,
     reason, memo, idempotency_key, request_digest, issued_at, created_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(invoice_number)::bigint, sqlc.arg(customer_id)::uuid,
     sqlc.arg(sequence_number)::bigint, sqlc.arg(number)::text, sqlc.arg(currency)::text,
     sqlc.arg(subtotal)::bigint, sqlc.arg(tax_amount)::bigint, sqlc.arg(tax_inclusive_amount)::bigint, sqlc.arg(total)::bigint,
     sqlc.arg(refund_amount)::bigint, sqlc.arg(credit_amount)::bigint, sqlc.arg(applied_to_invoice_amount)::bigint, sqlc.arg(out_of_band_amount)::bigint,
-    sqlc.narg(refund_payment_id)::uuid, sqlc.narg(refund_action_id)::uuid, sqlc.narg(wallet_grant_id)::uuid,
+    sqlc.narg(refund_payment_id)::uuid, sqlc.narg(refund_action_id)::uuid, sqlc.narg(credit_grant_id)::uuid,
     sqlc.arg(reason)::text, sqlc.narg(memo)::text, sqlc.arg(idempotency_key)::text, sqlc.arg(request_digest)::bytea,
     sqlc.arg(issued_at)::timestamptz, sqlc.arg(now)::timestamptz
 )

@@ -201,3 +201,33 @@ allowances:
 		require.Error(t, err, bad)
 	}
 }
+
+func TestNamedMeterRollingAndRateCappedAtSevenDays(t *testing.T) {
+	// 7 days (1 week) rolling and rate on a named meter are accepted; fixed up
+	// to 366 days and rated-spend rolling/rate > 7 days remain accepted.
+	_, err := ParseApplicationYAML([]byte(`schema_version: 1
+meters:
+  api-calls: {event_type: call, aggregation: count}
+allowances:
+  roll-7d: {meter: api-calls, amount: "100", usage_period: {interval: "7 days", kind: rolling}}
+  rate-1w: {meter: api-calls, amount: "100", usage_period: {interval: "1 week", kind: rate}}
+  roll-iso-7d: {meter: api-calls, amount: "100", usage_period: {interval: "P7D", kind: rolling}}
+  fixed-366d: {meter: api-calls, amount: "1000", usage_period: {interval: "366 days", kind: fixed}}
+  spend-roll-30d: {meter: rated-spend, amount: "500 USD", usage_period: {interval: "30 days", kind: rolling}}
+  spend-rate-30d: {meter: rated-spend, amount: "500 USD", usage_period: {interval: "30 days", kind: rate}}
+`))
+	require.NoError(t, err)
+
+	// Named-meter rolling and rate intervals past 7 days are refused.
+	for _, bad := range []string{
+		`allowances: {a: {meter: api-calls, amount: "100", usage_period: {interval: "8 days", kind: rolling}}}`,
+		`allowances: {a: {meter: api-calls, amount: "100", usage_period: {interval: "8 days", kind: rate}}}`,
+		`allowances: {a: {meter: api-calls, amount: "100", usage_period: {interval: "2 weeks", kind: rolling}}}`,
+		`allowances: {a: {meter: api-calls, amount: "100", usage_period: {interval: "P8D", kind: rate}}}`,
+		`allowances: {a: {meter: api-calls, amount: "100", usage_period: {interval: "169 hours", kind: rolling}}}`,
+	} {
+		_, err := ParseApplicationYAML([]byte("schema_version: 1\nmeters:\n  api-calls: {event_type: call, aggregation: count}\n" + bad + "\n"))
+		require.Error(t, err, bad)
+		require.ErrorContains(t, err, "at most 7 days", bad)
+	}
+}

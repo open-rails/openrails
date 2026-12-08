@@ -582,7 +582,7 @@ func mixedDisputeAroundRefund(t *testing.T) {
 	require.Len(t, read.Refunds, 3, "the chargeback, the refund and the won dispute are recorded")
 	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 	var withdrawals int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "wallet_transactions"}.Sanitize()+
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "credit_transactions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND type = 'refund' AND payment_id = $2", a.alpha.MerchantID().UUID(), refund.ID.UUID()).Scan(&withdrawals))
 	require.Zero(t, withdrawals, "the refund took none of the credit")
 	grantID := paymentGrant(t, a.alpha, m.customer, payment)

@@ -201,6 +201,9 @@ export function PaymentMethodsPanel({
                   ) : method.health?.active === false ? (
                     <BillingStatusBadge status="needs_attention" />
                   ) : null}
+                  {method.sync_status && method.sync_status !== "verified" ? (
+                    <BillingStatusBadge status={method.sync_status} />
+                  ) : null}
                   {method.default ? (
                     <BillingStatusBadge status="default" />
                   ) : null}

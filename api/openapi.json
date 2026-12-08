@@ -5066,7 +5066,7 @@
           "catalog"
         ],
         "operationId": "CreateDiscount",
-        "description": "CreateDiscount creates a reusable percentage or fixed-amount discount with immutable financial terms.",
+        "description": "CreateDiscount creates a reusable percentage, fixed-amount, or free-shipping discount with immutable financial terms.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -5678,6 +5678,433 @@
         ]
       }
     },
+    "/v1/customers/{customer_id}/discounts": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "CreateCustomerDiscount",
+        "description": "CreateCustomerDiscount attaches an active discount (or claims an offer code) onto a customer for automatic application on their next eligible checkout.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCustomerDiscountParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerDiscount"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerDiscount"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "discount_exhausted",
+          "discount_expired",
+          "discount_invalid",
+          "discount_not_applicable",
+          "invalid_customer_id",
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ListCustomerDiscounts",
+        "description": "ListCustomerDiscounts lists a customer's attached discounts, newest first.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "expired",
+                "redeemed",
+                "revoked"
+              ]
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CustomerDiscount"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_customer_id",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/customers/{customer_id}/discounts/{attachment_id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "RevokeCustomerDiscount",
+        "description": "RevokeCustomerDiscount revokes an active customer-attached discount.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "attachment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "discount_exhausted",
+          "discount_expired",
+          "discount_invalid",
+          "discount_not_applicable",
+          "invalid_customer_id",
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found",
+          "service_credential_customer_scope_denied",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/me/discounts/claim": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimDiscountParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerDiscount"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerDiscount"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "discount_exhausted",
+          "discount_expired",
+          "discount_invalid",
+          "discount_not_applicable",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      }
+    },
+    "/v1/me/discounts": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "expired",
+                "redeemed",
+                "revoked"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CustomerDiscount"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      }
+    },
     "/v1/tax-providers": {
       "get": {
         "tags": [
@@ -5793,6 +6220,152 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TaxProviderConfig"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-mounted-when": "merchant_config_edits",
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_conflict",
+          "revision_mismatch",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/shipping-providers": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListShippingProviders",
+        "description": "ListShippingProviders lists the merchant's Vault-backed external shipping provider configurations without secret values.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ShippingProviderConfig"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/shipping-providers/{key}": {
+      "put": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "SetShippingProvider",
+        "description": "SetShippingProvider creates or updates one merchant external shipping provider in Vault at its explicit CAS revision. Credentials are write-only and never returned.",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetShippingProviderParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShippingProviderConfig"
                 }
               }
             }
@@ -17117,7 +17690,7 @@
           "merchant_config"
         ],
         "operationId": "UpdatePSP",
-        "description": "UpdatePSP changes a PSP's settings, updates a Solana PSP's treasury wallet address, rotates its credentials (checked with the provider first), or archives/restores it. It needs merchant configuration held in Vault.",
+        "description": "UpdatePSP changes a PSP's settings, updates a Solana PSP's treasury wallet address, rotates its credentials (checked with the provider first), clears stored credentials without archiving it, or archives/restores it. It needs merchant configuration held in Vault.",
         "parameters": [
           {
             "name": "id",
@@ -17680,6 +18253,7 @@
                 "price",
                 "product",
                 "psp",
+                "shipping_provider",
                 "shipping_rate",
                 "tax_provider"
               ]
@@ -24231,6 +24805,14 @@
           "refusal"
         ]
       },
+      "ClaimDiscountParams": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        }
+      },
       "ConfirmParams": {
         "type": "object",
         "properties": {
@@ -24493,6 +25075,21 @@
           }
         }
       },
+      "CreateCustomerDiscountParams": {
+        "type": "object",
+        "properties": {
+          "discount_id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "CreateCustomerParams": {
         "type": "object",
         "properties": {
@@ -24557,6 +25154,7 @@
             "type": "string",
             "enum": [
               "fixed",
+              "free_shipping",
               "percent"
             ]
           },
@@ -25626,7 +26224,7 @@
               }
             ]
           },
-          "wallet_grant_id": {
+          "credit_grant_id": {
             "oneOf": [
               {
                 "type": "string"
@@ -25692,7 +26290,7 @@
           "refund_payment_id",
           "refund_action_id",
           "refund_status",
-          "wallet_grant_id",
+          "credit_grant_id",
           "reason",
           "memo",
           "lines",
@@ -26464,6 +27062,144 @@
           "name",
           "username",
           "synced_at"
+        ]
+      },
+      "CustomerDiscount": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "discount_id": {
+            "type": "string"
+          },
+          "discount_code_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "discount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Discount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "expired",
+              "redeemed",
+              "revoked"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "claim_link",
+              "staff"
+            ]
+          },
+          "claimed_via": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checkout_session_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "invoice_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "redeemed_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revoked_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "discount_id",
+          "discount_code_id",
+          "discount",
+          "status",
+          "source",
+          "claimed_via",
+          "expires_at",
+          "checkout_session_id",
+          "invoice_id",
+          "redeemed_at",
+          "revoked_at",
+          "created_at",
+          "updated_at"
         ]
       },
       "CustomerEntitlement": {
@@ -27667,6 +28403,7 @@
             "type": "string",
             "enum": [
               "fixed",
+              "free_shipping",
               "percent"
             ]
           },
@@ -27959,6 +28696,7 @@
             "type": "string",
             "enum": [
               "fixed",
+              "free_shipping",
               "percent"
             ]
           },
@@ -31042,6 +31780,7 @@
               "price",
               "product",
               "psp",
+              "shipping_provider",
               "shipping_rate",
               "tax_provider"
             ]
@@ -33160,6 +33899,7 @@
             "enum": [
               "catching_up",
               "credentials_refused",
+              "no_recent_updates",
               "not_configured",
               "unreachable",
               "webhooks_silent"
@@ -33714,6 +34454,7 @@
             "enum": [
               "catching_up",
               "credentials_refused",
+              "no_recent_updates",
               "not_configured",
               "unreachable",
               "webhooks_silent"
@@ -34807,6 +35548,14 @@
               "requires_action"
             ]
           },
+          "sync_status": {
+            "type": "string",
+            "enum": [
+              "unconfirmed",
+              "unverified",
+              "verified"
+            ]
+          },
           "next_action": {
             "oneOf": [
               {
@@ -34893,6 +35642,7 @@
           "rail",
           "psp_id",
           "status",
+          "sync_status",
           "next_action",
           "replaced_by",
           "card",
@@ -38612,6 +39362,47 @@
           }
         }
       },
+      "SetShippingProviderParams": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "easypost"
+            ]
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "devnet",
+              "live",
+              "mainnet",
+              "sandbox",
+              "test",
+              "testnet"
+            ]
+          },
+          "settings": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "credentials": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "archived": {
+            "type": "boolean"
+          }
+        }
+      },
       "SetSubscriptionPaymentMethodParams": {
         "type": "object",
         "properties": {
@@ -38829,6 +39620,74 @@
           "line1",
           "city",
           "country"
+        ]
+      },
+      "ShippingProviderConfig": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "easypost"
+            ]
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "devnet",
+              "live",
+              "mainnet",
+              "sandbox",
+              "test",
+              "testnet"
+            ]
+          },
+          "settings": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credentials": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/PSPCredential"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "environment",
+          "settings",
+          "credentials",
+          "active",
+          "archived",
+          "revision"
         ]
       },
       "ShippingQuotedOption": {
@@ -41599,6 +42458,12 @@
                 "type": "null"
               }
             ]
+          },
+          "clear_credentials": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "card_vault": {
             "type": "string"

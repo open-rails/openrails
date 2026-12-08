@@ -74,3 +74,15 @@ func TestManifestScopesTaxProviderTypoToTaxProviderDocument(t *testing.T) {
 	require.NotContains(t, refused, "merchant")
 	require.Contains(t, refused["tax_providers/primary"], "endpoint_url")
 }
+
+func TestManifestScopesShippingProviderTypoToShippingProviderDocument(t *testing.T) {
+	refused := RefusedDocuments([]configdocument.Ignored{
+		{
+			Path:  "shipping_providers.primary.carrierfilter",
+			Meant: "carrier_filter",
+		},
+	})
+	require.Contains(t, refused, "shipping_providers/primary")
+	require.NotContains(t, refused, "merchant")
+	require.Contains(t, refused["shipping_providers/primary"], "carrier_filter")
+}

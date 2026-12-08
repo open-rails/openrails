@@ -94,28 +94,48 @@ func (p *pending) Settle(ctx context.Context, tx pgx.Tx) error {
 	return write(ctx, gen.New(tx), events)
 }
 
-// write locks every stream the facts touch, in merchant order, numbers the
-// facts in the order they were appended and, holding the locks, queues each
-// told merchant's event notice.
+// write locks every stream the facts touch, in merchant order, numbers each
+// merchant's staged facts in a single batched write preserving append order
+// and, holding the locks, queues each told merchant's event notice.
 func write(ctx context.Context, q *gen.Queries, events []Event) error {
+	if len(events) == 0 {
+		return nil
+	}
 	merchants := make([]uuid.UUID, 0, len(events))
+	byMerchant := make(map[uuid.UUID][]Event)
+	seenByMerchant := make(map[uuid.UUID]map[string]bool)
 	hostMerchants := map[uuid.UUID]bool{}
 	told := map[uuid.UUID]bool{}
 	for _, e := range events {
-		merchants = append(merchants, e.MerchantID)
+		seen := seenByMerchant[e.MerchantID]
+		if seen == nil {
+			seen = make(map[string]bool)
+			seenByMerchant[e.MerchantID] = seen
+			merchants = append(merchants, e.MerchantID)
+		}
+		if seen[e.ID] {
+			continue
+		}
+		seen[e.ID] = true
+		byMerchant[e.MerchantID] = append(byMerchant[e.MerchantID], e)
 		if e.Source == "host" {
 			hostMerchants[e.MerchantID] = true
 		}
 		told[e.MerchantID] = told[e.MerchantID] || e.notice
 	}
 	slices.SortFunc(merchants, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
-	merchants = slices.Compact(merchants)
 	for _, m := range merchants {
-		if err := q.EnsureEventLogStream(ctx, m); err != nil {
-			return fmt.Errorf("event log: stream of %s: %w", m, err)
-		}
-		if err := q.LockEventLogStream(ctx, m); err != nil {
+		locked, err := q.TryLockEventLogStream(ctx, m)
+		if err != nil {
 			return fmt.Errorf("event log: lock stream of %s: %w", m, err)
+		}
+		if locked == 0 {
+			if err := q.EnsureEventLogStream(ctx, m); err != nil {
+				return fmt.Errorf("event log: stream of %s: %w", m, err)
+			}
+			if err := q.LockEventLogStream(ctx, m); err != nil {
+				return fmt.Errorf("event log: lock stream of %s: %w", m, err)
+			}
 		}
 		if hostMerchants[m] {
 			if err := q.Notify(ctx, gen.NotifyParams{Channel: db.SchemaOf(q) + NotifyChannelSuffix, Payload: "openrails " + m.String()}); err != nil {
@@ -123,12 +143,38 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 			}
 		}
 	}
-	for _, e := range events {
-		if err := q.AppendEventLogEvent(ctx, gen.AppendEventLogEventParams{
-			MerchantID: e.MerchantID, ID: e.ID, Source: e.Source, EventType: e.Type, Version: 1,
-			OccurredAt: e.OccurredAt, SubjectType: e.SubjectType, SubjectID: e.SubjectID, Data: e.Data,
+	for _, m := range merchants {
+		batch := byMerchant[m]
+		ids := make([]string, len(batch))
+		sources := make([]string, len(batch))
+		eventTypes := make([]string, len(batch))
+		versions := make([]int32, len(batch))
+		occurredAts := make([]time.Time, len(batch))
+		subjectTypes := make([]string, len(batch))
+		subjectIDs := make([]string, len(batch))
+		datas := make([][]byte, len(batch))
+		for i, e := range batch {
+			ids[i] = e.ID
+			sources[i] = e.Source
+			eventTypes[i] = e.Type
+			versions[i] = 1
+			occurredAts[i] = e.OccurredAt
+			subjectTypes[i] = e.SubjectType
+			subjectIDs[i] = e.SubjectID
+			datas[i] = e.Data
+		}
+		if err := q.AppendEventLogEvents(ctx, gen.AppendEventLogEventsParams{
+			MerchantID:   m,
+			Ids:          ids,
+			Sources:      sources,
+			EventTypes:   eventTypes,
+			Versions:     versions,
+			OccurredAts:  occurredAts,
+			SubjectTypes: subjectTypes,
+			SubjectIds:   subjectIDs,
+			Datas:        datas,
 		}); err != nil {
-			return fmt.Errorf("event log: append %s: %w", e.ID, err)
+			return fmt.Errorf("event log: append %d events for %s: %w", len(batch), m, err)
 		}
 	}
 	for _, m := range merchants {

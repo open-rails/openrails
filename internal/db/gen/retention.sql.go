@@ -32,13 +32,13 @@ const deleteAbandonedCollectionsBefore = `-- name: DeleteAbandonedCollectionsBef
 DELETE FROM billing.payment_collections
 WHERE merchant_id = $1::uuid
   AND id IN (
-    SELECT ca.id FROM billing.payment_collections ca
-    WHERE ca.merchant_id = $1::uuid
-      AND ca.status = 'expired' AND ca.collection_type IN ('stripe_checkout', 'solana_pay')
-      AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
-      AND ca.expires_at < $2::timestamptz
-      AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
-    ORDER BY ca.expires_at
+    SELECT pc.id FROM billing.payment_collections pc
+    WHERE pc.merchant_id = $1::uuid
+      AND pc.status = 'expired' AND pc.collection_type IN ('stripe_checkout', 'solana_pay')
+      AND pc.payment_id IS NULL AND pc.transaction_id IS NULL
+      AND pc.expires_at < $2::timestamptz
+      AND NOT COALESCE(pc.rail_state ? 'watch_ends_at', false)
+    ORDER BY pc.expires_at
     LIMIT $3::int
 )
 `
@@ -65,8 +65,8 @@ func (q *Queries) DeleteAbandonedCollectionsBefore(ctx context.Context, arg Dele
 
 const deleteAllowanceLogBefore = `-- name: DeleteAllowanceLogBefore :execrows
 DELETE FROM billing.allowance_log l
-WHERE (l.merchant_id, l.id, l.meter_key, l.type) IN (
-    SELECT e.merchant_id, e.id, e.meter_key, e.type
+WHERE (l.merchant_id, l.id, l.allowance_key, l.type) IN (
+    SELECT e.merchant_id, e.id, e.allowance_key, e.type
     FROM billing.allowance_log e
     WHERE e.merchant_id = $1::uuid AND e.created_at < $2::timestamptz
     ORDER BY e.created_at
@@ -84,6 +84,39 @@ type DeleteAllowanceLogBeforeParams struct {
 // An allowance log row past its period.
 func (q *Queries) DeleteAllowanceLogBefore(ctx context.Context, arg DeleteAllowanceLogBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteAllowanceLogBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteClosedCardChargeCollectionsBefore = `-- name: DeleteClosedCardChargeCollectionsBefore :execrows
+DELETE FROM billing.payment_collections
+WHERE merchant_id = $1::uuid
+  AND id IN (
+    SELECT pc.id FROM billing.payment_collections pc
+    WHERE pc.merchant_id = $1::uuid
+      AND pc.collection_type = 'card_charge'
+      AND pc.status IN ('expired', 'failed_terminal')
+      AND pc.payment_id IS NULL AND pc.transaction_id IS NULL
+      AND pc.updated_at < $2::timestamptz
+    ORDER BY pc.updated_at
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type DeleteClosedCardChargeCollectionsBeforeParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// A direct card charge collection lock that terminated without settling money.
+// Its backing action and payment attempts carry the permanent record; its
+// invoice or checkout session forgets it via ON DELETE SET NULL.
+func (q *Queries) DeleteClosedCardChargeCollectionsBefore(ctx context.Context, arg DeleteClosedCardChargeCollectionsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteClosedCardChargeCollectionsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -122,12 +155,12 @@ const deleteFinishedOutboxIntentsBefore = `-- name: DeleteFinishedOutboxIntentsB
 DELETE FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND id IN (
-    SELECT pi.id FROM billing.actions pi
-    WHERE pi.merchant_id = $1::uuid
-      AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
-      AND pi.intent_type IN ('provider_cancel', 'stripe_resume_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
-      AND pi.updated_at < $2::timestamptz
-    ORDER BY pi.updated_at
+    SELECT a.id FROM billing.actions a
+    WHERE a.merchant_id = $1::uuid
+      AND a.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
+      AND a.intent_type IN ('account_updater', 'nmi_card_vault', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_vault_discard', 'price_migration_release', 'provider_cancel', 'reconcile_apply', 'stripe_resume_subscription')
+      AND a.updated_at < $2::timestamptz
+    ORDER BY a.updated_at
     LIMIT $3::int
 )
 `
@@ -138,9 +171,9 @@ type DeleteFinishedOutboxIntentsBeforeParams struct {
 	RowLimit   int32
 }
 
-// Finished actions that only carried an instruction to a provider. An action
-// that moved or refused money, enrolled a membership or erased a card is the
-// record of that: it is not one of these types and is never deleted here.
+// Finished operational actions that did not move or refuse money, enroll a
+// membership, confirm a recurring mandate, erase a saved card, register a
+// checkout origin, or act as a durable migration/suppression guard.
 func (q *Queries) DeleteFinishedOutboxIntentsBefore(ctx context.Context, arg DeleteFinishedOutboxIntentsBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteFinishedOutboxIntentsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
@@ -153,10 +186,10 @@ const deleteResolvedDeploymentIncidentsBefore = `-- name: DeleteResolvedDeployme
 DELETE FROM billing.incidents
 WHERE merchant_id IS NULL
   AND id IN (
-    SELECT rf.id FROM billing.incidents rf
-    WHERE rf.merchant_id IS NULL AND rf.state = 'resolved'
-      AND GREATEST(rf.resolved_at, rf.last_seen_at) < $1::timestamptz
-    ORDER BY GREATEST(rf.resolved_at, rf.last_seen_at)
+    SELECT i.id FROM billing.incidents i
+    WHERE i.merchant_id IS NULL AND i.state = 'resolved'
+      AND GREATEST(i.resolved_at, i.last_seen_at) < $1::timestamptz
+    ORDER BY GREATEST(i.resolved_at, i.last_seen_at)
     LIMIT $2::int
 )
 `
@@ -179,11 +212,11 @@ const deleteResolvedIncidentsBefore = `-- name: DeleteResolvedIncidentsBefore :e
 DELETE FROM billing.incidents
 WHERE merchant_id = $1::uuid
   AND id IN (
-    SELECT rf.id FROM billing.incidents rf
-    WHERE rf.merchant_id = $1::uuid
-      AND rf.state = 'resolved'
-      AND GREATEST(rf.resolved_at, rf.last_seen_at) < $2::timestamptz
-    ORDER BY GREATEST(rf.resolved_at, rf.last_seen_at)
+    SELECT i.id FROM billing.incidents i
+    WHERE i.merchant_id = $1::uuid
+      AND i.state = 'resolved'
+      AND GREATEST(i.resolved_at, i.last_seen_at) < $2::timestamptz
+    ORDER BY GREATEST(i.resolved_at, i.last_seen_at)
     LIMIT $3::int
 )
 `
@@ -198,6 +231,35 @@ type DeleteResolvedIncidentsBeforeParams struct {
 // dismissed one that persists must not come back as new.
 func (q *Queries) DeleteResolvedIncidentsBefore(ctx context.Context, arg DeleteResolvedIncidentsBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteResolvedIncidentsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteResolvedUsageRatingFailuresBefore = `-- name: DeleteResolvedUsageRatingFailuresBefore :execrows
+DELETE FROM billing.usage_rating_failures f
+WHERE (f.merchant_id, f.event_id) IN (
+    SELECT e.merchant_id, e.event_id
+    FROM billing.usage_rating_failures e
+    WHERE e.merchant_id = $1::uuid
+      AND e.resolved_at IS NOT NULL
+      AND e.resolved_at < $2::timestamptz
+    ORDER BY e.resolved_at
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type DeleteResolvedUsageRatingFailuresBeforeParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// Resolved or expired raw-usage rating failures past retention.
+func (q *Queries) DeleteResolvedUsageRatingFailuresBefore(ctx context.Context, arg DeleteResolvedUsageRatingFailuresBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteResolvedUsageRatingFailuresBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -230,6 +292,65 @@ func (q *Queries) DeleteSubscriptionChangesPastRetention(ctx context.Context, ar
 	return result.RowsAffected(), nil
 }
 
+const deleteTerminalCustomerDiscountsBefore = `-- name: DeleteTerminalCustomerDiscountsBefore :execrows
+DELETE FROM billing.customer_discounts cd
+WHERE (cd.merchant_id, cd.id) IN (
+    SELECT e.merchant_id, e.id
+    FROM billing.customer_discounts e
+    WHERE e.merchant_id = $1::uuid
+      AND e.status IN ('expired', 'revoked')
+      AND e.updated_at < $2::timestamptz
+    ORDER BY e.updated_at
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type DeleteTerminalCustomerDiscountsBeforeParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// Expired and revoked customer discount attachments past retention. Active and
+// redeemed attachments are kept.
+func (q *Queries) DeleteTerminalCustomerDiscountsBefore(ctx context.Context, arg DeleteTerminalCustomerDiscountsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTerminalCustomerDiscountsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteTerminalUsageBackfillJobsBefore = `-- name: DeleteTerminalUsageBackfillJobsBefore :execrows
+DELETE FROM billing.usage_backfill_jobs j
+WHERE (j.merchant_id, j.id) IN (
+    SELECT e.merchant_id, e.id
+    FROM billing.usage_backfill_jobs e
+    WHERE e.merchant_id = $1::uuid
+      AND e.status IN ('completed', 'failed')
+      AND COALESCE(e.completed_at, e.created_at) < $2::timestamptz
+    ORDER BY COALESCE(e.completed_at, e.created_at)
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type DeleteTerminalUsageBackfillJobsBeforeParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// Completed or failed usage backfill jobs past retention.
+func (q *Queries) DeleteTerminalUsageBackfillJobsBefore(ctx context.Context, arg DeleteTerminalUsageBackfillJobsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTerminalUsageBackfillJobsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteUsageStreamsBefore = `-- name: DeleteUsageStreamsBefore :execrows
 DELETE FROM billing.usage_streams s
 WHERE (s.merchant_id, s.id) IN (
@@ -251,6 +372,39 @@ type DeleteUsageStreamsBeforeParams struct {
 // A usage stream goes with its holds.
 func (q *Queries) DeleteUsageStreamsBefore(ctx context.Context, arg DeleteUsageStreamsBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteUsageStreamsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const expireCustomerDiscountsBefore = `-- name: ExpireCustomerDiscountsBefore :execrows
+UPDATE billing.customer_discounts cd
+SET status = 'expired',
+    updated_at = $1::timestamptz
+WHERE (cd.merchant_id, cd.id) IN (
+    SELECT e.merchant_id, e.id
+    FROM billing.customer_discounts e
+    WHERE e.merchant_id = $2::uuid
+      AND e.status = 'active'
+      AND e.checkout_session_id IS NULL
+      AND e.expires_at IS NOT NULL
+      AND e.expires_at < $1::timestamptz
+    ORDER BY e.expires_at
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type ExpireCustomerDiscountsBeforeParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	RowLimit   int32
+}
+
+// Past-due unreserved active customer discount attachments transition to expired.
+func (q *Queries) ExpireCustomerDiscountsBefore(ctx context.Context, arg ExpireCustomerDiscountsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, expireCustomerDiscountsBefore, arg.Now, arg.MerchantID, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -316,81 +470,132 @@ FROM billing.merchants m
 WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
   AND (
     EXISTS (
+        SELECT 1 FROM billing.eventlog_events el
+        WHERE el.merchant_id = m.id AND el.recorded_at < $2::timestamptz
+    )
+    OR EXISTS (
         SELECT 1 FROM billing.webhook_events we
-        WHERE we.merchant_id = m.id AND we.completed_at < $2::timestamptz
+        WHERE we.merchant_id = m.id AND we.completed_at < $3::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.payment_attempts pa
-        WHERE pa.merchant_id = m.id AND pa.attempted_at < $3::timestamptz
+        WHERE pa.merchant_id = m.id AND pa.attempted_at < $4::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.subscription_changes sc
-        WHERE sc.merchant_id = m.id AND sc.occurred_at < $4::timestamptz
+        WHERE sc.merchant_id = m.id AND sc.occurred_at < $5::timestamptz
           AND sc.kind NOT IN ('terms', 'pending_change')
     )
     OR EXISTS (
-        SELECT 1 FROM billing.payment_collections ca
-        WHERE ca.merchant_id = m.id
-          AND ca.status = 'expired' AND ca.collection_type IN ('stripe_checkout', 'solana_pay')
-          AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
-          AND ca.expires_at < $5::timestamptz
-          AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
+        SELECT 1 FROM billing.payment_collections pc
+        WHERE pc.merchant_id = m.id
+          AND pc.status = 'expired' AND pc.collection_type IN ('stripe_checkout', 'solana_pay')
+          AND pc.payment_id IS NULL AND pc.transaction_id IS NULL
+          AND pc.expires_at < $6::timestamptz
+          AND NOT COALESCE(pc.rail_state ? 'watch_ends_at', false)
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.payment_collections pc
+        WHERE pc.merchant_id = m.id
+          AND pc.collection_type = 'card_charge'
+          AND pc.status IN ('expired', 'failed_terminal')
+          AND pc.payment_id IS NULL AND pc.transaction_id IS NULL
+          AND pc.updated_at < $6::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.checkout_sessions c
         WHERE c.merchant_id = m.id
           AND c.status = 'expired' AND c.payment_id IS NULL AND c.collection_id IS NULL
-          AND c.expired_at < $6::timestamptz
+          AND c.expired_at < $7::timestamptz
           AND NOT EXISTS (
-              SELECT 1 FROM billing.payment_collections ca
-              WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
+              SELECT 1 FROM billing.payment_collections pc
+              WHERE pc.merchant_id = c.merchant_id AND pc.checkout_session_id = c.id
           )
           AND NOT EXISTS (
               SELECT 1 FROM billing.discount_redemptions dr
               WHERE dr.merchant_id = c.merchant_id AND dr.checkout_session_id = c.id
           )
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.payment_attempts pa
+              WHERE pa.merchant_id = c.merchant_id AND pa.checkout_session_id = c.id
+          )
     )
     OR EXISTS (
         SELECT 1 FROM billing.signal_counts sg
-        WHERE sg.merchant_id = m.id AND sg.hour_at < $7::timestamptz
+        WHERE sg.merchant_id = m.id AND sg.hour_at < $8::timestamptz
     )
     OR EXISTS (
-        SELECT 1 FROM billing.incidents rf
-        WHERE rf.merchant_id = m.id AND rf.state = 'resolved'
-          AND GREATEST(rf.resolved_at, rf.last_seen_at) < $8::timestamptz
+        SELECT 1 FROM billing.incidents i
+        WHERE i.merchant_id = m.id AND i.state = 'resolved'
+          AND GREATEST(i.resolved_at, i.last_seen_at) < $9::timestamptz
     )
     OR EXISTS (
-        SELECT 1 FROM billing.actions pi
-        WHERE pi.merchant_id = m.id
-          AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
-          AND pi.intent_type IN ('provider_cancel', 'stripe_resume_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
-          AND pi.updated_at < $9::timestamptz
+        SELECT 1 FROM billing.actions a
+        WHERE a.merchant_id = m.id
+          AND a.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
+          AND a.intent_type IN ('account_updater', 'nmi_card_vault', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_vault_discard', 'price_migration_release', 'provider_cancel', 'reconcile_apply', 'stripe_resume_subscription')
+          AND a.updated_at < $10::timestamptz
     )
     OR EXISTS (
-        SELECT 1 FROM billing.incident_items kr
-        WHERE kr.merchant_id = m.id AND (kr.body ? 'event' OR kr.body ? 'transaction')
-          AND kr.last_seen_at < $10::timestamptz
+        SELECT 1 FROM billing.incident_items ii
+        WHERE ii.merchant_id = m.id AND (ii.body ? 'event' OR ii.body ? 'transaction')
+          AND ii.last_seen_at < $11::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.allowance_log al
-        WHERE al.merchant_id = m.id AND al.created_at < $11::timestamptz
+        WHERE al.merchant_id = m.id AND al.created_at < $12::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.usage_streams us
-        WHERE us.merchant_id = m.id AND us.last_sync_at < $12::timestamptz
+        WHERE us.merchant_id = m.id AND us.last_sync_at < $13::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.usage_totals ut
         WHERE ut.merchant_id = m.id
-          AND ut.period_starts_at < $13::timestamptz
+          AND ut.period_starts_at < $14::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.usage_rating_failures urf
+        WHERE urf.merchant_id = m.id
+          AND urf.resolved_at IS NOT NULL
+          AND urf.resolved_at < $15::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.usage_backfill_jobs ubj
+        WHERE ubj.merchant_id = m.id
+          AND ubj.status IN ('completed', 'failed')
+          AND COALESCE(ubj.completed_at, ubj.created_at) < $16::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.customer_discounts cd
+        WHERE cd.merchant_id = m.id
+          AND cd.status = 'active'
+          AND cd.checkout_session_id IS NULL
+          AND cd.expires_at IS NOT NULL
+          AND cd.expires_at < $17::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.customer_discounts cd
+        WHERE cd.merchant_id = m.id
+          AND cd.status IN ('expired', 'revoked')
+          AND cd.updated_at < $18::timestamptz
+    )
+    OR EXISTS (
+        SELECT 1 FROM billing.import_records ir
+        WHERE ir.merchant_id = m.id
+          AND ir.kind IN ('customer', 'transaction', 'payment_method', 'grant', 'purchase')
+          AND ir.state IN ('landed', 'ended')
+          AND (ir.facts IS NOT NULL OR ir.data IS NOT NULL)
+          AND ir.updated_at < $19::timestamptz
     )
   )
 ORDER BY m.id
-LIMIT $14::int
+LIMIT $20::int
 `
 
 type ListRetentionWorkMerchantsParams struct {
 	After                     *uuid.UUID
+	EventLogCutoff            time.Time
 	WebhookCutoff             time.Time
 	AttemptCutoff             time.Time
 	SubscriptionChangeCutoff  time.Time
@@ -403,6 +608,11 @@ type ListRetentionWorkMerchantsParams struct {
 	AllowanceLogCutoff        time.Time
 	ReplayCutoff              time.Time
 	UsageTotalsCutoff         time.Time
+	UsageRatingFailureCutoff  time.Time
+	UsageBackfillJobCutoff    time.Time
+	Now                       time.Time
+	CustomerDiscountCutoff    time.Time
+	ImportRecordPayloadCutoff time.Time
 	MerchantLimit             int32
 }
 
@@ -414,6 +624,7 @@ type ListRetentionWorkMerchantsParams struct {
 func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetentionWorkMerchantsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listRetentionWorkMerchants,
 		arg.After,
+		arg.EventLogCutoff,
 		arg.WebhookCutoff,
 		arg.AttemptCutoff,
 		arg.SubscriptionChangeCutoff,
@@ -426,6 +637,11 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.AllowanceLogCutoff,
 		arg.ReplayCutoff,
 		arg.UsageTotalsCutoff,
+		arg.UsageRatingFailureCutoff,
+		arg.UsageBackfillJobCutoff,
+		arg.Now,
+		arg.CustomerDiscountCutoff,
+		arg.ImportRecordPayloadCutoff,
 		arg.MerchantLimit,
 	)
 	if err != nil {
@@ -444,4 +660,46 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		return nil, err
 	}
 	return items, nil
+}
+
+const scrubSettledImportRecordPayloadsBefore = `-- name: ScrubSettledImportRecordPayloadsBefore :execrows
+UPDATE billing.import_records ir
+SET facts = NULL,
+    data = NULL,
+    updated_at = $1::timestamptz
+WHERE (ir.merchant_id, ir.id) IN (
+    SELECT e.merchant_id, e.id
+    FROM billing.import_records e
+    WHERE e.merchant_id = $2::uuid
+      AND e.kind IN ('customer', 'transaction', 'payment_method', 'grant', 'purchase')
+      AND e.state IN ('landed', 'ended')
+      AND (e.facts IS NOT NULL OR e.data IS NOT NULL)
+      AND e.updated_at < $3::timestamptz
+    ORDER BY e.updated_at
+    LIMIT $4::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type ScrubSettledImportRecordPayloadsBeforeParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// Raw facts and data payloads on settled non-subscription import records past
+// retention are scrubbed while retaining provenance columns (import_id,
+// source_id, object_id, customer_id, state).
+func (q *Queries) ScrubSettledImportRecordPayloadsBefore(ctx context.Context, arg ScrubSettledImportRecordPayloadsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, scrubSettledImportRecordPayloadsBefore,
+		arg.Now,
+		arg.MerchantID,
+		arg.Cutoff,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

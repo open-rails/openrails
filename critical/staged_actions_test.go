@@ -205,9 +205,27 @@ func TestStagedActions(t *testing.T) {
 		}, &river.InsertOpts{ScheduledAt: a.clock.Now().Add(365 * 24 * time.Hour)})
 		require.NoError(t, err)
 
-		// Stage a genuinely drifting local reconcile_apply action (simulating held pull card metadata overwrite).
+		// Enqueue a system-origin external NMI provider_cancel (must stay held under ReadOnly + disarmed).
 		mctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		pspID := onlyPSP(t, a.alpha).UUID()
 		custID := renewalSub.CustomerID.UUID()
+		subID := renewalSub.ID.UUID()
+		_, err = intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Enqueue(mctx, intents.EnqueueParams{
+			MerchantID:     a.alpha.MerchantID().UUID(),
+			Provider:       "nmi",
+			IntentType:     intents.TypeProviderCancel,
+			SubscriptionID: &subID,
+			CustomerID:     &custID,
+			PspID:          pspID,
+			Payload:        intents.NMIDeletePayload{RailSubscriptionID: "sched-readonly-hold"},
+			IdempotencyKey: "stage-readonly-nmi-cancel",
+			NextAttemptAt:  a.clock.Now(),
+			Origin:         intents.OriginSystem,
+			OriginReason:   "staged external provider cancel under readonly",
+		})
+		require.NoError(t, err)
+
+		// Stage a genuinely drifting local reconcile_apply action (simulating local card metadata convergence).
 		var pmID uuid.UUID
 		require.NoError(t, a.pool.QueryRow(t.Context(),
 			"SELECT id FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+
@@ -228,7 +246,7 @@ func TestStagedActions(t *testing.T) {
 				Kind:            intents.ReconcileKindAdoptPaymentMethod,
 				SubjectKey:      "payment_method:" + pmID.String(),
 				StateDigest:     intents.ReconcileStateDigest("9999", "12/2030"),
-				Reason:          "held pull card metadata overwrite",
+				Reason:          "local card metadata convergence",
 				PaymentMethodID: &pmID,
 				CustomerID:      &custID,
 				Adopt:           adoptRaw,
@@ -236,7 +254,7 @@ func TestStagedActions(t *testing.T) {
 			IdempotencyKey: intents.ReconcileApplyKey(intents.ReconcileKindAdoptPaymentMethod, "payment_method:"+pmID.String(), "test"),
 			NextAttemptAt:  a.clock.Now(),
 			Origin:         intents.OriginSystem,
-			OriginReason:   "held pull card metadata overwrite",
+			OriginReason:   "local card metadata convergence",
 		})
 		require.NoError(t, err)
 
@@ -246,11 +264,13 @@ func TestStagedActions(t *testing.T) {
 		runRegistered(t, fleet, "openrails.usage_invoices", 1)
 		settleOperations(t, fleet)
 
-		// ASSERT: ZERO provider writes and ZERO local access revocations under ReadOnly!
+		// ASSERT: ZERO external provider writes under ReadOnly, while local
+		// convergence (period_end_cancel, reconcile_apply) executes immediately!
 		require.Equal(t, baselineSales, len(p.core.Sales()), "ReadOnly must emit zero NMI sales")
-		stillActiveCancel, err := a.alpha.Subscriptions().Get(t.Context(), cancelSub.ID)
+		require.Zero(t, p.core.ScheduleDeletes("sched-readonly-hold"), "ReadOnly must emit zero NMI schedule deletes")
+		endedCancel, err := a.alpha.Subscriptions().Get(t.Context(), cancelSub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionActive, stillActiveCancel.Status, "period_end_cancel must NOT mutate subscription under ReadOnly")
+		require.Equal(t, billing.SubscriptionCanceled, endedCancel.Status, "local period_end_cancel executes immediately under ReadOnly")
 		stillActiveRenewal, err := a.alpha.Subscriptions().Get(t.Context(), renewalSub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, stillActiveRenewal.Status, "renewal subscription must stay active under ReadOnly")
@@ -273,7 +293,7 @@ func TestStagedActions(t *testing.T) {
 				" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), inv.ID.UUID()).Scan(&invPayStatus))
 		require.NotEqual(t, "processing", invPayStatus, "staged invoice_collection must NOT wedge invoice into processing")
 
-		// ASSERT: GET /v1/pending-actions unions billing.actions (charge, end, reconcile) + message!
+		// ASSERT: GET /v1/pending-actions holds external PSP writes + messages, NOT local convergence!
 		pending := getPendingActionsHTTP(t, a, a.aliceToken)
 		require.Equal(t, "readonly", pending.Controls.Writes)
 		require.False(t, pending.Controls.DestructiveArmed)
@@ -284,12 +304,13 @@ func TestStagedActions(t *testing.T) {
 		for _, it := range pending.Items {
 			kinds[it.Kind] = it
 			sources[it.Source]++
-			require.Contains(t, it.Blockers, billing.BlockerReadonly, "every item must report writes_readonly blocker: %+v", it)
+			require.Contains(t, it.Blockers, billing.BlockerReadonly, "every held item must report writes_readonly blocker: %+v", it)
 		}
 		require.Contains(t, kinds, "subscription_collection")
-		require.Contains(t, kinds, intents.TypePeriodEndCancel)
 		require.Contains(t, kinds, intents.TypeInvoiceCollection)
-		require.Contains(t, kinds, intents.TypeReconcileApply)
+		require.Contains(t, kinds, intents.TypeProviderCancel)
+		require.NotContains(t, kinds, intents.TypePeriodEndCancel, "local period_end_cancel must not stay parked in Pending Actions")
+		require.NotContains(t, kinds, intents.TypeReconcileApply, "local reconcile_apply must not stay parked in Pending Actions")
 		require.GreaterOrEqual(t, sources[billing.PendingActionSourceMessage], 1, "held customer notice must appear under ReadOnly")
 
 		// Check direct indexed columns populated on staged charge.
@@ -364,44 +385,50 @@ func TestStagedActions(t *testing.T) {
 		require.Equal(t, "succeeded", rows[idA.UUID()].Status, "approved subA must succeed")
 		require.Equal(t, "pending", rows[idB.UUID()].Status, "unapproved subB must remain parked under Limited")
 
-		// Also verify destructive_confirmed clears disarmed for ONE destructive action under Limited without arming the merchant!
+		// Also verify destructive_confirmed clears disarmed for ONE destructive
+		// external PSP write (NMI provider_cancel) under Limited without arming the merchant!
+		subCancel, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
 		mctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		endKeyA := intents.SubscriptionEndKey(subB.ID.UUID(), subB.CurrentPeriodEndsAt, "awaiting_method")
-		subBID := subB.ID.UUID()
-		custBID := subB.CustomerID.UUID()
-		endRow, err := intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Enqueue(mctx, intents.EnqueueParams{
+		pspID := subCancel.PSPID.UUID()
+		subCancelID := subCancel.ID.UUID()
+		custCancelID := subCancel.CustomerID.UUID()
+		nowAt := a.clock.Now()
+		_, err = a.pool.Exec(t.Context(),
+			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
+				" SET status = 'canceled', canceled_at = $1, ended_at = $1, cancel_type = 'expired', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
+			nowAt, a.alpha.MerchantID().UUID(), subCancelID)
+		require.NoError(t, err)
+		cancelRow, err := intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Enqueue(mctx, intents.EnqueueParams{
 			MerchantID:     a.alpha.MerchantID().UUID(),
-			Provider:       intents.RailLocal,
-			IntentType:     intents.TypeSubscriptionEnd,
-			SubscriptionID: &subBID,
-			CustomerID:     &custBID,
-			Payload: intents.SubscriptionEndPayload{
-				SubscriptionID: subBID,
-				CustomerID:     custBID,
-				PeriodEnd:      subB.CurrentPeriodEndsAt,
-				EndKind:        "awaiting_method",
-			},
-			IdempotencyKey: endKeyA,
-			NextAttemptAt:  a.clock.Now(),
+			Provider:       "nmi",
+			IntentType:     intents.TypeProviderCancel,
+			SubscriptionID: &subCancelID,
+			CustomerID:     &custCancelID,
+			PspID:          pspID,
+			Payload:        intents.NMIDeletePayload{UserID: custCancelID.String(), RailSubscriptionID: *subCancel.RailSubscriptionID},
+			IdempotencyKey: intents.NMIDeleteIdempotencyKey(subCancelID, pspID, *subCancel.RailSubscriptionID),
+			NextAttemptAt:  nowAt,
 			Origin:         intents.OriginSystem,
 			OriginReason:   "test single-action destructive confirm",
 		})
 		require.NoError(t, err)
 		settleOperations(t, fleet)
-		require.Equal(t, "pending", merchantIntents(t, a)[endRow.ID].Status, "subscription_end must park while disarmed")
+		require.Equal(t, "pending", merchantIntents(t, a)[cancelRow.ID].Status, "external NMI provider_cancel must park while disarmed")
+		require.True(t, p.core.ScheduleLive(*subCancel.RailSubscriptionID), "disarmed NMI schedule must stay live")
 
-		endOpID := billing.ProviderOperationID(endRow.ID)
-		// Approve WITH DestructiveConfirmed=true -> records single-action destructive admission and wakes it!
-		// (CheckRelevance will supersede it cleanly because subB isn't actually awaiting_method expired, proving it woke past disarmed!)
+		cancelOpID := billing.ProviderOperationID(cancelRow.ID)
+		// Approve WITH DestructiveConfirmed=true -> records single-action destructive admission and deletes ONLY this schedule!
 		destRes, err := a.alpha.Merchant().ApprovePendingActions(t.Context(), billing.ApprovePendingActionsParams{
-			IDs:                  []billing.ProviderOperationID{endOpID},
-			Reason:               "confirm single destructive end",
+			IDs:                  []billing.ProviderOperationID{cancelOpID},
+			Reason:               "confirm single destructive provider cancel",
 			DestructiveConfirmed: true,
 		})
 		require.NoError(t, err)
-		require.Equal(t, []billing.ProviderOperationID{endOpID}, destRes.Approved)
+		require.Equal(t, []billing.ProviderOperationID{cancelOpID}, destRes.Approved)
 		settleOperations(t, fleet)
-		require.Equal(t, "superseded", merchantIntents(t, a)[endRow.ID].Status, "destructive_confirmed action must clear disarmed gate and run CheckRelevance")
+		require.Equal(t, "succeeded", merchantIntents(t, a)[cancelRow.ID].Status, "destructive_confirmed external cancel must clear disarmed gate and execute")
+		require.False(t, p.core.ScheduleLive(*subCancel.RailSubscriptionID), "approved NMI schedule delete must execute on NMI")
+		require.False(t, destructiveArmed(t, a.world, a.alpha.MerchantID()), "merchant itself must remain disarmed")
 	})
 
 	t.Run("Discard_under_ReadOnly_suppresses_restaging_and_leaves_invoice_unwedged", func(t *testing.T) {
@@ -478,14 +505,38 @@ func TestStagedActions(t *testing.T) {
 		fleet := startFleet(t, a.world)
 
 		subRenew := buyNMIEngine(t, a, p, a.aliceToken, "rel-renew", "1111")
-		subCancel := buyNMIEngine(t, a, p, a.bobToken, "rel-cancel", "2222")
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+subCancel.ID.String()+"/cancel", a.bobToken, map[string]any{})
-		require.Equal(t, http.StatusOK, status, string(raw))
+		subCancel, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
 
 		baselineSales := len(p.core.Sales())
 		ro := ops.ProviderWritesReadOnly
 		disarmed := false
 		setMerchantControls(t, a, &ro, &disarmed, "stage before state moves")
+
+		// Stage an external NMI provider_cancel for subCancel while ReadOnly.
+		mctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		pspID := subCancel.PSPID.UUID()
+		subCancelID := subCancel.ID.UUID()
+		custCancelID := subCancel.CustomerID.UUID()
+		nowAt := a.clock.Now()
+		_, err := a.pool.Exec(t.Context(),
+			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
+				" SET status = 'canceled', canceled_at = $1, ended_at = $1, cancel_type = 'expired', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
+			nowAt, a.alpha.MerchantID().UUID(), subCancelID)
+		require.NoError(t, err)
+		stagedCancel, err := intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Enqueue(mctx, intents.EnqueueParams{
+			MerchantID:     a.alpha.MerchantID().UUID(),
+			Provider:       "nmi",
+			IntentType:     intents.TypeProviderCancel,
+			SubscriptionID: &subCancelID,
+			CustomerID:     &custCancelID,
+			PspID:          pspID,
+			Payload:        intents.NMIDeletePayload{UserID: custCancelID.String(), RailSubscriptionID: *subCancel.RailSubscriptionID},
+			IdempotencyKey: intents.NMIDeleteIdempotencyKey(subCancelID, pspID, *subCancel.RailSubscriptionID),
+			NextAttemptAt:  nowAt,
+			Origin:         intents.OriginSystem,
+			OriginReason:   "staged external cancel before resume",
+		})
+		require.NoError(t, err)
 
 		a.clock.advanceTo(subRenew.CurrentPeriodEndsAt.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -499,41 +550,42 @@ func TestStagedActions(t *testing.T) {
 			if it.Kind == "subscription_collection" && it.SubscriptionID != nil && *it.SubscriptionID == subRenew.ID {
 				renewActionID = opID.UUID()
 			}
-			if it.Kind == intents.TypePeriodEndCancel && it.SubscriptionID != nil && *it.SubscriptionID == subCancel.ID {
+			if it.Kind == intents.TypeProviderCancel && it.SubscriptionID != nil && *it.SubscriptionID == subCancel.ID {
 				cancelActionID = opID.UUID()
 			}
 		}
 		require.NotEqual(t, uuid.Nil, renewActionID)
-		require.NotEqual(t, uuid.Nil, cancelActionID)
+		require.Equal(t, stagedCancel.ID, cancelActionID)
 
 		// Live state moves BEFORE opening controls:
 		// 1. Alice's subscription is canceled -> staged renewal charge is no longer relevant!
-		_, err := a.pool.Exec(t.Context(),
+		_, err = a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
 				" SET status = 'canceled', canceled_at = $1, cancel_type = 'user' WHERE merchant_id = $2 AND id = $3",
 			a.clock.Now(), a.alpha.MerchantID().UUID(), subRenew.ID.UUID())
 		require.NoError(t, err)
-		// 2. Bob resumes subscription (cancel_at_period_end = false) -> staged period_end_cancel is no longer relevant!
+		// 2. subCancel is resumed -> staged NMI provider_cancel is no longer relevant!
 		_, err = a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-				" SET cancel_at_period_end = false WHERE merchant_id = $1 AND id = $2",
-			a.alpha.MerchantID().UUID(), subCancel.ID.UUID())
+				" SET status = 'active', canceled_at = NULL, ended_at = NULL, cancel_type = NULL, deletion_scheduled_at = NULL WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), subCancelID)
 		require.NoError(t, err)
 
-		// Now open controls fully — CheckRelevance MUST supersede both with ZERO charges and ZERO cancellations!
+		// Now open controls fully — CheckRelevance MUST supersede both with ZERO charges and ZERO NMI deletes!
 		full := ops.ProviderWritesFull
 		armed := true
 		setMerchantControls(t, a, &full, &armed, "open controls after live state moved")
 		settleOperations(t, fleet)
 
 		require.Equal(t, baselineSales, len(p.core.Sales()), "CheckRelevance must prevent charging canceled subscription")
+		require.True(t, p.core.ScheduleLive(*subCancel.RailSubscriptionID), "CheckRelevance must prevent deleting resumed subscription schedule")
 		rows := merchantIntents(t, a)
 		require.Equal(t, "superseded", rows[renewActionID].Status, "staged renewal must self-cancel as superseded")
-		require.Equal(t, "superseded", rows[cancelActionID].Status, "staged period_end_cancel must self-cancel as superseded")
+		require.Equal(t, "superseded", rows[cancelActionID].Status, "staged provider_cancel must self-cancel as superseded")
 
-		bobSub, err := a.alpha.Subscriptions().Get(t.Context(), subCancel.ID)
+		resumedSub, err := a.alpha.Subscriptions().Get(t.Context(), subCancel.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionActive, bobSub.Status, "resumed subscription must stay active")
+		require.Equal(t, billing.SubscriptionActive, resumedSub.Status, "resumed subscription must stay active")
 	})
 
 	t.Run("Full_drain_executes_staged_charges_and_local_ends", func(t *testing.T) {
@@ -554,8 +606,12 @@ func TestStagedActions(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		settleOperations(t, fleet)
 		require.Equal(t, baselineSales, len(p.core.Sales()))
+		// Local period_end_cancel already executed immediately under ReadOnly!
+		bobSub, err := a.alpha.Subscriptions().Get(t.Context(), subCancel.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionCanceled, bobSub.Status, "local period_end_cancel executes immediately under ReadOnly")
 
-		// Flip to Full + DestructiveArmed: staged actions drain cleanly!
+		// Flip to Full + DestructiveArmed: staged external renewal charge drains cleanly!
 		full := ops.ProviderWritesFull
 		armed := true
 		setMerchantControls(t, a, &full, &armed, "open controls for full drain")
@@ -568,9 +624,6 @@ func TestStagedActions(t *testing.T) {
 				" WHERE merchant_id = $1 AND subscription_id = $2 AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'paid'",
 			a.alpha.MerchantID().UUID(), subRenew.ID.UUID()).Scan(&paidRenewalInv))
 		require.Equal(t, 1, paidRenewalInv, "deferred renewal invoice must be opened and settled atomically when Execute runs")
-		bobSub, err := a.alpha.Subscriptions().Get(t.Context(), subCancel.ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, bobSub.Status, "staged period_end_cancel must finalize when controls open")
 
 		// Pending actions queue is now empty!
 		pending := getPendingActionsHTTP(t, a, a.aliceToken)
@@ -604,36 +657,21 @@ func TestStagedActions(t *testing.T) {
 		disarmed := false
 		setMerchantControls(t, a, &ro, &disarmed, "review regressions readonly")
 
-		// Stage a $10 invoice_collection and a genuinely drifting destructive reconcile_apply under ReadOnly.
+		// Stage a $10 invoice_collection and a destructive external NMI provider_cancel under ReadOnly.
 		runRegistered(t, fleet, "openrails.usage_invoices", 1)
 		mctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		pspID := onlyPSP(t, a.alpha).UUID()
 		custID := sub.CustomerID.UUID()
-		var pmID uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(),
-			"SELECT id FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+
-				" WHERE merchant_id = $1 AND customer_id = $2 LIMIT 1",
-			a.alpha.MerchantID().UUID(), custID).Scan(&pmID))
-		adoptRaw, err := json.Marshal(map[string]any{
-			"PaymentMethodID": pmID,
-			"Card":            map[string]any{"Brand": "visa", "Last4": "8888", "ExpMonth": 12, "ExpYear": 2030},
-		})
-		require.NoError(t, err)
+		subID := sub.ID.UUID()
 		endRow, err := intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Enqueue(mctx, intents.EnqueueParams{
-			MerchantID:      a.alpha.MerchantID().UUID(),
-			Provider:        intents.RailLocal,
-			IntentType:      intents.TypeReconcileApply,
-			PaymentMethodID: &pmID,
-			CustomerID:      &custID,
-			Payload: intents.ReconcileApplyPayload{
-				Kind:            intents.ReconcileKindAdoptPaymentMethod,
-				SubjectKey:      "payment_method:" + pmID.String(),
-				StateDigest:     intents.ReconcileStateDigest("8888", "12/2030"),
-				Reason:          "pre-approved destructive discard test",
-				PaymentMethodID: &pmID,
-				CustomerID:      &custID,
-				Adopt:           adoptRaw,
-			},
-			IdempotencyKey: intents.ReconcileApplyKey(intents.ReconcileKindAdoptPaymentMethod, "payment_method:"+pmID.String(), "reg"),
+			MerchantID:     a.alpha.MerchantID().UUID(),
+			Provider:       "nmi",
+			IntentType:     intents.TypeProviderCancel,
+			SubscriptionID: &subID,
+			CustomerID:     &custID,
+			PspID:          pspID,
+			Payload:        intents.NMIDeletePayload{RailSubscriptionID: "sched-reg-discard"},
+			IdempotencyKey: "reg-nmi-cancel-discard",
 			NextAttemptAt:  a.clock.Now(),
 			Origin:         intents.OriginSystem,
 			OriginReason:   "pre-approved destructive discard test",
@@ -641,7 +679,7 @@ func TestStagedActions(t *testing.T) {
 		require.NoError(t, err)
 		settleOperations(t, fleet)
 
-		// B1: Pre-approve destructive subscription_end WITH destructive_confirmed=true under ReadOnly,
+		// B1: Pre-approve destructive external provider_cancel WITH destructive_confirmed=true under ReadOnly,
 		// then discard it under ReadOnly — must NOT 500 and must finish destructive_action as no_effect!
 		endOpID := billing.ProviderOperationID(endRow.ID)
 		appRes, err := a.alpha.Merchant().ApprovePendingActions(t.Context(), billing.ApprovePendingActionsParams{
@@ -746,5 +784,51 @@ func TestStagedActions(t *testing.T) {
 		for _, sale := range p.core.Sales()[baselineSales:] {
 			require.NotEqual(t, "10.00", sale.Amount, "must NEVER charge stale pre-credit $10.00 amount")
 		}
+	})
+
+	t.Run("ReadOnly_and_disarmed_ends_unpaid_past_cutoff_locally_and_holds_only_provider_cancel", func(t *testing.T) {
+		n := newResumedEnds(t)
+		n.pause(t, 27, "202") // last paid >6 months ago; NMI schedule is still alive at NMI
+
+		// Flip merchant to ReadOnly + DestructiveDisarmed BEFORE reading from NMI.
+		ro := ops.ProviderWritesReadOnly
+		disarmed := false
+		setMerchantControls(t, n.a, &ro, &disarmed, "readonly disarmed cutoff check")
+
+		// Request a provider read of the overdue NMI schedule while readonly + disarmed.
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), n.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{
+			PSP:           onlyPSP(t, n.a.alpha),
+			Subscriptions: []billing.SubscriptionID{n.sub.ID},
+		})
+		require.NoError(t, err)
+		verifier := worldVerifier(n.a.world)
+		drainReads(t, verifier, n.a.alpha.MerchantID(), onlyPSP(t, n.a.alpha).UUID())
+
+		// Local subscription ending + access revocation execute immediately under
+		// writes=readonly and destructive_armed=false.
+		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
+		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
+		require.Equal(t, "unpaid_past_resume_cutoff", cancelReason(t, n.a.world, n.a.alpha.MerchantID().UUID(), n.sub.ID.UUID()))
+		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "local access must be revoked immediately")
+
+		// External NMI schedule delete is staged in billing.actions and strictly
+		// held by writes=readonly + destructive_armed=false (zero NMI mutations).
+		fleet := startFleet(t, n.a.world)
+		settleOperations(t, fleet)
+		require.True(t, n.p.core.ScheduleLive(n.schedule), "NMI schedule must remain untouched while readonly and disarmed")
+		require.Empty(t, n.p.charges(), "zero charges emitted under readonly")
+
+		pending := getPendingActionsHTTP(t, n.a, n.a.aliceToken)
+		var cancelItems []billing.PendingActionItem
+		for _, it := range pending.Items {
+			require.NotEqual(t, intents.TypeReconcileApply, it.Kind, "no local reconcile_apply may clutter Pending Actions")
+			require.NotEqual(t, intents.TypeSubscriptionEnd, it.Kind, "no local subscription_end may clutter Pending Actions")
+			if it.Kind == intents.TypeProviderCancel {
+				cancelItems = append(cancelItems, it)
+			}
+		}
+		require.Len(t, cancelItems, 1, "exactly one external provider_cancel waits in Pending Actions")
+		require.Contains(t, cancelItems[0].Blockers, billing.BlockerReadonly)
+		require.Contains(t, cancelItems[0].Blockers, billing.BlockerDestructiveDisarmed)
 	})
 }
