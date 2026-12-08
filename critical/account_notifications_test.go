@@ -429,20 +429,18 @@ func TestAccountNotificationChannel(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "past_due")
-		// The operator has not armed terminal lifecycle actions. The next
-		// nonrecoverable decline is held for verification, not paid or canceled.
+		// Even while destructive_armed=false, a verified non-recoverable
+		// decline on an engine subscription ends locally immediately and
+		// resolves the ongoing payment-repair request.
 		p.core.SetDecline("4242", "stolen_card")
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		eventually(t, func() bool {
-			held, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.HoldControls})
-			return err == nil && len(held.Items) == 1 && held.Items[0].Subject == incidents.ControlDisarmed
-		}, 20*time.Second, 20*time.Millisecond, "the new provider outcome must commit before the export")
-		subscriptionState(t, a, sub.ID, "past_due")
+		subscriptionState(t, a, sub.ID, "canceled")
 		noticesDelivered(t, a.world)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, ""))
 		items := accountNotices(t, inbox, a.alice.ID)
-		require.Len(t, items, 1, "uncertain provider state is not recovery evidence")
-		require.Equal(t, noticeOf(a.alpha, "subscription:"+sub.ID.UUID().String()+":payment_method_failed"), items[0].Origin.ID)
+		require.Len(t, items, 1, "payment_method_failed is withdrawn and replaced by subscription_ended")
+		require.Equal(t, noticeOf(a.alpha, "subscription:"+sub.ID.UUID().String()+":subscription_ended"), items[0].Origin.ID)
 	})
 }
 

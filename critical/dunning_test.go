@@ -348,45 +348,17 @@ func TestDunning(t *testing.T) {
 		p.core.SetDecline("4242", "lost_card")
 		a.clock.advanceTo(due)
 		fleet := quietFleet(t, a.world)
-		var progress func(context.Context) error
-		for _, probe := range a.engine.Probes() {
-			if probe.Name == "openrails_job_progress" {
-				progress = probe.Check
-			}
-		}
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
 		expires := *waiting.Dunning.FinalRetryAt
-		held := func() billing.Incident {
-			found := incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, "")
-			require.Len(t, found, 1)
-			return found[0]
-		}
-		// The kill switch is off: the expiry waits on the arming, and every
-		// pass takes it again, however soon after the last.
+		// Local awaiting_method expiry applies immediately even while
+		// destructive_armed=false, with zero ControlDisarmed incident and zero
+		// external provider writes.
 		a.clock.advanceTo(expires.Add(2 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		seen := held().LastSeenAt
-		a.clock.Advance(30 * time.Minute)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.True(t, held().LastSeenAt.After(seen), "the next pass takes the held expiry again")
-		subscriptionState(t, a, sub.ID, "awaiting_method")
-		// Held a day past its due day, it is the pass's overdue work.
-		a.clock.advanceTo(expires.Truncate(24 * time.Hour).Add(49 * time.Hour))
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		err := progress(t.Context())
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "a day overdue")
-		require.Contains(t, err.Error(), "openrails.dunning")
-		enableLifecycleMaintenance(t, a)
-		a.clock.Advance(time.Hour)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "canceled")
-		// A pass reports what is due as it queues each merchant's due run, so
-		// the pass after the one that ended it clears it.
-		a.clock.Advance(time.Hour)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.NotContains(t, fmt.Sprint(progress(t.Context())), "openrails.dunning", "the next pass clears it")
+		ended := subscriptionState(t, a, sub.ID, "canceled")
+		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, ""))
 	})
 	t.Run("OR-J16-S32/due-pass-queues-an-nmi-retry-without-waiting-on-the-gateway", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)

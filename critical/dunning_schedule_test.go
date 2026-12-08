@@ -85,110 +85,36 @@ func TestDunningSchedule(t *testing.T) {
 		require.Len(t, p.effects(t), 1)
 	})
 	t.Run("OR-J16-S56/a-held-engine-case-ends-once-the-merchant-is-armed", func(t *testing.T) {
-		for _, route := range []string{"armed", "admin-cancel", "new-card"} {
-			t.Run(route, func(t *testing.T) {
-				a, p, sub := purchasedMembershipWith(t, 7*24)
-				enableLifecycleMaintenance(t, a)
-				armWorldDestructive(t, a.world, false)
-				p.core.SetDecline("4242", "insufficient_funds")
-				a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
-				fleet := startFleet(t, a.world)
-				for attempt := 1; attempt <= 3; attempt++ {
-					runRegistered(t, fleet, "openrails.billing_pass", 2)
-					eventually(t, func() bool {
-						current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-						return err == nil && current.Dunning != nil && current.Dunning.Attempts == attempt &&
-							(attempt == 3 || current.Dunning.NextRetryAt != nil)
-					}, 20*time.Second, 20*time.Millisecond)
-					if attempt < 3 {
-						a.clock.Advance(24 * time.Hour)
-					}
-				}
-				held := func(state billing.IncidentStatus) billing.Incident {
-					found := incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, state)
-					require.Len(t, found, 1)
-					require.Equal(t, state == "", found[0].NeedsPerson)
-					items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", found[0].ID, billing.IncidentItemListParams{IncludeCleared: true})
-					require.NoError(t, err)
-					keys := make([]string, 0, len(items.Items))
-					for _, item := range items.Items {
-						keys = append(keys, item.Key)
-					}
-					require.Contains(t, keys, "subscription:"+sub.ID.UUID().String())
-					return found[0]
-				}
-				current := subscriptionState(t, a, sub.ID, "past_due")
-				require.Nil(t, current.Dunning.NextRetryAt)
-				held("")
-				access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
-				require.NoError(t, err)
-				require.True(t, access.Entitlements["membership:paid"])
-				creates, effects, seen := paymentIntentCreates(p), p.effects(t), held("").LastSeenAt
-				var version int64
-				var grace, advice *time.Time
-				var wait *string
-				read := func() {
-					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT row_version FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1", sub.ID.UUID()).Scan(&version))
-					// The held case is on its renewal invoice.
-					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT dunning_ends_at, dunning_advised_at, dunning_wait FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+
-						" WHERE subscription_id = $1 AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open'", sub.ID.UUID()).Scan(&grace, &advice, &wait))
-				}
-				read()
-				require.NotNil(t, grace)
-				require.True(t, grace.Equal(a.clock.Now().Truncate(time.Microsecond)))
-				require.Nil(t, advice)
-				require.Equal(t, "held", *wait)
-				heldVersion := version
-				if route != "new-card" {
-					for range 3 {
-						a.clock.Advance(24 * time.Hour)
-						runRegistered(t, fleet, "openrails.billing_pass", 2)
-					}
-				}
-				read()
-				require.Equal(t, heldVersion, version, "a disarmed held row is not written by later passes")
-				sameInstant(t, seen, held("").LastSeenAt)
-				held("")
-				subscriptionState(t, a, sub.ID, "past_due")
-				access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
-				require.NoError(t, err)
-				require.True(t, access.Entitlements["membership:paid"])
-				require.Equal(t, creates, paymentIntentCreates(p))
-				require.Equal(t, effects, p.effects(t))
-				if route == "new-card" {
-					method := saveMethod(t, a, p, a.aliceToken, "5556")
-					p.core.SetDecline("5556", "incorrect_zip")
-					status, raw := a.request(t, http.MethodPut, "/v1/me/subscriptions/"+sub.ID.String()+"/payment-method", a.aliceToken, billing.SetSubscriptionPaymentMethodParams{PaymentMethodID: &method.ID})
-					require.Equal(t, http.StatusOK, status, string(raw))
-					runRegistered(t, fleet, "openrails.billing_pass", 2)
-					subscriptionState(t, a, sub.ID, "awaiting_method")
-					read()
-					require.NotNil(t, grace)
-					require.True(t, grace.After(a.clock.Now()), "a new card gets a future card-fix deadline")
-					armWorldDestructive(t, a.world, true)
-					runRegistered(t, fleet, "openrails.billing_pass", 1)
-					subscriptionState(t, a, sub.ID, "awaiting_method")
-					return
-				}
-				if route == "armed" {
-					armWorldDestructive(t, a.world, true)
-					runRegistered(t, fleet, "openrails.billing_pass", 1)
-				} else {
-					_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request", RevokeAccess: true})
-					require.NoError(t, err)
-				}
-				ended := subscriptionState(t, a, sub.ID, "canceled")
-				if route == "armed" {
-					require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
-				}
-				held(billing.IncidentResolved)
-				access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
-				require.NoError(t, err)
-				require.False(t, access.Entitlements["membership:paid"])
-				require.Equal(t, creates, paymentIntentCreates(p))
-				require.Equal(t, effects, p.effects(t))
-			})
+		// An engine-billed subscription has no external provider schedule to
+		// cancel: exhausting its dunning schedule ends it locally immediately
+		// even while destructive_armed=false, with zero ControlDisarmed hold.
+		a, p, sub := purchasedMembershipWith(t, 7*24)
+		enableLifecycleMaintenance(t, a)
+		armWorldDestructive(t, a.world, false)
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
+		fleet := startFleet(t, a.world)
+		for attempt := 1; attempt <= 3; attempt++ {
+			runRegistered(t, fleet, "openrails.billing_pass", 2)
+			if attempt < 3 {
+				eventually(t, func() bool {
+					current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+					return err == nil && current.Dunning != nil && current.Dunning.Attempts == attempt && current.Dunning.NextRetryAt != nil
+				}, 20*time.Second, 20*time.Millisecond)
+				a.clock.Advance(24 * time.Hour)
+			}
 		}
+		ended := subscriptionState(t, a, sub.ID, "canceled")
+		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, ""))
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		require.NoError(t, err)
+		require.False(t, access.Entitlements["membership:paid"])
+		creates, effects := paymentIntentCreates(p), p.effects(t)
+		a.clock.Advance(24 * time.Hour)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		require.Equal(t, creates, paymentIntentCreates(p), "ended subscription is not charged again")
+		require.Equal(t, effects, p.effects(t))
 	})
 	t.Run("OR-J16-S57/a-customers-own-declined-payments-spend-no-scheduled-retry", func(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 30*24)

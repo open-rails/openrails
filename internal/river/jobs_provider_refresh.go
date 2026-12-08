@@ -245,16 +245,12 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 	gate := destructive.New(w.DB)
 	mctx := merchant.WithID(ctx, billing.MerchantID(mid))
 	if err := w.DB.RunInMerchantConn(mctx, func(tctx context.Context) error {
-		// Provider observation and positive receipt recovery continue when
-		// remote writes or destructive repairs are held. Only the latter needs
-		// the operator's destructive arming; readonly never changes its mode.
-		held, enforceArmed := reconcile.OverwriteHeld(tctx, w.DB, w.Config, mid)
-		overwrite := held == "" && enforceArmed
-		if !overwrite {
-			stats.Gated++
-		}
-		if refreshPostures.Changed(mid, held) {
-			w.logPosture(tctx, logger, mid, held)
+		// Local state convergence from provider reads runs immediately
+		// regardless of writes=readonly or destructive_armed=false (protected
+		// by the roster breaker and cancellation_cap). External PSP writes
+		// queued as follow-up actions remain strictly gated in billing.actions.
+		if refreshPostures.Changed(mid, "converge") {
+			w.logPosture(tctx, logger, mid, "")
 		}
 		accounts, err := w.DB.Gen(tctx).ListPSPsForMerchant(tctx, mid)
 		if err != nil {
@@ -283,8 +279,7 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 			}
 			binding := armed.Coverage[provider].Binding
 			armed.Coverage[provider] = builder.RailCoverage(tctx, billing.MerchantID(mid), binding)
-			accountOverwrite := overwrite
-			mutations := &reconcile.LocalMutationPolicy{Insert: true, Overwrite: accountOverwrite}
+			mutations := &reconcile.LocalMutationPolicy{Insert: true, Overwrite: true}
 			var accountResult providerRefreshMerchantResult
 			switch {
 			case reconcile.Paced(fetcher) && psp == uuid.Nil:
@@ -310,9 +305,6 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 					stats.LaneErrors++
 				}
 			}
-		}
-		if !overwrite {
-			return nil
 		}
 		if res.Changed {
 			if err := w.runConvergence(tctx, mid); err != nil {

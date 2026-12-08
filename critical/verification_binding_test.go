@@ -206,8 +206,8 @@ func TestVerificationBinding(t *testing.T) {
 		a, accounts, sub := drainingStripeMembership(t)
 		old := accounts.accounts["sk_test_old"].core
 		remote := *sub.RailSubscriptionID
-		// The owning account really ended the subscription, but the deployment
-		// has not enabled destructive convergence.
+		// The owning account really ended the subscription; verified local
+		// convergence executes immediately even while destructive_armed=false.
 		old.CancelSubscription(remote)
 		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(49 * time.Hour))
 		// The flag commits while the fleet and its listener are stopped. The
@@ -229,46 +229,32 @@ func TestVerificationBinding(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond)
-		holds(t, func() bool {
-			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status != billing.SubscriptionCanceled
-		}, 2*time.Second, 50*time.Millisecond, "the kill switch holds every convergence cancel")
-		held, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionStatus("unverified"), held.Status)
-		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
-		require.NoError(t, err)
-		require.True(t, access.Entitlements["stripe:member"], "a held cancel keeps access")
-		armDestructive(t, a, true)
-		a.clock.Advance(time.Hour + time.Minute)
-		wakeJobs(t, fleet, "openrails.psp_reads")
 		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionCanceled
-		}, 20*time.Second, 50*time.Millisecond, "once enabled, the same subscription converges on targeted retry")
+		}, 20*time.Second, 50*time.Millisecond, "verified provider cancel converges locally immediately even while destructive_armed=false")
+		require.False(t, destructiveArmed(t, a.world, a.alpha.MerchantID()))
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
+		require.NoError(t, err)
+		require.False(t, access.Entitlements["stripe:member"], "local access is revoked immediately on verified provider end")
 	})
 	t.Run("OR-J34-S06/held-webhook-cancel-keeps-access-until-the-switch-allows-it", func(t *testing.T) {
 		a, accounts, sub := stripeMembership(t)
 		old := accounts.accounts["sk_test_old"].core
 		remote := *sub.RailSubscriptionID
-		fleet := startFleet(t, a.world)
+		_ = startFleet(t, a.world)
 		old.CancelSubscription(remote)
 		body := stripeNotice(t, "evt_held_cancel", "customer.subscription.deleted", old.Subscription(remote))
 		status, raw := callback(t, a, "acct_old", body, stripeSignature(body, "whsec_acct_old"))
 		require.Equal(t, http.StatusOK, status, raw)
 		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status == billing.SubscriptionStatus("unverified")
-		}, 30*time.Second, 50*time.Millisecond, "a cancel the switch holds parks the row for another read")
+			return err == nil && current.Status == billing.SubscriptionCanceled
+		}, 30*time.Second, 50*time.Millisecond, "verified provider webhook cancel converges locally immediately even while destructive_armed=false")
+		require.False(t, destructiveArmed(t, a.world, a.alpha.MerchantID()))
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
 		require.NoError(t, err)
-		require.True(t, access.Entitlements["stripe:member"], "a held cancel keeps access")
-		armDestructive(t, a, true)
-		refreshMerchant(t, fleet, a.alpha.MerchantID().UUID())
-		eventually(t, func() bool {
-			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status == billing.SubscriptionCanceled
-		}, 30*time.Second, 50*time.Millisecond, "once allowed, the held cancel converges without another webhook")
+		require.False(t, access.Entitlements["stripe:member"], "local access is revoked immediately on verified webhook cancel")
 	})
 	t.Run("OR-J15-S07/verification-burst-reads-only-flagged-subscriptions", func(t *testing.T) {
 		const members = 101 // a bootstrap's burst, more than one NMI batch
@@ -389,10 +375,9 @@ func TestVerificationBinding(t *testing.T) {
 		}
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 		require.NoError(t, err)
-		require.True(t, access.Entitlements[key], "a switch turned off before the pull's convergence holds its retractions")
+		require.False(t, access.Entitlements[key], "local access bounding for a dead chargeback subscription executes immediately even while disarmed")
 		drift := incidentsOf(t, a.alpha, incidents.AccessUnjustified, converge.KindGrantEffect.Subject, "")
-		require.Len(t, drift, 1, "the pull's convergence saw the drift")
-		require.False(t, drift[0].NeedsPerson, "OpenRails repairs it once the switch allows")
+		require.Empty(t, drift, "the pull's convergence repaired the stale access drift immediately")
 	})
 }
 

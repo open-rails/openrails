@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
@@ -279,12 +278,6 @@ func (h *Handler) judgeRevert(ctx context.Context, row *models.SolanaSubscriptio
 		if plan.periodEnd == nil {
 			return crankOutcome{}, errors.New("Solana decline has no accepted paid boundary")
 		}
-		// A spent schedule ends the membership only while the operator's
-		// switch allows destructive actions; otherwise it waits past_due.
-		blocked := ""
-		if gate := destructive.New(h.DB).Check(ctx, row.MerchantID); !gate.Allowed {
-			blocked = gate.Reason
-		}
 		cycleHours, err := safecast.Convert[int](plan.periodHours)
 		if err != nil {
 			return crankOutcome{}, fmt.Errorf("solana crank: period hours out of range: %w", err)
@@ -329,7 +322,6 @@ func (h *Handler) judgeRevert(ctx context.Context, row *models.SolanaSubscriptio
 			FailureCode:     &code,
 			FailureID:       memoLocalID,
 			AttemptRecorded: true,
-			TerminalBlocked: blocked,
 		}); err != nil {
 			return crankOutcome{}, fmt.Errorf("solana crank: fail membership: %w", err)
 		}

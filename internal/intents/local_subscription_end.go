@@ -96,9 +96,11 @@ func decodePeriodEndCancelPayload(in gen.BillingAction) (PeriodEndCancelPayload,
 	return p, nil
 }
 
-// SubscriptionEndHandler executes staged rail='local' subscription_end actions.
-// Control gate: Runner holds on ReadOnly / Limited / !DestructiveArmed (and
-// BookArmed=false). CheckRelevance re-verifies DueEnd.decision().Premise and
+// SubscriptionEndHandler executes rail='local' subscription_end actions.
+// Local subscription endings execute without waiting on writes=readonly or
+// destructive_armed=false; any follow-up external provider cancel is enqueued
+// separately in billing.actions and remains gated by writes and destructive
+// arming. CheckRelevance re-verifies DueEnd.decision().Premise and
 // checkRecordKnown under subscription lock right before execution.
 type SubscriptionEndHandler struct {
 	DB        *db.DB
@@ -192,11 +194,12 @@ func (h *SubscriptionEndHandler) Verify(ctx context.Context, in gen.BillingActio
 	return Retryable("subscription not yet ended")
 }
 
-// PeriodEndCancelHandler executes staged rail='local' period_end_cancel actions.
-// Control gate: waits on ReadOnly (and BookArmed=false). CheckRelevance locks
-// the subscription and verifies cancel_at_period_end=true, status='active', and
-// current_period_ends_at <= now; self-cancels (superseded) if resumed, canceled,
-// or renewed.
+// PeriodEndCancelHandler executes rail='local' period_end_cancel actions.
+// Finalizing an already-requested period-end cancel is purely local DB
+// convergence and executes without waiting on writes=readonly or
+// destructive_armed=false. CheckRelevance locks the subscription and verifies
+// cancel_at_period_end=true, status='active', and current_period_ends_at <= now;
+// self-cancels (superseded) if resumed, canceled, or renewed.
 type PeriodEndCancelHandler struct {
 	DB        *db.DB
 	Lifecycle *subscriptions.SubscriptionLifecycleService

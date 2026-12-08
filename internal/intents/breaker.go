@@ -45,23 +45,21 @@ func BreakerOperations() destructive.ProviderOperations {
 	return destructive.ProviderOperations{Writes: writes, Cleanups: []string{TypeNMIVaultDiscard}}
 }
 
-// armedIntentTypes are the intent types the merchant's destructive arming
-// can hold: the deletes, local endings and reconcile retractions convergence
-// and operators queue. Stripe cancels use reversible cancel_at_period_end while
-// active and are excluded by isArmedIntent.
+// armedIntentTypes are the external provider write types the merchant's
+// destructive arming can hold: irreversible provider deletes and cancels
+// convergence and operators queue. Stripe cancels use reversible
+// cancel_at_period_end while active and are excluded by isArmedIntent.
 var armedIntentTypes = map[string]struct{}{
-	TypeProviderCancel:  {},
-	TypeMethodDelete:    {},
-	TypeSubscriptionEnd: {},
-	TypeReconcileApply:  {},
+	TypeProviderCancel: {},
+	TypeMethodDelete:   {},
 }
 
 // isArmedIntent reports whether the merchant's destructive arming applies to
-// in. Stripe provider cancels are reversible while active and do not wait on
-// destructive arming.
+// in. Local convergence actions (rail='local') and active Stripe cancels do
+// not wait on destructive arming.
 func isArmedIntent(in gen.BillingAction) bool {
 	switch in.IntentType {
-	case TypeMethodDelete, TypeSubscriptionEnd, TypeReconcileApply:
+	case TypeMethodDelete:
 		return true
 	case TypeProviderCancel:
 		return in.Rail != string(models.RailStripe)

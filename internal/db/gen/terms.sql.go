@@ -129,6 +129,13 @@ const hasNoLiveProviderSchedule = `-- name: HasNoLiveProviderSchedule :one
 SELECT (
     EXISTS (
         SELECT 1
+        FROM billing.subscriptions s
+        WHERE s.merchant_id = $1::uuid
+          AND s.id = $2::uuid
+          AND s.status = 'canceled'
+    )
+    OR EXISTS (
+        SELECT 1
         FROM billing.actions a
         WHERE a.merchant_id = $1::uuid
           AND a.subscription_id = $2::uuid
@@ -157,10 +164,9 @@ type HasNoLiveProviderScheduleParams struct {
 }
 
 // Reports whether a subscription without accepted terms has already been
-// confirmed by its provider to hold no live recurring billing schedule: either
-// a held provider-confirmed end (pending reconcile_apply cancel with
-// RemoteGone=true) or an open unproven subscription.terms finding stating the
-// schedule is paused.
+// confirmed by its provider to hold no live recurring billing schedule: a
+// canceled subscription, a pending reconcile_apply cancel with RemoteGone=true,
+// or an open unproven subscription.terms finding stating the schedule is paused.
 func (q *Queries) HasNoLiveProviderSchedule(ctx context.Context, arg HasNoLiveProviderScheduleParams) (bool, error) {
 	row := q.db.QueryRow(ctx, hasNoLiveProviderSchedule, arg.MerchantID, arg.SubscriptionID, arg.PausedReason)
 	var no_live_schedule bool

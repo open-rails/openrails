@@ -872,23 +872,13 @@ func TestCCBillIdentity(t *testing.T) {
 		verifier.Builder.WireClient = liveDataLink
 		read := func() { drainReads(t, verifier, a.alpha.MerchantID(), psps.Items[0].ID.UUID()) }
 
-		// A read's cancel passes the merchant's destructive gate like any
-		// read-based cancel: while it is unarmed the held rows stay
-		// unverified, access kept.
+		// Verified provider read cancellations converge locally immediately even
+		// while destructive_armed=false, with zero writes to CCBill.
 		armDestructive(t, a, false)
 		read()
 		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, bob).Status, "CCBill says Bob rebills")
 		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
 		require.Zero(t, queued(bob))
-		for _, customer := range []billing.CustomerID{dave, eve} {
-			require.Equal(t, billing.SubscriptionStatus("unverified"), onlySubscription(t, a.alpha, customer).Status, "an unarmed merchant's read cancels nothing")
-			require.True(t, entitledTo(t, a.alpha, customer, "ccbill:member"))
-		}
-
-		// Armed, the next read ends them as the notices said.
-		armDestructive(t, a, true)
-		a.clock.advanceTo(a.clock.Now().Add(2 * time.Hour))
-		read()
 		decided, err := ccbill.ParseDate(now.Add(-30 * time.Minute).UTC().Format(time.DateOnly))
 		require.NoError(t, err)
 		daveEnd := ended(dave, "user", "user")
@@ -896,6 +886,7 @@ func TestCCBillIdentity(t *testing.T) {
 		require.True(t, daveEnd.CanceledAt.Equal(decided), "decided on CCBill's cancel date: %s", daveEnd.CanceledAt)
 		require.True(t, entitledTo(t, a.alpha, dave, "ccbill:member"), "the time paid for is kept")
 		ended(eve, "expired", "failedRB")
+		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 
 		// A cancel dated after the reactivation is the member's newer word.
 		a.clock.advanceTo(a.clock.Now().Add(time.Minute))
