@@ -293,7 +293,7 @@ func (t *fakeActionTx) Query(_ context.Context, sql string, args ...any) (pgx.Ro
 			}
 		}
 		return &sliceRows{rows: out}, nil
-	case strings.Contains(sql, "-- name: ListProviderIntentsForCancel"):
+	case strings.Contains(sql, "-- name: ListActionsForCancel"):
 		ids, _ := args[1].([]uuid.UUID)
 		var out [][]any
 		for _, id := range ids {

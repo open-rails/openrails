@@ -257,7 +257,7 @@ func (tx *fakeMigrationTx) Query(_ context.Context, sql string, args ...any) (pg
 
 func (tx *fakeMigrationTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	switch {
-	case strings.Contains(sql, "RecordProviderIntentProgressIfAbsent"):
+	case strings.Contains(sql, "RecordActionProgressIfAbsent"):
 		if tx.state.progressWrites == nil {
 			tx.state.progressWrites = map[string]string{}
 		}
@@ -328,7 +328,7 @@ func (tx *fakeMigrationTx) QueryRow(_ context.Context, sql string, args ...any) 
 		return &fakeRow{values: priceScanValues(tx.state.toPrice)}
 	case strings.Contains(sql, "CountAppliedMigrationMoves"):
 		return &fakeRow{values: []any{int64(0)}}
-	case strings.Contains(sql, "GetProviderIntentByIdempotencyKey"):
+	case strings.Contains(sql, "GetActionByIdempotencyKey"):
 		key, _ := args[1].(string)
 		if tx.state.pushIntent == nil || tx.state.pushIntent.IdempotencyKey != key {
 			return &fakeRow{err: pgx.ErrNoRows}

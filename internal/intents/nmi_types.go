@@ -350,7 +350,7 @@ func (t *PaymentSourceUpdateThrough) swapParams(ctx context.Context, d *db.DB, s
 	}
 
 	subID := sub.ID
-	priorSwaps, err := d.Gen(ctx).CountProviderIntents(ctx, gen.CountProviderIntentsParams{
+	priorSwaps, err := d.Gen(ctx).CountActions(ctx, gen.CountActionsParams{
 		MerchantID:     tid.UUID(),
 		Status:         ptr(StatusSucceeded),
 		IntentType:     ptr(TypeNMIPaymentSourceUpdate),
@@ -405,7 +405,7 @@ func ptr[T any](v T) *T { return &v }
 func RecordRebillAttempt(ctx context.Context, d *db.DB, in gen.BillingAction, p subscriptions.ManualRebillPayload, sub *models.Subscription, a payments.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Renewal.CustomerID, p.Instrument.PSPID, p.Rail
 	a.Kind, a.Owner, a.At, a.Step = payments.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), payments.OwnerOf(sub.CollectionPolicy), at, "charge"
-	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID
+	a.Amount, a.Currency, a.PaymentMethodID, a.ActionID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID
 	a.Renewal = &payments.RenewalAttempt{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.Renewal.PeriodStart}
 	a.TokenType = payments.DefaultTokenType(p.Rail, p.Instrument.Custodian)
 	a.Sent = p.Instrument.Mandate

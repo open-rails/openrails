@@ -154,7 +154,7 @@ func (h *PriceMigrationPushHandler) scheduleOwner(ctx context.Context, push, sub
 		if err != nil {
 			return err
 		}
-		if _, err := d.Gen(ctx).GetLiveTierChangeProviderIntent(ctx, gen.GetLiveTierChangeProviderIntentParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID}); err == nil {
+		if _, err := d.Gen(ctx).GetLiveTierChangeAction(ctx, gen.GetLiveTierChangeActionParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID}); err == nil {
 			owner = "its tier change"
 			return nil
 		} else if !errors.Is(err, pgx.ErrNoRows) {

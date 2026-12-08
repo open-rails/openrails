@@ -37,7 +37,7 @@ func prepareTierCompletion(ctx context.Context, d *db.DB, in gen.BillingAction, 
 	if outcome.Class != intents.OutcomeSucceeded && outcome.Class != intents.OutcomeTerminal {
 		return nil, errors.New("tier completion requires a terminal outcome")
 	}
-	current, err := d.Gen(ctx).LockProviderIntentForTierCompletion(ctx, gen.LockProviderIntentForTierCompletionParams{ID: in.ID, MerchantID: in.MerchantID})
+	current, err := d.Gen(ctx).LockActionForTierCompletion(ctx, gen.LockActionForTierCompletionParams{ID: in.ID, MerchantID: in.MerchantID})
 	if err != nil {
 		return nil, err
 	}

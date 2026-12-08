@@ -221,7 +221,7 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 			MerchantID: in.MerchantID, CustomerID: p.CustomerID, PSPID: p.Instrument.PSPID, Rail: p.Rail,
 			Kind: payments.AttemptKindVerify, Owner: payments.OwnerNMISchedule, Approved: approved,
 			Answer: decline.Evidence{Code: strconv.Itoa(answer.ResponseCode)}, TransactionID: answer.TransactionID,
-			SubscriptionID: &p.SubscriptionID, PaymentMethodID: &p.PaymentMethodID, ProviderIntentID: &in.ID,
+			SubscriptionID: &p.SubscriptionID, PaymentMethodID: &p.PaymentMethodID, ActionID: &in.ID,
 			Step: "verify", At: now, TokenType: charge.TokenTypePSPToken,
 		}); err != nil {
 			return err

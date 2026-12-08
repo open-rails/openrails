@@ -587,7 +587,7 @@ func (h *Handler) recordPullAttempt(ctx context.Context, row *models.SolanaSubsc
 		Kind: payments.RebillKind(false, plan.retryAttempts), Owner: payments.OwnerOf(plan.policy),
 		Answer: decline.Evidence{Code: code, Text: text}, Amount: plan.fiatAmount, Currency: plan.currency, At: h.now(),
 		SubscriptionID: &row.SubscriptionID, Renewal: &payments.RenewalAttempt{SubscriptionID: row.SubscriptionID, DueAt: *plan.periodEnd},
-		ProviderIntentID: intent, Step: "pull",
+		ActionID: intent, Step: "pull",
 	}); err != nil {
 		return err
 	}

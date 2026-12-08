@@ -178,7 +178,7 @@ func LocalRecordResolverFromDB(d *db.DB) LocalRecordResolver {
 		if scopeErr != nil {
 			return nil, scopeErr
 		}
-		intent, err := d.Gen(ctx).GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: scopeMerchantID.UUID(), ID: localID})
+		intent, err := d.Gen(ctx).GetAction(ctx, gen.GetActionParams{MerchantID: scopeMerchantID.UUID(), ID: localID})
 		if err == nil && intent.IntentType != solanasubs.PullType {
 			return nil, nil
 		}

@@ -113,7 +113,7 @@ func (s *Store) Discard(ctx context.Context, req DiscardRequest) (DiscardResult,
 	note := "discarded by " + strings.TrimPrefix(string(actor), "staff:") + ": " + reason
 	after := uuid.Nil
 	for {
-		page, err := s.db.Gen(ctx).ListProviderIntentsForCancel(ctx, gen.ListProviderIntentsForCancelParams{
+		page, err := s.db.Gen(ctx).ListActionsForCancel(ctx, gen.ListActionsForCancelParams{
 			MerchantID: mid.UUID(), Ids: f.IDs, IntentType: textOrNil(f.Type), OriginReason: textOrNil(f.OriginReason),
 			Rail: textOrNil(f.Rail), AfterID: after, RowLimit: cancelBatch,
 		})

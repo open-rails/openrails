@@ -93,7 +93,7 @@ func (s *Store) Cancel(ctx context.Context, req CancelRequest) (CancelResult, er
 	note := "canceled by " + strings.TrimPrefix(string(canceler), "staff:") + ": " + reason
 	after := uuid.Nil
 	for {
-		page, err := s.db.Gen(ctx).ListProviderIntentsForCancel(ctx, gen.ListProviderIntentsForCancelParams{
+		page, err := s.db.Gen(ctx).ListActionsForCancel(ctx, gen.ListActionsForCancelParams{
 			MerchantID: mid.UUID(), Ids: f.IDs, IntentType: textOrNil(f.Type), OriginReason: textOrNil(f.OriginReason),
 			Rail: textOrNil(f.Rail), AfterID: after, RowLimit: cancelBatch,
 		})
@@ -191,7 +191,7 @@ func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, 
 	var canceled []gen.BillingAction
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		rows, err := q.CancelProviderIntents(ctx, gen.CancelProviderIntentsParams{Reason: note, CanceledBy: string(by), CancelReason: reason, MerchantID: mid, Ids: ids, Fences: cancelFences})
+		rows, err := q.CancelActions(ctx, gen.CancelActionsParams{Reason: note, CanceledBy: string(by), CancelReason: reason, MerchantID: mid, Ids: ids, Fences: cancelFences})
 		if err != nil {
 			return fmt.Errorf("intents: cancel: %w", err)
 		}

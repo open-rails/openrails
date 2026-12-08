@@ -48,7 +48,7 @@ func (q *Queries) ConvergeObservedFrom(ctx context.Context) (time.Time, error) {
 	return observed_from, err
 }
 
-const listAbandonedProviderIntents = `-- name: ListAbandonedProviderIntents :many
+const listAbandonedActions = `-- name: ListAbandonedActions :many
 SELECT id, intent_type, status, rail FROM billing.actions
 WHERE merchant_id = $1::uuid
   AND (
@@ -61,14 +61,14 @@ ORDER BY created_at, id
 LIMIT $4::int
 `
 
-type ListAbandonedProviderIntentsParams struct {
+type ListAbandonedActionsParams struct {
 	MerchantID uuid.UUID
 	Since      time.Time
 	Now        time.Time
 	RowLimit   int32
 }
 
-type ListAbandonedProviderIntentsRow struct {
+type ListAbandonedActionsRow struct {
 	ID         uuid.UUID
 	IntentType string
 	Status     string
@@ -79,8 +79,8 @@ type ListAbandonedProviderIntentsRow struct {
 // ended failed or expired since since, or past their deadline while live.
 // A provider's decline is no abandoned action: nothing moved, and the invoice
 // or dunning that asked for it owns what follows.
-func (q *Queries) ListAbandonedProviderIntents(ctx context.Context, arg ListAbandonedProviderIntentsParams) ([]ListAbandonedProviderIntentsRow, error) {
-	rows, err := q.db.Query(ctx, listAbandonedProviderIntents,
+func (q *Queries) ListAbandonedActions(ctx context.Context, arg ListAbandonedActionsParams) ([]ListAbandonedActionsRow, error) {
+	rows, err := q.db.Query(ctx, listAbandonedActions,
 		arg.MerchantID,
 		arg.Since,
 		arg.Now,
@@ -90,9 +90,9 @@ func (q *Queries) ListAbandonedProviderIntents(ctx context.Context, arg ListAban
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListAbandonedProviderIntentsRow
+	var items []ListAbandonedActionsRow
 	for rows.Next() {
-		var i ListAbandonedProviderIntentsRow
+		var i ListAbandonedActionsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.IntentType,
@@ -885,7 +885,7 @@ type ListRecoveredStuckIntentItemsParams struct {
 // Select stuck-operation items whose operation no longer meets the stuck
 // criteria (executed, superseded, re-scheduled or blocked on a cause, which
 // is that cause's incident). Cutoffs mirror the detection
-// (ListStuckProviderIntents) exactly: edit together.
+// (ListStuckActions) exactly: edit together.
 func (q *Queries) ListRecoveredStuckIntentItems(ctx context.Context, arg ListRecoveredStuckIntentItemsParams) ([]BillingIncidentItem, error) {
 	rows, err := q.db.Query(ctx, listRecoveredStuckIntentItems, arg.MerchantID, arg.ActionCutoff, arg.VerifyCutoff)
 	if err != nil {

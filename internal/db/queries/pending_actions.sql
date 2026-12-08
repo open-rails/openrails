@@ -21,7 +21,7 @@ WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY i.id
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: ApproveProviderIntents :many
+-- name: ApproveActions :many
 -- A person approves the named waiting system operations, saying why: each
 -- runs as that person's request from now. One held, or blocked on the merchant's limited
 -- writes (which hold only the system's), is due again at once.

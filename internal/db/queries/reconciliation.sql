@@ -36,7 +36,7 @@ RETURNING sqlc.embed(n), o.state AS previous_state;
 -- Select stuck-operation items whose operation no longer meets the stuck
 -- criteria (executed, superseded, re-scheduled or blocked on a cause, which
 -- is that cause's incident). Cutoffs mirror the detection
--- (ListStuckProviderIntents) exactly: edit together.
+-- (ListStuckActions) exactly: edit together.
 -- name: ListRecoveredStuckIntentItems :many
 SELECT s.* FROM billing.incident_items s
 JOIN billing.incidents n ON n.id = s.incident_id
@@ -318,7 +318,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- ended failed or expired since since, or past their deadline while live.
 -- A provider's decline is no abandoned action: nothing moved, and the invoice
 -- or dunning that asked for it owns what follows.
--- name: ListAbandonedProviderIntents :many
+-- name: ListAbandonedActions :many
 SELECT id, intent_type, status, rail FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND (

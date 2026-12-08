@@ -65,7 +65,7 @@ func (t *pspCapTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
 			}
 			return nil
 		}}
-	case strings.Contains(sql, "-- name: GetProviderIntent :one"):
+	case strings.Contains(sql, "-- name: GetAction :one"):
 		return pspCapRow{scanFn: func(dest ...any) error {
 			a := t.action
 			*dest[0].(*uuid.UUID) = a.ID
@@ -120,7 +120,7 @@ func (t *pspCapTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
 			*dest[0].(*int64) = t.inFlightCount
 			return nil
 		}}
-	case strings.Contains(sql, "-- name: ClaimProviderIntentByID"):
+	case strings.Contains(sql, "-- name: ClaimActionByID"):
 		t.claimCalls.Add(1)
 		return pspCapRow{scanFn: func(_ ...any) error { return pgx.ErrNoRows }}
 	default:

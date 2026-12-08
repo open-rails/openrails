@@ -163,7 +163,7 @@ func (s *Service) queuedRefund(ctx context.Context, row gen.BillingIncident, pay
 	if err != nil {
 		return nil
 	}
-	in, err := s.rt.DB.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: mid.UUID(),
+	in, err := s.rt.DB.Gen(ctx).GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{MerchantID: mid.UUID(),
 		IdempotencyKey: intents.RefundIdempotencyKey(payment, incidentRefundKey(row.ID, payment, attempt))})
 	if err != nil {
 		return nil
@@ -676,7 +676,7 @@ func (s *Service) stopProviderSchedule(ctx context.Context, row gen.BillingIncid
 		}
 		// The stop this admission queued before: a replay.
 		if key, ok := intents.ProviderCancelKey(ctx, locked); ok {
-			in, err := txdb.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: command.MerchantID, IdempotencyKey: key})
+			in, err := txdb.Gen(ctx).GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{MerchantID: command.MerchantID, IdempotencyKey: key})
 			if err == nil {
 				intent = in.ID
 				return false, nil
@@ -693,7 +693,7 @@ func (s *Service) stopProviderSchedule(ctx context.Context, row gen.BillingIncid
 			return false, err
 		}
 		key, _ := intents.ProviderCancelKey(ctx, locked)
-		in, err := txdb.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: command.MerchantID, IdempotencyKey: key})
+		in, err := txdb.Gen(ctx).GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{MerchantID: command.MerchantID, IdempotencyKey: key})
 		if err != nil {
 			return false, fmt.Errorf("read the queued provider cancel: %w", err)
 		}

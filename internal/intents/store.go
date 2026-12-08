@@ -254,7 +254,7 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 				return err
 			}
 		} else {
-			_, err := d.Gen(ctx).GetLiveTierChangeProviderIntent(ctx, gen.GetLiveTierChangeProviderIntentParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+			_, err := d.Gen(ctx).GetLiveTierChangeAction(ctx, gen.GetLiveTierChangeActionParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
 			if err == nil {
 				return subscriptions.ErrRebillTermsCommitted
 			}
@@ -402,7 +402,7 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 		}
 		q := s.db.NewWithPgxTx(tx).Gen(ctx)
 		if p.IntentType == TypeStripeSubscriptionItem && p.SubscriptionID != nil {
-			if existing, kerr := q.GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{
+			if existing, kerr := q.GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{
 				MerchantID:     p.MerchantID,
 				IdempotencyKey: p.IdempotencyKey,
 			}); kerr == nil {
@@ -411,7 +411,7 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 			} else if !errors.Is(kerr, pgx.ErrNoRows) {
 				return fmt.Errorf("intents: check idempotency key for %s: %w", p.IntentType, kerr)
 			}
-			if _, lerr := q.GetLiveTierChangeProviderIntent(ctx, gen.GetLiveTierChangeProviderIntentParams{
+			if _, lerr := q.GetLiveTierChangeAction(ctx, gen.GetLiveTierChangeActionParams{
 				MerchantID:     p.MerchantID,
 				SubscriptionID: *p.SubscriptionID,
 			}); lerr == nil {
@@ -538,7 +538,7 @@ func (s *Store) SupersedeBySubject(ctx context.Context, intentType string, subsc
 	if scopeErr != nil {
 		return 0, scopeErr
 	}
-	return s.db.Gen(ctx).SupersedeProviderIntentsBySubject(ctx, gen.SupersedeProviderIntentsBySubjectParams{
+	return s.db.Gen(ctx).SupersedeActionsBySubject(ctx, gen.SupersedeActionsBySubjectParams{
 		MerchantID:     scopeMerchantID.UUID(),
 		IntentType:     intentType,
 		SubscriptionID: &subscriptionID,
@@ -573,7 +573,7 @@ func (s *Store) claimByID(ctx context.Context, id uuid.UUID, now time.Time, leas
 	if scopeErr != nil {
 		return gen.BillingAction{}, false, scopeErr
 	}
-	row, err := s.db.Gen(ctx).ClaimProviderIntentByID(ctx, gen.ClaimProviderIntentByIDParams{
+	row, err := s.db.Gen(ctx).ClaimActionByID(ctx, gen.ClaimActionByIDParams{
 		MerchantID:   scopeMerchantID.UUID(),
 		ID:           id,
 		Now:          now.UTC(),
@@ -595,7 +595,7 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID) (gen.BillingAction, error
 	if scopeErr != nil {
 		return gen.BillingAction{}, scopeErr
 	}
-	return s.db.Gen(ctx).GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: scopeMerchantID.UUID(), ID: id})
+	return s.db.Gen(ctx).GetAction(ctx, gen.GetActionParams{MerchantID: scopeMerchantID.UUID(), ID: id})
 }
 
 // RenewClaim extends a live lease the caller still owns by lease on the
@@ -612,7 +612,7 @@ func (s *Store) RenewClaim(ctx context.Context, id uuid.UUID, status string, tok
 	if scopeErr != nil {
 		return false, scopeErr
 	}
-	n, err := s.db.Gen(ctx).RenewProviderIntentClaim(ctx, gen.RenewProviderIntentClaimParams{
+	n, err := s.db.Gen(ctx).RenewActionClaim(ctx, gen.RenewActionClaimParams{
 		MerchantID: scopeMerchantID.UUID(),
 		ID:         id, Status: status, ClaimToken: token, LeaseSeconds: lease.Seconds(),
 	})
@@ -630,7 +630,7 @@ func (s *Store) ClaimUnknownByID(ctx context.Context, id uuid.UUID, lease time.D
 	if scopeErr != nil {
 		return gen.BillingAction{}, false, scopeErr
 	}
-	row, err := s.db.Gen(ctx).ClaimUnknownProviderIntentByID(ctx, gen.ClaimUnknownProviderIntentByIDParams{
+	row, err := s.db.Gen(ctx).ClaimUnknownActionByID(ctx, gen.ClaimUnknownActionByIDParams{
 		MerchantID: scopeMerchantID.UUID(),
 		ID:         id, LeaseSeconds: lease.Seconds(),
 	})
@@ -653,7 +653,7 @@ func (s *Store) ReleaseUnknownClaim(ctx context.Context, claimed gen.BillingActi
 		return false, scopeErr
 	}
 	rows, err := s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
-		next, err := txs.db.Gen(ctx).ReleaseUnknownProviderIntentClaim(ctx, gen.ReleaseUnknownProviderIntentClaimParams{MerchantID: scopeMerchantID.UUID(), ID: id, ClaimToken: claimed.ClaimToken})
+		next, err := txs.db.Gen(ctx).ReleaseUnknownActionClaim(ctx, gen.ReleaseUnknownActionClaimParams{MerchantID: scopeMerchantID.UUID(), ID: id, ClaimToken: claimed.ClaimToken})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, time.Time{}, nil
 		}
@@ -689,7 +689,7 @@ func (s *Store) MarkSucceeded(ctx context.Context, in gen.BillingAction, now tim
 	}
 	err := s.finishIntentAction(ctx, id, func(ctx context.Context, local *Store) error {
 		q := local.db.Gen(ctx)
-		if err := oneTerminal(q.MarkProviderIntentSucceeded(ctx, gen.MarkProviderIntentSucceededParams{MerchantID: scopeMerchantID.UUID(), ID: id, Now: now.UTC(), ResultEvidence: ev, ClaimToken: in.ClaimToken})); err != nil {
+		if err := oneTerminal(q.MarkActionSucceeded(ctx, gen.MarkActionSucceededParams{MerchantID: scopeMerchantID.UUID(), ID: id, Now: now.UTC(), ResultEvidence: ev, ClaimToken: in.ClaimToken})); err != nil {
 			return err
 		}
 		// An incident item whose approved action queued it clears now.
@@ -728,7 +728,7 @@ func (s *Store) PruneSucceeded(ctx context.Context, id uuid.UUID, evidence map[s
 	if keepEvidence {
 		// Drop the payload only; leave result_evidence intact for the handler's
 		// post-success readers.
-		return q.PruneSucceededProviderIntentPayload(ctx, gen.PruneSucceededProviderIntentPayloadParams{ID: id, MerchantID: mid.UUID()})
+		return q.PruneSucceededActionPayload(ctx, gen.PruneSucceededActionPayloadParams{ID: id, MerchantID: mid.UUID()})
 	}
 	var ev []byte
 	if slim := slimEvidence(evidence); len(slim) > 0 {
@@ -739,9 +739,9 @@ func (s *Store) PruneSucceeded(ctx context.Context, id uuid.UUID, evidence map[s
 		ev = b
 	}
 	if keepPayload {
-		return q.PruneSucceededProviderIntentEvidence(ctx, gen.PruneSucceededProviderIntentEvidenceParams{ID: id, MerchantID: mid.UUID(), Evidence: ev})
+		return q.PruneSucceededActionEvidence(ctx, gen.PruneSucceededActionEvidenceParams{ID: id, MerchantID: mid.UUID(), Evidence: ev})
 	}
-	return q.PruneSucceededProviderIntent(ctx, gen.PruneSucceededProviderIntentParams{ID: id, MerchantID: mid.UUID(), Evidence: ev})
+	return q.PruneSucceededAction(ctx, gen.PruneSucceededActionParams{ID: id, MerchantID: mid.UUID(), Evidence: ev})
 }
 
 // PruneTerminalPayload removes a short-lived credential from a terminal
@@ -751,7 +751,7 @@ func (s *Store) PruneTerminalPayload(ctx context.Context, id uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("intents: prune terminal intent: %w", err)
 	}
-	return s.db.Gen(ctx).PruneTerminalProviderIntentPayload(ctx, gen.PruneTerminalProviderIntentPayloadParams{ID: id, MerchantID: mid.UUID()})
+	return s.db.Gen(ctx).PruneTerminalActionPayload(ctx, gen.PruneTerminalActionPayloadParams{ID: id, MerchantID: mid.UUID()})
 }
 
 // slimEvidence keeps only pruneEvidenceKeys (when present) off a succeeded
@@ -805,7 +805,7 @@ func (s *Store) RecordProgress(ctx context.Context, id uuid.UUID, keys map[strin
 	if err != nil {
 		return fmt.Errorf("intents: record progress: %w", err)
 	}
-	n, err := s.db.Gen(ctx).RecordProviderIntentProgress(ctx, gen.RecordProviderIntentProgressParams{ID: id, MerchantID: mid.UUID(), Progress: b, Status: status, ClaimToken: token})
+	n, err := s.db.Gen(ctx).RecordActionProgress(ctx, gen.RecordActionProgressParams{ID: id, MerchantID: mid.UUID(), Progress: b, Status: status, ClaimToken: token})
 	if err != nil {
 		return err
 	}
@@ -832,7 +832,7 @@ func (s *Store) TakeBackProgress(ctx context.Context, in gen.BillingAction, key 
 	if err != nil {
 		return err
 	}
-	n, err := s.db.Gen(ctx).TakeBackProviderIntentProgress(ctx, gen.TakeBackProviderIntentProgressParams{Key: key, ID: in.ID, MerchantID: in.MerchantID, ClaimToken: token})
+	n, err := s.db.Gen(ctx).TakeBackActionProgress(ctx, gen.TakeBackActionProgressParams{Key: key, ID: in.ID, MerchantID: in.MerchantID, ClaimToken: token})
 	if err != nil {
 		return err
 	}
@@ -884,7 +884,7 @@ func (s *Store) recordProgressIfAbsentWithClaim(ctx context.Context, id uuid.UUI
 	if err != nil {
 		return false, fmt.Errorf("intents: record progress: %w", err)
 	}
-	res, err := s.db.Gen(ctx).RecordProviderIntentProgressIfAbsent(ctx, gen.RecordProviderIntentProgressIfAbsentParams{
+	res, err := s.db.Gen(ctx).RecordActionProgressIfAbsent(ctx, gen.RecordActionProgressIfAbsentParams{
 		Status:     status,
 		ClaimToken: claimToken,
 		ID:         id,
@@ -908,7 +908,7 @@ func (s *Store) MarkFailedRetryable(ctx context.Context, in gen.BillingAction, n
 		return scopeErr
 	}
 	rows, err := s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
-		rows, err := txs.db.Gen(ctx).MarkProviderIntentFailedRetryable(ctx, gen.MarkProviderIntentFailedRetryableParams{
+		rows, err := txs.db.Gen(ctx).MarkActionFailedRetryable(ctx, gen.MarkActionFailedRetryableParams{
 			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: nextAttemptAt.UTC(), Reason: &reason, ClaimToken: in.ClaimToken,
 		})
 		return rows, nextAttemptAt, err
@@ -941,7 +941,7 @@ func (s *Store) MarkUnknown(ctx context.Context, in gen.BillingAction, nextAttem
 		return scopeErr
 	}
 	rows, err := s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
-		rows, err := txs.db.Gen(ctx).MarkProviderIntentUnknown(ctx, gen.MarkProviderIntentUnknownParams{
+		rows, err := txs.db.Gen(ctx).MarkActionUnknown(ctx, gen.MarkActionUnknownParams{
 			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: nextAttemptAt.UTC(), Reason: &reason, ResultEvidence: raw, ClaimToken: in.ClaimToken,
 		})
 		return rows, nextAttemptAt, err
@@ -978,7 +978,7 @@ func (s *Store) MarkFailedTerminal(ctx context.Context, in gen.BillingAction, re
 		outcome = destructive.OutcomeNoEffect
 	}
 	err := s.finishIntentAction(ctx, id, func(ctx context.Context, local *Store) error {
-		if err := oneTerminal(local.db.Gen(ctx).MarkProviderIntentFailedTerminal(ctx, gen.MarkProviderIntentFailedTerminalParams{MerchantID: scopeMerchantID.UUID(), ID: id, Reason: &reason, ResultEvidence: ev, ClaimToken: in.ClaimToken})); err != nil {
+		if err := oneTerminal(local.db.Gen(ctx).MarkActionFailedTerminal(ctx, gen.MarkActionFailedTerminalParams{MerchantID: scopeMerchantID.UUID(), ID: id, Reason: &reason, ResultEvidence: ev, ClaimToken: in.ClaimToken})); err != nil {
 			return err
 		}
 		_, err := local.db.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
@@ -1016,7 +1016,7 @@ func (s *Store) park(ctx context.Context, in gen.BillingAction, nextAttemptAt ti
 	}
 	rows, err := s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
 		wake := nextAttemptAt
-		rows, err := txs.db.Gen(ctx).ParkProviderIntent(ctx, gen.ParkProviderIntentParams{
+		rows, err := txs.db.Gen(ctx).ParkAction(ctx, gen.ParkActionParams{
 			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: nextAttemptAt.UTC(), Reason: failure,
 			RecoveryEvidence: recovery, ClaimToken: in.ClaimToken,
 		})
@@ -1038,7 +1038,7 @@ func (s *Store) park(ctx context.Context, in gen.BillingAction, nextAttemptAt ti
 		}
 		if submitted {
 			// The live-state predicate still protects a concurrently sealed outcome.
-			rows, err := txs.db.Gen(ctx).MarkProviderIntentUnknown(ctx, gen.MarkProviderIntentUnknownParams{
+			rows, err := txs.db.Gen(ctx).MarkActionUnknown(ctx, gen.MarkActionUnknownParams{
 				MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: nextAttemptAt.UTC(), Reason: failure,
 				ResultEvidence: recovery, ClaimToken: in.ClaimToken,
 			})
@@ -1075,7 +1075,7 @@ func (s *Store) Block(ctx context.Context, in gen.BillingAction, incident uuid.U
 		} else if err != nil {
 			return 0, time.Time{}, err
 		}
-		rows, err := txs.db.Gen(ctx).BlockProviderIntent(ctx, gen.BlockProviderIntentParams{
+		rows, err := txs.db.Gen(ctx).BlockAction(ctx, gen.BlockActionParams{
 			IncidentID: incident, RecoveryEvidence: recovery, Attempted: attempted, Reason: reason, MerchantID: scopeMerchantID.UUID(), ID: id, ClaimToken: in.ClaimToken,
 		})
 		if err != nil {
@@ -1101,7 +1101,7 @@ func (s *Store) Block(ctx context.Context, in gen.BillingAction, incident uuid.U
 		}
 		next := now.Add(ParkRetryInterval)
 		failure := reason
-		rows, err = txs.db.Gen(ctx).MarkProviderIntentUnknown(ctx, gen.MarkProviderIntentUnknownParams{
+		rows, err = txs.db.Gen(ctx).MarkActionUnknown(ctx, gen.MarkActionUnknownParams{
 			MerchantID: scopeMerchantID.UUID(), ID: id, NextAttemptAt: next.UTC(), Reason: &failure, ResultEvidence: recovery, ClaimToken: in.ClaimToken,
 		})
 		return rows, next, err
@@ -1121,7 +1121,7 @@ func (s *Store) MarkSuperseded(ctx context.Context, in gen.BillingAction, reason
 	superseded := false
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		local := s.withTxDB(s.db.NewWithPgxTx(tx))
-		rows, err := local.db.Gen(ctx).MarkProviderIntentSuperseded(ctx, gen.MarkProviderIntentSupersededParams{MerchantID: scopeMerchantID.UUID(), ID: id, Reason: &reason, ClaimToken: in.ClaimToken})
+		rows, err := local.db.Gen(ctx).MarkActionSuperseded(ctx, gen.MarkActionSupersededParams{MerchantID: scopeMerchantID.UUID(), ID: id, Reason: &reason, ClaimToken: in.ClaimToken})
 		if err != nil || rows == 0 {
 			return err
 		}
@@ -1186,7 +1186,7 @@ func (s *Store) GetByIdempotencyKey(ctx context.Context, key string) (gen.Billin
 	if err != nil {
 		return gen.BillingAction{}, err
 	}
-	return s.db.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: key})
+	return s.db.Gen(ctx).GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: key})
 }
 
 // LiveTierChange returns the unresolved tier change (NMI upgrade, Stripe tier
@@ -1196,7 +1196,7 @@ func (s *Store) LiveTierChange(ctx context.Context, subscriptionID uuid.UUID) (g
 	if err != nil {
 		return gen.BillingAction{}, err
 	}
-	return s.db.Gen(ctx).GetLiveTierChangeProviderIntent(ctx, gen.GetLiveTierChangeProviderIntentParams{MerchantID: mid.UUID(), SubscriptionID: subscriptionID})
+	return s.db.Gen(ctx).GetLiveTierChangeAction(ctx, gen.GetLiveTierChangeActionParams{MerchantID: mid.UUID(), SubscriptionID: subscriptionID})
 }
 
 // CountInFlightByPSP returns the number of currently leased in_flight actions

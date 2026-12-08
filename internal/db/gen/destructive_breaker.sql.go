@@ -196,12 +196,12 @@ func (q *Queries) DestructiveAnyMerchantActivityAtLeast(ctx context.Context, arg
 	return reached, err
 }
 
-const stampProviderIntentAdmission = `-- name: StampProviderIntentAdmission :exec
+const stampActionAdmission = `-- name: StampActionAdmission :exec
 UPDATE billing.actions SET admitted_at=$1::timestamptz
 WHERE merchant_id=$2::uuid AND id=$3::uuid AND admitted_at IS NULL
 `
 
-type StampProviderIntentAdmissionParams struct {
+type StampActionAdmissionParams struct {
 	At         time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -209,7 +209,7 @@ type StampProviderIntentAdmissionParams struct {
 
 // The breaker's admission of a customer's own card removal, on the
 // application's clock; a retry keeps the first.
-func (q *Queries) StampProviderIntentAdmission(ctx context.Context, arg StampProviderIntentAdmissionParams) error {
-	_, err := q.db.Exec(ctx, stampProviderIntentAdmission, arg.At, arg.MerchantID, arg.ID)
+func (q *Queries) StampActionAdmission(ctx context.Context, arg StampActionAdmissionParams) error {
+	_, err := q.db.Exec(ctx, stampActionAdmission, arg.At, arg.MerchantID, arg.ID)
 	return err
 }
