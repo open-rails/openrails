@@ -38,7 +38,7 @@ const WRITES: { value: Writes; label: string }[] = [
   {
     value: "limited",
     label:
-      "Limited: customers can check out, pay, and cancel; automated renewals, retries, and cancellations wait",
+      "Limited: customers can check out, pay, and cancel; automated renewals, retries, and provider cancels wait in Provider Outbox",
   },
   {
     value: "full",
@@ -71,7 +71,7 @@ export function ControlsCard() {
           <p className="text-sm text-muted-foreground">
             <AdminMessage
               id={
-                "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with automated cancellations requiring approval until turned on here."
+                "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with external provider cancels and deletes requiring approval until turned on here."
               }
             />
           </p>
@@ -86,8 +86,8 @@ export function ControlsCard() {
           <Badge variant="secondary">
             {text(
               c.destructive_armed
-                ? "Automated cancellations run"
-                : "Automated cancellations require approval"
+                ? "External provider cancels and deletes run"
+                : "External provider cancels and deletes require approval"
             )}
           </Badge>
         </div>
@@ -204,12 +204,12 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
               />
               <span className="grid gap-0.5">
                 <AdminMessage
-                  id={"Require approval for automated cancellations"}
+                  id={"Require approval for external provider cancels and deletes"}
                 />
                 <span className="text-xs text-muted-foreground">
                   <AdminMessage
                     id={
-                      "When checked, automated cancellations, access revocations, provider deletes, and pull overwrites wait for review."
+                      "When checked, external provider cancels, schedule deletes, and vault deletes wait in Provider Outbox for review. Verified local subscription endings and access revocations still apply automatically."
                     }
                   />
                 </span>

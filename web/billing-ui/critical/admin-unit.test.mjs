@@ -5138,4 +5138,152 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       )
     }
   })
+
+  it("relabels /ops/pending-actions as Provider Outbox with outbound PSP copy, hold link, and message keys", async () => {
+    const { PendingActionsPage } = await ssr.ssrLoadModule(
+      "/src/admin/pages/ops/pending-actions.tsx"
+    )
+    const { IncidentDetailPage } = await ssr.ssrLoadModule(
+      "/src/admin/pages/incidents/detail.tsx"
+    )
+    const { ControlsCard } = await ssr.ssrLoadModule(
+      "/src/admin/pages/settings/controls.tsx"
+    )
+    const { billingAdminMessages } = await ssr.ssrLoadModule(
+      "/src/admin/messages.ts"
+    )
+
+    const nav = billingNav(
+      {
+        ...emptyAccess,
+        merchant_config: "read",
+        pending_actions: "read",
+      },
+      "/admin/billing"
+    )
+    const ops = nav.items.find((item) => item.title === "Ops")
+    assert.ok(
+      ops?.items?.some(
+        (item) =>
+          item.title === "Provider Outbox" &&
+          item.href === "/admin/billing/ops/pending-actions"
+      ),
+      "Ops nav must label /ops/pending-actions as Provider Outbox"
+    )
+
+    const outboxHtml = renderWithServices(React.createElement(PendingActionsPage), {
+      pathname: "/admin/billing/ops/pending-actions",
+      access: { admin: "read", pending_actions: "update" },
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.pendingActions().queryKey, {
+          at: "2026-12-08T19:00:00Z",
+          controls: {
+            writes: "readonly",
+            destructive_armed: false,
+            book_armed: true,
+          },
+          items: [],
+          totals: [],
+        })
+      },
+    })
+    assert.ok(outboxHtml.includes(">Provider Outbox</h1>"))
+    assert.ok(outboxHtml.includes("Queued outbound PSP writes"))
+    assert.ok(outboxHtml.includes('href="/admin/billing/subscriptions/dunning"'))
+    assert.ok(outboxHtml.includes("Subscriptions › Dunning"))
+    assert.ok(
+      outboxHtml.includes(
+        "No outbound provider writes or held notices are queued."
+      )
+    )
+    assert.ok(
+      outboxHtml.includes(
+        "No outbound PSP write or customer notice sends under readonly writes."
+      )
+    )
+    assert.ok(outboxHtml.includes("Charges (0)"))
+    assert.ok(outboxHtml.includes("Provider writes (0)"))
+    assert.ok(outboxHtml.includes("Messages (0)"))
+    assert.equal(outboxHtml.includes("Ends (0)"), false)
+    assert.equal(outboxHtml.includes("Reconcile (0)"), false)
+
+    const holdHtml = renderWithServices(React.createElement(IncidentDetailPage), {
+      pathname: "/admin/billing/ops/incidents/inc_hold_1",
+      params: { id: "inc_hold_1" },
+      access: { merchant_config: "read", pending_actions: "read" },
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.incident("inc_hold_1").queryKey, {
+          id: "inc_hold_1",
+          type: "hold.controls",
+          subject: "readonly",
+          label: "Merchant writes are read-only",
+          severity: "warning",
+          status: "open",
+          deployment: false,
+          hold: "provider writes",
+          fix: "Raise writes when ready.",
+          action: null,
+          actions: ["release_held", "discard_held"],
+          open_items: 0,
+          items_dropped: 0,
+          opened_at: "2026-12-08T18:00:00Z",
+          last_seen_at: "2026-12-08T19:00:00Z",
+          evidence: null,
+        })
+        qc.setQueryData(
+          services.adminQueries.incidentItems("inc_hold_1", { limit: 25 }, false)
+            .queryKey,
+          { data: [], next_cursor: null }
+        )
+      },
+    })
+    assert.ok(
+      holdHtml.includes('href="/admin/billing/ops/pending-actions"'),
+      "hold incident detail must link to Provider Outbox when pending_actions is granted"
+    )
+    assert.ok(holdHtml.includes("Review queued writes in Provider Outbox"))
+
+    const controlsHtml = renderWithServices(React.createElement(ControlsCard), {
+      pathname: "/admin/billing/settings/psps",
+      access: { merchant_config: "read" },
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.merchantControls().queryKey, {
+          writes: "full",
+          destructive_armed: false,
+          book_armed: true,
+        })
+      },
+    })
+    assert.ok(
+      controlsHtml.includes(
+        "External provider cancels and deletes require approval"
+      )
+    )
+
+    for (const key of [
+      "Provider Outbox",
+      "Queued outbound PSP writes (charges, provider cancels and deletes, refunds) and held customer notices waiting on writes posture, destructive_armed, or manual approval. Verified local state updates apply automatically; future-day dunning lives under ",
+      "Subscriptions › Dunning",
+      "Review queued writes in Provider Outbox",
+      "Reads the provider read-only. Verified facts and local updates are recorded; any external provider writes wait in Provider Outbox.",
+      "This database is a disarmed copy of the billing book. No outbound write runs until the book is armed.",
+      "No outbound PSP write or customer notice sends under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now.",
+      "Every queued outbound write re-checks live provider and billing state before sending and self-cancels if state moved.",
+      "No outbound provider writes or held notices are queued.",
+      "No queued items in this category.",
+      "Nothing here has been sent to a provider. As of ",
+      "Approve outbox actions",
+      "Discard outbox items",
+      "Discarding permanently cancels unsent queued writes or held customer notices and prevents them from re-queuing.",
+      "External provider cancels and deletes run",
+      "External provider cancels and deletes require approval",
+      "Require approval for external provider cancels and deletes",
+      "When checked, external provider cancels, schedule deletes, and vault deletes wait in Provider Outbox for review. Verified local subscription endings and access revocations still apply automatically.",
+    ]) {
+      assert.ok(
+        key in billingAdminMessages,
+        `expected message key ${JSON.stringify(key)} in messages.ts`
+      )
+    }
+  })
 })

@@ -111,7 +111,7 @@ const billing: Entry[] = [
     items: [
       { title: "Incidents", path: "/ops/incidents", grant: config },
       {
-        title: "Pending actions",
+        title: "Provider Outbox",
         path: "/ops/pending-actions",
         grant: pending,
       },

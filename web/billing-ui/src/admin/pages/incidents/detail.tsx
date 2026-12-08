@@ -29,6 +29,7 @@ import {
   useDeploymentIncidentUpdates,
   useMerchantConfig,
   useMerchantConfigUpdates,
+  usePendingActions,
   usePendingActionsUpdates,
 } from "#orba/lib/capabilities"
 import { useCursorPages } from "#orba/lib/cursor-pages"
@@ -112,6 +113,7 @@ function IncidentDetailLoader() {
 function IncidentDetail({ incident }: { incident: Incident }) {
   const { adminQueries } = useAdminServices()
   const { text } = useAdminUI()
+  const canReadOutbox = usePendingActions()
   const open = incident.status === "open"
   const pages = useCursorPages(incident.id, 25)
   const itemsQuery = useQuery(
@@ -215,6 +217,13 @@ function IncidentDetail({ incident }: { incident: Incident }) {
           {incident.action && (
             <p className="[overflow-wrap:anywhere] text-muted-foreground">
               {incident.action}
+            </p>
+          )}
+          {!incident.deployment && incident.hold && canReadOutbox && (
+            <p>
+              <Link to="/ops/pending-actions" className="underline">
+                <AdminMessage id="Review queued writes in Provider Outbox" />
+              </Link>
             </p>
           )}
         </section>

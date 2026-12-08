@@ -313,10 +313,10 @@ export function areaOf(
       name: "customer support",
       allowed: access.admin === "read" || access.admin === "update",
     }
-  // Pending actions (/ops/pending-actions) uses pending_actions access, not merchant_config.
+  // Provider Outbox (/ops/pending-actions) uses pending_actions access, not merchant_config.
   if (under("/ops/pending-actions"))
     return {
-      name: "pending actions",
+      name: "the provider outbox",
       allowed:
         access.pending_actions === "read" ||
         access.pending_actions === "update",

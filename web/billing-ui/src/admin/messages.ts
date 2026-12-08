@@ -1314,11 +1314,12 @@ export const billingAdminMessages = {
   "Check its credentials and webhook delivery.":
     "Check its credentials and webhook delivery.",
   "Provider writes": "Provider writes",
-  "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with automated cancellations requiring approval until turned on here.":
-    "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with automated cancellations requiring approval until turned on here.",
-  "Automated cancellations run": "Automated cancellations run",
-  "Automated cancellations require approval":
-    "Automated cancellations require approval",
+  "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with external provider cancels and deletes requiring approval until turned on here.":
+    "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with external provider cancels and deletes requiring approval until turned on here.",
+  "External provider cancels and deletes run":
+    "External provider cancels and deletes run",
+  "External provider cancels and deletes require approval":
+    "External provider cancels and deletes require approval",
   "Writes: ": "Writes: ",
   "Destructive actions: ": "Destructive actions: ",
   "This database is a copy of the billing book: nothing reaches a provider whatever writes say, until an operator arms it.":
@@ -1330,14 +1331,14 @@ export const billingAdminMessages = {
   Writes: "Writes",
   "Read-only: nothing reaches a provider":
     "Read-only: nothing reaches a provider",
-  "Limited: customers can check out, pay, and cancel; automated renewals, retries, and cancellations wait":
-    "Limited: customers can check out, pay, and cancel; automated renewals, retries, and cancellations wait",
+  "Limited: customers can check out, pay, and cancel; automated renewals, retries, and provider cancels wait in Provider Outbox":
+    "Limited: customers can check out, pay, and cancel; automated renewals, retries, and provider cancels wait in Provider Outbox",
   "Full: automated billing runs (renewals, retries, refunds, and cancellations)":
     "Full: automated billing runs (renewals, retries, refunds, and cancellations)",
-  "Require approval for automated cancellations":
-    "Require approval for automated cancellations",
-  "When checked, automated cancellations, access revocations, provider deletes, and pull overwrites wait for review.":
-    "When checked, automated cancellations, access revocations, provider deletes, and pull overwrites wait for review.",
+  "Require approval for external provider cancels and deletes":
+    "Require approval for external provider cancels and deletes",
+  "When checked, external provider cancels, schedule deletes, and vault deletes wait in Provider Outbox for review. Verified local subscription endings and access revocations still apply automatically.":
+    "When checked, external provider cancels, schedule deletes, and vault deletes wait in Provider Outbox for review. Verified local subscription endings and access revocations still apply automatically.",
   "Full lets OpenRails charge, refund and cancel at this merchant's payment providers, with real money on a live account. Turn it on only on the one copy of this merchant that stays live.":
     "Full lets OpenRails charge, refund and cancel at this merchant's payment providers, with real money on a live account. Turn it on only on the one copy of this merchant that stays live.",
   "Turn on full writes": "Turn on full writes",
@@ -1359,18 +1360,26 @@ export const billingAdminMessages = {
   readonly: "readonly",
   armed: "armed",
   disarmed: "disarmed",
-  "Pending actions": "Pending actions",
-  "Concrete staged actions waiting on controls and held customer notices. Approve or discard items individually with a reason.":
-    "Concrete staged actions waiting on controls and held customer notices. Approve or discard items individually with a reason.",
+  "Provider Outbox": "Provider Outbox",
+  "Queued outbound PSP writes (charges, provider cancels and deletes, refunds) and held customer notices waiting on writes posture, destructive_armed, or manual approval. Verified local state updates apply automatically; future-day dunning lives under ":
+    "Queued outbound PSP writes (charges, provider cancels and deletes, refunds) and held customer notices waiting on writes posture, destructive_armed, or manual approval. Verified local state updates apply automatically; future-day dunning lives under ",
+  "Subscriptions › Dunning": "Subscriptions › Dunning",
+  "Review queued writes in Provider Outbox":
+    "Review queued writes in Provider Outbox",
+  "Reads the provider read-only. Verified facts and local updates are recorded; any external provider writes wait in Provider Outbox.":
+    "Reads the provider read-only. Verified facts and local updates are recorded; any external provider writes wait in Provider Outbox.",
   Book: "Book",
-  "This database is a disarmed copy of the billing book. Nothing runs until the book is armed.":
-    "This database is a disarmed copy of the billing book. Nothing runs until the book is armed.",
-  "Nothing runs under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now.":
-    "Nothing runs under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now.",
-  "Every staged action re-checks live state before executing and self-cancels if state moved.":
-    "Every staged action re-checks live state before executing and self-cancels if state moved.",
-  "Nothing pending.": "Nothing pending.",
-  "Nothing here has run. As of ": "Nothing here has run. As of ",
+  "This database is a disarmed copy of the billing book. No outbound write runs until the book is armed.":
+    "This database is a disarmed copy of the billing book. No outbound write runs until the book is armed.",
+  "No outbound PSP write or customer notice sends under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now.":
+    "No outbound PSP write or customer notice sends under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now.",
+  "Every queued outbound write re-checks live provider and billing state before sending and self-cancels if state moved.":
+    "Every queued outbound write re-checks live provider and billing state before sending and self-cancels if state moved.",
+  "No outbound provider writes or held notices are queued.":
+    "No outbound provider writes or held notices are queued.",
+  "No queued items in this category.": "No queued items in this category.",
+  "Nothing here has been sent to a provider. As of ":
+    "Nothing here has been sent to a provider. As of ",
   Category: "Category",
   "All categories": "All categories",
   Charges: "Charges",
@@ -1380,14 +1389,14 @@ export const billingAdminMessages = {
   "Approve selected": "Approve selected",
   "Discard selected": "Discard selected",
   "Clear selection": "Clear selection",
-  "Approve pending actions": "Approve pending actions",
-  "Discard pending actions": "Discard pending actions",
+  "Approve outbox actions": "Approve outbox actions",
+  "Discard outbox items": "Discard outbox items",
   "Confirm single-action destructive admission for selected destructive items":
     "Confirm single-action destructive admission for selected destructive items",
   "Destructive confirmation clears disarmed only for the approved actions you selected.":
     "Destructive confirmation clears disarmed only for the approved actions you selected.",
-  "Discarding permanently cancels unsubmitted staged actions or held customer notices and suppresses re-staging.":
-    "Discarding permanently cancels unsubmitted staged actions or held customer notices and suppresses re-staging.",
+  "Discarding permanently cancels unsent queued writes or held customer notices and prevents them from re-queuing.":
+    "Discarding permanently cancels unsent queued writes or held customer notices and prevents them from re-queuing.",
   "Explain why you are taking this action":
     "Explain why you are taking this action",
   "Select all visible": "Select all visible",

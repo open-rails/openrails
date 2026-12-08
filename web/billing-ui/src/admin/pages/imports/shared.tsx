@@ -180,7 +180,7 @@ export function ReadNowDialog({
             <AdminMessage id="Read now" />
           </DialogTitle>
           <DialogDescription>
-            <AdminMessage id="Reads the provider read-only. Money facts are recorded; anything else a read finds is proposed in Pending actions." />
+            <AdminMessage id="Reads the provider read-only. Verified facts and local updates are recorded; any external provider writes wait in Provider Outbox." />
           </DialogDescription>
         </DialogHeader>
         <ReadNowForm psp={initial} onClose={onClose} />
