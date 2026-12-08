@@ -38,11 +38,12 @@ type PaymentMethod struct {
 
 	// Neutral-vault fields: Fingerprint is the vault's stable PAN
 	// fingerprint; ChargeVia routes pan_proxy|network_token.
-	Fingerprint        string `json:"-"`
-	NetworkTokenID     string `json:"-"`
-	NetworkTokenStatus string `json:"-"`
-	NetworkTokenPAR    string `json:"-"`
-	ChargeVia          string `json:"-"`
+	Fingerprint          string `json:"-"`
+	NetworkTokenID       string `json:"-"`
+	NetworkTokenStatus   string `json:"-"`
+	NetworkTokenPAR      string `json:"-"`
+	NetworkTransactionID string `json:"-"`
+	ChargeVia            string `json:"-"`
 
 	// Status is active, closed, replaced or removed; only active is charged
 	// and the others are final.

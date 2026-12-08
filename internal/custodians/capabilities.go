@@ -290,31 +290,107 @@ type ProxyChargeMandate struct {
 
 // ProxyChargeRequest describes one proxied charge against a custodian-held card.
 type ProxyChargeRequest struct {
-	PaymentMethodID  uuid.UUID
-	Rail             string
-	CustomerRef      string
-	MethodRef        string
-	AmountMinor      int64
-	Currency         string
-	Description      string
-	OrderRef         string
-	Initiator        string
-	Agreement        string
-	Mandate          *ProxyChargeMandate
-	CustodianBinding FrozenBinding
+	PaymentMethodID      uuid.UUID
+	Rail                 string
+	CustomerRef          string
+	MethodRef            string
+	AmountMinor          int64
+	Currency             string
+	Description          string
+	OrderRef             string
+	IdempotencyKey       string
+	Initiator            string
+	Agreement            string
+	NetworkTransactionID string
+	Metadata             map[string]string
+	Mandate              *ProxyChargeMandate
+	CustodianBinding     FrozenBinding
 }
 
 // ProxyChargeResult is the normalized outcome of a proxied charge.
 type ProxyChargeResult struct {
-	TransactionID  string
-	TokenType      string
-	CapturedRef    string
-	Declined       bool
-	FailureCode    *string
-	FailureMessage *string
+	TransactionID        string
+	PaymentIntentID      string
+	ChargeID             string
+	ClientSecret         string
+	RequiresAction       bool
+	TokenType            string
+	CapturedRef          string
+	NetworkTransactionID string
+	Declined             bool
+	FailureCode          *string
+	FailureMessage       *string
+	AdviceCode           string
+	NetworkAdviceCode    string
+	NetworkDeclineCode   string
 	// Refusal carries the rail-specific parsed hard-decline error when the
-	// gateway refused the charge (for example, *nmi.CustomerVaultError).
+	// gateway refused the charge (for example, *nmi.CustomerVaultError or
+	// *rails.CardRefusal).
 	Refusal error
+}
+
+// CardPlaceholders holds a custodian's opaque detokenization expressions for
+// one card credential. A rail adapter's RawCardCharger inserts these into the
+// gateway request's card fields; DetokenizingTransport substitutes the real
+// card material while forwarding the request to the gateway.
+type CardPlaceholders struct {
+	Number     string
+	ExpMMYY    string
+	ExpMonth   string
+	ExpYear    string
+	CVC        string
+	TokenType  string
+	Cryptogram string
+	ECI        string
+}
+
+// DetokenizedRequest is one outbound gateway HTTP form request carrying card
+// placeholders to be detokenized and forwarded by DetokenizingTransport.
+type DetokenizedRequest struct {
+	DestinationURL string
+	Headers        http.Header
+	Form           url.Values
+	Source         ProxyChargeSource
+}
+
+// DetokenizedResponse is the destination gateway's verbatim HTTP answer
+// returned through a DetokenizingTransport.
+type DetokenizedResponse struct {
+	StatusCode int
+	Body       []byte
+}
+
+// DetokenizingTransport forwards a gateway request containing card placeholders
+// through a proxy-style neutral custodian (Basis Theory, platform vault).
+type DetokenizingTransport interface {
+	// Placeholders returns the vault's card detokenization expressions for src.
+	// When customerInitiated is true and src uses a network token, the transport
+	// mints a single-use cryptogram for this attempt.
+	Placeholders(ctx context.Context, src ProxyChargeSource, customerInitiated bool) (CardPlaceholders, error)
+	// FallbackPAN reports whether err is a provably pre-forward custodian error
+	// on a network-token attempt where falling back to PAN proxy in the same
+	// attempt is safe.
+	FallbackPAN(err error) bool
+	// IsPreForwardError reports whether err proves the custodian failed before
+	// forwarding to the destination gateway (so the charge was not dispatched).
+	IsPreForwardError(err error) bool
+	// ForwardForm detokenizes placeholders in req.Form and forwards the POST
+	// form request with req.Headers to req.DestinationURL.
+	ForwardForm(ctx context.Context, req DetokenizedRequest) (DetokenizedResponse, error)
+}
+
+// DetokenizingTransportOptions configures a DetokenizingTransport armed by
+// DetokenizingTransportProvider.
+type DetokenizingTransportOptions struct {
+	Credentials  Credentials
+	Source       ProxyChargeSource
+	VerifyStored bool
+}
+
+// DetokenizingTransportProvider arms a DetokenizingTransport for a card held
+// by a proxy-style neutral custodian.
+type DetokenizingTransportProvider interface {
+	NewDetokenizingTransport(ctx context.Context, opts DetokenizingTransportOptions) (DetokenizingTransport, error)
 }
 
 // ProxyChargerOptions configures a proxy charger armed by ProxyChargerProvider.
@@ -374,11 +450,11 @@ type ConvertTokenIntentRequest struct {
 }
 
 // TokenCaptureAdapter implements token-intent card capture (CaptureTokenIntent)
-// for vaults like Basis Theory and the hosted platform vault.
+// for vaults like Basis Theory and the hosted platform vault. Card verification
+// composes DetokenizingTransport with the target rail's RawCardCharger.
 type TokenCaptureAdapter interface {
 	InspectTokenIntent(ctx context.Context, creds Credentials, tokenIntentID string) (InspectedTokenIntent, error)
 	InspectStoredToken(ctx context.Context, creds Credentials, tokenID string) (StoredToken, error)
-	VerifyCard(ctx context.Context, creds Credentials, target GatewayTarget, tokenIntentID, orderRef string) (string, error)
 	ConvertTokenIntent(ctx context.Context, creds Credentials, req ConvertTokenIntentRequest) (StoredToken, error)
 }
 

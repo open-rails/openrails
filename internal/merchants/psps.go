@@ -37,6 +37,9 @@ var (
 	// ErrPSPCredentialsRejected: the provider refused the credentials, or
 	// answered that they are not in the PSP's declared environment.
 	ErrPSPCredentialsRejected = apperr.New(http.StatusBadRequest, billing.CodePSPCredentialsRejected, "the provider rejected the credentials")
+	// ErrStripeRawCardDataNotEnabled refuses attaching a neutral card vault to
+	// a Stripe PSP whose account does not have raw card data API access enabled.
+	ErrStripeRawCardDataNotEnabled = apperr.New(http.StatusConflict, billing.CodeStripeRawCardDataNotEnabled, "the Stripe account does not have raw card data API access enabled")
 	// ErrPSPClaimUnproven refuses a merchant's first claim of an account whose
 	// credentials do not prove control of it (SEC-33). The operator declares
 	// such accounts instead.
@@ -472,7 +475,8 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 			} else if req.TakesNewPayments != nil {
 				next.TakesNewPayments = *req.TakesNewPayments
 			}
-			if (len(credentials) > 0 || treasuryChanged) && !probedOnce {
+			cardVaultAttached := req.CardVault != nil && *req.CardVault != "" && *req.CardVault != held.Value.Custodian
+			if (len(credentials) > 0 || treasuryChanged || cardVaultAttached) && !probedOnce {
 				if probed, err = s.probePaymentProviderCredentials(ctx, id, next); err != nil {
 					return billing.PSP{}, err
 				}

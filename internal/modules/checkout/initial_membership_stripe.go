@@ -87,7 +87,23 @@ func (h *InitialMembershipIntentHandler) dispatchStripeInitial(ctx context.Conte
 	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeProvider, Kind: in.IntentType, Operation: in.ID}); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	result, err := engine.CreateEnginePayment(ctx, target, params)
+	var result rails.EnginePaymentResult
+	if params.Instrument.Proxied() {
+		p, perr := decodeInitialMembershipPayload(in)
+		if perr != nil {
+			return intents.Ambiguous(perr.Error())
+		}
+		chargeVia, networkTokenID := "", ""
+		if p.Terms.PaymentMethodID != uuid.Nil {
+			if row, rerr := h.database().Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: in.MerchantID, ID: p.Terms.PaymentMethodID}); rerr == nil {
+				chargeVia = row.ChargeVia
+				networkTokenID = models.DerefStr(row.NetworkTokenID)
+			}
+		}
+		result, err = submitProxiedStripeEnginePayment(ctx, h.Collector.deps.custodians, h.railRegistry(), h.Collector.deps.config, h.database(), h.Collector.deps.custodianTransports, target, params, "", chargeVia, networkTokenID, "", p.CustodianBinding)
+	} else {
+		result, err = engine.CreateEnginePayment(ctx, target, params)
+	}
 	if errors.Is(err, charge.ErrNotDispatched) {
 		return h.completeInitialNonexecution(ctx, in, proof)
 	}

@@ -1,7 +1,7 @@
 -- name: CreateCapturedPaymentMethod :execrows
 INSERT INTO billing.payment_methods
 (id,merchant_id,customer_id,rail,custodian,card_vault_id,charge_via,status,setup_ref,capture,billing_details,created_at,updated_at)
-VALUES(sqlc.arg(id)::uuid,sqlc.arg(merchant_id)::uuid,sqlc.arg(customer_id)::uuid,'nmi',sqlc.arg(custodian)::text,sqlc.arg(card_vault_id)::uuid,'pan_proxy','requires_action',sqlc.arg(setup_ref)::text,sqlc.arg(capture)::jsonb,sqlc.narg(billing_details)::jsonb,sqlc.arg(now)::timestamptz,sqlc.arg(now)::timestamptz)
+VALUES(sqlc.arg(id)::uuid,sqlc.arg(merchant_id)::uuid,sqlc.arg(customer_id)::uuid,sqlc.arg(rail)::text,sqlc.arg(custodian)::text,sqlc.arg(card_vault_id)::uuid,'pan_proxy','requires_action',sqlc.arg(setup_ref)::text,sqlc.arg(capture)::jsonb,sqlc.narg(billing_details)::jsonb,sqlc.arg(now)::timestamptz,sqlc.arg(now)::timestamptz)
 ON CONFLICT (merchant_id,id) DO NOTHING;
 
 -- name: GetCapturedPaymentMethodForUpdate :one

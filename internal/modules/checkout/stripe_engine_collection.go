@@ -97,7 +97,19 @@ func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in g
 	if hitErr := h.hit(ctx, in, failpoint.BeforeProvider); hitErr != nil {
 		return intents.Ambiguous(hitErr.Error())
 	}
-	result, err := engine.CreateEnginePayment(ctx, target, params)
+	var result rails.EnginePaymentResult
+	if params.Instrument.Proxied() {
+		chargeVia, networkTokenID := "", ""
+		if p.PaymentMethodID != uuid.Nil {
+			if row, rerr := h.DB.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID}); rerr == nil {
+				chargeVia = row.ChargeVia
+				networkTokenID = models.DerefStr(row.NetworkTokenID)
+			}
+		}
+		result, err = submitProxiedStripeEnginePayment(ctx, h.Resolver.Custodians, h.Resolver.Rails, h.Config, h.DB, h.Resolver.CustodianTransports, target, params, "", chargeVia, networkTokenID, "", p.CustodianBinding)
+	} else {
+		result, err = engine.CreateEnginePayment(ctx, target, params)
+	}
 	if hitErr := h.hit(ctx, in, failpoint.AfterProvider); hitErr != nil {
 		return intents.Ambiguous(hitErr.Error())
 	}

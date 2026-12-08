@@ -80,15 +80,20 @@ func (s *Collector) SaveTokenVaultCard(ctx context.Context, req billing.CreatePa
 				return SavedCard{}, readErr
 			}
 		}
-		target, targetErr := s.gatewayTarget(ctx, cfg)
-		if targetErr != nil {
-			return SavedCard{}, targetErr
+		rawCharger, hasRaw := rails.As[rails.RawCardCharger](s.deps.railsRegistry, models.Rail(cfg.Scope.Rail))
+		if !hasRaw {
+			return SavedCard{}, errors.New("rail does not support raw-card verification")
 		}
-		reference, verifyErr := capture.VerifyCard(ctx, creds, target, token, "pms-"+id.String())
+		src := custodians.ProxyChargeSource{TokenIntentID: token}
+		transport, transportErr := s.detokenizingTransport(ctx, cfg, creds, src, false)
+		if transportErr != nil {
+			return SavedCard{}, transportErr
+		}
+		reference, verifyErr := rawCharger.VerifyRawCard(ctx, s.pspTargetForCustodial(cfg), transport, src, "pms-"+id.String(), false)
 		if verifyErr != nil {
 			var refusal *rails.CardRefusal
 			if errors.As(verifyErr, &refusal) && !rails.RequiresVerification(verifyErr) {
-				return SavedCard{}, &payments.PaymentMethodError{Err: verifyErr, Message: "card verification failed", Rail: "nmi", LocalizationID: refusal.Code}
+				return SavedCard{}, &payments.PaymentMethodError{Err: verifyErr, Message: "card verification failed", Rail: cfg.Scope.Rail, LocalizationID: refusal.Code}
 			}
 			return SavedCard{}, verifyErr
 		}
@@ -115,7 +120,7 @@ func (s *Collector) SaveTokenVaultCard(ctx context.Context, req billing.CreatePa
 	}
 	now := s.now()
 	method := &models.PaymentMethod{
-		ID: id, Status: payments.CardStatusActive, CustomerID: customer, Rail: models.RailNMI,
+		ID: id, Status: payments.CardStatusActive, CustomerID: customer, Rail: models.Rail(cfg.Scope.Rail),
 		Custodian: cfg.Custody.Custodian, CustodianID: custody,
 		RailMethodRef: saved.ID, Fingerprint: saved.Fingerprint, ChargeVia: chargeViaPANProxy,
 		CreatedAt: now, UpdatedAt: now,
@@ -151,7 +156,7 @@ func (s *Collector) SaveTokenVaultCard(ctx context.Context, req billing.CreatePa
 		}
 		_, err = payments.CreateMandate(ctx, q, payments.MandateAgreement{
 			MerchantID: mid.UUID(), CustomerID: customer, PaymentMethodID: id, PSPID: req.PSPID.UUID(),
-			Rail: "nmi", Kind: charge.AgreementCardOnFile,
+			Rail: cfg.Scope.Rail, Kind: charge.AgreementCardOnFile,
 			Lineage: &charge.Mandate{InitialTransactionID: saved.Metadata["verification_id"]}, AcceptedAt: now,
 		})
 		return err

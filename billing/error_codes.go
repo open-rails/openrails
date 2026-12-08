@@ -298,23 +298,24 @@ const (
 	CodeIncidentNotActionable ErrorCode = "incident_not_actionable"
 	// CodePersonRequired: only a person acting in person, or the in-process
 	// host, takes this action; an API key or service token does not.
-	CodePersonRequired           ErrorCode = "person_required"
-	CodeIncidentActionFailed     ErrorCode = "incident_action_failed"
-	CodePSPExists                ErrorCode = "psp_exists"
-	CodePSPKeyTaken              ErrorCode = "psp_key_taken"
-	CodePSPCredentialsRejected   ErrorCode = "psp_credentials_rejected"
-	CodePSPEnvironmentRefused    ErrorCode = "psp_environment_refused"
-	CodePSPLastActive            ErrorCode = "psp_last_active"
-	CodePSPClaimRequiresProof    ErrorCode = "psp_claim_requires_proof"
-	CodeInvalidPSPReference      ErrorCode = "invalid_psp_reference"
-	CodeMerchantConfigReadOnly   ErrorCode = "merchant_config_read_only"
-	CodeConfigFieldLocked        ErrorCode = "config_field_locked"
-	CodeDeploymentConfigReadOnly ErrorCode = "deployment_config_read_only"
-	CodePlatformVaultUnavailable ErrorCode = "platform_vault_unavailable"
-	CodePlatformVaultMixedClass  ErrorCode = "platform_vault_mixed_class"
-	CodeWebhookAccountMismatch   ErrorCode = "webhook_account_mismatch"
-	CodeMetricsQueryInvalid      ErrorCode = "metrics_query_invalid"
-	CodeDashboardInvalid         ErrorCode = "dashboard_invalid"
+	CodePersonRequired              ErrorCode = "person_required"
+	CodeIncidentActionFailed        ErrorCode = "incident_action_failed"
+	CodePSPExists                   ErrorCode = "psp_exists"
+	CodePSPKeyTaken                 ErrorCode = "psp_key_taken"
+	CodePSPCredentialsRejected      ErrorCode = "psp_credentials_rejected"
+	CodeStripeRawCardDataNotEnabled ErrorCode = "stripe_raw_card_data_not_enabled"
+	CodePSPEnvironmentRefused       ErrorCode = "psp_environment_refused"
+	CodePSPLastActive               ErrorCode = "psp_last_active"
+	CodePSPClaimRequiresProof       ErrorCode = "psp_claim_requires_proof"
+	CodeInvalidPSPReference         ErrorCode = "invalid_psp_reference"
+	CodeMerchantConfigReadOnly      ErrorCode = "merchant_config_read_only"
+	CodeConfigFieldLocked           ErrorCode = "config_field_locked"
+	CodeDeploymentConfigReadOnly    ErrorCode = "deployment_config_read_only"
+	CodePlatformVaultUnavailable    ErrorCode = "platform_vault_unavailable"
+	CodePlatformVaultMixedClass     ErrorCode = "platform_vault_mixed_class"
+	CodeWebhookAccountMismatch      ErrorCode = "webhook_account_mismatch"
+	CodeMetricsQueryInvalid         ErrorCode = "metrics_query_invalid"
+	CodeDashboardInvalid            ErrorCode = "dashboard_invalid"
 )
 
 // Billing import and archive codes.
@@ -529,6 +530,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePSPExists, 409, invalid, "The account is already a PSP, of this merchant or another; update it instead."},
 	{CodePSPKeyTaken, 409, invalid, "Another live PSP holds the key."},
 	{CodePSPCredentialsRejected, 400, invalid, "The provider rejected the credentials, or answered that they are not in the PSP's declared environment."},
+	{CodeStripeRawCardDataNotEnabled, 409, invalid, "The Stripe account does not have raw card data API access enabled; enable raw card data access with Stripe before attaching a neutral card vault."},
 	{CodePSPEnvironmentRefused, 409, invalid, "A live PSP is refused where the deployment wires fake providers."},
 	{CodePSPLastActive, 409, invalid, "The PSP is the last active one on its rail; pass allow_last to archive it."},
 	{CodePSPClaimRequiresProof, 403, authz, "Claiming a provider account needs credentials that prove control of it."},

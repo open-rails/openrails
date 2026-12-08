@@ -64,8 +64,10 @@ func (s *StripeService) ReadEngineRenewal(ctx context.Context, p StripeEnginePay
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	query := url.Values{
-		"customer":     {p.Instrument.RailCustomerRef},
 		"created[gte]": {strconv.FormatInt(renewalHistoryLowerBound(p.Renewal).Unix(), 10)},
+	}
+	if !p.Instrument.Proxied() {
+		query.Set("customer", p.Instrument.RailCustomerRef)
 	}
 	var reference string
 	err = scoped.stripeListAll(ctx, "/v1/payment_intents", query, func(raw json.RawMessage) error {
@@ -92,7 +94,7 @@ func (s *StripeService) ReadEngineRenewal(ctx context.Context, p StripeEnginePay
 		attempt, err := strconv.Atoi(pi.Metadata["openrails_renewal_attempt"])
 		if err != nil || attempt < 0 || strconv.Itoa(attempt) != pi.Metadata["openrails_renewal_attempt"] ||
 			pi.Metadata["openrails_merchant"] != p.MerchantID.String() || pi.Metadata["openrails_psp"] != p.PSPID.String() ||
-			pi.Metadata["openrails_customer"] != p.CustomerID.String() || rawID(pi.Customer) != p.Instrument.RailCustomerRef ||
+			pi.Metadata["openrails_customer"] != p.CustomerID.String() || (!p.Instrument.Proxied() && rawID(pi.Customer) != p.Instrument.RailCustomerRef) ||
 			pi.Metadata["openrails_engine_operation"] != subscriptions.RenewalOperationID(p.MerchantID, p.PSPID, p.Renewal.Obligation, attempt).String() {
 			return errors.New("Stripe renewal history has conflicting attempt identity")
 		}

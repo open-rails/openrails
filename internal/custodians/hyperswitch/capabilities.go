@@ -13,6 +13,7 @@ import (
 	hsint "github.com/open-rails/openrails/internal/integrations/hyperswitch"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -131,6 +132,9 @@ func (c *Custodian) RenderCaptureState(in custodians.CaptureRenderInput) map[str
 
 // NewProxyCharger implements custodians.ProxyChargerProvider.
 func (c *Custodian) NewProxyCharger(ctx context.Context, opts custodians.ProxyChargerOptions) (custodians.ProxyCharger, error) {
+	if opts.Target.Rail == models.RailStripe {
+		return c.newStripeConnectorCharger(ctx, opts)
+	}
 	if opts.Target.Rail != "" && opts.Target.Rail != models.RailNMI {
 		return nil, fmt.Errorf("hyperswitch proxy does not support rail %s", opts.Target.Rail)
 	}
@@ -270,6 +274,207 @@ func fromChargeResult(res charge.Result, refusal *nmi.CustomerVaultError) custod
 		out.Refusal = refusal
 	}
 	return out
+}
+
+func (c *Custodian) newStripeConnectorCharger(ctx context.Context, opts custodians.ProxyChargerOptions) (custodians.ProxyCharger, error) {
+	binding, err := c.FreezeBinding(opts.Credentials)
+	if err != nil {
+		return nil, err
+	}
+	if !custodians.BindingEmpty(opts.AcceptedBinding) && !custodians.BindingEqual(binding, opts.AcceptedBinding) {
+		return nil, custodians.ErrInvalidBinding
+	}
+	client, err := c.clientFor(opts.Credentials)
+	if err != nil {
+		return nil, err
+	}
+	if opts.VerifyStored {
+		method, err := client.GetMethod(ctx, opts.Source.MethodRef, opts.Source.CustomerRef)
+		if err != nil {
+			return nil, err
+		}
+		if method.ID != opts.Source.MethodRef {
+			return nil, custodians.ErrTokenOwnershipMismatch
+		}
+	}
+	return &stripeConnectorCharger{client: client, binding: binding}, nil
+}
+
+type stripeConnectorCharger struct {
+	client  *hsint.Client
+	binding custodians.FrozenBinding
+}
+
+func (s *stripeConnectorCharger) Binding() custodians.FrozenBinding {
+	if s == nil {
+		return nil
+	}
+	return s.binding
+}
+
+func (s *stripeConnectorCharger) WithSource(custodians.ProxyChargeSource) custodians.ProxyCharger {
+	return s
+}
+
+func (s *stripeConnectorCharger) CheckContract(ctx context.Context) error {
+	if s == nil || s.client == nil {
+		return errors.New("HyperSwitch Stripe connector is not armed")
+	}
+	return s.client.CheckCaptureContract(ctx)
+}
+
+func (s *stripeConnectorCharger) Charge(ctx context.Context, req custodians.ProxyChargeRequest) (custodians.ProxyChargeResult, error) {
+	return s.execute(ctx, req)
+}
+
+func (s *stripeConnectorCharger) ChargeInitialRecurring(ctx context.Context, req custodians.ProxyChargeRequest) (custodians.ProxyChargeResult, error) {
+	return s.execute(ctx, req)
+}
+
+func (s *stripeConnectorCharger) ChargeRecurringMIT(ctx context.Context, req custodians.ProxyChargeRequest) (custodians.ProxyChargeResult, error) {
+	return s.execute(ctx, req)
+}
+
+func (s *stripeConnectorCharger) Sale(ctx context.Context, req custodians.ProxyChargeRequest) (custodians.ProxyChargeResult, error) {
+	return s.execute(ctx, req)
+}
+
+func (s *stripeConnectorCharger) VerifyRecurring(context.Context, string) (string, error) {
+	return "", errors.New("HyperSwitch does not support zero-dollar recurring verification")
+}
+
+func (s *stripeConnectorCharger) execute(ctx context.Context, req custodians.ProxyChargeRequest) (custodians.ProxyChargeResult, error) {
+	if s == nil || s.client == nil {
+		return custodians.ProxyChargeResult{}, errors.Join(charge.ErrNotDispatched, errors.New("HyperSwitch Stripe connector is not armed"))
+	}
+	method, err := s.client.GetMethod(ctx, req.MethodRef, req.CustomerRef)
+	if err != nil {
+		return custodians.ProxyChargeResult{}, errors.Join(charge.ErrNotDispatched, err)
+	}
+	if method.ID != req.MethodRef {
+		return custodians.ProxyChargeResult{}, errors.Join(charge.ErrNotDispatched, custodians.ErrTokenOwnershipMismatch)
+	}
+	flow := charge.Context{
+		Initiator: charge.Initiator(req.Initiator),
+		Agreement: charge.Agreement(req.Agreement),
+	}
+	if req.Mandate != nil {
+		flow.Cites = &charge.Mandate{
+			ID:                   req.Mandate.ID,
+			Kind:                 charge.Agreement(req.Mandate.Kind),
+			InitialTransactionID: req.Mandate.InitialTransactionID,
+			NetworkTransactionID: req.Mandate.NetworkTransactionID,
+			TransactionLinkID:    req.Mandate.TransactionLinkID,
+		}
+	}
+	offSession := flow.Initiator == charge.InitiatorMerchant
+	setupFutureUsage := ""
+	if flow.Storing() {
+		setupFutureUsage = "off_session"
+	}
+	mitCategory := ""
+	if offSession {
+		if flow.Agreement == charge.AgreementRecurring {
+			mitCategory = "recurring"
+		} else {
+			mitCategory = "unscheduled"
+		}
+	}
+	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
+	if idempotencyKey == "" {
+		idempotencyKey = strings.TrimSpace(req.OrderRef)
+	}
+	ntid := strings.TrimSpace(req.NetworkTransactionID)
+	if ntid == "" && offSession {
+		ntid = flow.SentNetworkTransactionID("")
+	}
+	resp, err := s.client.ChargeStripeConnector(ctx, hsint.StripeConnectorRequest{
+		AmountMinor:          req.AmountMinor,
+		Currency:             req.Currency,
+		CustomerID:           req.CustomerRef,
+		PaymentMethodID:      req.MethodRef,
+		IdempotencyKey:       idempotencyKey,
+		Description:          req.Description,
+		OrderRef:             req.OrderRef,
+		OffSession:           offSession,
+		SetupFutureUsage:     setupFutureUsage,
+		MITCategory:          mitCategory,
+		NetworkTransactionID: ntid,
+		Metadata:             req.Metadata,
+	})
+	if err != nil {
+		if errors.Is(err, hsint.ErrNotDispatched) {
+			return custodians.ProxyChargeResult{}, errors.Join(charge.ErrNotDispatched, err)
+		}
+		return custodians.ProxyChargeResult{}, err
+	}
+	piID := resp.ConnectorTransactionID
+	if piID == "" {
+		piID = resp.PaymentID
+	}
+	switch resp.Status {
+	case "succeeded":
+		if piID == "" {
+			return custodians.ProxyChargeResult{}, hsint.ErrUnknown
+		}
+		out := custodians.ProxyChargeResult{
+			TransactionID:        piID,
+			PaymentIntentID:      piID,
+			TokenType:            charge.TokenTypePANViaProxy,
+			NetworkTransactionID: resp.NetworkTransactionID,
+		}
+		if flow.Storing() {
+			out.CapturedRef = piID
+		}
+		return out, nil
+	case "requires_customer_action", "requires_action":
+		return custodians.ProxyChargeResult{
+			TransactionID:   piID,
+			PaymentIntentID: piID,
+			TokenType:       charge.TokenTypePANViaProxy,
+			ClientSecret:    resp.ClientSecret,
+			RequiresAction:  true,
+		}, nil
+	case "failed":
+		code := resp.ErrorCode
+		if code == "" {
+			code = "card_declined"
+		}
+		msg := resp.ErrorMessage
+		if msg == "" {
+			msg = "The payment provider refused the charge"
+		}
+		return custodians.ProxyChargeResult{
+			TransactionID:      piID,
+			PaymentIntentID:    piID,
+			TokenType:          charge.TokenTypePANViaProxy,
+			Declined:           true,
+			FailureCode:        &code,
+			FailureMessage:     &msg,
+			AdviceCode:         resp.AdviceCode,
+			NetworkAdviceCode:  resp.NetworkAdviceCode,
+			NetworkDeclineCode: resp.NetworkDeclineCode,
+			Refusal: &rails.CardRefusal{
+				Rail:               "stripe",
+				Code:               code,
+				DeclineCode:        code,
+				Message:            msg,
+				TransactionID:      piID,
+				AdviceCode:         resp.AdviceCode,
+				NetworkAdviceCode:  resp.NetworkAdviceCode,
+				NetworkDeclineCode: resp.NetworkDeclineCode,
+				HardDecline:        true,
+				CardRefused:        true,
+			},
+		}, nil
+	case "processing":
+		return custodians.ProxyChargeResult{
+			PaymentIntentID: piID,
+			TokenType:       charge.TokenTypePANViaProxy,
+		}, nil
+	default:
+		return custodians.ProxyChargeResult{}, hsint.ErrUnknown
+	}
 }
 
 var (

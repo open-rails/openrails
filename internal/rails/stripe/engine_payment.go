@@ -46,22 +46,7 @@ func StripeAgreementRef(m *charge.Mandate) bool {
 }
 
 func engineParamsFlow(p StripeEnginePaymentParams) charge.Context {
-	switch {
-	case p.MerchantInitiated:
-		return charge.Merchant(charge.AgreementRecurring, p.Instrument.Mandate)
-	case p.Initial:
-		return charge.Customer(charge.AgreementRecurring, p.Instrument.Mandate)
-	case p.OneTime && p.SavesNewCard:
-		return charge.Customer(charge.AgreementCardOnFile, nil)
-	case p.OneTime && p.Instrument.Mandate == nil:
-		// A saved card Stripe stored before OpenRails tracked it.
-		return charge.Purchase()
-	case p.OneTime:
-		return charge.Customer(charge.AgreementCardOnFile, p.Instrument.Mandate)
-	case p.CustomerInitiated:
-		return charge.Customer(charge.AgreementRecurring, p.Instrument.Mandate)
-	}
-	return charge.Merchant(charge.AgreementRecurring, p.Instrument.Mandate)
+	return p.Flow()
 }
 
 // StripeFlags derives a PaymentIntent's session and future-usage flags from
@@ -104,25 +89,7 @@ func (s *StripeService) engineScoped(p StripeEnginePaymentParams) (*StripeServic
 const StripeOperationMetadata = "openrails_engine_operation"
 
 func engineParamsMetadata(p StripeEnginePaymentParams) map[string]string {
-	values := map[string]string{StripeOperationMetadata: p.OperationID.String(), "openrails_merchant": p.MerchantID.String(), "openrails_psp": p.PSPID.String(), "openrails_customer": p.CustomerID.String(), "openrails_initial": strconv.FormatBool(p.Initial)}
-	if m := p.Instrument.Mandate; m != nil {
-		values["openrails_agreement"], values["openrails_mandate"] = m.InitialTransactionID, m.ID.String()
-	}
-	if p.CustomerInitiated {
-		values["openrails_customer_retry"] = "true"
-	}
-	if p.OneTime {
-		values["openrails_one_time"] = "true"
-	}
-	if p.MerchantInitiated {
-		values["openrails_merchant_initiated"] = "true"
-	}
-	if p.Renewal != nil {
-		values["openrails_renewal_obligation"] = p.Renewal.Obligation
-		values["openrails_renewal_attempt"] = strconv.Itoa(p.Renewal.Attempt)
-		values["openrails_renewal_terms"] = p.Renewal.TermsSHA256
-	}
-	return values
+	return p.Metadata()
 }
 
 // CreateEnginePayment is called only by the winner of a durable submission or
@@ -215,8 +182,11 @@ func (pi stripeEngineIntent) matches(p StripeEnginePaymentParams) error {
 	}
 	// A canceled or unpaid PI can drop its method (Stripe clears it with the
 	// last error on cancel); it moves no money, and a paid PI must name it.
-	methodMismatch := method != p.Instrument.RailMethodRef && (method != "" || pi.Status == "succeeded")
-	if !stripeEngineID(pi.ID, "pi_") || rawID(pi.Customer) != p.Instrument.RailCustomerRef || methodMismatch || pi.Amount != int64(p.AmountMinor) || !strings.EqualFold(pi.Currency, p.Currency) || pi.CaptureMethod != "automatic" || pi.ConfirmationMethod != "automatic" || (p.Initial && !p.MerchantInitiated || p.SavesNewCard) && pi.SetupFutureUsage != "off_session" {
+	// Neutral-vault raw-card charges create an ephemeral pm_ without a Stripe
+	// customer, so customer/method equality is checked only for Stripe-vaulted cards.
+	customerMismatch := !p.Instrument.Proxied() && rawID(pi.Customer) != p.Instrument.RailCustomerRef
+	methodMismatch := !p.Instrument.Proxied() && method != p.Instrument.RailMethodRef && (method != "" || pi.Status == "succeeded")
+	if !stripeEngineID(pi.ID, "pi_") || customerMismatch || methodMismatch || pi.Amount != int64(p.AmountMinor) || !strings.EqualFold(pi.Currency, p.Currency) || pi.CaptureMethod != "automatic" || pi.ConfirmationMethod != "automatic" || (p.Initial && !p.MerchantInitiated || p.SavesNewCard) && pi.SetupFutureUsage != "off_session" {
 		return errors.New("Stripe engine payment does not match frozen terms")
 	}
 	expected := engineParamsMetadata(p)
@@ -301,7 +271,11 @@ func (s *StripeService) readEngineIntent(ctx context.Context, p StripeEnginePaym
 	}
 	if reference == "" {
 		count := 0
-		err := s.stripeListAll(ctx, "/v1/payment_intents", url.Values{"customer": {p.Instrument.RailCustomerRef}}, func(raw json.RawMessage) error {
+		listQuery := url.Values{}
+		if !p.Instrument.Proxied() {
+			listQuery.Set("customer", p.Instrument.RailCustomerRef)
+		}
+		err := s.stripeListAll(ctx, "/v1/payment_intents", listQuery, func(raw json.RawMessage) error {
 			var candidate stripeEngineIntent
 			if err := json.Unmarshal(raw, &candidate); err != nil {
 				return errors.New("Stripe engine list malformed")
@@ -443,24 +417,33 @@ func (s *StripeService) engineReceipt(ctx context.Context, p StripeEnginePayment
 		}
 	}
 	var ch struct {
-		ID             string          `json:"id"`
-		Amount         int64           `json:"amount"`
-		AmountCaptured int64           `json:"amount_captured"`
-		Currency       string          `json:"currency"`
-		Customer       json.RawMessage `json:"customer"`
-		PaymentMethod  string          `json:"payment_method"`
-		PaymentIntent  json.RawMessage `json:"payment_intent"`
-		Status         string          `json:"status"`
-		Paid           bool            `json:"paid"`
-		Captured       bool            `json:"captured"`
-		Refunded       bool            `json:"refunded"`
-		Disputed       bool            `json:"disputed"`
-		AmountRefunded int64           `json:"amount_refunded"`
+		ID                   string          `json:"id"`
+		Amount               int64           `json:"amount"`
+		AmountCaptured       int64           `json:"amount_captured"`
+		Currency             string          `json:"currency"`
+		Customer             json.RawMessage `json:"customer"`
+		PaymentMethod        string          `json:"payment_method"`
+		PaymentIntent        json.RawMessage `json:"payment_intent"`
+		Status               string          `json:"status"`
+		Paid                 bool            `json:"paid"`
+		Captured             bool            `json:"captured"`
+		Refunded             bool            `json:"refunded"`
+		Disputed             bool            `json:"disputed"`
+		AmountRefunded       int64           `json:"amount_refunded"`
+		PaymentMethodDetails *struct {
+			Card *struct {
+				NetworkTransactionID string `json:"network_transaction_id"`
+			} `json:"card"`
+		} `json:"payment_method_details"`
 	}
-	if json.Unmarshal(body, &ch) != nil || ch.ID != ref || ch.Amount != int64(p.AmountMinor) || ch.AmountCaptured != int64(p.AmountMinor) || !strings.EqualFold(ch.Currency, p.Currency) || rawID(ch.Customer) != p.Instrument.RailCustomerRef || ch.PaymentMethod != p.Instrument.RailMethodRef || rawID(ch.PaymentIntent) != pi.ID || ch.Status != "succeeded" || !ch.Paid || !ch.Captured || ch.AmountRefunded < 0 || ch.AmountRefunded > ch.Amount || (ch.Refunded && ch.AmountRefunded != ch.Amount) {
+	if json.Unmarshal(body, &ch) != nil || ch.ID != ref || ch.Amount != int64(p.AmountMinor) || ch.AmountCaptured != int64(p.AmountMinor) || !strings.EqualFold(ch.Currency, p.Currency) || (!p.Instrument.Proxied() && (rawID(ch.Customer) != p.Instrument.RailCustomerRef || ch.PaymentMethod != p.Instrument.RailMethodRef)) || rawID(ch.PaymentIntent) != pi.ID || ch.Status != "succeeded" || !ch.Paid || !ch.Captured || ch.AmountRefunded < 0 || ch.AmountRefunded > ch.Amount || (ch.Refunded && ch.AmountRefunded != ch.Amount) {
 		return StripeEngineReceipt{}, errors.New("Stripe engine captured charge does not match accepted payment")
 	}
-	r := StripeEngineReceipt{PaymentIntentID: pi.ID, ChargeID: ref, CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef, AmountMinor: p.AmountMinor, Currency: p.Currency, MerchantID: p.MerchantID, PSPID: p.PSPID, CustomerID: p.CustomerID, OperationID: p.OperationID, Initial: p.Initial, CustomerInitiated: p.CustomerInitiated, OneTime: p.OneTime, RefundedAmountMinor: moneyutil.Cents(ch.AmountRefunded), Refunded: ch.Refunded, Disputed: ch.Disputed}
+	ntid := ""
+	if ch.PaymentMethodDetails != nil && ch.PaymentMethodDetails.Card != nil {
+		ntid = strings.TrimSpace(ch.PaymentMethodDetails.Card.NetworkTransactionID)
+	}
+	r := StripeEngineReceipt{PaymentIntentID: pi.ID, ChargeID: ref, CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef, AmountMinor: p.AmountMinor, Currency: p.Currency, MerchantID: p.MerchantID, PSPID: p.PSPID, CustomerID: p.CustomerID, OperationID: p.OperationID, Initial: p.Initial, CustomerInitiated: p.CustomerInitiated, OneTime: p.OneTime, RefundedAmountMinor: moneyutil.Cents(ch.AmountRefunded), Refunded: ch.Refunded, Disputed: ch.Disputed, NetworkTransactionID: ntid}
 	if p.Renewal != nil {
 		r.RenewalTermsSHA256 = p.Renewal.TermsSHA256
 	}

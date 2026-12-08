@@ -74,7 +74,23 @@ func (h *CardSaleIntentHandler) submitStripeSale(ctx context.Context, in gen.Bil
 	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeProvider, Kind: in.IntentType, Operation: in.ID}); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	result, err := engine.CreateEnginePayment(ctx, target, params)
+	var result rails.EnginePaymentResult
+	if params.Instrument.Proxied() {
+		p, perr := payments.DecodeNMISalePayload(in)
+		if perr != nil {
+			return intents.Ambiguous(perr.Error())
+		}
+		chargeVia, networkTokenID := "", ""
+		if !p.NewCard && p.PaymentMethodID != uuid.Nil {
+			if row, rerr := h.database().Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID}); rerr == nil {
+				chargeVia = row.ChargeVia
+				networkTokenID = models.DerefStr(row.NetworkTokenID)
+			}
+		}
+		result, err = submitProxiedStripeEnginePayment(ctx, h.Collector.deps.custodians, h.Collector.deps.railsRegistry, h.Collector.deps.config, h.database(), h.Collector.deps.custodianTransports, target, params, p.Token, chargeVia, networkTokenID, p.Description, p.CustodianBinding)
+	} else {
+		result, err = engine.CreateEnginePayment(ctx, target, params)
+	}
 	if errors.Is(err, charge.ErrNotDispatched) {
 		evidence := map[string]any{"request_refused": true}
 		if err := store.RecordProgress(ctx, in.ID, evidence); err != nil {

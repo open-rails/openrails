@@ -153,13 +153,14 @@ func (s *Collector) InvoiceOptions(ctx context.Context, prices []*models.Price, 
 	}
 	options := []InvoiceOption{}
 	for _, o := range out {
-		o.Hosted = oneTime && models.Rail(o.Rail) == models.RailStripe || models.Rail(o.Rail) == models.RailCCBill
-		if models.Rail(o.Rail) == models.RailNMI {
+		if models.Rail(o.Rail) == models.RailNMI || models.Rail(o.Rail) == models.RailStripe {
 			var err error
 			if o.Custodian, o.CustodianID, err = s.custodyOf(ctx, o); err != nil {
 				return nil, err
 			}
 		}
+		stripeNeutral := models.Rail(o.Rail) == models.RailStripe && o.Custodian != "" && !models.PSPVault(o.Custodian)
+		o.Hosted = oneTime && models.Rail(o.Rail) == models.RailStripe && !stripeNeutral || models.Rail(o.Rail) == models.RailCCBill
 		options = append(options, o)
 	}
 	return options, nil
@@ -245,7 +246,9 @@ func (s *Collector) CustomerInvoiceOptions(ctx context.Context, customer uuid.UU
 	if err != nil || customer == uuid.Nil {
 		return options, err
 	}
-	if !slices.ContainsFunc(options, func(o InvoiceOption) bool { return o.Rail == string(models.RailNMI) }) {
+	if !slices.ContainsFunc(options, func(o InvoiceOption) bool {
+		return o.Rail == string(models.RailNMI) || o.Rail == string(models.RailStripe)
+	}) {
 		return options, nil
 	}
 	mid, err := merchant.Require(ctx)
@@ -259,7 +262,7 @@ func (s *Collector) CustomerInvoiceOptions(ctx context.Context, customer uuid.UU
 	}
 	var ids []uuid.UUID
 	for _, method := range methods {
-		if desc, ok := custodians.DescriptorOf(method.Custodian); ok && desc.CaptureMode == custodians.CaptureTokenIntent && method.Rail == string(models.RailNMI) && payments.Chargeable(method) && method.RailMethodRef != nil && *method.RailMethodRef != "" {
+		if desc, ok := custodians.DescriptorOf(method.Custodian); ok && desc.CaptureMode == custodians.CaptureTokenIntent && (method.Rail == string(models.RailNMI) || method.Rail == string(models.RailStripe)) && payments.Chargeable(method) && method.RailMethodRef != nil && *method.RailMethodRef != "" {
 			ids = append(ids, method.ID)
 		}
 	}
@@ -273,7 +276,7 @@ func (s *Collector) CustomerInvoiceOptions(ctx context.Context, customer uuid.UU
 	reuse := []string{string(charge.AgreementCardOnFile)}
 	for _, agreement := range agreements {
 		for i := range options {
-			if options[i].Rail == string(models.RailNMI) && payments.MandateCites(agreement, options[i].PSPID, reuse) {
+			if (options[i].Rail == string(models.RailNMI) || options[i].Rail == string(models.RailStripe)) && payments.MandateCites(agreement, options[i].PSPID, reuse) {
 				options[i].SavedPaymentMethodIDs = append(options[i].SavedPaymentMethodIDs, *agreement.PaymentMethodID)
 			}
 		}
@@ -656,9 +659,9 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 					}
 					continue
 				}
-				// A card is charged only through a PSP its record names; a
-				// neutral vault's through the PSP serving that vault.
-				if !rails.SameRail(method.Rail, models.Rail(o.Rail)) || !method.InPSPVault() && (o.CustodianID == nil || *o.CustodianID != method.CustodianID) {
+				// A card in a PSP's own vault is charged only on that rail/PSP; a
+				// neutral vault's card through any PSP serving that vault.
+				if method.InPSPVault() && !rails.SameRail(method.Rail, models.Rail(o.Rail)) || !method.InPSPVault() && (o.CustodianID == nil || *o.CustodianID != method.CustodianID) {
 					continue
 				}
 				if err := payments.MayChargeCard(ctx, s.deps.db.Gen(ctx), mid.UUID(), method, o.PSPID); errors.Is(err, payments.ErrPSPCannotCharge) {
@@ -1288,15 +1291,18 @@ func (h *CardSaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, 
 			storing = receipt.StripeEnginePaymentIntentID()
 		}
 		// A saved card's storing one-click charge establishes its card-on-file
-		// agreement (a Stripe card has its own from its setup); a new card is
-		// kept for one-click buys when the customer keeps it.
-		reuse := !p.Recurring && p.Instrument.Mandate == nil && !stripe
+		// agreement (a Stripe-vaulted card has its own from its setup); a new
+		// card is kept for one-click buys when the customer keeps it.
+		reuse := !p.Recurring && p.Instrument.Mandate == nil && (!stripe || p.Instrument.Proxied())
 		if p.NewCard {
 			// A card a custodian could not keep pays without being kept.
 			reuse = p.Reuse && saved != nil
 			if saved != nil {
 				// Saved at the sale's instant, the clock every reader dates it by.
 				saved.CreatedAt, saved.UpdatedAt = now, now
+				if saved.NetworkTransactionID == "" {
+					saved.NetworkTransactionID = receipt.NetworkTransactionID()
+				}
 				if err := payments.NewPaymentMethodRepo(d).Create(ctx, saved); err != nil {
 					return err
 				}
@@ -1305,7 +1311,8 @@ func (h *CardSaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, 
 		}
 		paid := invoices.Charge{PaymentID: p.PaymentID, OperationID: in.ID, PSPID: *in.PspID, Rail: in.Rail,
 			TransactionID: receipt.TransactionID(), Amount: p.Amount, Currency: p.Currency, PurchasedAt: p.AcceptedAt,
-			TokenType: saleTokenType(p), Metadata: metadata, Cites: p.Instrument.Mandate, StoringRef: storing, Reuse: reuse, KeepDefault: p.KeepDefault}
+			TokenType: saleTokenType(in.Rail, p), Metadata: metadata, Cites: p.Instrument.Mandate, StoringRef: storing,
+			NetworkTransactionID: receipt.NetworkTransactionID(), Reuse: reuse, KeepDefault: p.KeepDefault}
 		switch {
 		case method != nil:
 			paid.PaymentMethodID = *method
@@ -1425,7 +1432,7 @@ func (h *CardSaleIntentHandler) newCardMethod(ctx context.Context, in gen.Billin
 // custodian's durable token. A token intent that expired before its conversion
 // leaves the invoice paid with no card kept.
 func (h *CardSaleIntentHandler) tokenVaultMethod(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload, customer uuid.UUID) (*models.PaymentMethod, error) {
-	_, creds, capture, err := h.Collector.tokenCapture(ctx, *in.PspID)
+	_, creds, capture, err := h.Collector.tokenCapture(db.WithCustodianID(ctx, p.Instrument.CustodianID), *in.PspID)
 	if err != nil {
 		return nil, err
 	}
@@ -1445,7 +1452,7 @@ func (h *CardSaleIntentHandler) tokenVaultMethod(ctx context.Context, in gen.Bil
 		return nil, err
 	}
 	method := &models.PaymentMethod{
-		ID: p.PaymentMethodID, CustomerID: customer, Rail: models.RailNMI,
+		ID: p.PaymentMethodID, CustomerID: customer, Rail: models.Rail(in.Rail),
 		RailMethodRef: token.ID, Custodian: p.Instrument.Custodian,
 		CustodianID: p.Instrument.CustodianID, Fingerprint: token.Fingerprint, ChargeVia: chargeViaPANProxy,
 	}

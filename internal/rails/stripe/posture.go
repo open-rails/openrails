@@ -32,7 +32,11 @@ func RegisterPosture(f *stripeapi.Factory, id billing.MerchantID, previous, curr
 			f.DropPosture(declaration(key))
 			continue
 		}
-		f.RegisterPosture(declaration(key), id.UUID(), p.ID, p.AccountID, secret)
+		if strings.TrimSpace(p.CardVault) != "" {
+			f.RegisterRawCardPosture(declaration(key), id.UUID(), p.ID, p.AccountID, secret)
+		} else {
+			f.RegisterPosture(declaration(key), id.UUID(), p.ID, p.AccountID, secret)
+		}
 	}
 	for key := range previous {
 		if _, ok := current[key]; !ok {

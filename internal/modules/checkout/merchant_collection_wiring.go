@@ -144,16 +144,22 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCollectionAdapter(ctx context.
 	if svc == nil || b.DB == nil {
 		return nil, false, nil
 	}
-	rail := normalizeRail(method.Rail)
-	provider, hasProvider := rails.As[rails.CollectionAdapterProvider](b.Rails, models.Rail(rail))
-	if !hasProvider {
-		return nil, false, nil // rail has no store-armable collection adapter
-	}
 	mid := billing.MerchantID(method.MerchantID)
 	if err := payments.MayCharge(ctx, b.DB.Gen(ctx), method, psp); errors.Is(err, payments.ErrPSPCannotCharge) {
 		return nil, false, fmt.Errorf("%w: %w", payments.ErrInstrumentChanged, err)
 	} else if err != nil {
 		return nil, false, err
+	}
+	// Resolve the charging PSP's own rail: a neutral-vault card may be charged
+	// through any PSP on a rail its vault reaches, even a different rail than
+	// the one that originally saved it.
+	rail := normalizeRail(method.Rail)
+	if pspScope, found, err := svc.PSPScopeByID(ctx, mid, psp); err == nil && found && pspScope.Rail != "" {
+		rail = normalizeRail(pspScope.Rail)
+	}
+	provider, hasProvider := rails.As[rails.CollectionAdapterProvider](b.Rails, models.Rail(rail))
+	if !hasProvider {
+		return nil, false, nil // rail has no store-armable collection adapter
 	}
 	scope, ok, err := b.resolveScope(ctx, svc, mid, rail, &psp)
 	if err != nil {
@@ -191,18 +197,14 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCustodianProxyCharge(ctx conte
 	if !ok || adapter.Bound() || mid.UUID() != method.MerchantID {
 		return nil, payments.ErrInstrumentChanged
 	}
-	provider, ok := custodians.As[custodians.ProxyChargerProvider](reg, method.Custodian)
-	if !ok {
+	transportProvider, isDetokenizing := custodians.As[custodians.DetokenizingTransportProvider](reg, method.Custodian)
+	proxyProvider, isConnectorProxy := custodians.As[custodians.ProxyChargerProvider](reg, method.Custodian)
+	if !isDetokenizing && !isConnectorProxy {
 		return nil, fmt.Errorf("custodian %s has no qualified proxy charge transport", method.Custodian)
 	}
 	desc := adapter.Descriptor()
 	if desc.RequiresBinding && !custodians.BindingEmpty(accepted) {
 		if err := payments.ValidateCustodianBinding(reg, method.Custodian, accepted); err != nil {
-			return nil, err
-		}
-	}
-	if !desc.RequiresBinding {
-		if err := payments.ValidateEngineInstrumentWith(reg, method.Rail, payments.FreezeInstrument(method, psp), nil); err != nil {
 			return nil, err
 		}
 	}
@@ -214,7 +216,16 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCustodianProxyCharge(ctx conte
 	if p := (controls.View{DB: b.DB}).Posture(ctx, mid.UUID()); p.ReadOnly() {
 		return nil, fmt.Errorf("custodian %s collection is unavailable: %s", method.Custodian, p.Reason)
 	}
-	scope, ok, err := b.resolveScope(ctx, svc, mid, method.Rail, &psp)
+	targetRail := method.Rail
+	if pspScope, found, err := svc.PSPScopeByID(ctx, mid, psp); err == nil && found && pspScope.Rail != "" {
+		targetRail = pspScope.Rail
+	}
+	if !desc.RequiresBinding {
+		if err := payments.ValidateEngineInstrumentWith(reg, targetRail, payments.FreezeInstrument(method, psp), nil); err != nil {
+			return nil, err
+		}
+	}
+	scope, ok, err := b.resolveScope(ctx, svc, mid, targetRail, &psp)
 	if err != nil {
 		return nil, err
 	}
@@ -252,28 +263,58 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCustodianProxyCharge(ctx conte
 		}
 		verifyStored = true
 	}
-	checkoutRail, ok := rails.As[rails.CardCheckoutAdapter](b.Rails, models.Rail(method.Rail))
-	if !ok {
-		return nil, fmt.Errorf("rail %s proxy target is unavailable", method.Rail)
+	target := pspTargetFromScope(mid, scope)
+	src := custodians.ProxyChargeSource{
+		CustomerRef:    models.DerefStr(method.RailCustomerRef),
+		MethodRef:      models.DerefStr(method.RailMethodRef),
+		ChargeVia:      method.ChargeVia,
+		NetworkTokenID: models.DerefStr(method.NetworkTokenID),
 	}
-	proxyTarget, err := checkoutRail.ProxyTarget(ctx, pspTargetFromScope(mid, scope))
-	if err != nil {
-		return nil, err
+	if isDetokenizing {
+		rawCharger, hasRaw := rails.As[rails.RawCardCharger](b.Rails, models.Rail(scope.Rail))
+		if !hasRaw {
+			return nil, fmt.Errorf("rail %s does not support raw-card charging", scope.Rail)
+		}
+		transport, err := transportProvider.NewDetokenizingTransport(ctx, custodians.DetokenizingTransportOptions{
+			Credentials:  creds,
+			Source:       src,
+			VerifyStored: verifyStored,
+		})
+		if err != nil {
+			if errors.Is(err, custodians.ErrInvalidBinding) || errors.Is(err, custodians.ErrTestWireLiveRefused) {
+				return nil, payments.ErrInstrumentChanged
+			}
+			if errors.Is(err, custodians.ErrTokenOwnershipMismatch) {
+				return nil, errors.New("platform card is outside the merchant's vault container")
+			}
+			return nil, err
+		}
+		return &proxyChargeBridge{
+			rawCharger: rawCharger,
+			target:     target,
+			transport:  transport,
+			source:     src,
+		}, nil
 	}
-	charger, err := provider.NewProxyCharger(ctx, custodians.ProxyChargerOptions{
-		Credentials: creds,
-		Target: custodians.GatewayTarget{
+	var gatewayTarget custodians.GatewayTarget
+	if checkoutRail, ok := rails.As[rails.CardCheckoutAdapter](b.Rails, models.Rail(scope.Rail)); ok {
+		proxyTarget, err := checkoutRail.ProxyTarget(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		gatewayTarget = custodians.GatewayTarget{
 			Rail:        proxyTarget.Rail,
 			Destination: proxyTarget.Destination,
 			Secret:      proxyTarget.Secret,
 			Gateway:     proxyTarget.Gateway,
-		},
-		Source: custodians.ProxyChargeSource{
-			CustomerRef:    models.DerefStr(method.RailCustomerRef),
-			MethodRef:      models.DerefStr(method.RailMethodRef),
-			ChargeVia:      method.ChargeVia,
-			NetworkTokenID: models.DerefStr(method.NetworkTokenID),
-		},
+		}
+	} else {
+		gatewayTarget = custodians.GatewayTarget{Rail: models.Rail(scope.Rail)}
+	}
+	charger, err := proxyProvider.NewProxyCharger(ctx, custodians.ProxyChargerOptions{
+		Credentials:     creds,
+		Target:          gatewayTarget,
+		Source:          src,
 		AcceptedBinding: accepted,
 		VerifyStored:    verifyStored,
 	})

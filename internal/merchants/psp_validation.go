@@ -34,6 +34,7 @@ func (s *Service) probePaymentProviderCredentials(ctx context.Context, id billin
 		PSPID:       PspID(p.Rail, p.Environment, p.AccountID),
 		Environment: p.Environment,
 		AccountID:   p.AccountID,
+		CardVault:   p.Custodian,
 		Secrets:     p.Secrets,
 	})
 	if err != nil {
@@ -48,6 +49,9 @@ func mapProbeError(err error) error {
 	var limited *rails.ProbeLimitedError
 	if errors.As(err, &limited) {
 		return &ProbeLimitedError{RetryAfter: max(limited.RetryAfter, time.Second)}
+	}
+	if errors.Is(err, rails.ErrRawCardDataNotEnabled) {
+		return fmt.Errorf("%w: %v", ErrStripeRawCardDataNotEnabled, err)
 	}
 	var probe *rails.ProbeError
 	if errors.As(err, &probe) {

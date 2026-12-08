@@ -15,6 +15,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/providerposture"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // APIBase is the Stripe REST root every production call site targets.
@@ -37,6 +38,17 @@ func PostureKey(merchantID, pspID uuid.UUID, declared, secretKey string) provide
 // false. A key Stripe refuses (401), or one lacking the permission a read
 // needs (403), is Refused with Stripe's answer, which names that permission.
 func PostureCheck(transport http.RoundTripper, secretKey, declared string) providerposture.Check {
+	return postureCheck(transport, secretKey, declared, false)
+}
+
+// RawCardPostureCheck is PostureCheck plus a non-charging raw-card API access
+// probe (POST /v1/tokens with card[number]=0), required when a Stripe PSP
+// declares a neutral card vault.
+func RawCardPostureCheck(transport http.RoundTripper, secretKey, declared string) providerposture.Check {
+	return postureCheck(transport, secretKey, declared, true)
+}
+
+func postureCheck(transport http.RoundTripper, secretKey, declared string, rawCard bool) providerposture.Check {
 	return func(ctx context.Context) (providerposture.Verdict, error) {
 		live := liveSecretKey(secretKey)
 		switch {
@@ -81,24 +93,115 @@ func PostureCheck(transport http.RoundTripper, secretKey, declared string) provi
 		if account.Object != "account" || account.ID != declared {
 			return providerposture.Mismatched, errors.New("stripe key belongs to a different account than declared")
 		}
+		if !live {
+			var balance struct {
+				Object   string `json:"object"`
+				Livemode *bool  `json:"livemode"`
+			}
+			if verdict, err := read("/v1/balance", &balance); err != nil {
+				return verdict, err
+			}
+			if balance.Object != "balance" || balance.Livemode == nil {
+				return providerposture.Unknown, errors.New("stripe livemode read: unexpected response")
+			}
+			if *balance.Livemode {
+				return providerposture.Live, errors.New("stripe account reports livemode=true for a test key")
+			}
+		}
+		if rawCard {
+			if err := ProbeRawCardAccess(ctx, transport, secretKey); err != nil {
+				var probe *rails.ProbeError
+				if errors.As(err, &probe) && probe.Rejected {
+					return providerposture.Refused, probe.Err
+				}
+				return providerposture.Unknown, err
+			}
+		}
 		if live {
 			return providerposture.Live, nil
 		}
-		var balance struct {
-			Object   string `json:"object"`
-			Livemode *bool  `json:"livemode"`
-		}
-		if verdict, err := read("/v1/balance", &balance); err != nil {
-			return verdict, err
-		}
-		if balance.Object != "balance" || balance.Livemode == nil {
-			return providerposture.Unknown, errors.New("stripe livemode read: unexpected response")
-		}
-		if *balance.Livemode {
-			return providerposture.Live, errors.New("stripe account reports livemode=true for a test key")
-		}
 		return providerposture.Simulated, nil
 	}
+}
+
+// IsRawCardDataRefusal reports whether a Stripe HTTP error response indicates
+// that the Stripe account does not have raw card data API access enabled.
+func IsRawCardDataRefusal(statusCode int, code, message string) bool {
+	if statusCode != http.StatusBadRequest && statusCode != http.StatusForbidden {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(code), "raw_card_data_not_enabled") {
+		return true
+	}
+	lower := strings.ToLower(message)
+	return strings.Contains(lower, "sending credit card numbers directly to the stripe api") ||
+		strings.Contains(lower, "raw card data")
+}
+
+// ProbeRawCardAccess checks whether the Stripe account accepts raw card fields
+// on API requests by posting an intentionally invalid, non-PAN value
+// (card[number]=0) to POST /v1/tokens. It creates no object and moves no money:
+//   - Accounts without raw card data access refuse immediately (400/403) before
+//     validating the card number, returning rails.ErrRawCardDataNotEnabled.
+//   - Accounts with raw card data access pass the gate and reject "0" as an
+//     invalid card number (402 card_error), returning nil.
+func ProbeRawCardAccess(ctx context.Context, transport http.RoundTripper, secretKey string) error {
+	secretKey = strings.TrimSpace(secretKey)
+	if secretKey == "" {
+		return rails.CredentialsRejected(errors.New("stripe secret key is required"))
+	}
+	client := &http.Client{
+		Transport:     transport,
+		Timeout:       DefaultTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, APIBase+"/v1/tokens", strings.NewReader("card%5Bnumber%5D=0"))
+	if err != nil {
+		return rails.ProbeUnavailable(fmt.Errorf("build stripe raw-card probe: %w", err))
+	}
+	req.Header.Set("Authorization", "Bearer "+secretKey)
+	req.Header.Set(VersionHeader, APIVersion)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := client.Do(req)
+	if err != nil {
+		return rails.ProbeUnavailable(fmt.Errorf("stripe raw-card probe unavailable: %w", err))
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return rails.ProbeUnavailable(fmt.Errorf("read stripe raw-card probe response: %w", err))
+	}
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPaymentRequired {
+		return nil
+	}
+	var envelope struct {
+		Error struct {
+			Type    string `json:"type"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(body, &envelope)
+	reason := keyText.ReplaceAllString(strings.TrimSpace(envelope.Error.Message), "[key]")
+	if len(reason) > 300 {
+		reason = reason[:300]
+	}
+	if IsRawCardDataRefusal(resp.StatusCode, envelope.Error.Code, envelope.Error.Message) {
+		if reason == "" {
+			return rails.CredentialsRejected(rails.ErrRawCardDataNotEnabled)
+		}
+		return rails.CredentialsRejected(fmt.Errorf("%w: %s", rails.ErrRawCardDataNotEnabled, reason))
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return rails.CredentialsRejected(fmt.Errorf("stripe refused raw-card probe (%d): %s", resp.StatusCode, reason))
+	}
+	if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		return rails.ProbeUnavailable(fmt.Errorf("stripe raw-card probe failed (%d)", resp.StatusCode))
+	}
+	if envelope.Error.Type == "card_error" {
+		return nil
+	}
+	return rails.CredentialsRejected(fmt.Errorf("stripe raw-card probe refused (%d): %s", resp.StatusCode, reason))
 }
 
 // keyText is a Stripe key as a refusal may quote it.
@@ -130,6 +233,13 @@ func (f *Factory) RegisterPosture(declaration string, merchantID, pspID uuid.UUI
 	providerposture.Process().Register(declaration, PostureKey(merchantID, pspID, declared, secretKey), f.PostureCheckFor(secretKey, declared))
 }
 
+// RegisterRawCardPosture registers a Stripe PSP that declares a neutral card
+// vault, requiring raw card data API access in addition to account and mode
+// verification.
+func (f *Factory) RegisterRawCardPosture(declaration string, merchantID, pspID uuid.UUID, declared, secretKey string) {
+	providerposture.Process().Register(declaration, PostureKey(merchantID, pspID, declared, secretKey), f.RawCardPostureCheckFor(secretKey, declared))
+}
+
 // DropPosture drops a declaration's registration: its document is gone or
 // holds no key.
 func (f *Factory) DropPosture(declaration string) {
@@ -142,21 +252,103 @@ func (f *Factory) VerifyPosture(ctx context.Context, merchantID, pspID uuid.UUID
 	return providerposture.Process().Verify(ctx, PostureKey(merchantID, pspID, declared, secretKey), f.PostureCheckFor(secretKey, declared))
 }
 
+// VerifyRawCardPosture verifies a Stripe PSP declaring a neutral card vault
+// now, including raw card data API access.
+func (f *Factory) VerifyRawCardPosture(ctx context.Context, merchantID, pspID uuid.UUID, declared, secretKey string) providerposture.Status {
+	return providerposture.Process().Verify(ctx, PostureKey(merchantID, pspID, declared, secretKey), f.RawCardPostureCheckFor(secretKey, declared))
+}
+
 // PostureCheckFor returns the check of a declared account's key.
 func (f *Factory) PostureCheckFor(secretKey, declared string) providerposture.Check {
+	return f.postureCheckFor(secretKey, declared, false)
+}
+
+// RawCardPostureCheckFor returns the posture check for a Stripe PSP declaring
+// a neutral card vault (including the raw-card API probe).
+func (f *Factory) RawCardPostureCheckFor(secretKey, declared string) providerposture.Check {
+	return f.postureCheckFor(secretKey, declared, true)
+}
+
+func (f *Factory) postureCheckFor(secretKey, declared string, rawCard bool) providerposture.Check {
 	switch {
 	case f != nil && f.wired:
-		return PostureCheck(f.base, secretKey, declared)
+		return postureCheck(f.base, secretKey, declared, rawCard)
 	case f != nil && f.base != nil:
-		return func(context.Context) (providerposture.Verdict, error) {
+		return func(ctx context.Context) (providerposture.Verdict, error) {
 			if liveSecretKey(secretKey) {
 				// An injected transport is a fake provider: it moves no money.
 				return providerposture.Simulated, errors.New("stripe live key with an injected transport")
 			}
+			if rawCard {
+				if err := ProbeRawCardAccess(ctx, f.base, secretKey); err != nil {
+					var probe *rails.ProbeError
+					if errors.As(err, &probe) && probe.Rejected {
+						return providerposture.Refused, probe.Err
+					}
+					return providerposture.Unknown, err
+				}
+			}
 			return providerposture.Simulated, nil
 		}
 	}
-	return PostureCheck(http.DefaultTransport, secretKey, declared)
+	return postureCheck(http.DefaultTransport, secretKey, declared, rawCard)
+}
+
+// ProbeRawCardAccess probes whether the Stripe account behind secretKey accepts
+// raw card data requests, using this factory's configured transport.
+func (f *Factory) ProbeRawCardAccess(ctx context.Context, secretKey string) error {
+	var tr http.RoundTripper = http.DefaultTransport
+	if f != nil && f.base != nil {
+		tr = f.base
+	}
+	return ProbeRawCardAccess(ctx, tr, secretKey)
+}
+
+// RequireRawCardArmed enforces merchant readonly posture and provider posture
+// before forwarding a raw-card request to Stripe through an external
+// DetokenizingTransport (which bypasses guardTransport.RoundTrip).
+func (f *Factory) RequireRawCardArmed(ctx context.Context, secretKey string) error {
+	if f == nil || f.postures == nil {
+		return ErrProviderReadOnly
+	}
+	mid, ok := merchant.FromContext(ctx)
+	if !ok || mid.UUID() == uuid.Nil {
+		return fmt.Errorf("%w: the request names no merchant", ErrProviderReadOnly)
+	}
+	if p := f.postures.Posture(ctx, mid.UUID()); p.ReadOnly() {
+		return fmt.Errorf("%w: %s", ErrProviderReadOnly, p.Reason)
+	}
+	fixture := f.base != nil && !f.wired
+	if fixture {
+		if liveSecretKey(secretKey) {
+			return fmt.Errorf("%w: stripe live key to a fake provider", providerposture.ErrDisarmed)
+		}
+		return nil
+	}
+	return providerposture.Process().RequireCredential(ctx, "stripe", APIBase, providerposture.Fingerprint(secretKey), mid.UUID())
+}
+
+// PaceForward enforces Stripe's per-account live write pacer for requests
+// forwarded to Stripe through a neutral custodian proxy.
+func (f *Factory) PaceForward(ctx context.Context, secretKey string) (func(statusCode int), error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, APIBase+"/v1/payment_intents", nil)
+	if err != nil {
+		return func(int) {}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+secretKey)
+	pace := pacerForRequest(req)
+	release, err := pace.admit(ctx, true, false, DefaultTimeout)
+	if err != nil {
+		return func(int) {}, err
+	}
+	return func(statusCode int) {
+		defer release()
+		if statusCode == http.StatusTooManyRequests {
+			pace.limited(ctx, nil)
+		} else if statusCode > 0 {
+			pace.answered()
+		}
+	}, nil
 }
 
 // WriteDisarmed is the refusal a write with secretKey for ctx's merchant would

@@ -56,6 +56,9 @@ type Charge struct {
 	// agreement's storing transaction, referenced by StoringRef.
 	Cites      *paycharge.Mandate
 	StoringRef string
+	// NetworkTransactionID is the scheme transaction ID from a customer-initiated
+	// charge, recorded write-once on the card and on any mandate this charge creates.
+	NetworkTransactionID string
 	// Reuse: the charge stored the card for the customer's one-click buys,
 	// its card_on_file agreement.
 	Reuse bool
@@ -88,7 +91,7 @@ func (c *Charge) lineage() *paycharge.Mandate {
 	if c.Cites != nil {
 		return c.Cites
 	}
-	return &paycharge.Mandate{InitialTransactionID: c.StoringRef}
+	return &paycharge.Mandate{InitialTransactionID: c.StoringRef, NetworkTransactionID: c.NetworkTransactionID}
 }
 
 // Outcome is what a charge did to its invoice.
@@ -266,6 +269,11 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoicePaid), string(billing.PaymentIntentSucceeded)
 	if err := subscriptions.ResolveInvoicePaymentNotices(ctx, d, before); err != nil {
 		return "", err
+	}
+	if charge != nil && !charge.Manual && charge.PaymentMethodID != uuid.Nil && charge.NetworkTransactionID != "" {
+		if err := payments.RecordNetworkTransactionID(ctx, q, invoice.MerchantID, charge.PaymentMethodID, charge.NetworkTransactionID, now); err != nil {
+			return "", err
+		}
 	}
 	if charge != nil && !charge.Manual && charge.Reuse {
 		if err := payments.RecordStoredMandate(ctx, q, payments.StoredMandate{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,

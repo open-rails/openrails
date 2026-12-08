@@ -21,6 +21,9 @@ type FrozenInstrument struct {
 	CustodianID     uuid.UUID `json:"custodian_id"`
 	RailCustomerRef string    `json:"rail_customer_ref"`
 	RailMethodRef   string    `json:"rail_method_ref"`
+	// NetworkTransactionID is the card's scheme transaction ID from its first
+	// approved customer-initiated charge, carried onto merchant-initiated charges.
+	NetworkTransactionID string `json:"network_transaction_id,omitempty"`
 	// Mandate is the lineage the charge cites, as admission found it; nil
 	// when the charge is its agreement's storing transaction.
 	Mandate *charge.Mandate `json:"mandate,omitempty"`
@@ -37,6 +40,7 @@ func FreezeInstrument(method gen.BillingPaymentMethod, psp uuid.UUID) FrozenInst
 	return FrozenInstrument{
 		PSPID: psp, Custodian: method.Custodian, CustodianID: method.CardVaultID,
 		RailCustomerRef: normalize.FromPtr(method.RailCustomerRef), RailMethodRef: normalize.FromPtr(method.RailMethodRef),
+		NetworkTransactionID: normalize.FromPtr(method.NetworkTransactionID),
 	}
 }
 

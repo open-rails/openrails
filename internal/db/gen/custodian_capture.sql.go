@@ -79,7 +79,7 @@ func (q *Queries) CountInvalidPaymentMethodCaptureReferences(ctx context.Context
 const createCapturedPaymentMethod = `-- name: CreateCapturedPaymentMethod :execrows
 INSERT INTO billing.payment_methods
 (id,merchant_id,customer_id,rail,custodian,card_vault_id,charge_via,status,setup_ref,capture,billing_details,created_at,updated_at)
-VALUES($1::uuid,$2::uuid,$3::uuid,'nmi',$4::text,$5::uuid,'pan_proxy','requires_action',$6::text,$7::jsonb,$8::jsonb,$9::timestamptz,$9::timestamptz)
+VALUES($1::uuid,$2::uuid,$3::uuid,$4::text,$5::text,$6::uuid,'pan_proxy','requires_action',$7::text,$8::jsonb,$9::jsonb,$10::timestamptz,$10::timestamptz)
 ON CONFLICT (merchant_id,id) DO NOTHING
 `
 
@@ -87,6 +87,7 @@ type CreateCapturedPaymentMethodParams struct {
 	ID             uuid.UUID
 	MerchantID     uuid.UUID
 	CustomerID     uuid.UUID
+	Rail           string
 	Custodian      string
 	CardVaultID    uuid.UUID
 	SetupRef       string
@@ -100,6 +101,7 @@ func (q *Queries) CreateCapturedPaymentMethod(ctx context.Context, arg CreateCap
 		arg.ID,
 		arg.MerchantID,
 		arg.CustomerID,
+		arg.Rail,
 		arg.Custodian,
 		arg.CardVaultID,
 		arg.SetupRef,
@@ -136,7 +138,7 @@ func (q *Queries) ExpireCapturedPaymentMethod(ctx context.Context, arg ExpireCap
 }
 
 const getCapturedInstrument = `-- name: GetCapturedInstrument :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at, network_transaction_id FROM billing.payment_methods
 WHERE merchant_id=$1::uuid AND card_vault_id=$2::uuid
 AND rail_customer_ref=$3::text AND rail_method_ref=$4::text
 AND custodian=$5::text AND psp_id IS NULL
@@ -192,12 +194,13 @@ func (q *Queries) GetCapturedInstrument(ctx context.Context, arg GetCapturedInst
 		&i.Version,
 		&i.SyncStatus,
 		&i.SyncCheckedAt,
+		&i.NetworkTransactionID,
 	)
 	return i, err
 }
 
 const getCapturedPaymentMethodForUpdate = `-- name: GetCapturedPaymentMethodForUpdate :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at, network_transaction_id FROM billing.payment_methods
 WHERE merchant_id=$1::uuid AND id=$2::uuid AND capture IS NOT NULL
 FOR UPDATE
 `
@@ -243,6 +246,7 @@ func (q *Queries) GetCapturedPaymentMethodForUpdate(ctx context.Context, arg Get
 		&i.Version,
 		&i.SyncStatus,
 		&i.SyncCheckedAt,
+		&i.NetworkTransactionID,
 	)
 	return i, err
 }

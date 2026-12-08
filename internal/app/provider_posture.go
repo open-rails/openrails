@@ -249,6 +249,7 @@ func pspTarget(mid billing.MerchantID, scope merchants.PSPScope) rails.PSPTarget
 		Rail:        models.Rail(scope.Rail),
 		Environment: scope.Environment,
 		AccountID:   scope.AccountID,
+		CardVault:   scope.Custodian,
 		Declared:    scope.Declared,
 		Settings:    scope.Settings,
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -27,6 +28,7 @@ type PSPPostureConfig struct {
 	Rail        models.Rail
 	Environment string
 	AccountID   string
+	CardVault   string
 	Archived    bool
 	Secrets     map[string]string
 }
@@ -201,15 +203,16 @@ type PreparedCollectionCharge func(ctx context.Context) (CollectionChargeResult,
 // tags are persisted in billing_provider_intents.result_evidence and must
 // remain wire-compatible.
 type SaleEvidence struct {
-	VaultBillingID  string          `json:"vault_billing_id,omitempty"`
-	TransactionID   string          `json:"transaction_id"`
-	OrderReference  string          `json:"order_reference"`
-	CustomerVaultID string          `json:"customer_vault_id"`
-	Amount          moneyutil.Cents `json:"amount,string"`
-	Currency        string          `json:"currency"`
-	Approved        bool            `json:"approved"`
-	CardBrand       string          `json:"card_brand,omitempty"`
-	CardLast4       string          `json:"card_last4,omitempty"`
+	VaultBillingID       string          `json:"vault_billing_id,omitempty"`
+	TransactionID        string          `json:"transaction_id"`
+	OrderReference       string          `json:"order_reference"`
+	CustomerVaultID      string          `json:"customer_vault_id"`
+	Amount               moneyutil.Cents `json:"amount,string"`
+	Currency             string          `json:"currency"`
+	Approved             bool            `json:"approved"`
+	CardBrand            string          `json:"card_brand,omitempty"`
+	CardLast4            string          `json:"card_last4,omitempty"`
+	NetworkTransactionID string          `json:"network_transaction_id,omitempty"`
 }
 
 // InvoiceSaleEvidence is one observed full invoice sale read from the
@@ -317,12 +320,19 @@ type RecurringEngineAdapter interface {
 // EngineInstrument carries the frozen instrument identity for engine payment
 // operations without importing internal/modules/payments.
 type EngineInstrument struct {
-	PSPID           uuid.UUID
-	Custodian       string
-	CustodianID     uuid.UUID
-	RailCustomerRef string
-	RailMethodRef   string
-	Mandate         *charge.Mandate
+	PSPID                uuid.UUID
+	Custodian            string
+	CustodianID          uuid.UUID
+	RailCustomerRef      string
+	RailMethodRef        string
+	NetworkTransactionID string
+	Mandate              *charge.Mandate
+}
+
+// Proxied reports whether the instrument is held by a neutral vault rather than
+// the PSP's own vault.
+func (i EngineInstrument) Proxied() bool {
+	return i.Custodian != "" && !models.PSPVault(i.Custodian)
 }
 
 // EngineRenewal carries the frozen renewal identity for an engine renewal
@@ -365,23 +375,24 @@ const (
 // PaymentIntent. Field JSON tags are persisted in
 // billing_provider_intents.result_evidence.
 type EngineReceipt struct {
-	CustomerInitiated   bool            `json:"customer_initiated,omitempty"`
-	OneTime             bool            `json:"one_time,omitempty"`
-	RefundedAmountMinor moneyutil.Cents `json:"refunded_amount_minor,string,omitempty"`
-	Refunded            bool            `json:"refunded,omitempty"`
-	Disputed            bool            `json:"disputed,omitempty"`
-	PaymentIntentID     string          `json:"payment_intent_id"`
-	ChargeID            string          `json:"charge_id"`
-	CustomerRef         string          `json:"customer_ref"`
-	MethodRef           string          `json:"method_ref"`
-	AmountMinor         moneyutil.Cents `json:"amount_minor,string"`
-	Currency            string          `json:"currency"`
-	MerchantID          uuid.UUID       `json:"merchant_id"`
-	PSPID               uuid.UUID       `json:"psp_id"`
-	CustomerID          uuid.UUID       `json:"customer_id"`
-	OperationID         uuid.UUID       `json:"operation_id"`
-	Initial             bool            `json:"initial"`
-	RenewalTermsSHA256  string          `json:"renewal_terms_sha256,omitempty"`
+	CustomerInitiated    bool            `json:"customer_initiated,omitempty"`
+	OneTime              bool            `json:"one_time,omitempty"`
+	RefundedAmountMinor  moneyutil.Cents `json:"refunded_amount_minor,string,omitempty"`
+	Refunded             bool            `json:"refunded,omitempty"`
+	Disputed             bool            `json:"disputed,omitempty"`
+	PaymentIntentID      string          `json:"payment_intent_id"`
+	ChargeID             string          `json:"charge_id"`
+	CustomerRef          string          `json:"customer_ref"`
+	MethodRef            string          `json:"method_ref"`
+	AmountMinor          moneyutil.Cents `json:"amount_minor,string"`
+	Currency             string          `json:"currency"`
+	MerchantID           uuid.UUID       `json:"merchant_id"`
+	PSPID                uuid.UUID       `json:"psp_id"`
+	CustomerID           uuid.UUID       `json:"customer_id"`
+	OperationID          uuid.UUID       `json:"operation_id"`
+	Initial              bool            `json:"initial"`
+	RenewalTermsSHA256   string          `json:"renewal_terms_sha256,omitempty"`
+	NetworkTransactionID string          `json:"network_transaction_id,omitempty"`
 }
 
 // EnginePaymentResult is the normalized outcome of creating or reading an
@@ -415,6 +426,62 @@ func stripeEngineID(id, prefix string) bool {
 	return true
 }
 
+// Flow derives the stored-credential charge flow for p.
+func (p EnginePaymentParams) Flow() charge.Context {
+	switch {
+	case p.MerchantInitiated:
+		return charge.Merchant(charge.AgreementRecurring, p.Instrument.Mandate)
+	case p.Initial:
+		return charge.Customer(charge.AgreementRecurring, p.Instrument.Mandate)
+	case p.OneTime && p.SavesNewCard:
+		return charge.Customer(charge.AgreementCardOnFile, nil)
+	case p.OneTime && p.Instrument.Mandate == nil:
+		return charge.Purchase()
+	case p.OneTime:
+		return charge.Customer(charge.AgreementCardOnFile, p.Instrument.Mandate)
+	case p.CustomerInitiated:
+		return charge.Customer(charge.AgreementRecurring, p.Instrument.Mandate)
+	}
+	return charge.Merchant(charge.AgreementRecurring, p.Instrument.Mandate)
+}
+
+// Metadata returns the canonical Stripe PaymentIntent metadata binding for p.
+func (p EnginePaymentParams) Metadata() map[string]string {
+	values := map[string]string{
+		"openrails_engine_operation": p.OperationID.String(),
+		"openrails_merchant":         p.MerchantID.String(),
+		"openrails_psp":              p.PSPID.String(),
+		"openrails_customer":         p.CustomerID.String(),
+		"openrails_initial":          fmt.Sprintf("%t", p.Initial),
+	}
+	if m := p.Instrument.Mandate; m != nil {
+		values["openrails_agreement"] = m.InitialTransactionID
+		values["openrails_mandate"] = m.ID.String()
+	}
+	if p.CustomerInitiated {
+		values["openrails_customer_retry"] = "true"
+	}
+	if p.OneTime {
+		values["openrails_one_time"] = "true"
+	}
+	if p.MerchantInitiated {
+		values["openrails_merchant_initiated"] = "true"
+	}
+	if p.Renewal != nil {
+		values["openrails_renewal_obligation"] = p.Renewal.Obligation
+		values["openrails_renewal_attempt"] = fmt.Sprintf("%d", p.Renewal.Attempt)
+		values["openrails_renewal_terms"] = p.Renewal.TermsSHA256
+	}
+	return values
+}
+
+func engineMandateQualified(p EnginePaymentParams) bool {
+	if p.Instrument.Proxied() {
+		return p.Instrument.Mandate != nil && strings.TrimSpace(p.Instrument.Mandate.InitialTransactionID) != ""
+	}
+	return StripeAgreementRef(p.Instrument.Mandate)
+}
+
 // Validate checks that EnginePaymentParams carries complete, consistent terms.
 func (p EnginePaymentParams) Validate() error {
 	if p.Initial && p.CustomerInitiated {
@@ -426,16 +493,25 @@ func (p EnginePaymentParams) Validate() error {
 	if p.SavesNewCard && (!p.OneTime || p.Instrument.Mandate != nil) {
 		return errors.New("only a one-time purchase saves a new card")
 	}
-	if p.MerchantInitiated && (!p.Initial || !StripeAgreementRef(p.Instrument.Mandate)) {
+	if p.MerchantInitiated && (!p.Initial || !engineMandateQualified(p)) {
 		return errors.New("a merchant-initiated change requires the card's recurring agreement")
 	}
-	if p.MerchantID == uuid.Nil || p.PSPID == uuid.Nil || p.CustomerID == uuid.Nil || p.OperationID == uuid.Nil || p.Instrument.PSPID != p.PSPID || p.Instrument.Custodian != models.CustodianStripe || p.Instrument.CustodianID == uuid.Nil || !stripeEngineID(p.Instrument.RailCustomerRef, "cus_") || !stripeEngineID(p.Instrument.RailMethodRef, "pm_") || p.AmountMinor <= 0 || p.AmountMinor > 99999999 {
+	if p.MerchantID == uuid.Nil || p.PSPID == uuid.Nil || p.CustomerID == uuid.Nil || p.OperationID == uuid.Nil || p.Instrument.PSPID != p.PSPID || p.Instrument.CustodianID == uuid.Nil || p.AmountMinor <= 0 || p.AmountMinor > 99999999 {
 		return errors.New("incomplete Stripe engine operation binding")
+	}
+	if p.Instrument.Proxied() {
+		if !p.OneTime && !p.Initial && strings.TrimSpace(p.Instrument.RailMethodRef) == "" {
+			return errors.New("incomplete Stripe engine operation binding")
+		}
+	} else {
+		if p.Instrument.Custodian != models.CustodianStripe || !stripeEngineID(p.Instrument.RailCustomerRef, "cus_") || !stripeEngineID(p.Instrument.RailMethodRef, "pm_") {
+			return errors.New("incomplete Stripe engine operation binding")
+		}
 	}
 	if err := moneyutil.RequireFiatCurrency(p.Currency); err != nil {
 		return err
 	}
-	if !p.Initial && !p.OneTime && !StripeAgreementRef(p.Instrument.Mandate) {
+	if !p.Initial && !p.OneTime && !engineMandateQualified(p) {
 		return errors.New("Stripe engine payment lacks a qualified recurring agreement")
 	}
 	if p.Renewal != nil {
@@ -587,10 +663,11 @@ type CardSaleParams struct {
 
 // CardSaleResult is the provider's synchronous response to a card sale.
 type CardSaleResult struct {
-	TransactionID   string
-	CustomerVaultID string
-	BillingID       string
-	Card            models.Card
+	TransactionID        string
+	NetworkTransactionID string
+	CustomerVaultID      string
+	BillingID            string
+	Card                 models.Card
 }
 
 // RemoteSubscriptionMatch is one matching remote schedule returned by
@@ -608,6 +685,47 @@ type ProxyGatewayTarget struct {
 	Destination string
 	Secret      string
 	Gateway     any
+}
+
+// RawCardChargeRequest describes one charge of a neutral-vault card forwarded
+// through a custodian's DetokenizingTransport into a gateway that accepts raw
+// card fields.
+type RawCardChargeRequest struct {
+	Target         PSPTarget
+	Transport      custodians.DetokenizingTransport
+	Source         custodians.ProxyChargeSource
+	Request        charge.Request
+	IdempotencyKey string
+	Metadata       map[string]string
+	// Recurring marks a recurring-flow charge (initial enrollment or MIT
+	// renewal) requiring a saved card and recurring agreement.
+	Recurring bool
+	// Sale marks a customer-present sale returning the gateway refusal directly.
+	Sale bool
+}
+
+// RawCardChargeResult is the normalized outcome of one raw-card charge.
+type RawCardChargeResult struct {
+	Result               charge.Result
+	Refusal              *CardRefusal
+	PaymentIntentID      string
+	ChargeID             string
+	ClientSecret         string
+	RequiresAction       bool
+	NetworkTransactionID string
+	AdviceCode           string
+	NetworkAdviceCode    string
+	NetworkDeclineCode   string
+}
+
+// RawCardCharger is the gateway half of neutral-vault card charging: it builds
+// a charge request whose card fields carry placeholders from
+// DetokenizingTransport, forwards it through that transport, parses the
+// gateway's answer into the rail's decline taxonomy, and verifies cards or
+// ambiguous outcomes by reference.
+type RawCardCharger interface {
+	ChargeRawCard(ctx context.Context, req RawCardChargeRequest) (RawCardChargeResult, error)
+	VerifyRawCard(ctx context.Context, target PSPTarget, transport custodians.DetokenizingTransport, src custodians.ProxyChargeSource, orderRef string, recurring bool) (string, error)
 }
 
 // CardCheckoutAdapter owns direct card-gateway checkout operations: account

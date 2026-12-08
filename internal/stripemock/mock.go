@@ -108,6 +108,11 @@ type Mock struct {
 
 	// balances are the balance transactions for charges, refunds and disputes.
 	balances map[string]Object
+
+	// rawCardDisabled simulates a Stripe account without raw card data API access.
+	rawCardDisabled bool
+	// rawDeclines maps a raw card number to its decline behavior ("auth" or decline_code).
+	rawDeclines map[string]string
 }
 
 // New starts a Mock on a loopback listener; see URL and Close.
@@ -126,7 +131,27 @@ func NewUnstarted(opts Options) *Mock {
 	return &Mock{now: opts.Clock, customers: map[string]Object{}, setups: map[string]Object{}, methods: map[string]Object{}, declines: map[string]string{}, advice: map[string]Advice{}, blocks: map[string]string{},
 		intents: map[string]Object{}, charges: map[string]Object{}, disputes: map[string]Object{}, balances: map[string]Object{}, refunds: map[string]Object{}, subs: map[string]Object{}, schedules: map[string]Object{}, invoices: map[string]Object{}, sessions: map[string]Object{},
 		idem: map[string]*idempotentRequest{}, visibleAt: map[string]time.Time{}, domains: map[string][]Object{}, webhookEndpoints: map[string][]Object{},
-		products: map[string]Object{}, prices: map[string]Object{}, inline: map[string]bool{}, thinEvents: map[string]Object{}}
+		products: map[string]Object{}, prices: map[string]Object{}, inline: map[string]bool{}, thinEvents: map[string]Object{}, rawDeclines: map[string]string{}}
+}
+
+// SetRawCardAccess controls whether the mock accepts raw card numbers on
+// POST /v1/tokens, /v1/payment_intents, and /v1/setup_intents. Enabled by default.
+func (m *Mock) SetRawCardAccess(enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rawCardDisabled = !enabled
+}
+
+// SetRawCardDecline sets the decline or "auth" behavior for a raw card number
+// submitted via payment_method_data[card][number].
+func (m *Mock) SetRawCardDecline(cardNumber, decline string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if decline == "" {
+		delete(m.rawDeclines, cardNumber)
+		return
+	}
+	m.rawDeclines[cardNumber] = decline
 }
 
 // URL is the loopback API root: Deps.ProviderEndpoints.StripeAPIURL.
@@ -308,6 +333,17 @@ func (m *Mock) route(r *http.Request, form url.Values) (int, any) {
 		return 200, Object{"object": "account", "id": accountOf(r), "charges_enabled": true}
 	case p == "/v1/balance":
 		return 200, Object{"object": "balance", "livemode": liveKey(r), "available": []any{}, "pending": []any{}}
+	case r.Method == http.MethodPost && p == "/v1/tokens":
+		if num := form.Get("card[number]"); num != "" {
+			if m.rawCardDisabled {
+				return http.StatusBadRequest, rawCardDisabledErr()
+			}
+			if num == "0" {
+				return http.StatusPaymentRequired, Object{"error": Object{"type": "card_error", "code": "incorrect_number", "message": "Your card number is incorrect."}}
+			}
+			return 200, Object{"object": "token", "id": m.id("tok"), "type": "card", "livemode": liveKey(r)}
+		}
+		return http.StatusBadRequest, stripeErr("parameter_missing")
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/v2/core/events/"):
 		if event, ok := m.thinEvents[strings.TrimPrefix(p, "/v2/core/events/")]; ok {
 			return 200, event
@@ -369,6 +405,24 @@ func (m *Mock) route(r *http.Request, form url.Values) (int, any) {
 			"payment_method_types": []string{"card"}, "livemode": false, "metadata": metadataOf(form)}
 		s["client_secret"] = s["id"].(string) + "_secret_gf"
 		m.setups[s["id"].(string)] = s
+		if form.Get("payment_method_data[type]") == "card" && form.Get("payment_method_data[card][number]") != "" {
+			if m.rawCardDisabled {
+				return http.StatusBadRequest, rawCardDisabledErr()
+			}
+			num := form.Get("payment_method_data[card][number]")
+			pm := m.ephemeralRawCardLocked(form)
+			s["payment_method"] = pm
+			switch decline := m.rawDeclines[num]; decline {
+			case "":
+				s["status"] = "succeeded"
+			case "auth":
+				s["status"] = "requires_action"
+			default:
+				s["status"], s["payment_method"] = "requires_payment_method", nil
+				return 402, Object{"error": Object{"type": "card_error", "code": "card_declined", "decline_code": decline, "setup_intent": s}}
+			}
+			return 200, s
+		}
 		if pm := form.Get("payment_method"); pm != "" && form.Get("confirm") == "true" {
 			// A server-confirmed setup of an attached card, its customer present.
 			s["payment_method"] = pm
@@ -647,14 +701,72 @@ func stripeList(objects map[string]Object, q url.Values) Object {
 	return Object{"object": "list", "data": data, "has_more": false}
 }
 
+func rawCardDisabledErr() Object {
+	return Object{"error": Object{
+		"type":    "invalid_request_error",
+		"code":    "raw_card_data_not_enabled",
+		"message": "Sending credit card numbers directly to the Stripe API is generally unsafe. To continue processing use Stripe.js, the Stripe mobile bindings, or Stripe Elements.",
+	}}
+}
+
+func (m *Mock) ephemeralRawCardLocked(form url.Values) string {
+	num := form.Get("payment_method_data[card][number]")
+	last4 := num
+	if len(last4) > 4 {
+		last4 = last4[len(last4)-4:]
+	}
+	expMonth, _ := strconv.Atoi(form.Get("payment_method_data[card][exp_month]"))
+	expYear, _ := strconv.Atoi(form.Get("payment_method_data[card][exp_year]"))
+	if expMonth == 0 {
+		expMonth = 12
+	}
+	if expYear == 0 {
+		expYear = 2035
+	}
+	if expYear < 100 {
+		expYear += 2000
+	}
+	brand := "visa"
+	if strings.HasPrefix(num, "5") {
+		brand = "mastercard"
+	} else if strings.HasPrefix(num, "3") {
+		brand = "amex"
+	}
+	id := m.id("pm")
+	m.methods[id] = Object{
+		"object": "payment_method",
+		"id":     id,
+		"type":   "card",
+		"card": Object{
+			"brand":     brand,
+			"last4":     last4,
+			"exp_month": expMonth,
+			"exp_year":  expYear,
+			"country":   "US",
+		},
+	}
+	return id
+}
+
 func (m *Mock) createIntent(form url.Values) (int, any) {
 	amount, err := strconv.ParseInt(form.Get("amount"), 10, 64)
 	if err != nil || amount <= 0 {
 		return http.StatusBadRequest, stripeErr("parameter_invalid_integer")
 	}
-	pm := form.Get("payment_method")
 	if form.Get("currency") == "" {
 		return http.StatusBadRequest, stripeErr("parameter_missing")
+	}
+	pm := form.Get("payment_method")
+	var decline, blocked string
+	if form.Get("payment_method_data[type]") == "card" && form.Get("payment_method_data[card][number]") != "" {
+		if m.rawCardDisabled {
+			return http.StatusBadRequest, rawCardDisabledErr()
+		}
+		rawNum := form.Get("payment_method_data[card][number]")
+		pm = m.ephemeralRawCardLocked(form)
+		decline = m.rawDeclines[rawNum]
+	} else {
+		decline, blocked = m.declines[pm], m.blocks[pm]
 	}
 	pi := Object{"object": "payment_intent", "id": m.id("pi"), "amount": amount, "amount_received": 0, "currency": form.Get("currency"), "customer": form.Get("customer"),
 		"payment_method": pm, "capture_method": form.Get("capture_method"), "confirmation_method": form.Get("confirmation_method"), "setup_future_usage": form.Get("setup_future_usage"),
@@ -663,16 +775,22 @@ func (m *Mock) createIntent(form url.Values) (int, any) {
 	m.intents[pi["id"].(string)] = pi
 	m.visibleAt[pi["id"].(string)] = m.now().Add(m.visibilityDelay)
 	m.order = append(m.order, pi["id"].(string))
-	decline, blocked := m.declines[pm], m.blocks[pm]
 	if blocked != "" {
 		decline = "fraudulent" // Stripe answers a Radar block as a fraudulent decline
 	}
 	switch decline {
 	case "":
-		m.chargeLocked(pi)["created"] = m.now().Unix()
+		ch := m.chargeLocked(pi)
+		ch["created"] = m.now().Unix()
+		if slices.Contains(form["expand[]"], "latest_charge") {
+			expanded := clone(pi)
+			expanded["latest_charge"] = clone(ch)
+			return 200, expanded
+		}
 		return 200, pi
 	case "auth":
 		pi["status"] = "requires_action"
+		pi["next_action"] = Object{"type": "use_stripe_sdk"}
 		return 200, pi
 	default:
 		// Stripe detaches the refused method from the intent; it survives
@@ -715,15 +833,26 @@ func (m *Mock) failedChargeLocked(pi Object, pm, decline, blocked string) Object
 // chargeLocked settles a payment intent with one succeeded charge; one that
 // saves its card attaches it to the intent's customer.
 func (m *Mock) chargeLocked(pi Object) Object {
-	if pm, ok := m.methods[fmt.Sprint(pi["payment_method"])]; ok && pi["setup_future_usage"] != nil && pi["setup_future_usage"] != "" && pm["customer"] == nil {
+	pmID := fmt.Sprint(pi["payment_method"])
+	if pm, ok := m.methods[pmID]; ok && pi["setup_future_usage"] != nil && pi["setup_future_usage"] != "" && pm["customer"] == nil {
 		pm["customer"] = pi["customer"]
 	}
 	amount := pi["amount"].(int64)
-	ch := Object{"object": "charge", "id": m.id("ch"), "amount": amount, "amount_captured": amount, "currency": pi["currency"], "customer": pi["customer"], "payment_method": pi["payment_method"],
-		"payment_intent": pi["id"], "status": "succeeded", "paid": true, "captured": true, "refunded": false, "amount_refunded": int64(0), "disputed": false, "livemode": false}
-	ch["balance_transaction"] = m.balanceLocked("charge", "charge", ch["id"].(string), amount, fmt.Sprint(ch["currency"]), chargeFee)["id"]
-	m.charges[ch["id"].(string)] = ch
-	pi["status"], pi["amount_received"], pi["latest_charge"] = "succeeded", amount, ch["id"]
+	chID := m.id("ch")
+	card := Object{"country": "US", "network_transaction_id": "ntid_" + chID}
+	if method, ok := m.methods[pmID]; ok {
+		if cardObj, ok := method["card"].(Object); ok {
+			for key, value := range cardObj {
+				card[key] = value
+			}
+		}
+	}
+	ch := Object{"object": "charge", "id": chID, "amount": amount, "amount_captured": amount, "currency": pi["currency"], "customer": pi["customer"], "payment_method": pi["payment_method"],
+		"payment_intent": pi["id"], "status": "succeeded", "paid": true, "captured": true, "refunded": false, "amount_refunded": int64(0), "disputed": false, "livemode": false,
+		"payment_method_details": Object{"type": "card", "card": card}}
+	ch["balance_transaction"] = m.balanceLocked("charge", "charge", chID, amount, fmt.Sprint(ch["currency"]), chargeFee)["id"]
+	m.charges[chID] = ch
+	pi["status"], pi["amount_received"], pi["latest_charge"] = "succeeded", amount, chID
 	return ch
 }
 

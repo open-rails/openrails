@@ -137,11 +137,12 @@ func (r CollectedReceipt) ReversalKind() string {
 
 func toEngineInstrument(in payments.FrozenInstrument) rails.EngineInstrument {
 	return rails.EngineInstrument{
-		PSPID:           in.PSPID,
-		Custodian:       in.Custodian,
-		CustodianID:     in.CustodianID,
-		RailCustomerRef: in.RailCustomerRef,
-		RailMethodRef:   in.RailMethodRef,
-		Mandate:         in.Mandate,
+		PSPID:                in.PSPID,
+		Custodian:            in.Custodian,
+		CustodianID:          in.CustodianID,
+		RailCustomerRef:      in.RailCustomerRef,
+		RailMethodRef:        in.RailMethodRef,
+		NetworkTransactionID: in.NetworkTransactionID,
+		Mandate:              in.Mandate,
 	}
 }

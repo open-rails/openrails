@@ -38,30 +38,50 @@ type custodialPSP struct {
 }
 
 // resolveCustodianConfig arms the ctx merchant's custodian-held-card credentials: the
-// NMI PSP that charges, and the custodian it references.
+// PSP that charges (NMI or Stripe), and the custodian it references.
 func (s *Collector) resolveCustodianConfig(ctx context.Context) (*custodialPSP, error) {
 	if s == nil || s.deps == nil || s.deps.rails == nil {
 		return nil, errors.New("rail resolution not configured")
-	}
-	rc, err := s.deps.rails.RailConfig(ctx, string(models.RailNMI), "")
-	if err != nil {
-		return nil, err
-	}
-	if rc.Custody == nil || rc.Custody.Custodian == "" || models.PSPVault(rc.Custody.Custodian) {
-		return nil, errors.New("nmi psp declares no third-party custodian; custodian purchase is not armed")
-	}
-	if rc.NMI == nil || strings.TrimSpace(rc.NMI.SecurityKey) == "" {
-		return nil, errors.New("nmi psp resolved without a gateway security key")
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
+	rail := string(models.RailNMI)
+	if pspID := db.PSPIDFromContext(ctx); pspID != uuid.Nil {
+		if svc := merchants.Of(s.deps.db); svc != nil {
+			if scope, found, serr := svc.PSPScopeByID(ctx, mid, pspID); serr == nil && found && scope.Rail != "" {
+				rail = scope.Rail
+			}
+		}
+	}
+	rc, err := s.deps.rails.RailConfig(ctx, rail, "")
+	if err != nil {
+		return nil, err
+	}
+	if rc.Custody == nil || rc.Custody.Custodian == "" || models.PSPVault(rc.Custody.Custodian) {
+		return nil, fmt.Errorf("%s psp declares no third-party custodian; custodian purchase is not armed", rail)
+	}
+	var secKey string
+	switch models.Rail(rail) {
+	case models.RailNMI:
+		if rc.NMI == nil || strings.TrimSpace(rc.NMI.SecurityKey) == "" {
+			return nil, errors.New("nmi psp resolved without a gateway security key")
+		}
+		secKey = rc.NMI.SecurityKey
+	case models.RailStripe:
+		if rc.Stripe == nil || strings.TrimSpace(rc.Stripe.SecretKey) == "" {
+			return nil, errors.New("stripe psp resolved without a secret key")
+		}
+		secKey = rc.Stripe.SecretKey
+	default:
+		return nil, fmt.Errorf("rail %s does not support custodian charging", rail)
+	}
 	return &custodialPSP{
 		Custody:            rc.Custody,
-		GatewaySecurityKey: rc.NMI.SecurityKey,
+		GatewaySecurityKey: secKey,
 		MerchantID:         mid,
-		Scope:              merchants.PSPScope{ID: rc.ID, Rail: string(models.RailNMI), AccountID: rc.EffectiveAccountID(), Key: rc.Key},
+		Scope:              merchants.PSPScope{ID: rc.ID, Rail: rail, Environment: rc.Environment, AccountID: rc.EffectiveAccountID(), Key: rc.Key},
 		Settings:           rc.ToNMIProviderSettings(),
 	}, nil
 }
@@ -96,52 +116,88 @@ func (s *Collector) tokenCapture(ctx context.Context, psp uuid.UUID) (*custodial
 	return cfg, creds, adapter, nil
 }
 
-func (s *Collector) gatewayTarget(ctx context.Context, cfg *custodialPSP) (custodians.GatewayTarget, error) {
-	checkoutRail, ok := rails.As[rails.CardCheckoutAdapter](s.deps.railsRegistry, models.RailNMI)
-	if !ok {
-		return custodians.GatewayTarget{}, errors.New("nmi proxy target adapter is not configured")
-	}
+func (s *Collector) pspTargetForCustodial(cfg *custodialPSP) rails.PSPTarget {
 	target := rails.PSPTarget{
 		MerchantID:  cfg.MerchantID,
 		ID:          cfg.Scope.ID,
 		Key:         cfg.Scope.Key,
-		Rail:        models.RailNMI,
+		Rail:        models.Rail(cfg.Scope.Rail),
 		Environment: cfg.Scope.Environment,
 		AccountID:   cfg.Scope.AccountID,
 		Declared:    cfg.Scope.Declared,
 		Settings:    cfg.Scope.Settings,
 	}
 	if cfg.GatewaySecurityKey != "" {
-		target.Secrets = map[string]string{"security_key": cfg.GatewaySecurityKey}
+		switch target.Rail {
+		case models.RailNMI:
+			target.Secrets = map[string]string{"security_key": cfg.GatewaySecurityKey}
+		case models.RailStripe:
+			target.Secrets = map[string]string{"secret_key": cfg.GatewaySecurityKey}
+		}
 	}
-	proxyTarget, err := checkoutRail.ProxyTarget(ctx, target)
-	if err != nil {
-		return custodians.GatewayTarget{}, err
+	return target
+}
+
+func (s *Collector) detokenizingTransport(ctx context.Context, cfg *custodialPSP, creds custodians.Credentials, src custodians.ProxyChargeSource, verifyStored bool) (custodians.DetokenizingTransport, error) {
+	provider, ok := custodians.As[custodians.DetokenizingTransportProvider](custodiansRegistryOrDefault(s.deps.custodians), cfg.Custody.Custodian)
+	if !ok {
+		return nil, fmt.Errorf("custodian %s does not support detokenizing transport", cfg.Custody.Custodian)
 	}
-	secKey := cfg.GatewaySecurityKey
-	if secKey == "" {
-		secKey = proxyTarget.Secret
-	}
-	return custodians.GatewayTarget{
-		Rail:        proxyTarget.Rail,
-		Destination: proxyTarget.Destination,
-		Secret:      secKey,
-		Gateway:     proxyTarget.Gateway,
-	}, nil
+	return provider.NewDetokenizingTransport(ctx, custodians.DetokenizingTransportOptions{
+		Credentials:  creds,
+		Source:       src,
+		VerifyStored: verifyStored,
+	})
 }
 
 func (s *Collector) proxyCharger(ctx context.Context, cfg *custodialPSP, creds custodians.Credentials, src custodians.ProxyChargeSource) (*proxyChargeBridge, error) {
-	provider, ok := custodians.As[custodians.ProxyChargerProvider](custodiansRegistryOrDefault(s.deps.custodians), cfg.Custody.Custodian)
+	reg := custodiansRegistryOrDefault(s.deps.custodians)
+	target := s.pspTargetForCustodial(cfg)
+	if transportProvider, ok := custodians.As[custodians.DetokenizingTransportProvider](reg, cfg.Custody.Custodian); ok {
+		rawCharger, hasRaw := rails.As[rails.RawCardCharger](s.deps.railsRegistry, target.Rail)
+		if !hasRaw {
+			return nil, fmt.Errorf("rail %s does not support raw-card charging", target.Rail)
+		}
+		transport, err := transportProvider.NewDetokenizingTransport(ctx, custodians.DetokenizingTransportOptions{
+			Credentials: creds,
+			Source:      src,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &proxyChargeBridge{
+			rawCharger: rawCharger,
+			target:     target,
+			transport:  transport,
+			source:     src,
+		}, nil
+	}
+	provider, ok := custodians.As[custodians.ProxyChargerProvider](reg, cfg.Custody.Custodian)
 	if !ok {
 		return nil, fmt.Errorf("custodian %s does not support proxy charging", cfg.Custody.Custodian)
 	}
-	target, err := s.gatewayTarget(ctx, cfg)
-	if err != nil {
-		return nil, err
+	var gatewayTarget custodians.GatewayTarget
+	if checkoutRail, ok := rails.As[rails.CardCheckoutAdapter](s.deps.railsRegistry, target.Rail); ok {
+		proxyTarget, err := checkoutRail.ProxyTarget(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		secKey := cfg.GatewaySecurityKey
+		if secKey == "" {
+			secKey = proxyTarget.Secret
+		}
+		gatewayTarget = custodians.GatewayTarget{
+			Rail:        proxyTarget.Rail,
+			Destination: proxyTarget.Destination,
+			Secret:      secKey,
+			Gateway:     proxyTarget.Gateway,
+		}
+	} else {
+		gatewayTarget = custodians.GatewayTarget{Rail: target.Rail, Secret: cfg.GatewaySecurityKey}
 	}
 	charger, err := provider.NewProxyCharger(ctx, custodians.ProxyChargerOptions{
 		Credentials: creds,
-		Target:      target,
+		Target:      gatewayTarget,
 		Source:      src,
 	})
 	if err != nil {

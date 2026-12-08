@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -40,6 +41,7 @@ type merchantBT struct {
 	deletions     int
 	dropSaleReply bool
 	gateway       http.RoundTripper
+	stripeGateway http.RoundTripper
 	// numbers are the card numbers held behind intents and tokens; absent
 	// is 4242424242424242.
 	numbers map[string]string
@@ -232,6 +234,11 @@ func (b *merchantBT) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
+		destURL := r.Header.Get("BT-PROXY-URL")
+		if strings.Contains(destURL, "api.stripe.com") {
+			b.serveStripeProxy(w, r, destURL)
+			return
+		}
 		ref := r.Form.Get("ccnumber")
 		root := strings.Split(ref, " ")
 		if len(root) < 4 {
@@ -371,6 +378,73 @@ func (b *merchantBT) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(404)
 	}
+}
+
+func (b *merchantBT) serveStripeProxy(w http.ResponseWriter, r *http.Request, destURL string) {
+	ref := r.Form.Get("payment_method_data[card][number]")
+	root := strings.Split(ref, " ")
+	if len(root) < 4 {
+		http.Error(w, "bad token expression", 400)
+		return
+	}
+	id := root[2]
+	b.mu.Lock()
+	intent, hasIntent := b.intents[id]
+	token, hasToken := b.tokens[id]
+	gateway := b.stripeGateway
+	number := "4242424242424242"
+	if held := b.numbers[id]; held != "" {
+		number = held
+	}
+	expMonth, expYear := "12", "2035"
+	if hasToken && token.Card != nil {
+		expMonth = strconv.Itoa(token.Card.ExpirationMonth)
+		expYear = strconv.Itoa(token.Card.ExpirationYear)
+	} else if hasIntent && intent.Card != nil {
+		expMonth = strconv.Itoa(intent.Card.ExpirationMonth)
+		expYear = strconv.Itoa(intent.Card.ExpirationYear)
+	}
+	b.mu.Unlock()
+	if (!hasIntent || intent.TenantID != merchantBTTenant) && (!hasToken || token.TenantID != merchantBTTenant) {
+		http.Error(w, "token not in this tenant", 403)
+		return
+	}
+	if !strings.Contains(ref, `| json: "$.data.number"`) ||
+		!strings.Contains(r.Form.Get("payment_method_data[card][exp_month]"), `| json: "$.data.expiration_month"`) ||
+		!strings.Contains(r.Form.Get("payment_method_data[card][exp_year]"), `| json: "$.data.expiration_year"`) {
+		http.Error(w, "bad stripe expression", 400)
+		return
+	}
+	r.Form.Set("payment_method_data[card][number]", number)
+	r.Form.Set("payment_method_data[card][exp_month]", expMonth)
+	r.Form.Set("payment_method_data[card][exp_year]", expYear)
+	if r.Form.Get("payment_method_data[card][cvc]") != "" {
+		r.Form.Set("payment_method_data[card][cvc]", "123")
+	}
+	forward, err := http.NewRequestWithContext(r.Context(), http.MethodPost, destURL, strings.NewReader(r.Form.Encode()))
+	if err != nil || gateway == nil {
+		http.Error(w, "stripe gateway unavailable", 503)
+		return
+	}
+	for k, vals := range r.Header {
+		if strings.HasPrefix(strings.ToUpper(k), "BT-") || strings.EqualFold(k, "Host") || strings.EqualFold(k, "Content-Length") {
+			continue
+		}
+		for _, v := range vals {
+			forward.Header.Add(k, v)
+		}
+	}
+	forward.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response, err := gateway.RoundTrip(forward)
+	if err != nil {
+		http.Error(w, "stripe gateway reply lost", 502)
+		return
+	}
+	defer response.Body.Close()
+	w.Header().Set("BT-PROXY-DESTINATION-STATUS", strconv.Itoa(response.StatusCode))
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, _ = io.Copy(w, response.Body)
 }
 
 func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {

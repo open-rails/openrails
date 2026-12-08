@@ -14,15 +14,15 @@ import (
 // platform vault using its underlying card-updater implementation.
 type AccountUpdaterBuilder func(creds custodians.Credentials, methodRef string) (custodians.CardAccountUpdater, error)
 
-// ProxyChargerBuilder constructs a ProxyCharger for the hosted platform vault
-// using its underlying proxy implementation.
-type ProxyChargerBuilder func(ctx context.Context, opts custodians.ProxyChargerOptions) (custodians.ProxyCharger, error)
+// DetokenizingTransportBuilder constructs a DetokenizingTransport for the
+// hosted platform vault using its underlying proxy implementation.
+type DetokenizingTransportBuilder func(ctx context.Context, opts custodians.DetokenizingTransportOptions) (custodians.DetokenizingTransport, error)
 
 // Deps supplies the underlying vault capability implementations wired by the
 // composition root so platform never imports another concrete custodian adapter.
 type Deps struct {
 	Updater      AccountUpdaterBuilder
-	ProxyCharger ProxyChargerBuilder
+	Transport    DetokenizingTransportBuilder
 	TokenCapture custodians.TokenCaptureAdapter
 }
 
@@ -49,13 +49,13 @@ func (c *Custodian) NewAccountUpdater(_ context.Context, creds custodians.Creden
 	return c.deps.Updater(creds, methodRef)
 }
 
-// NewProxyCharger implements custodians.ProxyChargerProvider for the hosted
-// platform vault.
-func (c *Custodian) NewProxyCharger(ctx context.Context, opts custodians.ProxyChargerOptions) (custodians.ProxyCharger, error) {
-	if c == nil || c.deps.ProxyCharger == nil {
-		return nil, errors.New("platform custodian proxy charger is not configured")
+// NewDetokenizingTransport implements custodians.DetokenizingTransportProvider
+// for the hosted platform vault.
+func (c *Custodian) NewDetokenizingTransport(ctx context.Context, opts custodians.DetokenizingTransportOptions) (custodians.DetokenizingTransport, error) {
+	if c == nil || c.deps.Transport == nil {
+		return nil, errors.New("platform custodian detokenizing transport is not configured")
 	}
-	return c.deps.ProxyCharger(ctx, opts)
+	return c.deps.Transport(ctx, opts)
 }
 
 func (c *Custodian) InspectTokenIntent(ctx context.Context, creds custodians.Credentials, tokenIntentID string) (custodians.InspectedTokenIntent, error) {
@@ -72,13 +72,6 @@ func (c *Custodian) InspectStoredToken(ctx context.Context, creds custodians.Cre
 	return c.deps.TokenCapture.InspectStoredToken(ctx, creds, tokenID)
 }
 
-func (c *Custodian) VerifyCard(ctx context.Context, creds custodians.Credentials, target custodians.GatewayTarget, tokenIntentID, orderRef string) (string, error) {
-	if c == nil || c.deps.TokenCapture == nil {
-		return "", errors.New("platform custodian token capture is not configured")
-	}
-	return c.deps.TokenCapture.VerifyCard(ctx, creds, target, tokenIntentID, orderRef)
-}
-
 func (c *Custodian) ConvertTokenIntent(ctx context.Context, creds custodians.Credentials, req custodians.ConvertTokenIntentRequest) (custodians.StoredToken, error) {
 	if c == nil || c.deps.TokenCapture == nil {
 		return custodians.StoredToken{}, errors.New("platform custodian token capture is not configured")
@@ -87,8 +80,8 @@ func (c *Custodian) ConvertTokenIntent(ctx context.Context, creds custodians.Cre
 }
 
 var (
-	_ custodians.Adapter                = (*Custodian)(nil)
-	_ custodians.AccountUpdaterProvider = (*Custodian)(nil)
-	_ custodians.ProxyChargerProvider   = (*Custodian)(nil)
-	_ custodians.TokenCaptureAdapter    = (*Custodian)(nil)
+	_ custodians.Adapter                       = (*Custodian)(nil)
+	_ custodians.AccountUpdaterProvider        = (*Custodian)(nil)
+	_ custodians.DetokenizingTransportProvider = (*Custodian)(nil)
+	_ custodians.TokenCaptureAdapter           = (*Custodian)(nil)
 )

@@ -134,21 +134,22 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 			RailCustomerRef: m.RailCustomerRef,
 			RailMethodRef:   m.RailMethodRef,
 
-			CardBrand:          brand,
-			CardLast4:          last4,
-			CardExpMonth:       month,
-			CardExpYear:        year,
-			BillingDetails:     details,
-			CreatedAt:          m.CreatedAt,
-			UpdatedAt:          m.UpdatedAt,
-			CardVaultID:        vault,
-			Fingerprint:        m.Fingerprint,
-			NetworkTokenID:     m.NetworkTokenID,
-			NetworkTokenStatus: m.NetworkTokenStatus,
-			NetworkTokenPar:    m.NetworkTokenPAR,
-			ChargeVia:          m.ChargeVia, // "" -> 'pan_proxy'
-			SetupRef:           normalize.OptionalString(m.SetupRef),
-			SyncStatus:         string(m.SyncStatus),
+			CardBrand:            brand,
+			CardLast4:            last4,
+			CardExpMonth:         month,
+			CardExpYear:          year,
+			BillingDetails:       details,
+			CreatedAt:            m.CreatedAt,
+			UpdatedAt:            m.UpdatedAt,
+			CardVaultID:          vault,
+			Fingerprint:          m.Fingerprint,
+			NetworkTokenID:       m.NetworkTokenID,
+			NetworkTokenStatus:   m.NetworkTokenStatus,
+			NetworkTokenPar:      m.NetworkTokenPAR,
+			NetworkTransactionID: normalize.OptionalString(m.NetworkTransactionID),
+			ChargeVia:            m.ChargeVia, // "" -> 'pan_proxy'
+			SetupRef:             normalize.OptionalString(m.SetupRef),
+			SyncStatus:           string(m.SyncStatus),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("create payment method: the merchant has no such vault: %w", ErrPSPUnavailable)

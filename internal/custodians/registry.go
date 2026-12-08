@@ -170,10 +170,9 @@ var descriptors = []Descriptor{
 		MerchantDeclarable:            true,
 		CaptureMode:                   CaptureTokenIntent,
 		SupportsRecurringVerification: true,
-		// NMI is the one rail with a detokenizing proxy charge path today.
-		ProxyRails:      []models.Rail{models.RailNMI},
-		DeleteOperation: DeleteMethod,
-		AsksForUpdates:  true,
+		ProxyRails:                    []models.Rail{models.RailNMI, models.RailStripe},
+		DeleteOperation:               DeleteMethod,
+		AsksForUpdates:                true,
 		DefaultEndpoints: map[string]string{
 			"live": "https://api.basistheory.com",
 			"test": "https://api.test.basistheory.com",
@@ -214,7 +213,7 @@ var descriptors = []Descriptor{
 		CaptureMode:                         CaptureSession,
 		RequiresCustomerRef:                 true,
 		SupportsCustomerInitiatedCollection: true,
-		ProxyRails:                          []models.Rail{models.RailNMI},
+		ProxyRails:                          []models.Rail{models.RailNMI, models.RailStripe},
 		DeleteOperation:                     DeleteMethod,
 		RequiresBinding:                     true,
 		Secrets:                             []SecretKey{{Name: SecretAPIKey, Required: true, MerchantWritable: true}},
@@ -232,7 +231,7 @@ var descriptors = []Descriptor{
 		PortableAcrossPSPs:            true,
 		CaptureMode:                   CaptureTokenIntent,
 		SupportsRecurringVerification: true,
-		ProxyRails:                    []models.Rail{models.RailNMI},
+		ProxyRails:                    []models.Rail{models.RailNMI, models.RailStripe},
 		DeleteOperation:               DeleteMethod,
 		AsksForUpdates:                true,
 		DefaultEndpoints: map[string]string{

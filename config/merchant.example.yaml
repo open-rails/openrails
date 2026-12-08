@@ -54,6 +54,8 @@ psps:
     archived: false
     # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
     takes_new_payments: true
+    # CardVault is where this PSP stores the cards it takes: a declared card vault's key, or billing.PlatformCardVault for the deployment's hosted vault; "" means Stripe's own vault.
+    card_vault: ""
     # WebhookOverlapExpiresAt ends the previous secret's verification, RFC 3339.
     webhook_overlap_expires_at: ""
     # PublishableKey (pk_…) enables embedded Elements; without it purchase redirects to Stripe Checkout.

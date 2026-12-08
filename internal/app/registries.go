@@ -74,7 +74,7 @@ func (r *Runtime) WireRails() {
 		hscust.New(hsDeps),
 		platformcust.New(platformcust.Deps{
 			Updater:      btcust.NewAccountUpdater,
-			ProxyCharger: btcust.NewProxyCharger(r.Log),
+			Transport:    btcust.NewDetokenizingTransport(r.Log),
 			TokenCapture: btcust.NewTokenCapture(r.Log),
 		}),
 	)

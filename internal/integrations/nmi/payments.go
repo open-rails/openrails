@@ -39,6 +39,9 @@ type SaleParams struct {
 
 type SaleResponse struct {
 	TransactionID string
+	// NetworkTransactionID is the scheme transaction ID (Visa TID, Mastercard
+	// Trace ID) when reported by the processor on an approved sale.
+	NetworkTransactionID string
 	// CustomerVaultID is the vault a SaveCard sale created.
 	CustomerVaultID string
 	Authcode        string

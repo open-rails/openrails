@@ -96,6 +96,13 @@ func IsTransportAmbiguous(err error) bool {
 // documented NMI DirectPost shape). destinationURL must be HTTPS in production
 // (BT enforces it); form values may contain detokenization expressions.
 func (c *Client) ProxyForm(ctx context.Context, destinationURL string, form url.Values) (*ProxyResult, error) {
+	return c.ProxyFormWithHeaders(ctx, destinationURL, nil, form)
+}
+
+// ProxyFormWithHeaders invokes the ephemeral proxy with a form-urlencoded body
+// and forwards any caller-supplied non-BT headers (such as Authorization,
+// Stripe-Version, and Idempotency-Key) to destinationURL.
+func (c *Client) ProxyFormWithHeaders(ctx context.Context, destinationURL string, headers http.Header, form url.Values) (*ProxyResult, error) {
 	if c == nil {
 		return nil, errors.New("basistheory: client not initialized")
 	}
@@ -107,9 +114,19 @@ func (c *Client) ProxyForm(ctx context.Context, destinationURL string, form url.
 	if err != nil {
 		return nil, err
 	}
+	for k, vals := range headers {
+		if strings.HasPrefix(strings.ToUpper(k), "BT-") {
+			continue
+		}
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
 	req.Header.Set(apiKeyHeader, c.apiKey)
 	req.Header.Set(proxyURLHeader, destinationURL)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

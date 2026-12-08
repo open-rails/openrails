@@ -17432,7 +17432,8 @@
           "psp_key_taken",
           "psp_probe_limited",
           "revision_mismatch",
-          "service_unavailable"
+          "service_unavailable",
+          "stripe_raw_card_data_not_enabled"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -17778,7 +17779,8 @@
           "psp_probe_limited",
           "resource_not_found",
           "revision_mismatch",
-          "service_unavailable"
+          "service_unavailable",
+          "stripe_raw_card_data_not_enabled"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -30002,6 +30004,7 @@
               "solana_transaction_refused",
               "step_up_required",
               "step_up_unavailable",
+              "stripe_raw_card_data_not_enabled",
               "subscription_change_already_scheduled",
               "subscription_change_cadence_unsupported",
               "subscription_change_credit_exceeds_price",
@@ -43655,6 +43658,7 @@
               "solana_transaction_refused",
               "step_up_required",
               "step_up_unavailable",
+              "stripe_raw_card_data_not_enabled",
               "subscription_change_already_scheduled",
               "subscription_change_cadence_unsupported",
               "subscription_change_credit_exceeds_price",
@@ -44558,6 +44562,7 @@
               "solana_transaction_refused",
               "step_up_required",
               "step_up_unavailable",
+              "stripe_raw_card_data_not_enabled",
               "subscription_change_already_scheduled",
               "subscription_change_cadence_unsupported",
               "subscription_change_credit_exceeds_price",
@@ -45613,6 +45618,11 @@
       "status": 403,
       "type": "authorization_error",
       "meaning": "The operation needs a recent sign-in and this credential cannot prove one."
+    },
+    "stripe_raw_card_data_not_enabled": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The Stripe account does not have raw card data API access enabled; enable raw card data access with Stripe before attaching a neutral card vault."
     },
     "subscription_change_already_scheduled": {
       "status": 409,

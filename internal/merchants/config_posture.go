@@ -24,6 +24,7 @@ func PostureConfigs(set merchantdocs.Set) map[string]rails.PSPPostureConfig {
 			Rail:        models.Rail(p.Rail),
 			Environment: p.Environment,
 			AccountID:   p.AccountID,
+			CardVault:   p.Custodian,
 			Archived:    p.Archived,
 			Secrets:     maps.Clone(p.Secrets),
 		}
