@@ -168,8 +168,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 -- An allowance log row past its period.
 -- name: DeleteAllowanceLogBefore :execrows
 DELETE FROM billing.allowance_log l
-WHERE (l.merchant_id, l.id, l.meter_key, l.type) IN (
-    SELECT e.merchant_id, e.id, e.meter_key, e.type
+WHERE (l.merchant_id, l.id, l.allowance_key, l.type) IN (
+    SELECT e.merchant_id, e.id, e.allowance_key, e.type
     FROM billing.allowance_log e
     WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.created_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY e.created_at

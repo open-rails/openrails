@@ -28,52 +28,105 @@ func (q *Queries) AdvanceEventLogFloor(ctx context.Context, arg AdvanceEventLogF
 	return err
 }
 
-const appendEventLogEvent = `-- name: AppendEventLogEvent :exec
-WITH bump AS (
-    UPDATE billing.eventlog_streams
-       SET position = position + 1, head_id = $2::text, recorded_at = greatest(recorded_at + interval '1 microsecond', clock_timestamp())
-     WHERE merchant_id = $1::uuid
-       AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events e WHERE e.merchant_id = $1::uuid
-           AND e.id IN ($2::text, regexp_replace($2::text, '^evt_', 'hev_')))
-    RETURNING position, recorded_at
+const appendEventLogEvents = `-- name: AppendEventLogEvents :exec
+WITH incoming AS (
+    SELECT ord, id, source, event_type, version, occurred_at, subject_type, subject_id, data
+    FROM unnest(
+        $2::text[],
+        $3::text[],
+        $4::text[],
+        $5::int[],
+        $6::timestamptz[],
+        $7::text[],
+        $8::text[],
+        $9::jsonb[]
+    ) WITH ORDINALITY AS t(id, source, event_type, version, occurred_at, subject_type, subject_id, data, ord)
+),
+fresh AS (
+    SELECT
+        row_number() OVER (ORDER BY i.ord) AS seq,
+        i.id,
+        i.source,
+        i.event_type,
+        i.version,
+        i.occurred_at,
+        i.subject_type,
+        i.subject_id,
+        i.data
+    FROM incoming i
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM billing.eventlog_events e
+        WHERE e.merchant_id = $1::uuid AND e.id = i.id
+    )
+),
+summary AS (
+    SELECT
+        count(*)::bigint AS added,
+        (array_agg(f.id ORDER BY f.seq DESC))[1]::text AS last_id
+    FROM fresh f
+    HAVING count(*) > 0
+),
+bump AS (
+    UPDATE billing.eventlog_streams st
+       SET position = st.position + sm.added,
+           head_id = sm.last_id,
+           recorded_at = greatest(st.recorded_at + interval '1 microsecond', clock_timestamp()) + ((sm.added - 1) * interval '1 microsecond')
+      FROM summary sm
+     WHERE st.merchant_id = $1::uuid
+    RETURNING st.position - sm.added AS base_position,
+              st.recorded_at - ((sm.added - 1) * interval '1 microsecond') AS base_recorded_at
 )
-INSERT INTO billing.eventlog_events (merchant_id, position, id, source, event_type, version, occurred_at, recorded_at, subject_type, subject_id, data)
-SELECT $1::uuid, bump.position, $2::text, $3::text,
-       $4::text, $5::int, $6::timestamptz, bump.recorded_at,
-       $7::text, $8::text, $9::jsonb
-FROM bump
+INSERT INTO billing.eventlog_events (
+    merchant_id, position, id, source, event_type, version,
+    occurred_at, recorded_at, subject_type, subject_id, data
+)
+SELECT
+    $1::uuid,
+    b.base_position + f.seq,
+    f.id,
+    f.source,
+    f.event_type,
+    f.version,
+    f.occurred_at,
+    b.base_recorded_at + ((f.seq - 1) * interval '1 microsecond'),
+    f.subject_type,
+    f.subject_id,
+    f.data
+FROM fresh f
+CROSS JOIN bump b
+ORDER BY f.seq
 `
 
-type AppendEventLogEventParams struct {
-	MerchantID  uuid.UUID
-	ID          string
-	Source      string
-	EventType   string
-	Version     int32
-	OccurredAt  time.Time
-	SubjectType string
-	SubjectID   string
-	Data        []byte
+type AppendEventLogEventsParams struct {
+	MerchantID   uuid.UUID
+	Ids          []string
+	Sources      []string
+	EventTypes   []string
+	Versions     []int32
+	OccurredAts  []time.Time
+	SubjectTypes []string
+	SubjectIds   []string
+	Datas        [][]byte
 }
 
-// Numbers one fact into its merchant's stream, whose row the caller holds
-// locked to commit: the next position, recorded at least a microsecond after
-// the stream's last fact, so recorded_at is strictly increasing in commit
-// order (a customer notice's sequence) and a restored stream resumes past it
-// by the clock. An id already retained, erased or not, appends nothing: the
-// first fact recorded under an id stands. A host fact's evt_ id is retained
-// under its former hev_ prefix too.
-func (q *Queries) AppendEventLogEvent(ctx context.Context, arg AppendEventLogEventParams) error {
-	_, err := q.db.Exec(ctx, appendEventLogEvent,
+// Numbers a batch of distinct-id facts for one merchant into its stream, whose
+// row the caller holds locked to commit: dense consecutive positions, each
+// recorded at least a microsecond after the previous fact so recorded_at is
+// strictly increasing in commit order (a customer notice's sequence) and a
+// restored stream resumes past it by the clock. Any id already retained,
+// erased or not, is skipped without leaving a position gap.
+func (q *Queries) AppendEventLogEvents(ctx context.Context, arg AppendEventLogEventsParams) error {
+	_, err := q.db.Exec(ctx, appendEventLogEvents,
 		arg.MerchantID,
-		arg.ID,
-		arg.Source,
-		arg.EventType,
-		arg.Version,
-		arg.OccurredAt,
-		arg.SubjectType,
-		arg.SubjectID,
-		arg.Data,
+		arg.Ids,
+		arg.Sources,
+		arg.EventTypes,
+		arg.Versions,
+		arg.OccurredAts,
+		arg.SubjectTypes,
+		arg.SubjectIds,
+		arg.Datas,
 	)
 	return err
 }
@@ -445,4 +498,16 @@ WHERE merchant_id = $1::uuid AND source = 'notification' AND erased_at IS NULL
 func (q *Queries) PurgeMerchantNotificationFacts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantNotificationFacts, merchantID)
 	return err
+}
+
+const tryLockEventLogStream = `-- name: TryLockEventLogStream :execrows
+SELECT 1 FROM billing.eventlog_streams WHERE merchant_id=$1::uuid FOR UPDATE
+`
+
+func (q *Queries) TryLockEventLogStream(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, tryLockEventLogStream, merchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

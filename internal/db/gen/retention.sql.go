@@ -65,8 +65,8 @@ func (q *Queries) DeleteAbandonedCollectionsBefore(ctx context.Context, arg Dele
 
 const deleteAllowanceLogBefore = `-- name: DeleteAllowanceLogBefore :execrows
 DELETE FROM billing.allowance_log l
-WHERE (l.merchant_id, l.id, l.meter_key, l.type) IN (
-    SELECT e.merchant_id, e.id, e.meter_key, e.type
+WHERE (l.merchant_id, l.id, l.allowance_key, l.type) IN (
+    SELECT e.merchant_id, e.id, e.allowance_key, e.type
     FROM billing.allowance_log e
     WHERE e.merchant_id = $1::uuid AND e.created_at < $2::timestamptz
     ORDER BY e.created_at

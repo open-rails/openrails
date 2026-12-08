@@ -3,7 +3,6 @@ package checkout
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -41,13 +40,19 @@ func (f *fakeSessionEventDB) Rollback(context.Context) error        { return nil
 
 func (f *fakeSessionEventDB) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	if strings.Contains(sql, "INSERT INTO billing.eventlog_events") {
-		// AppendEventLogEvent args: merchant_id, id, source, event_type, version, occurred_at, subject_type, subject_id, data
-		f.events = append(f.events, recordedEvent{
-			EventType:   fmt.Sprint(args[3]),
-			SubjectType: fmt.Sprint(args[6]),
-			SubjectID:   fmt.Sprint(args[7]),
-			Data:        append([]byte(nil), args[8].([]byte)...),
-		})
+		// AppendEventLogEvents args: merchant_id, ids, sources, event_types, versions, occurred_ats, subject_types, subject_ids, datas
+		eventTypes := args[3].([]string)
+		subjectTypes := args[6].([]string)
+		subjectIDs := args[7].([]string)
+		datas := args[8].([][]byte)
+		for i := range eventTypes {
+			f.events = append(f.events, recordedEvent{
+				EventType:   eventTypes[i],
+				SubjectType: subjectTypes[i],
+				SubjectID:   subjectIDs[i],
+				Data:        append([]byte(nil), datas[i]...),
+			})
+		}
 	}
 	return pgconn.NewCommandTag("INSERT 0 1"), nil
 }

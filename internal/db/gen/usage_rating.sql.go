@@ -36,6 +36,52 @@ func (q *Queries) EraseCustomerUsageRatingFailures(ctx context.Context, arg Eras
 	return err
 }
 
+const expireUsageRatingFailures = `-- name: ExpireUsageRatingFailures :many
+UPDATE billing.usage_rating_failures
+SET code = 'usage_expired',
+    reason = 'raw usage event expired or erased before rating (prior failure: ' || code || ')',
+    resolved_at = $1::timestamptz
+WHERE merchant_id = $2::uuid
+  AND event_id = ANY($3::uuid[])
+  AND resolved_at IS NULL
+RETURNING event_id, event_type
+`
+
+type ExpireUsageRatingFailuresParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	EventIds   []uuid.UUID
+}
+
+type ExpireUsageRatingFailuresRow struct {
+	EventID   uuid.UUID
+	EventType string
+}
+
+// Marks unresolved failures whose raw usage event is no longer available within
+// the rating dedup horizon (aged out or erased) and was never rated as expired
+// so they stop occupying the retry window, returning only rows actually updated
+// so incident clearing runs solely for newly closed failures.
+func (q *Queries) ExpireUsageRatingFailures(ctx context.Context, arg ExpireUsageRatingFailuresParams) ([]ExpireUsageRatingFailuresRow, error) {
+	rows, err := q.db.Query(ctx, expireUsageRatingFailures, arg.Now, arg.MerchantID, arg.EventIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExpireUsageRatingFailuresRow
+	for rows.Next() {
+		var i ExpireUsageRatingFailuresRow
+		if err := rows.Scan(&i.EventID, &i.EventType); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getUsageRatingWatermark = `-- name: GetUsageRatingWatermark :one
 SELECT merchant_id, event_type, rated_through_at, rechecked_through_at, updated_at
 FROM billing.usage_rating_watermarks
