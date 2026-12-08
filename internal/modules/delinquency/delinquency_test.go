@@ -156,3 +156,20 @@ func TestClearanceWithoutPolicy(t *testing.T) {
 		t.Errorf("a clearance from delinquent read with its policy notifies the customer, got %q", kind)
 	}
 }
+
+func TestPolicyValidateBoundsGraceDays(t *testing.T) {
+	for _, days := range []int{0, DefaultGraceDays, MaxGraceDays} {
+		p := Policy{GraceDays: days}
+		if err := p.Validate(); err != nil {
+			t.Errorf("GraceDays=%d: unexpected error %v", days, err)
+		}
+		if days > 0 && p.Grace() <= 0 {
+			t.Errorf("GraceDays=%d: Grace() wrapped to %v", days, p.Grace())
+		}
+	}
+	for _, days := range []int{-1, MaxGraceDays + 1, 106752} {
+		if err := (Policy{GraceDays: days}).Validate(); err == nil {
+			t.Errorf("GraceDays=%d: expected error", days)
+		}
+	}
+}

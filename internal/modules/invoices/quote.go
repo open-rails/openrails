@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
+	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -884,15 +885,36 @@ func lineQuantity(price *models.Price, ownership catalog.Ownership, asked *int) 
 		}
 		return asked, nil
 	}
-	switch {
-	case asked == nil:
-		return &one, nil
-	case *asked > MaxQuantity:
-		return asked, refusal(RefusalQuantityInvalid, fmt.Sprintf("The maximum quantity is %d.", MaxQuantity))
-	case *asked > 1 && ownership != catalog.OwnershipConsumable:
-		return asked, refusal(RefusalQuantityInvalid, "Only a consumable line takes a quantity above 1.")
+	qty := &one
+	if asked != nil {
+		qty = asked
+		switch {
+		case *qty > MaxQuantity:
+			return qty, refusal(RefusalQuantityInvalid, fmt.Sprintf("The maximum quantity is %d.", MaxQuantity))
+		case *qty > 1 && ownership != catalog.OwnershipConsumable:
+			return qty, refusal(RefusalQuantityInvalid, "Only a consumable line takes a quantity above 1.")
+		}
 	}
-	return asked, nil
+	if price.AccessDurationHours != nil {
+		if _, ok := accessDuration(*price.AccessDurationHours, *qty); !ok {
+			if *price.AccessDurationHours > 0 {
+				if maxQty := syntax.MaxDurationHours / *price.AccessDurationHours; maxQty > 0 {
+					return qty, refusal(RefusalQuantityInvalid, fmt.Sprintf("The maximum quantity for this pass is %d.", maxQty))
+				}
+			}
+			return qty, refusal(RefusalQuantityInvalid, "The line's access duration is too large.")
+		}
+	}
+	return qty, nil
+}
+
+// accessDuration is one line's stacked pass duration (hours * quantity), false
+// when non-positive or past what time.Duration holds.
+func accessDuration(hours, quantity int) (time.Duration, bool) {
+	if hours <= 0 || quantity <= 0 || hours > syntax.MaxDurationHours/quantity {
+		return 0, false
+	}
+	return time.Duration(int64(hours)*int64(quantity)) * time.Hour, true
 }
 
 // SeatBounds is a per-seat price's quantity bounds; a recurring price

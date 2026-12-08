@@ -80,6 +80,10 @@ var (
 // when the merchant configures none.
 const DefaultPriceIncreaseNoticeDays = 30
 
+// MaxPriceIncreaseNoticeDays bounds a price-increase notice window: ten years,
+// matching merchant settings and far inside what time.Duration holds.
+const MaxPriceIncreaseNoticeDays = 3650
+
 // Blocked reasons, stable: a blocked move's recorded decision
 // (subscription_changes_price_migration_blocked_check lists them).
 const (
@@ -366,6 +370,9 @@ func (s *PriceMigrationService) noticeDays(ctx context.Context) (int, error) {
 			days = *cfg.RepriceNoticeWindowDays
 		}
 	}
+	if days < 0 || days > MaxPriceIncreaseNoticeDays {
+		return 0, fmt.Errorf("price migration: notice window %d must be 0 to %d days", days, MaxPriceIncreaseNoticeDays)
+	}
 	return days, nil
 }
 
@@ -374,7 +381,10 @@ func (s *PriceMigrationService) noticeDays(ctx context.Context) (int, error) {
 // subscriber's credit; nil otherwise. d reads the product as it stands: a
 // creation's, under its lock.
 func (p *migrationPlan) noticeEnds(ctx context.Context, d *db.DB, merchantID uuid.UUID, at time.Time, days int) (*time.Time, error) {
-	if p.acknowledge || days <= 0 || p.target == nil {
+	if days < 0 || days > MaxPriceIncreaseNoticeDays {
+		return nil, fmt.Errorf("price migration: notice window %d must be 0 to %d days", days, MaxPriceIncreaseNoticeDays)
+	}
+	if p.acknowledge || days == 0 || p.target == nil {
 		return nil, nil
 	}
 	end := at.Add(time.Duration(days) * 24 * time.Hour).UTC()

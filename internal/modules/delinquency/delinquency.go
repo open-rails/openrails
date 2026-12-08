@@ -44,6 +44,10 @@ func (s State) String() string { return string(s) }
 // was going to pay.
 const DefaultGraceDays = 14
 
+// MaxGraceDays bounds a delinquency grace window: ten years, matching the
+// database check and merchant settings, far inside what time.Duration holds.
+const MaxGraceDays = 3650
+
 // DefaultAmountFloor is the smallest overdue balance that can make a customer
 // delinquent in a currency whose floor the merchant did not declare: one unit
 // of it, in its native units.
@@ -73,11 +77,11 @@ type Policy struct {
 // Grace is the policy's grace window as a duration.
 func (p Policy) Grace() time.Duration { return time.Duration(p.GraceDays) * 24 * time.Hour }
 
-// Validate rejects a policy that cannot be honoured. Negative values are a
-// config error, not something to silently clamp.
+// Validate rejects a policy that cannot be honoured. Out-of-range values are
+// config errors, not something to silently clamp.
 func (p Policy) Validate() error {
-	if p.GraceDays < 0 {
-		return fmt.Errorf("delinquency: delinquency_grace_days must be >= 0, got %d", p.GraceDays)
+	if p.GraceDays < 0 || p.GraceDays > MaxGraceDays {
+		return fmt.Errorf("delinquency: delinquency_grace_days must be 0 to %d, got %d", MaxGraceDays, p.GraceDays)
 	}
 	if p.AmountFloor < 0 {
 		return fmt.Errorf("delinquency: delinquency_floor must be >= 0, got %d", p.AmountFloor)

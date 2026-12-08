@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/joho/godotenv"
@@ -275,7 +276,7 @@ func Load(configPath string) (*Config, error) {
 			Tag: "yaml",
 			DecoderConfig: &mapstructure.DecoderConfig{
 				DecodeHook: mapstructure.ComposeDecodeHookFunc(
-					mapstructure.StringToTimeDurationHookFunc(),
+					strictDurationHookFunc(),
 					mapstructure.StringToSliceHookFunc(","),
 					mapstructure.TextUnmarshallerHookFunc(),
 				),
@@ -452,4 +453,19 @@ func unknownKeys(unused ...[]string) []string {
 	return slices.DeleteFunc(slices.Clone(out), func(key string) bool {
 		return slices.ContainsFunc(out, func(other string) bool { return strings.HasPrefix(other, key+".") })
 	})
+}
+
+// strictDurationHookFunc decodes time.Duration from Go duration strings only;
+// bare numbers are refused instead of silently decoding as nanoseconds.
+func strictDurationHookFunc() mapstructure.DecodeHookFuncType {
+	return func(from, to reflect.Type, data any) (any, error) {
+		if to != durationType || data == nil || from == durationType {
+			return data, nil
+		}
+		s, ok := data.(string)
+		if !ok {
+			return nil, fmt.Errorf("duration must be a string with a unit (for example \"30s\" or \"5m\"), got %T", data)
+		}
+		return time.ParseDuration(s)
+	}
 }

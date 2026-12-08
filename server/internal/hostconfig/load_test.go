@@ -6,6 +6,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/knadh/koanf/parsers/yaml"
+	"github.com/knadh/koanf/providers/file"
+	"github.com/knadh/koanf/v2"
 )
 
 // isolate points the loader at an empty secrets directory and a config path
@@ -183,5 +189,60 @@ func TestOnlyTheDefaultClickHouseIsOptional(t *testing.T) {
 				t.Fatalf("clickhouse %+v, want %+v", cfg.ClickHouse, c.want)
 			}
 		})
+	}
+}
+
+func TestStrictDurationHookRefusesBareNumbers(t *testing.T) {
+	type target struct {
+		Timeout  time.Duration  `yaml:"timeout"`
+		Optional *time.Duration `yaml:"optional"`
+	}
+	decode := func(raw string) (target, error) {
+		p := filepath.Join(t.TempDir(), "duration.yaml")
+		if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		k := koanf.New(".")
+		if err := k.Load(file.Provider(p), yaml.Parser()); err != nil {
+			return target{}, err
+		}
+		var out target
+		err := k.UnmarshalWithConf("", &out, koanf.UnmarshalConf{
+			Tag: "yaml",
+			DecoderConfig: &mapstructure.DecoderConfig{
+				DecodeHook: mapstructure.ComposeDecodeHookFunc(
+					strictDurationHookFunc(),
+					mapstructure.StringToSliceHookFunc(","),
+					mapstructure.TextUnmarshallerHookFunc(),
+				),
+				Result: &out, WeaklyTypedInput: true,
+			},
+		})
+		return out, err
+	}
+
+	got, err := decode("timeout: 30s\noptional: 5m\n")
+	if err != nil {
+		t.Fatalf("valid strings failed: %v", err)
+	}
+	if got.Timeout != 30*time.Second || got.Optional == nil || *got.Optional != 5*time.Minute {
+		t.Fatalf("got %+v, want 30s / 5m", got)
+	}
+
+	got, err = decode("timeout: null\n")
+	if err != nil || got.Timeout != 0 || got.Optional != nil {
+		t.Fatalf("null duration: got %+v, err %v", got, err)
+	}
+
+	for _, bad := range []string{
+		"timeout: 30\n",
+		"timeout: 0\n",
+		"timeout: 1.5\n",
+		"timeout: \"30\"\n",
+		"optional: 60\n",
+	} {
+		if _, err := decode(bad); err == nil {
+			t.Errorf("%q: expected bare/unitless duration to be refused", bad)
+		}
 	}
 }

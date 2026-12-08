@@ -296,3 +296,11 @@ func TestLiveOutageMarksStoreUnavailableUntilProbeRecovers(t *testing.T) {
 		require.Equal(t, 5, conn.execs)
 	})
 }
+
+func TestOpenBoundsEventsKeptDays(t *testing.T) {
+	conn := &fakeConn{}
+	for _, bad := range []int{-1, MinEventsKeptDays - 1, MaxEventsKeptDays + 1, 106752} {
+		_, err := Open(t.Context(), conn, "billing", Options{EventsKeptDays: bad})
+		require.Error(t, err, "EventsKeptDays=%d", bad)
+	}
+}
