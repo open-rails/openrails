@@ -1549,6 +1549,7 @@ export type EffectiveRateLimits = {
 }
 
 export type EffectiveSolana = {
+  owners?: EffectiveSolanaCranker[]
   crankers: EffectiveSolanaCranker[]
 }
 
@@ -3613,6 +3614,7 @@ export type SolanaCrankerInput = {
 }
 
 export type SolanaPatch = {
+  owners?: SolanaCrankerInput[]
   crankers?: SolanaCrankerInput[]
 }
 

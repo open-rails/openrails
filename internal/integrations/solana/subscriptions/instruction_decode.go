@@ -120,3 +120,60 @@ func i64FromLE(b []byte) int64 {
 	_ = binary.Read(bytes.NewReader(b), binary.LittleEndian, &v)
 	return v
 }
+
+// UpdatePlanData mirrors update_plan's instruction payload (the exact inverse
+// of BuildUpdatePlan's encoding).
+type UpdatePlanData struct {
+	Status              uint8
+	EndTs               int64
+	Pullers             [4]solanago.PublicKey
+	MetadataURI         string
+	ExpectedCreatedAt   int64
+	ExpectedEndTs       int64
+	ExpectedPullers     [4]solanago.PublicKey
+	ExpectedMetadataURI string
+}
+
+// UpdatePlanDataSize = disc(1) + status(1) + endTs(8) + pullers(4*32) +
+// metadataUri(128) + expectedCreatedAt(8) + expectedEndTs(8) +
+// expectedPullers(4*32) + expectedMetadataUri(128).
+const UpdatePlanDataSize = 1 + 1 + 8 + (4 * pubkeyLen) + metadataURILen + 8 + 8 + (4 * pubkeyLen) + metadataURILen
+
+// DecodeUpdatePlanData parses update_plan instruction data.
+func DecodeUpdatePlanData(data []byte) (*UpdatePlanData, error) {
+	if len(data) != UpdatePlanDataSize {
+		return nil, fmt.Errorf("subscriptions: update_plan data length %d (want %d)", len(data), UpdatePlanDataSize)
+	}
+	if data[0] != discUpdatePlan {
+		return nil, fmt.Errorf("subscriptions: not update_plan data: discriminator %d (want %d)", data[0], discUpdatePlan)
+	}
+	out := &UpdatePlanData{
+		Status: data[1],
+		EndTs:  i64FromLE(data[2:10]),
+	}
+	off := 10
+	for i := range 4 {
+		out.Pullers[i] = solanago.PublicKeyFromBytes(data[off : off+pubkeyLen])
+		off += pubkeyLen
+	}
+	out.MetadataURI = trimFixedString(data[off : off+metadataURILen])
+	off += metadataURILen
+	out.ExpectedCreatedAt = i64FromLE(data[off : off+8])
+	off += 8
+	out.ExpectedEndTs = i64FromLE(data[off : off+8])
+	off += 8
+	for i := range 4 {
+		out.ExpectedPullers[i] = solanago.PublicKeyFromBytes(data[off : off+pubkeyLen])
+		off += pubkeyLen
+	}
+	out.ExpectedMetadataURI = trimFixedString(data[off : off+metadataURILen])
+	return out, nil
+}
+
+func trimFixedString(raw []byte) string {
+	end := len(raw)
+	for end > 0 && raw[end-1] == 0x00 {
+		end--
+	}
+	return string(raw[:end])
+}

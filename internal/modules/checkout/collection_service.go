@@ -151,15 +151,16 @@ func parseSolanaPlanTerms(cfg map[string]string) (solanaPlanTerms, error) {
 	return t, nil
 }
 
-// solanaPlanOwned refuses a plan no listed cranker owns: its renewals could
-// not be pulled, so it is not sold.
+// solanaPlanOwned refuses a plan no listed cranker can pull (neither its owner
+// nor any whitelisted Pullers[4] entry): its renewals could not be pulled, so
+// it is not sold.
 func (s *Collector) solanaPlanOwned(ctx context.Context, terms solanaPlanTerms) error {
 	if s.deps.solanaPrepareSubscribe == nil || !s.deps.solanaPrepareSubscribe.HasCrankers() {
 		return fmt.Errorf("%w: %v", ErrCollectionValidation, recurring.ErrNoCranker)
 	}
-	err := s.deps.solanaPrepareSubscribe.Holds(ctx, terms.owner)
+	err := s.deps.solanaPrepareSubscribe.Holds(ctx, terms.owner, terms.planID)
 	if errors.Is(err, recurring.ErrUnheldPlan) {
-		return fmt.Errorf("%w: the price's Solana plan is owned by %s, which no listed cranker holds; it is not sold", ErrCollectionValidation, terms.owner)
+		return fmt.Errorf("%w: the price's Solana plan is owned by %s, which no listed cranker is authorized to pull; it is not sold", ErrCollectionValidation, terms.owner)
 	}
 	return err
 }

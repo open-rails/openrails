@@ -113,11 +113,12 @@ func PSPUnavailable(merchant, psp uuid.UUID, since time.Time) Hold {
 }
 
 // SolanaPlanOwner is the hold of the renewal pulls of the Solana plans owner
-// owns while no listed cranker holds its key.
+// owns while no listed cranker is authorized to pull them (neither owner nor
+// any on-chain Pullers[4] entry).
 func SolanaPlanOwner(merchant uuid.UUID, owner, reason string) Hold {
 	return Hold{Merchant: merchant, Type: incidents.SolanaPlanOwner, Subject: owner, Reason: reason,
-		Action: fmt.Sprintf("Renewal pulls of the Solana plans owned by %s wait, signing nothing: no listed cranker holds that key (removed, or its Transit key rotated). "+
-			"A plan's owner is fixed when it is published: list a cranker holding that key in solana.crankers again; they then run at once.", owner),
+		Action: fmt.Sprintf("Renewal pulls of the Solana plans owned by %s wait, signing nothing: no listed cranker holds that owner key or a whitelisted Pullers[4] key on chain. "+
+			"A plan's owner is fixed when it is published: list a cranker holding that key in solana.owners or solana.crankers, or rotate Pullers[4] with `openrails solana sync-pullers`; they then run at once.", owner),
 		Evidence: map[string]any{"owner": owner}}
 }
 

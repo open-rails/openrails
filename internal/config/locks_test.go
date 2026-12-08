@@ -25,6 +25,8 @@ func TestCanonicalLockKeyAndPrecedence(t *testing.T) {
 		{"hyperswitch.api_base_url", LockKeyHyperSwitch, true},
 		{"hyperswitch.sdk_url", LockKeyHyperSwitch, true},
 		{"solana", "", false},
+		{"solana.owners", LockKeySolanaOwners, true},
+		{"solana.owners.0.key", LockKeySolanaOwners, true},
 		{"solana.crankers", LockKeySolanaCrankers, true},
 		{"solana.crankers.0.key", LockKeySolanaCrankers, true},
 		// Bootstrap-only keys must never be lockable runtime keys.

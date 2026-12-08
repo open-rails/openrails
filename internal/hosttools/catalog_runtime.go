@@ -8,7 +8,6 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -75,7 +74,7 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 	// first cranker only when the merchant's write posture is full; otherwise
 	// it can resolve the crankers but never sign. It never builds a
 	// subscription lifecycle, poller or workers.
-	crankers, err := recurring.BuildCrankers(config.SolanaCrankers(cfg), opened.SolanaTransit, controls.View{DB: database})
+	crankers, err := recurring.BuildCrankers(cfg.Solana, opened.SolanaTransit, controls.View{DB: database})
 	if err != nil {
 		return fail(err)
 	}

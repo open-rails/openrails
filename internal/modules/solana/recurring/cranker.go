@@ -16,8 +16,8 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// ErrNoCranker: the deployment lists no Solana cranker, so Solana rebilling
-// is off. One-time Solana payments still work.
+// ErrNoCranker: the deployment lists no Solana owner or cranker, so Solana
+// rebilling is off. One-time Solana payments still work.
 var ErrNoCranker = errors.New("solana rebilling is off: this deployment lists no solana.crankers")
 
 // ErrWritesReadOnly: no cranker signs for a merchant whose provider writes
@@ -25,129 +25,210 @@ var ErrNoCranker = errors.New("solana rebilling is off: this deployment lists no
 // moves money on chain.
 var ErrWritesReadOnly = errors.New("the merchant's provider writes are readonly: no Solana cranker signs for it")
 
-// ErrUnheldPlan: no listed cranker holds the key that owns the plan, so its
-// renewals cannot be pulled.
-var ErrUnheldPlan = errors.New("no listed Solana cranker owns the plan, so its renewals cannot be pulled")
+// ErrUnheldPlan: no listed owner or whitelisted puller holds a key authorized
+// for the plan, so its renewals cannot be pulled.
+var ErrUnheldPlan = errors.New("no listed Solana cranker is authorized for the plan, so its renewals cannot be pulled")
 
-// Cranker is one listed cranker.
+// MaxPlanPullers is the fixed on-chain Pullers[4] slot count in the
+// Subscriptions Delegation Program (De1egAFMkMWZSN5rYXRj9CAdheBamobVNubTsi9avR44).
+const MaxPlanPullers = 4
+
+// Cranker is one listed Solana signer (plan owner or hot puller).
 type Cranker struct {
-	// Name names it without its secret (billing.SolanaCrankerConfig.Name).
+	// Name names it without its secret (config.SolanaCrankerName).
 	Name   string
 	Signer solanaint.Signer
 }
 
-// Crankers are the deployment's listed crankers in order, each known by the
-// key it holds now. The first publishes new plans; each pulls the plans its
-// key owns. A plan's owner is fixed when it is published: a cranker whose key
-// changed (a rotated Transit key) owns none of the plans the old key did, so
-// they wait until a listed cranker holds that key again.
-//
-// The underlying slice is stored atomically so live deployment configuration
-// reloads can swap crankers without restarting the process.
-type Crankers struct {
-	list atomic.Pointer[[]*cranker]
+type crankerSet struct {
+	owners  []*cranker
+	pullers []*cranker
 }
 
-// NewCrankers lists crankers. Each signs only for the merchant its context
-// names while postures says that merchant writes; without postures none
-// signs.
+// Crankers are the deployment's listed Solana plan owners (solana.owners) and
+// hot pullers (solana.crankers), each known by the public key it holds now.
+//
+// The first owner (or first puller when no owner is configured) owns newly
+// published plans (create_plan) and signs update_plan to rotate Pullers[4].
+// Hot pullers are whitelisted into Pullers[0..3] at create_plan and updated via
+// update_plan, and sign day-to-day transfer_subscription pulls. A plan's owner
+// can always pull its own plans even when Pullers[4] is empty.
+//
+// The underlying set is stored atomically so live deployment configuration
+// reloads can swap keys without restarting the process.
+type Crankers struct {
+	set atomic.Pointer[crankerSet]
+}
+
+// NewCrankers lists crankers (with no separate owners: the first publishes new
+// plans). Each signs only for the merchant its context names while postures
+// says that merchant writes; without postures none signs.
 func NewCrankers(postures controls.Reader, crankers ...Cranker) *Crankers {
+	return NewCrankersWithOwners(postures, nil, crankers)
+}
+
+// NewCrankersWithOwners lists separate plan authority owners and hot puller
+// crankers.
+func NewCrankersWithOwners(postures controls.Reader, owners, pullers []Cranker) *Crankers {
 	c := &Crankers{}
-	items := make([]*cranker, 0, len(crankers))
-	for _, k := range crankers {
-		items = append(items, &cranker{name: k.Name, signer: k.Signer, postures: postures})
+	wrap := func(in []Cranker) []*cranker {
+		items := make([]*cranker, 0, len(in))
+		for _, k := range in {
+			items = append(items, &cranker{name: k.Name, signer: k.Signer, postures: postures})
+		}
+		return items
 	}
-	c.list.Store(&items)
+	c.set.Store(&crankerSet{owners: wrap(owners), pullers: wrap(pullers)})
 	return c
 }
 
-// Replace atomically swaps c's cranker list with next's (or clears it when
-// next is nil).
+// Replace atomically swaps c's owner and puller sets with next's (or clears
+// them when next is nil).
 func (c *Crankers) Replace(next *Crankers) {
 	if c == nil {
 		return
 	}
 	if next == nil {
-		empty := []*cranker{}
-		c.list.Store(&empty)
+		c.set.Store(&crankerSet{})
 		return
 	}
-	items := next.snapshot()
-	copied := append([]*cranker(nil), items...)
-	c.list.Store(&copied)
+	s := next.snapshot()
+	c.set.Store(&crankerSet{
+		owners:  append([]*cranker(nil), s.owners...),
+		pullers: append([]*cranker(nil), s.pullers...),
+	})
 }
 
-func (c *Crankers) snapshot() []*cranker {
+func (c *Crankers) snapshot() crankerSet {
 	if c == nil {
-		return nil
+		return crankerSet{}
 	}
-	p := c.list.Load()
+	p := c.set.Load()
 	if p == nil {
-		return nil
+		return crankerSet{}
 	}
 	return *p
 }
 
-// BuildCrankers builds the configured crankers; none when none is listed.
-func BuildCrankers(cfgs []billing.SolanaCrankerConfig, transit solanaint.TransitClient, postures controls.Reader) (*Crankers, error) {
-	crankers := make([]Cranker, 0, len(cfgs))
+// BuildCrankers builds the configured Solana plan owners and hot pullers;
+// empty when neither is listed.
+func BuildCrankers(cfg billing.SolanaConfig, transit solanaint.TransitClient, postures controls.Reader) (*Crankers, error) {
+	owners, err := buildSignerList("solana.owners", cfg.Owners, transit)
+	if err != nil {
+		return nil, err
+	}
+	pullers, err := buildSignerList("solana.crankers", cfg.Crankers, transit)
+	if err != nil {
+		return nil, err
+	}
+	return NewCrankersWithOwners(postures, owners, pullers), nil
+}
+
+func buildSignerList(prefix string, cfgs []billing.SolanaCrankerConfig, transit solanaint.TransitClient) ([]Cranker, error) {
+	out := make([]Cranker, 0, len(cfgs))
 	for i, cfg := range cfgs {
 		var signer solanaint.Signer
 		switch strings.TrimSpace(cfg.Mode) {
 		case config.CrankerVaultTransit:
 			if transit == nil {
-				return nil, fmt.Errorf("solana.crankers[%d]: vault_transit needs Vault Transit", i)
+				return nil, fmt.Errorf("%s[%d]: vault_transit needs Vault Transit", prefix, i)
 			}
 			signer = solanaint.NewTransitSigner(transit, strings.TrimSpace(cfg.Key), 0)
 		case config.CrankerLocalKeypair:
 			key, err := solanago.PrivateKeyFromBase58(strings.TrimSpace(cfg.PrivateKey))
 			if err != nil {
-				return nil, fmt.Errorf("solana.crankers[%d].private_key is not a base58 Solana keypair", i)
+				return nil, fmt.Errorf("%s[%d].private_key is not a base58 Solana keypair", prefix, i)
 			}
 			signer = solanaint.NewKeypairSigner(key)
 		default:
-			return nil, fmt.Errorf("solana.crankers[%d].mode must be %s or %s", i, config.CrankerVaultTransit, config.CrankerLocalKeypair)
+			return nil, fmt.Errorf("%s[%d].mode must be %s or %s", prefix, i, config.CrankerVaultTransit, config.CrankerLocalKeypair)
 		}
-		crankers = append(crankers, Cranker{Name: config.SolanaCrankerName(cfg), Signer: signer})
+		out = append(out, Cranker{Name: config.SolanaCrankerName(cfg), Signer: signer})
 	}
-	return NewCrankers(postures, crankers...), nil
+	return out, nil
 }
 
-// Len is how many crankers are listed.
+// Len is how many Solana signers (owners and pullers) are listed.
 func (c *Crankers) Len() int {
-	return len(c.snapshot())
+	s := c.snapshot()
+	return len(s.owners) + len(s.pullers)
 }
 
-// Publisher is the first cranker: the one new plans are published by.
+// Publisher is the key new plans are published by: the first listed owner, or
+// the first listed cranker when no owner is configured.
 func (c *Crankers) Publisher(ctx context.Context) (solanaint.Signer, solanago.PublicKey, error) {
-	list := c.snapshot()
-	if len(list) == 0 {
+	s := c.snapshot()
+	var pub *cranker
+	switch {
+	case len(s.owners) > 0:
+		pub = s.owners[0]
+	case len(s.pullers) > 0:
+		pub = s.pullers[0]
+	default:
 		return nil, solanago.PublicKey{}, ErrNoCranker
 	}
-	key, err := list[0].PublicKey(ctx)
+	key, err := pub.PublicKey(ctx)
 	if err != nil {
 		return nil, solanago.PublicKey{}, err
 	}
-	return list[0], key, nil
+	return pub, key, nil
 }
 
-// Owner is the listed cranker holding owner's key now. ErrUnheldPlan when
-// every cranker answered and none does; a cranker that cannot answer is
-// reported instead, since it may be the owner.
+// DesiredPullers returns the canonical Pullers[4] whitelist to set on a plan
+// owned by owner: the deployment's configured solana.crankers keys in order,
+// deduplicated and excluding owner itself (the on-chain program always allows
+// Plan.Owner to pull without consuming a Pullers slot). Refuses more than 4
+// distinct non-owner pullers.
+func (c *Crankers) DesiredPullers(ctx context.Context, owner solanago.PublicKey) ([4]solanago.PublicKey, error) {
+	s := c.snapshot()
+	var out [4]solanago.PublicKey
+	var seen []solanago.PublicKey
+	for _, k := range s.pullers {
+		key, err := k.PublicKey(ctx)
+		if err != nil {
+			return out, err
+		}
+		if key.IsZero() || key.Equals(owner) {
+			continue
+		}
+		dup := false
+		for _, prev := range seen {
+			if prev.Equals(key) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		if len(seen) >= MaxPlanPullers {
+			return out, fmt.Errorf("solana.crankers lists more than %d distinct puller keys; the on-chain Plan.Pullers array holds at most %d", MaxPlanPullers, MaxPlanPullers)
+		}
+		out[len(seen)] = key
+		seen = append(seen, key)
+	}
+	return out, nil
+}
+
+// Owner is the listed signer (owner or cranker) holding key now.
+// ErrUnheldPlan when every configured signer answered and none does; a signer
+// that cannot answer is reported instead, since it may be the key.
 func (c *Crankers) Owner(ctx context.Context, owner solanago.PublicKey) (solanaint.Signer, error) {
-	list := c.snapshot()
-	if len(list) == 0 {
+	s := c.snapshot()
+	if len(s.owners) == 0 && len(s.pullers) == 0 {
 		return nil, ErrNoCranker
 	}
 	var errs []error
-	for _, k := range list {
-		key, err := k.PublicKey(ctx)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if key.Equals(owner) {
-			return k, nil
+	for _, group := range [][]*cranker{s.owners, s.pullers} {
+		for _, k := range group {
+			key, err := k.PublicKey(ctx)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if key.Equals(owner) {
+				return k, nil
+			}
 		}
 	}
 	if len(errs) > 0 {
@@ -156,22 +237,91 @@ func (c *Crankers) Owner(ctx context.Context, owner solanago.PublicKey) (solanai
 	return nil, fmt.Errorf("%w (owner %s)", ErrUnheldPlan, owner)
 }
 
-// Keys are the keys of the crankers that answer, with what the others said.
-func (c *Crankers) Keys(ctx context.Context) ([]solanago.PublicKey, error) {
-	list := c.snapshot()
-	if len(list) == 0 {
-		return nil, nil
+// Puller returns the preferred configured signer authorized to pull a plan
+// whose on-chain owner is owner and whose Pullers[4] whitelist is
+// onChainPullers. Hot pullers listed in solana.crankers and present in
+// onChainPullers are chosen first, followed by a cranker matching owner, then
+// an explicit owner key matching owner (for legacy plans with empty Pullers).
+func (c *Crankers) Puller(ctx context.Context, owner solanago.PublicKey, onChainPullers [4]solanago.PublicKey) (solanaint.Signer, solanago.PublicKey, error) {
+	s := c.snapshot()
+	if len(s.owners) == 0 && len(s.pullers) == 0 {
+		return nil, solanago.PublicKey{}, ErrNoCranker
 	}
-	var keys []solanago.PublicKey
+	isWhitelisted := func(key solanago.PublicKey) bool {
+		if key.IsZero() {
+			return false
+		}
+		for _, p := range onChainPullers {
+			if !p.IsZero() && p.Equals(key) {
+				return true
+			}
+		}
+		return false
+	}
 	var errs []error
-	for _, k := range list {
+	var ownerInPullers *cranker
+	for _, k := range s.pullers {
 		key, err := k.PublicKey(ctx)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		keys = append(keys, key)
+		if isWhitelisted(key) {
+			return k, key, nil
+		}
+		if ownerInPullers == nil && key.Equals(owner) {
+			ownerInPullers = k
+		}
 	}
+	if ownerInPullers != nil {
+		return ownerInPullers, owner, nil
+	}
+	for _, k := range s.owners {
+		key, err := k.PublicKey(ctx)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if key.Equals(owner) {
+			return k, key, nil
+		}
+	}
+	if len(errs) > 0 {
+		return nil, solanago.PublicKey{}, errors.Join(errs...)
+	}
+	return nil, solanago.PublicKey{}, fmt.Errorf("%w (owner %s)", ErrUnheldPlan, owner)
+}
+
+// Keys are the deduplicated public keys of every listed owner and cranker that
+// answers, with what the others said.
+func (c *Crankers) Keys(ctx context.Context) ([]solanago.PublicKey, error) {
+	s := c.snapshot()
+	if len(s.owners) == 0 && len(s.pullers) == 0 {
+		return nil, nil
+	}
+	var keys []solanago.PublicKey
+	var errs []error
+	add := func(list []*cranker) {
+		for _, k := range list {
+			key, err := k.PublicKey(ctx)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			dup := false
+			for _, existing := range keys {
+				if existing.Equals(key) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				keys = append(keys, key)
+			}
+		}
+	}
+	add(s.owners)
+	add(s.pullers)
 	return keys, errors.Join(errs...)
 }
 

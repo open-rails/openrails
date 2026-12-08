@@ -88,14 +88,28 @@ func SolanaCrankerName(c billing.SolanaCrankerConfig) string {
 	return CrankerLocalKeypair
 }
 
-// SolanaTransitSigns reports whether a listed cranker signs in Vault Transit.
+// SolanaTransitSigns reports whether any listed Solana owner or cranker signs
+// in Vault Transit.
 func SolanaTransitSigns(cfg *billing.Config) bool {
+	for _, c := range SolanaOwners(cfg) {
+		if strings.TrimSpace(c.Mode) == CrankerVaultTransit {
+			return true
+		}
+	}
 	for _, c := range SolanaCrankers(cfg) {
 		if strings.TrimSpace(c.Mode) == CrankerVaultTransit {
 			return true
 		}
 	}
 	return false
+}
+
+// SolanaOwners are cfg's plan authority keys in order; none when it declares none.
+func SolanaOwners(cfg *billing.Config) []billing.SolanaCrankerConfig {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.Solana.Owners
 }
 
 // SolanaCrankers are cfg's crankers in order; none when it declares none.

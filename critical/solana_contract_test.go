@@ -241,6 +241,9 @@ type solanaFixtureOptions struct {
 	dunning *billing.DunningPolicy
 	// hourly is the merchant's hourly destructive budget; 0 keeps the default.
 	hourly int64
+	// planOwner, when non-nil, separates Plan.Owner (solana.owners) from the
+	// hot puller cranker (solana.crankers).
+	planOwner *solanago.Wallet
 }
 
 func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOptions) *solanaWorld {
@@ -255,6 +258,9 @@ func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOption
 		s.node.SetNetwork(option.network)
 	}
 	s.wire = newSolanaWire(t, s.node)
+	if option.planOwner != nil {
+		s.node.SetSOLBalance(option.planOwner.PublicKey(), 10_000_000_000)
+	}
 	s.node.SetSOLBalance(s.cranker.PublicKey(), 10_000_000_000)
 	s.node.SetSOLBalance(s.payer.PublicKey(), 10_000_000_000)
 	s.node.Fund(s.payer.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint), 100_000_000)
@@ -284,7 +290,11 @@ func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOption
 			merchantHourly(option.hourly)(w)
 		}
 		if recurring {
-			w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
+			solCfg := billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
+			if option.planOwner != nil {
+				solCfg.Owners = []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: option.planOwner.PrivateKey.String()}}
+			}
+			w.cfg.Solana = solCfg
 		}
 	})
 	s.server.Client().Timeout = 30 * time.Second

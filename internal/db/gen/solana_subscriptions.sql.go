@@ -109,6 +109,56 @@ func (q *Queries) GetSolanaSubscriptionChain(ctx context.Context, arg GetSolanaS
 	return i, err
 }
 
+const listActiveSolanaPlans = `-- name: ListActiveSolanaPlans :many
+SELECT DISTINCT b.psp_id, b.plan_pda::text AS plan_pda, COALESCE(b.configuration ->> 'merchant_address', '')::text AS owner
+FROM billing.price_psp_bindings b
+JOIN billing.prices p ON p.merchant_id = b.merchant_id AND p.id = b.price_id
+WHERE b.merchant_id = $1::uuid
+  AND b.rail = 'solana'
+  AND b.plan_pda IS NOT NULL
+  AND (
+    (NOT p.archived AND p.deleted_at IS NULL)
+    OR EXISTS (
+      SELECT 1 FROM billing.subscriptions s
+      WHERE s.merchant_id = b.merchant_id
+        AND s.price_id = b.price_id
+        AND s.psp_id = b.psp_id
+        AND s.rail = 'solana'
+        AND s.status <> 'ended'
+        AND s.deleted_at IS NULL
+    )
+  )
+ORDER BY b.psp_id, b.plan_pda::text
+`
+
+type ListActiveSolanaPlansRow struct {
+	PspID   uuid.UUID
+	PlanPda string
+	Owner   string
+}
+
+// Every Solana plan PDA belonging to the merchant that is either sellable
+// (non-archived price) or still backs a non-ended subscription.
+func (q *Queries) ListActiveSolanaPlans(ctx context.Context, merchantID uuid.UUID) ([]ListActiveSolanaPlansRow, error) {
+	rows, err := q.db.Query(ctx, listActiveSolanaPlans, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveSolanaPlansRow
+	for rows.Next() {
+		var i ListActiveSolanaPlansRow
+		if err := rows.Scan(&i.PspID, &i.PlanPda, &i.Owner); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDueSolanaSubscriptionPDAs = `-- name: ListDueSolanaSubscriptionPDAs :many
 SELECT s.rail_subscription_id::text AS subscription_pda
 FROM billing.subscriptions s

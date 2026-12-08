@@ -19,17 +19,26 @@ import (
 const maxPeriodHours = 8760 // 1 year — the program's upper bound for period_hours
 
 // Submitter is the recurring services' Solana submit surface: the
-// deployment's crankers, signing and submitting on the merchant's network.
+// deployment's plan owners and hot pullers, signing and submitting on the
+// merchant's network.
 type Submitter interface {
-	// Publisher is the key new plans are published by, the first listed
-	// cranker's. ErrNoCranker when none is listed.
+	// Publisher is the key new plans are published by: the first listed owner,
+	// or the first listed cranker when no owner is configured. ErrNoCranker
+	// when neither is listed.
 	Publisher(ctx context.Context) (solanago.PublicKey, error)
-	// Signer is the listed cranker holding owner's key: a plan's owner pulls
-	// it and pays the fees. ErrUnheldPlan when none does.
+	// DesiredPullers returns the canonical Pullers[4] whitelist to populate on
+	// plans owned by owner (from solana.crankers, excluding owner).
+	DesiredPullers(ctx context.Context, owner solanago.PublicKey) ([4]solanago.PublicKey, error)
+	// Signer is the listed owner or cranker holding key: used for create_plan,
+	// update_plan, and owner verification. ErrUnheldPlan when none does.
 	Signer(ctx context.Context, owner solanago.PublicKey) (solanaint.Signer, error)
-	// Submit signs as owner and submits the instructions on the merchant's
+	// Puller is the preferred listed signer authorized to call
+	// transfer_subscription on a plan owned by owner with onChainPullers.
+	// Prefers a whitelisted hot puller, falling back to owner for legacy plans.
+	Puller(ctx context.Context, owner solanago.PublicKey, onChainPullers [4]solanago.PublicKey) (solanaint.Signer, solanago.PublicKey, error)
+	// Submit signs as signerPub and submits the instructions on the merchant's
 	// network, returning the confirmed transaction signature.
-	Submit(ctx context.Context, tenantID billing.MerchantID, owner solanago.PublicKey, instructions []solanago.Instruction) (solanago.Signature, error)
+	Submit(ctx context.Context, tenantID billing.MerchantID, signerPub solanago.PublicKey, instructions []solanago.Instruction) (solanago.Signature, error)
 }
 
 // RPCResolver arms the merchant's Solana RPC client at use time. nil client
@@ -88,8 +97,16 @@ func (s *signerSubmitter) Publisher(ctx context.Context) (solanago.PublicKey, er
 	return key, err
 }
 
+func (s *signerSubmitter) DesiredPullers(ctx context.Context, owner solanago.PublicKey) ([4]solanago.PublicKey, error) {
+	return s.crankers.DesiredPullers(ctx, owner)
+}
+
 func (s *signerSubmitter) Signer(ctx context.Context, owner solanago.PublicKey) (solanaint.Signer, error) {
 	return s.crankers.Owner(ctx, owner)
+}
+
+func (s *signerSubmitter) Puller(ctx context.Context, owner solanago.PublicKey, onChainPullers [4]solanago.PublicKey) (solanaint.Signer, solanago.PublicKey, error) {
+	return s.crankers.Puller(ctx, owner, onChainPullers)
 }
 
 func (s *signerSubmitter) Submit(ctx context.Context, tenantID billing.MerchantID, owner solanago.PublicKey, instructions []solanago.Instruction) (solanago.Signature, error) {
@@ -144,10 +161,16 @@ func (s *PlanService) Publisher(ctx context.Context) (solanago.PublicKey, error)
 	return s.submitter.Publisher(ctx)
 }
 
-// Owns refuses a plan owner no listed cranker holds: its plans cannot be
-// pulled.
+// Owns refuses a plan owner no listed owner/cranker holds.
 func (s *PlanService) Owns(ctx context.Context, owner solanago.PublicKey) error {
 	_, err := s.submitter.Signer(ctx, owner)
+	return err
+}
+
+// CanPull refuses a plan for which neither the owner nor any whitelisted
+// puller is held by this deployment.
+func (s *PlanService) CanPull(ctx context.Context, owner solanago.PublicKey, pullers [4]solanago.PublicKey) error {
+	_, _, err := s.submitter.Puller(ctx, owner, pullers)
 	return err
 }
 
@@ -369,10 +392,15 @@ func (s *PlanService) PublishPlan(ctx context.Context, in PublishPlanInput) (*Pl
 		}
 	}
 
-	// The treasury is the only destination, so the cranker can pull into
-	// nothing else; pullers stay empty: only the owner pulls.
-	var destinations, pullers [4]solanago.PublicKey
+	// The treasury is the only destination, so no puller can divert funds;
+	// Pullers[0..3] holds the deployment's hot crankers (excluding Plan.Owner,
+	// which is always authorized on-chain).
+	var destinations [4]solanago.PublicKey
 	destinations[0] = treasury
+	pullers, err := s.submitter.DesiredPullers(ctx, merchant)
+	if err != nil {
+		return nil, fmt.Errorf("recurring: resolve plan pullers: %w", err)
+	}
 
 	createdAt := s.now().Unix()
 	ix, err := subscriptions.BuildCreatePlan(subscriptions.CreatePlanParams{
@@ -479,6 +507,7 @@ type OnChainPlan struct {
 	PlanID       uint64
 	Owner        solanago.PublicKey
 	Bump         uint8
+	Status       uint8
 	Mint         solanago.PublicKey
 	Amount       uint64
 	PeriodHours  uint64
@@ -486,6 +515,8 @@ type OnChainPlan struct {
 	EndTs        int64
 	Active       bool
 	Destinations [4]solanago.PublicKey
+	Pullers      [4]solanago.PublicKey
+	MetadataURI  string
 }
 
 // Plan read errors returned by PlanService.ReadPlanAccount.
@@ -524,6 +555,7 @@ func (s *PlanService) ReadPlanAccount(ctx context.Context, pda solanago.PublicKe
 		PlanID:       account.PlanID,
 		Owner:        account.Owner,
 		Bump:         account.Bump,
+		Status:       account.Status,
 		Mint:         account.Mint,
 		Amount:       account.Amount,
 		PeriodHours:  account.PeriodHours,
@@ -531,7 +563,176 @@ func (s *PlanService) ReadPlanAccount(ctx context.Context, pda solanago.PublicKe
 		EndTs:        account.EndTs,
 		Active:       account.Status == subscriptions.PlanStatusActive,
 		Destinations: account.Destinations,
+		Pullers:      account.Pullers,
+		MetadataURI:  account.MetadataURI,
 	}, nil
+}
+
+// SyncPlanPullersInput targets one on-chain Plan PDA to reconcile its
+// Pullers[4] whitelist via update_plan (signed by Plan.Owner).
+type SyncPlanPullersInput struct {
+	MerchantID billing.MerchantID
+	PlanPDA    solanago.PublicKey
+	// Pullers, when OverridePullers is true, specifies the exact pullers to
+	// write on-chain; otherwise the deployment's configured solana.crankers
+	// (excluding the plan's owner) are used.
+	Pullers         [4]solanago.PublicKey
+	OverridePullers bool
+	// DryRun computes the diff without signing or submitting update_plan.
+	DryRun bool
+}
+
+// SyncPlanPullersResult reports the on-chain Pullers[4] reconciliation for one
+// Plan PDA.
+type SyncPlanPullersResult struct {
+	PlanPDA   solanago.PublicKey
+	Owner     solanago.PublicKey
+	Before    [4]solanago.PublicKey
+	After     [4]solanago.PublicKey
+	Changed   bool
+	DryRun    bool
+	Signature string
+}
+
+// SyncPlanPullers reads the live Plan PDA, compares its on-chain Pullers[4]
+// against the desired puller set, and submits update_plan signed by Plan.Owner
+// when they differ. Already-synced plans are a no-op (Changed == false).
+func (s *PlanService) SyncPlanPullers(ctx context.Context, in SyncPlanPullersInput) (*SyncPlanPullersResult, error) {
+	if s == nil || s.reader == nil {
+		return nil, fmt.Errorf("recurring: sync plan pullers requires a chain reader")
+	}
+	if in.PlanPDA.IsZero() {
+		return nil, fmt.Errorf("recurring: plan_pda is required")
+	}
+	live, err := s.ReadPlanAccount(ctx, in.PlanPDA)
+	if err != nil {
+		return nil, fmt.Errorf("recurring: read plan %s: %w", in.PlanPDA, err)
+	}
+	var desired [4]solanago.PublicKey
+	if in.OverridePullers {
+		desired = compactPullers(in.Pullers, live.Owner)
+	} else {
+		desired, err = s.submitter.DesiredPullers(ctx, live.Owner)
+		if err != nil {
+			return nil, fmt.Errorf("recurring: resolve desired pullers for plan %s: %w", in.PlanPDA, err)
+		}
+	}
+	if samePullerSet(live.Pullers, desired) {
+		return &SyncPlanPullersResult{
+			PlanPDA: in.PlanPDA,
+			Owner:   live.Owner,
+			Before:  live.Pullers,
+			After:   live.Pullers,
+			Changed: false,
+			DryRun:  in.DryRun,
+		}, nil
+	}
+	if in.DryRun {
+		return &SyncPlanPullersResult{
+			PlanPDA: in.PlanPDA,
+			Owner:   live.Owner,
+			Before:  live.Pullers,
+			After:   desired,
+			Changed: true,
+			DryRun:  true,
+		}, nil
+	}
+	if _, err := s.submitter.Signer(ctx, live.Owner); err != nil {
+		return nil, fmt.Errorf("recurring: plan %s update_plan requires owner key %s: %w", in.PlanPDA, live.Owner, err)
+	}
+	eventAuth, _, err := subscriptions.DeriveEventAuthority()
+	if err != nil {
+		return nil, fmt.Errorf("recurring: derive event authority: %w", err)
+	}
+	ix, err := subscriptions.BuildUpdatePlan(subscriptions.UpdatePlanParams{
+		Owner:               live.Owner,
+		PlanPDA:             in.PlanPDA,
+		EventAuthority:      eventAuth,
+		Status:              live.Status,
+		EndTs:               live.EndTs,
+		Pullers:             desired,
+		MetadataURI:         live.MetadataURI,
+		ExpectedCreatedAt:   live.CreatedAt,
+		ExpectedEndTs:       live.EndTs,
+		ExpectedPullers:     live.Pullers,
+		ExpectedMetadataURI: live.MetadataURI,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("recurring: build update_plan for %s: %w", in.PlanPDA, err)
+	}
+	sig, err := s.submitter.Submit(ctx, in.MerchantID, live.Owner, []solanago.Instruction{ix})
+	if err != nil {
+		return nil, fmt.Errorf("recurring: submit update_plan for %s: %w", in.PlanPDA, err)
+	}
+	return &SyncPlanPullersResult{
+		PlanPDA:   in.PlanPDA,
+		Owner:     live.Owner,
+		Before:    live.Pullers,
+		After:     desired,
+		Changed:   true,
+		Signature: sig.String(),
+	}, nil
+}
+
+func compactPullers(in [4]solanago.PublicKey, owner solanago.PublicKey) [4]solanago.PublicKey {
+	var out [4]solanago.PublicKey
+	n := 0
+	for _, p := range in {
+		if p.IsZero() || p.Equals(owner) {
+			continue
+		}
+		dup := false
+		for i := range n {
+			if out[i].Equals(p) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out[n] = p
+			n++
+		}
+	}
+	return out
+}
+
+func samePullerSet(a, b [4]solanago.PublicKey) bool {
+	nonZero := func(in [4]solanago.PublicKey) []solanago.PublicKey {
+		var out []solanago.PublicKey
+		for _, p := range in {
+			if p.IsZero() {
+				continue
+			}
+			dup := false
+			for _, prev := range out {
+				if prev.Equals(p) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	sa, sb := nonZero(a), nonZero(b)
+	if len(sa) != len(sb) {
+		return false
+	}
+	for _, pa := range sa {
+		found := false
+		for _, pb := range sb {
+			if pa.Equals(pb) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // FindExistingPlan reads a plan already published at the deterministic PDA for

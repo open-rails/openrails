@@ -72,8 +72,10 @@ type EffectiveSolanaCranker struct {
 	PrivateKeySet bool   `json:"private_key_set,omitempty"`
 }
 
-// EffectiveSolana is the deployment's effective Solana cranker list.
+// EffectiveSolana is the deployment's effective Solana plan owner and cranker
+// key lists.
 type EffectiveSolana struct {
+	Owners   []EffectiveSolanaCranker `json:"owners,omitempty"`
 	Crankers []EffectiveSolanaCranker `json:"crankers"`
 }
 
@@ -147,8 +149,9 @@ type SolanaCrankerInput struct {
 	PublicKey  string `json:"public_key,omitempty"`
 }
 
-// SolanaPatch updates the deployment's Solana cranker list.
+// SolanaPatch updates the deployment's Solana plan owner and/or cranker lists.
 type SolanaPatch struct {
+	Owners   *[]SolanaCrankerInput `json:"owners,omitempty"`
 	Crankers *[]SolanaCrankerInput `json:"crankers,omitempty"`
 }
 

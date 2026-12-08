@@ -29460,6 +29460,12 @@
       "EffectiveSolana": {
         "type": "object",
         "properties": {
+          "owners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EffectiveSolanaCranker"
+            }
+          },
           "crankers": {
             "type": "array",
             "items": {
@@ -40104,6 +40110,12 @@
       "SolanaPatch": {
         "type": "object",
         "properties": {
+          "owners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SolanaCrankerInput"
+            }
+          },
           "crankers": {
             "type": "array",
             "items": {

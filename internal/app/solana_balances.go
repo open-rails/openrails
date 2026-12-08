@@ -90,10 +90,11 @@ func (r *Runtime) merchantCrankerBalances(ctx context.Context, mid billing.Merch
 			errs = append(errs, err)
 		}
 		if ok {
-			_, wallet, err := r.SolanaCrankers.Publisher(ctx)
+			keys, err := r.SolanaCrankers.Keys(ctx)
 			if err != nil {
 				errs = append(errs, err)
-			} else {
+			}
+			for _, wallet := range keys {
 				add(target{psp: psp.ID, wallet: wallet})
 			}
 		}

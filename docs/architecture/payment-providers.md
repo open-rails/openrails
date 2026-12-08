@@ -90,7 +90,7 @@ Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full
   `LostSubmissionSettle` (5 minutes), at most `MaxLostSubmissionResends` (2)
   times, inside Stripe's 24-hour key retention less margins.
 - **CCBill** writes are DataLink cancels (`provider_cancel` with `rail = 'ccbill'`), status read first, and refunds of a subscription's one charge (`refund` with `rail = 'ccbill'`), status read before and after and never resent; CCBill's Refund notice books the refund.
-- **Solana** pulls (`solana_pull`) record the signature and its blockhash's last
+- **Solana** plans (`De1egAFMkMWZSN5rYXRj9CAdheBamobVNubTsi9avR44`) permanently lock `Plan.Owner` and `Destinations` (the merchant's treasury) once created; changing a merchant's treasury only affects newly published plans. Hot crankers (`solana.crankers`) are whitelisted in `Pullers[4]` at `create_plan` and rotated in place via `update_plan` (`openrails solana sync-pullers`, signed by `Plan.Owner` from `solana.owners`) without touching existing subscribers. Pulls (`solana_pull`) prefer a whitelisted hot puller (falling back to `Plan.Owner` for legacy plans with empty `Pullers[4]`), record the signature and its blockhash's last
   valid height before sending, and are re-signed only once the chain proves the
   pull never landed: the finalized block height is past that last valid height
   and a history-searching status read does not know the signature

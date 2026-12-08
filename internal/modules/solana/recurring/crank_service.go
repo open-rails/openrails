@@ -13,33 +13,73 @@ import (
 )
 
 // CrankService executes the recurring pull: one transfer_subscription per
-// subscriber per cycle. The plan's owner, a listed cranker, signs and pays gas; funds move from the
-// subscriber's token account to the treasury the plan pays.
+// subscriber per cycle. An authorized puller (a hot cranker whitelisted in
+// Plan.Pullers[4], or Plan.Owner for legacy plans) signs and pays gas; funds
+// move from the subscriber's token account to the treasury the plan pays.
 type CrankService struct {
 	submitter Submitter
+	reader    solanaint.ChainReader
 }
 
 // presubmitSubmitter persists the signed signature and its chain terminal via
 // the caller's hook before submission, so a crash mid-submit is resolvable by
 // a chain read.
 type presubmitSubmitter interface {
-	SubmitWithPresubmit(ctx context.Context, tenantID billing.MerchantID, owner solanago.PublicKey, instructions []solanago.Instruction, presubmit func(solanago.Signature, solanaint.ChainTerminal) error) (solanago.Signature, error)
+	SubmitWithPresubmit(ctx context.Context, tenantID billing.MerchantID, signerPub solanago.PublicKey, instructions []solanago.Instruction, presubmit func(solanago.Signature, solanaint.ChainTerminal) error) (solanago.Signature, error)
 }
 
-// NewCrankService builds a CrankService over the cranker's Submitter.
-func NewCrankService(submitter Submitter) *CrankService {
-	return &CrankService{submitter: submitter}
+// NewCrankService builds a CrankService over the cranker's Submitter and
+// optional chain reader (used to read Plan.Pullers[4] when selecting the
+// puller signer).
+func NewCrankService(submitter Submitter, reader solanaint.ChainReader) *CrankService {
+	return &CrankService{submitter: submitter, reader: reader}
 }
 
-// Owns refuses a plan owner no listed cranker holds (ErrUnheldPlan): its
-// pulls cannot be signed.
-func (s *CrankService) Owns(ctx context.Context, owner string) error {
-	key, err := parseKey("plan owner", owner)
+// CanPull refuses a plan for which no listed cranker holds either a whitelisted
+// Pullers[4] key or the plan owner's key (ErrUnheldPlan): its pulls cannot be
+// signed.
+func (s *CrankService) CanPull(ctx context.Context, planPDA, owner string) error {
+	pdaKey, err := parseKey("plan_pda", planPDA)
 	if err != nil {
 		return err
 	}
-	_, err = s.submitter.Signer(ctx, key)
+	ownerKey, err := parseKey("plan owner", owner)
+	if err != nil {
+		return err
+	}
+	_, _, err = s.resolvePuller(ctx, pdaKey, ownerKey)
 	return err
+}
+
+func (s *CrankService) resolvePuller(ctx context.Context, planPDA, owner solanago.PublicKey) (solanaint.Signer, solanago.PublicKey, error) {
+	pullers, err := readPlanPullers(ctx, s.reader, planPDA, owner)
+	if err != nil {
+		return nil, solanago.PublicKey{}, err
+	}
+	return s.submitter.Puller(ctx, owner, pullers)
+}
+
+// readPlanPullers reads on-chain Pullers[4] for planPDA when reader is armed
+// and the on-chain plan's owner matches expectedOwner. Missing accounts return
+// an empty puller set (legacy owner-only fallback); RPC errors propagate so
+// callers retry operationally.
+func readPlanPullers(ctx context.Context, reader solanaint.ChainReader, planPDA, expectedOwner solanago.PublicKey) ([4]solanago.PublicKey, error) {
+	var empty [4]solanago.PublicKey
+	if reader == nil || planPDA.IsZero() {
+		return empty, nil
+	}
+	data, err := reader.GetAccountData(ctx, planPDA)
+	if err != nil {
+		return empty, fmt.Errorf("recurring: read plan %s: %w", planPDA, err)
+	}
+	if len(data) == 0 {
+		return empty, nil
+	}
+	acct, err := subscriptions.DecodePlanAccount(data)
+	if err != nil || !acct.Owner.Equals(expectedOwner) {
+		return empty, nil
+	}
+	return acct.Pullers, nil
 }
 
 // CrankWithPresubmit pulls amountBaseUnits for one subscription with a
@@ -68,9 +108,6 @@ func (s *CrankService) CrankWithPresubmit(ctx context.Context, tenantID billing.
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.submitter.Signer(ctx, owner); err != nil {
-		return "", err
-	}
 	mint, err := parseKey("mint", sub.Mint)
 	if err != nil {
 		return "", err
@@ -80,6 +117,10 @@ func (s *CrankService) CrankWithPresubmit(ctx context.Context, tenantID billing.
 		return "", err
 	}
 	planPDA, err := parseKey("plan_pda", sub.PlanPDA)
+	if err != nil {
+		return "", err
+	}
+	_, caller, err := s.resolvePuller(ctx, planPDA, owner)
 	if err != nil {
 		return "", err
 	}
@@ -111,7 +152,7 @@ func (s *CrankService) CrankWithPresubmit(ctx context.Context, tenantID billing.
 		SubscriptionAuthority: saPDA,
 		DelegatorATA:          delegatorATA,
 		ReceiverATA:           receiverATA,
-		Caller:                owner,
+		Caller:                caller,
 		Mint:                  mint,
 		TokenProgram:          solanago.TokenProgramID,
 		EventAuthority:        eventAuth,
@@ -125,7 +166,7 @@ func (s *CrankService) CrankWithPresubmit(ctx context.Context, tenantID billing.
 		memoIx := solanaint.NewMemoInstruction(solanaint.PurchaseMemo(memoLocalID))
 		instructions = []solanago.Instruction{memoIx, ix}
 	}
-	sig, err := ps.SubmitWithPresubmit(ctx, tenantID, owner, instructions, func(sig solanago.Signature, terminal solanaint.ChainTerminal) error {
+	sig, err := ps.SubmitWithPresubmit(ctx, tenantID, caller, instructions, func(sig solanago.Signature, terminal solanaint.ChainTerminal) error {
 		return presubmit(sig.String(), terminal)
 	})
 	if err != nil {

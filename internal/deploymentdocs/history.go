@@ -237,23 +237,35 @@ func diffDocuments(before, after Document) []billing.DeploymentConfigFieldChange
 		changes = append(changes, scalarChange("hyperswitch.sdk_url", bHS.SDKURL, aHS.SDKURL))
 	}
 
-	// solana.crankers (private keys redacted to public key descriptors)
-	bCrankers := redactedCrankerList(before.Solana)
-	aCrankers := redactedCrankerList(after.Solana)
-	if !slices.Equal(bCrankers, aCrankers) {
+	// solana.owners and solana.crankers (private keys redacted to public key descriptors)
+	diffSolanaList := func(field string, beforeList, afterList []string) {
+		if slices.Equal(beforeList, afterList) {
+			return
+		}
 		status := "changed"
-		if len(bCrankers) == 0 && len(aCrankers) > 0 {
+		if len(beforeList) == 0 && len(afterList) > 0 {
 			status = "set"
-		} else if len(bCrankers) > 0 && len(aCrankers) == 0 {
+		} else if len(beforeList) > 0 && len(afterList) == 0 {
 			status = "cleared"
 		}
 		changes = append(changes, billing.DeploymentConfigFieldChange{
-			Field:  "solana.crankers",
-			Before: bCrankers,
-			After:  aCrankers,
+			Field:  field,
+			Before: beforeList,
+			After:  afterList,
 			Status: status,
 		})
 	}
+	var bOwners, aOwners, bCrankers, aCrankers []string
+	if before.Solana != nil {
+		bOwners = redactedSolanaKeyList(before.Solana.Owners)
+		bCrankers = redactedSolanaKeyList(before.Solana.Crankers)
+	}
+	if after.Solana != nil {
+		aOwners = redactedSolanaKeyList(after.Solana.Owners)
+		aCrankers = redactedSolanaKeyList(after.Solana.Crankers)
+	}
+	diffSolanaList("solana.owners", bOwners, aOwners)
+	diffSolanaList("solana.crankers", bCrankers, aCrankers)
 
 	return changes
 }
@@ -280,12 +292,12 @@ func secretChange(field, before, after string) billing.DeploymentConfigFieldChan
 	}
 }
 
-func redactedCrankerList(s *SolanaDoc) []string {
-	if s == nil || len(s.Crankers) == 0 {
+func redactedSolanaKeyList(list []SolanaCrankerDoc) []string {
+	if len(list) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(s.Crankers))
-	for _, k := range s.Crankers {
+	out := make([]string, 0, len(list))
+	for _, k := range list {
 		out = append(out, config.SolanaCrankerName(billing.SolanaCrankerConfig{
 			Mode:       k.Mode,
 			Key:        k.Key,

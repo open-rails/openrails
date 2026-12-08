@@ -41,7 +41,7 @@ func VerifyPullReceipt(ctx context.Context, chain solanaint.ChainReader, row *mo
 			return nil, fmt.Errorf("%w: malformed accepted account", ErrPaymentUnverified)
 		}
 	}
-	wallet, owner, mint, plan, sub, authority, treasury := keys[0], keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
+	wallet, _, mint, plan, sub, authority, treasury := keys[0], keys[1], keys[2], keys[3], keys[4], keys[5], keys[6]
 	derived, _, err := subscriptions.DeriveSubscriptionPDA(plan, wallet)
 	if err != nil || !derived.Equals(sub) {
 		return nil, fmt.Errorf("%w: subscription identity mismatch", ErrPaymentUnverified)
@@ -58,13 +58,19 @@ func VerifyPullReceipt(ctx context.Context, chain solanaint.ChainReader, row *mo
 	if err != nil {
 		return nil, err
 	}
-	if !payment.signedBy(owner) {
-		return nil, fmt.Errorf("%w: cranker did not sign", ErrPaymentUnverified)
-	}
+	// The on-chain program enforces that Caller (accounts[5]) is either
+	// Plan.Owner or a whitelisted entry in Plan.Pullers[4] at execution time.
 	matched := 0
 	for _, ix := range payment.instructions(subscriptions.KindTransferSubscription) {
 		data, err := subscriptions.DecodeTransferData(ix.data)
-		if err == nil && accountsAre(ix.accounts, sub, plan, authority, from, to, owner, mint, solanago.TokenProgramID) && data.Delegator.Equals(wallet) && data.Mint.Equals(mint) && data.Amount == amount {
+		if err != nil || len(ix.accounts) < 8 {
+			continue
+		}
+		caller := ix.accounts[5]
+		if !caller.IsZero() && payment.signedBy(caller) &&
+			accountsAre(ix.accounts[:5], sub, plan, authority, from, to) &&
+			accountsAre(ix.accounts[6:8], mint, solanago.TokenProgramID) &&
+			data.Delegator.Equals(wallet) && data.Mint.Equals(mint) && data.Amount == amount {
 			matched++
 		}
 	}

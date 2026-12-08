@@ -1104,3 +1104,52 @@ func TestGenerateSolanaCrankerInheritsBaseCrankers(t *testing.T) {
 		t.Fatalf("expected first cranker to preserve base key %s, got %s", baseKey.PublicKey().String(), st.Effective.Solana.Crankers[0].PublicKey)
 	}
 }
+
+func TestSolanaOwnersLockIndependentOfCrankers(t *testing.T) {
+	base := billing.DefaultConfig()
+	base.Solana.Owners = []billing.SolanaCrankerConfig{
+		{Mode: config.CrankerVaultTransit, Key: "plan-owner-key"},
+	}
+	pins := map[string]config.LockSource{
+		config.LockKeySolanaOwners: config.LockSourceConfigFile,
+	}
+	src := &memSource{}
+	cache := NewCache(slog.New(slog.DiscardHandler), base, pins, src)
+	defer cache.Close()
+
+	// Attempting to patch locked solana.owners fails with LockedError.
+	ownerPatch := []billing.SolanaCrankerInput{{Mode: config.CrankerVaultTransit, Key: "other-owner"}}
+	_, err := cache.Update(t.Context(), billing.UpdateDeploymentConfigurationParams{
+		Solana: &billing.SolanaPatch{Owners: &ownerPatch},
+	}, billing.DeploymentConfigAudit{Actor: "op"})
+	var lockErr *LockedError
+	if !errors.As(err, &lockErr) || lockErr.Fields[config.LockKeySolanaOwners].Source != string(config.LockSourceConfigFile) {
+		t.Fatalf("expected LockedError for solana.owners, got %v", err)
+	}
+
+	// Updating unlocked solana.crankers succeeds and preserves pinned solana.owners.
+	hotKey, err := solanago.NewRandomPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	crankerPatch := []billing.SolanaCrankerInput{{Mode: config.CrankerLocalKeypair, PrivateKey: hotKey.String()}}
+	st, err := cache.Update(t.Context(), billing.UpdateDeploymentConfigurationParams{
+		Solana: &billing.SolanaPatch{Crankers: &crankerPatch},
+	}, billing.DeploymentConfigAudit{Actor: "op"})
+	if err != nil {
+		t.Fatalf("update solana.crankers failed: %v", err)
+	}
+	if len(st.Effective.Solana.Owners) != 1 || st.Effective.Solana.Owners[0].Key != "plan-owner-key" {
+		t.Fatalf("expected pinned solana.owners preserved, got %+v", st.Effective.Solana.Owners)
+	}
+	if len(st.Effective.Solana.Crankers) != 1 || st.Effective.Solana.Crankers[0].PublicKey != hotKey.PublicKey().String() {
+		t.Fatalf("expected updated solana.crankers, got %+v", st.Effective.Solana.Crankers)
+	}
+	exported, err := cache.ExportYAML(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(exported), "owners: # source: config_file") || !strings.Contains(string(exported), "crankers: # source: vault") {
+		t.Fatalf("unexpected ExportYAML:\n%s", string(exported))
+	}
+}

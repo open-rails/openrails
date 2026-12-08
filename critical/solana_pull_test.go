@@ -5,6 +5,7 @@ package critical_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,9 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
+	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/riverqueue/river"
@@ -476,6 +479,137 @@ func TestSolanaPulls(t *testing.T) {
 		require.Equal(t, billing.SubscriptionActive, current.Status, "a renewal no cranker can pull is no cancellation")
 		sameInstant(t, due, *current.CurrentPeriodEndsAt)
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:paid"))
+	})
+	t.Run("OR-J37-S94/rotating-a-cranker-via-update-plan-lets-the-new-cranker-pull-and-refuses-the-retired-one", func(t *testing.T) {
+		planOwner := solanago.NewWallet()
+		s := newSolanaWorld(t, true, solanaFixtureOptions{planOwner: planOwner})
+		cranker1 := s.cranker
+		cranker2 := solanago.NewWallet()
+		s.node.SetSOLBalance(cranker2.PublicKey(), 10_000_000_000)
+
+		usdc := solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)
+		_, sub := s.subscribe(t)
+
+		// Verify Plan PDA is owned by planOwner and whitelists cranker1 in Pullers[0].
+		var planPDAStr, subPDAStr, storedOwner string
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT b.plan_pda, s.rail_subscription_id, b.configuration ->> 'merchant_address' FROM "+
+			pgx.Identifier{s.schema, "subscriptions"}.Sanitize()+" s JOIN "+pgx.Identifier{s.schema, "price_psp_bindings"}.Sanitize()+
+			" b ON b.merchant_id = s.merchant_id AND b.price_id = s.price_id AND b.psp_id = s.psp_id WHERE s.id = $1", sub.ID.UUID()).Scan(&planPDAStr, &subPDAStr, &storedOwner))
+		require.Equal(t, planOwner.PublicKey().String(), storedOwner)
+		planPDA := solanago.MustPublicKeyFromBase58(planPDAStr)
+		subPDA := solanago.MustPublicKeyFromBase58(subPDAStr)
+		rawPlan, ok := s.node.Account(planPDA)
+		require.True(t, ok)
+		onchainPlan, err := subscriptions.DecodePlanAccount(rawPlan)
+		require.NoError(t, err)
+		require.True(t, onchainPlan.Owner.Equals(planOwner.PublicKey()))
+		require.Equal(t, [4]solanago.PublicKey{cranker1.PublicKey()}, onchainPlan.Pullers)
+
+		rpcClient := solanaint.RPCClientFor(slog.Default(), solanaint.RPCClientConfig{Network: "devnet", PublicURL: s.node.URL(), ReadOnly: true})
+		assertSignedBy := func(sigStr string, want, notWant solanago.PublicKey) {
+			t.Helper()
+			res, rerr := rpcClient.GetFinalizedTransaction(t.Context(), solanago.MustSignatureFromBase58(sigStr))
+			require.NoError(t, rerr)
+			require.NotNil(t, res)
+			tx, terr := res.Transaction.GetTransaction()
+			require.NoError(t, terr)
+			require.True(t, tx.Message.IsSigner(want), "expected tx %s signed by %s", sigStr, want)
+			require.False(t, tx.Message.IsSigner(notWant), "expected tx %s not signed by %s", sigStr, notWant)
+		}
+
+		// Renewal 1 is pulled by hot cranker1 (not Plan.Owner).
+		fleet := startFleet(t, s.world)
+		settleOperations(t, fleet)
+		due1 := *sub.CurrentPeriodEndsAt
+		s.clock.advanceTo(due1.Add(pullMargin))
+		landed1 := s.clock.Now()
+		wakeOperations(t, fleet)
+		s.renewed(t, sub, landed1.Add(168*time.Hour))
+		settleOperations(t, fleet)
+		assertSignedBy(s.wire.lastSignature(), cranker1.PublicKey(), planOwner.PublicKey())
+		require.EqualValues(t, 20_000_000, s.node.Balance(s.treasury.PublicKey(), usdc))
+
+		// Rotate hot cranker from cranker1 to cranker2 and sync Pullers[4] via update_plan (signed by Plan.Owner).
+		rt := internalengine.Graph(s.engine).Runtime
+		rt.ReloadSolanaCrankers(billing.SolanaConfig{
+			Owners:   []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: planOwner.PrivateKey.String()}},
+			Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: cranker2.PrivateKey.String()}},
+		})
+		synced, err := rt.SyncSolanaPlanPullers(t.Context(), s.alpha.MerchantID(), false)
+		require.NoError(t, err)
+		require.Len(t, synced, 1)
+		require.True(t, synced[0].Changed)
+		require.Equal(t, []string{cranker1.PublicKey().String()}, synced[0].Before)
+		require.Equal(t, []string{cranker2.PublicKey().String()}, synced[0].After)
+		require.NotEmpty(t, synced[0].Signature)
+		assertSignedBy(synced[0].Signature, planOwner.PublicKey(), cranker2.PublicKey())
+
+		rawPlan, ok = s.node.Account(planPDA)
+		require.True(t, ok)
+		rotatedPlan, err := subscriptions.DecodePlanAccount(rawPlan)
+		require.NoError(t, err)
+		require.Equal(t, [4]solanago.PublicKey{cranker2.PublicKey()}, rotatedPlan.Pullers)
+
+		// Advance to renewal 2: retired cranker1 is refused on-chain (Unauthorized, Custom: 130).
+		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		due2 := *current.CurrentPeriodEndsAt
+		s.clock.advanceTo(due2.Add(pullMargin))
+
+		saPDA, _, err := subscriptions.DeriveSubscriptionAuthority(s.payer.PublicKey(), usdc)
+		require.NoError(t, err)
+		delegatorATA, _, err := subscriptions.DeriveATA(s.payer.PublicKey(), usdc, solanago.TokenProgramID)
+		require.NoError(t, err)
+		receiverATA, _, err := subscriptions.DeriveATA(s.treasury.PublicKey(), usdc, solanago.TokenProgramID)
+		require.NoError(t, err)
+		eventAuth, _, err := subscriptions.DeriveEventAuthority()
+		require.NoError(t, err)
+		retiredIx := subscriptions.BuildTransferSubscription(subscriptions.TransferSubscriptionParams{
+			SubscriptionPDA:       subPDA,
+			PlanPDA:               planPDA,
+			SubscriptionAuthority: saPDA,
+			DelegatorATA:          delegatorATA,
+			ReceiverATA:           receiverATA,
+			Caller:                cranker1.PublicKey(),
+			Mint:                  usdc,
+			TokenProgram:          solanago.TokenProgramID,
+			EventAuthority:        eventAuth,
+			Amount:                10_000_000,
+			Delegator:             s.payer.PublicKey(),
+		})
+		retiredTx, err := solanago.NewTransaction([]solanago.Instruction{retiredIx}, solanago.Hash{1}, solanago.TransactionPayer(cranker1.PublicKey()))
+		require.NoError(t, err)
+		_, err = retiredTx.Sign(func(key solanago.PublicKey) *solanago.PrivateKey {
+			if key.Equals(cranker1.PublicKey()) {
+				return &cranker1.PrivateKey
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		retiredSig, err := s.node.Land(retiredTx, s.clock.Now())
+		require.NoError(t, err)
+		retiredRes, err := rpcClient.GetFinalizedTransaction(t.Context(), retiredSig)
+		require.NoError(t, err)
+		require.NotNil(t, retiredRes.Meta.Err, "retired cranker must be refused on-chain after update_plan")
+		require.EqualValues(t, 20_000_000, s.node.Balance(s.treasury.PublicKey(), usdc), "retired cranker moves no funds")
+
+		// Even with Plan.Owner removed from the worker (cold authority), new cranker2 pulls renewal 2 cleanly.
+		rt.ReloadSolanaCrankers(billing.SolanaConfig{
+			Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: cranker2.PrivateKey.String()}},
+		})
+		landed2 := s.clock.Now()
+		wantEnd2 := landed2.Add(168 * time.Hour)
+		wakeOperations(t, fleet)
+		eventually(t, func() bool {
+			got, gerr := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return gerr == nil && got.CurrentPeriodEndsAt != nil && got.CurrentPeriodEndsAt.Equal(wantEnd2)
+		}, 20*time.Second, 20*time.Millisecond, "the rotated cranker pulls renewal 2 and advances the period")
+		settleOperations(t, fleet)
+		assertSignedBy(s.wire.lastSignature(), cranker2.PublicKey(), planOwner.PublicKey())
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), s.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
+		require.NoError(t, err)
+		require.Len(t, payments.Items, 3, "subscribe + renewal 1 (cranker1) + renewal 2 (cranker2)")
+		require.EqualValues(t, 30_000_000, s.node.Balance(s.treasury.PublicKey(), usdc))
 	})
 }
 
