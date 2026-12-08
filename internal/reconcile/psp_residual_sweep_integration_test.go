@@ -712,7 +712,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 			return nil
 		}))
 		proj := mrrhistory.ProjectCustomer(logRows, mrrhistory.CustomerMeta{})
-		require.Empty(t, proj.Intervals, "Layer 2 projection must have zero MRR intervals for soft-deleted bogus stub")
+		require.Empty(t, proj.MovementLines, "Layer 2 projection must have zero MRR movement lines for soft-deleted bogus stub")
 		require.Empty(t, proj.Movements, "Layer 2 projection must have zero MRR movements for soft-deleted bogus stub")
 
 		// Idempotency: re-running on already soft-deleted stub is a clean no-op!

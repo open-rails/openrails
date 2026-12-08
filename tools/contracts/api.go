@@ -159,7 +159,7 @@ func schema(ctx context.Context, root *os.Root, dsn string, write bool) error {
 }
 
 var (
-	schemaTable      = regexp.MustCompile(`(?m)^table billing\.(\w+)$`)
+	schemaTable      = regexp.MustCompile(`(?m)^table billing\.(\w+)(?:\s|$)`)
 	schemaColumn     = regexp.MustCompile(`^  column ("(?:[^"]|"")+"|\S+) (.+)$`)
 	schemaForeignKey = regexp.MustCompile(`^  constraint \S+ FOREIGN KEY \(([^)]+)\) REFERENCES billing\.(\w+)\([^)]+\)(.*)$`)
 )

@@ -82,7 +82,6 @@ var preflightChecks = []rowCheck{
 	{"actions", "status IN ('pending','in_flight','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
 	{"payment_collections", "status IN ('requires_action','processing')"},
 	{"payments", "status='pending'"},
-	{"webhook_events", "completed_at IS NULL"},
 	{"usage_backfill_jobs", "status IN ('queued','running')"},
 	// A provider fact kept for its cause (an orphan) is no read's to restore:
 	// the archive refuses until its cause is fixed or a person discards it.
@@ -102,7 +101,6 @@ var orphanTypes = func() string {
 // to carry into a destination.
 var restoredStateChecks = []rowCheck{
 	{"payments", "status='pending'"},
-	{"webhook_events", "completed_at IS NULL"},
 	{"actions", "status IN ('pending','in_flight','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
 	{"payment_collections", "status IN ('requires_action','processing')"},
 	{"usage_backfill_jobs", "status IN ('queued','running')"},

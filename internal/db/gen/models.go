@@ -1210,7 +1210,6 @@ type BillingMrrCheckpointDaily struct {
 type BillingMrrCheckpointWatermark struct {
 	MerchantID         uuid.UUID
 	DirtyFrom          pgtype.Date
-	CheckpointThrough  pgtype.Date
 	ProjectedThroughID int64
 	MaxLogOccurredAt   *time.Time
 	BackfillCursor     *uuid.UUID
@@ -1228,21 +1227,6 @@ type BillingMrrCohortMonthly struct {
 	CohortMembers int64
 	MrrDelta      int64
 	LogoDelta     int64
-}
-
-// Non-overlapping half-open [valid_from, valid_to) intervals during which a subscription item contributes positive MRR (valid_to is infinity when open, or a future cancel ends_at).
-type BillingMrrItemInterval struct {
-	MerchantID         uuid.UUID
-	SubscriptionID     uuid.UUID
-	SubscriptionItemID uuid.UUID
-	CustomerID         uuid.UUID
-	ValidFrom          time.Time
-	ValidTo            time.Time
-	Currency           string
-	ProductID          uuid.UUID
-	PriceID            uuid.UUID
-	Mrr                int64
-	RiskReason         *string
 }
 
 // Each subscription's monthly recurring revenue (MRR) facts as they change: its level, its cancel decisions and the reason its MRR is at risk. Movements, churn, cancellations and at-risk MRR are computed from it when read. Retention: permanent, never pruned.
@@ -1298,7 +1282,6 @@ type BillingMrrMovement struct {
 	LogoDelta         int32
 	CustomerLogoDelta int32
 	CohortAt          time.Time
-	RunStartedAt      *time.Time
 	Cause             string
 	Kind              string
 	Voluntary         *bool
@@ -1316,15 +1299,12 @@ type BillingMrrMovementLine struct {
 	PspID              uuid.UUID
 	Currency           string
 	ProductID          uuid.UUID
-	ProductGroup       string
 	PriceID            uuid.UUID
-	PlanKey            string
 	OccurredAt         time.Time
 	MrrBefore          int64
 	MrrAfter           int64
 	Delta              int64
 	SubscriberDelta    int32
-	SubRunStartedAt    *time.Time
 	Cause              string
 	Imported           bool
 	Returned           bool
@@ -1355,47 +1335,26 @@ type BillingMrrRetentionMonthly struct {
 	ChurnedUnknown     int64
 }
 
-// Persisted at-risk MRR episodes per subscription and currency projected deterministically from billing.mrr_log.
-type BillingMrrRiskCase struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	CustomerID     uuid.UUID
-	Currency       string
-	CaseNo         int32
-	OpenedAt       time.Time
-	EntryReason    *string
-	ClosedAt       *time.Time
-	Outcome        *string
-	MrrAtExit      *int64
-	Voluntary      *bool
-	ProductID      *uuid.UUID
-}
-
 // UTC 1-hour additive MRR deltas keyed by (merchant_id, currency, product_id, psp_id, bucket_at); all-zero UUID sentinel denotes all products or all PSPs.
 type BillingMrrRollupHourly struct {
-	MerchantID            uuid.UUID
-	Currency              string
-	ProductID             uuid.UUID
-	PspID                 uuid.UUID
-	BucketAt              time.Time
-	MrrDelta              int64
-	LogoDelta             int64
-	CustomerLogoDelta     int64
-	NewMrr                int64
-	ExpansionMrr          int64
-	ContractionMrr        int64
-	ChurnMrr              int64
-	ReactivationMrr       int64
-	CorrectionMrr         int64
-	NewLogos              int64
-	ReactivationLogos     int64
-	ChurnLogos            int64
-	CorrectionLogos       int64
-	VoluntaryChurnLogos   int64
-	InvoluntaryChurnLogos int64
-	ChargebackChurnLogos  int64
-	UnknownChurnLogos     int64
-	ScheduledChurnMrr     int64
+	MerchantID        uuid.UUID
+	Currency          string
+	ProductID         uuid.UUID
+	PspID             uuid.UUID
+	BucketAt          time.Time
+	MrrDelta          int64
+	LogoDelta         int64
+	CustomerLogoDelta int64
+	NewMrr            int64
+	ExpansionMrr      int64
+	ContractionMrr    int64
+	ChurnMrr          int64
+	ReactivationMrr   int64
+	CorrectionMrr     int64
+	NewLogos          int64
+	ReactivationLogos int64
+	ChurnLogos        int64
+	CorrectionLogos   int64
 }
 
 // A merchant's notice destination that failed its last call, until a call at its configuration succeeds, which deletes the row: one notice at a time calls it, and the notice whose call failed lets another take the next. A configuration change deletes the rows of the endpoints it changed.
@@ -2401,6 +2360,5 @@ type BillingWebhookEvent struct {
 	// webhook.<source>.<event_type>.
 	Op          string
 	EventID     string
-	CreatedAt   time.Time
 	CompletedAt time.Time
 }

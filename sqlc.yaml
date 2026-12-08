@@ -5,6 +5,7 @@ sql:
     schema:
       - "internal/migrate/postgres/0001_schema.up.sql"
       - "internal/migrate/postgres/0002_customer_discounts_and_free_shipping.up.sql"
+      - "internal/migrate/postgres/0003_storage_audit_mrr_and_indexes_contract.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:
