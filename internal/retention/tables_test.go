@@ -108,9 +108,55 @@ func TestOutboxIntentTypesAreOneList(t *testing.T) {
 	}
 }
 
+// TestDeleteAllowanceLogMatchesPrimaryKey ensures DeleteAllowanceLogBefore
+// targets billing.allowance_log's exact primary key columns in both its outer
+// IN tuple and inner subquery so bounded deletion never crosses sibling rows.
+func TestDeleteAllowanceLogMatchesPrimaryKey(t *testing.T) {
+	schemaBytes, err := os.ReadFile("../../api/schema.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkMatch := allowanceLogPK.FindStringSubmatch(string(schemaBytes))
+	if len(pkMatch) != 2 {
+		t.Fatal("api/schema.txt: allowance_log_pkey not found")
+	}
+	var wantCols []string
+	for _, col := range strings.Split(pkMatch[1], ",") {
+		wantCols = append(wantCols, strings.TrimSpace(col))
+	}
+
+	queries, err := os.ReadFile("../db/queries/retention.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	qMatch := deleteAllowanceLogQuery.FindStringSubmatch(string(queries))
+	if len(qMatch) != 3 {
+		t.Fatal("retention.sql: DeleteAllowanceLogBefore tuple/subquery not found")
+	}
+	stripAlias := func(tuple string) []string {
+		var cols []string
+		for _, part := range strings.Split(tuple, ",") {
+			part = strings.TrimSpace(part)
+			if _, col, ok := strings.Cut(part, "."); ok {
+				part = col
+			}
+			cols = append(cols, part)
+		}
+		return cols
+	}
+	if got := stripAlias(qMatch[1]); !slices.Equal(got, wantCols) {
+		t.Errorf("DeleteAllowanceLogBefore WHERE tuple = %v, want allowance_log PK %v", got, wantCols)
+	}
+	if got := stripAlias(qMatch[2]); !slices.Equal(got, wantCols) {
+		t.Errorf("DeleteAllowanceLogBefore SELECT tuple = %v, want allowance_log PK %v", got, wantCols)
+	}
+}
+
 var (
-	outboxList  = regexp.MustCompile(`pi\.intent_type IN \(([^)]*)\)`)
-	outboxIndex = regexp.MustCompile(`(?s)CREATE INDEX actions_updated_at_idx\b[^;]*?intent_type IN \(([^)]*)\)`)
+	outboxList              = regexp.MustCompile(`pi\.intent_type IN \(([^)]*)\)`)
+	outboxIndex             = regexp.MustCompile(`(?s)CREATE INDEX actions_updated_at_idx\b[^;]*?intent_type IN \(([^)]*)\)`)
+	allowanceLogPK          = regexp.MustCompile(`constraint allowance_log_pkey PRIMARY KEY \(([^)]+)\)`)
+	deleteAllowanceLogQuery = regexp.MustCompile(`(?s)-- name: DeleteAllowanceLogBefore :execrows\s+DELETE FROM billing\.allowance_log l\s+WHERE \(([^)]+)\) IN \(\s+SELECT ([^\n]+)`)
 )
 
 // quotedList is a SQL list of string literals, sorted.

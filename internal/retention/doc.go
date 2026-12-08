@@ -43,5 +43,6 @@
 // back, the events route's up to raw retention less a day; a
 // usage stream answers resends for 61 days after its last sync; a spend window lasts
 // the configured window; usage reports and series read the whole history by
-// event type and meter, and by invoker the raw events' 90 days.
+// event type and meter, and by invoker the raw events'
+// Config.ClickHouse.EventsKeptDays (7 days by default).
 package retention

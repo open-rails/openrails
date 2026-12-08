@@ -35,6 +35,9 @@ GROUP BY merchant_id ORDER BY min(recorded_at),merchant_id LIMIT sqlc.arg(row_li
 -- name: LockEventLogStream :exec
 SELECT 1 FROM billing.eventlog_streams WHERE merchant_id=sqlc.arg(merchant_id)::uuid FOR UPDATE;
 
+-- name: TryLockEventLogStream :execrows
+SELECT 1 FROM billing.eventlog_streams WHERE merchant_id=sqlc.arg(merchant_id)::uuid FOR UPDATE;
+
 -- name: PruneEventLog :one
 WITH gone AS (
     DELETE FROM billing.eventlog_events WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND position IN (
@@ -54,27 +57,80 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND pruned_through<sqlc.arg(positi
 INSERT INTO billing.eventlog_streams (merchant_id) VALUES (sqlc.arg(merchant_id)::uuid)
 ON CONFLICT DO NOTHING;
 
--- name: AppendEventLogEvent :exec
--- Numbers one fact into its merchant's stream, whose row the caller holds
--- locked to commit: the next position, recorded at least a microsecond after
--- the stream's last fact, so recorded_at is strictly increasing in commit
--- order (a customer notice's sequence) and a restored stream resumes past it
--- by the clock. An id already retained, erased or not, appends nothing: the
--- first fact recorded under an id stands. A host fact's evt_ id is retained
--- under its former hev_ prefix too.
-WITH bump AS (
-    UPDATE billing.eventlog_streams
-       SET position = position + 1, head_id = sqlc.arg(id)::text, recorded_at = greatest(recorded_at + interval '1 microsecond', clock_timestamp())
-     WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-       AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events e WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
-           AND e.id IN (sqlc.arg(id)::text, regexp_replace(sqlc.arg(id)::text, '^evt_', 'hev_')))
-    RETURNING position, recorded_at
+-- name: AppendEventLogEvents :exec
+-- Numbers a batch of distinct-id facts for one merchant into its stream, whose
+-- row the caller holds locked to commit: dense consecutive positions, each
+-- recorded at least a microsecond after the previous fact so recorded_at is
+-- strictly increasing in commit order (a customer notice's sequence) and a
+-- restored stream resumes past it by the clock. Any id already retained,
+-- erased or not, is skipped without leaving a position gap.
+WITH incoming AS (
+    SELECT ord, id, source, event_type, version, occurred_at, subject_type, subject_id, data
+    FROM unnest(
+        sqlc.arg(ids)::text[],
+        sqlc.arg(sources)::text[],
+        sqlc.arg(event_types)::text[],
+        sqlc.arg(versions)::int[],
+        sqlc.arg(occurred_ats)::timestamptz[],
+        sqlc.arg(subject_types)::text[],
+        sqlc.arg(subject_ids)::text[],
+        sqlc.arg(datas)::jsonb[]
+    ) WITH ORDINALITY AS t(id, source, event_type, version, occurred_at, subject_type, subject_id, data, ord)
+),
+fresh AS (
+    SELECT
+        row_number() OVER (ORDER BY i.ord) AS seq,
+        i.id,
+        i.source,
+        i.event_type,
+        i.version,
+        i.occurred_at,
+        i.subject_type,
+        i.subject_id,
+        i.data
+    FROM incoming i
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM billing.eventlog_events e
+        WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.id = i.id
+    )
+),
+summary AS (
+    SELECT
+        count(*)::bigint AS added,
+        (array_agg(f.id ORDER BY f.seq DESC))[1]::text AS last_id
+    FROM fresh f
+    HAVING count(*) > 0
+),
+bump AS (
+    UPDATE billing.eventlog_streams st
+       SET position = st.position + sm.added,
+           head_id = sm.last_id,
+           recorded_at = greatest(st.recorded_at + interval '1 microsecond', clock_timestamp()) + ((sm.added - 1) * interval '1 microsecond')
+      FROM summary sm
+     WHERE st.merchant_id = sqlc.arg(merchant_id)::uuid
+    RETURNING st.position - sm.added AS base_position,
+              st.recorded_at - ((sm.added - 1) * interval '1 microsecond') AS base_recorded_at
 )
-INSERT INTO billing.eventlog_events (merchant_id, position, id, source, event_type, version, occurred_at, recorded_at, subject_type, subject_id, data)
-SELECT sqlc.arg(merchant_id)::uuid, bump.position, sqlc.arg(id)::text, sqlc.arg(source)::text,
-       sqlc.arg(event_type)::text, sqlc.arg(version)::int, sqlc.arg(occurred_at)::timestamptz, bump.recorded_at,
-       sqlc.arg(subject_type)::text, sqlc.arg(subject_id)::text, sqlc.arg(data)::jsonb
-FROM bump;
+INSERT INTO billing.eventlog_events (
+    merchant_id, position, id, source, event_type, version,
+    occurred_at, recorded_at, subject_type, subject_id, data
+)
+SELECT
+    sqlc.arg(merchant_id)::uuid,
+    b.base_position + f.seq,
+    f.id,
+    f.source,
+    f.event_type,
+    f.version,
+    f.occurred_at,
+    b.base_recorded_at + ((f.seq - 1) * interval '1 microsecond'),
+    f.subject_type,
+    f.subject_id,
+    f.data
+FROM fresh f
+CROSS JOIN bump b
+ORDER BY f.seq;
 
 -- name: ListCustomerNotificationFacts :many
 -- A customer's notification facts the log holds, in order: what its erasure
