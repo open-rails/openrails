@@ -184,10 +184,13 @@ type PSPBilledCard struct {
 	Card                   models.Card
 }
 
-// PSPCard is a stored card as its provider now holds it.
+// PSPCard is a stored card as its provider now holds it. When Unconfirmed is
+// true, the provider read ran for the card's vault but the vault or matching
+// card was missing or ambiguous.
 type PSPCard struct {
 	PaymentMethodID uuid.UUID
 	Card            models.Card
+	Unconfirmed     bool
 }
 
 // pspReader is the batch reader of a PSP's rail, falling back to a
@@ -1530,17 +1533,28 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 	return err
 }
 
-// applyPSPCards gives each stored card the details its provider now holds.
+// applyPSPCards gives each stored card the details its provider now holds
+// and stamps its verification standing (verified or unconfirmed).
 func applyPSPCards(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, merchantID uuid.UUID, cards []PSPCard, now time.Time) error {
 	if len(cards) == 0 {
 		return nil
 	}
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := d.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
 		for _, c := range cards {
+			if c.Unconfirmed {
+				if _, err := payments.MarkPaymentMethodUnconfirmed(ctx, q, merchantID, c.PaymentMethodID, now); err != nil {
+					return err
+				}
+				continue
+			}
 			ev := payments.CardEvent{MerchantID: merchantID, PaymentMethodID: c.PaymentMethodID, Source: payments.SourceProviderRead,
 				Card: payments.Card{Card: c.Card}, At: now}
 			if _, _, err := lc.ApplyCardLifecycle(ctx, txdb, ev); err != nil {
+				return err
+			}
+			if _, err := payments.MarkPaymentMethodVerified(ctx, q, merchantID, c.PaymentMethodID, now); err != nil {
 				return err
 			}
 		}

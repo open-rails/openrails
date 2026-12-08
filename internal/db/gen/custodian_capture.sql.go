@@ -136,7 +136,7 @@ func (q *Queries) ExpireCapturedPaymentMethod(ctx context.Context, arg ExpireCap
 }
 
 const getCapturedInstrument = `-- name: GetCapturedInstrument :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods
 WHERE merchant_id=$1::uuid AND card_vault_id=$2::uuid
 AND rail_customer_ref=$3::text AND rail_method_ref=$4::text
 AND custodian=$5::text AND psp_id IS NULL
@@ -190,12 +190,14 @@ func (q *Queries) GetCapturedInstrument(ctx context.Context, arg GetCapturedInst
 		&i.CardChangedAt,
 		&i.CardChangeSource,
 		&i.Version,
+		&i.SyncStatus,
+		&i.SyncCheckedAt,
 	)
 	return i, err
 }
 
 const getCapturedPaymentMethodForUpdate = `-- name: GetCapturedPaymentMethodForUpdate :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods
 WHERE merchant_id=$1::uuid AND id=$2::uuid AND capture IS NOT NULL
 FOR UPDATE
 `
@@ -239,6 +241,8 @@ func (q *Queries) GetCapturedPaymentMethodForUpdate(ctx context.Context, arg Get
 		&i.CardChangedAt,
 		&i.CardChangeSource,
 		&i.Version,
+		&i.SyncStatus,
+		&i.SyncCheckedAt,
 	)
 	return i, err
 }

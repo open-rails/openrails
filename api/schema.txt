@@ -9,6 +9,7 @@ migration 0005_align_table_names_contract.up.sql sha256:65edf60bbe225f07ac0754b5
 migration 0006_storage_audit_retention_and_triggers_contract.up.sql sha256:ad8151240746470e179cb98336deb3f7105ab31f0e5f9d765f773a946d3d9f2e
 migration 0007_storage_audit_wire_locks_and_imports_contract.up.sql sha256:c1bdf7c22414fef0abc3c10e1330494e341557bad11b7cdc63e43381c08d993b
 migration 0008_rename_card_vault_id_and_card_sale_contract.up.sql sha256:5f94a19e62710989e89f778187d8d92e5107c295ec154f4f0afab68ed0f14313
+migration 0009_provider_record_sync_status.up.sql sha256:660c1872ddf1800a375e2e944782a25320f70cce95b391df0e50ebe61f179331
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2291,6 +2292,8 @@ table billing.payment_methods
   column card_changed_at timestamp with time zone
   column card_change_source text
   column version bigint NOT NULL DEFAULT 0
+  column sync_status text NOT NULL DEFAULT 'verified'::text
+  column sync_checked_at timestamp with time zone
   constraint payment_methods_billing_details_check CHECK (((jsonb_typeof(billing_details) = 'object'::text) AND (billing_details <> '{}'::jsonb) AND ((billing_details - ARRAY['name'::text, 'email'::text, 'phone'::text, 'address'::text]) = '{}'::jsonb) AND (NOT jsonb_path_exists((billing_details - 'address'::text), 'strict $.*?(@.type() != "string" || @ == "")'::jsonpath)) AND CASE WHEN (billing_details ? 'address'::text) THEN ((jsonb_typeof((billing_details -> 'address'::text)) = 'object'::text) AND ((billing_details -> 'address'::text) <> '{}'::jsonb) AND (((billing_details -> 'address'::text) - ARRAY['line1'::text, 'line2'::text, 'city'::text, 'state'::text, 'postal_code'::text, 'country'::text]) = '{}'::jsonb) AND (NOT jsonb_path_exists((billing_details -> 'address'::text), 'strict $.*?(@.type() != "string" || @ == "")'::jsonpath))) ELSE true END))
   constraint payment_methods_capture_check CHECK (((capture IS NULL) OR ((custodian = 'hyperswitch'::text) AND (jsonb_typeof(capture) = 'object'::text) AND (octet_length((capture)::text) <= 16384))))
   constraint payment_methods_card_change_check CHECK (((card_changed_at IS NULL) = (card_change_source IS NULL)))
@@ -2319,6 +2322,7 @@ table billing.payment_methods
   constraint payment_methods_replaced_by_id_fkey FOREIGN KEY (merchant_id, customer_id, replaced_by_id) REFERENCES billing.payment_methods(merchant_id, customer_id, id)
   constraint payment_methods_setup_ref_check CHECK ((((status = 'requires_action'::text) = (setup_ref IS NOT NULL)) AND (setup_ref <> ''::text)))
   constraint payment_methods_status_check CHECK ((status = ANY (ARRAY['requires_action'::text, 'active'::text, 'closed'::text, 'replaced'::text, 'removed'::text, 'disputed'::text])))
+  constraint payment_methods_sync_status_check CHECK ((sync_status = ANY (ARRAY['verified'::text, 'unverified'::text, 'unconfirmed'::text])))
   index CREATE INDEX payment_methods_card_vault_id_network_token_id_idx ON billing.payment_methods USING btree (merchant_id, card_vault_id, network_token_id) WHERE (network_token_id IS NOT NULL)
   index CREATE INDEX payment_methods_card_vault_id_rail_method_ref_idx ON billing.payment_methods USING btree (merchant_id, card_vault_id, rail_method_ref)
   index CREATE UNIQUE INDEX payment_methods_card_vault_instrument_key ON billing.payment_methods USING btree (merchant_id, card_vault_id, rail_customer_ref, rail_method_ref) NULLS NOT DISTINCT WHERE ((rail_customer_ref IS NOT NULL) OR (rail_method_ref IS NOT NULL))
@@ -2330,6 +2334,7 @@ table billing.payment_methods
   index CREATE INDEX payment_methods_psp_rail_method_ref_idx ON billing.payment_methods USING btree (merchant_id, psp_id, rail_method_ref) WHERE (psp_id IS NOT NULL)
   index CREATE INDEX payment_methods_replaced_by_id_idx ON billing.payment_methods USING btree (merchant_id, replaced_by_id) WHERE (replaced_by_id IS NOT NULL)
   index CREATE INDEX payment_methods_requires_action_idx ON billing.payment_methods USING btree (merchant_id, created_at) WHERE (status = 'requires_action'::text)
+  index CREATE INDEX payment_methods_unverified_idx ON billing.payment_methods USING btree (merchant_id, psp_id, updated_at, id) WHERE (sync_status <> 'verified'::text)
   trigger CREATE TRIGGER guard_payment_method_status BEFORE UPDATE OF status, replaced_by_id ON billing.payment_methods FOR EACH ROW EXECUTE FUNCTION billing.guard_payment_method_status()
 
 table billing.payments

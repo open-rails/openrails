@@ -11,7 +11,7 @@ INSERT INTO billing.payment_methods (
     card_brand, card_last4, card_exp_month, card_exp_year,
     billing_details, created_at, updated_at, psp_id,
     custodian, card_vault_id, fingerprint, network_token_id, network_token_status,
-    network_token_par, charge_via, status, setup_ref
+    network_token_par, charge_via, status, setup_ref, sync_status
 )
 SELECT
     sqlc.arg(id)::uuid, c.merchant_id, sqlc.arg(customer_id)::uuid, sqlc.arg(rail)::text, NULLIF(sqlc.arg(rail_customer_ref)::text, ''), NULLIF(sqlc.arg(rail_method_ref)::text, ''),
@@ -23,7 +23,8 @@ SELECT
     NULLIF(sqlc.arg(fingerprint)::text, ''), NULLIF(sqlc.arg(network_token_id)::text, ''),
     NULLIF(sqlc.arg(network_token_status)::text, ''), NULLIF(sqlc.arg(network_token_par)::text, ''),
     COALESCE(NULLIF(sqlc.arg(charge_via)::text, ''), 'pan_proxy'),
-    CASE WHEN sqlc.narg(setup_ref)::text IS NULL THEN 'active' ELSE 'requires_action' END, sqlc.narg(setup_ref)::text
+    CASE WHEN sqlc.narg(setup_ref)::text IS NULL THEN 'active' ELSE 'requires_action' END, sqlc.narg(setup_ref)::text,
+    COALESCE(NULLIF(sqlc.arg(sync_status)::text, ''), 'verified')
 FROM billing.card_vaults c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (c.id = sqlc.narg(card_vault_id)::uuid
@@ -317,3 +318,43 @@ FROM (
       )
 ) v
 ORDER BY v.customer_id, v.vault;
+
+-- name: MarkPaymentMethodUnverified :execrows
+-- Flags a stored payment method as dirty so the next provider read re-pulls
+-- its vault state from the PSP.
+UPDATE billing.payment_methods
+SET sync_status = 'unverified',
+    updated_at = sqlc.arg(updated_at)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND sync_status <> 'unverified';
+
+-- name: MarkPaymentMethodVerified :execrows
+-- Records that a provider read confirmed this payment method at its PSP.
+UPDATE billing.payment_methods
+SET sync_status = 'verified',
+    sync_checked_at = sqlc.arg(checked_at)::timestamptz,
+    updated_at = sqlc.arg(checked_at)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid;
+
+-- name: MarkPaymentMethodUnconfirmed :execrows
+-- Records that a provider read ran for this payment method but the vault was
+-- missing, ambiguous, or failed to confirm.
+UPDATE billing.payment_methods
+SET sync_status = 'unconfirmed',
+    sync_checked_at = sqlc.arg(checked_at)::timestamptz,
+    updated_at = sqlc.arg(checked_at)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid;
+
+-- name: ListUnverifiedPaymentMethods :many
+-- Dirty payment methods (unverified or unconfirmed) for a merchant's PSP,
+-- oldest-updated first, backed by payment_methods_unverified_idx.
+SELECT * FROM billing.payment_methods
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND sync_status <> 'verified'
+  AND status <> 'removed'
+ORDER BY updated_at ASC, id ASC
+LIMIT sqlc.arg(row_limit)::int;

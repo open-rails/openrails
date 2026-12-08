@@ -313,6 +313,8 @@ export const paymentMethodSchema = z.object({
   id: z.string(),
   /** `requires_action` while vendor card entry or bank authentication waits. */
   status: z.string().nullish(),
+  /** Orthogonal provider verification standing: `verified`, `unverified`, or `unconfirmed`. */
+  sync_status: z.enum(["verified", "unverified", "unconfirmed"]).nullish(),
   /** Vendor card capture or the bank's authentication of a card being saved. */
   next_action: z
     .object({

@@ -61,6 +61,7 @@ export const en = {
     unknown: "Unknown",
     awaiting_method: "Update card",
     unverified: "Verifying",
+    unconfirmed: "Unconfirmed",
     succeeded: "Paid",
     paid: "Paid",
     draft: "Draft",

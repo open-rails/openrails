@@ -1656,6 +1656,10 @@ type BillingPaymentMethod struct {
 	CardChangeSource *string
 	// Counts the card's changes and advices (closed, contact cardholder): what a decision computed on the card compares.
 	Version int64
+	// Orthogonal provider verification standing: verified (confirmed against the PSP or created live), unverified (imported stub or flagged dirty awaiting a PSP read), or unconfirmed (a PSP read failed or returned missing/ambiguous vault state).
+	SyncStatus string
+	// When the card's sync_status was last checked against its provider; NULL until a verification read runs.
+	SyncCheckedAt *time.Time
 }
 
 // The prices a product sells at, fixed or metered, one immutable row per version; a retired price is archived or soft-deleted, never removed. Retention: permanent, never pruned.

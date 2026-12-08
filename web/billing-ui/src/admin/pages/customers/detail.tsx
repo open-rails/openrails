@@ -529,6 +529,11 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
                   {formatCardExpiry(pm.card)}
                 </p>
                 {pm.default && <DefaultCardBadge />}
+                {pm.sync_status && pm.sync_status !== "verified" && (
+                  <div className="mt-1">
+                    <StatusBadge status={pm.sync_status} />
+                  </div>
+                )}
                 {canUpdate && pm.rail === "nmi" && pm.status !== "removed" && (
                   <Button
                     size="sm"

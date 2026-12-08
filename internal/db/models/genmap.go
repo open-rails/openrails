@@ -307,6 +307,8 @@ func PaymentMethodFromGen(p gen.BillingPaymentMethod) (*PaymentMethod, error) {
 		ChargeVia:          p.ChargeVia,
 
 		Status:              p.Status,
+		SyncStatus:          NormalizeSyncStatus(p.SyncStatus),
+		SyncCheckedAt:       p.SyncCheckedAt,
 		ReplacedByID:        p.ReplacedByID,
 		SetupRef:            DerefStr(p.SetupRef),
 		Capture:             p.Capture,

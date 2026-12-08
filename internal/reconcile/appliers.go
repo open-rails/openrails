@@ -250,6 +250,11 @@ func (w *PGLocalWriter) AdoptPaymentMethod(ctx context.Context, a AdoptPaymentMe
 				}
 			}
 			if strings.TrimSpace(card.Brand) == "" && strings.TrimSpace(card.Last4) == "" && card.ExpMonth == 0 && card.ExpYear == 0 && railMethodRef == "" {
+				if models.NormalizeSyncStatus(m.SyncStatus) != models.SyncStatusVerified {
+					if _, err := payments.MarkPaymentMethodVerified(ctx, txq, tid.UUID(), a.PaymentMethodID, w.now()); err != nil {
+						return err
+					}
+				}
 				return nil
 			}
 		} else {
@@ -268,6 +273,9 @@ func (w *PGLocalWriter) AdoptPaymentMethod(ctx context.Context, a AdoptPaymentMe
 			if isInstrumentUniqueViolation(err) {
 				_ = sp.Rollback(ctx)
 				if strings.TrimSpace(card.Brand) == "" && strings.TrimSpace(card.Last4) == "" && card.ExpMonth == 0 && card.ExpYear == 0 {
+					if _, err := payments.MarkPaymentMethodVerified(ctx, txq, tid.UUID(), a.PaymentMethodID, w.now()); err != nil {
+						return err
+					}
 					return nil
 				}
 				life, err = payments.ApplyCardLifecycle(ctx, txq, payments.CardEvent{
@@ -291,6 +299,9 @@ func (w *PGLocalWriter) AdoptPaymentMethod(ctx context.Context, a AdoptPaymentMe
 		}
 		if life.Method.Status == payments.CardStatusActive {
 			changed = life.Change != ""
+			if _, err := payments.MarkPaymentMethodVerified(ctx, txq, tid.UUID(), a.PaymentMethodID, w.now()); err != nil {
+				return err
+			}
 			return nil
 		}
 		_, last4, month, year := card.Columns()
@@ -301,8 +312,14 @@ func (w *PGLocalWriter) AdoptPaymentMethod(ctx context.Context, a AdoptPaymentMe
 			ID:           a.PaymentMethodID,
 			MerchantID:   tid.UUID(),
 		})
+		if err != nil {
+			return err
+		}
 		changed = n > 0
-		return err
+		if _, err := payments.MarkPaymentMethodVerified(ctx, txq, tid.UUID(), a.PaymentMethodID, w.now()); err != nil {
+			return err
+		}
+		return nil
 	})
 	return changed, err
 }
