@@ -57,8 +57,7 @@ SELECT * FROM tail
 WHERE outcome != 'refused' AND (merchant_id, customer_id, event_id) NOT IN (
     SELECT merchant_id, customer_id, event_id FROM {database}.usage_events_by_id
     WHERE ` + where + ` AND ingested_at < ` + timeLiteral(from) + `
-      AND (merchant_id, event_id) IN (SELECT merchant_id, event_id FROM tail)
-      AND (merchant_id, customer_id, event_id) IN (SELECT merchant_id, customer_id, event_id FROM tail))`
+      AND (merchant_id, event_id) IN (SELECT merchant_id, event_id FROM tail))`
 }
 
 // derivePeriods are events' usage_periods rows: one counting each event, one per
