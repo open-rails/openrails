@@ -28,6 +28,13 @@ SELECT * FROM billing.discounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 FOR UPDATE;
 
+-- name: ShareLockUncappedDiscount :one
+SELECT * FROM billing.discounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND max_redemptions IS NULL
+FOR SHARE;
+
 -- name: ListDiscounts :many
 SELECT * FROM billing.discounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
@@ -79,6 +86,13 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 SELECT * FROM billing.discount_codes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 FOR UPDATE;
+
+-- name: ShareLockUncappedDiscountCode :one
+SELECT * FROM billing.discount_codes
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND max_redemptions IS NULL
+FOR SHARE;
 
 -- name: GetDiscountCodeByNormalized :one
 SELECT * FROM billing.discount_codes
@@ -247,21 +261,9 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 SELECT * FROM billing.discounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]);
 
--- name: LockDiscountsByIDs :many
-SELECT * FROM billing.discounts
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
-ORDER BY id ASC
-FOR UPDATE;
-
 -- name: ListDiscountCodesByIDs :many
 SELECT * FROM billing.discount_codes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]);
-
--- name: LockDiscountCodesByIDs :many
-SELECT * FROM billing.discount_codes
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
-ORDER BY id ASC
-FOR UPDATE;
 
 -- name: CreateCustomerDiscount :one
 INSERT INTO billing.customer_discounts (

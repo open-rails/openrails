@@ -1312,105 +1312,6 @@ func (q *Queries) LockDiscountCode(ctx context.Context, arg LockDiscountCodePara
 	return i, err
 }
 
-const lockDiscountCodesByIDs = `-- name: LockDiscountCodesByIDs :many
-SELECT merchant_id, id, discount_id, code, code_normalized, customer_id, max_redemptions, max_redemptions_per_customer, expires_at, status, created_at, updated_at FROM billing.discount_codes
-WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
-ORDER BY id ASC
-FOR UPDATE
-`
-
-type LockDiscountCodesByIDsParams struct {
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-func (q *Queries) LockDiscountCodesByIDs(ctx context.Context, arg LockDiscountCodesByIDsParams) ([]BillingDiscountCode, error) {
-	rows, err := q.db.Query(ctx, lockDiscountCodesByIDs, arg.MerchantID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingDiscountCode
-	for rows.Next() {
-		var i BillingDiscountCode
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.DiscountID,
-			&i.Code,
-			&i.CodeNormalized,
-			&i.CustomerID,
-			&i.MaxRedemptions,
-			&i.MaxRedemptionsPerCustomer,
-			&i.ExpiresAt,
-			&i.Status,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const lockDiscountsByIDs = `-- name: LockDiscountsByIDs :many
-SELECT merchant_id, id, name, kind, percent_bps, amount, currency, duration, duration_cycles, applies_to_product_ids, applies_to_price_ids, min_subtotal, min_subtotal_currency, first_time_only, max_redemptions, max_redemptions_per_customer, redeem_by, status, created_at, updated_at, archived_at FROM billing.discounts
-WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
-ORDER BY id ASC
-FOR UPDATE
-`
-
-type LockDiscountsByIDsParams struct {
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-func (q *Queries) LockDiscountsByIDs(ctx context.Context, arg LockDiscountsByIDsParams) ([]BillingDiscount, error) {
-	rows, err := q.db.Query(ctx, lockDiscountsByIDs, arg.MerchantID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingDiscount
-	for rows.Next() {
-		var i BillingDiscount
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.Name,
-			&i.Kind,
-			&i.PercentBps,
-			&i.Amount,
-			&i.Currency,
-			&i.Duration,
-			&i.DurationCycles,
-			&i.AppliesToProductIds,
-			&i.AppliesToPriceIds,
-			&i.MinSubtotal,
-			&i.MinSubtotalCurrency,
-			&i.FirstTimeOnly,
-			&i.MaxRedemptions,
-			&i.MaxRedemptionsPerCustomer,
-			&i.RedeemBy,
-			&i.Status,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.ArchivedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockEligibleActiveCustomerDiscounts = `-- name: LockEligibleActiveCustomerDiscounts :many
 SELECT merchant_id, id, customer_id, discount_id, discount_code_id, status, source, claimed_via, expires_at, checkout_session_id, invoice_id, redeemed_at, revoked_at, created_at, updated_at FROM billing.customer_discounts
 WHERE merchant_id = $1::uuid
@@ -1783,6 +1684,81 @@ func (q *Queries) RevokeCustomerDiscount(ctx context.Context, arg RevokeCustomer
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const shareLockUncappedDiscount = `-- name: ShareLockUncappedDiscount :one
+SELECT merchant_id, id, name, kind, percent_bps, amount, currency, duration, duration_cycles, applies_to_product_ids, applies_to_price_ids, min_subtotal, min_subtotal_currency, first_time_only, max_redemptions, max_redemptions_per_customer, redeem_by, status, created_at, updated_at, archived_at FROM billing.discounts
+WHERE merchant_id = $1::uuid
+  AND id = $2::uuid
+  AND max_redemptions IS NULL
+FOR SHARE
+`
+
+type ShareLockUncappedDiscountParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) ShareLockUncappedDiscount(ctx context.Context, arg ShareLockUncappedDiscountParams) (BillingDiscount, error) {
+	row := q.db.QueryRow(ctx, shareLockUncappedDiscount, arg.MerchantID, arg.ID)
+	var i BillingDiscount
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Name,
+		&i.Kind,
+		&i.PercentBps,
+		&i.Amount,
+		&i.Currency,
+		&i.Duration,
+		&i.DurationCycles,
+		&i.AppliesToProductIds,
+		&i.AppliesToPriceIds,
+		&i.MinSubtotal,
+		&i.MinSubtotalCurrency,
+		&i.FirstTimeOnly,
+		&i.MaxRedemptions,
+		&i.MaxRedemptionsPerCustomer,
+		&i.RedeemBy,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ArchivedAt,
+	)
+	return i, err
+}
+
+const shareLockUncappedDiscountCode = `-- name: ShareLockUncappedDiscountCode :one
+SELECT merchant_id, id, discount_id, code, code_normalized, customer_id, max_redemptions, max_redemptions_per_customer, expires_at, status, created_at, updated_at FROM billing.discount_codes
+WHERE merchant_id = $1::uuid
+  AND id = $2::uuid
+  AND max_redemptions IS NULL
+FOR SHARE
+`
+
+type ShareLockUncappedDiscountCodeParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) ShareLockUncappedDiscountCode(ctx context.Context, arg ShareLockUncappedDiscountCodeParams) (BillingDiscountCode, error) {
+	row := q.db.QueryRow(ctx, shareLockUncappedDiscountCode, arg.MerchantID, arg.ID)
+	var i BillingDiscountCode
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.DiscountID,
+		&i.Code,
+		&i.CodeNormalized,
+		&i.CustomerID,
+		&i.MaxRedemptions,
+		&i.MaxRedemptionsPerCustomer,
+		&i.ExpiresAt,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const updateDiscount = `-- name: UpdateDiscount :one

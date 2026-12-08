@@ -42,7 +42,7 @@ SELECT 1 FROM billing.eventlog_streams WHERE merchant_id=sqlc.arg(merchant_id)::
 WITH gone AS (
     DELETE FROM billing.eventlog_events WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND position IN (
         SELECT position FROM billing.eventlog_events WHERE merchant_id=sqlc.arg(merchant_id)::uuid
-        AND recorded_at<sqlc.arg(cutoff)::timestamptz ORDER BY position LIMIT sqlc.arg(row_limit)::int
+        AND recorded_at<sqlc.arg(cutoff)::timestamptz ORDER BY recorded_at,position LIMIT sqlc.arg(row_limit)::int
     ) RETURNING position,id
 )
 SELECT count(*)::bigint AS removed,coalesce(max(position),0)::bigint AS position,

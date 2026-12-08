@@ -744,10 +744,50 @@ type Applied struct {
 	Snapshot           models.DiscountSnapshot
 }
 
+// lockDiscountForRead acquires FOR SHARE on an uncapped discount (so concurrent
+// checkouts and claims do not block one another while still serializing with
+// UpdateDiscount's FOR UPDATE) and FOR UPDATE when max_redemptions is set.
+func lockDiscountForRead(ctx context.Context, q *gen.Queries, merchantID, discountID uuid.UUID) (gen.BillingDiscount, error) {
+	row, err := q.ShareLockUncappedDiscount(ctx, gen.ShareLockUncappedDiscountParams{
+		MerchantID: merchantID,
+		ID:         discountID,
+	})
+	if db.IsNotFound(err) {
+		return q.LockDiscount(ctx, gen.LockDiscountParams{MerchantID: merchantID, ID: discountID})
+	}
+	return row, err
+}
+
+// lockDiscountCodeForRead acquires FOR SHARE on an uncapped discount code and
+// FOR UPDATE when max_redemptions is set, skipping the initial share-lock probe
+// when the caller's hint already shows a global cap.
+func lockDiscountCodeForRead(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, hint gen.BillingDiscountCode) (gen.BillingDiscountCode, error) {
+	if hint.MaxRedemptions != nil {
+		return q.LockDiscountCode(ctx, gen.LockDiscountCodeParams{MerchantID: merchantID, ID: hint.ID})
+	}
+	return lockDiscountCodeByIDForRead(ctx, q, merchantID, hint.ID)
+}
+
+// lockDiscountCodeByIDForRead acquires FOR SHARE on an uncapped discount code
+// and FOR UPDATE when max_redemptions is set.
+func lockDiscountCodeByIDForRead(ctx context.Context, q *gen.Queries, merchantID, codeID uuid.UUID) (gen.BillingDiscountCode, error) {
+	row, err := q.ShareLockUncappedDiscountCode(ctx, gen.ShareLockUncappedDiscountCodeParams{
+		MerchantID: merchantID,
+		ID:         codeID,
+	})
+	if db.IsNotFound(err) {
+		return q.LockDiscountCode(ctx, gen.LockDiscountCodeParams{MerchantID: merchantID, ID: codeID})
+	}
+	return row, err
+}
+
 // ValidateAndPrice validates a promo code against a customer and set of priced
-// lines. When lock is true, it acquires FOR UPDATE locks in deterministic order
-// (discounts before discount_codes) so concurrent redemption-cap checks serialize
-// cleanly inside the caller's transaction.
+// lines. When lock is true (caller holds LockCustomerForSpend for customerID),
+// locks are acquired in deterministic order (discounts before discount_codes):
+// FOR UPDATE for globally capped rows (max_redemptions IS NOT NULL) and FOR
+// SHARE for uncapped rows so concurrent checkouts do not serialize on uncapped
+// discounts while still serializing with admin updates. Per-customer caps and
+// first_time_only serialize under the caller's customer spend lock.
 func ValidateAndPrice(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, rawCode, currency string, lines []PriceCandidate, now time.Time, lock bool) (*Applied, error) {
 	trimmed := strings.TrimSpace(rawCode)
 	if trimmed == "" {
@@ -770,11 +810,11 @@ func ValidateAndPrice(ctx context.Context, q *gen.Queries, merchantID, customerI
 	var discountRow gen.BillingDiscount
 	if lock {
 		// Deterministic lock ordering: discounts before discount_codes.
-		discountRow, err = q.LockDiscount(ctx, gen.LockDiscountParams{MerchantID: merchantID, ID: codeRow.DiscountID})
+		discountRow, err = lockDiscountForRead(ctx, q, merchantID, codeRow.DiscountID)
 		if err != nil {
 			return nil, err
 		}
-		codeRow, err = q.LockDiscountCode(ctx, gen.LockDiscountCodeParams{MerchantID: merchantID, ID: codeRow.ID})
+		codeRow, err = lockDiscountCodeForRead(ctx, q, merchantID, codeRow)
 		if err != nil {
 			return nil, err
 		}
