@@ -194,7 +194,7 @@ test("console-orphaned-signup-lands-after-mapping", async ({ page }) => {
   await act(page, "settle")
   // Stripe bills it and keeps the card: staff are offered no card change.
   await open(page, "/subscriptions", "owner")
-  await page.locator("tbody tr").first().click()
+  await page.locator('tbody tr[role="link"]').first().click()
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Active")
   await expect(
     page.getByRole("button", { name: "Change subscription" })
