@@ -1,5 +1,9 @@
 import { useNavigate } from "react-router-dom"
-import type { BillingAdminMerchant } from "@openrails/billing-ui/admin"
+import {
+  groupMerchantsByPair,
+  isTestMerchant,
+  type BillingAdminMerchant,
+} from "@openrails/billing-ui/admin"
 
 export interface DeploymentMerchantsPageProps {
   merchants: BillingAdminMerchant[]
@@ -20,6 +24,9 @@ export function DeploymentMerchantsPage({
       </p>
     )
   }
+  const orderedMerchants = groupMerchantsByPair(merchants).flatMap(
+    (group) => group.items
+  )
   return (
     <section
       className="console-section deploy-page"
@@ -35,7 +42,7 @@ export function DeploymentMerchantsPage({
         </div>
       </header>
 
-      {merchants.length === 0 ? (
+      {orderedMerchants.length === 0 ? (
         <article className="telemetry-panel deploy-section">
           <h2>No merchants yet</h2>
           <p className="deploy-section-desc">
@@ -51,34 +58,50 @@ export function DeploymentMerchantsPage({
                 <tr>
                   <th>Merchant</th>
                   <th>Slug</th>
+                  <th>Environment</th>
                   <th>Role</th>
                   <th className="telemetry-num">Action</th>
                 </tr>
               </thead>
               <tbody>
-                {merchants.map((item) => (
-                  <tr key={item.id}>
-                    <td>
-                      <strong>{item.display_name || item.slug}</strong>
-                    </td>
-                    <td>
-                      <code>{item.slug}</code>
-                    </td>
-                    <td>{item.role || "operator"}</td>
-                    <td className="telemetry-num">
-                      <button
-                        type="button"
-                        className="telemetry-btn"
-                        onClick={() => {
-                          onOpenMerchant(item.id)
-                          void navigate("/")
-                        }}
-                      >
-                        Open
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {orderedMerchants.map((item) => {
+                  const testMode = isTestMerchant(item)
+                  return (
+                    <tr key={item.id}>
+                      <td>
+                        <strong>{item.display_name || item.slug}</strong>
+                      </td>
+                      <td>
+                        <code>{item.slug}</code>
+                      </td>
+                      <td>
+                        <span
+                          data-environment={testMode ? "test" : "live"}
+                          className={
+                            testMode
+                              ? "deploy-badge deploy-badge-test"
+                              : "deploy-badge deploy-badge-live"
+                          }
+                        >
+                          {testMode ? "Test" : "Live"}
+                        </span>
+                      </td>
+                      <td>{item.role || "operator"}</td>
+                      <td className="telemetry-num">
+                        <button
+                          type="button"
+                          className="telemetry-btn"
+                          onClick={() => {
+                            onOpenMerchant(item.id)
+                            void navigate("/")
+                          }}
+                        >
+                          Open
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

@@ -35,6 +35,7 @@ import { StandaloneNavBar } from "./components/standalone-nav-bar"
 import { Toaster } from "./components/ui/sonner"
 import { RouteError } from "./components/route-error"
 import { hasAnyArea } from "./lib/capabilities"
+import { evictMerchantQueries } from "./lib/environment"
 import { createAdminQueryClient } from "./lib/query-client"
 import { errorText } from "./lib/error-text"
 import type { BillingAdminMerchant, BillingAdminProps } from "./types"
@@ -154,6 +155,13 @@ function ProviderInstance(
       activeMerchant,
     ]
   )
+  // Evict stale queries for the previous merchant when switching books (e.g. live <-> test).
+  const previousQueryRoot = useRef<readonly string[] | null>(null)
+  useEffect(() => {
+    const currentRoot = services.queryRoot()
+    evictMerchantQueries(queryClient, previousQueryRoot.current, currentRoot)
+    previousQueryRoot.current = currentRoot
+  }, [queryClient, services])
   // The host's read of the caller's access at this merchant is the first:
   // seeded before any page asks (as hydration does), it is not read again.
   const { access } = props

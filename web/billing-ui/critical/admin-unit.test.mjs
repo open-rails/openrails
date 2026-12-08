@@ -34,6 +34,9 @@ let billingNav
 let settingsTab
 let AdminConsole
 let AdminShell
+let EnvironmentToggle
+let envMod
+let StandaloneNavBar
 let solanaPspCapabilityHint
 let SOLANA_ONE_TIME_ONLY_HINT
 let WARM_ADMIN_ROUTES
@@ -114,7 +117,13 @@ before(async () => {
   ;({ billingNav } = await ssr.ssrLoadModule("/src/admin/navigation.tsx"))
   ;({ settingsTab } = await ssr.ssrLoadModule("/src/admin/lib/capabilities.ts"))
   ;({ AdminConsole } = await ssr.ssrLoadModule("/src/admin/console.tsx"))
-  ;({ AdminShell } = await ssr.ssrLoadModule("/src/admin/shell/admin-shell.tsx"))
+  ;({ AdminShell, EnvironmentToggle } = await ssr.ssrLoadModule(
+    "/src/admin/shell/admin-shell.tsx"
+  ))
+  envMod = await ssr.ssrLoadModule("/src/admin/lib/environment.ts")
+  ;({ StandaloneNavBar } = await ssr.ssrLoadModule(
+    "/src/admin/components/standalone-nav-bar.tsx"
+  ))
   ;({ solanaPspCapabilityHint, SOLANA_ONE_TIME_ONLY_HINT } =
     await ssr.ssrLoadModule("/src/admin/lib/psp-words.ts"))
   ;({ WARM_ADMIN_ROUTES, matchAdminRoute, toAdminRelativePath } =
@@ -248,10 +257,10 @@ function renderWithServices(
     search = "",
     access = {},
     params = {},
+    merchant = { id: "m_1", slug: "acme", display_name: "Acme" },
     seed,
   } = {}
 ) {
-  const merchant = { id: "m_1", slug: "acme", display_name: "Acme" }
   const services = createAdminServices({
     namespace: "unit-test",
     isCurrent: () => true,
@@ -5284,6 +5293,310 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         key in billingAdminMessages,
         `expected message key ${JSON.stringify(key)} in messages.ts`
       )
+    }
+  })
+})
+
+describe("live and test merchant environment switching and visual indicators", () => {
+  const liveMerchant = {
+    id: "m_live_1",
+    slug: "acme",
+    display_name: "Acme",
+    role: "owner",
+    environment: "live",
+    paired_merchant_id: "m_test_1",
+  }
+  const testMerchant = {
+    id: "m_test_1",
+    slug: "acme",
+    display_name: "Acme",
+    role: "owner",
+    environment: "test",
+    paired_merchant_id: "m_live_1",
+  }
+  const soloLiveMerchant = {
+    id: "m_solo_1",
+    slug: "solo",
+    display_name: "Solo",
+    role: "support",
+    environment: "live",
+    paired_merchant_id: null,
+  }
+  const soloTestMerchant = {
+    id: "m_solo_test",
+    slug: "sandbox-only",
+    display_name: "Sandbox Only",
+    role: "support",
+    environment: "test",
+    paired_merchant_id: "m_inaccessible_live",
+  }
+
+  it("renders a working Live/Test toggle for paired merchants and switches to paired_merchant_id", () => {
+    assert.deepEqual(
+      envMod.findPairedMerchant(liveMerchant, [liveMerchant, testMerchant]),
+      testMerchant
+    )
+    assert.deepEqual(
+      envMod.findPairedMerchant(testMerchant, [liveMerchant, testMerchant]),
+      liveMerchant
+    )
+    assert.equal(
+      envMod.findPairedMerchant(soloLiveMerchant, [soloLiveMerchant]),
+      undefined
+    )
+    assert.equal(
+      envMod.findPairedMerchant(soloTestMerchant, [soloTestMerchant]),
+      undefined,
+      "unaccessible paired_merchant_id must not produce a broken toggle target"
+    )
+
+    // Group non-adjacent paired live/test books cleanly (live first, test second).
+    const grouped = envMod.groupMerchantsByPair([
+      testMerchant,
+      soloLiveMerchant,
+      liveMerchant,
+    ])
+    assert.equal(grouped.length, 2)
+    assert.equal(grouped[0].slug, "acme")
+    assert.deepEqual(
+      grouped[0].items.map((m) => [m.id, m.environment]),
+      [
+        ["m_live_1", "live"],
+        ["m_test_1", "test"],
+      ]
+    )
+    assert.equal(grouped[1].slug, "solo")
+    assert.deepEqual(
+      grouped[1].items.map((m) => [m.id, m.environment]),
+      [["m_solo_1", "live"]]
+    )
+
+    // Verify EnvironmentToggle invokes onMerchantChange with the paired twin in both directions.
+    const captureToggle = (props) => {
+      let tree
+      function Capture() {
+        tree = EnvironmentToggle(props)
+        return tree
+      }
+      renderToStaticMarkup(React.createElement(Capture))
+      return tree
+    }
+    const switched = []
+    const liveToggleTree = captureToggle({
+      merchant: liveMerchant,
+      pairedMerchant: testMerchant,
+      onMerchantChange: (next) => switched.push(next),
+    })
+    const [liveBtnFromLive, testBtnFromLive] = liveToggleTree.props.children
+    assert.equal(liveBtnFromLive.props["aria-pressed"], true)
+    assert.equal(testBtnFromLive.props["aria-pressed"], false)
+    liveBtnFromLive.props.onClick()
+    assert.equal(switched.length, 0, "clicking active Live option is a no-op")
+    testBtnFromLive.props.onClick()
+    assert.deepEqual(switched, [testMerchant])
+
+    const testToggleTree = captureToggle({
+      merchant: testMerchant,
+      pairedMerchant: liveMerchant,
+      onMerchantChange: (next) => switched.push(next),
+    })
+    const [liveBtnFromTest, testBtnFromTest] = testToggleTree.props.children
+    assert.equal(liveBtnFromTest.props["aria-pressed"], false)
+    assert.equal(testBtnFromTest.props["aria-pressed"], true)
+    testBtnFromTest.props.onClick()
+    assert.equal(switched.length, 1, "clicking active Test option is a no-op")
+    liveBtnFromTest.props.onClick()
+    assert.deepEqual(switched, [testMerchant, liveMerchant])
+  })
+
+  it("shows Test mode banner and badge in test mode, hides them in live mode, and omits toggle for unpaired merchants", async () => {
+    const sections = [
+      { label: "Billing", items: [{ title: "Overview", href: "/admin/billing" }] },
+    ]
+    const nav = { pathname: "/admin/billing", search: "", navigate: () => {} }
+
+    const liveHtml = renderToStaticMarkup(
+      React.createElement(
+        AdminShell,
+        {
+          navigation: nav,
+          merchant: liveMerchant,
+          merchants: [liveMerchant, testMerchant],
+          onMerchantChange: () => {},
+          sections,
+        },
+        React.createElement("div", null, "Live body")
+      )
+    )
+    assert.ok(liveHtml.includes('data-environment="live"'))
+    assert.ok(liveHtml.includes("data-environment-toggle"))
+    assert.ok(liveHtml.includes('data-environment-option="live"'))
+    assert.ok(liveHtml.includes('data-environment-option="test"'))
+    assert.equal(
+      liveHtml.includes("data-test-mode-banner"),
+      false,
+      "Live mode must not show the Test mode banner"
+    )
+
+    const testHtml = renderToStaticMarkup(
+      React.createElement(
+        AdminShell,
+        {
+          navigation: nav,
+          merchant: testMerchant,
+          merchants: [liveMerchant, testMerchant],
+          onMerchantChange: () => {},
+          sections,
+        },
+        React.createElement("div", null, "Test body")
+      )
+    )
+    assert.ok(testHtml.includes('data-environment="test"'))
+    assert.ok(testHtml.includes("data-environment-toggle"))
+    assert.ok(testHtml.includes("data-test-mode-banner"))
+    assert.ok(testHtml.includes("data-test-mode-badge"))
+    assert.ok(testHtml.includes("Test mode"))
+    assert.ok(
+      testHtml.includes(
+        "Viewing test data. No real money moves in this environment."
+      )
+    )
+    assert.ok(testHtml.includes("Switch to live"))
+    assert.ok(testHtml.includes("bg-amber-500"))
+
+    // Single unpaired live merchant must not render a broken toggle or test banner.
+    const soloLiveHtml = renderToStaticMarkup(
+      React.createElement(
+        AdminShell,
+        {
+          navigation: nav,
+          merchant: soloLiveMerchant,
+          merchants: [soloLiveMerchant],
+          onMerchantChange: () => {},
+          sections,
+        },
+        React.createElement("div", null, "Solo live body")
+      )
+    )
+    assert.equal(soloLiveHtml.includes("data-environment-toggle"), false)
+    assert.equal(soloLiveHtml.includes("data-test-mode-banner"), false)
+
+    // Unpaired test merchant renders Test mode banner + badge without a broken toggle or Switch to live button.
+    const soloTestHtml = renderToStaticMarkup(
+      React.createElement(
+        AdminShell,
+        {
+          navigation: nav,
+          merchant: soloTestMerchant,
+          merchants: [soloTestMerchant],
+          onMerchantChange: () => {},
+          sections,
+        },
+        React.createElement("div", null, "Solo test body")
+      )
+    )
+    assert.equal(soloTestHtml.includes("data-environment-toggle"), false)
+    assert.equal(soloTestHtml.includes("data-switch-to-live"), false)
+    assert.ok(soloTestHtml.includes("data-test-mode-banner"))
+    assert.ok(soloTestHtml.includes("data-test-mode-header-badge"))
+    assert.ok(soloTestHtml.includes("Test mode"))
+
+    // StandaloneNavBar also surfaces the Test mode banner for drop-in BillingAdmin hosts.
+    const standaloneTestHtml = renderWithServices(
+      React.createElement(StandaloneNavBar),
+      {
+        pathname: "/admin/billing",
+        access: { scope_id: "m_test_1", metrics: true },
+        merchant: testMerchant,
+      }
+    )
+    assert.ok(standaloneTestHtml.includes("data-test-mode-banner"))
+    assert.ok(standaloneTestHtml.includes("Test mode"))
+
+    const { billingAdminMessages } = await ssr.ssrLoadModule(
+      "/src/admin/messages.ts"
+    )
+    for (const key of [
+      "Environment",
+      "Live",
+      "Test",
+      "Test mode",
+      "Viewing test data. No real money moves in this environment.",
+      "Switch to live",
+    ]) {
+      assert.ok(
+        key in billingAdminMessages,
+        `expected message key ${JSON.stringify(key)} in messages.ts`
+      )
+    }
+  })
+
+  it("evicts stale React Query cache for the previous merchant and separates paired same-slug books", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: 60_000, retry: false } },
+    })
+    try {
+      const liveServices = createAdminServices({
+        namespace: "ns-1",
+        baseUrl: "https://example.test/v1",
+        auth: stubAuth,
+        merchant: liveMerchant,
+      })
+      const testServices = createAdminServices({
+        namespace: "ns-1",
+        baseUrl: "https://example.test/v1",
+        auth: stubAuth,
+        merchant: testMerchant,
+      })
+
+      assert.equal(liveServices.selectedMerchant(), "m_live_1")
+      assert.equal(testServices.selectedMerchant(), "m_test_1")
+      assert.notEqual(
+        liveServices.selectedMerchant(),
+        testServices.selectedMerchant(),
+        "paired live and test books sharing the same slug must have distinct selectedMerchant identifiers"
+      )
+
+      const liveRoot = liveServices.queryRoot()
+      const testRoot = testServices.queryRoot()
+      const liveCustomerKey = [...liveRoot, "customers", "cus_1"]
+      const testCustomerKey = [...testRoot, "customers", "cus_1"]
+      const hostKey = ["host", "profile"]
+
+      queryClient.setQueryData(liveCustomerKey, { id: "cus_1", env: "live" })
+      queryClient.setQueryData(testCustomerKey, { id: "cus_1", env: "test" })
+      queryClient.setQueryData(hostKey, { ok: true })
+
+      assert.equal(
+        envMod.evictMerchantQueries(queryClient, liveRoot, liveRoot),
+        false
+      )
+      assert.deepEqual(queryClient.getQueryData(liveCustomerKey), {
+        id: "cus_1",
+        env: "live",
+      })
+
+      assert.equal(
+        envMod.evictMerchantQueries(queryClient, liveRoot, testRoot),
+        true
+      )
+      assert.equal(
+        queryClient.getQueryData(liveCustomerKey),
+        undefined,
+        "stale live merchant cache must be evicted when switching to test mode"
+      )
+      assert.deepEqual(
+        queryClient.getQueryData(testCustomerKey),
+        { id: "cus_1", env: "test" },
+        "target test merchant cache must stay intact"
+      )
+      assert.deepEqual(
+        queryClient.getQueryData(hostKey),
+        { ok: true },
+        "unrelated host queries must stay untouched"
+      )
+    } finally {
+      queryClient.clear()
     }
   })
 })

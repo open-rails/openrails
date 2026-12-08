@@ -17,6 +17,8 @@ const { renderToStaticMarkup: renderBillingAdminMarkup } =
 
 let ssr
 let AdminShell
+let EnvironmentToggle
+let selectDefaultMerchant
 let scopeMod
 let clientMod
 let DeploymentSettingsPage
@@ -127,7 +129,9 @@ before(async () => {
     server: { middlewareMode: true },
     appType: "custom",
   })
-  ;({ AdminShell } = await import("../../billing-ui/dist/admin.js"))
+  ;({ AdminShell, EnvironmentToggle, selectDefaultMerchant } = await import(
+    "../../billing-ui/dist/admin.js"
+  ))
   scopeMod = await ssr.ssrLoadModule("/src/lib/scope.ts")
   clientMod = await ssr.ssrLoadModule("/src/lib/deployment-config.ts")
   ;({
@@ -1048,5 +1052,175 @@ describe("deployment settings UI and API contract", () => {
     assert.ok(
       removeLastHtml.includes("disarms recurring Solana subscription renewals")
     )
+  })
+})
+
+describe("console live and test environment switching", () => {
+  const liveMerchant = {
+    id: "m_acme_live",
+    slug: "acme",
+    display_name: "Acme",
+    role: "owner",
+    environment: "live",
+    paired_merchant_id: "m_acme_test",
+  }
+  const testMerchant = {
+    id: "m_acme_test",
+    slug: "acme",
+    display_name: "Acme",
+    role: "owner",
+    environment: "test",
+    paired_merchant_id: "m_acme_live",
+  }
+  const soloMerchant = {
+    id: "m_solo",
+    slug: "solo",
+    display_name: "Solo",
+    role: "owner",
+    environment: "live",
+    paired_merchant_id: null,
+  }
+
+  it("renders Live/Test toggle for paired merchants, Test mode banner in test mode, and omits toggle for unpaired merchants", () => {
+    const sections = [
+      { label: "Billing", items: [{ title: "Overview", href: "/admin/billing" }] },
+    ]
+    const nav = {
+      pathname: "/admin/billing/customers",
+      search: "?status=active",
+      navigate: () => {},
+    }
+
+    const liveHtml = renderBillingAdminMarkup(
+      BillingAdminReact.createElement(
+        AdminShell,
+        {
+          navigation: nav,
+          merchant: liveMerchant,
+          merchants: [liveMerchant, testMerchant],
+          onMerchantChange: () => {},
+          sections,
+        },
+        BillingAdminReact.createElement("div", null, "Live customers")
+      )
+    )
+    assert.ok(liveHtml.includes('data-environment="live"'))
+    assert.ok(liveHtml.includes("data-environment-toggle"))
+    assert.equal(liveHtml.includes("data-test-mode-banner"), false)
+
+    const testHtml = renderBillingAdminMarkup(
+      BillingAdminReact.createElement(
+        AdminShell,
+        {
+          navigation: nav,
+          merchant: testMerchant,
+          merchants: [liveMerchant, testMerchant],
+          onMerchantChange: () => {},
+          sections,
+        },
+        BillingAdminReact.createElement("div", null, "Test customers")
+      )
+    )
+    assert.ok(testHtml.includes('data-environment="test"'))
+    assert.ok(testHtml.includes("data-environment-toggle"))
+    assert.ok(testHtml.includes("data-test-mode-banner"))
+    assert.ok(testHtml.includes("Test mode"))
+    assert.ok(testHtml.includes("Switch to live"))
+
+    const unpairedHtml = renderBillingAdminMarkup(
+      BillingAdminReact.createElement(
+        AdminShell,
+        {
+          navigation: nav,
+          merchant: soloMerchant,
+          merchants: [soloMerchant],
+          onMerchantChange: () => {},
+          sections,
+        },
+        BillingAdminReact.createElement("div", null, "Solo customers")
+      )
+    )
+    assert.equal(unpairedHtml.includes("data-environment-toggle"), false)
+    assert.equal(unpairedHtml.includes("data-test-mode-banner"), false)
+
+    const captureToggle = (props) => {
+      let tree
+      function Capture() {
+        tree = EnvironmentToggle(props)
+        return tree
+      }
+      renderBillingAdminMarkup(BillingAdminReact.createElement(Capture))
+      return tree
+    }
+    const transitions = []
+    const toggleFromLive = captureToggle({
+      merchant: liveMerchant,
+      pairedMerchant: testMerchant,
+      onMerchantChange: (next) => transitions.push(next.id),
+    })
+    toggleFromLive.props.children[1].props.onClick()
+    const toggleFromTest = captureToggle({
+      merchant: testMerchant,
+      pairedMerchant: liveMerchant,
+      onMerchantChange: (next) => transitions.push(next.id),
+    })
+    toggleFromTest.props.children[0].props.onClick()
+    assert.deepEqual(transitions, ["m_acme_test", "m_acme_live"])
+  })
+
+  it("preserves merchant route paths across Live/Test switches and defaults initial selection to Live", () => {
+    assert.equal(scopeMod.merchantSwitchRedirect("/billing"), null)
+    assert.equal(scopeMod.merchantSwitchRedirect("/billing/customers"), null)
+    assert.equal(
+      scopeMod.merchantSwitchRedirect("/billing/payments/health"),
+      null
+    )
+    assert.equal(scopeMod.merchantSwitchRedirect("/billing/settings/psps"), null)
+    assert.equal(scopeMod.merchantSwitchRedirect("/access/keys"), null)
+    assert.equal(
+      scopeMod.merchantSwitchRedirect("/deployment/merchants"),
+      "/"
+    )
+    assert.equal(
+      scopeMod.merchantSwitchRedirect("/deployment/settings"),
+      "/"
+    )
+
+    assert.equal(
+      selectDefaultMerchant([testMerchant, liveMerchant], "")?.id,
+      "m_acme_live",
+      "initial selection must prefer Live over Test when no merchant is saved"
+    )
+    assert.equal(
+      selectDefaultMerchant([testMerchant, liveMerchant], "m_acme_test")?.id,
+      "m_acme_test",
+      "explicit saved Test merchant ID must be preserved"
+    )
+  })
+
+  it("surfaces Live and Test environment badges cleanly on DeploymentMerchantsPage and groups pairs together", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(DeploymentMerchantsPage, {
+          merchants: [testMerchant, soloMerchant, liveMerchant],
+          root: true,
+          onOpenMerchant: () => {},
+        })
+      )
+    )
+    assert.ok(html.includes("<th>Environment</th>"))
+    assert.ok(
+      html.includes('data-environment="live" class="deploy-badge deploy-badge-live">Live</span>')
+    )
+    assert.ok(
+      html.includes('data-environment="test" class="deploy-badge deploy-badge-test">Test</span>')
+    )
+    // Paired live and test rows for acme stay grouped together (Live before Test) ahead of solo.
+    const liveIdx = html.indexOf("deploy-badge-live")
+    const testIdx = html.indexOf("deploy-badge-test")
+    const soloIdx = html.indexOf("Solo")
+    assert.ok(liveIdx > 0 && testIdx > liveIdx && soloIdx > testIdx)
   })
 })

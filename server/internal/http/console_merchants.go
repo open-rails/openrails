@@ -96,7 +96,13 @@ func (s *Server) consoleMerchants(w http.ResponseWriter, r *http.Request) {
 				consoleRefuse(w, r, err)
 				return
 			}
-			out.Data = append(out.Data, adminconsole.Merchant{ID: id.String(), Slug: merchant.Slug, DisplayName: s.merchants.DisplayName(r.Context(), id)})
+			out.Data = append(out.Data, adminconsole.Merchant{
+				ID:               id.String(),
+				Slug:             merchant.Slug,
+				Environment:      merchant.Environment,
+				PairedMerchantID: optionalMerchantID(merchant.PairedMerchantID),
+				DisplayName:      s.merchants.DisplayName(r.Context(), id),
+			})
 		}
 		if page.Next != "" {
 			out.Next = &page.Next
@@ -123,7 +129,13 @@ func (s *Server) consoleMerchants(w http.ResponseWriter, r *http.Request) {
 				consoleRefuse(w, r, err)
 				return
 			}
-			out.Data = append(out.Data, adminconsole.Merchant{ID: merchant.ID.String(), Slug: merchant.Slug, DisplayName: s.merchants.DisplayName(r.Context(), merchant.ID)})
+			out.Data = append(out.Data, adminconsole.Merchant{
+				ID:               merchant.ID.String(),
+				Slug:             merchant.Slug,
+				Environment:      merchant.Environment,
+				PairedMerchantID: optionalMerchantID(merchant.PairedMerchantID),
+				DisplayName:      s.merchants.DisplayName(r.Context(), merchant.ID),
+			})
 		}
 	} else {
 		who := verified.Identity()
@@ -148,7 +160,14 @@ func (s *Server) consoleMerchants(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if allowed {
-				out.Data = append(out.Data, adminconsole.Merchant{ID: merchant.ID.String(), Slug: merchant.Slug, DisplayName: merchant.DisplayName, Role: merchant.Role})
+				out.Data = append(out.Data, adminconsole.Merchant{
+					ID:               merchant.ID.String(),
+					Slug:             merchant.Slug,
+					Environment:      merchant.Environment,
+					PairedMerchantID: optionalMerchantID(merchant.PairedMerchantID),
+					DisplayName:      merchant.DisplayName,
+					Role:             merchant.Role,
+				})
 			}
 		}
 	}
@@ -330,8 +349,22 @@ func (s *Server) consoleCreateMerchant(w http.ResponseWriter, r *http.Request) {
 	s.Log.InfoContext(r.Context(), "console: merchant created", "merchant_id", res.MerchantID.String(), "subject", who.Subject)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(adminconsole.Merchant{ID: res.MerchantID.String(), Slug: billing.NormalizeMerchantSlug(req.Name),
-		DisplayName: s.merchants.DisplayName(r.Context(), res.MerchantID), Role: "owner"})
+	_ = json.NewEncoder(w).Encode(adminconsole.Merchant{
+		ID:               res.MerchantID.String(),
+		Slug:             billing.NormalizeMerchantSlug(req.Name),
+		Environment:      res.Environment,
+		PairedMerchantID: optionalMerchantID(res.PairedMerchantID),
+		DisplayName:      s.merchants.DisplayName(r.Context(), res.MerchantID),
+		Role:             "owner",
+	})
+}
+
+func optionalMerchantID(id *billing.MerchantID) *string {
+	if id == nil {
+		return nil
+	}
+	s := id.String()
+	return &s
 }
 
 func consoleError(w http.ResponseWriter, refusal *api.APIError) {
