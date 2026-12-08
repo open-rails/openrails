@@ -63,11 +63,29 @@ func CreateNotificationIfAbsent(ctx context.Context, database *db.DB, notificati
 	})
 }
 
+// EndReasonForAccessRevoke maps an access window's revoke reason to its
+// subscription_ended reason. Payment reversals keep their own reason so they
+// do not send an access-ended email by default; everything else is
+// access_ended.
+func EndReasonForAccessRevoke(reason models.AccessRevokeReason) SubscriptionEndReason {
+	switch reason {
+	case models.AccessRevokeRefund:
+		return SubscriptionEndReasonRefund
+	case models.AccessRevokeChargeback, models.AccessRevokeFraud:
+		return SubscriptionEndReasonChargeback
+	default:
+		return SubscriptionEndReasonAccessEnded
+	}
+}
+
 // RecordAccessEnded records the customer's access-ended notice once per product and close,
 // and emits subscription.ended for the named subscription when it is canceled.
-func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID, product billing.ProductID, subscription billing.SubscriptionID, closedAt, now time.Time, source string) error {
+func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID, product billing.ProductID, subscription billing.SubscriptionID, closedAt, now time.Time, source string, reason SubscriptionEndReason) error {
 	if closedAt.Before(now.Add(-AccessEndedLookback)) {
 		return nil
+	}
+	if reason == "" {
+		reason = SubscriptionEndReasonAccessEnded
 	}
 	return database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
@@ -92,7 +110,7 @@ func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID,
 				EventType:  models.NotificationSubscriptionEnded,
 				CreatedAt:  now,
 				Data: models.NotificationData{
-					Reason:         string(SubscriptionEndReasonAccessEnded),
+					Reason:         string(reason),
 					EndedAt:        &closedAt,
 					AccessEnded:    true,
 					ProductID:      product,

@@ -11,7 +11,10 @@ const (
 	// SubscriptionEndReasonExpired: payments failed. Dunning spent its schedule,
 	// the wait for a new card ran out, or the provider stopped after failed
 	// rebills.
-	SubscriptionEndReasonExpired    SubscriptionEndReason = "expired"
+	SubscriptionEndReasonExpired SubscriptionEndReason = "expired"
+	// SubscriptionEndReasonRefund: a refund revoked access; the customer
+	// receives the refund receipt instead of an ending email by default.
+	SubscriptionEndReasonRefund     SubscriptionEndReason = "refund"
 	SubscriptionEndReasonChargeback SubscriptionEndReason = "chargeback"
 	// SubscriptionEndReasonAdmin: the merchant's staff canceled it in OpenRails.
 	SubscriptionEndReasonAdmin SubscriptionEndReason = "admin"

@@ -495,10 +495,15 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		// Staff revokes tell in their transaction unless future-dated or stale;
 		// the pass delivers lapses, payment reversals and deferred revokes.
 		// Subscription transitions tell themselves, so only those can be missed.
+		var revokeReason models.AccessRevokeReason
+		if c.RevokeReason != nil {
+			revokeReason = models.AccessRevokeReason(*c.RevokeReason)
+		}
+		endReason := subscriptions.EndReasonForAccessRevoke(revokeReason)
 		grantOrPurchase := c.SourceType == string(models.AccessSourceGrant) || c.SourceType == string(models.AccessSourcePurchase)
-		paymentRevoke := c.RevokeReason != nil && (*c.RevokeReason == string(models.AccessRevokeRefund) || *c.RevokeReason == string(models.AccessRevokeChargeback) || *c.RevokeReason == string(models.AccessRevokeFraud))
+		paymentRevoke := revokeReason == models.AccessRevokeRefund || revokeReason == models.AccessRevokeChargeback || revokeReason == models.AccessRevokeFraud
 		if grantOrPurchase || paymentRevoke {
-			if err := subscriptions.RecordAccessEnded(merchant.WithID(ctx, scope.Merchant), p.e.DB, cust, product, subscriptionID, closedAt, now, "converge_notify"); err != nil {
+			if err := subscriptions.RecordAccessEnded(merchant.WithID(ctx, scope.Merchant), p.e.DB, cust, product, subscriptionID, closedAt, now, "converge_notify", endReason); err != nil {
 				return nil, fmt.Errorf("notify: record access ended: %w", err)
 			}
 			continue
@@ -516,7 +521,7 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			},
 			Repair: func(ctx context.Context) error {
 				ctx = merchant.WithID(ctx, scope.Merchant)
-				return subscriptions.RecordAccessEnded(ctx, p.e.DB, cust, product, subscriptionID, closedAt, now, "converge_notify")
+				return subscriptions.RecordAccessEnded(ctx, p.e.DB, cust, product, subscriptionID, closedAt, now, "converge_notify", endReason)
 			},
 		})
 	}
