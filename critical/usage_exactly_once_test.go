@@ -364,4 +364,80 @@ func TestUsageRefusedItems(t *testing.T) {
 		require.NotZero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_history WHERE ingest_window = 0 AND merchant_id = {m}"), "the window is rolled up")
 		counted("from the rollups")
 	})
+
+	t.Run("OR-J24-S247/dedup-holds-past-raw-7d-retention-up-to-35d-for-both-accepted-and-refused-events", func(t *testing.T) {
+		w := newWorld(t)
+		walletMeter(t, w.alpha, 100)
+		customer, _ := fundedCustomer(t, w)
+
+		// Ingest one accepted event and one refused event (oversized properties,
+		// kept refused with invalid_param), dated 33 days ago (inside the 35d
+		// ingest window, well past 7d raw usage_events retention and past 30d).
+		day33 := w.clock.Now().Add(-33 * 24 * time.Hour)
+		okEvent := walletInput(customer, "dedup-33d-ok", 2)
+		okEvent.Timestamp = day33
+		refusedEvent := walletInput(customer, "dedup-33d-refused", 3)
+		refusedEvent.Timestamp = day33
+		refusedEvent.Properties["note"] = strings.Repeat("a", billing.MaxUsagePropertiesBytes)
+
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{
+			SessionID: newStream(),
+			Events:    []billing.UsageEvent{okEvent, refusedEvent},
+		})
+		require.Len(t, out.Refused, 1)
+		require.Equal(t, billing.CodeInvalidParam, out.Refused[0].Error.Code)
+
+		// Roll up the accepted event, then age both raw and index rows 33 days
+		// and materialize TTL so usage_events drops its 7d raw partition while
+		// usage_events_by_id keeps its 40d dedup index intact.
+		ageUsage(t, w, "1", 10*time.Minute)
+		rollUp(t, w)
+		storeExec(t, w, `INSERT INTO {db}.usage_events_by_id (merchant_id, event_id, customer_id, ingested_at, outcome, refusal)
+SELECT merchant_id, event_id, customer_id, ingested_at - toIntervalDay(33), outcome, refusal
+FROM {db}.usage_events_by_id WHERE merchant_id = {m}`)
+		storeExec(t, w, "ALTER TABLE {db}.usage_events_by_id DELETE WHERE merchant_id = {m} AND ingested_at >= now64(6) - toIntervalDay(1) SETTINGS mutations_sync = 2")
+		storeExec(t, w, "ALTER TABLE {db}.usage_events DELETE WHERE merchant_id = {m} SETTINGS mutations_sync = 2")
+		storeExec(t, w, "ALTER TABLE {db}.usage_events MATERIALIZE TTL SETTINGS mutations_sync = 2")
+		storeExec(t, w, "ALTER TABLE {db}.usage_events_by_id MATERIALIZE TTL SETTINGS mutations_sync = 2")
+		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m} AND id IN ('dedup-33d-ok', 'dedup-33d-refused')"),
+			"raw usage_events copies expired past 7d TTL")
+		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events_by_id WHERE merchant_id = {m}"),
+			"usage_events_by_id keeps both 33-day-old identities under its 40d TTL")
+
+		// Replay both via CreateBackfill (valid payloads now, within the 35d
+		// ingest window): StoredSince finds both in usage_events_by_id so the
+		// accepted copy is not re-inserted or double-billed and the refused copy
+		// still answers its original invalid_param refusal.
+		retryRefused := walletInput(customer, "dedup-33d-refused", 3)
+		retryRefused.Timestamp = day33
+		bf, err := w.alpha.Usage().CreateBackfill(t.Context(), billing.CreateUsageBackfillParams{
+			Reason: "replay 33d events after raw ttl expiry",
+			Events: []billing.UsageEvent{okEvent, retryRefused},
+		}, openrails.WithIdempotencyKey("dedup-33d-bf"))
+		require.NoError(t, err)
+		require.Equal(t, billing.UsageBackfillCompleted, bf.Status)
+		require.Equal(t, 1, bf.AcceptedCount)
+		require.Equal(t, 1, bf.RefusedCount)
+		require.Len(t, bf.Refused, 1)
+		require.Equal(t, "dedup-33d-refused", bf.Refused[0].ID)
+		require.Equal(t, billing.CodeInvalidParam, bf.Refused[0].Error.Code)
+		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m} AND id IN ('dedup-33d-ok', 'dedup-33d-refused')"),
+			"backfill did not re-insert deduplicated 33d events into usage_events")
+
+		// Even if a duplicate copy of the 33-day-old event reaches usage_events
+		// directly (e.g. a first-send gate sync), rollup anti-join against the
+		// 40d usage_events_by_id table keeps it counted exactly once.
+		settleUsage(t, w.alpha, newStream(), okEvent)
+		// Age only the newly inserted raw copy by 10m so rollUp processes its
+		// window while preserving the 33-day-old entry in usage_events_by_id.
+		recent := storeRows(t, w, "SELECT toString(min(ingested_at)) FROM {db}.usage_events WHERE merchant_id = {m} AND id = 'dedup-33d-ok'")
+		require.Len(t, recent, 1)
+		recentSel := "merchant_id = {m} AND id = 'dedup-33d-ok' AND ingested_at >= toDateTime64('" + recent[0][0] + "', 6, 'UTC')"
+		storeExec(t, w, "INSERT INTO {db}.usage_events SELECT * REPLACE (ingested_at - toIntervalMinute(10) AS ingested_at) FROM (SELECT * FROM {db}.usage_events WHERE "+recentSel+")")
+		storeExec(t, w, "ALTER TABLE {db}.usage_events DELETE WHERE "+recentSel+" SETTINGS mutations_sync = 2")
+		rollUp(t, w)
+		require.Equal(t, billedUsage{Requests: 1, Quantity: qty("2"), PeriodQuantity: qty("2")}, readUsage(t, w, w.alpha.MerchantID()),
+			"33-day-old event still counts exactly once after rollup")
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
+	})
 }

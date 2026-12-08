@@ -134,11 +134,19 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 // customer it names: intake answers such an event as stored. Lookups resolve
 // (event_id, customer_id) pairs first by primary key in usage_events_by_id,
 // skipping usage_events completely on misses and reading only matched
-// (customer_id, event_id) tuples by primary key on hits. since, the earliest
-// such a copy could have been, keeps both reads to recent partitions. The ids
-// are asked for storedChunk at a time, so no query outgrows ClickHouse's
-// max_query_size.
+// (customer_id, event_id) tuples by primary key on hits. When a matched
+// event's raw copy in usage_events has already expired past EventsKeptDays
+// while usage_events_by_id still holds it (up to EventDedupKeptDays), the
+// index entry itself supplies its earliest customer_id, ingested_at, outcome,
+// and refusal code (leaving Currency empty and Charges nil). since, the
+// earliest such a copy could have been, keeps both reads to recent partitions.
+// The ids are asked for storedChunk at a time, so no query outgrows
+// ClickHouse's max_query_size.
 func (s *Store) StoredSince(ctx context.Context, since time.Time, ids []uuid.UUID) (map[uuid.UUID]UsageEvent, error) {
+	return s.storedSince(ctx, since, ids, true)
+}
+
+func (s *Store) storedSince(ctx context.Context, since time.Time, ids []uuid.UUID, includeExpiredIndex bool) (map[uuid.UUID]UsageEvent, error) {
 	out := map[uuid.UUID]UsageEvent{}
 	mid, err := s.merchant(ctx)
 	if err != nil || len(ids) == 0 {
@@ -150,21 +158,39 @@ func (s *Store) StoredSince(ctx context.Context, since time.Time, ids []uuid.UUI
 		for _, id := range chunk {
 			keys = append(keys, "'"+id.String()+"'")
 		}
-		lookupSQL := fmt.Sprintf(`SELECT DISTINCT event_id, customer_id
+		lookupSQL := fmt.Sprintf(`SELECT event_id, customer_id, ingested_at, toString(outcome), toString(refusal)
 FROM {database}.usage_events_by_id
-WHERE merchant_id = %s AND event_id IN (%s) AND ingested_at >= %s`,
+WHERE merchant_id = %s AND event_id IN (%s) AND ingested_at >= %s
+ORDER BY event_id, customer_id, ingested_at ASC
+LIMIT 1 BY event_id, customer_id`,
 			mid, strings.Join(keys, ", "), sinceLit)
 		type storedPair struct {
-			event    uuid.UUID
-			customer uuid.UUID
+			event      uuid.UUID
+			customer   uuid.UUID
+			ingestedAt time.Time
+			outcome    UsageOutcome
+			refusal    billing.ErrorCode
 		}
 		var pairs []storedPair
+		earliestByEvent := map[uuid.UUID]storedPair{}
 		if err := s.query(ctx, "lookup stored usage", lookupSQL, func(rows interface{ Scan(...any) error }) error {
 			var eventID, customerID uuid.UUID
-			if err := rows.Scan(&eventID, &customerID); err != nil {
+			var ingestedAt time.Time
+			var outcome, refusal string
+			if err := rows.Scan(&eventID, &customerID, &ingestedAt, &outcome, &refusal); err != nil {
 				return err
 			}
-			pairs = append(pairs, storedPair{event: eventID, customer: customerID})
+			p := storedPair{
+				event:      eventID,
+				customer:   customerID,
+				ingestedAt: ingestedAt.UTC(),
+				outcome:    UsageOutcome(outcome),
+				refusal:    billing.ErrorCode(refusal),
+			}
+			pairs = append(pairs, p)
+			if prev, ok := earliestByEvent[eventID]; !ok || p.ingestedAt.Before(prev.ingestedAt) {
+				earliestByEvent[eventID] = p
+			}
 			return nil
 		}); err != nil {
 			return nil, err
@@ -226,6 +252,19 @@ ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
 				return nil, err
 			}
 			start = end
+		}
+		if includeExpiredIndex {
+			for eventID, idx := range earliestByEvent {
+				if existing, ok := out[eventID]; !ok || existing.IngestedAt.After(idx.ingestedAt) {
+					out[eventID] = UsageEvent{
+						EventID:    eventID,
+						CustomerID: billing.CustomerID(idx.customer),
+						Outcome:    idx.outcome,
+						Refusal:    idx.refusal,
+						IngestedAt: idx.ingestedAt,
+					}
+				}
+			}
 		}
 	}
 	return out, nil
@@ -319,9 +358,11 @@ func CorrectionEventID(mid billing.MerchantID, rootEventID uuid.UUID, revision u
 }
 
 // LookupUsageEvents finds the earliest stored copies of ids across all kept
-// raw partitions of the context's merchant.
+// raw usage_events partitions of the context's merchant. Unlike StoredSince,
+// it ignores expired events that exist only in usage_events_by_id because
+// callers (such as usage corrections) require the full stamped raw row.
 func (s *Store) LookupUsageEvents(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]UsageEvent, error) {
-	return s.StoredSince(ctx, time.Unix(0, 0).UTC(), ids)
+	return s.storedSince(ctx, time.Unix(0, 0).UTC(), ids, false)
 }
 
 // LookupUsageEvent finds the earliest stored copy of id across all kept raw

@@ -290,10 +290,10 @@ func rawEventsKept(t *testing.T) {
 	}
 	require.Contains(t, ttl("usage_events"), "PARTITION BY toDate(ingested_at)", "usage_events")
 	require.Contains(t, ttl("usage_events"), "TTL toDateTime(ingested_at) + toIntervalDay(7) ", "usage_events")
-	for _, table := range []string{"usage_events_by_id", "raw_usage_events"} {
-		require.Contains(t, ttl(table), "PARTITION BY toDate(ingested_at)", table)
-		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(30) ", table)
-	}
+	require.Contains(t, ttl("usage_events_by_id"), "PARTITION BY toDate(ingested_at)", "usage_events_by_id")
+	require.Contains(t, ttl("usage_events_by_id"), "TTL toDateTime(ingested_at) + toIntervalDay(40) ", "usage_events_by_id")
+	require.Contains(t, ttl("raw_usage_events"), "PARTITION BY toDate(ingested_at)", "raw_usage_events")
+	require.Contains(t, ttl("raw_usage_events"), "TTL toDateTime(ingested_at) + toIntervalDay(30) ", "raw_usage_events")
 
 	require.NoError(t, w.engine.Close(context.Background()))
 	w.engine = nil
@@ -302,9 +302,10 @@ func rawEventsKept(t *testing.T) {
 	engine, err := embedded.New(ctx, cfg, w.deps)
 	require.NoError(t, err)
 	w.engine = engine
-	for _, table := range []string{"usage_events", "usage_events_by_id", "raw_usage_events"} {
+	for _, table := range []string{"usage_events", "raw_usage_events"} {
 		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(30) ", table)
 	}
+	require.Contains(t, ttl("usage_events_by_id"), "TTL toDateTime(ingested_at) + toIntervalDay(40) ", "usage_events_by_id")
 	client, err := declaredMerchant(engine, "alpha")
 	require.NoError(t, err)
 	walletMeter(t, client, 100)
@@ -322,9 +323,8 @@ func rawEventsKept(t *testing.T) {
 	require.Equal(t, billing.CodeUsageEventsExpired, code)
 	require.NoError(t, embedded.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse))
 	require.Contains(t, ttl("usage_events"), "TTL toDateTime(ingested_at) + toIntervalDay(7) ", "a migration takes the deployment's setting it is given (usage_events)")
-	for _, table := range []string{"usage_events_by_id", "raw_usage_events"} {
-		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(30) ", "dedup index and raw events keep at least 30 days (%s)", table)
-	}
+	require.Contains(t, ttl("usage_events_by_id"), "TTL toDateTime(ingested_at) + toIntervalDay(40) ", "dedup index keeps at least 40 days")
+	require.Contains(t, ttl("raw_usage_events"), "TTL toDateTime(ingested_at) + toIntervalDay(30) ", "raw events keep at least 30 days")
 }
 
 // openrailsNewErr is New's refusal; an engine it opens is closed.

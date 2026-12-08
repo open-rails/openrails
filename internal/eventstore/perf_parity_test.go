@@ -513,3 +513,150 @@ func TestClickHouseMigration0002UpgradeParity(t *testing.T) {
 		require.Equal(t, now.Format("2006-01-02"), partition, tbl)
 	}
 }
+
+func TestClickHouseMigration0003UpgradeAndDedupPastRawTTL(t *testing.T) {
+	_, admin, _ := openTestClickHouseStore(t)
+	ctx := t.Context()
+	upgraded := "es_upg3_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	fresh := "es_frsh3_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	t.Cleanup(func() {
+		for _, db := range []string{upgraded, fresh} {
+			_ = admin.Exec(context.Background(), "DROP DATABASE IF EXISTS `"+db+"` SYNC")
+		}
+	})
+
+	baseBody, err := fs.ReadFile(Chain(), "0001_usage.sql")
+	require.NoError(t, err)
+	m2Body, err := fs.ReadFile(Chain(), "0002_usage_indexes_and_ttl.sql")
+	require.NoError(t, err)
+	pre0003 := fstest.MapFS{
+		"0001_usage.sql":                 {Data: baseBody},
+		"0002_usage_indexes_and_ttl.sql": {Data: m2Body},
+	}
+
+	require.NoError(t, Migrate(ctx, admin, upgraded, Options{Chain: pre0003, Logger: slog.New(slog.DiscardHandler)}))
+
+	mid := billing.MerchantID(uuid.New())
+	cust := billing.CustomerID(uuid.New())
+	mctx := merchant.WithID(ctx, mid)
+	now := time.Now().UTC().Truncate(time.Minute)
+	periodStart := now.Truncate(24 * time.Hour)
+
+	// Seed pre-0003 succeeded and refused events, plus an older (>7d) index-only
+	// entry in usage_events_by_id to confirm in-place upgrade preserves it.
+	okID := uuid.New()
+	refusedID := uuid.New()
+	oldIndexID := uuid.New()
+	for _, row := range []struct {
+		id      uuid.UUID
+		outcome string
+		refusal string
+	}{
+		{okID, "succeeded", ""},
+		{refusedID, "refused", string(billing.CodeInvalidParam)},
+	} {
+		require.NoError(t, admin.Exec(ctx, fmt.Sprintf(`INSERT INTO `+"`%s`"+`.usage_events
+			(merchant_id, event_id, customer_id, currency, event_type, invoker, outcome, sign, revision, supersedes_event_id, refusal, source, id, stream_id, occurred_at, admitted_at, ingested_at, period_starts_at, properties)
+			VALUES (?, ?, ?, 'USD', 'api_call', 'api', ?, 1, 0, ?, ?, 'gw', ?, ?, ?, ?, ?, ?, '{}')`, upgraded),
+			mid.UUID(), row.id, cust.UUID(), row.outcome, uuid.Nil, row.refusal, row.id.String(), uuid.Nil, now, now, now, periodStart))
+	}
+	oldIngested := now.Add(-20 * 24 * time.Hour)
+	require.NoError(t, admin.Exec(ctx, fmt.Sprintf(`INSERT INTO `+"`%s`"+`.usage_events_by_id
+		(merchant_id, event_id, customer_id, ingested_at) VALUES (?, ?, ?, ?)`, upgraded),
+		mid.UUID(), oldIndexID, cust.UUID(), oldIngested))
+
+	// Upgrade in place to 0003 and compare schema against fresh.
+	upgStore, err := Open(ctx, admin, upgraded, Options{Logger: slog.New(slog.DiscardHandler)})
+	require.NoError(t, err)
+	require.NoError(t, Migrate(ctx, admin, fresh, Options{Logger: slog.New(slog.DiscardHandler)}))
+
+	schemaOf := func(db string) []string {
+		t.Helper()
+		rows, err := admin.Query(ctx, "SELECT create_table_query FROM system.tables WHERE database = ? AND name != 'store' ORDER BY name", db)
+		require.NoError(t, err)
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var q string
+			require.NoError(t, rows.Scan(&q))
+			out = append(out, strings.ReplaceAll(q, db, "{database}"))
+		}
+		require.NoError(t, rows.Err())
+		return out
+	}
+	require.Equal(t, schemaOf(fresh), schemaOf(upgraded))
+
+	// Verify idempotent re-run of 0003 statements.
+	allMigs, err := Migrations()
+	require.NoError(t, err)
+	for _, stmt := range allMigs[2].Statements {
+		require.NoError(t, upgStore.exec(ctx, stmt))
+	}
+	require.Equal(t, schemaOf(fresh), schemaOf(upgraded))
+
+	// Pre-migration >7d index row stays intact and resolves via StoredSince.
+	gotOld, err := upgStore.StoredSince(mctx, now.Add(-upgStore.EventDedupKept()), []uuid.UUID{oldIndexID})
+	require.NoError(t, err)
+	require.Contains(t, gotOld, oldIndexID)
+	require.Equal(t, UsageSucceeded, gotOld[oldIndexID].Outcome)
+
+	// Pre-migration refused row backfilled its outcome and refusal into usage_events_by_id.
+	var idxOutcome, idxRefusal string
+	require.NoError(t, admin.QueryRow(ctx, fmt.Sprintf(
+		"SELECT toString(outcome), toString(refusal) FROM `%s`.usage_events_by_id WHERE merchant_id = ? AND event_id = ?", upgraded),
+		mid.UUID(), refusedID).Scan(&idxOutcome, &idxRefusal))
+	require.Equal(t, "refused", idxOutcome)
+	require.Equal(t, string(billing.CodeInvalidParam), idxRefusal)
+
+	// Prove dedup past raw 7d retention and past old 30d retention (day 34, inside 35d window / 40d TTL).
+	day34 := now.Add(-34 * 24 * time.Hour)
+	agedOK := uuid.New()
+	agedRefused := uuid.New()
+	for _, row := range []struct {
+		id      uuid.UUID
+		outcome string
+		refusal string
+	}{
+		{agedOK, "succeeded", ""},
+		{agedRefused, "refused", string(billing.CodeUsageNotPriced)},
+	} {
+		require.NoError(t, admin.Exec(ctx, fmt.Sprintf(`INSERT INTO `+"`%s`"+`.usage_events
+			(merchant_id, event_id, customer_id, currency, event_type, invoker, outcome, sign, revision, supersedes_event_id, refusal, source, id, stream_id, occurred_at, admitted_at, ingested_at, period_starts_at, properties)
+			VALUES (?, ?, ?, 'USD', 'api_call', 'api', ?, 1, 0, ?, ?, 'gw', ?, ?, ?, ?, ?, ?, '{}')`, upgraded),
+			mid.UUID(), row.id, cust.UUID(), row.outcome, uuid.Nil, row.refusal, row.id.String(), uuid.Nil, day34, day34, day34, periodStart))
+	}
+	// Expire usage_events' 7d TTL while usage_events_by_id keeps its 40d TTL.
+	require.NoError(t, admin.Exec(ctx, fmt.Sprintf("ALTER TABLE `%s`.usage_events MATERIALIZE TTL SETTINGS mutations_sync = 2", upgraded)))
+	require.NoError(t, admin.Exec(ctx, fmt.Sprintf("ALTER TABLE `%s`.usage_events_by_id MATERIALIZE TTL SETTINGS mutations_sync = 2", upgraded)))
+
+	var rawCount uint64
+	require.NoError(t, admin.QueryRow(ctx, fmt.Sprintf(
+		"SELECT count() FROM `%s`.usage_events WHERE merchant_id = ? AND event_id IN (?, ?)", upgraded),
+		mid.UUID(), agedOK, agedRefused).Scan(&rawCount))
+	require.Zero(t, rawCount, "34-day-old raw copies expired from usage_events")
+
+	// StoredSince resolves both expired events from usage_events_by_id with exact outcome and refusal.
+	stored, err := upgStore.StoredSince(mctx, now.Add(-upgStore.EventDedupKept()), []uuid.UUID{agedOK, agedRefused})
+	require.NoError(t, err)
+	require.Len(t, stored, 2)
+	require.Equal(t, UsageSucceeded, stored[agedOK].Outcome)
+	require.Empty(t, stored[agedOK].Refusal)
+	require.Equal(t, UsageRefused, stored[agedRefused].Outcome)
+	require.Equal(t, billing.CodeUsageNotPriced, stored[agedRefused].Refusal)
+
+	// LookupUsageEvents ignores index-only expired events.
+	lookup, err := upgStore.LookupUsageEvents(mctx, []uuid.UUID{agedOK, agedRefused})
+	require.NoError(t, err)
+	require.Empty(t, lookup)
+
+	// Re-inserting agedOK on day 34 is excluded by dedupedEvents' anti-join against usage_events_by_id.
+	require.NoError(t, admin.Exec(ctx, fmt.Sprintf(`INSERT INTO `+"`%s`"+`.usage_events
+		(merchant_id, event_id, customer_id, currency, event_type, invoker, outcome, sign, revision, supersedes_event_id, refusal, source, id, stream_id, occurred_at, admitted_at, ingested_at, period_starts_at, properties)
+		VALUES (?, ?, ?, 'USD', 'api_call', 'api', 'succeeded', 1, 0, ?, '', 'gw', ?, ?, ?, ?, ?, ?, '{}')`, upgraded),
+		mid.UUID(), agedOK, cust.UUID(), uuid.Nil, agedOK.String(), uuid.Nil, day34, day34, now, periodStart))
+	var dupKept uint64
+	where := "merchant_id = " + uuidLiteral(mid.UUID())
+	require.NoError(t, admin.QueryRow(ctx, upgStore.resolve(
+		"SELECT count() FROM ("+dedupedEvents(where, now.Add(-time.Minute), now.Add(time.Minute))+") WHERE event_id = "+uuidLiteral(agedOK))).Scan(&dupKept))
+	require.Zero(t, dupKept, "day-34 duplicate must be excluded by 40-day usage_events_by_id anti-join")
+}
