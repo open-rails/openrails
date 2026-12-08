@@ -25,8 +25,10 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// ExternalCalculateTimeout caps synchronous calls to TaxCalculator.Calculate.
-const ExternalCalculateTimeout = 5 * time.Second
+// ExternalCalculateTimeout caps synchronous calls to TaxCalculator.Calculate,
+// matching taxhttp.DefaultTimeout so the outer deadline does not prematurely
+// cut off provider requests.
+const ExternalCalculateTimeout = 10 * time.Second
 
 // LineInput is one post-discount taxable line passed into Calculate.
 type LineInput struct {

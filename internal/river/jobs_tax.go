@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -30,13 +32,81 @@ import (
 )
 
 const (
-	taxReadOnlyHold         = 30 * time.Second
-	taxCommitWaitMaxAge     = 24 * time.Hour
-	taxCommitWaitMaxSnoozes = 300
-	taxExternalJobTimeout   = 15 * time.Second
+	taxReadOnlyHold          = 30 * time.Second
+	taxCommitWaitMaxAge      = 24 * time.Hour
+	taxCommitWaitMaxSnoozes  = 300
+	taxExternalJobTimeout    = 30 * time.Second
+	taxRateLimitSnoozeCap    = 10 * time.Minute
+	taxRateLimitSnoozeMaxAge = time.Hour
 
 	taxReversalAbandonedSubject = "tax_reversal_uncommitted"
+	taxCommitRefusedSubject     = "tax_commit_refused"
+	taxReversalRefusedSubject   = "tax_reversal_refused"
 )
+
+// isTaxExternalPermanentRefusal reports whether err is a permanent external tax
+// refusal safe to cancel immediately (400/404/422 payload/resource refusals,
+// 3xx redirects, or non-HTTP config/SSRF/encoding errors). Auth failures
+// (401/403, recoverable via Vault credential rotation) and 2xx invalid_response
+// (transient proxy truncation/HTML error pages) remain retryable.
+func isTaxExternalPermanentRefusal(err error) bool {
+	var te *taxhttp.Error
+	if !errors.As(err, &te) || te.Retryable {
+		return false
+	}
+	if te.StatusCode == http.StatusUnauthorized ||
+		te.StatusCode == http.StatusForbidden ||
+		te.StatusCode == http.StatusRequestTimeout ||
+		te.StatusCode == http.StatusTooManyRequests ||
+		(te.StatusCode >= 200 && te.StatusCode < 300) ||
+		te.StatusCode >= 500 {
+		return false
+	}
+	return true
+}
+
+// taxExternalJobErrorOutcome translates an external TaxCalculator error from
+// TaxCommitWorker or TaxReverseWorker into a River job outcome:
+//   - Permanent client-payload/config refusals cancel immediately.
+//   - Rate-limited responses carrying Retry-After snooze (capped at
+//     taxRateLimitSnoozeCap) while within taxRateLimitSnoozeMaxAge of job
+//     creation, then fall back to normal River retries so jobs cannot loop
+//     indefinitely.
+//   - Auth failures (401/403), 2xx decode failures, 5xx, timeout, and
+//     unclassified errors return for River retry.
+func taxExternalJobErrorOutcome(op string, now, createdAt time.Time, err error) error {
+	if isTaxExternalPermanentRefusal(err) {
+		return river.JobCancel(fmt.Errorf("tax %s: external calculator: %w", op, err))
+	}
+	var te *taxhttp.Error
+	if errors.As(err, &te) && te.RetryAfter > 0 {
+		if createdAt.IsZero() || now.Sub(createdAt) < taxRateLimitSnoozeMaxAge {
+			return river.JobSnooze(min(te.RetryAfter, taxRateLimitSnoozeCap))
+		}
+	}
+	return fmt.Errorf("tax %s: external calculator: %w", op, err)
+}
+
+// resolveTaxExternalJobError evaluates taxExternalJobErrorOutcome and ensures a
+// High-severity incident is durably recorded before canceling a tax obligation.
+// If incident persistence fails, the error is returned retryable so the
+// obligation is never silently dropped.
+func resolveTaxExternalJobError(
+	ctx context.Context,
+	op string,
+	now, createdAt time.Time,
+	err error,
+	raiseIncident func(context.Context) error,
+) error {
+	outcome := taxExternalJobErrorOutcome(op, now, createdAt, err)
+	var cancel *rivertype.JobCancelError
+	if errors.As(outcome, &cancel) && raiseIncident != nil {
+		if incErr := raiseIncident(ctx); incErr != nil {
+			return fmt.Errorf("tax %s: record refused incident: %w", op, incErr)
+		}
+	}
+	return outcome
+}
 
 // taxCommitWaitState tracks commit-wait progress independently of River's
 // global snooze counter / CreatedAt so readonly holds never poison the commit
@@ -289,7 +359,18 @@ func (w *TaxCommitWorker) Work(ctx context.Context, job *river.Job[jobargs.TaxCo
 	defer cancel()
 	res, err := w.Calculator.Commit(callCtx, req)
 	if err != nil {
-		return fmt.Errorf("tax commit: external calculator: %w", err)
+		var createdAt time.Time
+		if job.JobRow != nil {
+			createdAt = job.CreatedAt
+		}
+		return resolveTaxExternalJobError(ctx, "commit", now, createdAt, err, func(ctx context.Context) error {
+			if incErr := raiseTaxCommitRefusedIncident(ctx, w.DB, mid, job.Args, err); incErr != nil {
+				return incErr
+			}
+			logx.Or(w.Log).WarnContext(ctx, "tax commit: external calculator permanently refused commit; raised incident and canceling job",
+				"merchant_id", job.Args.MerchantID, "invoice_id", job.Args.InvoiceID, logx.Err(err))
+			return nil
+		})
 	}
 	txnID := strings.TrimSpace(res.TransactionID)
 	if txnID == "" {
@@ -731,7 +812,18 @@ func (w *TaxReverseWorker) Work(ctx context.Context, job *river.Job[jobargs.TaxR
 	defer cancel()
 	res, err := w.Calculator.Reverse(callCtx, req)
 	if err != nil {
-		return fmt.Errorf("tax reverse: external calculator: %w", err)
+		var createdAt time.Time
+		if job.JobRow != nil {
+			createdAt = job.CreatedAt
+		}
+		return resolveTaxExternalJobError(ctx, "reverse", now, createdAt, err, func(ctx context.Context) error {
+			if incErr := raiseTaxReversalRefusedIncident(ctx, w.DB, mid, job.Args, err); incErr != nil {
+				return incErr
+			}
+			logx.Or(w.Log).WarnContext(ctx, "tax reverse: external calculator permanently refused reversal; raised incident and canceling job",
+				"merchant_id", job.Args.MerchantID, "invoice_id", job.Args.InvoiceID, logx.Err(err))
+			return nil
+		})
 	}
 	revID := strings.TrimSpace(res.ReversalID)
 	if revID == "" {
@@ -912,6 +1004,97 @@ func raiseTaxReversalAbandonedIncident(
 			Merchant: mid.UUID(),
 			Type:     incidents.OperationUnsettled,
 			Subject:  taxReversalAbandonedSubject,
+			Severity: incidents.High,
+			Action:   action,
+			Evidence: evidence,
+		}, incidents.Item{Key: itemKey, Body: evidence})
+		return err
+	})
+}
+
+func raiseTaxCommitRefusedIncident(
+	ctx context.Context,
+	database *db.DB,
+	mid billing.MerchantID,
+	args jobargs.TaxCommitArgs,
+	cause error,
+) error {
+	if database == nil {
+		return nil
+	}
+	payload := map[string]any{
+		"invoice_id": args.InvoiceID.String(),
+		"reason":     cause.Error(),
+	}
+	var te *taxhttp.Error
+	if errors.As(cause, &te) {
+		payload["provider"] = te.Provider
+		payload["status_code"] = te.StatusCode
+		payload["code"] = te.Code
+	}
+	evidence, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	action := fmt.Sprintf("External tax commit for invoice %s was permanently refused by the tax provider. Inspect the invoice and provider configuration, then record the transaction in the external tax engine manually if needed.", args.InvoiceID)
+	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := database.NewWithPgxTx(tx).Gen(ctx)
+		_, err := incidents.Raise(ctx, q, incidents.Incident{
+			Merchant: mid.UUID(),
+			Type:     incidents.OperationUnsettled,
+			Subject:  taxCommitRefusedSubject,
+			Severity: incidents.High,
+			Action:   action,
+			Evidence: evidence,
+		}, incidents.Item{Key: "invoice:" + args.InvoiceID.String(), Body: evidence})
+		return err
+	})
+}
+
+func raiseTaxReversalRefusedIncident(
+	ctx context.Context,
+	database *db.DB,
+	mid billing.MerchantID,
+	args jobargs.TaxReverseArgs,
+	cause error,
+) error {
+	if database == nil {
+		return nil
+	}
+	itemKey := "invoice:" + args.InvoiceID.String()
+	targetKind := "invoice_void"
+	if args.CreditNoteID != nil {
+		itemKey = "credit_note:" + args.CreditNoteID.String()
+		targetKind = "credit_note"
+	} else if args.PaymentID != nil {
+		itemKey = "payment:" + args.PaymentID.String()
+		targetKind = "payment_refund"
+	}
+	payload := map[string]any{
+		"invoice_id":     args.InvoiceID.String(),
+		"target_kind":    targetKind,
+		"credit_note_id": args.CreditNoteID,
+		"payment_id":     args.PaymentID,
+		"invoice_void":   args.InvoiceVoid,
+		"reason":         cause.Error(),
+	}
+	var te *taxhttp.Error
+	if errors.As(cause, &te) {
+		payload["provider"] = te.Provider
+		payload["status_code"] = te.StatusCode
+		payload["code"] = te.Code
+	}
+	evidence, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	action := fmt.Sprintf("External tax reversal for invoice %s (%s) was permanently refused by the tax provider. Inspect the transaction in the external tax engine and reverse manually if needed.", args.InvoiceID, targetKind)
+	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := database.NewWithPgxTx(tx).Gen(ctx)
+		_, err := incidents.Raise(ctx, q, incidents.Incident{
+			Merchant: mid.UUID(),
+			Type:     incidents.OperationUnsettled,
+			Subject:  taxReversalRefusedSubject,
 			Severity: incidents.High,
 			Action:   action,
 			Evidence: evidence,

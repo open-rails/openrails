@@ -816,3 +816,50 @@ func TestPrecomputeExternalShippingRouterWebhookFallback(t *testing.T) {
 		require.True(t, pre.FallbackToManual)
 	})
 }
+
+func TestExternalQuoteTimeoutAllowsShipHTTPRetries(t *testing.T) {
+	require.Equal(t, 15*time.Second, ExternalQuoteTimeout)
+
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	in := Input{
+		MerchantID:  uuid.New(),
+		Currency:    "USD",
+		Destination: &billing.ShippingAddress{Line1: "1 Market St", City: "SF", State: "CA", PostalCode: "94105", Country: "US"},
+		Subtotal:    50_000_000,
+		Timezone:    "UTC",
+		Now:         now,
+		Lines: []LineInput{
+			{Position: 0, ProductID: uuid.New(), ShippingProfile: "standard", Description: "Widget", Quantity: 1, Amount: 50_000_000},
+		},
+	}
+	settings := billing.ShippingSettings{
+		Mode:            billing.ShippingModeExternal,
+		FallbackOnError: billing.ShippingFallbackFailClosed,
+	}
+
+	var gotRemaining time.Duration
+	calc := &stubExternalCalculator{fn: func(ctx context.Context, _ billing.ShippingQuoteRequest) (billing.ShippingQuoteResult, error) {
+		dl, ok := ctx.Deadline()
+		require.True(t, ok, "external shipping Quote must carry a deadline")
+		gotRemaining = time.Until(dl)
+		return billing.ShippingQuoteResult{
+			QuoteID: "q_timeout_check",
+			Options: []billing.ShippingQuotedOption{
+				{OptionID: "opt_1", Code: "standard", DisplayName: "Standard", Amount: "5.00"},
+			},
+		}, nil
+	}}
+
+	pre, err := PrecomputeExternalShipping(context.Background(), nil, settings, calc, in)
+	require.NoError(t, err)
+	require.NotNil(t, pre)
+	require.Greater(t, gotRemaining, 13*time.Second, "outer quote timeout must leave headroom for shiphttp retries")
+	require.LessOrEqual(t, gotRemaining, 16*time.Second)
+
+	// A tighter caller deadline always wins.
+	shortCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err = PrecomputeExternalShipping(shortCtx, nil, settings, calc, in)
+	require.NoError(t, err)
+	require.LessOrEqual(t, gotRemaining, 2500*time.Millisecond)
+}

@@ -264,7 +264,7 @@ func (r *Rail) ScanRemoteSubscriptions(ctx context.Context, target rails.PSPTarg
 
 func scanRemoteSubscriptions(ctx context.Context, client *nmiint.NMIClient, customerRef, planID string) ([]rails.RemoteSubscriptionMatch, error) {
 	var out []rails.RemoteSubscriptionMatch
-	if err := client.PageSubscriptions(ctx, func(page []nmiint.V5Subscription) error {
+	if err := client.PageSubscriptions(nmiint.Bulk(ctx), func(page []nmiint.V5Subscription) error {
 		for _, s := range page {
 			if strings.TrimSpace(s.CustomerVaultID) != customerRef {
 				continue
