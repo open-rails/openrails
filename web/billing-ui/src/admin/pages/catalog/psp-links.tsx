@@ -165,12 +165,6 @@ export function PriceOwnerCard({
               <AdminMessage id={"every method you have"} />
             )}
           </p>
-          {price.solana_plan && (
-            <p className="font-mono text-xs">
-              <AdminMessage id={"Solana plan "} />
-              {price.solana_plan}
-            </p>
-          )}
         </CardContent>
       </Card>
     )

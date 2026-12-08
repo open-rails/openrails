@@ -4229,7 +4229,6 @@ pkg openrails/billing, type Price struct, Metered *catalog.MeteredPrice `json:"m
 pkg openrails/billing, type Price struct, ProductID ProductID `json:"product_id"`
 pkg openrails/billing, type Price struct, Provider *PriceProvider `json:"provider"`
 pkg openrails/billing, type Price struct, Revision int64 `json:"revision"`
-pkg openrails/billing, type Price struct, SolanaPlan *string `json:"solana_plan"`
 pkg openrails/billing, type Price struct, UpdatedAt time.Time `json:"updated_at"`
 pkg openrails/billing, type Price struct, Version int64 `json:"version"`
 pkg openrails/billing, type Price struct, embedded *FixedPriceTerms

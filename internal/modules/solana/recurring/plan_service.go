@@ -421,6 +421,33 @@ func (s *PlanService) PublishPlan(ctx context.Context, in PublishPlanInput) (*Pl
 
 	sig, err := s.submitter.Submit(ctx, in.MerchantID, merchant, []solanago.Instruction{ix})
 	if err != nil {
+		// Concurrent lazy publication of the same deterministic Plan PDA may
+		// have landed on-chain between our initial read and Submit. Re-read
+		// once to recover cleanly instead of failing the caller.
+		if s.reader != nil {
+			if data, rerr := s.reader.GetAccountData(ctx, planPDA); rerr == nil && len(data) > 0 {
+				if existing, derr := subscriptions.DecodePlanAccount(data); derr == nil &&
+					planPaysInto(planPDA, existing.Destinations, treasury) == nil &&
+					existing.Mint.Equals(mint) &&
+					existing.Amount == in.AmountBaseUnits &&
+					existing.PeriodHours == in.PeriodHours {
+					if aerr := s.ensureReceivingATA(ctx, in.MerchantID, treasury, mint); aerr != nil {
+						return nil, aerr
+					}
+					return &PlanHandle{
+						PlanPDA:         planPDA.String(),
+						PlanID:          in.PlanID,
+						Mint:            mintStr,
+						MintSymbol:      symbol,
+						AmountBaseUnits: existing.Amount,
+						PeriodHours:     existing.PeriodHours,
+						CreatedAt:       existing.CreatedAt,
+						MerchantAddress: merchant.String(),
+						Treasury:        treasury.String(),
+					}, nil
+				}
+			}
+		}
 		return nil, fmt.Errorf("recurring: submit create_plan: %w", err)
 	}
 

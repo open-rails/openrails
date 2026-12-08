@@ -21,7 +21,8 @@ func validateSolanaEnrollmentInvoice(ctx context.Context, q *gen.Queries, mid uu
 	if err != nil {
 		return err
 	}
-	if o.CustomerID != t.CustomerID || o.Status != "paid" || o.PaymentStatus != "succeeded" || o.PaymentID == nil || o.Total != t.RecurringAmount || o.Currency != t.Currency {
+	if o.CustomerID != t.CustomerID || o.Status != "paid" || o.PaymentStatus != "succeeded" || o.PaymentID == nil ||
+		o.DiscountAmount != 0 || o.ShippingAmount != 0 || o.CreditedAmount != 0 || o.Total != t.RecurringAmount+o.TaxAmount || o.Currency != t.Currency {
 		return errors.New("Solana enrollment contradicts its paid invoice")
 	}
 	p, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid, ID: *o.PaymentID})

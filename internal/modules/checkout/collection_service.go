@@ -12,6 +12,7 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -98,20 +99,29 @@ func refuseWhileReadOnly(ctx context.Context, d *db.DB, merchantID uuid.UUID) er
 	return ErrProviderWritesDisabled
 }
 
-// priceHasSolanaRecurring reports whether a price carries a published Solana
-// recurring plan config (the keys PlanService.ToRailConfig writes).
-func priceHasSolanaRecurring(price *models.Price) bool {
-	if price == nil {
+// priceEligibleForSolanaRecurring reports whether a price's terms can be
+// billed as a Solana recurring subscription (USD fixed recurring within the
+// delegation program's 1-year period bound, sold via Solana).
+func priceEligibleForSolanaRecurring(price *models.Price, product *models.Product) bool {
+	if price == nil || !price.IsRecurring() || price.ProviderOwned {
 		return false
 	}
-	cfg := price.PSPLinkForRail(models.RailSolana)
-	if cfg == nil {
+	if !price.SellsVia(catalog.SellViaSolana) {
 		return false
 	}
-	return strings.TrimSpace(cfg["plan_id"]) != "" &&
-		strings.TrimSpace(cfg["amount_base_units"]) != "" &&
-		strings.TrimSpace(cfg["period_hours"]) != "" &&
-		strings.TrimSpace(cfg["mint_symbol"]) != ""
+	if price.Amount <= 0 || price.CustomerAmount != nil || price.Quantity != nil {
+		return false
+	}
+	if !strings.EqualFold(price.Currency, "USD") {
+		return false
+	}
+	if price.BillingIntervalHours == nil || *price.BillingIntervalHours <= 0 || *price.BillingIntervalHours > 8760 {
+		return false
+	}
+	if product != nil && product.CreditGrant != nil && !rails.SupportsRecurringCreditGrant(models.RailSolana) {
+		return false
+	}
+	return true
 }
 
 type solanaPlanTerms struct {
@@ -120,49 +130,8 @@ type solanaPlanTerms struct {
 	amount     uint64
 	period     uint64
 	createdAt  int64
-	// owner is the plan's owner, the cranker that published it; treasury is
-	// the destination it was published with.
-	owner    string
-	treasury string
-}
-
-func parseSolanaPlanTerms(cfg map[string]string) (solanaPlanTerms, error) {
-	var t solanaPlanTerms
-	if cfg == nil {
-		return t, fmt.Errorf("%w: price has no solana plan config", ErrCollectionValidation)
-	}
-	var err error
-	if t.planID, err = strconv.ParseUint(cfg["plan_id"], 10, 64); err != nil {
-		return t, fmt.Errorf("%w: invalid solana plan_id", ErrCollectionValidation)
-	}
-	if t.amount, err = strconv.ParseUint(cfg["amount_base_units"], 10, 64); err != nil || t.amount == 0 {
-		return t, fmt.Errorf("%w: invalid solana amount_base_units", ErrCollectionValidation)
-	}
-	if t.period, err = strconv.ParseUint(cfg["period_hours"], 10, 64); err != nil || t.period == 0 {
-		return t, fmt.Errorf("%w: invalid solana period_hours", ErrCollectionValidation)
-	}
-	t.createdAt, _ = strconv.ParseInt(cfg["created_at"], 10, 64)
-	t.mintSymbol = strings.TrimSpace(cfg["mint_symbol"])
-	t.owner = strings.TrimSpace(cfg["merchant_address"])
-	t.treasury = strings.TrimSpace(cfg["treasury"])
-	if t.owner == "" {
-		return t, fmt.Errorf("%w: the price's Solana plan names no owner", ErrCollectionValidation)
-	}
-	return t, nil
-}
-
-// solanaPlanOwned refuses a plan no listed cranker can pull (neither its owner
-// nor any whitelisted Pullers[4] entry): its renewals could not be pulled, so
-// it is not sold.
-func (s *Collector) solanaPlanOwned(ctx context.Context, terms solanaPlanTerms) error {
-	if s.deps.solanaPrepareSubscribe == nil || !s.deps.solanaPrepareSubscribe.HasCrankers() {
-		return fmt.Errorf("%w: %v", ErrCollectionValidation, recurring.ErrNoCranker)
-	}
-	err := s.deps.solanaPrepareSubscribe.Holds(ctx, terms.owner, terms.planID)
-	if errors.Is(err, recurring.ErrUnheldPlan) {
-		return fmt.Errorf("%w: the price's Solana plan is owned by %s, which no listed cranker is authorized to pull; it is not sold", ErrCollectionValidation, terms.owner)
-	}
-	return err
+	owner      string
+	treasury   string
 }
 
 // solanaSignerAvailable refuses (503) while the merchant's Solana
@@ -575,6 +544,15 @@ func (s *Collector) buildSolanaSubscribeTransaction(ctx context.Context, session
 	if existingPayer := strings.TrimSpace(getStringField(session.RailState, "payer")); existingPayer != "" && existingPayer != account {
 		return nil, fmt.Errorf("%w: solana collection is already bound to a different payer", ErrCollectionConflict)
 	}
+	// Refuse a wallet controlled by the deployment's own plan owners/crankers
+	// BEFORE lazily minting any on-chain Plan PDA.
+	accountKey, err := solanago.PublicKeyFromBase58(account)
+	if err != nil {
+		return nil, fmt.Errorf("%w: account must be a Solana public key", ErrCollectionValidation)
+	}
+	if s.deps.solanaPlanService != nil && s.deps.solanaPlanService.Owns(ctx, accountKey) == nil {
+		return nil, fmt.Errorf("%w: %v", ErrCollectionValidation, solanamodule.ErrCosignerPays)
+	}
 	if session.Reference == nil || strings.TrimSpace(*session.Reference) == "" {
 		reference, err := solanamodule.GenerateReference()
 		if err != nil {
@@ -589,19 +567,56 @@ func (s *Collector) buildSolanaSubscribeTransaction(ctx context.Context, session
 		return nil, fmt.Errorf("%w: %v", ErrCollectionConflict, err)
 	}
 
+	tid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	terms := solanaPlanTerms{
 		planID:     getUint64Field(session.RailState, "plan_id"),
 		mintSymbol: getStringField(session.RailState, "mint_symbol"),
 		amount:     getUint64Field(session.RailState, "amount_base_units"),
 		period:     getUint64Field(session.RailState, "period_hours"),
+		owner:      getStringField(session.RailState, "plan_owner"),
+		treasury:   getStringField(session.RailState, "treasury"),
 	}
 	if v := strings.TrimSpace(getStringField(session.RailState, "plan_created_at")); v != "" {
 		terms.createdAt, _ = strconv.ParseInt(v, 10, 64)
 	}
-
-	tid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
+	if strings.TrimSpace(getStringField(session.RailState, "plan_pda")) == "" || terms.owner == "" {
+		decimals, _ := strconv.Atoi(getStringField(session.RailState, "token_decimals"))
+		handle, rerr := s.deps.solanaPlanService.ResolvePlan(ctx, recurring.NewDBPlanStore(s.deps.db), recurring.ResolvePlanInput{
+			MerchantID:       tid,
+			PSPID:            session.PspID,
+			SubscriberWallet: account,
+			TokenSymbol:      terms.mintSymbol,
+			AmountBaseUnits:  terms.amount,
+			AmountDecimals:   decimals,
+			PeriodHours:      terms.period,
+			Treasury:         terms.treasury,
+		})
+		if rerr != nil {
+			return nil, rerr
+		}
+		terms.planID = handle.PlanID
+		terms.createdAt = handle.CreatedAt
+		terms.owner = handle.MerchantAddress
+		terms.treasury = handle.Treasury
+		planBind := map[string]any{
+			"payer":             account,
+			"subscriber_wallet": account,
+			"plan_pda":          handle.PlanPDA,
+			"plan_id":           strconv.FormatUint(handle.PlanID, 10),
+			"plan_created_at":   strconv.FormatInt(handle.CreatedAt, 10),
+			"plan_owner":        handle.MerchantAddress,
+			"treasury":          handle.Treasury,
+		}
+		for k, v := range planBind {
+			session.RailState[k] = v
+		}
+		if err := s.bindSolanaTransactionRequest(ctx, session, planBind, s.now()); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrCollectionConflict, err)
+		}
 	}
 
 	res, err := s.deps.solanaPrepareSubscribe.Prepare(ctx, recurring.PrepareSubscribeInput{
@@ -612,8 +627,8 @@ func (s *Collector) buildSolanaSubscribeTransaction(ctx context.Context, session
 		AmountBaseUnits:  terms.amount,
 		PeriodHours:      terms.period,
 		PlanCreatedAt:    terms.createdAt,
-		Owner:            getStringField(session.RailState, "plan_owner"),
-		Treasury:         getStringField(session.RailState, "treasury"),
+		Owner:            terms.owner,
+		Treasury:         terms.treasury,
 		Reference:        reference,
 	})
 	if errors.Is(err, solanamodule.ErrCosignerPays) {

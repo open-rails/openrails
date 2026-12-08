@@ -609,7 +609,8 @@ func (n *Node) apply(tx *solanago.Transaction, inst solanago.CompiledInstruction
 		}
 		return "", "", n.move(accounts[3].PublicKey, accounts[4].PublicKey, binary.LittleEndian.Uint64(data[1:9]))
 	case program.Equals(subscriptions.ProgramID) && len(data) == subscribeDataSize && data[0] == 11 && len(accounts) >= 4: // subscribe
-		return n.subscribe(accounts, data), "", nil
+		address, err := n.subscribe(accounts, data)
+		return address, "", err
 	case program.Equals(subscriptions.ProgramID) && len(data) == 1 && (data[0] == 12 || data[0] == 13) && len(accounts) >= 3: // cancel_subscription, resume_subscription
 		return "", "", n.cancelOrResume(accounts, data[0] == 12)
 	case program.Equals(subscriptions.ProgramID) && len(data) == 1 && data[0] == 0 && len(accounts) >= 2: // initialize_subscription_authority
@@ -680,8 +681,13 @@ func (n *Node) mayPull(planAddress, caller, receiver solanago.PublicKey) error {
 const subscribeDataSize = 1 + 8 + 1 + 32 + 8 + 8 + 8 + 8
 
 // subscribe stores the subscriber's subscription to the plan with the terms it
-// names, open (not canceled) and not yet pulled. n.mu held.
-func (n *Node) subscribe(accounts []*solanago.AccountMeta, data []byte) string {
+// names, open (not canceled) and not yet pulled; an occupied subscription PDA
+// fails just as the on-chain program's account init does. n.mu held.
+func (n *Node) subscribe(accounts []*solanago.AccountMeta, data []byte) (string, error) {
+	address := accounts[3].PublicKey.String()
+	if _, taken := n.accounts[address]; taken {
+		return "", errors.New("subscribe refused: subscription account already in use")
+	}
 	sub := make([]byte, subscriptions.SubscriptionAccountSize)
 	sub[0], sub[1] = subscriptions.SubscriptionAccountDiscriminator, 1
 	off := 3
@@ -690,9 +696,8 @@ func (n *Node) subscribe(accounts []*solanago.AccountMeta, data []byte) string {
 	off += copy(sub[off:], accounts[0].PublicKey[:])
 	off += copy(sub[off:], data[66:74])
 	copy(sub[off:], data[42:66])
-	address := accounts[3].PublicKey.String()
 	n.accounts[address] = account{owner: subscriptions.ProgramID, data: sub}
-	return address
+	return address, nil
 }
 
 // Subscription account offsets past the header and terms.

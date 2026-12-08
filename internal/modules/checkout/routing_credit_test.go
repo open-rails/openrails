@@ -40,16 +40,6 @@ func TestRailSkipReasonRecurringCreditGrant(t *testing.T) {
 	stripePSPID := uuid.New()
 	nmiPSPID := uuid.New()
 
-	solanaPlanLink := map[string]string{
-		models.RailKeyRail:  string(models.RailSolana),
-		models.RailKeyPSPID: solanaPSPID.String(),
-		"plan_id":           "1",
-		"amount_base_units": "20000000",
-		"period_hours":      "720",
-		"merchant_address":  "CrankerOwner1111111111111111111111111111111",
-		"mint_symbol":       "USDC",
-		"treasury":          "Treasury11111111111111111111111111111111111",
-	}
 	ccbillLink := map[string]string{
 		models.RailKeyRail:                         string(models.RailCCBill),
 		models.RailKeyPSPID:                        ccbillPSPID.String(),
@@ -63,7 +53,6 @@ func TestRailSkipReasonRecurringCreditGrant(t *testing.T) {
 		Currency:             "USD",
 		Amount:               20_000_000,
 		BillingIntervalHours: &hours720,
-		PSPLinks:             map[string]map[string]string{"solana": solanaPlanLink},
 	}
 	oneOffPrice := &models.Price{
 		ID:        uuid.New(),
@@ -85,7 +74,7 @@ func TestRailSkipReasonRecurringCreditGrant(t *testing.T) {
 	svc := NewCollector(Deps{
 		SolanaTransactions: &solanamodule.SolanaTransactionService{},
 	})
-	svc.SetSolanaRecurring(&recurring.PrepareSubscribeService{}, &recurring.EnrollService{})
+	svc.SetSolanaRecurring(&recurring.PlanService{}, &recurring.PrepareSubscribeService{}, &recurring.EnrollService{})
 
 	stripeCfg := &config.ResolvedPSP{Stripe: &config.StripeRailConfig{SecretKey: "sk_test"}}
 	nmiCfg := &config.ResolvedPSP{NMI: &config.NMIRailConfig{SecurityKey: "nmi_test"}}

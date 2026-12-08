@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	solanago "github.com/gagliardetto/solana-go"
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/logx"
@@ -18,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
-	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/service"
 )
@@ -70,19 +67,6 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 	rt.SolanaRPCResolver = &solanamodule.MerchantRPCBuilder{MerchantsFn: func() *merchants.Service { return rt.Merchants }, Postures: controls.View{DB: database}, Log: logger}
 	// Provider prices read the PSP's catalog through its rail.
 	rt.WireRails()
-	// Catalog application publishes recurring plans with the deployment's
-	// first cranker only when the merchant's write posture is full; otherwise
-	// it can resolve the crankers but never sign. It never builds a
-	// subscription lifecycle, poller or workers.
-	crankers, err := recurring.BuildCrankers(cfg.Solana, opened.SolanaTransit, controls.View{DB: database})
-	if err != nil {
-		return fail(err)
-	}
-	var submitter recurring.Submitter = recurring.NewSignerSubmitter(crankers, rt.SolanaRPCResolver.Resolve)
-	if (controls.View{DB: database}).Posture(ctx, selected.ID.UUID()).Limited() {
-		submitter = catalogPlanAddressReader{submitter}
-	}
-	rt.SolanaPlanService = recurring.NewPlanServiceWithReader(submitter, rt.SolanaRPCResolver.ChainReader(), rt.SolanaRPCResolver.RecurringTokens, rt.SolanaRPCResolver.Treasury)
 	if err := rt.WireOneOffDestructiveAdmissions(ctx); err != nil {
 		return fail(err)
 	}
@@ -91,14 +75,6 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 		return fail(err)
 	}
 	return rt, svc, cleanup, nil
-}
-
-// catalogPlanAddressReader resolves the crankers and never signs: the catalog
-// runtime's submitter while provider writes are limited.
-type catalogPlanAddressReader struct{ recurring.Submitter }
-
-func (catalogPlanAddressReader) Submit(context.Context, billing.MerchantID, solanago.PublicKey, []solanago.Instruction) (solanago.Signature, error) {
-	return solanago.Signature{}, solanamodule.ErrProviderReadOnly
 }
 
 func catalogMerchantContext(ctx context.Context, directory *merchants.Service, name string) (context.Context, string, error) {

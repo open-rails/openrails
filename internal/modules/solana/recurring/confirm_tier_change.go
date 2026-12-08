@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
+	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	submod "github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -233,6 +234,14 @@ func (s *ConfirmTierChangeService) Confirm(ctx context.Context, in ConfirmTierCh
 		newPeriodEnd = in.OldPeriodEndsAt.UTC()
 	}
 
+	newPlanOwnerKey, err := solanago.PublicKeyFromBase58(strings.TrimSpace(in.NewPlanOwner))
+	if err != nil {
+		return nil, fmt.Errorf("recurring: invalid new plan owner: %w", err)
+	}
+	newPlanPDA, _, err := subscriptions.DerivePlanPDA(newPlanOwnerKey, in.NewPlanID)
+	if err != nil {
+		return nil, fmt.Errorf("recurring: derive new plan pda: %w", err)
+	}
 	newPDA := in.NewSubscriptionPDA
 
 	// Recorded first charge: the prorated amount actually pulled on-chain for an
@@ -325,8 +334,8 @@ func (s *ConfirmTierChangeService) Confirm(ctx context.Context, in ConfirmTierCh
 		}
 
 		// The subscriber is unchanged; the new subscription's program account
-		// (newPDA) is on the new price's plan.
-		if err := solanasubs.Enroll(ctx, txDB, newSub.ID, oldRow.SubscriberWallet, in.NewPlanCreatedAt, now); err != nil {
+		// (newPDA) is on the new plan PDA.
+		if err := solanasubs.Enroll(ctx, txDB, newSub.ID, oldRow.SubscriberWallet, newPlanPDA.String(), in.NewPlanCreatedAt, now); err != nil {
 			return fmt.Errorf("recurring: persist new solana subscription: %w", err)
 		}
 		receipt := &models.SolanaTierChangeReceipt{

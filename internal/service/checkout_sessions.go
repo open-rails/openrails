@@ -74,7 +74,11 @@ func (s *Service) previewCheckout(ctx context.Context, customer billing.Customer
 	}
 	var options []billing.PaymentOption
 	if quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
-		options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products(), nil, quote.DiscountAmount > 0 || quote.ShippingAmount > 0 || quote.TaxAmount > 0)
+		options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products(), nil, checkout.OptionFilter{
+			Discounted: quote.DiscountAmount > 0,
+			Shipping:   quote.ShippingAmount > 0,
+			Taxed:      quote.TaxAmount > 0,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -241,7 +245,11 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 	if err != nil {
 		return err
 	}
-	options = checkout.FilterDiscountedOptions(options, quote.DiscountAmount > 0 || quote.ShippingAmount > 0 || quote.TaxAmount > 0, quote.Prices())
+	options = checkout.FilterInvoiceOptions(options, checkout.OptionFilter{
+		Discounted: quote.DiscountAmount > 0,
+		Shipping:   quote.ShippingAmount > 0,
+		Taxed:      quote.TaxAmount > 0,
+	}, quote.Prices())
 	switch {
 	case pay.card != nil:
 		option, err := checkout.NewCardOption(options, pay.card.PSPID)
@@ -753,7 +761,11 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 		if session.CustomerID != nil {
 			custUUID = *session.CustomerID
 		}
-		options, err := s.invoiceOptions(ctx, custUUID, actor, lines.prices, lines.products, failed, models.DerefInt64(session.DiscountAmount) > 0 || session.ShippingAmount > 0 || models.DerefInt64(session.TaxAmount) > 0)
+		options, err := s.invoiceOptions(ctx, custUUID, actor, lines.prices, lines.products, failed, checkout.OptionFilter{
+			Discounted: models.DerefInt64(session.DiscountAmount) > 0,
+			Shipping:   session.ShippingAmount > 0,
+			Taxed:      models.DerefInt64(session.TaxAmount) > 0,
+		})
 		if err != nil {
 			return nil, err
 		}

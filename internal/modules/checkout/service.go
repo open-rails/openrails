@@ -282,7 +282,7 @@ func (s *Collector) validateTierChangePreviewTarget(
 			return &TierChangeError{Code: billing.CodeCustomerEmailRequired, Message: "verified customer email and username are required for CCBill"}
 		}
 	case existingSub.Rail == models.RailSolana:
-		if !priceHasSolanaRecurring(newPrice) {
+		if !s.deps.solanaRecurringArmed() || !priceEligibleForSolanaRecurring(newPrice, nil) {
 			return &TierChangeError{Code: billing.CodeSubscriptionChangeRequiresLinkedPlan, Message: "target price is not configured for Solana recurring billing"}
 		}
 	default:
@@ -428,9 +428,8 @@ func (s *Collector) processTierChangeSolana(
 	currentProduct *models.Product,
 	action string,
 ) (*TierChangeResponse, error) {
-	// Target price must carry a published Solana recurring plan, else the wallet
-	// has nothing valid to subscribe to (upgrade) / no terms to schedule (downgrade).
-	if !priceHasSolanaRecurring(newPrice) {
+	// Target price must be eligible for Solana recurring billing.
+	if !s.deps.solanaRecurringArmed() || !priceEligibleForSolanaRecurring(newPrice, newProduct) {
 		return nil, &TierChangeError{Code: billing.CodeSubscriptionChangeRequiresLinkedPlan, Message: "target price is not configured for Solana recurring billing"}
 	}
 

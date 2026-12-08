@@ -150,3 +150,54 @@ func TestResolvePullTaxFallbackAndIncoherentInclusiveGuard(t *testing.T) {
 	})
 	require.Error(t, err)
 }
+
+func TestApplyPullTaxSupportsExclusiveTax(t *testing.T) {
+	providerKey := "avalara-prod"
+	behavior := billing.TaxBehaviorExclusive
+	calcID := "calc_sol_excl_1"
+	pos := 0
+	calc := &tax.Calculation{
+		Provider:           billing.TaxProviderExternal,
+		ProviderKey:        &providerKey,
+		Behavior:           &behavior,
+		CalculationID:      &calcID,
+		Address:            &billing.TaxAddress{Country: "US", State: "CA", PostalCode: "94107"},
+		TaxExempt:          billing.TaxExemptNone,
+		TaxAmount:          880_000,
+		TaxInclusiveAmount: 0,
+		LineTaxAmounts:     map[int]int64{0: 880_000},
+		LineInclusiveTax:   map[int]int64{0: 0},
+		Lines: []tax.CalculatedTaxLine{{
+			Position:         0,
+			LinePosition:     &pos,
+			DisplayName:      "CA Sales Tax 8.8%",
+			TaxType:          billing.TaxTypeSalesTax,
+			RatePPM:          88_000,
+			Inclusive:        false,
+			TaxableAmount:    10_000_000,
+			TaxAmount:        880_000,
+			TaxabilityReason: billing.TaxabilityStandard,
+		}},
+	}
+
+	bill := &observed.Bill{
+		Currency: "USD",
+		Total:    10_880_000,
+		Lines:    []observed.Line{{Amount: 10_000_000}},
+	}
+	applyPullTaxToBill(bill, calc)
+	require.Equal(t, int64(10_880_000), bill.Total)
+	require.Equal(t, int64(10_000_000), bill.Lines[0].Amount)
+	require.Equal(t, int64(880_000), bill.TaxAmount)
+	require.Equal(t, int64(880_000), bill.Lines[0].TaxAmount)
+	require.Equal(t, int64(0), bill.TaxInclusiveAmount)
+	require.Equal(t, &behavior, bill.TaxBehavior)
+	require.Len(t, bill.TaxLines, 1)
+
+	renewal := &invoices.Renewal{Subtotal: 10_000_000, Amount: 10_880_000, Currency: "USD"}
+	applyPullTaxToRenewal(renewal, calc)
+	require.Equal(t, int64(10_000_000), renewal.Subtotal)
+	require.Equal(t, int64(10_880_000), renewal.Amount)
+	require.Equal(t, int64(880_000), renewal.TaxAmount)
+	require.Len(t, renewal.TaxLines, 1)
+}

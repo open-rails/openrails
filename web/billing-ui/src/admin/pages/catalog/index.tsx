@@ -693,19 +693,6 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
               )}
             </li>
           )}
-          {price.solana_plan && (
-            <li
-              data-node="provider"
-              data-key="solana"
-              className="flex min-h-7 flex-wrap items-baseline gap-x-2 px-1 py-0.5 pl-6 font-mono text-xs"
-            >
-              <span className="text-muted-foreground">{text("provider")}:</span>
-              <span>solana</span>
-              <span className="[overflow-wrap:anywhere]">
-                plan={price.solana_plan}
-              </span>
-            </li>
-          )}
         </>
       )}
     </TreeNode>

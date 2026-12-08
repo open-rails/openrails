@@ -201,7 +201,6 @@ func BuyerPrice(p *models.Price) (*billing.Price, error) {
 	if v.Provider != nil {
 		v.Provider = &billing.PriceProvider{PSP: v.Provider.PSP, PSPID: v.Provider.PSPID, Rail: v.Provider.Rail, IDs: map[string]string{}, SyncStatus: billing.SyncStatusUnknown, Drift: []billing.DriftField{}}
 	}
-	v.SolanaPlan = nil
 	return &v, nil
 }
 

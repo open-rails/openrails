@@ -298,7 +298,7 @@ func applicationAdmissionPlan(prepared *catalogApplicationPreparation) catalogCl
 			for name, price := range product.Prices {
 				obj := priceObject(key, name)
 				fields, err := documentPriceFields(price, plan.units)
-				if err == nil && catalogFieldsChanged(obj, state[obj], fields) || !sameCatalogLinks(statePlans(state[obj]), prepared.links[[2]string{key, name}]) || prepared.publishesPlan(key, name) {
+				if err == nil && catalogFieldsChanged(obj, state[obj], fields) || !sameCatalogLinks(statePlans(state[obj]), prepared.links[[2]string{key, name}]) {
 					targets[obj] = true
 				}
 			}

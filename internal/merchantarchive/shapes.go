@@ -232,7 +232,7 @@ var operationShapes = func() map[string]shape {
 					with(map[string]shape{"plan": nmiPlan})})}),
 		}),
 		"solana_pull.payload": keys("subscription_pda next_pull_at").with(map[string]shape{"agreement": keys("plan_fingerprint price_id product_id customer_id " +
-			"description amount:amount currency native_decimals token_amount:amount token_decimals period_hours access_duration_hours provider_access_default " +
+			"description subtotal:amount amount:amount currency native_decimals token_amount:amount token_decimals period_hours access_duration_hours provider_access_default " +
 			"quantity retry_attempts episode_at previous_period_end").with(map[string]shape{"row": keys("merchant_id subscription_id psp_id subscriber_wallet " +
 			"authority_pda subscription_pda plan_pda merchant_address treasury mint plan_created_at_fingerprint next_pull_at")})}),
 		"solana_pull.result_evidence": keys("transaction_id verified_existing reverted_transaction_id expired_transaction_id not_executed needs_qualification " +

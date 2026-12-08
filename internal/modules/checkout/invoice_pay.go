@@ -124,9 +124,10 @@ func (s *Collector) InvoiceOptions(ctx context.Context, prices []*models.Price, 
 			if c.Skip != "" || c.PSPID == uuid.Nil || (rail != models.RailNMI && rail != models.RailStripe && rail != models.RailSolana && rail != models.RailCCBill) {
 				continue
 			}
-			// A Solana plan subscribes an invoice of its one line; so does a
-			// CCBill FlexForm, which sells nothing else.
-			plan := rail == models.RailSolana && len(linked) == 1 && priceHasSolanaRecurring(price.ForPSP(c.PSPID))
+			// A recurring Solana checkout subscribes an invoice of its one line
+			// (lazily minting or reusing a Plan PDA at subscribe time); so does
+			// a CCBill FlexForm, which sells nothing else.
+			plan := rail == models.RailSolana && len(linked) == 1 && price.IsRecurring()
 			form := rail == models.RailCCBill && len(linked) == 1 && price.IsRecurring()
 			if rail == models.RailCCBill && !form {
 				continue
@@ -212,10 +213,24 @@ func saleAccessHours(p *models.Price) *int {
 	return p.AccessDurationHours
 }
 
-// FilterDiscountedOptions removes fixed-amount provider options (CCBill
-// FlexForm and recurring Solana plans) that cannot collect a discounted total.
-func FilterDiscountedOptions(options []InvoiceOption, discounted bool, prices []*models.Price) []InvoiceOption {
-	if !discounted {
+// OptionFilter describes adjustments on an invoice or checkout quote that may
+// restrict which fixed-price payment rails can collect it.
+type OptionFilter struct {
+	Discounted bool
+	Shipping   bool
+	Taxed      bool
+	Credited   bool
+}
+
+// FilterInvoiceOptions removes provider options that cannot collect the
+// adjusted total: CCBill FlexForms cannot collect discounted, shipped, taxed,
+// or credited totals; recurring Solana subscriptions support exclusive tax via
+// lazy on-chain Plan PDAs keyed by the taxed recurring total, while still
+// excluding one-off shipping, credits, and discounts.
+func FilterInvoiceOptions(options []InvoiceOption, filter OptionFilter, prices []*models.Price) []InvoiceOption {
+	ccbillDrop := filter.Discounted || filter.Shipping || filter.Taxed || filter.Credited
+	solanaDrop := filter.Discounted || filter.Shipping || filter.Credited
+	if !ccbillDrop && !solanaDrop {
 		return options
 	}
 	recurring := false
@@ -228,15 +243,22 @@ func FilterDiscountedOptions(options []InvoiceOption, discounted bool, prices []
 	filtered := make([]InvoiceOption, 0, len(options))
 	for _, o := range options {
 		rail := models.Rail(o.Rail)
-		if rail == models.RailCCBill {
+		if rail == models.RailCCBill && ccbillDrop {
 			continue
 		}
-		if rail == models.RailSolana && recurring {
+		if rail == models.RailSolana && recurring && solanaDrop {
 			continue
 		}
 		filtered = append(filtered, o)
 	}
 	return filtered
+}
+
+// FilterDiscountedOptions removes fixed-amount provider options (CCBill
+// FlexForm and recurring Solana plans) that cannot collect a discounted or
+// variable-shipping total.
+func FilterDiscountedOptions(options []InvoiceOption, discounted bool, prices []*models.Price) []InvoiceOption {
+	return FilterInvoiceOptions(options, OptionFilter{Discounted: discounted}, prices)
 }
 
 // CustomerInvoiceOptions adds saved platform cards with active reuse consent on

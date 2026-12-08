@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/embedded"
+	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/assert"
@@ -93,6 +94,7 @@ type solanaWire struct {
 	server      *httptest.Server
 	mu          sync.Mutex
 	sent        int
+	createPlans int
 	lastSent    string
 	reads       map[string]int
 	gate        *wireGate
@@ -138,6 +140,12 @@ func newSolanaWire(t *testing.T, node *solanafake.Node) *solanaWire {
 			if len(rpc.Params) > 0 && json.Unmarshal(rpc.Params[0], &encoded) == nil {
 				if tx, err := solanago.TransactionFromBase64(encoded); err == nil && len(tx.Signatures) > 0 {
 					w.lastSent = tx.Signatures[0].String()
+					for _, ix := range tx.Message.Instructions {
+						if prog, perr := tx.ResolveProgramIDIndex(ix.ProgramIDIndex); perr == nil &&
+							prog.Equals(subscriptions.ProgramID) && len(ix.Data) > 0 && ix.Data[0] == 7 {
+							w.createPlans++
+						}
+					}
 				}
 			}
 		}
@@ -220,7 +228,8 @@ func (w *solanaWire) historyReads(reference string) int {
 	defer w.mu.Unlock()
 	return w.reads["reference:"+reference]
 }
-func (w *solanaWire) sends() int { w.mu.Lock(); defer w.mu.Unlock(); return w.sent }
+func (w *solanaWire) sends() int            { w.mu.Lock(); defer w.mu.Unlock(); return w.sent }
+func (w *solanaWire) createPlansCount() int { w.mu.Lock(); defer w.mu.Unlock(); return w.createPlans }
 
 // lastSignature is the signature of the last transaction sent.
 func (w *solanaWire) lastSignature() string { w.mu.Lock(); defer w.mu.Unlock(); return w.lastSent }
@@ -244,6 +253,10 @@ type solanaFixtureOptions struct {
 	// planOwner, when non-nil, separates Plan.Owner (solana.owners) from the
 	// hot puller cranker (solana.crankers).
 	planOwner *solanago.Wallet
+	// taxCalculator and taxSettings enable external tax calculation in the world.
+	taxCalculator     billing.TaxCalculator
+	taxSettings       *billing.TaxSettings
+	unlimitedPurchase bool
 }
 
 func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOptions) *solanaWorld {
@@ -280,10 +293,19 @@ func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOption
 		if option.fx != nil {
 			w.deps.FXTransport = option.fx
 		}
+		if option.taxCalculator != nil {
+			w.deps.TaxCalculator = option.taxCalculator
+		}
+		if option.unlimitedPurchase {
+			w.cfg.RateLimits.Purchase = &billing.RateLimit{}
+		}
 		m := cfgMerchant(w.cfg, "alpha")
 		m.PSPs = billing.PSPs{"solana": embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}
 		if option.dunning != nil {
 			m.MerchantSettings.DunningPolicy = option.dunning
+		}
+		if option.taxSettings != nil {
+			m.MerchantSettings.Tax = option.taxSettings
 		}
 		setCfgMerchant(&w.cfg, "alpha", m)
 		if option.hourly > 0 {

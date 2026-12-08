@@ -123,14 +123,12 @@ const fixedPriceSchema = priceIdentitySchema.extend({
   currency: z.string(),
   fixed: fixedPriceTermsSchema,
   provider: priceProviderSchema.nullish(),
-  solana_plan: z.string().nullish(),
 })
 
 const meteredPriceSchema = priceIdentitySchema.extend({
   kind: z.literal("metered"),
   currency: z.string().optional(),
   provider: z.null().optional(),
-  solana_plan: z.null().optional(),
   metered: z.object({
     meter: z.string(),
     filter: z.record(z.string(), z.array(z.string())).optional(),

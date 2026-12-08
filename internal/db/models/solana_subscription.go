@@ -19,9 +19,9 @@ type SolanaTierChangeReceipt struct {
 }
 
 // SolanaSubscription is a Solana subscription's chain accounts: its
-// program account and wallet, read from its subscriptions row, and its plan's
-// owner, treasury and mint, read from its price's Solana binding. It holds
-// only public on-chain data, never a private key.
+// program account, wallet and plan PDA, read from its subscriptions row, and
+// its plan's owner, treasury, mint and immutable on-chain terms, read from
+// billing.solana_plans. It holds only public on-chain data, never a private key.
 type SolanaSubscription struct {
 	MerchantID     uuid.UUID `json:"merchant_id"`
 	SubscriptionID uuid.UUID `json:"subscription_id"`
@@ -37,6 +37,13 @@ type SolanaSubscription struct {
 	// Treasury is the plan's destination: where every pull lands.
 	Treasury string `json:"treasury"`
 	Mint     string `json:"mint"`
+
+	// Plan terms read from billing.solana_plans; excluded from pull intent
+	// payload JSON because Agreement records them at top level.
+	MintSymbol      string `json:"-"`
+	AmountBaseUnits uint64 `json:"-"`
+	PeriodHours     uint64 `json:"-"`
+	PlanCreatedAt   int64  `json:"-"`
 
 	// PlanCreatedAtFingerprint is the on-chain plan created_at snapshotted at
 	// subscribe time; a mismatch on pull means ghost-plan recreation.

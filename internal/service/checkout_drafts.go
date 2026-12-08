@@ -168,7 +168,11 @@ func (s *Service) draftView(ctx context.Context, draft *checkout.Session, actor 
 	}
 	var options []billing.PaymentOption
 	if actor != nil && quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
-		if options, err = s.invoiceOptions(ctx, custUUID, actor, quote.Prices(), quote.Products(), nil, quote.DiscountAmount > 0 || quote.ShippingAmount > 0 || quote.TaxAmount > 0); err != nil {
+		if options, err = s.invoiceOptions(ctx, custUUID, actor, quote.Prices(), quote.Products(), nil, checkout.OptionFilter{
+			Discounted: quote.DiscountAmount > 0,
+			Shipping:   quote.ShippingAmount > 0,
+			Taxed:      quote.TaxAmount > 0,
+		}); err != nil {
 			return nil, err
 		}
 	}

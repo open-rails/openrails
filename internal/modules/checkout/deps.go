@@ -112,6 +112,7 @@ type checkoutDeps struct {
 	// - intents is cyclic with intent handlers backed by Collector.
 	// - solanaPrepareSubscribe and solanaEnroll are armed after Vault opens.
 	intents                *intents.Runner
+	solanaPlanService      *recurring.PlanService
 	solanaPrepareSubscribe *recurring.PrepareSubscribeService
 	solanaEnroll           *recurring.EnrollService
 }
@@ -191,7 +192,7 @@ func (d *checkoutDeps) hyperSwitchDeploymentURL() string {
 }
 
 func (d *checkoutDeps) solanaRecurringArmed() bool {
-	return d != nil && d.solanaPrepareSubscribe != nil && d.solanaEnroll != nil && d.solanaPrepareSubscribe.HasCrankers()
+	return d != nil && d.solanaPlanService != nil && d.solanaPrepareSubscribe != nil && d.solanaEnroll != nil && d.solanaPrepareSubscribe.HasCrankers()
 }
 
 // Collector executes collections, card/hosted/Solana payments, saved-card
@@ -228,10 +229,11 @@ func (s *Collector) SetIntents(runner *intents.Runner) {
 	}
 }
 
-// SetSolanaRecurring binds the recurring-Solana subscribe and enroll services
-// once the deployment's crankers are armed.
-func (s *Collector) SetSolanaRecurring(prepare *recurring.PrepareSubscribeService, enroll *recurring.EnrollService) {
+// SetSolanaRecurring binds the recurring-Solana plan, subscribe, and enroll
+// services once the deployment's crankers are armed.
+func (s *Collector) SetSolanaRecurring(plan *recurring.PlanService, prepare *recurring.PrepareSubscribeService, enroll *recurring.EnrollService) {
 	if s != nil && s.deps != nil {
+		s.deps.solanaPlanService = plan
 		s.deps.solanaPrepareSubscribe = prepare
 		s.deps.solanaEnroll = enroll
 	}

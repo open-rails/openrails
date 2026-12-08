@@ -173,9 +173,6 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 			return nil, err
 		}
 		receipt, err := catalogCommandOnce(ctx, &applier, "catalog/application", params, origin, applicationAdmissionPlan(prepared), func(ctx context.Context, s *Service) (*billing.CatalogApplicationReceipt, error) {
-			if err := s.publishSolanaPlans(ctx, prepared); err != nil {
-				return nil, err
-			}
 			return s.commitCatalogApplication(ctx, id, params, prepared, scales)
 		})
 		if errors.Is(err, errCatalogSnapshotMoved) {

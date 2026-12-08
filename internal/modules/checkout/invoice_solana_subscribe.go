@@ -20,8 +20,10 @@ import (
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
+	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -39,7 +41,9 @@ func solanaSubscribes(attempt *models.Collection) bool {
 	return getStringField(attempt.RailState, "flow") == solanaSubscribeFlow
 }
 
-// startSolanaSubscribe opens an attempt for one recurring line at the plan's terms.
+// startSolanaSubscribe opens an attempt for one recurring line at its exact
+// taxed recurring total. The on-chain Plan PDA is resolved or lazily minted
+// when the subscriber wallet requests the subscribe transaction.
 func (s *Collector) startSolanaSubscribe(ctx context.Context, target payable, attemptID, psp uuid.UUID, token string, price *models.Price, replaces uuid.UUID) error {
 	ctx = db.WithPSPID(ctx, psp)
 	if err := s.requireProviderWrites(ctx); err != nil {
@@ -50,6 +54,9 @@ func (s *Collector) startSolanaSubscribe(ctx context.Context, target payable, at
 	}
 	if !s.deps.solanaRecurringArmed() {
 		return fmt.Errorf("%w: %v", ErrCollectionValidation, recurring.ErrNoCranker)
+	}
+	if _, err := s.deps.solanaPlanService.Publisher(ctx); err != nil {
+		return fmt.Errorf("%w: %v", ErrCollectionValidation, err)
 	}
 	var quantity *int32
 	var lines int
@@ -64,22 +71,22 @@ func (s *Collector) startSolanaSubscribe(ctx context.Context, target payable, at
 			quantity = target.invoice.Lines[0].Quantity
 		}
 	}
-	if lines != 1 || quantity != nil && *quantity != 1 || price == nil || target.total != price.Amount {
+	if lines != 1 || (quantity != nil && *quantity != 1) || price == nil || target.total <= 0 || target.total != price.Amount+target.taxAmount ||
+		target.discountAmount > 0 || target.shippingAmount > 0 || target.creditedAmount > 0 {
 		return fmt.Errorf("%w: a Solana subscription is one seat of its plan", ErrCollectionValidation)
 	}
-	linked := *price
-	if err := s.deps.db.LoadPricePSPBindings(ctx, []*models.Price{&linked}, nil); err != nil {
-		return err
+	if !price.IsRecurring() || price.BillingIntervalHours == nil || *price.BillingIntervalHours <= 0 || *price.BillingIntervalHours > 8760 {
+		return fmt.Errorf("%w: price has no valid Solana recurring interval", ErrCollectionValidation)
 	}
-	terms, err := parseSolanaPlanTerms(linked.ForPSP(psp).PSPLinkForRail(models.RailSolana))
-	if err != nil {
-		return err
+	if !strings.EqualFold(price.Currency, "USD") {
+		return fmt.Errorf("%w: recurring Solana subscriptions bill in USD", ErrCollectionValidation)
 	}
-	if err := s.solanaPlanOwned(ctx, terms); err != nil {
-		return err
+	token = strings.ToUpper(strings.TrimSpace(token))
+	if token == "" {
+		token = solanatokens.USDC
 	}
-	if token = strings.ToUpper(strings.TrimSpace(token)); token != "" && token != strings.ToUpper(terms.mintSymbol) {
-		return fmt.Errorf("%w: the plan is paid in %s", ErrCollectionValidation, terms.mintSymbol)
+	if !recurring.IsRecurringStablecoinSymbol(token) {
+		return fmt.Errorf("%w: token %s is not eligible for recurring Solana subscriptions", ErrCollectionValidation, token)
 	}
 	rail, err := solanamodule.RequireSolanaRailConfig(ctx, s.deps.rails)
 	if err != nil {
@@ -88,26 +95,35 @@ func (s *Collector) startSolanaSubscribe(ctx context.Context, target payable, at
 	if rail.Solana == nil {
 		return fmt.Errorf("%w: solana rail is not configured", ErrCollectionValidation)
 	}
-	// The plan pays the treasury it was published with.
-	treasury := terms.treasury
+	treasury := strings.TrimSpace(rail.AccountID)
 	if treasury == "" {
-		treasury = rail.AccountID
+		return fmt.Errorf("%w: the Solana PSP has no treasury", ErrCollectionValidation)
 	}
-	cfg, ok := rail.Solana.Tokens[strings.ToUpper(terms.mintSymbol)]
-	if !ok {
-		return fmt.Errorf("%w: unsupported token %s", ErrCollectionValidation, terms.mintSymbol)
+	cfg, ok := rail.Solana.Tokens[token]
+	if !ok || strings.TrimSpace(cfg.Mint) == "" {
+		return fmt.Errorf("%w: unsupported token %s", ErrCollectionValidation, token)
 	}
 	decimals, err := solanamodule.RequireMintDecimals(ctx, s.deps.solanaMints, cfg.Mint)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrCollectionValidation, err)
 	}
+	amountBaseUnits, err := solanamodule.FiatMicrosToBaseUnitsAtPeg(moneyutil.Micros(target.total), token, decimals)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrCollectionValidation, err)
+	}
+	periodHours := uint64(*price.BillingIntervalHours)
 	validUntil := s.now().Add(defaultCollectionTTL)
 	state := map[string]any{
-		"flow": solanaSubscribeFlow, "token_symbol": strings.ToUpper(terms.mintSymbol), "token_mint": cfg.Mint, "token_decimals": strconv.Itoa(decimals),
-		"token_amount": strconv.FormatUint(terms.amount, 10), "quote_expires_at": validUntil.Format(time.RFC3339),
-		"plan_id": strconv.FormatUint(terms.planID, 10), "mint_symbol": terms.mintSymbol, "amount_base_units": strconv.FormatUint(terms.amount, 10),
-		"period_hours": strconv.FormatUint(terms.period, 10), "plan_created_at": strconv.FormatInt(terms.createdAt, 10),
-		"plan_owner": terms.owner, "treasury": treasury,
+		"flow":              solanaSubscribeFlow,
+		"token_symbol":      token,
+		"token_mint":        cfg.Mint,
+		"token_decimals":    strconv.Itoa(decimals),
+		"token_amount":      strconv.FormatUint(amountBaseUnits, 10),
+		"quote_expires_at":  validUntil.Format(time.RFC3339),
+		"mint_symbol":       token,
+		"amount_base_units": strconv.FormatUint(amountBaseUnits, 10),
+		"period_hours":      strconv.FormatUint(periodHours, 10),
+		"treasury":          treasury,
 	}
 	return s.openSolana(ctx, target, attemptID, psp, state, validUntil, replaces)
 }
@@ -155,7 +171,8 @@ func (s *Collector) enrollSolanaInvoice(ctx context.Context, attempt *models.Col
 		return err
 	}
 	wallet := strings.TrimSpace(getStringField(attempt.RailState, "subscriber_wallet"))
-	if wallet == "" {
+	planPDA := strings.TrimSpace(getStringField(attempt.RailState, "plan_pda"))
+	if wallet == "" || planPDA == "" {
 		// No wallet asked for the transaction yet: nothing can have landed.
 		return solanamodule.ErrSolanaSubscribePending
 	}
@@ -250,7 +267,7 @@ func (s *Collector) enrollSolanaInvoice(ctx context.Context, attempt *models.Col
 		if paid.SubscriptionID == nil {
 			return fmt.Errorf("collection %s names no subscription", attempt.ID)
 		}
-		return solanasubs.Enroll(ctx, d, *paid.SubscriptionID, sub.SubscriberWallet, sub.PlanCreatedAtFingerprint, s.now())
+		return solanasubs.Enroll(ctx, d, *paid.SubscriptionID, sub.SubscriberWallet, sub.PlanPDA, sub.PlanCreatedAtFingerprint, s.now())
 	})
 	if subscriptions.IsMembershipSlotTaken(err) || errors.Is(err, errSolanaInvoiceClosed) {
 		return errors.Join(err, solanamodule.RecordOrphanedFirstPull(ctx, s.deps.db, s.now(), enrolled.Signature, review))

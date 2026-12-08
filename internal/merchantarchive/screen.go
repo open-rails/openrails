@@ -209,6 +209,7 @@ func pgNumbers(v any) bool {
 // would misread; what is left of a value without it is screened.
 var identifiers = map[string]func(r row, v string) string{
 	"price_psp_bindings.plan_id":        func(r row, v string) string { return withoutSolanaPlan(r.text("rail"), v) },
+	"solana_plans.plan_id":              func(r row, v string) string { return withoutSolanaPlan(r.text("rail"), v) },
 	"actions.idempotency_key":           operationKey,
 	"payment_methods.rail_customer_ref": withoutVaultID,
 	"payment_methods.rail_method_ref":   withoutVaultID,
@@ -288,7 +289,7 @@ func screenedColumns() []string {
 }
 
 var readColumns = []string{
-	"price_psp_bindings.rail", "actions.intent_type", "actions.rail", "actions.customer_id", "actions.invoice_id",
+	"price_psp_bindings.rail", "solana_plans.rail", "actions.intent_type", "actions.rail", "actions.customer_id", "actions.invoice_id",
 	"actions.subscription_id", "actions.psp_id", "payment_collections.rail", "payment_methods.rail",
 	"payment_methods.customer_id", "subscriptions.status", "subscriptions.rail", "subscriptions.collection_policy", "subscriptions.rail_subscription_id",
 	"prices.public_id", "prices.key", "prices.revision",

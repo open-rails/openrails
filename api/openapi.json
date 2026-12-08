@@ -36993,16 +36993,6 @@
               }
             ]
           },
-          "solana_plan": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -37021,7 +37011,6 @@
           "version",
           "archived",
           "provider",
-          "solana_plan",
           "created_at",
           "updated_at"
         ]

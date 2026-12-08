@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -18,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -472,79 +470,11 @@ func (s *Service) createPriceCommand(ctx context.Context, req billing.CreatePric
 		return nil, apperr.Invalidf("exactly one of product_id, product_key and product_data is required")
 	}
 	if req.ProductData != nil {
-		// A Solana plan is published here, before the catalog transaction and
-		// its lock; the transaction only binds it.
-		links, err := s.inlinePriceLinks(ctx, req)
-		if err != nil {
-			return nil, err
-		}
 		return catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (*billing.Price, error) {
-			scoped.catalog.preparedLinks = links
 			return scoped.createPrice(ctx, req)
 		})
 	}
 	return s.createPrice(ctx, req)
-}
-
-// inlinePriceLinks are the provider links of a price created with its
-// product, made outside any transaction: the product's id follows from its
-// key and the price's from its terms, so neither needs to exist yet.
-func (s *Service) inlinePriceLinks(ctx context.Context, req billing.CreatePriceParams) (map[[2]string]map[string]map[string]string, error) {
-	if req.Kind == catalogwire.PriceMetered {
-		return nil, nil
-	}
-	ctx, release, err := s.pin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	products, prices, err := s.requireCatalogServices()
-	if err != nil {
-		return nil, err
-	}
-	productKey := strings.TrimSpace(req.ProductData.Key)
-	if productKey == "" {
-		return nil, apperr.Invalidf("product_data requires key and display_name")
-	}
-	product, err := products.GetByKey(ctx, productKey)
-	if errors.Is(err, pgx.ErrNoRows) {
-		product, err = &models.Product{ID: uuidutil.DeterministicID(uuidutil.DeterministicNamespace, mid.UUID().String(), productKey), Key: productKey}, nil
-	}
-	if err != nil {
-		return nil, productLookup(err)
-	}
-	req.ProductData = nil
-	req.ProductID = billing.ProductID(product.ID)
-	req.Currency = catalogwire.Currency(ledger.NormalizeCurrency(string(req.Currency)))
-	defaultRecurringAccess(&req)
-	reg, err := s.registryFor(ctx, string(req.Currency))
-	if err != nil {
-		return nil, err
-	}
-	if err := validateCatalogPriceTerms(reg, &req); err != nil {
-		return nil, err
-	}
-	terms, err := storedTerms(reg, req)
-	if err != nil {
-		return nil, err
-	}
-	key, _ := resolvePriceKey(product, req)
-	priceID := terms.id(product.ID, key)
-	existing, err := prices.FindByTerms(ctx, terms.row(key))
-	if err == nil {
-		priceID = existing.ID
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	links, err := s.createPriceLinks(ctx, product, req, priceID, existing)
-	if err != nil {
-		return nil, err
-	}
-	return map[[2]string]map[string]map[string]string{{productKey, key}: links}, nil
 }
 
 func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams) (*billing.Price, error) {
@@ -629,10 +559,7 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 		rails = nil
 	} else if prepared, ok := s.catalog.preparedLinks[[2]string{product.Key, key}]; ok {
 		rails = cloneRails(prepared)
-	} else if s.catalog.writeLocked {
-		// A provider call never runs under the catalog lock.
-		return nil, fmt.Errorf("price %q has no provider links prepared before the catalog transaction", key)
-	} else if rails, err = s.createPriceLinks(ctx, product, req, priceID, existing); err != nil {
+	} else if rails, err = s.createPriceLinks(ctx, product, req, existing); err != nil {
 		return nil, err
 	}
 
@@ -684,14 +611,19 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 	return s.priceView(ctx, price)
 }
 
-// createPriceLinks are the bindings a price of ours created outside a catalog
-// application takes: its stored version's, else the Solana plan a recurring
-// price sells on, published when missing. A price that sells only on Solana
-// and cannot is refused; otherwise it sells without Solana.
-func (s *Service) createPriceLinks(ctx context.Context, product *models.Product, req billing.CreatePriceParams, priceID uuid.UUID, existing *models.Price) (map[string]map[string]string, error) {
+// createPriceLinks validates that a price of ours created outside a catalog
+// application can sell through at least one configured rail and retains any
+// existing non-Solana bindings. On-chain Solana Plan PDAs are minted lazily at
+// subscribe time, so catalog writes perform no Solana RPC calls.
+func (s *Service) createPriceLinks(ctx context.Context, product *models.Product, req billing.CreatePriceParams, existing *models.Price) (map[string]map[string]string, error) {
 	links := map[string]map[string]string{}
 	if existing != nil {
-		maps.Copy(links, cloneRails(existing.PSPLinks))
+		for k, v := range cloneRails(existing.PSPLinks) {
+			if v[models.RailKeyRail] == string(models.RailSolana) {
+				continue
+			}
+			links[k] = v
+		}
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -707,7 +639,7 @@ func (s *Service) createPriceLinks(ctx context.Context, product *models.Product,
 	}
 	account := solanaPSP(accounts)
 	solanaOnly := len(req.SellVia) == 1 && req.SellVia[0] == catalogwire.SellViaSolana
-	if req.Archived || req.BillingIntervalHours == nil || account == nil || !sellsVia(req.SellVia, catalogwire.SellViaSolana) || len(models.PSPLinksOnRail(links, models.RailSolana)) > 0 {
+	if req.Archived || req.BillingIntervalHours == nil || account == nil || !sellsVia(req.SellVia, catalogwire.SellViaSolana) {
 		return links, nil
 	}
 	if hasCreditGrant && !railreg.SupportsRecurringCreditGrant(models.RailSolana) {
@@ -719,15 +651,6 @@ func (s *Service) createPriceLinks(ctx context.Context, product *models.Product,
 		}
 		return links, nil
 	}
-	link, err := s.solanaPlanLink(ctx, solanaAccount{key: account.Key, id: account.ID}, req, priceID, nil)
-	if err != nil {
-		if solanaOnly {
-			return nil, fmt.Errorf("%w: it sells only on Solana, and its plan is not published: %v", ErrPriceNotSellable, err)
-		}
-		s.Log.WarnContext(ctx, "catalog: price is not sold on Solana; its plan is not published", logx.Err(err), "price_key", req.Key)
-		return links, nil
-	}
-	links[account.Key] = link
 	return links, nil
 }
 

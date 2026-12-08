@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"time"
 
+	safecast "github.com/ccoveille/go-safecast/v2"
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -16,8 +18,11 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/intents"
+	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
+	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -31,6 +36,7 @@ type Agreement struct {
 	ProductID             uuid.UUID                 `json:"product_id"`
 	CustomerID            uuid.UUID                 `json:"customer_id"`
 	Description           string                    `json:"description"`
+	Subtotal              int64                     `json:"subtotal,string,omitempty"`
 	Amount                int64                     `json:"amount,string"`
 	Currency              string                    `json:"currency"`
 	NativeDecimals        int                       `json:"native_decimals"`
@@ -43,6 +49,13 @@ type Agreement struct {
 	RetryAttempts         int                       `json:"retry_attempts"`
 	EpisodeAt             time.Time                 `json:"episode_at"`
 	PreviousPeriodEnd     *time.Time                `json:"previous_period_end"`
+}
+
+func (a *Agreement) subtotal() int64 {
+	if a.Subtotal > 0 {
+		return a.Subtotal
+	}
+	return a.Amount
 }
 
 func (a *Agreement) validate(in gen.BillingAction, p Payload) error {
@@ -82,15 +95,87 @@ func (h *Handler) acceptPull(ctx context.Context, row *models.SolanaSubscription
 		return nil, errors.New("pull PSP contradicts the accepted subscription")
 	}
 	acceptedRow.PspID = plan.pspID
+
+	planMaxMicros, err := baseUnitsToMicrosAtPeg(plan.amountBaseUnits, decimals)
+	if err != nil {
+		return nil, err
+	}
+	mintSymbol := row.MintSymbol
+	if mintSymbol == "" {
+		mintSymbol = solanatokens.USDC
+	}
+	subtotal := plan.subtotal
+	if subtotal <= 0 {
+		subtotal = plan.fiatAmount
+	}
+	var total int64
+	var tokenAmount uint64
+
+	taxCalc, taxErr := resolvePullTaxWithFallback(ctx, h.Log, row.SubscriptionID, planMaxMicros, func() (*tax.Calculation, error) {
+		return h.calculatePullTax(ctx, row.MerchantID, row.SubscriptionID, plan.customerID, plan.priceID, plan.productID, plan.description, subtotal, units.Code, plan.quantity, h.now(), "")
+	})
+	if taxErr != nil {
+		return nil, fmt.Errorf("solana crank: calculate renewal tax: %w", taxErr)
+	}
+	if taxCalc != nil && taxCalc.TaxAmount > 0 {
+		desired := subtotal + taxCalc.TaxAmount
+		if desired <= planMaxMicros {
+			total = desired
+			tokenAmount, err = solanamodule.FiatMicrosToBaseUnitsAtPeg(moneyutil.Micros(total), mintSymbol, decimals)
+			if err != nil {
+				return nil, err
+			}
+			if tokenAmount > plan.amountBaseUnits {
+				tokenAmount = plan.amountBaseUnits
+			}
+		} else {
+			// Post-signup tax rate hike exceeded the subscriber's immutable
+			// on-chain Plan.Amount ceiling: cap at the authorized ceiling so
+			// renewal settles cleanly as tax-inclusive rather than reverting.
+			subtotal = planMaxMicros
+			total = planMaxMicros
+			tokenAmount = plan.amountBaseUnits
+		}
+	} else if subtotal <= planMaxMicros {
+		total = subtotal
+		tokenAmount, err = solanamodule.FiatMicrosToBaseUnitsAtPeg(moneyutil.Micros(total), mintSymbol, decimals)
+		if err != nil {
+			return nil, err
+		}
+		if tokenAmount > plan.amountBaseUnits {
+			tokenAmount = plan.amountBaseUnits
+		}
+	} else {
+		subtotal = planMaxMicros
+		total = planMaxMicros
+		tokenAmount = plan.amountBaseUnits
+	}
+
 	return &Agreement{Fingerprint: plan.fingerprint, Row: acceptedRow, PriceID: plan.priceID, ProductID: plan.productID, CustomerID: plan.customerID,
-		RetryAttempts: plan.retryAttempts, Description: plan.description, Amount: plan.fiatAmount, Currency: units.Code, NativeDecimals: units.Decimals,
-		TokenAmount: plan.amountBaseUnits, TokenDecimals: decimals, PeriodHours: plan.periodHours,
+		RetryAttempts: plan.retryAttempts, Description: plan.description, Subtotal: subtotal, Amount: total, Currency: units.Code, NativeDecimals: units.Decimals,
+		TokenAmount: tokenAmount, TokenDecimals: decimals, PeriodHours: plan.periodHours,
 		AccessDurationHours: plan.accessDurationHours, ProviderAccessDefault: plan.providerAccessDefault, Quantity: plan.quantity, EpisodeAt: row.NextPullAt, PreviousPeriodEnd: plan.periodEnd}, nil
+}
+
+func baseUnitsToMicrosAtPeg(units uint64, decimals int) (int64, error) {
+	const microDecimals = 6
+	n := new(big.Int).SetUint64(units)
+	if decimals < microDecimals {
+		p := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(microDecimals-decimals)), nil)
+		n.Mul(n, p)
+	} else if decimals > microDecimals {
+		p := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals-microDecimals)), nil)
+		n.Quo(n, p)
+	}
+	if !n.IsInt64() {
+		return 0, fmt.Errorf("solana pull amount %d overflows micro-USD", units)
+	}
+	return safecast.Convert[int64](n.Int64())
 }
 
 func (a *Agreement) plan() resolvedPlan {
 	return resolvedPlan{retryAttempts: a.RetryAttempts, amountBaseUnits: a.TokenAmount, periodHours: a.PeriodHours, fingerprint: a.Fingerprint,
-		fiatAmount: a.Amount, currency: a.Currency, customerID: a.CustomerID, pspID: a.Row.PspID, policy: models.CollectionPolicyEngine,
+		subtotal: a.subtotal(), fiatAmount: a.Amount, currency: a.Currency, customerID: a.CustomerID, pspID: a.Row.PspID, policy: models.CollectionPolicyEngine,
 		priceID: a.PriceID, productID: a.ProductID, description: a.Description, accessDurationHours: a.AccessDurationHours, providerAccessDefault: a.ProviderAccessDefault, quantity: a.Quantity, periodEnd: a.PreviousPeriodEnd}
 }
 
