@@ -138,8 +138,8 @@ type Invoice struct {
 	ID         InvoiceID  `json:"id"`
 	CustomerID CustomerID `json:"customer_id"`
 	// CustomerContact is the customer's directory contact on a staff list;
-	// absent when the directory holds none or could not answer.
-	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
+	// null when the directory holds none or could not answer.
+	CustomerContact *CustomerContact `json:"customer_contact"`
 	// CheckoutSessionID is the checkout session that issued the invoice
 	// (origin checkout) or bought the subscription a renewal bills; null on
 	// any other.

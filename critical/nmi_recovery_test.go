@@ -218,7 +218,7 @@ func importNMISchedule(t *testing.T, a *authorityWorld, p *nmiJournal, access ca
 	require.NoError(t, err)
 	require.Equal(t, billing.SubscriptionActive, sub.Status, "NMI's read settles the schedule")
 	require.NotNil(t, sub.MandateID, "NMI's read records the schedule's recurring agreement: its signup sale stored the card")
-	require.Equal(t, "nmi_schedule", sub.CollectionPolicy)
+	require.Equal(t, billing.CollectionPolicyNMISchedule, sub.CollectionPolicy)
 	require.NotNil(t, sub.RailSubscriptionID)
 	require.Equal(t, scheduleID, *sub.RailSubscriptionID)
 	require.NotNil(t, sub.CurrentPeriodStartsAt)

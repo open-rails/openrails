@@ -59,22 +59,38 @@ func writeCheckoutPreview(r *httprequest.Request, view *billing.Preview, err err
 	r.JSON(http.StatusOK, view)
 }
 
+// MyCheckoutSessionListQuery filters the customer's own checkout sessions.
+type MyCheckoutSessionListQuery struct {
+	billing.PageRequest
+	Status billing.CheckoutSessionStatus `form:"status"`
+	Origin billing.CheckoutSessionOrigin `form:"origin"`
+}
+
 func ListMyCheckoutSessions(r *httprequest.Request) {
 	actor := invoiceActor(r, false)
-	if actor != nil && !actor.Customer.IsZero() {
-		listCheckoutSessions(r, actor.Customer)
+	if actor == nil || actor.Customer.IsZero() {
+		return
 	}
+	var q MyCheckoutSessionListQuery
+	if !r.BindQuery(&q) {
+		return
+	}
+	listCheckoutSessions(r, actor.Customer, billing.CheckoutSessionListParams{
+		PageRequest: q.PageRequest,
+		Status:      q.Status,
+		Origin:      q.Origin,
+	})
 }
 
 func ListCheckoutSessions(r *httprequest.Request) {
-	listCheckoutSessions(r, billing.CustomerID{})
-}
-
-func listCheckoutSessions(r *httprequest.Request, customer billing.CustomerID) {
 	var p billing.CheckoutSessionListParams
 	if !r.BindQuery(&p) {
 		return
 	}
+	listCheckoutSessions(r, billing.CustomerID{}, p)
+}
+
+func listCheckoutSessions(r *httprequest.Request, customer billing.CustomerID, p billing.CheckoutSessionListParams) {
 	svc := invoiceService(r)
 	if svc == nil {
 		return

@@ -48,7 +48,7 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 		syncStatus = billing.SyncStatusVerified
 	}
 	out := billing.Subscription{
-		CollectionPolicy: string(sub.CollectionPolicy), Dunning: dunning, DeletionScheduledAt: sub.DeletionScheduledAt,
+		CollectionPolicy: billing.CollectionPolicy(sub.CollectionPolicy), Dunning: dunning, DeletionScheduledAt: sub.DeletionScheduledAt,
 		ID: billing.SubscriptionID(sub.ID), CustomerID: billing.CustomerID(sub.CustomerID), ProductID: billing.ProductID(sub.ProductID), PriceID: priceID,
 		Quantity: CloneQuantity(sub.Quantity),
 		PSPID:    billing.PSPID(sub.PspID), Rail: billing.Rail(sub.Rail), RailSubscriptionID: normalize.OptionalString(sub.RailSubscriptionID), Status: billing.SubscriptionStatus(sub.Status), SyncStatus: syncStatus,
@@ -56,7 +56,7 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 		StartedAt:         sub.StartedAt, EndedAt: sub.EndedAt, CurrentPeriodStartsAt: sub.CurrentPeriodStartsAt, CurrentPeriodEndsAt: sub.CurrentPeriodEndsAt,
 		CanceledAt: sub.CanceledAt, CreatedAt: sub.CreatedAt, UpdatedAt: sub.UpdatedAt,
 		PaymentMethodID: (*billing.PaymentMethodID)(sub.PaymentMethodID),
-		Resumable:       Resumable(sub, now), CancelScheduled: CancelScheduled(sub, now), CancelMode: string(CancelModeFor(sub, now)),
+		Resumable:       Resumable(sub, now), CancelScheduled: CancelScheduled(sub, now), CancelMode: billing.CancelMode(CancelModeFor(sub, now)),
 		CancelPortalURL: CancelPortalURL(sub, now),
 		Price:           buyer, Product: sub.Product.Summary(), Card: subscriptionCardView(sub.PaymentMethod),
 	}

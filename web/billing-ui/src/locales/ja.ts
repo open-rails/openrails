@@ -308,8 +308,6 @@ export const ja: BillingUiMessageBundle = {
       "プロバイダーがこのカードを削除できませんでした。後でもう一度お試しください。",
     customer_session_required: "この操作には再度サインインが必要です。",
     invoker_scoped_principal: "このアカウントでは請求を管理できません。",
-    csrf_origin_denied:
-      "リクエストがブロックされました。ページを再読み込みしてください。",
     wallet_rejected: "ウォレットのリクエストが拒否されました。",
     wallet_no_signature: "ウォレットがトランザクションに署名しませんでした。",
     subscription_change_in_flight:

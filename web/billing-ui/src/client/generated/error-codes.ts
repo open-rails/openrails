@@ -2,7 +2,6 @@
 
 export type OpenRailsErrorCode =
   | "address_limit_exceeded"
-  | "address_not_found"
   | "allowance_not_granted"
   | "already_owned"
   | "application_required"
@@ -25,14 +24,12 @@ export type OpenRailsErrorCode =
   | "card_declined"
   | "card_not_saved"
   | "card_requires_https"
-  | "card_vault_capture_unavailable"
   | "catalog_apply_failed"
   | "catalog_benefit_overlap"
   | "catalog_managed_by_dashboard"
   | "catalog_managed_by_file"
   | "catalog_revision_conflict"
   | "checkout_session_not_draft"
-  | "checkout_session_not_editable"
   | "checkout_session_not_expirable"
   | "checkout_session_not_payable"
   | "config_field_locked"
@@ -40,7 +37,6 @@ export type OpenRailsErrorCode =
   | "credential_revoked"
   | "credit_note_exceeds_invoice"
   | "credit_note_invalid"
-  | "csrf_origin_denied"
   | "currency_unsupported"
   | "customer_action_required"
   | "customer_email_required"
@@ -72,7 +68,6 @@ export type OpenRailsErrorCode =
   | "incident_facts_moved"
   | "incident_not_actionable"
   | "insufficient_credits"
-  | "insufficient_funds"
   | "internal_error"
   | "invalid_cursor"
   | "invalid_customer_id"
@@ -81,7 +76,6 @@ export type OpenRailsErrorCode =
   | "invalid_psp_reference"
   | "invalid_query"
   | "invalid_request_body"
-  | "invalid_settlement_status_request"
   | "invoice_action_not_allowed"
   | "invoice_has_recurring_line"
   | "invoice_not_finalized"
@@ -118,7 +112,6 @@ export type OpenRailsErrorCode =
   | "payment_method_not_psp_vaulted"
   | "payment_method_not_usable"
   | "payment_method_psp_mismatch"
-  | "payment_method_required"
   | "payment_method_same_vault"
   | "payment_method_stale"
   | "payment_method_update_failed"
@@ -150,7 +143,6 @@ export type OpenRailsErrorCode =
   | "psp_key_taken"
   | "psp_last_active"
   | "psp_probe_limited"
-  | "purchase_review_resolved"
   | "quantity_not_allowed"
   | "rate_limit_exceeded"
   | "rebill_terms_committed"
@@ -176,7 +168,6 @@ export type OpenRailsErrorCode =
   | "solana_transaction_refused"
   | "step_up_required"
   | "step_up_unavailable"
-  | "stored_credential_required"
   | "subscription_change_already_scheduled"
   | "subscription_change_cadence_unsupported"
   | "subscription_change_credit_exceeds_price"
@@ -195,7 +186,6 @@ export type OpenRailsErrorCode =
   | "subscription_item_cannot_remove_primary"
   | "subscription_item_credit_unsupported"
   | "subscription_item_limit_exceeded"
-  | "subscription_item_not_found"
   | "subscription_multi_item_unsupported_on_rail"
   | "subscription_not_active"
   | "subscription_paid_through"
@@ -207,8 +197,6 @@ export type OpenRailsErrorCode =
   | "unknown_field"
   | "unsupported_media_type"
   | "usage_already_posted"
-  | "usage_backfill_not_found"
-  | "usage_event_not_found"
   | "usage_event_voided"
   | "usage_events_expired"
   | "usage_expired"
@@ -226,7 +214,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   Record<OpenRailsErrorCode, { status: number; type: OpenRailsErrorType; meaning: string }>
 > = {
   address_limit_exceeded: { status: 409, type: "invalid_request_error", meaning: "The customer has reached the maximum number of saved addresses." },
-  address_not_found: { status: 404, type: "invalid_request_error", meaning: "No saved address with that id exists for this customer." },
   allowance_not_granted: { status: 409, type: "invalid_request_error", meaning: "The customer holds no metered entitlement on the allowance's meter." },
   already_owned: { status: 409, type: "invalid_request_error", meaning: "The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume." },
   application_required: { status: 403, type: "authorization_error", meaning: "The route is your backend's: it takes an application's credential, never a person's." },
@@ -249,14 +236,12 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   card_declined: { status: 402, type: "card_error", meaning: "The provider declined the card; metadata.decline_reason says why." },
   card_not_saved: { status: 409, type: "api_error", meaning: "The card was not saved; enter it again." },
   card_requires_https: { status: 400, type: "invalid_request_error", meaning: "Card data is accepted only over HTTPS." },
-  card_vault_capture_unavailable: { status: 503, type: "api_error", meaning: "The card vault cannot capture cards right now." },
   catalog_apply_failed: { status: 422, type: "invalid_request_error", meaning: "Objects of the catalog document did not apply; the rest did. catalog_receipt names them in failed." },
   catalog_benefit_overlap: { status: 409, type: "invalid_request_error", meaning: "Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group." },
   catalog_managed_by_dashboard: { status: 409, type: "invalid_request_error", meaning: "The merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file." },
   catalog_managed_by_file: { status: 409, type: "invalid_request_error", meaning: "The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard." },
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
   checkout_session_not_draft: { status: 409, type: "invalid_request_error", meaning: "The checkout session is no longer a draft: it froze when its customer started to pay." },
-  checkout_session_not_editable: { status: 409, type: "invalid_request_error", meaning: "The checkout session can no longer be edited in its current state." },
   checkout_session_not_expirable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or a draft (deleted, not expired), or its payment is processing." },
   checkout_session_not_payable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or expired, or a draft, which is paid once frozen." },
   config_field_locked: { status: 409, type: "invalid_request_error", meaning: "One or more requested deployment configuration fields are locked by a higher-precedence source (config file, secret file, or environment variable); metadata.locked_fields lists them." },
@@ -264,7 +249,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   credential_revoked: { status: 401, type: "authentication_error", meaning: "The credential or its session was revoked." },
   credit_note_exceeds_invoice: { status: 409, type: "invalid_request_error", meaning: "The credit note total or line amount exceeds the remaining creditable or refundable balance on the invoice." },
   credit_note_invalid: { status: 400, type: "invalid_request_error", meaning: "The credit note request or allocation is invalid; param names the field." },
-  csrf_origin_denied: { status: 403, type: "authorization_error", meaning: "A cookie-authenticated request came from an origin that is not allowed." },
   currency_unsupported: { status: 400, type: "invalid_request_error", meaning: "The currency is not in OpenRails' registry." },
   customer_action_required: { status: 403, type: "authorization_error", meaning: "Only the customer may take this action, through their own step." },
   customer_email_required: { status: 400, type: "invalid_request_error", meaning: "The rail needs the customer's verified email and username." },
@@ -296,7 +280,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   incident_facts_moved: { status: 409, type: "invalid_request_error", meaning: "Re-checked before it ran, the incident's facts no longer hold (a charge already refunded or disputed at the PSP, a schedule already stopped, a subscription live again); nothing was sent. The incident resolves as its next read finds it." },
   incident_not_actionable: { status: 422, type: "invalid_request_error", meaning: "The incident's type offers no such action, its item names nothing the action can act on, it holds kept provider facts that only fixing their cause places (dismiss one with why), or it holds work that its cause clearing releases." },
   insufficient_credits: { status: 402, type: "invalid_request_error", meaning: "The customer's credit balance does not cover the operation." },
-  insufficient_funds: { status: 402, type: "card_error", meaning: "The payment instrument lacks funds." },
   internal_error: { status: 500, type: "api_error", meaning: "OpenRails failed; request_id identifies the failure in its logs." },
   invalid_cursor: { status: 400, type: "invalid_request_error", meaning: "The cursor is not one this list issued." },
   invalid_customer_id: { status: 400, type: "invalid_request_error", meaning: "The customer id is missing or malformed." },
@@ -305,7 +288,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   invalid_psp_reference: { status: 400, type: "invalid_request_error", meaning: "The PSP reference is invalid." },
   invalid_query: { status: 400, type: "invalid_request_error", meaning: "A query parameter is malformed or out of range; param is the parameter." },
   invalid_request_body: { status: 400, type: "invalid_request_error", meaning: "The request body could not be read or is not one JSON value." },
-  invalid_settlement_status_request: { status: 400, type: "invalid_request_error", meaning: "A settlement status read needs a customer and a price." },
   invoice_action_not_allowed: { status: 409, type: "invalid_request_error", meaning: "The invoice's origin or status does not allow this action." },
   invoice_has_recurring_line: { status: 409, type: "invalid_request_error", meaning: "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid." },
   invoice_not_finalized: { status: 409, type: "invalid_request_error", meaning: "The invoice is not finalized (draft or void) and cannot receive a credit note." },
@@ -342,7 +324,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   payment_method_not_psp_vaulted: { status: 409, type: "invalid_request_error", meaning: "The payment method is not held in the provider vault." },
   payment_method_not_usable: { status: 409, type: "invalid_request_error", meaning: "The payment method cannot be charged in its current state." },
   payment_method_psp_mismatch: { status: 409, type: "invalid_request_error", meaning: "The payment method is vaulted by another PSP than the subscription's." },
-  payment_method_required: { status: 400, type: "invalid_request_error", meaning: "The charge names neither a saved payment method nor a new card token." },
   payment_method_same_vault: { status: 409, type: "invalid_request_error", meaning: "The card is in the provider vault the subscription already bills." },
   payment_method_stale: { status: 402, type: "card_error", meaning: "The saved payment method can no longer be charged; collect the card again." },
   payment_method_update_failed: { status: 502, type: "api_error", meaning: "The provider could not update the payment method." },
@@ -374,7 +355,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   psp_key_taken: { status: 409, type: "invalid_request_error", meaning: "Another live PSP holds the key." },
   psp_last_active: { status: 409, type: "invalid_request_error", meaning: "The PSP is the last active one on its rail; pass allow_last to archive it." },
   psp_probe_limited: { status: 429, type: "rate_limit_error", meaning: "The provider refused this login twice within the hour, or it is being checked, and it locks out repeated failed logins; Retry-After says when it may be checked again." },
-  purchase_review_resolved: { status: 409, type: "invalid_request_error", meaning: "The purchase review was already resolved." },
   quantity_not_allowed: { status: 422, type: "invalid_request_error", meaning: "A quantity was sent for a price that is not sold per seat." },
   rate_limit_exceeded: { status: 429, type: "rate_limit_error", meaning: "Too many requests; Retry-After says when to try again." },
   rebill_terms_committed: { status: 409, type: "invalid_request_error", meaning: "An accepted recurring payment owns the pending price terms." },
@@ -400,7 +380,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   solana_transaction_refused: { status: 400, type: "invalid_request_error", meaning: "The wallet transaction could not be prepared or confirmed; the message says why." },
   step_up_required: { status: 401, type: "authentication_error", meaning: "The operation needs a recent sign-in (RFC 9470: WWW-Authenticate insufficient_user_authentication with max_age); metadata carries the provider's challenge." },
   step_up_unavailable: { status: 403, type: "authorization_error", meaning: "The operation needs a recent sign-in and this credential cannot prove one." },
-  stored_credential_required: { status: 409, type: "invalid_request_error", meaning: "The card has no active agreement for a merchant-initiated charge; the customer makes this change." },
   subscription_change_already_scheduled: { status: 409, type: "invalid_request_error", meaning: "A different period-end change is already scheduled." },
   subscription_change_cadence_unsupported: { status: 409, type: "invalid_request_error", meaning: "A provider-billed subscription can change only to a price of the same cadence." },
   subscription_change_credit_exceeds_price: { status: 409, type: "invalid_request_error", meaning: "The current plan's unused value exceeds the target price; change at period end." },
@@ -419,7 +398,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   subscription_item_cannot_remove_primary: { status: 409, type: "invalid_request_error", meaning: "The subscription's primary item cannot be removed; cancel the subscription or change its base plan instead." },
   subscription_item_credit_unsupported: { status: 409, type: "invalid_request_error", meaning: "Credit-granting products cannot be added or updated as subscription add-on items." },
   subscription_item_limit_exceeded: { status: 409, type: "invalid_request_error", meaning: "The subscription has reached the maximum number of live recurring items." },
-  subscription_item_not_found: { status: 404, type: "invalid_request_error", meaning: "The addressed subscription item does not exist on this subscription." },
   subscription_multi_item_unsupported_on_rail: { status: 409, type: "invalid_request_error", meaning: "This subscription's rail or collection policy does not support multi-item mutations." },
   subscription_not_active: { status: 409, type: "invalid_request_error", meaning: "The subscription is not active." },
   subscription_paid_through: { status: 409, type: "invalid_request_error", meaning: "A canceled subscription to this product is still paid; buy again once its paid period ends." },
@@ -431,8 +409,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   unknown_field: { status: 400, type: "invalid_request_error", meaning: "The JSON body names a field the route does not accept; param is the field." },
   unsupported_media_type: { status: 415, type: "invalid_request_error", meaning: "The request body is not application/json." },
   usage_already_posted: { status: 409, type: "invalid_request_error", meaning: "The correction would reduce a meter cell below the quantity or stated amount already posted to the ledger." },
-  usage_backfill_not_found: { status: 404, type: "invalid_request_error", meaning: "No usage backfill job matches the id." },
-  usage_event_not_found: { status: 404, type: "invalid_request_error", meaning: "No stored usage event matches the id and source within raw event retention." },
   usage_event_voided: { status: 409, type: "invalid_request_error", meaning: "The usage event was already voided and cannot be amended or voided again." },
   usage_events_expired: { status: 400, type: "invalid_request_error", meaning: "Usage by invoker reads raw usage events, kept as long as the deployment keeps them (7 days by default); the window starts before them. History by event type and meter reaches back further. param is the window's start." },
   usage_expired: { status: 422, type: "invalid_request_error", meaning: "The event could first have been sent longer ago than the event store keeps raw usage, less a day: a gate's resend, or an event dated that long ago on the events route. It is refused and not billed." },

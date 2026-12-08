@@ -277,7 +277,6 @@ export const zh: BillingUiMessageBundle = {
     payment_method_delete_failed: "服务商未能移除此银行卡，请稍后再试。",
     customer_session_required: "请重新登录后再执行此操作。",
     invoker_scoped_principal: "此账户无法管理计费。",
-    csrf_origin_denied: "请求被拦截。请刷新页面。",
     wallet_rejected: "钱包请求被拒绝。",
     wallet_no_signature: "钱包未签署该交易。",
     subscription_change_in_flight: "此订阅的方案变更仍在处理中。请等待完成。",

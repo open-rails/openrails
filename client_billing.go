@@ -87,9 +87,8 @@ func (g Invoices) Update(ctx context.Context, id billing.InvoiceID, params billi
 
 // Delete deletes an editable draft merchant invoice and its lines. Returns 409
 // invoice_action_not_allowed once finalized.
-func (g Invoices) Delete(ctx context.Context, id billing.InvoiceID) error {
-	_, err := call[struct{}](ctx, g.c, "DELETE /v1/invoices/{id}", []string{id.String()}, "", nil)
-	return err
+func (g Invoices) Delete(ctx context.Context, id billing.InvoiceID) (*billing.DeleteResult, error) {
+	return call[*billing.DeleteResult](ctx, g.c, "DELETE /v1/invoices/{id}", []string{id.String()}, "", nil)
 }
 
 // Finalize atomically numbers and finalizes a draft merchant invoice, setting

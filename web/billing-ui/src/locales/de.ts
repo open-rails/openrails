@@ -316,7 +316,6 @@ export const de: BillingUiMessageBundle = {
       "Der Anbieter konnte die Karte nicht entfernen. Versuche es später erneut.",
     customer_session_required: "Melde dich erneut an, um dies zu tun.",
     invoker_scoped_principal: "Dieses Konto kann keine Abrechnung verwalten.",
-    csrf_origin_denied: "Die Anfrage wurde blockiert. Lade die Seite neu.",
     wallet_rejected: "Die Wallet-Anfrage wurde abgelehnt.",
     wallet_no_signature: "Die Wallet hat die Transaktion nicht signiert.",
     subscription_change_in_flight:

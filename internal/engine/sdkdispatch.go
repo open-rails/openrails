@@ -428,7 +428,7 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.DeleteCustomerAddress(ctx, cid, aid)
 	},
-	"POST /v1/customers/{customer_id}/addresses/{address_id}/default": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"PUT /v1/customers/{customer_id}/addresses/{address_id}/default": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		cid, err := billing.ParseCustomerID(req.Args[0])
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
@@ -706,7 +706,10 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
 		}
-		return struct{}{}, s.DeleteDraftInvoice(ctx, id)
+		if err := s.DeleteDraftInvoice(ctx, id); err != nil {
+			return nil, err
+		}
+		return &billing.DeleteResult{ID: id.String(), Deleted: true}, nil
 	},
 	"POST /v1/invoices/{id}/finalize": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseInvoiceID(req.Args[0])

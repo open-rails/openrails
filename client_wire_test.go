@@ -310,7 +310,8 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			return err
 		}},
 		{"DELETE /v1/invoices/{id}", "/v1/invoices/" + invoice.String(), "", nil, func(c *Client) error {
-			return c.Invoices().Delete(ctx, invoice)
+			_, err := c.Invoices().Delete(ctx, invoice)
+			return err
 		}},
 		{"POST /v1/invoices/{id}/finalize", "/v1/invoices/" + invoice.String() + "/finalize", "", billing.FinalizeInvoiceParams{}, func(c *Client) error {
 			_, err := c.Invoices().Finalize(ctx, invoice, billing.FinalizeInvoiceParams{})
@@ -449,16 +450,14 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			return err
 		}},
 		{"GET /v1/tax-providers", "/v1/tax-providers", "", nil, func(c *Client) error {
-			_, err := c.TaxProviders().List(ctx)
-			return err
+			return drain(c.TaxProviders().List(ctx))
 		}},
 		{"PUT /v1/tax-providers/{key}", "/v1/tax-providers/primary", "", billing.SetTaxProviderParams{Kind: billing.TaxProviderHTTP, Environment: billing.EnvironmentLive, Active: new(true)}, func(c *Client) error {
 			_, err := c.TaxProviders().Set(ctx, "primary", billing.SetTaxProviderParams{Kind: billing.TaxProviderHTTP, Environment: billing.EnvironmentLive, Active: new(true)})
 			return err
 		}},
 		{"GET /v1/shipping-providers", "/v1/shipping-providers", "", nil, func(c *Client) error {
-			_, err := c.ShippingProviders().List(ctx)
-			return err
+			return drain(c.ShippingProviders().List(ctx))
 		}},
 		{"PUT /v1/shipping-providers/{key}", "/v1/shipping-providers/primary", "", billing.SetShippingProviderParams{Kind: billing.ShippingProviderKind("custom"), Environment: billing.EnvironmentLive, Active: new(true)}, func(c *Client) error {
 			_, err := c.ShippingProviders().Set(ctx, "primary", billing.SetShippingProviderParams{Kind: billing.ShippingProviderKind("custom"), Environment: billing.EnvironmentLive, Active: new(true)})
@@ -510,7 +509,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Customers().DeleteAddress(ctx, customer, address)
 			return err
 		}},
-		{"POST /v1/customers/{customer_id}/addresses/{address_id}/default", "/v1/customers/" + customer.String() + "/addresses/" + address.String() + "/default", "", nil, func(c *Client) error {
+		{"PUT /v1/customers/{customer_id}/addresses/{address_id}/default", "/v1/customers/" + customer.String() + "/addresses/" + address.String() + "/default", "", nil, func(c *Client) error {
 			_, err := c.Customers().UpdateDefaultAddress(ctx, customer, address)
 			return err
 		}},

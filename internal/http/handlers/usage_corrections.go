@@ -107,7 +107,7 @@ func CreateUsageBackfill(r *httprequest.Request) {
 func GetUsageBackfill(r *httprequest.Request) {
 	id, err := billing.ParseUsageBackfillID(r.Param("id"))
 	if err != nil || id.IsZero() {
-		r.APIError(api.Coded(billing.CodeUsageBackfillNotFound, "No usage backfill job matches the id.").WithParam("id"))
+		r.APIError(api.Coded(billing.CodeResourceNotFound, "No usage backfill job matches the id.").WithParam("id"))
 		return
 	}
 	if !requireMerchantRoutePrincipal(r) {

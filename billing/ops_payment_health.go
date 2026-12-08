@@ -3,7 +3,7 @@ package billing
 import "time"
 
 // DeploymentPaymentHealthParams selects the trailing window for
-// GET /v1/ops/payment-health.
+// GET /v1/deployment/payment-health.
 type DeploymentPaymentHealthParams struct {
 	// Last is the trailing window: "1h", "24h" (default), or "7d".
 	Last string `form:"last"`
@@ -60,7 +60,7 @@ type DeploymentDegradedMerchant struct {
 }
 
 // DeploymentPaymentHealth is the cross-merchant deployment payment and portal
-// health rollup returned by GET /v1/ops/payment-health. Contains no PII.
+// health rollup returned by GET /v1/deployment/payment-health. Contains no PII.
 type DeploymentPaymentHealth struct {
 	Window            DeploymentPaymentHealthWindow    `json:"window"`
 	Rails             []DeploymentRailHealth           `json:"rails"`

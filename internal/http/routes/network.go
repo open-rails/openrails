@@ -141,7 +141,7 @@ var networkRoutes = []Route{
 		Errors: networkPaymentMethodWriteErrors, Handler: h(handlers.SaveNetworkPaymentMethod)},
 	{Method: DELETE, Path: "/v1/network/payment-methods/{payment_method_id}", Group: Network, Auth: AuthNetwork, When: FeatureNetwork, NoConn: true,
 		Doc:       "Safely removes a saved network payment method from active merchants and the configured VaultProvider.",
-		Responses: []Reply{{200, handlers.NetworkPaymentMethod{}}},
+		Responses: []Reply{{200, billing.DeleteResult{}}},
 		Errors:    networkPaymentMethodWriteErrors, Handler: h(handlers.DeleteNetworkPaymentMethod)},
 	{Method: PUT, Path: "/v1/network/payment-methods/{payment_method_id}/default", Group: Network, Auth: AuthNetwork, When: FeatureNetwork, NoConn: true,
 		Doc:       "Promotes an active saved network payment method to default_payment_method_id.",
@@ -154,7 +154,7 @@ var networkRoutes = []Route{
 		Errors:    networkLinkErrors, Handler: h(handlers.ListNetworkLinks)},
 	{Method: DELETE, Path: "/v1/network/links/{link_id}", Group: Network, Auth: AuthNetwork, When: FeatureNetwork, NoConn: true,
 		Doc:       "Revokes customer consent for one merchant link.",
-		Responses: []Reply{{200, handlers.NetworkCustomerLink{}}},
+		Responses: []Reply{{200, billing.DeleteResult{}}},
 		Errors:    networkLinkErrors, Handler: h(handlers.DeleteNetworkLink)},
 
 	{Method: POST, Path: "/v1/network/checkout-sessions/{checkout_session_id}/prepare", Group: Network, Auth: AuthNetwork, When: FeatureNetwork, NoConn: true,

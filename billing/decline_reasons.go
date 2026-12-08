@@ -68,9 +68,8 @@ const (
 	DeclineUnknown DeclineReason = "unknown"
 
 	// No decline, a PaymentFailure's reason all the same: the payment page
-	// expired unpaid, or the card's stored-credential agreement is missing.
-	DeclinePaymentPageExpired       DeclineReason = "payment_page_expired"
-	DeclineStoredCredentialRequired DeclineReason = "stored_credential_required"
+	// expired unpaid.
+	DeclinePaymentPageExpired DeclineReason = "payment_page_expired"
 )
 
 // AttemptOutcome is what became of one authorization.

@@ -293,9 +293,9 @@ products:
 		require.Equal(t, corr.ID, replay.ID)
 		require.Equal(t, billing.UsageCorrectionVoid, replay.Action)
 
-		// Non-existent event returns 404 usage_event_not_found.
+		// Non-existent event returns 404 resource_not_found.
 		_, err = w.alpha.Usage().VoidEvent(t.Context(), "does-not-exist", voidParams, openrails.WithIdempotencyKey("void-missing"))
-		requireStatusCode(t, err, http.StatusNotFound, billing.CodeUsageEventNotFound)
+		requireStatusCode(t, err, http.StatusNotFound, billing.CodeResourceNotFound)
 
 		booksAudited(t, w)
 	})
@@ -514,9 +514,9 @@ products:
 		require.Equal(t, http.StatusConflict, closedBF.Refused[0].Status)
 		require.Equal(t, billing.CodeUsagePeriodClosed, closedBF.Refused[0].Error.Code)
 
-		// Non-existent backfill returns 404 usage_backfill_not_found.
+		// Non-existent backfill returns 404 resource_not_found.
 		_, err = w.alpha.Usage().GetBackfill(t.Context(), billing.UsageBackfillID(uuid.New()))
-		requireStatusCode(t, err, http.StatusNotFound, billing.CodeUsageBackfillNotFound)
+		requireStatusCode(t, err, http.StatusNotFound, billing.CodeResourceNotFound)
 
 		booksAudited(t, w)
 	})

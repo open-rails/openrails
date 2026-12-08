@@ -27,7 +27,7 @@ import (
 )
 
 var (
-	ErrSubscriptionItemNotFound            = apperr.New(http.StatusNotFound, billing.CodeSubscriptionItemNotFound, "subscription item not found").WithParam("item_id")
+	ErrSubscriptionItemNotFound            = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "subscription item not found").WithParam("item_id")
 	ErrSubscriptionMultiItemUnsupported    = apperr.New(http.StatusConflict, billing.CodeSubscriptionMultiItemUnsupportedOnRail, "multi-item mutations are only supported on engine-billed Stripe/NMI and provider-billed Stripe subscriptions")
 	ErrSubscriptionItemCadenceMismatch     = apperr.New(http.StatusConflict, billing.CodeSubscriptionItemCadenceMismatch, "item billing cadence must match the subscription's primary item")
 	ErrSubscriptionItemCannotRemovePrimary = apperr.New(http.StatusConflict, billing.CodeSubscriptionItemCannotRemovePrimary, "the primary subscription item cannot be removed; cancel the subscription or change its base plan instead")

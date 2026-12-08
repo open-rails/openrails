@@ -72,7 +72,7 @@ func TestDisputes(t *testing.T) {
 // answer.
 type finality struct {
 	Resumable      bool
-	CancelMode     string
+	CancelMode     billing.CancelMode
 	CustomerResume int
 	MerchantResume billing.ErrorCode
 	Status         billing.SubscriptionStatus
@@ -103,7 +103,7 @@ func finalityOf(t *testing.T, a *authorityWorld, id billing.SubscriptionID) fina
 	return out
 }
 
-var chargebackFinal = finality{Resumable: false, CancelMode: "destructive", CustomerResume: http.StatusBadRequest, MerchantResume: billing.CodeInvalidParam, Status: billing.SubscriptionEnded}
+var chargebackFinal = finality{Resumable: false, CancelMode: billing.CancelModeDestructive, CustomerResume: http.StatusBadRequest, MerchantResume: billing.CodeInvalidParam, Status: billing.SubscriptionEnded}
 
 // A chargeback on one charge cancels the customer's NMI schedule billing the
 // same card. OpenRails cannot keep NMI from charging the card while the
@@ -147,7 +147,7 @@ func disputeOtherScheduleFinal(t *testing.T) {
 	})
 	require.GreaterOrEqual(t, i, 0)
 	other := subs.Items[i]
-	require.Equal(t, "nmi_schedule", other.CollectionPolicy)
+	require.Equal(t, billing.CollectionPolicyNMISchedule, other.CollectionPolicy)
 	require.Equal(t, billing.SubscriptionActive, other.Status, "NMI's read settles the schedule")
 	require.Equal(t, billing.SyncStatusVerified, other.SyncStatus, "NMI's read settles the schedule")
 	var bills *uuid.UUID

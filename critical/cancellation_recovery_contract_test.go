@@ -555,7 +555,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &canceled))
 		require.Equal(t, billing.SubscriptionEnded, canceled.Status)
 		require.False(t, canceled.Resumable, "Stripe ends a subscription that is not paid up: nothing is left to resume")
-		require.Equal(t, "destructive", canceled.CancelMode)
+		require.Equal(t, billing.CancelModeDestructive, canceled.CancelMode)
 		require.NotNil(t, canceled.EndedAt)
 		require.True(t, canceled.EndedAt.Equal(end), "access runs to the period end: %s", canceled.EndedAt)
 		refused := func(why string) {
@@ -570,7 +570,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionEnded, current.Status, why)
 			require.False(t, current.Resumable, why)
-			require.Equal(t, "destructive", current.CancelMode, why)
+			require.Equal(t, billing.CancelModeDestructive, current.CancelMode, why)
 		}
 		// Refused before Stripe hears of the cancel and after Stripe ended it.
 		refused("before the end reaches Stripe")
@@ -614,7 +614,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		// The cancel was made final before Stripe ended it.
 		current := subscriptionState(t, a, sub.ID, "ended")
 		require.False(t, current.Resumable)
-		require.Equal(t, "destructive", current.CancelMode)
+		require.Equal(t, billing.CancelModeDestructive, current.CancelMode)
 		status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), "subscription can no longer be resumed")

@@ -10,5 +10,3 @@ const (
 	// CodeInvalidRequestBody: the request body could not be read (HTTP 400).
 	CodeInvalidRequestBody ErrorCode = "invalid_request_body"
 )
-
-var ErrRequestBodyTooLarge error = newCodedError(CodeRequestBodyTooLarge, ErrInvalid)

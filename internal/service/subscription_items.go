@@ -576,7 +576,7 @@ func translateSubscriptionItemError(err error) error {
 	}
 	switch {
 	case errors.Is(err, subscriptions.ErrSubscriptionItemNotFound):
-		return apperr.New(http.StatusNotFound, billing.CodeSubscriptionItemNotFound, err.Error())
+		return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, err.Error())
 	case errors.Is(err, subscriptions.ErrSubscriptionMultiItemUnsupported):
 		return apperr.New(http.StatusConflict, billing.CodeSubscriptionMultiItemUnsupportedOnRail, err.Error())
 	case errors.Is(err, subscriptions.ErrSubscriptionItemCadenceMismatch):

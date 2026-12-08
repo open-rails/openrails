@@ -48,7 +48,6 @@ type SubscriptionDiscountStatus string
 const (
 	SubscriptionDiscountActive    SubscriptionDiscountStatus = "active"
 	SubscriptionDiscountExhausted SubscriptionDiscountStatus = "exhausted"
-	SubscriptionDiscountRemoved   SubscriptionDiscountStatus = "removed"
 )
 
 // Discount is a reusable merchant discount definition with immutable financial

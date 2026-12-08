@@ -61,7 +61,7 @@ var checkoutSessionRoutes = []Route{
 	{Method: POST, Path: "/v1/me/checkout-sessions/preview", Group: Customer, Auth: AuthCustomer,
 		Request: billing.PreviewMyCheckoutSessionParams{}, Responses: []Reply{{200, billing.Preview{}}}, Errors: checkoutPreviewErrors, Handler: h(handlers.PreviewMyCheckoutSession)},
 	{Method: GET, Path: "/v1/me/checkout-sessions", Group: Customer, Auth: AuthCustomer,
-		Query: billing.CheckoutSessionListParams{}, Responses: []Reply{{200, billing.ListPage[billing.CheckoutSession]{}}}, Errors: codes("invalid_param", "invalid_cursor", "invalid_query", "service_unavailable"),
+		Query: handlers.MyCheckoutSessionListQuery{}, Responses: []Reply{{200, billing.ListPage[billing.CheckoutSession]{}}}, Errors: codes("invalid_param", "invalid_cursor", "invalid_query", "service_unavailable"),
 		Handler: h(handlers.ListMyCheckoutSessions)},
 	{Method: GET, Path: "/v1/me/checkout-sessions/{id}", Group: Customer, Auth: AuthCustomer, PayURL: PayURLCheckoutSession,
 		Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: checkoutReadErrors, Handler: h(handlers.GetMyCheckoutSession)},

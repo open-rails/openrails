@@ -45,16 +45,6 @@ func (s *Server) ListActiveMerchantIDs(ctx context.Context, page billing.PageReq
 	return operator.ListActiveMerchantIDs(ctx, s.cp, page)
 }
 
-// AuthKit's built-in permissions over the custom roles a merchant defines
-// from billing.Permissions' merchant: names for restricted API keys (its
-// persona's CustomRoles), held by the owner, admin and developer: reading
-// what each role grants, and creating, changing and deleting its custom
-// roles. The routes' own permissions are billing.Permissions.
-const (
-	MerchantRolesRead   billing.Permission = "merchant:roles:read"
-	MerchantRolesManage billing.Permission = "merchant:roles:manage"
-)
-
 // MerchantRoles are the roles the server declares for a merchant's team
 // members and API keys: owner (every merchant: permission), then the presets
 // of billing.TeamRoles, most access first (admin, billing-manager, support,

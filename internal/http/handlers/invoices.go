@@ -421,7 +421,7 @@ func DeleteDraftInvoice(r *httprequest.Request) {
 		writeRefusal(r, err, "invoice request failed")
 		return
 	}
-	r.NoContent()
+	r.JSON(http.StatusOK, billing.DeleteResult{ID: id.String(), Deleted: true})
 }
 
 // FinalizeDraftInvoice handles POST /v1/invoices/{id}/finalize: assigns a

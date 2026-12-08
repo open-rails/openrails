@@ -7,24 +7,24 @@ import (
 
 var (
 	myAddressReadErrors = codes(
-		billing.CodeAddressNotFound,
+		billing.CodeResourceNotFound,
 		billing.CodeInvalidParam,
 		billing.CodeServiceUnavailable,
 	)
 	myAddressWriteErrors = codes(
 		billing.CodeAddressLimitExceeded,
-		billing.CodeAddressNotFound,
+		billing.CodeResourceNotFound,
 		billing.CodeInvalidParam,
 		billing.CodeServiceUnavailable,
 	)
 	customerAddressReadErrors = withCustomer(
-		billing.CodeAddressNotFound,
+		billing.CodeResourceNotFound,
 		billing.CodeInvalidParam,
 		billing.CodeServiceUnavailable,
 	)
 	customerAddressWriteErrors = withCustomer(
 		billing.CodeAddressLimitExceeded,
-		billing.CodeAddressNotFound,
+		billing.CodeResourceNotFound,
 		billing.CodeInvalidParam,
 		billing.CodeServiceUnavailable,
 	)
@@ -54,7 +54,7 @@ var customerAddressesRoutes = []Route{
 		Doc:       "Deletes one saved postal/shipping address of the signed-in customer. Deleting the default address clears default_address_id.",
 		Responses: []Reply{{200, billing.DeleteResult{}}},
 		Errors:    myAddressWriteErrors, Handler: h(handlers.DeleteMyAddress)},
-	{Method: POST, Path: "/v1/me/addresses/{id}/default", Group: Customer, Auth: AuthCustomer,
+	{Method: PUT, Path: "/v1/me/addresses/{id}/default", Group: Customer, Auth: AuthCustomer,
 		Doc:       "Promotes an existing saved address of the signed-in customer to default_address_id.",
 		Responses: []Reply{{200, billing.CustomerAddress{}}},
 		Errors:    myAddressWriteErrors, Handler: h(handlers.SetMyDefaultAddress)},
@@ -80,7 +80,7 @@ var customerAddressesRoutes = []Route{
 		Doc:       "DeleteCustomerAddress deletes one saved postal/shipping address of a customer. Deleting the default address clears default_address_id.",
 		Responses: []Reply{{200, billing.DeleteResult{}}},
 		Errors:    customerAddressWriteErrors, Handler: h(handlers.DeleteCustomerAddress)},
-	{Method: POST, Path: "/v1/customers/{customer_id}/addresses/{address_id}/default", Group: Admin, Auth: AuthMerchant, Name: "SetCustomerDefaultAddress", Level: LevelUpdate,
+	{Method: PUT, Path: "/v1/customers/{customer_id}/addresses/{address_id}/default", Group: Admin, Auth: AuthMerchant, Name: "SetCustomerDefaultAddress", Level: LevelUpdate,
 		Doc:       "SetCustomerDefaultAddress promotes an existing saved address of a customer to default_address_id.",
 		Responses: []Reply{{200, billing.CustomerAddress{}}},
 		Errors:    customerAddressWriteErrors, Handler: h(handlers.SetCustomerDefaultAddress)},

@@ -534,7 +534,16 @@ func TestMerchantConsoleActions(t *testing.T) {
 		for _, path := range []string{"/v1/me/subscriptions", "/v1/me/payments", "/v1/me/invoices"} {
 			status, raw := a.request(t, http.MethodGet, path, a.aliceToken, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
-			require.NotContains(t, string(raw), "customer_contact", path)
+			require.NotContains(t, string(raw), a.alice.Email, path)
+			var page struct {
+				Data []struct {
+					CustomerContact *billing.CustomerContact `json:"customer_contact"`
+				} `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &page), path)
+			for _, item := range page.Data {
+				require.Nil(t, item.CustomerContact, path)
+			}
 		}
 		directory.down.Store(true)
 		same(t, []*billing.CustomerContact{nil, nil, nil}, contacts())

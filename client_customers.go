@@ -156,7 +156,7 @@ func (g Customers) DeleteAddress(ctx context.Context, id billing.CustomerID, add
 // UpdateDefaultAddress promotes an existing saved address to be the customer's
 // default address.
 func (g Customers) UpdateDefaultAddress(ctx context.Context, id billing.CustomerID, addressID billing.AddressID) (*billing.CustomerAddress, error) {
-	return call[*billing.CustomerAddress](ctx, g.c, "POST /v1/customers/{customer_id}/addresses/{address_id}/default", []string{id.String(), addressID.String()}, "", nil)
+	return call[*billing.CustomerAddress](ctx, g.c, "PUT /v1/customers/{customer_id}/addresses/{address_id}/default", []string{id.String(), addressID.String()}, "", nil)
 }
 
 // CreateDiscount attaches an active discount (or claims an offer code) onto a
