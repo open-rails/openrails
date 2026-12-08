@@ -112,13 +112,13 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		return true, lc.ApplyLocalUnknown(ctx, database, sub)
 
 	case TransitionPastDue:
-		if sub.Status != models.StatusActive && sub.Status != models.StatusUnverified {
+		if sub.Status != models.StatusActive {
 			return false, nil // a recorded decline already dunned the period
 		}
 		if d.Decline == nil && subscriptions.OwnerOf(sub) != lifecycle.Provider {
 			// A stalled provider date is no decline: the row is verified
 			// instead of dunned.
-			if sub.Status != models.StatusActive {
+			if sub.Status != models.StatusActive || sub.IsUnverified() {
 				return false, nil
 			}
 			return true, lc.ApplyLocalUnknown(ctx, database, sub, models.StatusActive)
@@ -138,14 +138,14 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		return transition(ctx, database, lc, sub, d, now)
 
 	case TransitionAdoptPeriodEnd:
-		if sub.Status != models.StatusUnverified {
+		if !sub.IsUnverified() {
 			return false, nil
 		}
 		return transition(ctx, database, lc, sub, d, now)
 
 	case TransitionFirstPeriod:
 		if d.NewPeriodStart == nil || d.NewPeriodEnd == nil || sub.CurrentPeriodEndsAt != nil ||
-			sub.Status != models.StatusUnverified && sub.Status != models.StatusActive {
+			sub.Status != models.StatusActive {
 			return false, nil
 		}
 		return transition(ctx, database, lc, sub, d, now)
@@ -154,7 +154,7 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		return applyAdvisedCard(ctx, lc, sub, d)
 
 	case TransitionResume:
-		if d.ResumeDue == nil || sub.Status != models.StatusActive && sub.Status != models.StatusUnverified {
+		if d.ResumeDue == nil || sub.Status != models.StatusActive {
 			return false, nil
 		}
 		return lc.ResumeCollection(ctx, database, sub, *d.ResumeDue)
@@ -285,7 +285,7 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		TerminalCertainty: certainty,
 		GraceEndsAt:       d.GraceEndsAt,
 		Expect: func(cur *models.Subscription, c collection.Case) bool {
-			applied = (cur.Status == models.StatusActive || cur.Status == models.StatusUnverified) && !d.stale(cur) &&
+			applied = cur.Status == models.StatusActive && !d.stale(cur) &&
 				c.NextAttemptAt == nil && (c.DeclinedAt == nil || d.Decline.OccurredAt.After(*c.DeclinedAt))
 			return applied
 		},
@@ -312,7 +312,7 @@ func applyAdvisedCard(ctx context.Context, lc *subscriptions.SubscriptionLifecyc
 		DeclinedAt:     due,
 		Decline:        decline.FixPaymentMethod,
 		Expect: func(cur *models.Subscription, c collection.Case) bool {
-			applied = (cur.Status == models.StatusActive || cur.Status == models.StatusUnverified) && !d.stale(cur) && c.NextAttemptAt == nil
+			applied = cur.Status == models.StatusActive && !d.stale(cur) && c.NextAttemptAt == nil
 			return applied
 		},
 	})
@@ -324,7 +324,7 @@ func applyAdvisedCard(ctx context.Context, lc *subscriptions.SubscriptionLifecyc
 // reason it stated, which the provider's end keeps where the read states
 // none. Nil otherwise.
 func heldNotice(ctx context.Context, txdb *db.DB, cur *models.Subscription, d Decision) (*gen.LatestStatusChangeRow, error) {
-	if cur.Status != models.StatusUnverified || d.Kind != TransitionCancel || !d.RemoteGone {
+	if !cur.IsUnverified() || d.Kind != TransitionCancel || !d.RemoteGone {
 		return nil, nil
 	}
 	row, err := txdb.Gen(ctx).LatestStatusChange(ctx, gen.LatestStatusChangeParams{MerchantID: cur.MerchantID, SubscriptionID: cur.ID})
@@ -404,10 +404,12 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 		if _, err = lc.ApplyEffects(ctx, txdb, cur, notices, now, opts); err != nil {
 			return err
 		}
-		if cur.Status == models.StatusCanceled && before.Status != lifecycle.Canceled {
+		if cur.Status == models.StatusEnded && before.Status != lifecycle.Ended {
 			reason := models.ProviderConfirmedNote + d.Reason
 			if d.Certainty == collection.CertaintyResumeCutoff {
 				reason = subscriptions.CancelResumeCutoff
+				ss := models.SubStatusUnpaidCutoff
+				cur.SubStatus = &ss
 			} else if held != nil && held.Reason != nil {
 				reason = *held.Reason
 			}

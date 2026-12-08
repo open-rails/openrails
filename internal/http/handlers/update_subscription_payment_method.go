@@ -108,7 +108,7 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 		return
 	}
 
-	if subscription.Status != models.StatusActive && subscription.Status != models.StatusPastDue && subscription.Status != models.StatusAwaitingMethod {
+	if subscription.Status != models.StatusActive && subscription.Status != models.StatusPastDue {
 		r.ErrorCode(billing.CodeInvalidParam, "Cannot update payment method for canceled subscriptions")
 		return
 	}

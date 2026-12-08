@@ -35,6 +35,8 @@ type LocalSubscription struct {
 	CycleMonths                   int    // PriceID's calendar billing cycle in months, when set
 	ProductID                     uuid.UUID
 	Status                        string
+	SubStatus                     string
+	SyncStatus                    string
 	CancelAtPeriodEnd             bool
 	Rail                          string
 	RailSubscriptionID            string
@@ -61,15 +63,20 @@ type LocalSubscription struct {
 	AcceptedScheduleSource string
 }
 
-// IsLive reports whether the subscription occupies a "billing relationship
+// IsUnverified reports whether the subscription is not yet verified against its provider.
+func (s *LocalSubscription) IsUnverified() bool {
+	return s.SyncStatus != "" && s.SyncStatus != string(models.SyncStatusVerified)
+}
+
+// IsLive reports whether the subscription occupies a verified "billing relationship
 // exists" state locally. A subscription with cancel_at_period_end set is no
 // longer renewing — its billing relationship is already scheduled to end.
 func (s *LocalSubscription) IsLive() bool {
-	if s.CancelAtPeriodEnd {
+	if s.CancelAtPeriodEnd || s.IsUnverified() {
 		return false
 	}
 	switch s.Status {
-	case "active", "past_due", "pending":
+	case "active", "past_due":
 		return true
 	}
 	return false
@@ -79,7 +86,7 @@ func (s *LocalSubscription) IsLive() bool {
 // live one, or one parked unverified until the provider tells. It is never
 // read as ended.
 func (s *LocalSubscription) awaitsProvider() bool {
-	return s.IsLive() || s.Status == string(models.StatusUnverified)
+	return s.IsLive() || (s.Status != string(models.StatusEnded) && !s.CancelAtPeriodEnd && s.IsUnverified())
 }
 
 // LocalPayment is the slice of billing.payments the diff engine consumes.
@@ -211,6 +218,8 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 			PriceCurrency:               models.DerefStr(row.PriceCurrency),
 			ProductID:                   row.ProductID,
 			Status:                      string(row.Status),
+			SubStatus:                   models.DerefStr(row.SubStatus),
+			SyncStatus:                  row.SyncStatus,
 			CancelAtPeriodEnd:           row.CancelAtPeriodEnd,
 			Rail:                        row.Rail,
 			CollectionPolicy:            models.CollectionPolicy(row.CollectionPolicy),

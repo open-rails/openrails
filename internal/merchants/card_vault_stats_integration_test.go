@@ -248,12 +248,14 @@ func TestCardVaultStatsAndConnectionActiveSubscriptions(t *testing.T) {
 				policy = "provider"
 			}
 			var canceledAt, endedAt, deletedAt, periodEnd *time.Time
-			var cancelType *string
-			if status == "canceled" {
+			var cancelType, subStatus *string
+			if status == "ended" {
 				canceledAt = &now
 				endedAt = &now
 				ct := "user"
 				cancelType = &ct
+				ss := "user_cancel"
+				subStatus = &ss
 			}
 			if status == "past_due" {
 				pe := now.Add(24 * time.Hour)
@@ -264,17 +266,17 @@ func TestCardVaultStatsAndConnectionActiveSubscriptions(t *testing.T) {
 			}
 			_, err := database.DataPool().Exec(ctx, `
 				INSERT INTO billing.subscriptions
-				    (id, merchant_id, customer_id, product_id, psp_id, rail, status, collection_policy, card_subscription,
+				    (id, merchant_id, customer_id, product_id, psp_id, rail, status, sub_status, collection_policy, card_subscription,
 				     current_period_ends_at, canceled_at, cancel_type, ended_at, deleted_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-				subID, alpha.UUID(), customerID, prodID, psp.ID, psp.Rail, status, policy, psp.Rail == "nmi",
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+				subID, alpha.UUID(), customerID, prodID, psp.ID, psp.Rail, status, subStatus, policy, psp.Rail == "nmi",
 				periodEnd, canceledAt, cancelType, endedAt, deletedAt)
 			require.NoError(t, err)
 		}
 		insertSub(custA, nmiPrimary, "active", false)
 		insertSub(custB, nmiPrimary, "active", false)
 		insertSub(custC, nmiPrimary, "past_due", false)
-		insertSub(custC, nmiPrimary, "canceled", false)
+		insertSub(custC, nmiPrimary, "ended", false)
 		insertSub(custC, nmiPrimary, "active", true)
 		insertSub(custA, ccbillMain, "active", false)
 		return nil

@@ -59,7 +59,7 @@ func raiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 	if sub.CancelType != nil {
 		cancelType = string(*sub.CancelType)
 	}
-	canceled := incidents.EffectiveCancelAt(sub.Status == models.StatusCanceled, sub.StartedAt, sub.CanceledAt, sub.EndedAt)
+	canceled := incidents.EffectiveCancelAt(sub.Status == models.StatusEnded, sub.StartedAt, sub.CanceledAt, sub.EndedAt)
 	remote := map[string]any{
 		"transaction_id": transactionID,
 		"amount":         strconv.FormatInt(payment.Amount, 10),
@@ -103,8 +103,8 @@ func raiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 // schedule is stopped: for a rail whose charges are recorded by its own
 // bills (Stripe). Idempotent per charge.
 func RaiseRefundsAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, now time.Time, scheduleActive *bool) error {
-	canceled := incidents.EffectiveCancelAt(sub.Status == models.StatusCanceled, sub.StartedAt, sub.CanceledAt, sub.EndedAt)
-	if (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) || canceled == nil || sub.CancelType == nil || !finalCancelForRefund(string(*sub.CancelType)) {
+	canceled := incidents.EffectiveCancelAt(sub.Status == models.StatusEnded, sub.StartedAt, sub.CanceledAt, sub.EndedAt)
+	if (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) || canceled == nil || sub.CancelType == nil || !finalCancelForRefund(string(*sub.CancelType)) {
 		return nil
 	}
 	rows, err := database.Gen(ctx).ListRecordedSubscriptionCharges(ctx, gen.ListRecordedSubscriptionChargesParams{MerchantID: sub.MerchantID,
@@ -133,7 +133,7 @@ func RaiseRefundsAfterCancel(ctx context.Context, database *db.DB, sub *models.S
 // it). When the customer's product slot is another live subscription's, the
 // stop is a person's instead (cancel_provider_schedule).
 func StopMemberCanceled(ctx context.Context, database *db.DB, sub *models.Subscription, now time.Time) error {
-	if sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) {
+	if sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) {
 		return nil
 	}
 	if _, ok := intents.ProviderCancelType(sub); !ok {

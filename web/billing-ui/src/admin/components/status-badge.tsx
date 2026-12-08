@@ -47,6 +47,7 @@ const tones: Record<string, string> = {
   dismissed: inactive,
   superseded: inactive,
   already_resolved: inactive,
+  ended: inactive,
   canceled: inactive,
   expired: inactive,
   revoked: inactive,

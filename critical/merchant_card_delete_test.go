@@ -617,7 +617,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25 * time.Hour))
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "unverified")
+		subscriptionSyncState(t, a, sub.ID, "unverified")
 		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Len(t, methods.Items, 1)

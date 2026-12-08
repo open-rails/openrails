@@ -131,7 +131,7 @@ func record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription
 		}
 	}
 	var rows []logRow
-	if !forRestate(ctx) && !(s.Status == "canceled" && s.DeletedAt == nil && !endAhead(s, at)) {
+	if !forRestate(ctx) && !(s.Status == "ended" && s.DeletedAt == nil && !endAhead(s, at)) {
 		levelOut, err := recordItemLevels(ctx, q, old, s, at, lastLevel)
 		if err != nil {
 			return err
@@ -298,10 +298,10 @@ func itemCause(o, n *gen.BillingSubscription, item *gen.BillingSubscriptionItem,
 	}
 	switch {
 	case prev.mrr == 0 && cur.mrr > 0:
-		if o == nil || o.StartedAt == nil || o.Status == "pending" {
+		if o == nil || o.StartedAt == nil {
 			return CauseSubscribed
 		}
-		if (o.Status == "canceled" || o.CancelAtPeriodEnd) && n.Status != "canceled" && !n.CancelAtPeriodEnd {
+		if (o.Status == "ended" || o.CancelAtPeriodEnd) && n.Status != "ended" && !n.CancelAtPeriodEnd {
 			return CauseResumed
 		}
 		return CauseItemAdded
@@ -347,10 +347,10 @@ func CancelReason(ctx context.Context, q *gen.Queries, merchant, subscription uu
 
 // factsDiffer reports a change of anything the MRR facts read.
 func factsDiffer(o, n *gen.BillingSubscription) bool {
-	return o.Status != n.Status || o.CancelAtPeriodEnd != n.CancelAtPeriodEnd || !sameUUID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt32(o.Quantity, n.Quantity) ||
+	return o.Status != n.Status || !sameString(o.SubStatus, n.SubStatus) || o.SyncStatus != n.SyncStatus || o.CancelAtPeriodEnd != n.CancelAtPeriodEnd || !sameUUID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt32(o.Quantity, n.Quantity) ||
 		!sameTime(o.StartedAt, n.StartedAt) || !sameTime(o.EndedAt, n.EndedAt) || !sameTime(o.CurrentPeriodStartsAt, n.CurrentPeriodStartsAt) ||
 		!sameTime(o.CurrentPeriodEndsAt, n.CurrentPeriodEndsAt) || !sameTime(o.DeletedAt, n.DeletedAt) || !sameString(o.CancelType, n.CancelType) ||
-		!sameTime(o.CanceledAt, n.CanceledAt) || !sameString(o.UnverifiedReason, n.UnverifiedReason)
+		!sameTime(o.CanceledAt, n.CanceledAt)
 }
 
 // level is what a subscription adds while live: in currency, for product,
@@ -375,7 +375,7 @@ func prevLevel(r *gen.LatestMRRLogRow) level {
 // writer's to record: a canceled subscription whose MRR has ended keeps the
 // level it ended at.
 func levelNow(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, primaryQty *int32, at time.Time) (level, bool, error) {
-	if s.PriceID == nil || s.Status == "canceled" && s.DeletedAt == nil && !endAhead(s, at) {
+	if s.PriceID == nil || s.Status == "ended" && s.DeletedAt == nil && !endAhead(s, at) {
 		return level{}, false, nil
 	}
 	prices, err := loadPrices(ctx, q, s.MerchantID, []uuid.UUID{*s.PriceID})
@@ -415,7 +415,7 @@ func adds(s *gen.BillingSubscription) bool {
 		return false
 	}
 	switch s.Status {
-	case "active", "past_due", "awaiting_method", "unverified", "canceled":
+	case "active", "past_due", "ended":
 		return true
 	}
 	return false
@@ -426,13 +426,13 @@ func causeOf(o, n *gen.BillingSubscription) string {
 	switch {
 	case n.DeletedAt != nil:
 		return CausePrune
-	case o == nil || o.StartedAt == nil || o.Status == "pending":
+	case o == nil || o.StartedAt == nil:
 		return CauseSubscribed
 	case !sameUUID(o.PriceID, n.PriceID):
 		return CausePriceChange
 	case !sameInt32(o.Quantity, n.Quantity):
 		return CauseSeatChange
-	case (o.Status == "canceled" || o.CancelAtPeriodEnd) && n.Status != "canceled" && !n.CancelAtPeriodEnd:
+	case (o.Status == "ended" || o.CancelAtPeriodEnd) && n.Status != "ended" && !n.CancelAtPeriodEnd:
 		return CauseResumed
 	}
 	return CauseRenewed
@@ -478,7 +478,7 @@ func levelRows(s *gen.BillingSubscription, itemID uuid.UUID, prev, cur level, at
 // reversal when a resume takes the open one back, an amendment when the
 // open one's type, decision date, end or reason changed. None is overwritten.
 func cancelRow(s *gen.BillingSubscription, prev *gen.LatestMRRLogRow, who Who) (logRow, bool) {
-	canceled := (s.Status == "canceled" || s.CancelAtPeriodEnd) && s.DeletedAt == nil
+	canceled := (s.Status == "ended" || s.CancelAtPeriodEnd) && s.DeletedAt == nil
 	open := prev != nil && prev.Action != nil && *prev.Action != "reversed"
 	switch {
 	case canceled && !open:
@@ -538,11 +538,11 @@ func decision(s *gen.BillingSubscription, action string, base time.Time, who Who
 // stale record, not the merchant's risk); nil when healthy.
 func riskReason(s *gen.BillingSubscription) *string {
 	switch {
+	case s.Status == "past_due" && s.SubStatus != nil && *s.SubStatus == "awaiting_method":
+		return text("needs_payment_method")
 	case s.Status == "past_due":
 		return text("past_due")
-	case s.Status == "awaiting_method":
-		return text("needs_payment_method")
-	case s.Status == "unverified" && s.UnverifiedReason != nil && *s.UnverifiedReason == "unconfirmed":
+	case s.SyncStatus == "unconfirmed":
 		return text("unverified")
 	}
 	return nil
@@ -552,7 +552,7 @@ func riskReason(s *gen.BillingSubscription) *string {
 // at its period end it keeps its reason until its MRR ends, and a pruned
 // one adds none to keep.
 func riskRow(s *gen.BillingSubscription, prev *gen.LatestMRRLogRow) (logRow, bool) {
-	if s.DeletedAt != nil || s.Status == "canceled" || s.CancelAtPeriodEnd {
+	if s.DeletedAt != nil || s.Status == "ended" || s.CancelAtPeriodEnd {
 		return logRow{}, false
 	}
 	reason := riskReason(s)

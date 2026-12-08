@@ -164,11 +164,13 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 		FROM generate_series(1, 5000) g
 		JOIN LATERAL (SELECT id, customer_id FROM billing.subscriptions WHERE merchant_id = $1 OFFSET (g % 3000) LIMIT 1) s ON true`, m1, psp1, now)
 
-	must(`INSERT INTO billing.subscription_changes (id, merchant_id, subscription_id, kind, from_status, to_status, occurred_at, from_current_period_ends_at, decision)
+	must(`INSERT INTO billing.subscription_changes (id, merchant_id, subscription_id, kind, from_status, to_status, from_sync_status, to_sync_status, occurred_at, from_current_period_ends_at, decision)
 		SELECT uuidv7(), $1, s.id,
 			CASE WHEN g <= 50 THEN 'renewal_missed' ELSE 'status' END,
-			CASE WHEN g <= 50 THEN NULL ELSE 'pending' END,
-			CASE WHEN g <= 50 THEN NULL WHEN g <= 70 THEN 'unverified' ELSE 'active' END,
+			CASE WHEN g <= 50 THEN NULL ELSE 'past_due' END,
+			CASE WHEN g <= 50 THEN NULL ELSE 'active' END,
+			CASE WHEN g <= 50 THEN NULL ELSE 'verified' END,
+			CASE WHEN g <= 50 THEN NULL WHEN g <= 70 THEN 'unverified' ELSE 'verified' END,
 			$2::timestamptz - (g * interval '1 hour'),
 			CASE WHEN g <= 50 THEN $2::timestamptz - (g * interval '1 day') ELSE NULL END,
 			CASE WHEN g <= 50 THEN 'provider_skipped' ELSE NULL END
@@ -324,7 +326,7 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 		{
 			name:        "subscription_changes compileUnconfirmed",
 			wantIndexes: []string{"subscription_changes_unverified_status_idx"},
-			sql:         `SELECT DISTINCT t.subscription_id FROM billing.subscription_changes t WHERE t.merchant_id = $1 AND t.kind = 'status' AND t.to_status = 'unverified'`,
+			sql:         `SELECT DISTINCT t.subscription_id FROM billing.subscription_changes t WHERE t.merchant_id = $1 AND t.kind = 'status' AND t.to_sync_status IN ('unverified', 'unconfirmed')`,
 			args:        []any{m1},
 		},
 		{
@@ -438,11 +440,11 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 			FROM billing.psp_reads r
 			JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
 			WHERE r.merchant_id = $1 AND r.psp_id = $2 AND r.due_at <= $3 AND r.blocked_by IS NULL
-			ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL),
+			ORDER BY (s.status = 'ended' OR s.deleted_at IS NOT NULL),
 				('unverified' = ANY(r.reasons) AND r.attempts = 0 AND NOT r.reasons && '{import,resolve_schedule,roster}') DESC,
-				CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN COALESCE(s.ended_at, s.canceled_at) END DESC NULLS LAST,
+				CASE WHEN s.status = 'ended' OR s.deleted_at IS NOT NULL THEN COALESCE(s.ended_at, s.canceled_at) END DESC NULLS LAST,
 				r.due_at,
-				CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN r.subscription_id END DESC NULLS LAST,
+				CASE WHEN s.status = 'ended' OR s.deleted_at IS NOT NULL THEN r.subscription_id END DESC NULLS LAST,
 				r.subscription_id
 			LIMIT 100`,
 			args: []any{m1, psp1, now},

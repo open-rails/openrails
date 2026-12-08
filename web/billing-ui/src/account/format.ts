@@ -109,26 +109,20 @@ export function expiry(card: CardSummary | null | undefined): string | null {
   return `${String(card.exp_month).padStart(2, "0")}/${String(card.exp_year).slice(-2)}`
 }
 
-export const LIVE_STATUSES = new Set([
-  "active",
-  "pending",
-  "past_due",
-  "awaiting_method",
-  "unverified",
-])
+export const LIVE_STATUSES = new Set(["active", "past_due"])
 
 /**
- * A current subscription, or a canceled subscription retaining paid access:
+ * A current subscription, or an ended subscription retaining paid access:
  * `access` is the window the server found live when it answered, so the
  * device's clock decides nothing.
  */
 export const isLive = (s: Subscription) =>
-  LIVE_STATUSES.has(s.status) || (s.status === "canceled" && !!s.access)
+  LIVE_STATUSES.has(s.status) || (s.status === "ended" && !!s.access)
 
 /** Future billing has stopped or cancellation is scheduled. */
 export const isEnding = (s: Subscription) =>
   isLive(s) &&
-  (!!s.cancel_at_period_end || !!s.cancel_scheduled || s.status === "canceled")
+  (!!s.cancel_at_period_end || !!s.cancel_scheduled || s.status === "ended")
 
 /** A subscription OpenRails could move to another plan of its tier group. */
 export const changeable = (s: Subscription) =>

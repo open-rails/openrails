@@ -53,6 +53,6 @@ LIMIT sqlc.arg(row_limit)::int;
 -- has settled: a read resumes, renews or ends each. Most recently paid first.
 SELECT * FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.collection_policy = 'nmi_schedule' AND sub.deleted_at IS NULL
-  AND sub.status IN ('active', 'unverified') AND NOT sub.cancel_at_period_end AND sub.current_period_ends_at < sqlc.arg(before)::timestamptz
+  AND sub.status = 'active' AND NOT sub.cancel_at_period_end AND sub.current_period_ends_at < sqlc.arg(before)::timestamptz
 ORDER BY sub.current_period_starts_at DESC NULLS LAST, sub.id
 LIMIT sqlc.arg(row_limit)::int;

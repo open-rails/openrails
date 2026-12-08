@@ -228,7 +228,7 @@ func TestSubscriptionGrantRevocations(t *testing.T) {
 			// The last ended period ends exactly at the revoke instant.
 			canceled, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "End membership access immediately", RevokeAccess: true})
 			require.NoError(t, err)
-			require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+			require.Equal(t, billing.SubscriptionEnded, canceled.Status)
 		}
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)

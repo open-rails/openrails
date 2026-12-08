@@ -75,6 +75,8 @@ import {
   SubscriptionStatus,
   endSeen,
   statusLabel as subscriptionStatusLabel,
+  syncStatusLabel,
+  syncStatusTooltip,
 } from "./status"
 import { CustomerName } from "#orba/components/customer-name"
 
@@ -116,21 +118,16 @@ export function SubscriptionDetailPage() {
       />
     )
 
-  const cancellable =
-    sub.status === "active" ||
-    sub.status === "past_due" ||
-    sub.status === "awaiting_method" ||
-    sub.status === "unverified"
-  // What the server changes: the plan of an active or past-due subscription;
-  // the card of one still collecting, or of a renewal OpenRails can resume,
-  // when OpenRails charges an NMI or Stripe card or NMI runs the schedule.
+  const cancellable = sub.status !== "ended"
+  // What the server changes: the plan and card of an active or past-due
+  // subscription, or the card of a renewal OpenRails can resume, when
+  // OpenRails charges an NMI or Stripe card or NMI runs the schedule.
   const changeable = sub.status === "active" || sub.status === "past_due"
-  const collecting = changeable || sub.status === "awaiting_method"
   const cardChangeable =
     sub.collection_policy === "engine"
       ? (sub.rail === "nmi" || sub.rail === "stripe") &&
-        (collecting || sub.resumable)
-      : sub.rail === "nmi" && collecting
+        (changeable || sub.resumable)
+      : sub.rail === "nmi" && changeable
   const customerNamed = customerLabel(customer?.contact) || undefined
   const planName = sub.product?.display_name
   const pspKey = psps?.data.find((p) => p.id === sub.psp_id)?.key
@@ -227,6 +224,14 @@ export function SubscriptionDetailPage() {
         <Fact label={adminText("Status")}>
           <span className="flex flex-col">
             <span>{subscriptionStatusLabel(sub, adminText)}</span>
+            {sub.sync_status !== "verified" && (
+              <span className="text-xs text-muted-foreground">
+                {adminText(syncStatusLabel(sub.sync_status))}
+                {syncStatusTooltip(sub.sync_status)
+                  ? ` — ${adminText(syncStatusTooltip(sub.sync_status)!)}`
+                  : ""}
+              </span>
+            )}
             {endSeen(sub) && (
               <span className="text-xs text-muted-foreground">
                 {adminText(endSeen(sub)!)}
@@ -244,10 +249,10 @@ export function SubscriptionDetailPage() {
         </Fact>
         <Fact
           label={adminText(
-            sub.status === "canceled" ? "Ended" : "Current period"
+            sub.status === "ended" ? "Ended" : "Current period"
           )}
         >
-          {sub.status === "canceled" ? (
+          {sub.status === "ended" ? (
             sub.ended_at ? (
               formatDay(sub.ended_at)
             ) : (
@@ -407,8 +412,8 @@ const canceledBy: Record<string, string> = {
 
 // riskReason says why a subscription's MRR is at risk.
 const riskReason: Record<string, string> = {
-  past_due: "Overdue",
-  needs_payment_method: "Needs new card",
+  past_due: "Past due",
+  needs_payment_method: "Awaiting payment method",
   unverified: "Unconfirmed by its provider",
   renewal_declined: "Last renewal declined",
   card_expiring: "Card expires before renewal",

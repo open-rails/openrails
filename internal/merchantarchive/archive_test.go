@@ -89,7 +89,7 @@ func TestBuildCopySQLSchemaQualifiedAndDeterministic(t *testing.T) {
 		PKColumns: []string{"merchant_id", "id"},
 	}
 	copyTo := buildCopyToSQL("relocated_billing", sub, mid, now)
-	if !strings.Contains(copyTo, `FROM "relocated_billing"."subscriptions" t`) || strings.Contains(copyTo, "unverified_reason") {
+	if !strings.Contains(copyTo, `FROM "relocated_billing"."subscriptions" t`) || strings.Contains(copyTo, "card_subscription") {
 		t.Fatalf("COPY TO names the relocated schema and no derived column: %s", copyTo)
 	}
 	if !strings.Contains(copyTo, `ORDER BY t."merchant_id", t."id"`) {
@@ -97,7 +97,7 @@ func TestBuildCopySQLSchemaQualifiedAndDeterministic(t *testing.T) {
 	}
 
 	copyFrom := buildCopyFromSQL("relocated_billing", sub)
-	wantFrom := `COPY "relocated_billing"."subscriptions" ("merchant_id", "id", "status", "unverified_reason", "card_subscription") FROM STDIN`
+	wantFrom := `COPY "relocated_billing"."subscriptions" ("merchant_id", "id", "status", "card_subscription") FROM STDIN`
 	if copyFrom != wantFrom {
 		t.Fatalf("copyFrom = %q, want %q", copyFrom, wantFrom)
 	}

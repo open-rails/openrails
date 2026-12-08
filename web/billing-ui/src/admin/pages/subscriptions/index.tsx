@@ -34,7 +34,14 @@ import {
   railLabel,
 } from "#orba/lib/format"
 
-import { STATUS_TABS, SubscriptionStatus, endReason, statusLabel } from "./status"
+import {
+  STATUS_TABS,
+  SYNC_FILTERS,
+  SubscriptionStatus,
+  endReason,
+  statusLabel,
+  subStatusLabel,
+} from "./status"
 import { isView, subscriptionViews, viewFilters } from "./views"
 
 const RAILS = ["nmi", "ccbill", "stripe", "solana"]
@@ -61,7 +68,7 @@ function dayThrough(day: string): string {
 
 // periodEnd is when a subscription's paid access ends or ended.
 function periodEnd(sub: AdminSubscription): string | null {
-  return sub.status === "canceled" ? sub.ended_at : sub.current_period_ends_at
+  return sub.status === "ended" ? sub.ended_at : sub.current_period_ends_at
 }
 
 export function SubscriptionsPage() {
@@ -72,11 +79,10 @@ export function SubscriptionsPage() {
   const [params, setParams] = useSearchParams()
   const view = params.get("view") ?? ""
   const statusParam = params.get("status") ?? ""
+  const subStatusParam = params.get("sub_status") ?? ""
+  const syncStatusParam = params.get("sync_status") ?? ""
   const cancelAtPeriodEndParam = params.get("cancel_at_period_end") ?? ""
-  const activeTab =
-    statusParam === "active" && cancelAtPeriodEndParam === "true"
-      ? "ending"
-      : statusParam
+  const activeTab = statusParam
   const rail = params.get("rail") ?? ""
   const product = params.get("product_id") ?? ""
   const startedAfter = params.get("started_after") ?? ""
@@ -100,10 +106,12 @@ export function SubscriptionsPage() {
     ...(viewed ?? {
       sort: "started_at",
       ...(statusParam ? { status: statusParam } : {}),
+      ...(subStatusParam ? { sub_status: subStatusParam } : {}),
       ...(cancelAtPeriodEndParam
         ? { cancel_at_period_end: cancelAtPeriodEndParam }
         : {}),
     }),
+    ...(syncStatusParam ? { sync_status: syncStatusParam } : {}),
     ...(rail ? { rail } : {}),
     ...(product ? { product_id: product } : {}),
     ...(startedAfter ? { started_after: dayFrom(startedAfter) } : {}),
@@ -214,6 +222,8 @@ export function SubscriptionsPage() {
           "email",
           "product",
           "status",
+          "sub_status",
+          "sync_status",
           "end_reason",
           "amount",
           "currency",
@@ -234,7 +244,11 @@ export function SubscriptionsPage() {
           r.customer_contact?.email,
           r.product?.display_name,
           statusLabel(r),
-          r.status === "canceled" ? endReason(r.cancel_type) : "",
+          r.sub_status ?? "",
+          r.sync_status,
+          r.status === "ended"
+            ? (subStatusLabel(r.sub_status) ?? endReason(r.cancel_type))
+            : "",
           r.terms?.amount,
           r.terms?.currency,
           r.terms
@@ -262,6 +276,10 @@ export function SubscriptionsPage() {
       label: p.display_name,
     })),
   ]
+  const syncItems = SYNC_FILTERS.map((s) => ({
+    value: s.value,
+    label: adminText(s.label),
+  }))
   const viewItems = [
     { value: "none", label: adminText("No saved view") },
     ...Object.entries(subscriptionViews).map(([value, v]) => ({
@@ -300,7 +318,8 @@ export function SubscriptionsPage() {
           const tab = STATUS_TABS.find((t) => t.value === v)
           setFilters({
             status: tab?.status ?? "",
-            cancel_at_period_end: tab?.cancel_at_period_end ?? "",
+            sub_status: "",
+            cancel_at_period_end: "",
             view: "",
           })
         }}
@@ -382,6 +401,29 @@ export function SubscriptionsPage() {
             onChange={(e) => setFilters({ started_before: e.target.value })}
           />
         </label>
+        <div className="grid gap-1 text-xs text-muted-foreground">
+          <span>
+            <AdminMessage id={"Sync"} />
+          </span>
+          <Select
+            items={syncItems}
+            value={syncStatusParam || "all"}
+            onValueChange={(v) =>
+              setFilters({ sync_status: !v || v === "all" ? "" : v })
+            }
+          >
+            <SelectTrigger className="w-36" aria-label={adminText("Sync")}>
+              <SelectValue placeholder={adminText("All")} />
+            </SelectTrigger>
+            <SelectContent>
+              {syncItems.map((s) => (
+                <SelectItem key={s.value} value={s.value}>
+                  {s.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <Select
           items={viewItems}
           value={isView(view) ? view : "none"}
@@ -389,6 +431,7 @@ export function SubscriptionsPage() {
             setFilters({
               view: !v || v === "none" ? "" : v,
               status: "",
+              sub_status: "",
               cancel_at_period_end: "",
             })
           }

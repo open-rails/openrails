@@ -61,8 +61,8 @@ WITH spent AS (
  UNION ALL
  SELECT 1, occurred_at, false FROM billing.subscription_changes
  WHERE kind='status' AND origin='user' AND occurred_at>=$3::timestamptz
-   AND ((to_status='canceled' AND from_status IS DISTINCT FROM 'canceled' AND decision IS DISTINCT FROM 'period_ended')
-        OR (to_status<>'canceled' AND cancel_type IS NOT NULL AND decision='cancel'))
+   AND ((to_status='ended' AND from_status IS DISTINCT FROM 'ended' AND decision IS DISTINCT FROM 'period_ended')
+        OR (to_status<>'ended' AND cancel_type IS NOT NULL AND decision='cancel'))
  UNION ALL
  SELECT 1, admitted_at, false FROM billing.actions
  WHERE admitted_at>=$3::timestamptz
@@ -115,8 +115,8 @@ WITH spent AS (
  UNION ALL
  SELECT 1, occurred_at, false FROM billing.subscription_changes
  WHERE merchant_id=$2::uuid AND kind='status' AND origin='user' AND occurred_at>=$4::timestamptz
-   AND ((to_status='canceled' AND from_status IS DISTINCT FROM 'canceled' AND decision IS DISTINCT FROM 'period_ended')
-        OR (to_status<>'canceled' AND cancel_type IS NOT NULL AND decision='cancel'))
+   AND ((to_status='ended' AND from_status IS DISTINCT FROM 'ended' AND decision IS DISTINCT FROM 'period_ended')
+        OR (to_status<>'ended' AND cancel_type IS NOT NULL AND decision='cancel'))
  UNION ALL
  SELECT 1, admitted_at, false FROM billing.actions
  WHERE merchant_id=$2::uuid AND admitted_at>=$4::timestamptz

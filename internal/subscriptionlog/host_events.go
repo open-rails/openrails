@@ -45,10 +45,10 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 		emittedSpecific = true
 	}
 
-	// Transition to canceled (immediate cancel, expiry, chargeback, or
+	// Transition to ended (immediate cancel, expiry, chargeback, or
 	// period-end finalization). A scheduled period-end cancellation already
 	// emitted subscription.canceled when scheduled.
-	if old.Status != "canceled" && s.Status == "canceled" {
+	if old.Status != "ended" && s.Status == "ended" {
 		if !old.CancelAtPeriodEnd {
 			if err := emit(billing.HostEventSubscriptionCanceled, "subscription.canceled:"+s.ID.String()+":"+ver); err != nil {
 				return err
@@ -62,16 +62,16 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 		}
 	}
 
-	// Canceled subscription whose remaining paid period was revoked immediately.
-	if old.Status == "canceled" && s.Status == "canceled" && !subscriptionEndedAt(old, at) && subscriptionEndedAt(s, at) {
+	// Ended subscription whose remaining paid period was revoked immediately.
+	if old.Status == "ended" && s.Status == "ended" && !subscriptionEndedAt(old, at) && subscriptionEndedAt(s, at) {
 		if err := emit(billing.HostEventSubscriptionEnded, endedKey(s)); err != nil {
 			return err
 		}
 		emittedSpecific = true
 	}
 
-	// Resumed from canceled or scheduled period-end cancellation back to active.
-	if (old.Status == "canceled" || old.CancelAtPeriodEnd) && s.Status == "active" && !s.CancelAtPeriodEnd {
+	// Resumed from ended or scheduled period-end cancellation back to active.
+	if (old.Status == "ended" || old.CancelAtPeriodEnd) && s.Status == "active" && !s.CancelAtPeriodEnd {
 		if err := emit(billing.HostEventSubscriptionResumed, "subscription.resumed:"+s.ID.String()+":"+ver); err != nil {
 			return err
 		}
@@ -94,14 +94,14 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 	// that starts its period inside the paid one (an upgrade) is an update.
 	advanced := old.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt.After(*old.CurrentPeriodEndsAt)
 	restarted := termsChanged && advanced && s.CurrentPeriodStartsAt != nil && s.CurrentPeriodStartsAt.Before(*old.CurrentPeriodEndsAt)
-	if s.Status != "canceled" && advanced && !restarted {
+	if s.Status != "ended" && advanced && !restarted {
 		if err := emit(billing.HostEventSubscriptionRenewed, "subscription.renewed:"+s.ID.String()+":"+s.CurrentPeriodEndsAt.UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 		emittedSpecific = true
 	}
 
-	otherChanged := old.Status != s.Status || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt)
+	otherChanged := old.Status != s.Status || !sameText(old.SubStatus, s.SubStatus) || old.SyncStatus != s.SyncStatus || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt)
 	if termsChanged || (!emittedSpecific && otherChanged) {
 		if err := emit(billing.HostEventSubscriptionUpdated, "subscription.updated:"+s.ID.String()+":"+ver); err != nil {
 			return err
@@ -113,7 +113,7 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 // RecordEnded records subscription.ended for s, ended at endedAt, in q's
 // transaction: once per ending, and only for a canceled subscription.
 func RecordEnded(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, endedAt time.Time) error {
-	if s.Status != "canceled" || s.DeletedAt != nil {
+	if s.Status != "ended" || s.DeletedAt != nil {
 		return nil
 	}
 	ended := endedAt.UTC()
@@ -147,12 +147,17 @@ func record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription
 		CustomerID:            billing.CustomerID(s.CustomerID),
 		ProductID:             billing.ProductID(s.ProductID),
 		Status:                billing.SubscriptionStatus(s.Status),
+		SyncStatus:            billing.RecordSyncStatus(s.SyncStatus),
 		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		Quantity:              s.Quantity,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
 		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
 		CanceledAt:            s.CanceledAt,
 		EndedAt:               endedAt,
+	}
+	if s.SubStatus != nil {
+		ss := billing.SubscriptionSubStatus(*s.SubStatus)
+		ev.SubStatus = &ss
 	}
 	if old != nil && old.Status != s.Status {
 		ev.PreviousStatus = billing.SubscriptionStatus(old.Status)

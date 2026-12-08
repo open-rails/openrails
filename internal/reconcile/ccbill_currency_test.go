@@ -26,7 +26,7 @@ func TestCCBillReconciliationKeepsAccountingCurrency(t *testing.T) {
 	}
 	local := &LocalState{Subscriptions: []LocalSubscription{{
 		ID: uuid.New(), CustomerID: uuid.New(), PriceID: new(uuid.New()), Rail: "ccbill",
-		RailSubscriptionID: subRef, Status: "canceled", PriceCurrency: "EUR",
+		RailSubscriptionID: subRef, Status: "ended", PriceCurrency: "EUR",
 	}}}
 	findings := diffProvider(ProviderCCBill, snap, local, nil, now, diffOptions{})
 	require.Len(t, findings, 1)

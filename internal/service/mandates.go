@@ -172,7 +172,7 @@ func mandateTerms(sub billing.Subscription, terms *billing.MandateSubscription) 
 		terms.BillingIntervalHours = sub.Price.BillingIntervalHours
 		terms.BillingIntervalMonths = sub.Price.BillingIntervalMonths
 	}
-	if sub.CancelAtPeriodEnd || sub.CancelScheduled || sub.Status == billing.SubscriptionCanceled || sub.CurrentPeriodEndsAt == nil {
+	if sub.CancelAtPeriodEnd || sub.CancelScheduled || sub.Status == billing.SubscriptionEnded || sub.CurrentPeriodEndsAt == nil {
 		return product, nil, nil
 	}
 	next := sub.CurrentPeriodEndsAt.UTC()
@@ -238,7 +238,7 @@ func (s *Service) revokeRecurring(ctx context.Context, customer billing.Customer
 	if err != nil {
 		return nil, err
 	}
-	if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd {
+	if sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd {
 		if err := s.CancelSubscriptionForCustomer(ctx, customer, sub, "payment agreement revoked"); err != nil {
 			return nil, err
 		}
@@ -435,7 +435,7 @@ func (s *Service) CancelSubscriptionForCustomer(ctx context.Context, customer bi
 		return subscriptions.ErrSubscriptionNotFound
 	}
 	sub = current
-	if sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd {
+	if sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd {
 		return nil
 	}
 	if !sub.Status.Live() {

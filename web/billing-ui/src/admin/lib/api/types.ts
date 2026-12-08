@@ -4,13 +4,9 @@
 
 import type { Subscription } from "#orck/wire"
 
-export type SubscriptionStatus =
-  | "pending"
-  | "active"
-  | "past_due"
-  | "awaiting_method"
-  | "unverified"
-  | "canceled"
+export type SubscriptionStatus = Subscription["status"]
+export type SubscriptionSubStatus = Subscription["sub_status"]
+export type SubscriptionSyncStatus = Subscription["sync_status"]
 export type Rail = "nmi" | "ccbill" | "solana" | "stripe" | string
 
 // --- Shared Client DTOs (subscription and profile endpoints) ---

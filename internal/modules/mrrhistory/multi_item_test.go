@@ -19,8 +19,8 @@ func TestItemCauseSelection(t *testing.T) {
 	deleted := now
 
 	activeSub := &gen.BillingSubscription{ID: uuid.New(), Status: "active", StartedAt: &now, ProductID: prodA, PriceID: &priceA}
-	pendingSub := &gen.BillingSubscription{ID: activeSub.ID, Status: "pending", ProductID: prodA, PriceID: &priceA}
-	canceledSub := &gen.BillingSubscription{ID: activeSub.ID, Status: "canceled", StartedAt: &now, ProductID: prodA, PriceID: &priceA}
+	unstartedSub := &gen.BillingSubscription{ID: activeSub.ID, Status: "active", ProductID: prodA, PriceID: &priceA}
+	canceledSub := &gen.BillingSubscription{ID: activeSub.ID, Status: "ended", StartedAt: &now, ProductID: prodA, PriceID: &priceA}
 	prunedSub := &gen.BillingSubscription{ID: activeSub.ID, Status: "active", StartedAt: &now, DeletedAt: &deleted, ProductID: prodA, PriceID: &priceA}
 
 	addon := &gen.BillingSubscriptionItem{ID: uuid.New(), IsPrimary: false, ProductID: prodB, PriceID: &priceB}
@@ -31,8 +31,8 @@ func TestItemCauseSelection(t *testing.T) {
 		require.Equal(t, CauseItemAdded, c)
 	})
 
-	t.Run("non-primary item activating with pending subscription", func(t *testing.T) {
-		c := itemCause(pendingSub, activeSub, addon, level{}, level{currency: "USD", product: prodB, price: priceB, mrr: 10_000_000})
+	t.Run("non-primary item activating with unstarted subscription", func(t *testing.T) {
+		c := itemCause(unstartedSub, activeSub, addon, level{}, level{currency: "USD", product: prodB, price: priceB, mrr: 10_000_000})
 		require.Equal(t, CauseSubscribed, c)
 	})
 
@@ -86,7 +86,7 @@ func TestItemCauseSelection(t *testing.T) {
 	})
 
 	t.Run("primary item preserves legacy causeOf behavior", func(t *testing.T) {
-		c := itemCause(pendingSub, activeSub, primary, level{}, level{currency: "USD", product: prodA, price: priceA, mrr: 30_000_000})
+		c := itemCause(unstartedSub, activeSub, primary, level{}, level{currency: "USD", product: prodA, price: priceA, mrr: 30_000_000})
 		require.Equal(t, CauseSubscribed, c)
 	})
 }

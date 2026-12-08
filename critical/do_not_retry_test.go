@@ -28,14 +28,14 @@ func TestDoNotRetry(t *testing.T) {
 		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "awaiting_method")
+		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		invoice := myRenewalInvoice(t, a, sub.ID)
 		creates := paymentIntentCreates(p)
 		status, raw := payMyRenewal(t, a, invoice, card, "lost-card-again")
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"invoice_not_payable"`)
 		require.Equal(t, creates, paymentIntentCreates(p), "the refused card never reaches the provider")
-		subscriptionState(t, a, sub.ID, "awaiting_method")
+		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		replacement := saveMethod(t, a, p, a.aliceToken, "5556")
 		status, raw = payMyRenewal(t, a, invoice, replacement.ID, "replacement-card")
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -71,7 +71,7 @@ func TestDoNotRetry(t *testing.T) {
 				t.Fatal("the subscription's convergence did not finish")
 			}
 		}
-		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+		waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		require.NotNil(t, waiting.Dunning)
 		require.True(t, waiting.Dunning.WaitingForNewCard)
 		require.Nil(t, waiting.Dunning.NextRetryAt, "no retry is scheduled on the card")
@@ -85,7 +85,7 @@ func TestDoNotRetry(t *testing.T) {
 		require.Equal(t, "payment_method_update_required", mine.Recovery.BlockedReason)
 		a.clock.Advance(2 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "awaiting_method")
+		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		require.Len(t, p.charges(), sales, "neither dunning nor the customer charges the card")
 	})
 	t.Run("OR-J16-S42/network-do-not-retry-advice-stops-dunning-on-the-card", func(t *testing.T) {
@@ -107,7 +107,7 @@ func TestDoNotRetry(t *testing.T) {
 				a.clock.advanceTo(due)
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
-				waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+				waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 				require.NotNil(t, waiting.Dunning)
 				require.True(t, waiting.Dunning.WaitingForNewCard)
 				require.Nil(t, waiting.Dunning.NextRetryAt)
@@ -121,7 +121,7 @@ func TestDoNotRetry(t *testing.T) {
 				// Past both weekly retry offsets, inside the wait for a card.
 				a.clock.Advance(2 * 24 * time.Hour)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
-				subscriptionState(t, a, sub.ID, "awaiting_method")
+				subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 				require.Equal(t, creates, paymentIntentCreates(p), "dunning does not retry the card")
 				require.Len(t, p.effects(t), 1)
 			})
@@ -134,7 +134,7 @@ func TestDoNotRetry(t *testing.T) {
 		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "awaiting_method")
+		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		invoice := myRenewalInvoice(t, a, sub.ID)
 		const limit = 3
 		for i := range limit {
@@ -150,7 +150,7 @@ func TestDoNotRetry(t *testing.T) {
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"invoice_not_payable"`)
 		require.Equal(t, creates, paymentIntentCreates(p), "past the cap the card never reaches the provider")
-		subscriptionState(t, a, sub.ID, "awaiting_method")
+		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		require.Len(t, p.effects(t), 1)
 	})
 }

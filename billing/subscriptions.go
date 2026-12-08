@@ -6,23 +6,50 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// SubscriptionStatus is a subscription's lifecycle state.
+// SubscriptionStatus is a subscription's top-level lifecycle state.
 type SubscriptionStatus string
 
 const (
-	SubscriptionPending        SubscriptionStatus = "pending"
-	SubscriptionActive         SubscriptionStatus = "active"
-	SubscriptionPastDue        SubscriptionStatus = "past_due"
-	SubscriptionAwaitingMethod SubscriptionStatus = "awaiting_method"
-	SubscriptionCanceled       SubscriptionStatus = "canceled"
-	// SubscriptionUnverified: the provider must say whether it still bills.
-	SubscriptionUnverified SubscriptionStatus = "unverified"
+	SubscriptionActive  SubscriptionStatus = "active"
+	SubscriptionPastDue SubscriptionStatus = "past_due"
+	SubscriptionEnded   SubscriptionStatus = "ended"
 )
 
 // SubscriptionStatuses is every SubscriptionStatus.
 func SubscriptionStatuses() []SubscriptionStatus {
-	return []SubscriptionStatus{SubscriptionActive, SubscriptionPastDue, SubscriptionAwaitingMethod,
-		SubscriptionUnverified, SubscriptionPending, SubscriptionCanceled}
+	return []SubscriptionStatus{SubscriptionActive, SubscriptionPastDue, SubscriptionEnded}
+}
+
+// SubscriptionSubStatus is the granular detail within a subscription's
+// top-level Status. Null on active subscriptions.
+type SubscriptionSubStatus string
+
+const (
+	// past_due sub-statuses.
+	SubStatusRetrying       SubscriptionSubStatus = "retrying"
+	SubStatusAwaitingMethod SubscriptionSubStatus = "awaiting_method"
+	SubStatusResumedBacklog SubscriptionSubStatus = "resumed_backlog"
+	SubStatusIssuerDeferred SubscriptionSubStatus = "issuer_deferred"
+
+	// ended sub-statuses.
+	SubStatusUserCancel       SubscriptionSubStatus = "user_cancel"
+	SubStatusMerchantCancel   SubscriptionSubStatus = "merchant_cancel"
+	SubStatusDunningExhausted SubscriptionSubStatus = "dunning_exhausted"
+	SubStatusUnpaidCutoff     SubscriptionSubStatus = "unpaid_cutoff"
+	SubStatusProviderEnded    SubscriptionSubStatus = "provider_ended"
+	SubStatusChargeback       SubscriptionSubStatus = "chargeback"
+	SubStatusRefund           SubscriptionSubStatus = "refund"
+	SubStatusUpgrade          SubscriptionSubStatus = "upgrade"
+	SubStatusLegacyUnknown    SubscriptionSubStatus = "legacy_unknown"
+)
+
+// SubscriptionSubStatuses is every SubscriptionSubStatus.
+func SubscriptionSubStatuses() []SubscriptionSubStatus {
+	return []SubscriptionSubStatus{
+		SubStatusRetrying, SubStatusAwaitingMethod, SubStatusResumedBacklog, SubStatusIssuerDeferred,
+		SubStatusUserCancel, SubStatusMerchantCancel, SubStatusDunningExhausted, SubStatusUnpaidCutoff,
+		SubStatusProviderEnded, SubStatusChargeback, SubStatusRefund, SubStatusUpgrade, SubStatusLegacyUnknown,
+	}
 }
 
 // SubscriptionSort orders a subscription list. Each order has one direction;
@@ -52,9 +79,11 @@ type SubscriptionListParams struct {
 	PageRequest
 	// IDs instead reads 1 to MaxBatchItems named subscriptions in one page,
 	// whatever their state; unknown ones are absent.
-	IDs        []SubscriptionID   `form:"ids,comma"`
-	CustomerID CustomerID         `form:"customer_id"`
-	Status     SubscriptionStatus `form:"status"`
+	IDs        []SubscriptionID      `form:"ids,comma"`
+	CustomerID CustomerID            `form:"customer_id"`
+	Status     SubscriptionStatus    `form:"status"`
+	SubStatus  SubscriptionSubStatus `form:"sub_status"`
+	SyncStatus RecordSyncStatus      `form:"sync_status"`
 	// CancelAtPeriodEnd keeps subscriptions scheduled to cancel at the end of
 	// their current period (true) or not (false).
 	CancelAtPeriodEnd *bool     `form:"cancel_at_period_end"`
@@ -119,19 +148,19 @@ type Subscription struct {
 	MRR *SubscriptionMRR `json:"mrr"`
 	// MRRRisk is why the subscription's MRR is at risk, or null; the
 	// merchant routes fill it.
-	MRRRisk            *MRRRisk           `json:"mrr_risk"`
-	PSPID              PSPID              `json:"psp_id"`
-	Rail               Rail               `json:"rail"`
-	RailSubscriptionID *string            `json:"rail_subscription_id"`
-	Status             SubscriptionStatus `json:"status"`
+	MRRRisk            *MRRRisk               `json:"mrr_risk"`
+	PSPID              PSPID                  `json:"psp_id"`
+	Rail               Rail                   `json:"rail"`
+	RailSubscriptionID *string                `json:"rail_subscription_id"`
+	Status             SubscriptionStatus     `json:"status"`
+	SubStatus          *SubscriptionSubStatus `json:"sub_status"`
+	SyncStatus         RecordSyncStatus       `json:"sync_status"`
 	// CancelAtPeriodEnd is true when the subscription is scheduled to cancel at
 	// CurrentPeriodEndsAt while remaining active until then.
 	CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
 	// Terms are what it bills each cycle; null while neither its provider nor
 	// its price states them.
 	Terms *SubscriptionTerms `json:"terms"`
-	// UnverifiedReason is why an unverified subscription is; null otherwise.
-	UnverifiedReason *UnverifiedReason `json:"unverified_reason"`
 	// ScheduledChange is the change waiting for the next renewal, or null.
 	ScheduledChange *ScheduledChange `json:"scheduled_change"`
 	PaymentMethodID *PaymentMethodID `json:"payment_method_id"`

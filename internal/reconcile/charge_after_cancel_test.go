@@ -19,22 +19,22 @@ func TestChargedAfterCancelGuards(t *testing.T) {
 	ancientCharge := now.Add(-incidents.ChargeAfterCancelWindow - 24*time.Hour)
 
 	t.Run("recent charge after valid cancel is flagged", func(t *testing.T) {
-		require.True(t, chargedAfterCancel(string(models.StatusCanceled), false, string(models.CancelTypeUser), &started, &ended, &ended, lateCharge, now))
+		require.True(t, chargedAfterCancel(string(models.StatusEnded), false, string(models.CancelTypeUser), &started, &ended, &ended, lateCharge, now))
 	})
 
 	t.Run("charge older than 180d actionable window is ignored", func(t *testing.T) {
 		oldCancel := ancientCharge.Add(-24 * time.Hour)
 		oldStart := oldCancel.Add(-30 * 24 * time.Hour)
-		require.False(t, chargedAfterCancel(string(models.StatusCanceled), false, string(models.CancelTypeUser), &oldStart, &oldCancel, &oldCancel, ancientCharge, now))
+		require.False(t, chargedAfterCancel(string(models.StatusEnded), false, string(models.CancelTypeUser), &oldStart, &oldCancel, &oldCancel, ancientCharge, now))
 	})
 
 	t.Run("dirty canceled_at before started_at ignores canceled_at and falls back to ended_at", func(t *testing.T) {
-		require.False(t, chargedAfterCancel(string(models.StatusCanceled), false, string(models.CancelTypeUser), &started, &dirtyCanceled, &ended, normalCharge, now))
-		require.True(t, chargedAfterCancel(string(models.StatusCanceled), false, string(models.CancelTypeUser), &started, &dirtyCanceled, &ended, lateCharge, now))
-		require.False(t, chargedAfterCancel(string(models.StatusCanceled), false, string(models.CancelTypeUser), &started, &dirtyCanceled, nil, lateCharge, now))
+		require.False(t, chargedAfterCancel(string(models.StatusEnded), false, string(models.CancelTypeUser), &started, &dirtyCanceled, &ended, normalCharge, now))
+		require.True(t, chargedAfterCancel(string(models.StatusEnded), false, string(models.CancelTypeUser), &started, &dirtyCanceled, &ended, lateCharge, now))
+		require.False(t, chargedAfterCancel(string(models.StatusEnded), false, string(models.CancelTypeUser), &started, &dirtyCanceled, nil, lateCharge, now))
 	})
 
 	t.Run("expired cancellation is never flagged", func(t *testing.T) {
-		require.False(t, chargedAfterCancel(string(models.StatusCanceled), false, string(models.CancelTypeExpired), &started, &ended, &ended, lateCharge, now))
+		require.False(t, chargedAfterCancel(string(models.StatusEnded), false, string(models.CancelTypeExpired), &started, &ended, &ended, lateCharge, now))
 	})
 }

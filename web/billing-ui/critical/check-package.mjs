@@ -1257,7 +1257,12 @@ try {
       }
       if (pathname === "/v1/me/subscriptions/sub_1/cancel") {
         return new Response(
-          JSON.stringify({ id: "sub_1", status: "canceled" }),
+          JSON.stringify({
+            id: "sub_1",
+            status: "ended",
+            sub_status: "user_cancel",
+            sync_status: "verified",
+          }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
       }
@@ -1356,7 +1361,12 @@ try {
       }
       if (pathname === "/v1/me/subscriptions/sub_1/cancel") {
         return new Response(
-          JSON.stringify({ id: "sub_1", status: "canceled" }),
+          JSON.stringify({
+            id: "sub_1",
+            status: "ended",
+            sub_status: "user_cancel",
+            sync_status: "verified",
+          }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
       }
@@ -1576,7 +1586,7 @@ try {
     1
   )
   assert.equal(
-    admin.billingConfirmWarnings({ subscriptions: [{ status: "canceled" }] })
+    admin.billingConfirmWarnings({ subscriptions: [{ status: "ended" }] })
       .length,
     0
   )

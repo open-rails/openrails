@@ -70,12 +70,12 @@ func TestSubscriptionCancelAtPeriodEnd(t *testing.T) {
 
 		eventually(t, func() bool {
 			cur, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && cur.Status == billing.SubscriptionCanceled && !cur.CancelAtPeriodEnd
+			return err == nil && cur.Status == billing.SubscriptionEnded && !cur.CancelAtPeriodEnd
 		}, 20*time.Second, 20*time.Millisecond, "period-end sweeper finalizes subscription")
 
 		finalized, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, finalized.Status)
+		require.Equal(t, billing.SubscriptionEnded, finalized.Status)
 		require.False(t, finalized.CancelAtPeriodEnd)
 		require.NotNil(t, finalized.EndedAt)
 		sameInstant(t, due, *finalized.EndedAt)
@@ -86,7 +86,7 @@ func TestSubscriptionCancelAtPeriodEnd(t *testing.T) {
 		require.Len(t, endedEvents, 1)
 		var endedPayload billing.SubscriptionHostEvent
 		require.NoError(t, json.Unmarshal(endedEvents[0].Data, &endedPayload))
-		require.Equal(t, billing.SubscriptionCanceled, endedPayload.Status)
+		require.Equal(t, billing.SubscriptionEnded, endedPayload.Status)
 		require.False(t, endedPayload.CancelAtPeriodEnd)
 		require.Len(t, eventsAbout(t, a.alpha, billing.HostEventSubscriptionCanceled, sub.ID.String()), 1)
 
@@ -153,7 +153,7 @@ func TestSubscriptionCancelAtPeriodEnd(t *testing.T) {
 
 		revoked, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, revoked.Status)
+		require.Equal(t, billing.SubscriptionEnded, revoked.Status)
 		require.False(t, revoked.CancelAtPeriodEnd)
 		require.NotNil(t, revoked.EndedAt)
 		require.Len(t, eventsAbout(t, a.alpha, billing.HostEventSubscriptionEnded, sub.ID.String()), 1)
@@ -195,10 +195,10 @@ func TestSubscriptionCancelAtPeriodEnd(t *testing.T) {
 			merchantID, liveUserID, customer1, productID, nmiPSPID, now.Add(-48*time.Hour), now.Add(48*time.Hour), now.Add(-time.Hour))
 		require.NoError(t, err)
 
-		// 2. Already-ended cancel: status='canceled', cancel_at_period_end=false, ended_at set.
+		// 2. Already-ended cancel: status='ended', sub_status='user_cancel', cancel_at_period_end=false, ended_at set.
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+subsTbl+
-			" (merchant_id, id, customer_id, product_id, psp_id, status, cancel_at_period_end, rail, collection_policy, card_subscription, cancel_type, started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, provider_read_at, created_at, updated_at)"+
-			" VALUES ($1, $2, $3, $4, $5, 'canceled', false, 'nmi', 'engine', true, 'user', $6, $6, $7, $8, $7, $9, $6, $9)",
+			" (merchant_id, id, customer_id, product_id, psp_id, status, sub_status, cancel_at_period_end, rail, collection_policy, card_subscription, cancel_type, started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, provider_read_at, created_at, updated_at)"+
+			" VALUES ($1, $2, $3, $4, $5, 'ended', 'user_cancel', false, 'nmi', 'engine', true, 'user', $6, $6, $7, $8, $7, $9, $6, $9)",
 			merchantID, alreadyEndedID, customer2, productID, nmiPSPID, now.Add(-96*time.Hour), now.Add(-24*time.Hour), now.Add(-48*time.Hour), now.Add(-time.Hour))
 		require.NoError(t, err)
 

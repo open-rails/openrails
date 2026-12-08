@@ -463,7 +463,7 @@ func SoftDeleteBogusImportedStub(ctx context.Context, d *db.DB, params SoftDelet
 		if _, err := txq.ReadSubscriptionImportRecords(ctx, gen.ReadSubscriptionImportRecordsParams{
 			MerchantID: params.MerchantID,
 			ID:         sub.ID,
-			Status:     string(models.StatusCanceled),
+			Status:     string(models.StatusEnded),
 		}); err != nil {
 			return fmt.Errorf("mark soft-deleted import record read %s: %w", sub.ID, err)
 		}
@@ -505,7 +505,7 @@ func evaluateResidualGuards1To5(ctx context.Context, q *gen.Queries, sub gen.Bil
 	// when ended_at is NULL), never provider-read, not deleted.
 	if sub.Rail != string(models.RailNMI) ||
 		sub.PspID != params.PSPID ||
-		sub.Status != string(models.StatusCanceled) ||
+		sub.Status != string(models.StatusEnded) ||
 		(sub.EndedAt != nil && sub.EndedAt.After(now)) ||
 		(sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now)) ||
 		sub.ProviderReadAt != nil ||
@@ -593,7 +593,7 @@ func HydrateResidualSubscriptionFound(ctx context.Context, d *db.DB, params Hydr
 		if err != nil {
 			return fmt.Errorf("stamp provider read on residual subscription %s: %w", params.SubscriptionID, err)
 		}
-		status := string(models.StatusCanceled)
+		status := string(models.StatusEnded)
 		if len(stamped) > 0 {
 			status = stamped[0].Status
 		}

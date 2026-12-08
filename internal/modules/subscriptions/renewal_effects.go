@@ -43,7 +43,7 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 	if !effects.PreserveLifecycle {
 		// The payment fact decides through the state machine.
 		var event lifecycle.Event = lifecycle.RenewalPaid{PeriodStart: effects.PeriodStart, PeriodEnd: effects.PeriodEnd, KeepCanceled: effects.KeepCanceled}
-		if effects.Reinstate && sub.Status == models.StatusCanceled {
+		if effects.Reinstate && sub.Status == models.StatusEnded {
 			event = lifecycle.Reinstate{PeriodStart: effects.PeriodStart, PeriodEnd: effects.PeriodEnd}
 		}
 		applied, err := Transition(sub, event, s.now())

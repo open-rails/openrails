@@ -58,7 +58,7 @@ func qualifyReplacedMembership(ctx context.Context, d *db.DB, sub *models.Subscr
 		return ErrUpgradeReplacedChanged
 	}
 	if !admission {
-		userCanceled := (sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd) && sub.CancelType != nil && *sub.CancelType == models.CancelTypeUser
+		userCanceled := (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) && sub.CancelType != nil && *sub.CancelType == models.CancelTypeUser
 		if (!sub.CancelAtPeriodEnd && sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) && !userCanceled {
 			return ErrUpgradeReplacedChanged
 		}

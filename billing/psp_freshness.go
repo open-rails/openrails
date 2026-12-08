@@ -132,14 +132,3 @@ type PSPHostEvent struct {
 	KnownThrough *time.Time       `json:"known_through"`
 	CatchUp      *PSPCatchUp      `json:"catch_up"`
 }
-
-// UnverifiedReason is why an unverified subscription is.
-type UnverifiedReason string
-
-const (
-	// UnverifiedAwaitingProvider: its provider was not read since it became
-	// unverified; our record is stale. Not at risk.
-	UnverifiedAwaitingProvider UnverifiedReason = "awaiting_provider"
-	// UnverifiedUnconfirmed: its provider was read and could not tell.
-	UnverifiedUnconfirmed UnverifiedReason = "unconfirmed"
-)

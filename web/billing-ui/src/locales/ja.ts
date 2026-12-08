@@ -52,6 +52,7 @@ export const ja: BillingUiMessageBundle = {
     pending: "保留中",
     past_due: "支払い遅延",
     canceled: "解約済み",
+    ended: "終了済み",
     cancel_scheduled: "終了予定",
     unknown: "不明",
     awaiting_method: "カード更新が必要",

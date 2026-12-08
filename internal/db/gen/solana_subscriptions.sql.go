@@ -21,7 +21,7 @@ SELECT s.id, s.psp_id, s.rail_subscription_id::text AS subscription_pda,
                   ORDER BY i.created_at, i.id LIMIT 1), s.current_period_ends_at)::timestamptz AS due_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND s.rail = 'solana' AND s.collection_policy = 'engine'
-  AND s.status <> 'canceled' AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL AND s.rail_subscription_id IS NOT NULL AND s.rail_state IS NOT NULL
+  AND s.status <> 'ended' AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL AND s.rail_subscription_id IS NOT NULL AND s.rail_state IS NOT NULL
   AND s.current_period_ends_at IS NOT NULL
 `
 
@@ -153,7 +153,7 @@ SELECT s.psp_id, (b.configuration ->> 'merchant_address')::text AS owner, count(
 FROM billing.subscriptions s
 JOIN billing.price_psp_bindings b ON b.merchant_id = s.merchant_id AND b.price_id = s.price_id AND b.psp_id = s.psp_id AND b.rail = 'solana'
 WHERE s.merchant_id = $1::uuid AND s.rail = 'solana' AND s.collection_policy = 'engine'
-  AND s.status <> 'canceled' AND s.deleted_at IS NULL AND s.rail_subscription_id IS NOT NULL
+  AND s.status <> 'ended' AND s.deleted_at IS NULL AND s.rail_subscription_id IS NOT NULL
 GROUP BY s.psp_id, b.configuration ->> 'merchant_address'
 `
 

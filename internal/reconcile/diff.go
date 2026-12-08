@@ -963,7 +963,7 @@ func compareStatuses(provider Provider, snap *RemoteSnapshot, s *LocalSubscripti
 
 	localLive := s.IsLive()
 	remoteDead := r.Status == SubscriptionStatusCanceled || r.Status == SubscriptionStatusExpired
-	if !localLive && s.Status == string(models.StatusUnverified) {
+	if !localLive && s.IsUnverified() {
 		// An unverified row awaits its provider and is never ended: the
 		// provider's own end decides it, as a read of it does; a live record
 		// leaves it to its read.
@@ -1366,10 +1366,10 @@ func finalCancelForRefund(cancelType string) bool {
 // again. A dirty legacy canceled_at predating started_at is ignored in favor
 // of ended_at.
 func chargedAfterCancel(status string, cancelAtPeriodEnd bool, cancelType string, startedAt, canceledAt, endedAt *time.Time, at, now time.Time) bool {
-	if (status != string(models.StatusCanceled) && !cancelAtPeriodEnd) || !finalCancelForRefund(cancelType) {
+	if (status != string(models.StatusEnded) && !cancelAtPeriodEnd) || !finalCancelForRefund(cancelType) {
 		return false
 	}
-	canceled := incidents.EffectiveCancelAt(status == string(models.StatusCanceled), startedAt, canceledAt, endedAt)
+	canceled := incidents.EffectiveCancelAt(status == string(models.StatusEnded), startedAt, canceledAt, endedAt)
 	if canceled == nil || !at.After(*canceled) {
 		return false
 	}
@@ -1845,7 +1845,7 @@ func mappedPrice(planIdx map[string][]planLink, plan string) *LocalPrice {
 // the member 48 hours after it.
 func ccbillLapseInDoubt(provider Provider, s *LocalSubscription, now time.Time) bool {
 	if !TraitsFor(provider).ChecksLapseInDoubt ||
-		(s.Status != string(models.StatusCanceled) && !s.CancelAtPeriodEnd) ||
+		(s.Status != string(models.StatusEnded) && !s.CancelAtPeriodEnd) ||
 		s.CancelType != string(models.CancelTypeExpired) && s.CancelType != string(models.CancelTypeUser) && s.CancelType != string(models.CancelTypeUnknown) {
 		return false
 	}

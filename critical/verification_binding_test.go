@@ -191,7 +191,7 @@ func TestVerificationBinding(t *testing.T) {
 			"the unverified row must be read from the account that owns it")
 		holds(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status != billing.SubscriptionCanceled
+			return err == nil && current.Status != billing.SubscriptionEnded
 		}, 2*time.Second, 50*time.Millisecond, "another account's absence is no evidence about this subscription")
 		require.False(t, accounts.read("sk_test_new", "/v1/subscriptions/"+remote), "a sibling account is never asked about a subscription it does not own")
 		eventually(t, func() bool {
@@ -218,7 +218,7 @@ func TestVerificationBinding(t *testing.T) {
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), mid), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := subscriptionlog.WriteIDs(ctx, gen.New(tx), mid.UUID(), []uuid.UUID{sub.ID.UUID()}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]uuid.UUID, error) {
 				var id uuid.UUID
-				err := tx.QueryRow(ctx, "UPDATE billing.subscriptions SET status='unverified', unverified_reason='awaiting_provider', updated_at=$3,"+
+				err := tx.QueryRow(ctx, "UPDATE billing.subscriptions SET sync_status='unverified', updated_at=$3,"+
 					" row_version=row_version+1 WHERE merchant_id=$1 AND id=$2 RETURNING id", mid.UUID(), sub.ID.UUID(), a.clock.Now()).Scan(&id)
 				return []uuid.UUID{id}, err
 			})
@@ -231,7 +231,7 @@ func TestVerificationBinding(t *testing.T) {
 		eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond)
 		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status == billing.SubscriptionCanceled
+			return err == nil && current.Status == billing.SubscriptionEnded
 		}, 20*time.Second, 50*time.Millisecond, "verified provider cancel converges locally immediately even while destructive_armed=false")
 		require.False(t, destructiveArmed(t, a.world, a.alpha.MerchantID()))
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
@@ -249,7 +249,7 @@ func TestVerificationBinding(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, raw)
 		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status == billing.SubscriptionCanceled
+			return err == nil && current.Status == billing.SubscriptionEnded
 		}, 30*time.Second, 50*time.Millisecond, "verified provider webhook cancel converges locally immediately even while destructive_armed=false")
 		require.False(t, destructiveArmed(t, a.world, a.alpha.MerchantID()))
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
@@ -397,9 +397,9 @@ func chargebackLiveAccess(t *testing.T, a *authorityWorld, sub *billing.Subscrip
 			return err
 		}
 		var id, product uuid.UUID
-		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id,"+
+		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, sub_status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id,"+
 			" started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, cancel_type, created_at, updated_at)"+
-			" SELECT merchant_id, $3, product_id, price_id, 'canceled', rail, collection_policy, card_subscription, 'chargeback-drift', psp_id, $4, $4, $5, $4, $4, 'chargeback', $4, $4"+
+			" SELECT merchant_id, $3, product_id, price_id, 'ended', 'chargeback', rail, collection_policy, card_subscription, 'chargeback-drift', psp_id, $4, $4, $5, $4, $4, 'chargeback', $4, $4"+
 			" FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2 RETURNING id, product_id",
 			a.alpha.MerchantID().UUID(), sub.ID.UUID(), customer.UUID(), now.Add(-time.Hour), now.Add(30*24*time.Hour)).Scan(&id, &product); err != nil {
 			return err

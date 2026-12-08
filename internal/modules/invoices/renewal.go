@@ -453,7 +453,7 @@ func renewalEnded(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoic
 	if err != nil {
 		return false, err
 	}
-	return sub.Status == "canceled" || sub.DeletedAt != nil, nil
+	return sub.Status == "ended" || sub.DeletedAt != nil, nil
 }
 
 // voidRenewal voids a live renewal invoice, with invoice.voided.

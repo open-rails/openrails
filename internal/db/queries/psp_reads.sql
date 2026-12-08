@@ -27,11 +27,11 @@ FROM billing.psp_reads r
 JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = sqlc.arg(psp_id)::uuid AND r.due_at <= sqlc.arg(now)::timestamptz
   AND r.blocked_by IS NULL
-ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL),
+ORDER BY (s.status = 'ended' OR s.deleted_at IS NOT NULL),
     ('unverified' = ANY(r.reasons) AND r.attempts = 0 AND NOT r.reasons && '{import,resolve_schedule,roster}') DESC,
-    CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN COALESCE(s.ended_at, s.canceled_at) END DESC NULLS LAST,
+    CASE WHEN s.status = 'ended' OR s.deleted_at IS NOT NULL THEN COALESCE(s.ended_at, s.canceled_at) END DESC NULLS LAST,
     r.due_at,
-    CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN r.subscription_id END DESC NULLS LAST,
+    CASE WHEN s.status = 'ended' OR s.deleted_at IS NOT NULL THEN r.subscription_id END DESC NULLS LAST,
     r.subscription_id
 LIMIT sqlc.arg(row_limit)::int;
 
@@ -144,7 +144,7 @@ WITH settled AS (
         CASE WHEN sqlc.arg(full_read)::boolean THEN '{}' ELSE array_remove(r.reasons, 'unverified') END
         || CASE WHEN 'unverified' = ANY(r.reasons) AND EXISTS (
             SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.subscription_id
-              AND s.status = 'unverified' AND s.deleted_at IS NULL) THEN '{unverified}'::text[] ELSE '{}' END AS reasons
+              AND s.sync_status <> 'verified' AND s.deleted_at IS NULL) THEN '{unverified}'::text[] ELSE '{}' END AS reasons
     FROM billing.psp_reads r
     WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.subscription_id = ANY(sqlc.arg(ids)::uuid[])
     FOR UPDATE OF r
@@ -159,7 +159,7 @@ WHERE u.merchant_id = settled.merchant_id AND u.subscription_id = settled.subscr
 
 -- name: ListSubscriptionRails :many
 -- The named subscriptions' rails, statuses, provider ids, and completeness fields.
-SELECT id, rail, status, rail_subscription_id, started_at, ended_at, price_id
+SELECT id, rail, status, sub_status, sync_status, rail_subscription_id, started_at, ended_at, price_id
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 ORDER BY id;

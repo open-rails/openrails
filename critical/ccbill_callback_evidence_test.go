@@ -248,7 +248,7 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		c := startCallbackEvidence(t, "945280", true, func(now time.Time) time.Time { return now.Add(20 * 24 * time.Hour) })
 		status, body := ccbillNoticeTo(t, c.a(), c.account, "0001", "Cancellation", map[string]any{"subscriptionId": ccbillProvider, "reason": "forged", "source": "failedRB"})
 		require.Equal(t, http.StatusOK, status, body)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, c.alpha, c.alice).Status)
+		require.Equal(t, billing.SubscriptionEnded, onlySubscription(t, c.alpha, c.alice).Status)
 		require.False(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"))
 
 		c.refresh()
@@ -256,7 +256,7 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		require.Len(t, found, 1)
 		require.Equal(t, "critical", found[0].Severity, "the cancel cut paid access short")
 		require.True(t, found[0].NeedsPerson)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, c.alpha, c.alice).Status, "told only: nothing is restored")
+		require.Equal(t, billing.SubscriptionEnded, onlySubscription(t, c.alpha, c.alice).Status, "told only: nothing is restored")
 		require.False(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"))
 	})
 

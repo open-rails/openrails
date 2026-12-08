@@ -992,7 +992,7 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 			}
 			return fmt.Errorf("load subscription for reactivation: %w", err)
 		}
-		if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd {
+		if sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd {
 			// Its cancel may still be on its way (CCBill retries a failed
 			// post): the reactivation is kept so that cancel is held.
 			s.Log.InfoContext(ctx, "CCBill UserReactivation on a live subscription; access follows payments", "subscription_id", sub.ID, "status", sub.Status)
@@ -1195,7 +1195,7 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 						return fmt.Errorf("lock voided subscription: %w", err)
 					}
 				}
-				if voided.Status != models.StatusCanceled {
+				if voided.Status != models.StatusEnded {
 					voided.SetCancelReason("CCBill void processed")
 				}
 				_, err := s.ccbillMirrorTransition(ctx, txdb, voided, lifecycle.Cancel{Kind: lifecycle.CancelMerchant, Immediate: true, At: s.now()},
@@ -1318,7 +1318,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		}
 
 		// A chargeback ends access now, even inside a paid period.
-		if sub.Status != models.StatusCanceled {
+		if sub.Status != models.StatusEnded {
 			sub.SetCancelReason(fmt.Sprintf("CHARGEBACK: %s", chargebackReason))
 		}
 		_, err = s.ccbillMirrorTransition(ctx, txdb, sub, lifecycle.Cancel{Kind: lifecycle.CancelChargeback, Immediate: true, At: s.now()},
@@ -1613,7 +1613,7 @@ func ccbillRenewalTerms(data *CCBillRenewalSuccessEvent, transactionID, currency
 // reactivation incident): CCBill's next rebill restores it, as the member
 // asked. The incident resolves with that rebill.
 func memberReactivated(ctx context.Context, d *db.DB, sub *models.Subscription) (bool, error) {
-	if (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || sub.ProviderEndedAt != nil {
+	if (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || sub.ProviderEndedAt != nil {
 		return false, nil
 	}
 	// An open item of it is the open incident; clearing it resolves that.
@@ -1803,7 +1803,7 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 				return err
 			}
 		}
-		if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd {
+		if sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd {
 			sub.SetCancelReason(data.Reason)
 		}
 		ev := lifecycle.Event(cancel)

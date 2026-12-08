@@ -48,7 +48,7 @@ const countPSPOpenObligations = `-- name: CountPSPOpenObligations :many
 SELECT psp.id AS psp_id,
        ((SELECT count(*) FROM billing.subscriptions sub
           WHERE sub.merchant_id = psp.merchant_id AND sub.psp_id = psp.id
-            AND sub.status IN ('active', 'pending', 'past_due') AND sub.deleted_at IS NULL)
+            AND sub.status IN ('active', 'past_due') AND sub.deleted_at IS NULL)
       + (SELECT count(*) FROM billing.payments payment
           WHERE payment.merchant_id = psp.merchant_id AND payment.psp_id = psp.id
             AND payment.status = 'pending' AND payment.deleted_at IS NULL)
@@ -396,10 +396,10 @@ SELECT
        AND m.status IN ('active', 'requires_action'))::bigint AS vaulted_methods,
     (SELECT count(*) FROM billing.subscriptions s
      WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid
-       AND s.collection_policy <> 'engine' AND s.status <> 'canceled' AND s.deleted_at IS NULL)::bigint AS provider_subscriptions,
+       AND s.collection_policy <> 'engine' AND s.status <> 'ended' AND s.deleted_at IS NULL)::bigint AS provider_subscriptions,
     (SELECT count(*) FROM billing.subscriptions s
      WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid
-       AND s.collection_policy = 'engine' AND s.status <> 'canceled' AND s.deleted_at IS NULL)::bigint AS engine_subscriptions
+       AND s.collection_policy = 'engine' AND s.status <> 'ended' AND s.deleted_at IS NULL)::bigint AS engine_subscriptions
 `
 
 type PSPHeldBillingParams struct {

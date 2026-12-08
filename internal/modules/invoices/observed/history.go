@@ -93,7 +93,7 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		}
 		hours, months = int(first.CadenceHours), int(first.CadenceMonths)
 	} else {
-		noLiveSchedule := sub.Status == models.StatusCanceled || receipt.HistoryOnly
+		noLiveSchedule := sub.Status == models.StatusEnded || receipt.HistoryOnly
 		if !noLiveSchedule {
 			noLiveSchedule, err = q.HasNoLiveProviderSchedule(ctx, gen.HasNoLiveProviderScheduleParams{
 				MerchantID: sub.MerchantID, SubscriptionID: sub.ID, PausedReason: ReasonSchedulePaused,

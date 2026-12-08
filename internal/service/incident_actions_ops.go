@@ -274,7 +274,7 @@ func (s *Service) checkDuplicate(ctx context.Context, row gen.BillingIncident, i
 			return plan, err
 		}
 	}
-	if _, bills := intents.ProviderCancelType(plan.dup); bills && plan.dup.Status == models.StatusCanceled {
+	if _, bills := intents.ProviderCancelType(plan.dup); bills && plan.dup.Status == models.StatusEnded {
 		if plan.stop, plan.stopPending, err = s.retryStop(ctx, row, item, mid, plan.dup, plan.attempt); err != nil {
 			return plan, err
 		}
@@ -282,7 +282,7 @@ func (s *Service) checkDuplicate(ctx context.Context, row gen.BillingIncident, i
 	if err := s.selectDuplicateRefunds(ctx, mid, kept, params, &plan); err != nil {
 		return plan, err
 	}
-	if plan.dup.Status == models.StatusCanceled && plan.stop == nil && !plan.stopPending && plan.reviveKept == nil && len(plan.refunds) == 0 && len(plan.atCCBill) == 0 {
+	if plan.dup.Status == models.StatusEnded && plan.stop == nil && !plan.stopPending && plan.reviveKept == nil && len(plan.refunds) == 0 && len(plan.atCCBill) == 0 {
 		return plan, factsMovedf("schedule %s is no longer billing and no refundable duplicate charges remain", plan.dup.RailSubscriptionID)
 	}
 	return plan, nil
@@ -378,7 +378,7 @@ func (s *Service) selectLatestDuplicateRefund(ctx context.Context, mid billing.M
 		return s.addRefundableCharge(ctx, pay.ID, pay.Amount, returned, string(pay.Rail), plan)
 	}
 	var afterAt *time.Time
-	if plan.dup.Status == models.StatusCanceled {
+	if plan.dup.Status == models.StatusEnded {
 		afterAt = reconcile.CanceledEndBoundary(plan.dup)
 	}
 	charges, err := s.rt.DB.Gen(ctx).ListSubscriptionRecentRefundableCharges(ctx, gen.ListSubscriptionRecentRefundableChargesParams{
@@ -463,7 +463,7 @@ func (s *Service) executeCancelDuplicate(ctx context.Context, incident gen.Billi
 
 	var commands []destructive.Command
 	switch {
-	case dup.Status != models.StatusCanceled:
+	case dup.Status != models.StatusEnded:
 		command, err := subscriptions.CancellationCommand(ctx, dup, reason, true, false, false)
 		if err != nil {
 			return err
@@ -494,7 +494,7 @@ func (s *Service) executeCancelDuplicate(ctx context.Context, incident gen.Billi
 	}
 
 	result["subscription_id"], result["kept_subscription_id"] = dupID.String(), keptID.String()
-	if dup.Status == models.StatusCanceled {
+	if dup.Status == models.StatusEnded {
 		result["cancel"] = "noop_already_canceled"
 		if plan.stop != nil {
 			if _, err := s.stopProviderSchedule(ctx, incident, *plan.stop, dup, notes); err != nil {

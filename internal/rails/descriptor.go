@@ -295,7 +295,7 @@ func cancelDestructive(*models.Subscription, time.Time) CancelMode { return Canc
 // executed (the River finalizer clears DeletionScheduledAt), and the paid
 // period is still ahead.
 func nmiCancelMode(sub *models.Subscription, now time.Time) CancelMode {
-	if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd {
+	if sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd {
 		return CancelModeDestructive
 	}
 	if sub.DeletionScheduledAt == nil || sub.DeletionScheduledAt.IsZero() {
@@ -311,7 +311,7 @@ func nmiCancelMode(sub *models.Subscription, now time.Time) CancelMode {
 // cancel_at_period_end, which a resume undoes; any other's ends it at Stripe
 // now, stopping the retries of its open invoice, and nothing undoes that.
 func stripeCancelMode(sub *models.Subscription, _ time.Time) CancelMode {
-	if sub.Status != models.StatusActive && sub.Status != models.StatusCanceled {
+	if (sub.Status != models.StatusActive || sub.IsUnverified()) && sub.Status != models.StatusEnded {
 		return CancelModeDestructive
 	}
 	return CancelModeReversible

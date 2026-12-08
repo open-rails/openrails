@@ -166,7 +166,7 @@ func (s *SubscriptionLifecycleService) EnsureRenewalGrace(ctx context.Context, d
 	if sub.CurrentPeriodEndsAt == nil {
 		return nil
 	}
-	if sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod {
+	if sub.Status == models.StatusPastDue {
 		return dunningAccess(ctx, d, s.newLifecycleEntitlementService(d), sub, s.now())
 	}
 	return pushRenewalGrace(ctx, d, s.newLifecycleEntitlementService(d), sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt)

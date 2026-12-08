@@ -272,7 +272,7 @@ func (a *Access) DeriveSubscriptionGrant(ctx context.Context, sub gen.ListUngran
 	}
 	// A canceled subscription holds nothing past its end, whatever its access
 	// duration: a cancel that revoked access ended it then.
-	if sub.Status == string(models.StatusCanceled) && sub.EndedAt != nil && (end == nil || sub.EndedAt.Before(*end)) {
+	if sub.Status == string(models.StatusEnded) && sub.EndedAt != nil && (end == nil || sub.EndedAt.Before(*end)) {
 		at := sub.EndedAt.UTC()
 		if start != nil && !at.After(*start) {
 			return nil

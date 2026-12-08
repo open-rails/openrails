@@ -104,7 +104,7 @@ func CancelScheduled(sub *models.Subscription, now time.Time) bool {
 	if sub.CancelAtPeriodEnd {
 		return true
 	}
-	if sub.Status != models.StatusCanceled {
+	if sub.Status != models.StatusEnded {
 		return false
 	}
 	return periodEndsInFuture(sub, now)
@@ -138,7 +138,7 @@ func Resumable(sub *models.Subscription, now time.Time) bool {
 	if CancelModeFor(sub, now) != CancelModeReversible {
 		return false
 	}
-	if !sub.CancelAtPeriodEnd && sub.Status != models.StatusCanceled {
+	if !sub.CancelAtPeriodEnd && sub.Status != models.StatusEnded {
 		return false
 	}
 	return periodEndsInFuture(sub, now)

@@ -73,33 +73,40 @@ func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent)
 }
 
 func inDunningStatus(s models.SubscriptionStatus) bool {
-	return s == models.StatusPastDue || s == models.StatusAwaitingMethod
+	return s == models.StatusPastDue
 }
 
-// clearedNotices are the notices sub's change from status from clears, of
-// only the kinds that state could have published. A renewal paid or ended out
-// of dunning or unverified clears its payment notice and any ask for a card
-// made in its case; back to active, its access-ended notice too, as does a
-// canceled one restored. A card accepted out of awaiting_method clears the
-// ask. A move into unverified clears nothing: it is no evidence. A live
+// clearedNotices are the notices sub's change clears, of only the kinds that
+// state could have published. A renewal paid or ended out of dunning or
+// unverified clears its payment notice and any ask for a card made in its
+// case; back to active (verified), its access-ended notice too, as does an
+// ended one restored. A card accepted out of awaiting_method clears the ask.
+// A move into unverified clears nothing: it is no evidence. A live
 // subscription canceled clears an open ask for a card (cardAsked).
-func clearedNotices(sub *models.Subscription, from models.SubscriptionStatus, cardAsked bool) []notice.Ref {
+func clearedNotices(sub *models.Subscription, from models.SubscriptionStatus, fromSub models.SubscriptionSubStatus, fromSync models.SyncStatus, cardAsked bool) []notice.Ref {
 	to := sub.Status
+	toSync := sub.SyncStatus
+	if toSync == "" {
+		toSync = models.SyncStatusVerified
+	}
+	if toSync != models.SyncStatusVerified && to != models.StatusEnded {
+		return nil // moving into unverified/unconfirmed clears nothing
+	}
 	var kinds []string
-	unpaid := inDunningStatus(from) || from == models.StatusUnverified
-	canceling := to == models.StatusCanceled || (sub.CancelAtPeriodEnd && !sub.LoadedCancelAtPeriodEnd())
+	unpaid := inDunningStatus(from) || (fromSync != "" && fromSync != models.SyncStatusVerified)
+	canceling := to == models.StatusEnded || (sub.CancelAtPeriodEnd && !sub.LoadedCancelAtPeriodEnd())
 	switch {
-	case from == to && !canceling:
-	case to == models.StatusActive || to == models.StatusCanceled:
+	case from == to && fromSub == subStatusOf(sub) && fromSync == toSync && !canceling:
+	case to == models.StatusActive || to == models.StatusEnded:
 		if unpaid {
 			kinds = append(kinds, noticeFailed, noticeCard)
 		} else if canceling && cardAsked {
 			kinds = append(kinds, noticeCard)
 		}
-		if to == models.StatusActive && !sub.CancelAtPeriodEnd && (unpaid || from == models.StatusCanceled) {
+		if to == models.StatusActive && !sub.CancelAtPeriodEnd && (unpaid || from == models.StatusEnded) {
 			kinds = append(kinds, noticeEnded)
 		}
-	case from == models.StatusAwaitingMethod && to == models.StatusPastDue:
+	case from == models.StatusPastDue && fromSub == models.SubStatusAwaitingMethod && to == models.StatusPastDue && !sub.IsAwaitingMethod():
 		kinds = append(kinds, noticeCard)
 	}
 	refs := make([]notice.Ref, len(kinds))
@@ -109,21 +116,32 @@ func clearedNotices(sub *models.Subscription, from models.SubscriptionStatus, ca
 	return refs
 }
 
+func subStatusOf(sub *models.Subscription) models.SubscriptionSubStatus {
+	if sub == nil || sub.SubStatus == nil {
+		return ""
+	}
+	return *sub.SubStatus
+}
+
 // subscriptionNoticesCleared is clearedNotices of sub's unsaved change.
 func subscriptionNoticesCleared(ctx context.Context, d *db.DB, sub *models.Subscription) ([]notice.Ref, error) {
-	from := sub.LoadedStatus()
+	from, fromSub, fromSync := sub.LoadedStatus(), sub.LoadedSubStatus(), sub.LoadedSyncStatus()
+	toSync := sub.SyncStatus
+	if toSync == "" {
+		toSync = models.SyncStatusVerified
+	}
 	canceling := sub.CancelAtPeriodEnd && !sub.LoadedCancelAtPeriodEnd()
-	if from == sub.Status && !canceling {
+	if from == sub.Status && fromSub == subStatusOf(sub) && fromSync == toSync && !canceling {
 		return nil, nil
 	}
 	asked := false
-	if (sub.Status == models.StatusCanceled || canceling) && from == models.StatusActive {
+	if (sub.Status == models.StatusEnded || canceling) && from == models.StatusActive {
 		var err error
 		if asked, err = notificationinbox.Open(ctx, d.Gen(ctx), sub.CustomerID, notice.Subscription(sub.ID, noticeCard)); err != nil {
 			return nil, err
 		}
 	}
-	return clearedNotices(sub, from, asked), nil
+	return clearedNotices(sub, from, fromSub, fromSync, asked), nil
 }
 
 // ResolveMethodNotice follows a card accepted for sub at, without asserting

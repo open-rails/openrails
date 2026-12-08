@@ -39,7 +39,7 @@ func TestProviderReads(t *testing.T) {
 		c.readAll(t, m)
 
 		kept := c.stored(t, m)
-		require.Equal(t, "canceled", kept.Status, "a deleted schedule is not made live on a computed period")
+		require.Equal(t, "ended", kept.Status, "a deleted schedule is not made live on a computed period")
 		require.NotNil(t, kept.Ended)
 		require.WithinDuration(t, m.end, *kept.Ended, time.Second, "its end stands")
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
@@ -120,7 +120,7 @@ func TestPSPImportReads(t *testing.T) {
 		requireLanded(t, iw.apply(t, imp.ID)[carol])
 
 		sub := only(t, iw, customerOf(iw.alice))
-		require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+		require.Equal(t, billing.SubscriptionEnded, sub.Status)
 		require.Nil(t, sub.EndedAt, "Stripe states no end: none is dated, least of all its start")
 		require.NotNil(t, sub.CancelType)
 		require.Equal(t, "expired", string(*sub.CancelType), "Stripe states why: its payment failed")
@@ -235,7 +235,7 @@ func TestPSPImportReads(t *testing.T) {
 		requireLanded(t, iw.apply(t, imp.ID)[paused])
 
 		sub := only(t, iw, customerOf(iw.alice))
-		require.NotEqual(t, billing.SubscriptionCanceled, sub.Status, "a pause is not a cancel")
+		require.NotEqual(t, billing.SubscriptionEnded, sub.Status, "a pause is not a cancel")
 		require.Nil(t, sub.EndedAt, "Stripe states no end")
 		require.Nil(t, sub.CancelType)
 		for _, m := range mrrMoves(t, iw.world, iw.alpha, customerOf(iw.alice)) {

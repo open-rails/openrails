@@ -208,7 +208,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		_, err := invoke[*billing.ProviderReadRequest](t.Context(), w.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.dupSub}})
 		require.NoError(t, err)
 		eventually(t, func() bool {
-			return w.stored(t, claimed{schedule: w.second}).Status == string(billing.SubscriptionCanceled)
+			return w.stored(t, claimed{schedule: w.second}).Status == string(billing.SubscriptionEnded)
 		},
 			time.Minute, 100*time.Millisecond, "NMI ended it")
 		settle(t, w.fleet, "openrails.psp_reads", "openrails.customer_converge")
@@ -240,7 +240,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.True(t, w.p.core.ScheduleLive(w.kept.schedule))
 
 		dup := w.stored(t, claimed{schedule: w.second})
-		require.Equal(t, string(billing.SubscriptionCanceled), dup.Status)
+		require.Equal(t, string(billing.SubscriptionEnded), dup.Status)
 		require.Equal(t, "merchant", dup.CancelType)
 		require.Contains(t, cancelReason(t, w.a.world, w.a.alpha.MerchantID().UUID(), w.dupSub.UUID()), "duplicate of "+w.keptSub.String())
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status)
@@ -263,7 +263,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		for _, r := range res.Done[0].Execution["refunds"].([]any) {
 			require.Equal(t, "queued", r.(map[string]any)["refund"], "%v", r)
 		}
-		require.Equal(t, string(billing.SubscriptionCanceled), w.stored(t, claimed{schedule: w.second}).Status, "canceled in OpenRails")
+		require.Equal(t, string(billing.SubscriptionEnded), w.stored(t, claimed{schedule: w.second}).Status, "canceled in OpenRails")
 		// The item names who approved it and waits for its held refund.
 		open, records := w.duplicates(t, "")
 		require.Len(t, open, 1)
@@ -476,7 +476,7 @@ func TestEmailDuplicates(t *testing.T) {
 		_, err := invoke[*billing.ProviderReadRequest](t.Context(), w.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.keptSub}})
 		require.NoError(t, err)
 		eventually(t, func() bool {
-			return w.stored(t, w.kept).Status == string(billing.SubscriptionCanceled)
+			return w.stored(t, w.kept).Status == string(billing.SubscriptionEnded)
 		}, time.Minute, 100*time.Millisecond, "NMI ended it")
 		settle(t, w.fleet, "openrails.psp_reads", "openrails.customer_converge")
 		open, _ := w.duplicates(t, "")

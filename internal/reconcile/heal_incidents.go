@@ -166,7 +166,7 @@ func qualifiesChargeAfterCancel(sub gen.BillingSubscription, chargedAt, now time
 	if !incidents.WithinRefundWindow(chargedAt, now) {
 		return nil, false
 	}
-	canceledStatus := sub.Status == string(models.StatusCanceled)
+	canceledStatus := sub.Status == string(models.StatusEnded)
 	if !canceledStatus && !sub.CancelAtPeriodEnd {
 		return nil, false
 	}

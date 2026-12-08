@@ -5,7 +5,7 @@
 SELECT count(*) FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid
-  AND status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND status IN ('active', 'past_due')
   AND rail_subscription_id IS NOT NULL
   AND deleted_at IS NULL;
 
@@ -14,7 +14,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 -- name: CountMerchantLiveLinkedSubscriptions :one
 SELECT count(*) FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND status IN ('active', 'past_due')
   AND rail_subscription_id IS NOT NULL
   AND deleted_at IS NULL;
 

@@ -170,9 +170,10 @@ func TestDueWork(t *testing.T) {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "NMI's charge may still be indexed inside its day")
+		require.Equal(t, billing.SyncStatusVerified, current.SyncStatus, "NMI's charge may still be indexed inside its day")
 		a.clock.Advance(2 * time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "unverified")
+		subscriptionSyncState(t, a, sub.ID, "unverified")
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "unverified keeps access")
 	})
 	t.Run("OR-J16-S71/an-overdue-nmi-renewal-is-unverified-before-nmi-is-read", func(t *testing.T) {
@@ -198,7 +199,7 @@ func TestDueWork(t *testing.T) {
 		}
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionUnverified, current.Status, "the due pass unverified the overdue renewal before NMI was read")
+		require.Equal(t, billing.SyncStatusUnverified, current.SyncStatus, "the due pass unverified the overdue renewal before NMI was read")
 		hold.Release()
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "unverified keeps access")
 	})
@@ -214,10 +215,14 @@ func TestDueWork(t *testing.T) {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionActive, current.Status)
+			require.Equal(t, billing.SyncStatusVerified, current.SyncStatus)
 			require.Equal(t, asked, accounts.count("sk_test_old", remote), "nothing asks Stripe before its deadline")
 			a.clock.Advance(2 * time.Hour)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			subscriptionState(t, a, sub.ID, "unverified")
+			eventually(t, func() bool {
+				cur, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+				return err == nil && cur.SyncStatus != billing.SyncStatusVerified
+			}, 20*time.Second, 20*time.Millisecond, "subscription must leave verified sync_status")
 			eventually(t, func() bool { return accounts.count("sk_test_old", remote) > asked }, 20*time.Second, 20*time.Millisecond, "the verifier reads it by id")
 			require.True(t, entitled(t, a.alpha, sub.CustomerID, "stripe:member"), "unverified keeps access")
 		})
@@ -239,15 +244,18 @@ func TestDueWork(t *testing.T) {
 			settleImport(t, w)
 			settled := onlySubscription(t, w.alpha, customer)
 			require.Equal(t, billing.SubscriptionActive, settled.Status, "CCBill's read settles the member")
+			require.Equal(t, billing.SyncStatusVerified, settled.SyncStatus, "CCBill's read settles the member")
 			require.NotNil(t, settled.CurrentPeriodEndsAt)
 			paid := *settled.CurrentPeriodEndsAt
 			w.clock.advanceTo(paid.Add(47 * time.Hour))
 			fleet := quietFleet(t, w)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			require.Equal(t, billing.SubscriptionActive, onlySubscription(t, w.alpha, customer).Status)
+			before := onlySubscription(t, w.alpha, customer)
+			require.Equal(t, billing.SubscriptionActive, before.Status)
+			require.Equal(t, billing.SyncStatusVerified, before.SyncStatus)
 			w.clock.Advance(2 * time.Hour)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			require.Equal(t, billing.SubscriptionUnverified, onlySubscription(t, w.alpha, customer).Status)
+			require.Contains(t, []billing.RecordSyncStatus{billing.SyncStatusUnverified, billing.SyncStatusUnconfirmed}, onlySubscription(t, w.alpha, customer).SyncStatus)
 			require.True(t, entitledTo(t, w.alpha, customer, "ccbill:member"), "unverified keeps access")
 		})
 	})
@@ -298,7 +306,10 @@ func TestDueWork(t *testing.T) {
 		eventually(t, func() bool { return paid() == 3 }, 30*time.Second, 50*time.Millisecond,
 			"each invoice Stripe collected is recorded, the older ones too")
 		// Its receipts land before its decision commits.
-		eventually(t, func() bool { return onlySubscription(t, a.alpha, customer).Status == billing.SubscriptionActive }, 30*time.Second, 50*time.Millisecond,
+		eventually(t, func() bool {
+			cur := onlySubscription(t, a.alpha, customer)
+			return cur.Status == billing.SubscriptionActive && cur.SyncStatus == billing.SyncStatusVerified
+		}, 30*time.Second, 50*time.Millisecond,
 			"Stripe's latest period makes it active")
 		require.True(t, entitled(t, a.alpha, customer, "stripe:member"))
 	})

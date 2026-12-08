@@ -507,7 +507,7 @@ func TestPSPImport(t *testing.T) {
 		iw.settled(t, imp.ID, gold)
 		subs := iw.subscriptions(t, customerOf(iw.alice))
 		require.Len(t, subs, 1)
-		require.NotEqual(t, billing.SubscriptionCanceled, subs[0].Status, "NMI holds it live")
+		require.NotEqual(t, billing.SubscriptionEnded, subs[0].Status, "NMI holds it live")
 		require.Equal(t, price.ID, *subs[0].PriceID)
 		require.Equal(t, gold, *subs[0].RailSubscriptionID)
 

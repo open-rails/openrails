@@ -21,7 +21,7 @@ import (
 func TestPSPImportHistory(t *testing.T) {
 	ended := func(t *testing.T, sub billing.Subscription, end, canceled time.Time, kind string) {
 		t.Helper()
-		require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+		require.Equal(t, billing.SubscriptionEnded, sub.Status)
 		if end.IsZero() {
 			require.Nil(t, sub.EndedAt, "the provider dated no end")
 		} else {
@@ -178,7 +178,7 @@ func TestPSPImportHistory(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, payments.Items, "an import lands no rebill")
 		}
-		require.NotEqual(t, billing.SubscriptionCanceled, only(t, iw, customerOf(gina)).Status, "Gina is still a member")
+		require.NotEqual(t, billing.SubscriptionEnded, only(t, iw, customerOf(gina)).Status, "Gina is still a member")
 
 		// One request a day reads every kind of history.
 		exports := 0
@@ -221,7 +221,7 @@ func TestPSPImportHistory(t *testing.T) {
 
 		// NMI may resume a paused schedule: it is no end, and NMI states none.
 		sub := only(t, iw, customerOf(iw.alice))
-		require.NotEqual(t, billing.SubscriptionCanceled, sub.Status, "a pause is not a cancel")
+		require.NotEqual(t, billing.SubscriptionEnded, sub.Status, "a pause is not a cancel")
 		require.Nil(t, sub.EndedAt)
 		require.Nil(t, sub.CancelType)
 		require.NotNil(t, sub.StartedAt, "NMI's record states its start")

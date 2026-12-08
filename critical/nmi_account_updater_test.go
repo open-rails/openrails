@@ -72,7 +72,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 				convergeNMISubscription(t, a, fleet, sub)
 				rebill := awaitAttempt(t, a, sub.ID, "rebill")
 				require.Equal(t, billing.DeclineExpiredCard, rebill.Reason)
-				waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+				waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 				require.NotNil(t, waiting.Dunning)
 				require.Nil(t, waiting.Dunning.NextRetryAt, "an expired card is not retried")
 
@@ -85,7 +85,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 					card := storedCard(t, a, sub).Card
 					return card != nil && card.Last4 != nil && *card.Last4 == "1881"
 				}, 20*time.Second, 20*time.Millisecond, "the stored card takes the vault's reissue")
-				resumed := subscriptionState(t, a, sub.ID, "past_due")
+				resumed := subscriptionSubState(t, a, sub.ID, "past_due", "retrying")
 				require.NotNil(t, resumed.Dunning)
 				require.NotNil(t, resumed.Dunning.NextRetryAt, "the reissued card is retried")
 
@@ -159,7 +159,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 				sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
 				a.clock.advanceTo(due.Add(25 * time.Hour))
 				convergeNMISubscription(t, a, fleet, sub)
-				waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+				waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 				require.NotNil(t, waiting.Dunning)
 				require.True(t, waiting.Dunning.WaitingForNewCard)
 				require.Nil(t, waiting.Dunning.NextRetryAt, "nothing is charged on the advised card")

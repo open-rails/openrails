@@ -48,6 +48,28 @@ func subscriptionState(t *testing.T, a *authorityWorld, id billing.SubscriptionI
 	return result
 }
 
+func subscriptionSubState(t *testing.T, a *authorityWorld, id billing.SubscriptionID, status, subStatus string) *billing.Subscription {
+	t.Helper()
+	var result *billing.Subscription
+	eventually(t, func() bool {
+		var err error
+		result, err = a.alpha.Subscriptions().Get(t.Context(), id)
+		return err == nil && string(result.Status) == status && result.SubStatus != nil && string(*result.SubStatus) == subStatus
+	}, 20*time.Second, 20*time.Millisecond, "subscription must reach %s/%s", status, subStatus)
+	return result
+}
+
+func subscriptionSyncState(t *testing.T, a *authorityWorld, id billing.SubscriptionID, syncStatus string) *billing.Subscription {
+	t.Helper()
+	var result *billing.Subscription
+	eventually(t, func() bool {
+		var err error
+		result, err = a.alpha.Subscriptions().Get(t.Context(), id)
+		return err == nil && string(result.SyncStatus) == syncStatus
+	}, 20*time.Second, 20*time.Millisecond, "subscription must reach sync_status %s", syncStatus)
+	return result
+}
+
 func TestDunning(t *testing.T) {
 	t.Run("OR-J16-S01/retryable-decline-recovers-on-bounded-weekly-schedule", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
@@ -92,7 +114,7 @@ func TestDunning(t *testing.T) {
 		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		ended := subscriptionState(t, a, sub.ID, "canceled")
+		ended := subscriptionState(t, a, sub.ID, "ended")
 		require.False(t, ended.Resumable)
 		require.NotNil(t, ended.CanceledAt)
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
@@ -114,7 +136,7 @@ func TestDunning(t *testing.T) {
 		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+		waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		require.NotNil(t, waiting.Dunning)
 		require.True(t, waiting.Dunning.WaitingForNewCard)
 		require.Nil(t, waiting.Dunning.NextRetryAt)
@@ -123,10 +145,10 @@ func TestDunning(t *testing.T) {
 		sameInstant(t, due.Add(3*24*time.Hour), deadline, "weekly two-day retry window plus one-day allowance")
 		a.clock.advanceTo(deadline.Add(-time.Microsecond))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "awaiting_method")
+		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		a.clock.Advance(time.Microsecond)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "canceled")
+		subscriptionState(t, a, sub.ID, "ended")
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:paid"])
@@ -349,14 +371,14 @@ func TestDunning(t *testing.T) {
 		a.clock.advanceTo(due)
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+		waiting := subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 		expires := *waiting.Dunning.FinalRetryAt
 		// Local awaiting_method expiry applies immediately even while
 		// destructive_armed=false, with zero ControlDisarmed incident and zero
 		// external provider writes.
 		a.clock.advanceTo(expires.Add(2 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		ended := subscriptionState(t, a, sub.ID, "canceled")
+		ended := subscriptionState(t, a, sub.ID, "ended")
 		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, ""))
 	})
@@ -494,7 +516,7 @@ func TestDunning(t *testing.T) {
 		// Its case ends: the due pass no longer waits on the retry, and
 		// queues no other.
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, sub.ID, "unverified")
+		subscriptionSyncState(t, a, sub.ID, "unverified")
 		require.Len(t, p.charges(), charges, "the card is never charged after the window")
 		var retries int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+

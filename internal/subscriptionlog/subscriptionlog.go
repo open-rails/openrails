@@ -145,7 +145,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	if err := dropPendingImportEnd(ctx, q, old, s, by); err != nil {
 		return err
 	}
-	if old == nil || old.Status != s.Status || !sameTime(old.DeletedAt, s.DeletedAt) {
+	if old == nil || old.Status != s.Status || old.SyncStatus != s.SyncStatus || !sameTime(old.DeletedAt, s.DeletedAt) {
 		if err := verification(ctx, q, s); err != nil {
 			return err
 		}
@@ -180,20 +180,20 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	return repointRenewals(ctx, q, *old, *s)
 }
 
-// statusTransition records a status, period-end cancel, or paid-period change,
+// statusTransition records a status, sub_status, sync_status, period-end cancel, or paid-period change,
 // and an insert.
 func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
 	p := change(s, "status", by)
-	p.ToStatus, p.CancelType, p.ToCurrentPeriodEndsAt = &s.Status, s.CancelType, s.CurrentPeriodEndsAt
+	p.ToStatus, p.ToSubStatus, p.ToSyncStatus, p.CancelType, p.ToCurrentPeriodEndsAt = &s.Status, s.SubStatus, &s.SyncStatus, s.CancelType, s.CurrentPeriodEndsAt
 	switch {
 	case old == nil:
 		p.Decision = text("created")
-	case old.Status != s.Status || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt):
-		p.FromStatus, p.FromCurrentPeriodEndsAt = &old.Status, old.CurrentPeriodEndsAt
+	case old.Status != s.Status || !sameText(old.SubStatus, s.SubStatus) || old.SyncStatus != s.SyncStatus || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt):
+		p.FromStatus, p.FromSubStatus, p.FromSyncStatus, p.FromCurrentPeriodEndsAt = &old.Status, old.SubStatus, &old.SyncStatus, old.CurrentPeriodEndsAt
 	default:
 		return nil
 	}
-	if by.Held != nil && s.Status == string(models.StatusUnverified) {
+	if by.Held != nil && s.SyncStatus != string(models.SyncStatusVerified) {
 		p.CancelType, p.Reason = text(by.Held.CancelType), text(by.Held.Reason)
 	}
 	if err := q.InsertSubscriptionChange(ctx, p); err != nil {
@@ -237,7 +237,7 @@ func change(s *gen.BillingSubscription, kind string, by Attribution) gen.InsertS
 // is the weakest evidence. Its provider's own end takes it in the same write
 // (subscriptions.SubscriptionRepo.UpdateAt).
 func dropPendingImportEnd(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
-	if old == nil || by.ProviderEnd || (s.Status != "canceled" && !s.CancelAtPeriodEnd) || s.CancelType == nil || !models.CancelType(*s.CancelType).Reasoned() {
+	if old == nil || by.ProviderEnd || (s.Status != "ended" && !s.CancelAtPeriodEnd) || s.CancelType == nil || !models.CancelType(*s.CancelType).Reasoned() {
 		return nil
 	}
 	if old.Status == s.Status && old.CancelAtPeriodEnd == s.CancelAtPeriodEnd && sameText(old.CancelType, s.CancelType) {
@@ -252,7 +252,7 @@ func dropPendingImportEnd(ctx context.Context, q *gen.Queries, old, s *gen.Billi
 // verification keeps an unverified subscription waiting for its read, and
 // announces one that starts waiting.
 func verification(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription) error {
-	if s.Status != "unverified" || s.DeletedAt != nil {
+	if s.SyncStatus == string(models.SyncStatusVerified) || s.Status == string(models.StatusEnded) || s.DeletedAt != nil {
 		return q.ForgetSubscriptionUnverified(ctx, gen.ForgetSubscriptionUnverifiedParams{MerchantID: s.MerchantID, SubscriptionID: s.ID})
 	}
 	n, err := q.TrackSubscriptionUnverified(ctx, gen.TrackSubscriptionUnverifiedParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, UnverifiedAt: s.UpdatedAt})
@@ -265,7 +265,7 @@ func verification(ctx context.Context, q *gen.Queries, s *gen.BillingSubscriptio
 // storedCardCheck makes the card a live subscription renews on due for a
 // check when its renewal, status, card or deletion changed.
 func storedCardCheck(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription) error {
-	if s.DeletedAt != nil || s.CurrentPeriodEndsAt == nil || s.CancelAtPeriodEnd || (s.Status != "active" && s.Status != "past_due" && s.Status != "awaiting_method") {
+	if s.DeletedAt != nil || s.CurrentPeriodEndsAt == nil || s.CancelAtPeriodEnd || (s.Status != "active" && s.Status != "past_due") {
 		return nil
 	}
 	if old != nil && sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt) && old.Status == s.Status &&

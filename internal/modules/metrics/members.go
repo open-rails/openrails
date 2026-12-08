@@ -39,7 +39,9 @@ func memberStateRanks(f []string) []int {
 // and other statuses hold before their first record.
 const subscriptionHistory = `tr AS MATERIALIZED (
   SELECT t.subscription_id, t.occurred_at AS a,
-         CASE WHEN t.to_status = 'active' AND t.cancel_type IS NOT NULL THEN 'canceled' ELSE t.to_status END AS status,
+         CASE WHEN t.to_sync_status IN ('unverified', 'unconfirmed') THEN 'unverified'
+              WHEN t.to_status = 'active' AND t.cancel_type IS NOT NULL THEN 'ended'
+              ELSE t.to_status END AS status,
          COALESCE(lead(t.occurred_at) OVER (PARTITION BY t.subscription_id ORDER BY t.occurred_at, t.id), 'infinity') AS b,
          row_number() OVER (PARTITION BY t.subscription_id ORDER BY t.occurred_at, t.id) AS n
   FROM billing.subscription_changes t
@@ -48,17 +50,17 @@ const subscriptionHistory = `tr AS MATERIALIZED (
   SELECT tr.subscription_id, tr.a, tr.b, tr.status FROM tr
   UNION ALL
   SELECT tr.subscription_id, '-infinity',
-         CASE WHEN tr.status = 'canceled' AND COALESCE(s.canceled_at, s.ended_at) < tr.a THEN COALESCE(s.canceled_at, s.ended_at) ELSE tr.a END,
+         CASE WHEN tr.status = 'ended' AND COALESCE(s.canceled_at, s.ended_at) < tr.a THEN COALESCE(s.canceled_at, s.ended_at) ELSE tr.a END,
          CASE WHEN tr.status = 'unverified' THEN 'active'
-              WHEN tr.status <> 'canceled' THEN tr.status
+              WHEN tr.status <> 'ended' THEN tr.status
               WHEN s.canceled_at IS NOT NULL THEN 'active'
               WHEN s.ended_at IS NOT NULL AND s.ended_at < tr.a THEN 'active'
-              ELSE 'canceled' END
+              ELSE 'ended' END
   FROM tr JOIN s ON s.id = tr.subscription_id WHERE tr.n = 1
   UNION ALL
-  SELECT tr.subscription_id, COALESCE(s.canceled_at, s.ended_at), tr.a, 'canceled'
+  SELECT tr.subscription_id, COALESCE(s.canceled_at, s.ended_at), tr.a, 'ended'
   FROM tr JOIN s ON s.id = tr.subscription_id
-  WHERE tr.n = 1 AND tr.status = 'canceled' AND COALESCE(s.canceled_at, s.ended_at) < tr.a
+  WHERE tr.n = 1 AND tr.status = 'ended' AND COALESCE(s.canceled_at, s.ended_at) < tr.a
 )`
 
 // clampedBounds returns the min and max of least(edge, asOf) across edges,
@@ -271,10 +273,10 @@ func memberSegments(edges, asOf, lo, hi string, sc productScope, delinquent, sin
 ), st AS (
   SELECT seg.customer_id` + sc.unit("seg") + `, seg.p, seg.q,
          least(min(CASE
-      WHEN h.status IN ('past_due', 'awaiting_method') THEN 1
-      WHEN w.source_type = 'subscription' AND h.status <> 'canceled' AND cv.expires_at <= w.renews
+      WHEN h.status = 'past_due' THEN 1
+      WHEN w.source_type = 'subscription' AND h.status <> 'ended' AND cv.expires_at <= w.renews
         AND NOT (h.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN 1
-      WHEN h.status = 'canceled' THEN 2
+      WHEN h.status = 'ended' THEN 2
       WHEN h.status = 'unverified' THEN 3
       WHEN w.source_type = 'subscription' AND w.a <= s.started_at THEN
         CASE WHEN c.first_at < s.started_at THEN 5 ELSE 4 END
@@ -392,7 +394,7 @@ func compileUnconfirmed(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (st
   SELECT DISTINCT t.subscription_id AS id, x.canceled_at, x.ended_at
   FROM billing.subscription_changes t
   JOIN billing.subscriptions x ON x.merchant_id = t.merchant_id AND x.id = t.subscription_id
-  WHERE t.merchant_id = @m AND t.kind = 'status' AND t.to_status = 'unverified'
+  WHERE t.merchant_id = @m AND t.kind = 'status' AND t.to_sync_status IN ('unverified', 'unconfirmed')
 ), ` + subscriptionHistory + `, u AS (
   SELECT h.subscription_id, h.a, CASE WHEN h.b > ` + asOf + ` THEN 'infinity' ELSE h.b END AS b
   FROM hist h WHERE h.status = 'unverified' AND h.a <= ` + asOf + `

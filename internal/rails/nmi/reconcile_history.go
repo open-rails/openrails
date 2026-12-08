@@ -703,8 +703,9 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 			end = last
 		}
 		unknownEnd := models.CancelTypeUnknown
+		legacyUnknown := models.SubStatusLegacyUnknown
 		sub := &models.Subscription{ID: uuidutil.NewV7(), CustomerID: customer, ProductID: price.ProductID, PriceID: price.ID, PspID: psp, Rail: models.RailNMI,
-			RailSubscriptionID: schedule, Status: models.StatusCanceled, CollectionPolicy: models.CollectionPolicyNMISchedule,
+			RailSubscriptionID: schedule, Status: models.StatusEnded, SubStatus: &legacyUnknown, SyncStatus: models.SyncStatusVerified, CollectionPolicy: models.CollectionPolicyNMISchedule,
 			StartedAt: start, EndedAt: end, CancelType: &unknownEnd, CreatedAt: now, UpdatedAt: now}
 		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			return subscriptions.NewSubscriptionRepo(d.NewWithPgxTx(tx)).Create(ctx, sub)
@@ -747,7 +748,7 @@ func spans(s gen.ListCustomerPSPSubscriptionsRow, at time.Time) bool {
 // that began before at (with boundary slack) and ended before at: NMI may still
 // be billing it past ended_at, so it must be checked via a filtered report.
 func mayStillBillAfterEnd(s gen.ListCustomerPSPSubscriptionsRow, at time.Time) bool {
-	if s.Status != string(models.StatusCanceled) || s.RailSubscriptionID == nil || strings.TrimSpace(*s.RailSubscriptionID) == "" {
+	if s.Status != string(models.StatusEnded) || s.RailSubscriptionID == nil || strings.TrimSpace(*s.RailSubscriptionID) == "" {
 		return false
 	}
 	if s.EndedAt == nil || !at.After(s.EndedAt.Add(reconcile.BoundarySlack)) {

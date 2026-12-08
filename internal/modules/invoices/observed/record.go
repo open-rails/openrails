@@ -136,11 +136,11 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 			return result, err
 		}
 		terminal := models.CancelType(models.DerefStr(sub.CancelType)).Terminal()
-		canceled := incidents.EffectiveCancelAt(sub.Status == "canceled", sub.StartedAt, sub.CanceledAt, sub.EndedAt)
+		canceled := incidents.EffectiveCancelAt(sub.Status == "ended", sub.StartedAt, sub.CanceledAt, sub.EndedAt)
 		// An engine charge after cancellation is its collection's; this
 		// names the provider's. Only charges within the 180-day refund window
 		// raise an actionable refund review.
-		if sub.Status == "canceled" && canceled != nil && result.Payment.OccurredAt.After(*canceled) && !bill.Restores && bill.Owner != OwnerEngine && terminal &&
+		if sub.Status == "ended" && canceled != nil && result.Payment.OccurredAt.After(*canceled) && !bill.Restores && bill.Owner != OwnerEngine && terminal &&
 			incidents.WithinRefundWindow(result.Payment.OccurredAt, now) {
 			cancelType := models.DerefStr(sub.CancelType)
 			ev := map[string]any{

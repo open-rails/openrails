@@ -95,12 +95,12 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, 1, p.core.ScheduleDeletes(*sub.RailSubscriptionID), "replayed retained cancellation must delete the provider schedule once")
 		eventually(t, func() bool {
 			cur, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && cur.Status == billing.SubscriptionCanceled && !cur.CancelAtPeriodEnd
+			return err == nil && cur.Status == billing.SubscriptionEnded && !cur.CancelAtPeriodEnd
 		}, 20*time.Second, 20*time.Millisecond, "billing pass finalizes the period-end cancel after the paid period")
 		third.kill(t)
 		retained, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, retained.Status)
+		require.Equal(t, billing.SubscriptionEnded, retained.Status)
 		require.False(t, retained.CancelAtPeriodEnd)
 		require.False(t, retained.Resumable)
 		p.money(t, 1, 1000)
@@ -141,9 +141,9 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		eventually(t, func() bool {
 			var err error
 			current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status == billing.SubscriptionCanceled && !current.CancelAtPeriodEnd
+			return err == nil && current.Status == billing.SubscriptionEnded && !current.CancelAtPeriodEnd
 		}, 20*time.Second, 20*time.Millisecond, "period-end sweeper finalizes subscription")
-		require.Equal(t, billing.SubscriptionCanceled, current.Status)
+		require.Equal(t, billing.SubscriptionEnded, current.Status)
 		require.False(t, current.CancelAtPeriodEnd)
 		same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
@@ -162,14 +162,14 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))
 		require.False(t, canceled.Resumable)
-		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+		require.Equal(t, billing.SubscriptionEnded, canceled.Status)
 		status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/resume", a.aliceToken, nil)
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, current.Status)
+		require.Equal(t, billing.SubscriptionEnded, current.Status)
 		same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
@@ -553,7 +553,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))
-		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+		require.Equal(t, billing.SubscriptionEnded, canceled.Status)
 		require.False(t, canceled.Resumable, "Stripe ends a subscription that is not paid up: nothing is left to resume")
 		require.Equal(t, "destructive", canceled.CancelMode)
 		require.NotNil(t, canceled.EndedAt)
@@ -568,7 +568,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			requireCode(t, err, billing.CodeInvalidParam)
 			current, err := tw.alpha.Subscriptions().Get(t.Context(), sub)
 			require.NoError(t, err)
-			require.Equal(t, billing.SubscriptionCanceled, current.Status, why)
+			require.Equal(t, billing.SubscriptionEnded, current.Status, why)
 			require.False(t, current.Resumable, why)
 			require.Equal(t, "destructive", current.CancelMode, why)
 		}
@@ -612,13 +612,13 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, http.MethodDelete, writes[0].Method)
 		require.Equal(t, "/v1/subscriptions/"+remote, writes[0].Path)
 		// The cancel was made final before Stripe ended it.
-		current := subscriptionState(t, a, sub.ID, "canceled")
+		current := subscriptionState(t, a, sub.ID, "ended")
 		require.False(t, current.Resumable)
 		require.Equal(t, "destructive", current.CancelMode)
 		status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), "subscription can no longer be resumed")
-		subscriptionState(t, a, sub.ID, "canceled")
+		subscriptionState(t, a, sub.ID, "ended")
 		var resumes int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'stripe_resume_subscription'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&resumes))

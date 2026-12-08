@@ -71,7 +71,7 @@ WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[]) AND (
     EXISTS (SELECT 1 FROM billing.subscriptions s
              WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
                AND (s.started_at IS NULL OR s.started_at < $4)
-               AND (s.status <> 'canceled' OR s.ended_at IS NULL OR s.ended_at >= $3))
+               AND (s.status <> 'ended' OR s.ended_at IS NULL OR s.ended_at >= $3))
     OR EXISTS (SELECT 1 FROM billing.payments y
                 WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL
                   AND y.occurred_at >= $3 AND y.occurred_at < $4))`
@@ -125,7 +125,7 @@ const bookThroughSQL = `WITH base AS MATERIALIZED (
         WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
           AND (s.price_id IS NULL OR s.started_at IS NULL)
           AND (s.started_at IS NULL OR s.started_at < $5)
-          AND (s.status <> 'canceled' OR s.ended_at IS NULL OR s.ended_at >= $4)
+          AND (s.status <> 'ended' OR s.ended_at IS NULL OR s.ended_at >= $4)
           AND (s.provider_read_at IS NULL
                OR EXISTS (SELECT 1 FROM billing.psp_reads r
                            WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id))
@@ -135,7 +135,7 @@ const bookThroughSQL = `WITH base AS MATERIALIZED (
         SELECT 1 AS hit
         FROM billing.subscriptions s
         WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
-          AND s.status = 'canceled' AND s.ended_at IS NULL
+          AND s.status = 'ended' AND s.ended_at IS NULL
           AND (s.started_at IS NULL OR s.started_at < $5)
           AND (s.provider_read_at IS NULL
                OR EXISTS (SELECT 1 FROM billing.psp_reads r
@@ -177,11 +177,12 @@ LEFT JOIN LATERAL (
     SELECT 1 AS hit
     FROM billing.subscriptions s
     WHERE s.merchant_id = b.merchant_id AND s.psp_id = b.id AND s.deleted_at IS NULL
-      AND s.status <> 'canceled'
+      AND s.status <> 'ended'
       AND (s.started_at IS NULL OR s.started_at < $5)
       AND (s.provider_read_at IS NULL
            OR (b.stale_since IS NOT NULL AND s.provider_read_at < b.stale_since)
-           OR s.status IN ('past_due', 'awaiting_method', 'unverified')
+           OR s.status = 'past_due'
+           OR s.sync_status <> 'verified'
            OR (s.status = 'active' AND NOT s.cancel_at_period_end AND s.collection_policy <> 'engine'
                AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at <= $3)
            OR EXISTS (SELECT 1 FROM billing.psp_reads r

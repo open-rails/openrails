@@ -118,7 +118,7 @@ func EnqueueNMIRecurringConfirmation(ctx context.Context, database *db.DB, clock
 // holds. It is read while holding the subscription and card locks.
 func ConfirmationSnapshot(ctx context.Context, d *db.DB, sub *models.Subscription) (ConfirmationTerms, bool, error) {
 	var p ConfirmationTerms
-	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || !rails.IsNMI(sub.Rail) || sub.Status != models.StatusAwaitingMethod || sub.CanceledAt != nil || sub.CurrentPeriodEndsAt == nil || sub.RailSubscriptionID == "" {
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || !rails.IsNMI(sub.Rail) || !sub.IsAwaitingMethod() || sub.CanceledAt != nil || sub.CurrentPeriodEndsAt == nil || sub.RailSubscriptionID == "" {
 		return p, false, nil
 	}
 	methodID, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)

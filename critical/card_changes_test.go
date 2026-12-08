@@ -138,12 +138,12 @@ func TestCardChanges(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		convergeNMISubscription(t, a, fleet, sub)
 		require.Equal(t, billing.DeclineExpiredCard, awaitAttempt(t, a, sub.ID, "rebill").Reason)
-		subscriptionState(t, a, sub.ID, "awaiting_method")
+		subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 
 		vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
 		runAccountUpdater(t, a, p, nmimock.ACUUpdated, nmimock.ACUCard{Vault: vault.ID, BillingID: vault.BillingID, Last4: "1881", Exp: "0931"})
 		awaitCardUpdates(t, fleet, 1)
-		subscriptionState(t, a, sub.ID, "past_due")
+		subscriptionSubState(t, a, sub.ID, "past_due", "retrying")
 		a.clock.Advance(time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		eventually(t, func() bool {

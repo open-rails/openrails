@@ -103,7 +103,7 @@ func finalityOf(t *testing.T, a *authorityWorld, id billing.SubscriptionID) fina
 	return out
 }
 
-var chargebackFinal = finality{Resumable: false, CancelMode: "destructive", CustomerResume: http.StatusBadRequest, MerchantResume: billing.CodeInvalidParam, Status: billing.SubscriptionCanceled}
+var chargebackFinal = finality{Resumable: false, CancelMode: "destructive", CustomerResume: http.StatusBadRequest, MerchantResume: billing.CodeInvalidParam, Status: billing.SubscriptionEnded}
 
 // A chargeback on one charge cancels the customer's NMI schedule billing the
 // same card. OpenRails cannot keep NMI from charging the card while the
@@ -149,6 +149,7 @@ func disputeOtherScheduleFinal(t *testing.T) {
 	other := subs.Items[i]
 	require.Equal(t, "nmi_schedule", other.CollectionPolicy)
 	require.Equal(t, billing.SubscriptionActive, other.Status, "NMI's read settles the schedule")
+	require.Equal(t, billing.SyncStatusVerified, other.SyncStatus, "NMI's read settles the schedule")
 	var bills *uuid.UUID
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(s.payment_method_id, cu.default_payment_method_id) FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" s LEFT JOIN "+
 		pgx.Identifier{a.schema, "customers"}.Sanitize()+" cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription"+
@@ -171,7 +172,7 @@ func disputeOtherScheduleFinal(t *testing.T) {
 		"chargebacks": []map[string]string{{"id": "cb-other-schedule", "date": payment.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud"}}}}, "other-schedule-chargeback")
 	require.Equal(t, http.StatusOK, status, raw)
 	waitDisputeJobs(t, a)
-	subscriptionState(t, a, charged.ID, "canceled")
+	subscriptionState(t, a, charged.ID, "ended")
 	canceled := subscriptionState(t, a, other.ID, "active")
 	require.True(t, canceled.CancelAtPeriodEnd, "a period-end cancel keeps the paid period active until period end")
 	require.NotNil(t, canceled.CancelType)
@@ -256,7 +257,7 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cases.Items, 1)
 	require.NotNil(t, cases.Items[0].ReversalPaymentID, "the chargeback is booked")
-	ended := subscriptionState(t, c.a, charged.ID, "canceled")
+	ended := subscriptionState(t, c.a, charged.ID, "ended")
 	require.Equal(t, billing.CancelTypeChargeback, *ended.CancelType)
 	require.False(t, entitled(t, c.a.alpha, ann.customer, "nmi:member"), "the reversed charge's access ends")
 	require.Contains(t, cardStatuses(t, c.a, ann.customer), "disputed", "the card is never charged again")
@@ -308,7 +309,7 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	}
 	require.False(t, entitled(t, c.a.alpha, ann.customer, "nmi:extra"), "its access ends with its paid period")
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	endedOther := subscriptionState(t, c.a, other.ID, "canceled")
+	endedOther := subscriptionState(t, c.a, other.ID, "ended")
 	require.NotNil(t, endedOther.EndedAt)
 	require.True(t, endedOther.EndedAt.Equal(paidThrough), "it ends with its paid period: %s, not %s", paidThrough, *endedOther.EndedAt)
 }
@@ -340,7 +341,7 @@ func disputeStripeChargebackFinal(t *testing.T) {
 	stripe.EndSubscription(remote, "payment_disputed")
 	armDestructive(t, a, true)
 	imported := importStripeMember(t, a, "old", price.ID, customer, stripeCustomer, "pm_disputed", remote)
-	sub := subscriptionState(t, a, imported.ID, "canceled")
+	sub := subscriptionState(t, a, imported.ID, "ended")
 	require.NotNil(t, sub.CancelType)
 	require.Equal(t, billing.CancelTypeChargeback, *sub.CancelType, "Stripe says why it ended")
 	require.Equal(t, chargebackFinal, finalityOf(t, a, sub.ID))
@@ -434,7 +435,7 @@ func disputeInquiry(t *testing.T) {
 		require.Len(t, reversals, 1, "the escalation books the chargeback once")
 		require.Equal(t, billing.PaymentChargeback, reversals[0].Kind)
 		require.Equal(t, decUSD(-10_000_000), reversals[0].Amount)
-		canceled := subscriptionState(t, m.a, m.sub.ID, "canceled")
+		canceled := subscriptionState(t, m.a, m.sub.ID, "ended")
 		require.NotNil(t, canceled.CancelType)
 		require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
 		require.False(t, m.entitled(t), "a chargeback ends access")
@@ -571,7 +572,7 @@ func disputeChargeback(t *testing.T) {
 	require.Equal(t, reversals[0].ID, *dispute.ReversalPaymentID)
 	require.Equal(t, m.sub.CustomerID, *dispute.CustomerID)
 
-	canceled := subscriptionState(t, m.a, m.sub.ID, "canceled")
+	canceled := subscriptionState(t, m.a, m.sub.ID, "ended")
 	require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
 	require.False(t, m.entitled(t), "a chargeback ends access")
 	waitDisputeJobs(t, m.a)
@@ -736,7 +737,7 @@ func disputeCCBillFallback(t *testing.T) {
 			read, err := a.alpha.Payments().Get(t.Context(), payment.ID)
 			require.NoError(t, err)
 			canceled := onlySubscription(t, a.alpha, customer)
-			require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
+			require.Equal(t, billing.SubscriptionEnded, canceled.Status)
 			require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
 			require.False(t, entitledTo(t, a.alpha, customer, "ccbill:member"))
 			findings, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
@@ -834,7 +835,7 @@ func disputeFraudWarning(t *testing.T) {
 		reasons, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
 		require.Equal(t, []string{"fraudulent"}, reasons, "Stripe is told the refund answers fraud")
-		subscriptionState(t, m.a, m.sub.ID, "canceled")
+		subscriptionState(t, m.a, m.sub.ID, "ended")
 		require.False(t, m.entitled(t))
 		require.Contains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
 		warning := disputeOf(t, m.a, m.payment)
@@ -942,7 +943,7 @@ func disputeFraudWarning(t *testing.T) {
 		require.Equal(t, "issfr_refunded", warnings.Items[0].ProviderRef)
 		require.Equal(t, billing.DisputeResponseNothingToRefund, *warnings.Items[0].Response)
 		require.Len(t, m.reversals(t), 1, "the earlier refund only")
-		subscriptionState(t, m.a, m.sub.ID, "canceled")
+		subscriptionState(t, m.a, m.sub.ID, "ended")
 		require.Contains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
 	})
 }
@@ -1339,7 +1340,7 @@ func disputeBlockedCard(t *testing.T) {
 	require.Equal(t, "active", string(current.Status), "its paid period stands")
 	m.a.clock.advanceTo(*current.CurrentPeriodEndsAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
-	subscriptionState(t, m.a, onA, "awaiting_method")
+	subscriptionSubState(t, m.a, onA, "past_due", "awaiting_method")
 	// The renewal's charge runs after the pass, on the provider worker.
 	eventually(t, func() bool {
 		renewed, err := m.a.alpha.Subscriptions().Get(t.Context(), onB)
@@ -1513,7 +1514,7 @@ func disputeNMIBatch(t *testing.T) {
 	require.Nil(t, unmatched.ReversalPaymentID, "nothing to book")
 	require.Equal(t, billing.NetworkMastercard, unmatched.Network)
 	require.Equal(t, billing.DisputeFraud, unmatched.Reason)
-	subscriptionState(t, a, sub.ID, "canceled")
+	subscriptionState(t, a, sub.ID, "ended")
 	require.Equal(t, catalog.Decimal("1"), standing(t, a, billing.ProgramMastercardECP, a.clock.Now()).Count, "the unmatched chargeback counts")
 }
 
@@ -1691,7 +1692,7 @@ func disputeNMIAttach(t *testing.T) {
 	require.Len(t, read.Refunds, 1)
 	require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
 	require.Equal(t, *linked.ReversalPaymentID, read.Refunds[0].ID)
-	canceled := subscriptionState(t, a, sub.ID, "canceled")
+	canceled := subscriptionState(t, a, sub.ID, "ended")
 	require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
 	access(sub.CustomerID, false)
 	require.Contains(t, cardStatuses(t, a, sub.CustomerID), "disputed")
@@ -1805,7 +1806,7 @@ func disputeNMIClosest(t *testing.T) {
 	require.Len(t, read.Refunds, 1)
 	require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
 	require.Equal(t, *dispute.ReversalPaymentID, read.Refunds[0].ID)
-	canceled := subscriptionState(t, a, sub.ID, "canceled")
+	canceled := subscriptionState(t, a, sub.ID, "ended")
 	require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
 	require.False(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:engine"))
 	require.Contains(t, cardStatuses(t, a, sub.CustomerID), "disputed")
@@ -1986,7 +1987,7 @@ func disputeNMINotByNearness(t *testing.T) {
 		require.NotNil(t, cases.Items[0].PaymentID)
 		require.Contains(t, []billing.PaymentID{charges.Items[0].ID, charges.Items[1].ID}, *cases.Items[0].PaymentID)
 		require.NotNil(t, cases.Items[0].ReversalPaymentID)
-		canceled := subscriptionState(t, a, sub.ID, "canceled")
+		canceled := subscriptionState(t, a, sub.ID, "ended")
 		require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
 	})
 }
@@ -2184,7 +2185,7 @@ func disputeNMIRefunded(t *testing.T) {
 				require.NotNil(t, cases.Items[0].PaymentID)
 				require.Equal(t, payment.ID, *cases.Items[0].PaymentID)
 				require.Nil(t, cases.Items[0].ReversalPaymentID)
-				canceled := subscriptionState(t, a, sub.ID, "canceled")
+				canceled := subscriptionState(t, a, sub.ID, "ended")
 				require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
 				require.False(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:engine"))
 				require.Contains(t, action, "The charge was already refunded (10.00 USD of 10.00 USD)")

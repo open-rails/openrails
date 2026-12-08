@@ -268,13 +268,13 @@ func (s *AdminSubscriptionService) CheckCancel(ctx context.Context, sub *models.
 // its state, a renewal still in flight, a rail it cannot stop.
 func (s *AdminSubscriptionService) cancelRefusal(ctx context.Context, sub *models.Subscription, revokeAccess, stopDunning bool) error {
 	switch {
-	case (sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd) && !revokeAccess:
+	case (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) && !revokeAccess:
 		return ErrSubscriptionNotActive
-	case stopDunning && (sub.CancelAtPeriodEnd || sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod):
+	case stopDunning && (sub.CancelAtPeriodEnd || sub.Status != models.StatusPastDue):
 		return ErrSubscriptionNotActive
-	case sub.CollectionPolicy == models.CollectionPolicyEngine && !sub.Status.Live() && sub.Status != models.StatusCanceled:
+	case sub.CollectionPolicy == models.CollectionPolicyEngine && !sub.Status.Live() && sub.Status != models.StatusEnded:
 		return ErrSubscriptionNotActive
-	case sub.Rail == models.RailSolana && sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd:
+	case sub.Rail == models.RailSolana && sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd:
 		submitted, err := s.SubscriptionRepo.Database().Gen(ctx).HasSubmittedSolanaPull(ctx, gen.HasSubmittedSolanaPullParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
 		if err != nil {
 			return err
@@ -283,7 +283,7 @@ func (s *AdminSubscriptionService) cancelRefusal(ctx context.Context, sub *model
 			return ErrRenewalInProgress
 		}
 	}
-	if sub.CollectionPolicy == models.CollectionPolicyEngine || sub.Rail == models.RailSolana || sub.Status == models.StatusCanceled || (sub.CancelAtPeriodEnd && revokeAccess) {
+	if sub.CollectionPolicy == models.CollectionPolicyEngine || sub.Rail == models.RailSolana || sub.Status == models.StatusEnded || (sub.CancelAtPeriodEnd && revokeAccess) {
 		return nil
 	}
 	if !providerCancellable(sub.Status) {
@@ -318,7 +318,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 	if stopDunning {
 		cancelType, endedReason, kind = models.CancelTypeExpired, SubscriptionEndReasonExpired, lifecycle.CancelExpired
 	}
-	if subscription.CollectionPolicy == models.CollectionPolicyEngine || subscription.Rail == models.RailSolana || (subscription.Status == models.StatusCanceled || subscription.CancelAtPeriodEnd) && revokeAccess {
+	if subscription.CollectionPolicy == models.CollectionPolicyEngine || subscription.Rail == models.RailSolana || (subscription.Status == models.StatusEnded || subscription.CancelAtPeriodEnd) && revokeAccess {
 		command, err := CancellationCommand(ctx, subscription, reason, revokeAccess, accountDeletion, stopDunning)
 		if err != nil {
 			return err
@@ -373,7 +373,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 			if err != nil {
 				return err
 			}
-			if subscription.Status == models.StatusCanceled || (subscription.CancelAtPeriodEnd && !revokeAccess) {
+			if subscription.Status == models.StatusEnded || (subscription.CancelAtPeriodEnd && !revokeAccess) {
 				return nil
 			}
 			if subscription.Lifecycle() != observed {

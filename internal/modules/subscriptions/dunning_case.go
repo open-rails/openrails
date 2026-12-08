@@ -82,9 +82,9 @@ func closeLeftCase(ctx context.Context, d *db.DB, sub *models.Subscription) erro
 	}
 	moved := sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(due)
 	inDunning := func(s models.SubscriptionStatus) bool {
-		return s == models.StatusPastDue || s == models.StatusAwaitingMethod
+		return s == models.StatusPastDue
 	}
-	left := sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd || sub.Status == models.StatusUnverified ||
+	left := sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd || sub.IsUnverified() ||
 		inDunning(sub.LoadedStatus()) && !inDunning(sub.Status)
 	if !moved && !left {
 		return nil
@@ -120,7 +120,7 @@ func openCase(ctx context.Context, d *db.DB, sub *models.Subscription, now time.
 // dunned member: its grace grant while access is kept, none under suspend.
 func regrantDunningAccess(ctx context.Context, d *db.DB, subscriptionID uuid.UUID, now time.Time) error {
 	sub, err := NewSubscriptionRepo(d).GetByIDForUpdate(ctx, subscriptionID)
-	if err != nil || (sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod) {
+	if err != nil || sub.Status != models.StatusPastDue {
 		return err
 	}
 	ent := entitlements.NewEntitlementService(d, clockwork.NewFakeClockAt(now))

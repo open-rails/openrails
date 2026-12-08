@@ -34,7 +34,7 @@ func TestSpanLinesBookImportedSubscriptions(t *testing.T) {
 			ID:        uuid.New(),
 			ProductID: productID,
 			PriceID:   &priceID,
-			Status:    "canceled",
+			Status:    "ended",
 			StartedAt: &started,
 			EndedAt:   &ended,
 		}
@@ -53,7 +53,7 @@ func TestSpanLinesBookImportedSubscriptions(t *testing.T) {
 			ID:        uuid.New(),
 			ProductID: productID,
 			PriceID:   &priceID,
-			Status:    "canceled",
+			Status:    "ended",
 			StartedAt: &started,
 			EndedAt:   &started,
 		}
@@ -63,11 +63,12 @@ func TestSpanLinesBookImportedSubscriptions(t *testing.T) {
 
 	t.Run("live unread subscription with started_at writes imported level", func(t *testing.T) {
 		sub := &gen.BillingSubscription{
-			ID:        uuid.New(),
-			ProductID: productID,
-			PriceID:   &priceID,
-			Status:    "unverified",
-			StartedAt: &started,
+			ID:         uuid.New(),
+			ProductID:  productID,
+			PriceID:    &priceID,
+			Status:     "active",
+			SyncStatus: "unverified",
+			StartedAt:  &started,
 		}
 		sp := &span{
 			sub:    sub,
@@ -88,7 +89,7 @@ func TestSpanLinesBookImportedSubscriptions(t *testing.T) {
 		sub := &gen.BillingSubscription{
 			ID:         uuid.New(),
 			CustomerID: uuid.New(),
-			Status:     "canceled",
+			Status:     "ended",
 			CancelType: &cancelType,
 			CanceledAt: &decidedAt,
 			EndedAt:    &ended,

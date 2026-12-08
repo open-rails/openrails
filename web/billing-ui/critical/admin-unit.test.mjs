@@ -4870,4 +4870,272 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.equal(html.includes("kept_subscription_id"), false)
     assert.ok(html.includes('data-testid="technical-details"'))
   })
+
+  it("renders 3-status subscription model tabs, sub_status labels, sync filter/indicators, and transition history", async () => {
+    const statusMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/subscriptions/status.tsx"
+    )
+    const { SubscriptionsPage } = await ssr.ssrLoadModule(
+      "/src/admin/pages/subscriptions/index.tsx"
+    )
+    const { SubscriptionHistory } = await ssr.ssrLoadModule(
+      "/src/admin/pages/subscriptions/history.tsx"
+    )
+    const { billingAdminMessages } = await ssr.ssrLoadModule(
+      "/src/admin/messages.ts"
+    )
+
+    assert.deepEqual(
+      statusMod.STATUS_TABS.map((t) => [t.value, t.label, t.status]),
+      [
+        ["active", "Active", "active"],
+        ["past_due", "Past Due", "past_due"],
+        ["ended", "Ended", "ended"],
+      ]
+    )
+    assert.deepEqual(
+      statusMod.SYNC_FILTERS.map((s) => [s.value, s.label]),
+      [
+        ["all", "All"],
+        ["unverified", "Unverified"],
+        ["unconfirmed", "Unconfirmed"],
+      ]
+    )
+
+    assert.equal(
+      statusMod.statusLabel({
+        status: "past_due",
+        sub_status: "awaiting_method",
+        cancel_at_period_end: false,
+        cancel_type: null,
+        current_period_ends_at: null,
+        ended_at: null,
+      }),
+      "Past due · Awaiting payment method"
+    )
+    assert.equal(
+      statusMod.statusLabel({
+        status: "ended",
+        sub_status: "user_cancel",
+        cancel_at_period_end: false,
+        cancel_type: "user",
+        current_period_ends_at: null,
+        ended_at: "2026-10-01T00:00:00Z",
+      }),
+      "Ended · User canceled"
+    )
+    assert.equal(
+      statusMod.statusLabel({
+        status: "ended",
+        sub_status: "dunning_exhausted",
+        cancel_at_period_end: false,
+        cancel_type: "expired",
+        current_period_ends_at: null,
+        ended_at: "2026-10-01T00:00:00Z",
+      }),
+      "Ended · Dunning exhausted"
+    )
+
+    const listHtml = renderWithServices(
+      React.createElement(SubscriptionsPage),
+      {
+        pathname: "/subscriptions",
+        search: "?status=past_due&sync_status=unverified",
+        seed: (qc, services) => {
+          qc.setQueryData(
+            services.adminQueries.subscriptions(
+              {
+                sort: "started_at",
+                status: "past_due",
+                sync_status: "unverified",
+              },
+              50,
+              ""
+            ).queryKey,
+            {
+              data: [
+                {
+                  id: "sub_past_due_1",
+                  customer_id: "cus_1",
+                  customer_contact: {
+                    name: "Pat Member",
+                    email: "pat@example.com",
+                    username: null,
+                  },
+                  product_id: "prod_1",
+                  product: {
+                    id: "prod_1",
+                    key: "pro",
+                    display_name: "Pro Plan",
+                  },
+                  price_id: null,
+                  quantity: null,
+                  mrr: null,
+                  mrr_risk: null,
+                  psp_id: "psp_1",
+                  rail: "stripe",
+                  rail_subscription_id: null,
+                  collection_policy: "engine",
+                  dunning: null,
+                  status: "past_due",
+                  sub_status: "awaiting_method",
+                  sync_status: "unverified",
+                  cancel_at_period_end: false,
+                  terms: null,
+                  scheduled_change: null,
+                  payment_method_id: null,
+                  mandate_id: null,
+                  started_at: "2026-09-01T00:00:00Z",
+                  ended_at: null,
+                  current_period_starts_at: "2026-09-01T00:00:00Z",
+                  current_period_ends_at: "2026-10-01T00:00:00Z",
+                  canceled_at: null,
+                  cancel_type: null,
+                  resumable: false,
+                  cancel_scheduled: false,
+                  cancel_mode: "reversible",
+                  next_action: null,
+                  created_at: "2026-09-01T00:00:00Z",
+                  updated_at: "2026-09-01T00:00:00Z",
+                },
+                {
+                  id: "sub_verified_1",
+                  customer_id: "cus_2",
+                  customer_contact: {
+                    name: "Val Member",
+                    email: "val@example.com",
+                    username: null,
+                  },
+                  product_id: "prod_1",
+                  product: {
+                    id: "prod_1",
+                    key: "pro",
+                    display_name: "Pro Plan",
+                  },
+                  price_id: null,
+                  quantity: null,
+                  mrr: null,
+                  mrr_risk: null,
+                  psp_id: "psp_1",
+                  rail: "stripe",
+                  rail_subscription_id: null,
+                  collection_policy: "engine",
+                  dunning: null,
+                  status: "active",
+                  sub_status: null,
+                  sync_status: "verified",
+                  cancel_at_period_end: false,
+                  terms: null,
+                  scheduled_change: null,
+                  payment_method_id: null,
+                  mandate_id: null,
+                  started_at: "2026-09-01T00:00:00Z",
+                  ended_at: null,
+                  current_period_starts_at: "2026-09-01T00:00:00Z",
+                  current_period_ends_at: "2026-10-01T00:00:00Z",
+                  canceled_at: null,
+                  cancel_type: null,
+                  resumable: false,
+                  cancel_scheduled: false,
+                  cancel_mode: "reversible",
+                  next_action: null,
+                  created_at: "2026-09-01T00:00:00Z",
+                  updated_at: "2026-09-01T00:00:00Z",
+                },
+              ],
+              has_more: false,
+              next_cursor: null,
+            }
+          )
+        },
+      }
+    )
+
+    assert.ok(listHtml.includes("Past Due"))
+    assert.ok(listHtml.includes("Ended"))
+    assert.ok(listHtml.includes("Sync"))
+    assert.ok(listHtml.includes("Past due · Awaiting payment method"))
+    assert.ok(listHtml.includes('data-sync-indicator="unverified"'))
+    assert.equal(listHtml.includes('data-sync-indicator="verified"'), false)
+
+    const historyHtml = renderWithServices(
+      React.createElement(SubscriptionHistory, {
+        subscriptionId: "sub_past_due_1",
+      }),
+      {
+        pathname: "/subscriptions/sub_past_due_1",
+        seed: (qc, services) => {
+          qc.setQueryData(
+            services.adminQueries.subscriptionHistory(
+              "sub_past_due_1",
+              25,
+              undefined
+            ).queryKey,
+            {
+              events: {
+                data: [
+                  {
+                    id: "evt_1",
+                    at: "2026-10-01T00:00:00Z",
+                    recorded_at: "2026-10-01T00:00:00Z",
+                    kind: "transition",
+                    transition: {
+                      from_status: "past_due",
+                      to_status: "ended",
+                      from_sub_status: "awaiting_method",
+                      to_sub_status: "dunning_exhausted",
+                      from_sync_status: "unverified",
+                      to_sync_status: "verified",
+                      from_period_end: "2026-10-01T00:00:00Z",
+                      to_period_end: "2026-10-01T00:00:00Z",
+                    },
+                  },
+                ],
+                has_more: false,
+                next_cursor: null,
+              },
+              coverage: {
+                sources: ["subscription_history"],
+                retention_days: 365,
+                gaps: [],
+              },
+            }
+          )
+        },
+      }
+    )
+
+    assert.ok(
+      historyHtml.includes(
+        "Past due · Awaiting payment method → Ended · Dunning exhausted"
+      )
+    )
+    assert.ok(historyHtml.includes("Sync: Unverified → Verified"))
+
+    for (const key of [
+      "Past Due",
+      "Awaiting payment method",
+      "Retrying",
+      "Resumed backlog",
+      "Issuer deferred",
+      "User canceled",
+      "Merchant canceled",
+      "Dunning exhausted",
+      "Unpaid cutoff",
+      "Provider ended",
+      "Chargeback",
+      "Refund",
+      "Upgrade",
+      "Unknown reason",
+      "Sync",
+      "Verified",
+      "Unverified",
+      "Unconfirmed",
+    ]) {
+      assert.ok(
+        key in billingAdminMessages,
+        `expected message key ${JSON.stringify(key)} in messages.ts`
+      )
+    }
+  })
 })

@@ -969,14 +969,14 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id, COALES
 	UNION ALL
 	SELECT s.merchant_id, s.id, s.psp_id, s.rail,
 		'engine'::text, s.current_period_ends_at, pr.currency, s.current_period_ends_at + %[1]s,
-		CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
+		CASE WHEN s.status = 'past_due' AND s.sub_status = 'awaiting_method' THEN 'method_unusable'
 			WHEN EXISTS (SELECT 1 FROM billing.incident_items fs JOIN billing.incidents n ON n.id = fs.incident_id
 				WHERE fs.merchant_id = s.merchant_id AND fs.type = 'renewal.stalled' AND fs.key = s.id::text
 				AND fs.cleared_at IS NULL AND n.subject = 'refused') THEN 'refused'
 			ELSE 'not_attempted' END::text
 		FROM billing.subscriptions s
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-		WHERE s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
+		WHERE s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND (s.status = 'active' OR (s.status = 'past_due' AND s.sub_status = 'awaiting_method')) AND s.deleted_at IS NULL
 		AND s.current_period_ends_at + %[1]s <= @to
 		AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a
 			WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.renewal_due_at = s.current_period_ends_at)
@@ -1097,7 +1097,7 @@ func with(dims []string, more ...string) []string {
 
 // verificationPressure is an unverified subscription past its paid-through
 // date at t.
-const verificationPressure = `s.status = 'unverified' AND s.deleted_at IS NULL AND s.current_period_ends_at < edge.bucket`
+const verificationPressure = `s.sync_status <> 'verified' AND s.deleted_at IS NULL AND s.current_period_ends_at < edge.bucket`
 
 // trailingBase is a window's opening base: the customers with MRR at its
 // start less those a correction took out in it.

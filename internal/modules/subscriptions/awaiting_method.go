@@ -50,7 +50,7 @@ func (e DueEnd) decision(now time.Time) (lifecycle.Event, EffectOptions, Premise
 	switch e {
 	case EndAwaitingMethod:
 		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
-			if locked.Status != models.StatusAwaitingMethod {
+			if !locked.IsAwaitingMethod() {
 				return false, nil
 			}
 			return waitEnded(ctx, d, locked, collection.WaitPaymentMethod, now)

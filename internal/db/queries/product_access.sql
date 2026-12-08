@@ -429,8 +429,8 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.deleted_at IS NULL
   -- Engine card access is authored only by its atomic accepted-payment writer.
   AND NOT (s.collection_policy='engine' AND s.rail IN ('nmi','stripe'))
-  AND (s.status IN ('active', 'canceled', 'unverified', 'awaiting_method') OR (s.status = 'past_due' AND s.collection_policy <> 'engine'))
-  AND NOT (s.status = 'canceled' AND s.cancel_type = 'chargeback')
+  AND (s.status IN ('active', 'ended') OR (s.status = 'past_due' AND (s.sub_status = 'awaiting_method' OR s.collection_policy <> 'engine')))
+  AND NOT (s.status = 'ended' AND s.cancel_type = 'chargeback')
   AND s.current_period_ends_at IS NOT NULL
   -- A period of unknown start that ended by held_at with no paid bill of it
   -- grants nothing: derive declines it, so it is no finding.

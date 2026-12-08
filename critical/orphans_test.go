@@ -225,7 +225,7 @@ func TestOrphans(t *testing.T) {
 			return recoveryCount(t, a.world, "payments", "transaction_id = '"+payments.VoidTransactionID(sale[1:])+"'") == 1
 		}, 30*time.Second, 50*time.Millisecond, "the void reverses the sale")
 		sub := onlySubscription(t, a.alpha, customerOf(a.alice))
-		require.Equal(t, billing.SubscriptionCanceled, sub.Status, "a voided sale grants nothing")
+		require.Equal(t, billing.SubscriptionEnded, sub.Status, "a voided sale grants nothing")
 		require.Empty(t, openOrphans(t, a.world))
 		require.True(t, incidentClosed(t, a.alpha, f.ID), "its incident resolves with its last item")
 	})

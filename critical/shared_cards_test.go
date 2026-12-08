@@ -106,7 +106,7 @@ func (w *sharedCardWorld) endDan(t *testing.T) {
 	require.NoError(t, err)
 	eventually(t, func() bool {
 		wakeJobs(t, w.fleet, "openrails.psp_reads")
-		return w.stored(t, w.dan).Status == string(billing.SubscriptionCanceled)
+		return w.stored(t, w.dan).Status == string(billing.SubscriptionEnded)
 	}, time.Minute, 200*time.Millisecond, "NMI ended Dan's schedule")
 	settle(t, w.fleet, "openrails.psp_reads", "openrails.customer_converge")
 }

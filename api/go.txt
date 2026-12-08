@@ -1055,21 +1055,31 @@ pkg openrails/billing, const ShippingProviderEasyPost ShippingProviderKind = "ea
 pkg openrails/billing, const ShippingProviderExternal ShippingProvider = "external"
 pkg openrails/billing, const ShippingProviderManual ShippingProvider = "manual"
 pkg openrails/billing, const ShippingProviderNone ShippingProvider = "none"
+pkg openrails/billing, const SubStatusAwaitingMethod SubscriptionSubStatus = "awaiting_method"
+pkg openrails/billing, const SubStatusChargeback SubscriptionSubStatus = "chargeback"
+pkg openrails/billing, const SubStatusDunningExhausted SubscriptionSubStatus = "dunning_exhausted"
+pkg openrails/billing, const SubStatusIssuerDeferred SubscriptionSubStatus = "issuer_deferred"
+pkg openrails/billing, const SubStatusLegacyUnknown SubscriptionSubStatus = "legacy_unknown"
+pkg openrails/billing, const SubStatusMerchantCancel SubscriptionSubStatus = "merchant_cancel"
+pkg openrails/billing, const SubStatusProviderEnded SubscriptionSubStatus = "provider_ended"
+pkg openrails/billing, const SubStatusRefund SubscriptionSubStatus = "refund"
+pkg openrails/billing, const SubStatusResumedBacklog SubscriptionSubStatus = "resumed_backlog"
+pkg openrails/billing, const SubStatusRetrying SubscriptionSubStatus = "retrying"
+pkg openrails/billing, const SubStatusUnpaidCutoff SubscriptionSubStatus = "unpaid_cutoff"
+pkg openrails/billing, const SubStatusUpgrade SubscriptionSubStatus = "upgrade"
+pkg openrails/billing, const SubStatusUserCancel SubscriptionSubStatus = "user_cancel"
 pkg openrails/billing, const SubscriptionActive SubscriptionStatus = "active"
-pkg openrails/billing, const SubscriptionAwaitingMethod SubscriptionStatus = "awaiting_method"
-pkg openrails/billing, const SubscriptionCanceled SubscriptionStatus = "canceled"
 pkg openrails/billing, const SubscriptionDiscountActive SubscriptionDiscountStatus = "active"
 pkg openrails/billing, const SubscriptionDiscountExhausted SubscriptionDiscountStatus = "exhausted"
 pkg openrails/billing, const SubscriptionDiscountRemoved SubscriptionDiscountStatus = "removed"
+pkg openrails/billing, const SubscriptionEnded SubscriptionStatus = "ended"
 pkg openrails/billing, const SubscriptionPastDue SubscriptionStatus = "past_due"
-pkg openrails/billing, const SubscriptionPending SubscriptionStatus = "pending"
 pkg openrails/billing, const SubscriptionSortCanceledAt SubscriptionSort = "canceled_at"
 pkg openrails/billing, const SubscriptionSortCreatedAt SubscriptionSort = "created_at"
 pkg openrails/billing, const SubscriptionSortCurrentPeriodEndsAt SubscriptionSort = "current_period_ends_at"
 pkg openrails/billing, const SubscriptionSortStartedAt SubscriptionSort = "started_at"
 pkg openrails/billing, const SubscriptionTermsPrice SubscriptionTermsSource = "price"
 pkg openrails/billing, const SubscriptionTermsProvider SubscriptionTermsSource = "provider"
-pkg openrails/billing, const SubscriptionUnverified SubscriptionStatus = "unverified"
 pkg openrails/billing, const SyncStatusDrifted SyncStatus = "drifted"
 pkg openrails/billing, const SyncStatusInSync SyncStatus = "in_sync"
 pkg openrails/billing, const SyncStatusMissing SyncStatus = "missing"
@@ -1110,8 +1120,6 @@ pkg openrails/billing, const UnusedMerchantRefusedGroupMismatch UnusedMerchantRe
 pkg openrails/billing, const UnusedMerchantRefusedNotLive UnusedMerchantRefusal = "not_live"
 pkg openrails/billing, const UnusedMerchantRefusedReserved UnusedMerchantRefusal = "reserved"
 pkg openrails/billing, const UnusedMerchantRefusedUsed UnusedMerchantRefusal = "used"
-pkg openrails/billing, const UnverifiedAwaitingProvider UnverifiedReason = "awaiting_provider"
-pkg openrails/billing, const UnverifiedUnconfirmed UnverifiedReason = "unconfirmed"
 pkg openrails/billing, const UsageBackfillCompleted UsageBackfillStatus = "completed"
 pkg openrails/billing, const UsageBackfillFailed UsageBackfillStatus = "failed"
 pkg openrails/billing, const UsageBackfillQueued UsageBackfillStatus = "queued"
@@ -1201,6 +1209,7 @@ pkg openrails/billing, func ReservedMerchantSlugs() []string
 pkg openrails/billing, func SignStandardWebhook(string, time.Time, []byte, ...string) string
 pkg openrails/billing, func SubscriptionSorts() []SubscriptionSort
 pkg openrails/billing, func SubscriptionStatuses() []SubscriptionStatus
+pkg openrails/billing, func SubscriptionSubStatuses() []SubscriptionSubStatus
 pkg openrails/billing, func TeamRoles() []TeamRole
 pkg openrails/billing, func ValidateMerchantSlug(string) error
 pkg openrails/billing, method (*AddressID) UnmarshalText([]byte) error
@@ -4908,8 +4917,9 @@ pkg openrails/billing, type Subscription struct, Resumable bool `json:"resumable
 pkg openrails/billing, type Subscription struct, ScheduledChange *ScheduledChange `json:"scheduled_change"`
 pkg openrails/billing, type Subscription struct, StartedAt *time.Time `json:"started_at"`
 pkg openrails/billing, type Subscription struct, Status SubscriptionStatus `json:"status"`
+pkg openrails/billing, type Subscription struct, SubStatus *SubscriptionSubStatus `json:"sub_status"`
+pkg openrails/billing, type Subscription struct, SyncStatus RecordSyncStatus `json:"sync_status"`
 pkg openrails/billing, type Subscription struct, Terms *SubscriptionTerms `json:"terms"`
-pkg openrails/billing, type Subscription struct, UnverifiedReason *UnverifiedReason `json:"unverified_reason"`
 pkg openrails/billing, type Subscription struct, UpdatedAt time.Time `json:"updated_at"`
 pkg openrails/billing, type SubscriptionAccess struct
 pkg openrails/billing, type SubscriptionAccess struct, EndsAt *time.Time `json:"ends_at,omitempty"`
@@ -5042,8 +5052,12 @@ pkg openrails/billing, type SubscriptionHistoryTransition struct, CancelType Can
 pkg openrails/billing, type SubscriptionHistoryTransition struct, Decision string `json:"decision,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryTransition struct, FromPeriodEnd *time.Time `json:"from_period_end"`
 pkg openrails/billing, type SubscriptionHistoryTransition struct, FromStatus *SubscriptionStatus `json:"from_status"`
+pkg openrails/billing, type SubscriptionHistoryTransition struct, FromSubStatus *SubscriptionSubStatus `json:"from_sub_status,omitempty"`
+pkg openrails/billing, type SubscriptionHistoryTransition struct, FromSyncStatus *RecordSyncStatus `json:"from_sync_status,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryTransition struct, ToPeriodEnd *time.Time `json:"to_period_end"`
 pkg openrails/billing, type SubscriptionHistoryTransition struct, ToStatus SubscriptionStatus `json:"to_status"`
+pkg openrails/billing, type SubscriptionHistoryTransition struct, ToSubStatus *SubscriptionSubStatus `json:"to_sub_status,omitempty"`
+pkg openrails/billing, type SubscriptionHistoryTransition struct, ToSyncStatus *RecordSyncStatus `json:"to_sync_status,omitempty"`
 pkg openrails/billing, type SubscriptionHostEvent struct
 pkg openrails/billing, type SubscriptionHostEvent struct, CancelAtPeriodEnd bool `json:"cancel_at_period_end,omitempty"`
 pkg openrails/billing, type SubscriptionHostEvent struct, CancelType CancelType `json:"cancel_type,omitempty"`
@@ -5056,7 +5070,9 @@ pkg openrails/billing, type SubscriptionHostEvent struct, PreviousStatus Subscri
 pkg openrails/billing, type SubscriptionHostEvent struct, ProductID ProductID `json:"product_id"`
 pkg openrails/billing, type SubscriptionHostEvent struct, Quantity *int32 `json:"quantity,omitempty"`
 pkg openrails/billing, type SubscriptionHostEvent struct, Status SubscriptionStatus `json:"status"`
+pkg openrails/billing, type SubscriptionHostEvent struct, SubStatus *SubscriptionSubStatus `json:"sub_status,omitempty"`
 pkg openrails/billing, type SubscriptionHostEvent struct, SubscriptionID SubscriptionID `json:"subscription_id"`
+pkg openrails/billing, type SubscriptionHostEvent struct, SyncStatus RecordSyncStatus `json:"sync_status,omitempty"`
 pkg openrails/billing, type SubscriptionID [16]byte
 pkg openrails/billing, type SubscriptionItem struct
 pkg openrails/billing, type SubscriptionItem struct, CreatedAt time.Time `json:"created_at"`
@@ -5119,6 +5135,8 @@ pkg openrails/billing, type SubscriptionListParams struct, Sort SubscriptionSort
 pkg openrails/billing, type SubscriptionListParams struct, StartedAfter time.Time `form:"started_after"`
 pkg openrails/billing, type SubscriptionListParams struct, StartedBefore time.Time `form:"started_before"`
 pkg openrails/billing, type SubscriptionListParams struct, Status SubscriptionStatus `form:"status"`
+pkg openrails/billing, type SubscriptionListParams struct, SubStatus SubscriptionSubStatus `form:"sub_status"`
+pkg openrails/billing, type SubscriptionListParams struct, SyncStatus RecordSyncStatus `form:"sync_status"`
 pkg openrails/billing, type SubscriptionListParams struct, embedded PageRequest
 pkg openrails/billing, type SubscriptionMRR struct
 pkg openrails/billing, type SubscriptionMRR struct, Amount catalog.Decimal `json:"amount"`
@@ -5130,6 +5148,7 @@ pkg openrails/billing, type SubscriptionRetryNowResult struct, Status string `js
 pkg openrails/billing, type SubscriptionRetryNowResult struct, Subscription Subscription `json:"subscription"`
 pkg openrails/billing, type SubscriptionSort string
 pkg openrails/billing, type SubscriptionStatus string
+pkg openrails/billing, type SubscriptionSubStatus string
 pkg openrails/billing, type SubscriptionTerms struct
 pkg openrails/billing, type SubscriptionTerms struct, Amount catalog.Decimal `json:"amount"`
 pkg openrails/billing, type SubscriptionTerms struct, Currency catalog.Currency `json:"currency"`
@@ -5376,7 +5395,6 @@ pkg openrails/billing, type UnusedMerchantPage struct
 pkg openrails/billing, type UnusedMerchantPage struct, Merchants []UnusedMerchant
 pkg openrails/billing, type UnusedMerchantPage struct, Next *UnusedMerchantCursor
 pkg openrails/billing, type UnusedMerchantRefusal string
-pkg openrails/billing, type UnverifiedReason string
 pkg openrails/billing, type UpdateCheckoutSessionParams struct
 pkg openrails/billing, type UpdateCheckoutSessionParams struct, BillingAddress *ShippingAddress `json:"billing_address,omitempty"`
 pkg openrails/billing, type UpdateCheckoutSessionParams struct, ShippingAddress *ShippingAddress `json:"shipping_address,omitempty"`

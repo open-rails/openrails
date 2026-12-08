@@ -12,6 +12,7 @@ sql:
       - "internal/migrate/postgres/0007_storage_audit_wire_locks_and_imports_contract.up.sql"
       - "internal/migrate/postgres/0008_rename_card_vault_id_and_card_sale_contract.up.sql"
       - "internal/migrate/postgres/0009_provider_record_sync_status.up.sql"
+      - "internal/migrate/postgres/0010_subscription_status_sub_status_sync_status_contract.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

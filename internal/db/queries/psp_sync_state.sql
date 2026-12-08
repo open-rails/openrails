@@ -8,7 +8,7 @@ SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
        h.watermark_at AS history_known_from,
        EXISTS (SELECT 1 FROM billing.subscriptions s
                 WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
-                  AND s.collection_policy <> 'engine' AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified'))::boolean AS live_subscriptions,
+                  AND s.collection_policy <> 'engine' AND s.status IN ('active', 'past_due'))::boolean AS live_subscriptions,
        EXISTS (SELECT 1 FROM billing.incidents r
                 WHERE r.merchant_id = p.merchant_id AND r.type = 'psp.webhooks' AND r.psp_id = p.id
                   AND left(r.subject, 7) = 'silent:' AND r.state = 'open')::boolean AS webhooks_silent,
@@ -109,7 +109,8 @@ SELECT s.id, s.current_period_ends_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid
   AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
-  AND (s.status IN ('unverified', 'past_due', 'awaiting_method')
+  AND (s.sync_status <> 'verified'
+       OR s.status = 'past_due'
        OR (s.status = 'active' AND NOT s.cancel_at_period_end
            AND ((s.rail = 'nmi' AND s.current_period_ends_at < sqlc.arg(nmi_overdue_before)::timestamptz)
                 OR (s.rail <> 'nmi' AND s.current_period_ends_at < sqlc.arg(overdue_before)::timestamptz))))
@@ -128,9 +129,9 @@ SELECT EXISTS (
       AND s.deleted_at IS NULL
       AND s.collection_policy <> 'engine'
       AND s.rail_subscription_id IS NOT NULL
-      AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+      AND s.status IN ('active', 'past_due')
       AND s.provider_read_at IS NULL
-      AND s.unverified_reason IS DISTINCT FROM 'unconfirmed'
+      AND s.sync_status <> 'unconfirmed'
       AND NOT EXISTS (
           SELECT 1 FROM billing.import_records r
           WHERE r.merchant_id = s.merchant_id
@@ -150,8 +151,8 @@ SELECT EXISTS (
       AND s.deleted_at IS NULL
       AND s.collection_policy <> 'engine'
       AND s.rail_subscription_id IS NOT NULL
-      AND s.status = 'unverified'
-      AND s.unverified_reason = 'awaiting_provider'
+      AND s.status <> 'ended'
+      AND s.sync_status = 'unverified'
       AND s.provider_read_at IS NOT NULL
 )::boolean;
 
@@ -166,8 +167,8 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.deleted_at IS NULL
   AND s.collection_policy <> 'engine'
   AND s.rail_subscription_id IS NOT NULL
-  AND s.status = 'unverified'
-  AND s.unverified_reason = 'awaiting_provider'
+  AND s.status <> 'ended'
+  AND s.sync_status = 'unverified'
   AND s.provider_read_at IS NOT NULL
   AND s.id > sqlc.arg(after_id)::uuid
 ORDER BY s.id
@@ -182,8 +183,8 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.psp_id = sqlc.arg(psp_id)::uuid
   AND s.id = ANY(sqlc.arg(ids)::uuid[])
   AND s.deleted_at IS NULL
-  AND s.status = 'unverified'
-  AND s.unverified_reason = 'awaiting_provider'
+  AND s.status <> 'ended'
+  AND s.sync_status = 'unverified'
   AND s.provider_read_at IS NOT NULL;
 
 -- What the gap from..through hid, as the catch-up's reads recorded it: the
@@ -201,10 +202,10 @@ SELECT
         AND a.attempted_at > sqlc.arg(from_at)::timestamptz AND a.attempted_at <= sqlc.arg(through)::timestamptz)::bigint AS failed,
     (SELECT count(*) FROM billing.subscriptions s
       WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid AND s.deleted_at IS NULL
-        AND (s.status = 'canceled' OR s.cancel_at_period_end) AND s.canceled_at > sqlc.arg(from_at)::timestamptz AND s.canceled_at <= sqlc.arg(through)::timestamptz)::bigint AS canceled,
+        AND (s.status = 'ended' OR s.cancel_at_period_end) AND s.canceled_at > sqlc.arg(from_at)::timestamptz AND s.canceled_at <= sqlc.arg(through)::timestamptz)::bigint AS canceled,
     (SELECT count(*) FROM billing.subscriptions s
       WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid AND s.deleted_at IS NULL
-        AND s.status = 'unverified')::bigint AS unconfirmed;
+        AND s.sync_status <> 'verified')::bigint AS unconfirmed;
 
 -- A read of the provider that could not tell: the unverified rows it read
 -- are unconfirmed, no longer awaiting it. Leaving row_version unchanged
@@ -212,9 +213,9 @@ SELECT
 -- does not self-invalidate on ExpectedRowVersion.
 -- name: MarkSubscriptionsUnconfirmed :many
 UPDATE billing.subscriptions
-SET unverified_reason = 'unconfirmed', updated_at = sqlc.arg(read_at)::timestamptz
+SET sync_status = 'unconfirmed', updated_at = sqlc.arg(read_at)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
-  AND status = 'unverified' AND unverified_reason = 'awaiting_provider' AND deleted_at IS NULL
+  AND sync_status = 'unverified' AND deleted_at IS NULL
 RETURNING *;
 
 -- What awaits each PSP at now, per currency: its subscriptions unverified
@@ -225,8 +226,8 @@ WITH awaiting AS MATERIALIZED (
     SELECT s.id, s.psp_id
     FROM billing.subscriptions s
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine'
-      AND ((s.status = 'unverified' AND s.unverified_reason = 'awaiting_provider')
-           OR (s.status = 'active' AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
+      AND ((s.sync_status = 'unverified' AND s.status <> 'ended')
+           OR (s.status = 'active' AND s.sync_status = 'verified' AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
                AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)))
 ), levels AS (
     SELECT DISTINCT ON (l.subscription_id, l.subscription_item_id)

@@ -41,7 +41,7 @@ func decide(ctx context.Context, d *db.DB, sub *models.Subscription, ev lifecycl
 	// An end its PSP's record does not reach waits, the row as it is,
 	// until a read of the provider (the catch-up) brings the record up to
 	// the decision; the next pass decides on it.
-	if sub.Status == models.StatusCanceled && was.Status != models.StatusCanceled && inferredEnd(sub) {
+	if sub.Status == models.StatusEnded && was.Status != models.StatusEnded && inferredEnd(sub) {
 		hold, err := StaleRecord(ctx, d.Gen(ctx), &was, now)
 		if err != nil || hold.Reason != "" {
 			return Decision{Held: hold}, err

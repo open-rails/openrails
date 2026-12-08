@@ -270,7 +270,7 @@ func TestStagedActions(t *testing.T) {
 		require.Zero(t, p.core.ScheduleDeletes("sched-readonly-hold"), "ReadOnly must emit zero NMI schedule deletes")
 		endedCancel, err := a.alpha.Subscriptions().Get(t.Context(), cancelSub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, endedCancel.Status, "local period_end_cancel executes immediately under ReadOnly")
+		require.Equal(t, billing.SubscriptionEnded, endedCancel.Status, "local period_end_cancel executes immediately under ReadOnly")
 		stillActiveRenewal, err := a.alpha.Subscriptions().Get(t.Context(), renewalSub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, stillActiveRenewal.Status, "renewal subscription must stay active under ReadOnly")
@@ -395,7 +395,7 @@ func TestStagedActions(t *testing.T) {
 		nowAt := a.clock.Now()
 		_, err = a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-				" SET status = 'canceled', canceled_at = $1, ended_at = $1, cancel_type = 'expired', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
+				" SET status = 'ended', sub_status = 'dunning_exhausted', canceled_at = $1, ended_at = $1, cancel_type = 'expired', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
 			nowAt, a.alpha.MerchantID().UUID(), subCancelID)
 		require.NoError(t, err)
 		cancelRow, err := intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Enqueue(mctx, intents.EnqueueParams{
@@ -520,7 +520,7 @@ func TestStagedActions(t *testing.T) {
 		nowAt := a.clock.Now()
 		_, err := a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-				" SET status = 'canceled', canceled_at = $1, ended_at = $1, cancel_type = 'expired', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
+				" SET status = 'ended', sub_status = 'dunning_exhausted', canceled_at = $1, ended_at = $1, cancel_type = 'expired', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
 			nowAt, a.alpha.MerchantID().UUID(), subCancelID)
 		require.NoError(t, err)
 		stagedCancel, err := intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Enqueue(mctx, intents.EnqueueParams{
@@ -561,13 +561,13 @@ func TestStagedActions(t *testing.T) {
 		// 1. Alice's subscription is canceled -> staged renewal charge is no longer relevant!
 		_, err = a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-				" SET status = 'canceled', canceled_at = $1, cancel_type = 'user' WHERE merchant_id = $2 AND id = $3",
+				" SET status = 'ended', sub_status = 'user_cancel', canceled_at = $1, ended_at = $1, cancel_type = 'user' WHERE merchant_id = $2 AND id = $3",
 			a.clock.Now(), a.alpha.MerchantID().UUID(), subRenew.ID.UUID())
 		require.NoError(t, err)
 		// 2. subCancel is resumed -> staged NMI provider_cancel is no longer relevant!
 		_, err = a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-				" SET status = 'active', canceled_at = NULL, ended_at = NULL, cancel_type = NULL, deletion_scheduled_at = NULL WHERE merchant_id = $1 AND id = $2",
+				" SET status = 'active', sub_status = NULL, canceled_at = NULL, ended_at = NULL, cancel_type = NULL, deletion_scheduled_at = NULL WHERE merchant_id = $1 AND id = $2",
 			a.alpha.MerchantID().UUID(), subCancelID)
 		require.NoError(t, err)
 
@@ -609,7 +609,7 @@ func TestStagedActions(t *testing.T) {
 		// Local period_end_cancel already executed immediately under ReadOnly!
 		bobSub, err := a.alpha.Subscriptions().Get(t.Context(), subCancel.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, bobSub.Status, "local period_end_cancel executes immediately under ReadOnly")
+		require.Equal(t, billing.SubscriptionEnded, bobSub.Status, "local period_end_cancel executes immediately under ReadOnly")
 
 		// Flip to Full + DestructiveArmed: staged external renewal charge drains cleanly!
 		full := ops.ProviderWritesFull
@@ -806,7 +806,7 @@ func TestStagedActions(t *testing.T) {
 
 		// Local subscription ending + access revocation execute immediately under
 		// writes=readonly and destructive_armed=false.
-		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
+		ended := subscriptionState(t, n.a, n.sub.ID, "ended")
 		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 		require.Equal(t, "unpaid_past_resume_cutoff", cancelReason(t, n.a.world, n.a.alpha.MerchantID().UUID(), n.sub.ID.UUID()))
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "local access must be revoked immediately")

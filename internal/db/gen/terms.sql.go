@@ -132,7 +132,7 @@ SELECT (
         FROM billing.subscriptions s
         WHERE s.merchant_id = $1::uuid
           AND s.id = $2::uuid
-          AND s.status = 'canceled'
+          AND s.status = 'ended'
     )
     OR EXISTS (
         SELECT 1
@@ -164,8 +164,8 @@ type HasNoLiveProviderScheduleParams struct {
 }
 
 // Reports whether a subscription without accepted terms has already been
-// confirmed by its provider to hold no live recurring billing schedule: a
-// canceled subscription, a pending reconcile_apply cancel with RemoteGone=true,
+// confirmed by its provider to hold no live recurring billing schedule: an
+// ended subscription, a pending reconcile_apply cancel with RemoteGone=true,
 // or an open unproven subscription.terms finding stating the schedule is paused.
 func (q *Queries) HasNoLiveProviderSchedule(ctx context.Context, arg HasNoLiveProviderScheduleParams) (bool, error) {
 	row := q.db.QueryRow(ctx, hasNoLiveProviderSchedule, arg.MerchantID, arg.SubscriptionID, arg.PausedReason)
@@ -212,7 +212,7 @@ func (q *Queries) ListOpenIncidentSubjects(ctx context.Context, arg ListOpenInci
 const listPriceTermsSubscriptions = `-- name: ListPriceTermsSubscriptions :many
 SELECT id, psp_id, quantity FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND price_id = $2::uuid AND deleted_at IS NULL
-  AND status <> 'canceled' AND NOT cancel_at_period_end AND terms_source IS NOT NULL
+  AND status <> 'ended' AND NOT cancel_at_period_end AND terms_source IS NOT NULL
 ORDER BY id
 `
 

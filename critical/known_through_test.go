@@ -103,10 +103,12 @@ func importNMIBookAttributing(t *testing.T, a *authorityWorld, p *nmiJournal, ke
 		sub := onlySubscription(t, a.alpha, customer)
 		if readable {
 			require.Equal(t, billing.SubscriptionActive, sub.Status, "NMI's read settles member %d", i)
+			require.Equal(t, billing.SyncStatusVerified, sub.SyncStatus, "NMI's read settles member %d", i)
 			require.NotNil(t, sub.CurrentPeriodEndsAt)
 			require.True(t, sub.CurrentPeriodEndsAt.Equal(b.dues[i]), "paid through NMI's next charge: %s", sub.CurrentPeriodEndsAt)
 		} else {
-			require.Equal(t, billing.SubscriptionUnverified, sub.Status, "member %d awaits its read", i)
+			require.Equal(t, billing.SubscriptionActive, sub.Status, "member %d awaits its read", i)
+			require.Equal(t, billing.SyncStatusUnverified, sub.SyncStatus, "member %d awaits its read", i)
 		}
 		b.subs = append(b.subs, sub.ID)
 		b.seeded = append(b.seeded, unverifiedTransitions(t, a.world, sub.ID))
@@ -169,7 +171,7 @@ func unverifiedTransitions(t *testing.T, w *world, id billing.SubscriptionID) in
 	t.Helper()
 	var n int
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "subscription_changes"}.Sanitize()+
-		" WHERE subscription_id = $1 AND to_status = 'unverified'", id.UUID()).Scan(&n))
+		" WHERE subscription_id = $1 AND to_sync_status IN ('unverified', 'unconfirmed')", id.UUID()).Scan(&n))
 	return n
 }
 
@@ -251,12 +253,12 @@ func TestKnownThrough(t *testing.T) {
 		a.clock.advanceTo(b.dues[1].Add(25 * time.Hour))
 		failedAt := a.clock.Now().UTC()
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, a, b.subs[1], "unverified")
+		subscriptionSyncState(t, a, b.subs[1], "unverified")
 		eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPUnreachable }, 20*time.Second, 20*time.Millisecond,
 			"the failed read makes the PSP stale")
 		first, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[1])
 		require.NoError(t, err)
-		require.Equal(t, billing.UnverifiedAwaitingProvider, *first.UnverifiedReason)
+		require.Equal(t, billing.SyncStatusUnverified, first.SyncStatus)
 		require.Nil(t, first.MRRRisk, "awaiting the provider is not at risk")
 		f := pspFreshness(t, a.alpha, "nmi")
 		require.False(t, f.Current)
@@ -275,6 +277,7 @@ func TestKnownThrough(t *testing.T) {
 		third, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[2])
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, third.Status)
+		require.Equal(t, billing.SyncStatusVerified, third.SyncStatus)
 		require.True(t, third.CurrentPeriodEndsAt.Equal(b.dues[2]))
 		eventually(t, func() bool { return len(pspEvents(t, a.alpha, billing.HostEventPSPStale)) == 1 }, 20*time.Second, 20*time.Millisecond)
 		require.Equal(t, billing.PSPSeverityWarning, pspFreshness(t, a.alpha, "nmi").Severity)
@@ -295,6 +298,7 @@ func TestKnownThrough(t *testing.T) {
 			sub, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[i])
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionActive, sub.Status)
+			require.Equal(t, billing.SyncStatusVerified, sub.SyncStatus)
 			require.True(t, sub.CurrentPeriodEndsAt.Equal(b.dues[i].Add(720*time.Hour)), "the renewal the gap hid is recorded")
 		}
 		require.Equal(t, b.seeded[2], unverifiedTransitions(t, a.world, b.subs[2]), "the stale PSP's renewal was read, never inferred")

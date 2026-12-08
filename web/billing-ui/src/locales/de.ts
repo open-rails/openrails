@@ -54,6 +54,7 @@ export const de: BillingUiMessageBundle = {
     pending: "Ausstehend",
     past_due: "Überfällig",
     canceled: "Gekündigt",
+    ended: "Beendet",
     cancel_scheduled: "Endet",
     unknown: "Unbekannt",
     awaiting_method: "Karte aktualisieren",

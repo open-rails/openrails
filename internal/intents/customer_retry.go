@@ -41,7 +41,7 @@ func AdmitCustomerRetry(ctx context.Context, d *db.DB, sub *models.Subscription,
 	switch {
 	case standing.Declines > 0 && int(standing.CustomerDeclines) >= policy.CustomerRetries, standing.Action == string(decline.NonRecoverable), decline.IssuerForbidsReattempt(standing.IssuerCode):
 		return ErrRetryNeedsNewMethod
-	case sub.Status == models.StatusAwaitingMethod && (standing.Declines == 0 || !decline.HolderCanClear(billing.DeclineReason(standing.Reason))):
+	case sub.IsAwaitingMethod() && (standing.Declines == 0 || !decline.HolderCanClear(billing.DeclineReason(standing.Reason))):
 		return ErrRetryNeedsNewMethod
 	}
 	return nil

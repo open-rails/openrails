@@ -222,7 +222,7 @@ func TestCancellationCustody(t *testing.T) {
 		pending, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		sameInstant(t, due, *pending.CurrentPeriodEndsAt)
-		require.Equal(t, billing.SubscriptionCanceled, pending.Status)
+		require.Equal(t, billing.SubscriptionEnded, pending.Status)
 		gate.unblock()
 		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
@@ -230,7 +230,7 @@ func TestCancellationCustody(t *testing.T) {
 		}, 20*time.Second, 20*time.Millisecond)
 		canceled, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+		require.Equal(t, billing.SubscriptionEnded, canceled.Status)
 		sameInstant(t, due.Add(24*time.Hour), *canceled.CurrentPeriodEndsAt)
 		a.clock.Advance(25 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
@@ -319,7 +319,7 @@ func TestCancellationCustody(t *testing.T) {
 				case <-time.After(15 * time.Second):
 					t.Fatal("renewal did not commit")
 				}
-				subscriptionState(t, a, sub.ID, "canceled")
+				subscriptionState(t, a, sub.ID, "ended")
 			})
 		}
 	})
@@ -353,7 +353,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				}
 				status, raw := a.request(t, http.MethodPost, path+sub.ID.String()+"/cancel", token, body)
 				require.Equal(t, http.StatusOK, status, string(raw))
-				canceled := subscriptionState(t, a, sub.ID, "canceled")
+				canceled := subscriptionState(t, a, sub.ID, "ended")
 				rt := internalengine.Graph(a.engine).Runtime
 				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 				// A later billing pass cannot admit another collection while this
@@ -370,7 +370,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				}))
 				require.Equal(t, intents.StatusSucceeded, row.Status)
 				require.Empty(t, intents.EvidenceString(row, "cancel_revoked_access_at"))
-				current := subscriptionState(t, a, sub.ID, "canceled")
+				current := subscriptionState(t, a, sub.ID, "ended")
 				sameInstant(t, accepted.Renewal.PeriodStart, *current.CurrentPeriodStartsAt)
 				sameInstant(t, accepted.Renewal.PeriodEnd, *current.CurrentPeriodEndsAt)
 				end := accepted.Renewal.PeriodEnd
@@ -438,7 +438,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.NoError(t, err)
 				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 				require.Equal(t, http.StatusOK, status, string(raw))
-				canceled := subscriptionState(t, a, sub.ID, "canceled")
+				canceled := subscriptionState(t, a, sub.ID, "ended")
 				a.clock.Advance(time.Hour)
 				input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: priceID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
 				status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "replacement-membership"})
@@ -468,7 +468,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 					}))
 					require.Equal(t, intents.StatusSucceeded, row.Status)
 				}
-				current := subscriptionState(t, a, sub.ID, "canceled")
+				current := subscriptionState(t, a, sub.ID, "ended")
 				same(t, canceled.CurrentPeriodStartsAt, current.CurrentPeriodStartsAt)
 				same(t, canceled.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 				same(t, canceled.EndedAt, current.EndedAt)
@@ -507,7 +507,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			require.NoError(t, err)
 			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 			require.Equal(t, http.StatusOK, status, string(raw))
-			subscriptionState(t, a, sub.ID, "canceled")
+			subscriptionState(t, a, sub.ID, "ended")
 			// An open checkout of the same product holds nothing until its
 			// payment starts.
 			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(decUSD(10_000_000))}
@@ -523,7 +523,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				return err
 			}))
 			require.Equal(t, intents.StatusSucceeded, row.Status)
-			current := subscriptionState(t, a, sub.ID, "canceled")
+			current := subscriptionState(t, a, sub.ID, "ended")
 			sameInstant(t, accepted.Renewal.PeriodEnd, *current.CurrentPeriodEndsAt, "the late charge buys its period: an open checkout claims no slot")
 			paid, err := a.alpha.Invoices().Get(t.Context(), billing.InvoiceID(accepted.InvoiceID))
 			require.NoError(t, err)
@@ -571,7 +571,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 					if site.Point == failpoint.BeforeComplete && site.Operation == row.ID {
 						status, raw := a.request(t, http.MethodPost, "/v1/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Cut access immediately", "revoke_access": true})
 						require.Equal(t, http.StatusOK, status, string(raw))
-						canceled = subscriptionState(t, a, sub.ID, "canceled")
+						canceled = subscriptionState(t, a, sub.ID, "ended")
 						if !tc.periodEndFirst {
 							sameInstant(t, a.clock.Now().Truncate(time.Microsecond), *canceled.EndedAt)
 						}
@@ -593,7 +593,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.Equal(t, intents.StatusSucceeded, row.Status)
 				require.Equal(t, a.clock.Now().UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano), intents.EvidenceString(row, "cancel_revoked_access_at"))
 				require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
-				current := subscriptionState(t, a, sub.ID, "canceled")
+				current := subscriptionState(t, a, sub.ID, "ended")
 				same(t, canceled.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 				same(t, canceled.EndedAt, current.EndedAt)
 				same(t, canceled.CanceledAt, current.CanceledAt)
@@ -648,7 +648,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 					return err
 				}))
 				require.Equal(t, intents.StatusFailedTerminal, row.Status)
-				current := subscriptionState(t, a, sub.ID, "canceled")
+				current := subscriptionState(t, a, sub.ID, "ended")
 				same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 				require.Nil(t, current.Dunning)
 				invoice, err := a.alpha.Invoices().Get(t.Context(), billing.InvoiceID(accepted.InvoiceID))

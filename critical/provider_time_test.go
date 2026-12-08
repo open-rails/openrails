@@ -99,7 +99,9 @@ func importCCBillMember(t *testing.T, w *world, sub string, paid time.Time) (bil
 	book := billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
 		Subscriptions: []billing.DeclaredSubscription{{SourceID: "ccbill-member-" + sub, Customer: customer, Price: ccbillMemberPrice(t, w.alpha), Rail: "ccbill", RailSubscriptionID: sub}}}
 	landBook(t, w.alpha, book)
-	require.Equal(t, billing.SubscriptionUnverified, onlySubscription(t, w.alpha, customer).Status, "it awaits CCBill's read")
+	landed := onlySubscription(t, w.alpha, customer)
+	require.Equal(t, billing.SubscriptionActive, landed.Status, "it awaits CCBill's read")
+	require.Equal(t, billing.SyncStatusUnverified, landed.SyncStatus, "it awaits CCBill's read")
 	return customer, sub, paid
 }
 
@@ -293,7 +295,7 @@ func TestProviderTime(t *testing.T) {
 		require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
 		after, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, after.Status)
+		require.Equal(t, billing.SubscriptionEnded, after.Status)
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.PSPWebhooks, incidents.WebhookReplayRefused, ""))
 	})
 
@@ -699,7 +701,7 @@ func TestProviderTime(t *testing.T) {
 			require.Equal(t, "viewSubscriptionStatus", call.Form.Get("action"))
 		}
 		after := onlySubscription(t, w.alpha, customer)
-		require.Equal(t, billing.SubscriptionCanceled, after.Status)
+		require.Equal(t, billing.SubscriptionEnded, after.Status)
 		require.NotNil(t, after.CurrentPeriodEndsAt)
 		require.True(t, after.CurrentPeriodEndsAt.Equal(expires), "paid through %s", after.CurrentPeriodEndsAt)
 		require.True(t, entitledTo(t, w.alpha, customer, "ccbill:member"), "the time CCBill holds paid is kept")

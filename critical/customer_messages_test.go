@@ -632,7 +632,7 @@ func TestCustomerMessages(t *testing.T) {
 		p.core.SetDecline("4242", "stolen_card")
 		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		subscriptionState(t, a, sub.ID, "canceled")
+		subscriptionState(t, a, sub.ID, "ended")
 		liveMoney(t, a.world)
 		held.send(t, fleet)
 		confirmation := sentAbout(t, a, mail, "subscription_ended", "Your subscription to Alpha has ended")

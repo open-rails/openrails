@@ -69,7 +69,7 @@ func (h *StripeCancelAdapter) CheckRelevance(ctx context.Context, intent gen.Bil
 		}
 		return intents.Relevance{}, err
 	}
-	if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd {
+	if sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd {
 		return intents.SupersededBy(fmt.Sprintf("subscription no longer canceled (status=%s)", sub.Status)), nil
 	}
 	return awaitEarlierStripeWrite(ctx, h.DB, intent, h.Clock)

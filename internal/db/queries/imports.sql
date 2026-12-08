@@ -304,7 +304,7 @@ UPDATE billing.import_records r SET state = 'unresolved', reason = sqlc.arg(reas
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.object_id = sqlc.arg(object_id)::uuid AND r.kind = 'subscription'
   AND r.state IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved')
   AND EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.object_id
-      AND s.status <> 'canceled' AND s.deleted_at IS NULL)
+      AND s.status <> 'ended' AND s.deleted_at IS NULL)
 RETURNING r.import_id, r.psp_id;
 
 -- name: ListPSPImportUnlandedSubscriptions :many

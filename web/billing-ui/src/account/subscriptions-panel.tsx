@@ -175,7 +175,7 @@ export function SubscriptionsPanel({
               ? formatDate(s.current_period_starts_at, locale)
               : null
           const when = !live
-            ? s.status === "canceled"
+            ? s.status === "ended"
               ? t("subscriptions.noMorePayments")
               : endedAt && t("subscriptions.endedOn", { date: endedAt })
             : lastPaid
@@ -202,19 +202,19 @@ export function SubscriptionsPanel({
           const canCancel = LIVE_STATUSES.has(s.status) && !scheduled && !portal
           const canChangeCard =
             ((s.resumable && s.collection_policy === "engine") ||
-              ((s.status === "active" ||
-                s.status === "past_due" ||
-                s.status === "awaiting_method" ||
-                s.status === "unverified") &&
+              ((s.status === "active" || s.status === "past_due") &&
                 !scheduled)) &&
             !portal &&
             s.rail !== "solana" &&
             (s.collection_policy === "engine" ||
               s.collection_policy === "nmi_schedule")
           const status =
-            s.cancel_at_period_end || s.cancel_scheduled
+            s.status !== "ended" &&
+            (s.cancel_at_period_end || s.cancel_scheduled)
               ? "cancel_scheduled"
-              : s.status
+              : s.status === "past_due" && s.sub_status === "awaiting_method"
+                ? "awaiting_method"
+                : s.status
           const footer = renderSubscriptionFooter?.(s)
           return (
             <li
@@ -252,7 +252,7 @@ export function SubscriptionsPanel({
                     ) : null}
                   </p>
                 ) : null}
-                {s.status === "past_due" || s.status === "awaiting_method" ? (
+                {s.status === "past_due" ? (
                   <p className="text-sm text-destructive">
                     {t("subscriptions.pastDue")}
                   </p>

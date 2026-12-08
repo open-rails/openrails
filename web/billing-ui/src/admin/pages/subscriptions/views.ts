@@ -3,6 +3,8 @@ import type { SubscriptionFilters } from "#orba/lib/api/endpoints"
 // Views are named filters relative to today, kept in the URL as ?view=.
 export const subscriptionViews = {
   renewing_soon: { label: "Renewing soon", days: 7 },
+  ending: { label: "Ending", days: 0 },
+  awaiting_method: { label: "Awaiting payment method", days: 0 },
   recently_canceled: { label: "Recently canceled", days: -30 },
   at_risk: { label: "MRR at risk", days: 0 },
 } as const
@@ -24,6 +26,17 @@ export function viewFilters(
         cancel_at_period_end: "false",
         expires_before: utcDay(subscriptionViews.renewing_soon.days, now),
         sort: "current_period_ends_at",
+      }
+    case "ending":
+      return {
+        status: "active",
+        cancel_at_period_end: "true",
+        sort: "current_period_ends_at",
+      }
+    case "awaiting_method":
+      return {
+        status: "past_due",
+        sub_status: "awaiting_method",
       }
     case "recently_canceled":
       return {

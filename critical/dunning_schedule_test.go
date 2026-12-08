@@ -64,7 +64,7 @@ func TestDunningSchedule(t *testing.T) {
 		}
 		// The fifth failure spends the schedule.
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		ended := subscriptionState(t, a, sub.ID, "canceled")
+		ended := subscriptionState(t, a, sub.ID, "ended")
 		require.NotNil(t, ended.CanceledAt)
 		require.Nil(t, ended.Dunning)
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
@@ -104,7 +104,7 @@ func TestDunningSchedule(t *testing.T) {
 				a.clock.Advance(24 * time.Hour)
 			}
 		}
-		ended := subscriptionState(t, a, sub.ID, "canceled")
+		ended := subscriptionState(t, a, sub.ID, "ended")
 		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, ""))
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
@@ -175,7 +175,7 @@ func TestDunningSchedule(t *testing.T) {
 				a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
-				subscriptionState(t, a, sub.ID, "awaiting_method")
+				subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 				invoice := myRenewalInvoice(t, a, sub.ID)
 				for i := range tc.limit {
 					status, raw := payMyRenewal(t, a, invoice, card, fmt.Sprintf("corrected-address-%d", i))
@@ -190,7 +190,7 @@ func TestDunningSchedule(t *testing.T) {
 				require.Equal(t, http.StatusConflict, status, string(raw))
 				require.Contains(t, string(raw), `"code":"invoice_not_payable"`)
 				require.Equal(t, creates, paymentIntentCreates(p), "past the cap the card never reaches the provider")
-				subscriptionState(t, a, sub.ID, "awaiting_method")
+				subscriptionSubState(t, a, sub.ID, "past_due", "awaiting_method")
 				require.Len(t, p.effects(t), 1)
 				// Another card is admitted whatever the cap.
 				replacement := saveMethod(t, a, p, a.aliceToken, "5556")
@@ -329,7 +329,7 @@ func TestDunningSchedule(t *testing.T) {
 		// When retry 4 was due, the case ends: retry 4 is never attempted.
 		a.clock.Advance(2 * time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		ended := subscriptionState(t, a, sub.ID, "canceled")
+		ended := subscriptionState(t, a, sub.ID, "ended")
 		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 		require.Equal(t, charges, p.effects(t), "retry 4 never reached the provider")
 	})
@@ -363,7 +363,7 @@ func TestDunningSchedule(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status == billing.SubscriptionStatus("canceled")
+			return err == nil && current.Status == billing.SubscriptionEnded
 		}, 20*time.Second, 20*time.Millisecond)
 		require.Equal(t, 7, p.core.Attempts(""), "enrollment, the first charge and five retries reached Stripe")
 		require.Len(t, p.effects(t), 1, "and only the enrollment was paid")

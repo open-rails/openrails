@@ -575,7 +575,7 @@ func TestClientModes(t *testing.T) {
 		// An OpenRails-owned subscription its provider could not confirm, as an
 		// import lands one: unverified.
 		unconfirmed := m.subscribeTo(t, "deleted-extra", m.extra)
-		_, err := a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status = 'unverified', unverified_reason = 'unconfirmed' WHERE merchant_id = $1 AND id = $2",
+		_, err := a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET sync_status = 'unconfirmed' WHERE merchant_id = $1 AND id = $2",
 			a.alpha.MerchantID().UUID(), unconfirmed.UUID())
 		require.NoError(t, err)
 		{
@@ -585,7 +585,7 @@ func TestClientModes(t *testing.T) {
 		for _, id := range []billing.SubscriptionID{sub, unconfirmed} {
 			ended, err := a.alpha.Subscriptions().Get(ctx, id)
 			require.NoError(t, err)
-			require.Equal(t, billing.SubscriptionCanceled, ended.Status, "the account's subscriptions end with it, the unverified one too")
+			require.Equal(t, billing.SubscriptionEnded, ended.Status, "the account's subscriptions end with it, the unverified one too")
 		}
 		check, err := a.alpha.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "extra"}})
 		require.NoError(t, err)

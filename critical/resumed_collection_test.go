@@ -128,7 +128,7 @@ func TestResumedCollection(t *testing.T) {
 		n.a.clock.Advance(time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
-		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
+		ended := subscriptionState(t, n.a, n.sub.ID, "ended")
 		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 		require.Equal(t, 1, n.intents(t, "manual_rebill", ""), "a stolen card is never tried again")
 		require.Equal(t, 1, n.intents(t, "provider_cancel", ""))
@@ -160,7 +160,7 @@ func TestResumedCollection(t *testing.T) {
 		n.pause(t, 27, "202") // last paid over six months before collection resumes
 		fleet := startFleet(t, n.a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
+		ended := subscriptionState(t, n.a, n.sub.ID, "ended")
 		require.Empty(t, n.p.charges(), "a charge so long after the last is never made")
 		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 		require.Equal(t, "unpaid_past_resume_cutoff", cancelReason(t, n.a.world, n.a.alpha.MerchantID().UUID(), n.sub.ID.UUID()))
@@ -197,8 +197,8 @@ func TestResumedCollection(t *testing.T) {
 			}, 20*time.Second, 20*time.Millisecond, "day %d: alice %d, bob %d attempts", day, counts[0], counts[1])
 			settleOperations(t, fleet)
 		}
-		subscriptionState(t, n.a, bob.ID, "canceled")
-		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
+		subscriptionState(t, n.a, bob.ID, "ended")
+		ended := subscriptionState(t, n.a, n.sub.ID, "ended")
 		require.False(t, ended.EndedAt.Before(start.Add(41*24*time.Hour+2*time.Hour)), "alice's case ran its whole schedule from her first attempt")
 		require.Len(t, n.p.charges(), 6, "one attempt a day, never more")
 	})

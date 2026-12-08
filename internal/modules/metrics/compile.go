@@ -809,7 +809,7 @@ func compileSubsSnapshot(plan *Plan, merchantID uuid.UUID, spec familySpec, leav
 
 	where := []string{
 		"s.merchant_id = " + mArg,
-		"s.status = 'unverified'",
+		"s.sync_status <> 'verified'",
 		"s.deleted_at IS NULL",
 		"s.started_at <= " + lastArg + "::timestamptz",
 		"s.current_period_ends_at < " + lastArg + "::timestamptz",

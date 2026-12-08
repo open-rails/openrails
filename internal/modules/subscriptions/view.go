@@ -43,11 +43,15 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 	if err != nil {
 		return billing.Subscription{}, err
 	}
+	syncStatus := billing.RecordSyncStatus(sub.SyncStatus)
+	if syncStatus == "" {
+		syncStatus = billing.SyncStatusVerified
+	}
 	out := billing.Subscription{
 		CollectionPolicy: string(sub.CollectionPolicy), Dunning: dunning, DeletionScheduledAt: sub.DeletionScheduledAt,
 		ID: billing.SubscriptionID(sub.ID), CustomerID: billing.CustomerID(sub.CustomerID), ProductID: billing.ProductID(sub.ProductID), PriceID: priceID,
 		Quantity: CloneQuantity(sub.Quantity),
-		PSPID:    billing.PSPID(sub.PspID), Rail: billing.Rail(sub.Rail), RailSubscriptionID: normalize.OptionalString(sub.RailSubscriptionID), Status: billing.SubscriptionStatus(sub.Status),
+		PSPID:    billing.PSPID(sub.PspID), Rail: billing.Rail(sub.Rail), RailSubscriptionID: normalize.OptionalString(sub.RailSubscriptionID), Status: billing.SubscriptionStatus(sub.Status), SyncStatus: syncStatus,
 		CancelAtPeriodEnd: sub.CancelAtPeriodEnd,
 		StartedAt:         sub.StartedAt, EndedAt: sub.EndedAt, CurrentPeriodStartsAt: sub.CurrentPeriodStartsAt, CurrentPeriodEndsAt: sub.CurrentPeriodEndsAt,
 		CanceledAt: sub.CanceledAt, CreatedAt: sub.CreatedAt, UpdatedAt: sub.UpdatedAt,
@@ -64,13 +68,13 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 	if out.Terms, err = TermsOf(sub, terms); err != nil {
 		return out, err
 	}
+	if sub.SubStatus != nil {
+		v := billing.SubscriptionSubStatus(*sub.SubStatus)
+		out.SubStatus = &v
+	}
 	if sub.CancelType != nil {
 		v := billing.CancelType(*sub.CancelType)
 		out.CancelType = &v
-	}
-	if sub.UnverifiedReason != nil {
-		v := billing.UnverifiedReason(*sub.UnverifiedReason)
-		out.UnverifiedReason = &v
 	}
 	if len(sub.Items) > 0 {
 		out.Items = make([]billing.SubscriptionItem, 0, len(sub.Items))

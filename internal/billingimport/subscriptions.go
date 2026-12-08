@@ -222,7 +222,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 		case older && (!exists || f.d.End == nil):
 			// A newer declaration landed first; this one adds nothing.
 			l.res.Skipped = append(l.res.Skipped, f.d.SourceID)
-		case older && sub.Status == string(models.StatusCanceled):
+		case older && sub.Status == string(models.StatusEnded):
 			e := newEndRow(sub.ID, f.d.End)
 			e.Older = true
 			fills = append(fills, e)
@@ -237,7 +237,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			fresh = append(fresh, row)
 			freshFacts[row.ID] = f
 		case f.d.End == nil:
-			if sub.Status == string(models.StatusUnverified) && sub.ProviderReadAt == nil {
+			if sub.SyncStatus != string(models.SyncStatusVerified) && sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil {
 				unread = append(unread, member{sub.ID, sub.CustomerID, sub.ProductID, nil})
 			}
 			queuePrice(sub, f.price)
@@ -248,7 +248,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			}
 			queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
 			keptHeld = append(keptHeld, heldSub{f: f, sub: sub})
-		case sub.Status == string(models.StatusUnverified) && sub.ProviderReadAt == nil:
+		case sub.SyncStatus != string(models.SyncStatusVerified) && sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil:
 			ends = append(ends, newEndRow(sub.ID, f.d.End))
 			endFacts[sub.ID] = f
 			queuePrice(sub, f.price)
@@ -256,7 +256,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 				starts = append(starts, startRow{ID: sub.ID, StartedAt: f.d.StartedAt.UTC()})
 			}
 			queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
-		case sub.Status == string(models.StatusCanceled):
+		case sub.Status == string(models.StatusEnded):
 			fills = append(fills, newEndRow(sub.ID, f.d.End))
 			endFacts[sub.ID] = f
 			queuePrice(sub, f.price)
@@ -562,7 +562,7 @@ func invalidHistory(history []billing.DeclaredAccessWindow, asOf, now time.Time)
 // started_at, or missing price_id) so complete past-ended legacy rows stay off
 // the read queue and settle in bulk via openrails.psp_history.
 func needsImportRead(status string, endedAt, startedAt *time.Time, priceID *uuid.UUID, now time.Time) bool {
-	if status != string(models.StatusCanceled) {
+	if status != string(models.StatusEnded) {
 		return true
 	}
 	return endedAt == nil || endedAt.After(now) || startedAt == nil || priceID == nil
@@ -644,6 +644,8 @@ type landRow struct {
 	AccessDurationHoursSnapshot   *int32     `json:"access_duration_hours_snapshot"`
 	ProviderAccessDefaultSnapshot bool       `json:"provider_access_default_snapshot"`
 	Status                        string     `json:"status"`
+	SubStatus                     *string    `json:"sub_status"`
+	SyncStatus                    string     `json:"sync_status"`
 	StartedAt                     *time.Time `json:"started_at"`
 	EndedAt                       *time.Time `json:"ended_at"`
 	Rail                          string     `json:"rail"`
@@ -681,7 +683,8 @@ type historyRow struct {
 
 func newLandRow(ord int, f subFact) landRow {
 	rail := strings.ToLower(string(f.d.Rail))
-	r := landRow{Ord: ord, ID: uuidutil.NewV7(), CustomerID: f.d.Customer.UUID(), ProductID: f.product, Status: string(models.StatusUnverified),
+	r := landRow{Ord: ord, ID: uuidutil.NewV7(), CustomerID: f.d.Customer.UUID(), ProductID: f.product,
+		Status: string(models.StatusActive), SyncStatus: string(models.SyncStatusUnverified),
 		Rail: rail, RailSubscriptionID: nilIfEmpty(f.d.RailSubscriptionID), PspID: f.psp, CollectionPolicy: string(models.ProviderCollectionPolicy(rail)),
 		CardSubscription: models.CardSubscription(models.Rail(rail), models.ProviderCollectionPolicy(rail))}
 	if f.price != nil {
@@ -696,7 +699,8 @@ func newLandRow(ord int, f subFact) landRow {
 	}
 	if e := f.d.End; e != nil {
 		end := newEndRow(r.ID, e)
-		r.Status, r.EndedAt, r.CanceledAt, r.CancelType = string(models.StatusCanceled), end.EndedAt, end.CanceledAt, &end.CancelType
+		ss := string(models.EndedSubStatusForCancelType(models.CancelType(end.CancelType)))
+		r.Status, r.SubStatus, r.SyncStatus, r.EndedAt, r.CanceledAt, r.CancelType = string(models.StatusEnded), &ss, string(models.SyncStatusVerified), end.EndedAt, end.CanceledAt, &end.CancelType
 	}
 	return r
 }
@@ -772,7 +776,7 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 			})
 		}
 		accessStart := l.accessStart()
-		if r.Status == string(models.StatusCanceled) {
+		if r.Status == string(models.StatusEnded) {
 			if f.d.End.At.After(accessStart) {
 				kept = append(kept, member{r.ID, r.CustomerID, r.ProductID, &f.d.End.At})
 			}

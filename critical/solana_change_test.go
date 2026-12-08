@@ -104,7 +104,7 @@ func (s *solanaWorld) changedTo(t *testing.T, from *billing.Subscription, price 
 	}, 20*time.Second, 20*time.Millisecond, "the landed change is recorded from the chain")
 	old, err := s.alpha.Subscriptions().Get(t.Context(), from.ID)
 	require.NoError(t, err)
-	require.Equal(t, billing.SubscriptionCanceled, old.Status)
+	require.Equal(t, billing.SubscriptionEnded, old.Status)
 	require.NotEqual(t, from.ID, active.ID)
 	require.Equal(t, billing.RailSolana, active.Rail)
 	return active

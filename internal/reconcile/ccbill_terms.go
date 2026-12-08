@@ -309,5 +309,5 @@ func InLastPaidPeriod(ctx context.Context, d *db.DB, sub *models.Subscription, a
 
 // EndedUnknown reports whether sub is canceled with an unknown cancel type.
 func EndedUnknown(sub *models.Subscription) bool {
-	return sub.Status == models.StatusCanceled && sub.CancelType != nil && *sub.CancelType == models.CancelTypeUnknown
+	return sub.Status == models.StatusEnded && sub.CancelType != nil && *sub.CancelType == models.CancelTypeUnknown
 }

@@ -17,8 +17,8 @@ WITH spent AS (
  UNION ALL
  SELECT 1, occurred_at, false FROM billing.subscription_changes
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind='status' AND origin='user' AND occurred_at>=sqlc.arg(day_since)::timestamptz
-   AND ((to_status='canceled' AND from_status IS DISTINCT FROM 'canceled' AND decision IS DISTINCT FROM 'period_ended')
-        OR (to_status<>'canceled' AND cancel_type IS NOT NULL AND decision='cancel'))
+   AND ((to_status='ended' AND from_status IS DISTINCT FROM 'ended' AND decision IS DISTINCT FROM 'period_ended')
+        OR (to_status<>'ended' AND cancel_type IS NOT NULL AND decision='cancel'))
  UNION ALL
  SELECT 1, admitted_at, false FROM billing.actions
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND admitted_at>=sqlc.arg(day_since)::timestamptz
@@ -45,8 +45,8 @@ WITH spent AS (
  UNION ALL
  SELECT 1, occurred_at, false FROM billing.subscription_changes
  WHERE kind='status' AND origin='user' AND occurred_at>=sqlc.arg(day_since)::timestamptz
-   AND ((to_status='canceled' AND from_status IS DISTINCT FROM 'canceled' AND decision IS DISTINCT FROM 'period_ended')
-        OR (to_status<>'canceled' AND cancel_type IS NOT NULL AND decision='cancel'))
+   AND ((to_status='ended' AND from_status IS DISTINCT FROM 'ended' AND decision IS DISTINCT FROM 'period_ended')
+        OR (to_status<>'ended' AND cancel_type IS NOT NULL AND decision='cancel'))
  UNION ALL
  SELECT 1, admitted_at, false FROM billing.actions
  WHERE admitted_at>=sqlc.arg(day_since)::timestamptz

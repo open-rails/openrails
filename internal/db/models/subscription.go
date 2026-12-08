@@ -10,26 +10,55 @@ import (
 type SubscriptionStatus string
 
 const (
-	// Status answers "will we attempt to rebill?": past_due keeps retrying;
-	// canceled never rebills again.
-
-	StatusPending  SubscriptionStatus = "pending"  // Subscription created, waiting for initial payment confirmation
-	StatusActive   SubscriptionStatus = "active"   // Normal good-standing, successful payments, rebill scheduled
-	StatusPastDue  SubscriptionStatus = "past_due" // Payment failed but we're still attempting rebills (will retry)
-	StatusCanceled SubscriptionStatus = "canceled" // Will never rebill again (user canceled, max retries, admin canceled, expired)
-	// StatusAwaitingMethod: a renewal was declined because the card needs the
-	// customer's attention. Charging stops, access is kept, and a replacement
-	// method resumes dunning.
-	StatusAwaitingMethod SubscriptionStatus = "awaiting_method"
-	// StatusUnverified: OpenRails cannot tell whether the period was paid. It
-	// is resolved at once from the provider; access is kept meanwhile.
-	StatusUnverified SubscriptionStatus = "unverified"
+	// Status answers the top-level lifecycle phase: active (live paid term),
+	// past_due (renewal unpaid, in recovery), or ended (terminal, never rebills).
+	StatusActive  SubscriptionStatus = "active"
+	StatusPastDue SubscriptionStatus = "past_due"
+	StatusEnded   SubscriptionStatus = "ended"
 )
 
-// Live reports whether the subscription still bills or may bill: every state
-// but pending and canceled.
+// Live reports whether the subscription still bills or may bill.
 func (s SubscriptionStatus) Live() bool {
-	return s == StatusActive || s == StatusPastDue || s == StatusAwaitingMethod || s == StatusUnverified
+	return s == StatusActive || s == StatusPastDue
+}
+
+// SubscriptionSubStatus holds granular detail within Status (nil on active).
+type SubscriptionSubStatus string
+
+const (
+	SubStatusRetrying         SubscriptionSubStatus = "retrying"
+	SubStatusAwaitingMethod   SubscriptionSubStatus = "awaiting_method"
+	SubStatusResumedBacklog   SubscriptionSubStatus = "resumed_backlog"
+	SubStatusIssuerDeferred   SubscriptionSubStatus = "issuer_deferred"
+	SubStatusUserCancel       SubscriptionSubStatus = "user_cancel"
+	SubStatusMerchantCancel   SubscriptionSubStatus = "merchant_cancel"
+	SubStatusDunningExhausted SubscriptionSubStatus = "dunning_exhausted"
+	SubStatusUnpaidCutoff     SubscriptionSubStatus = "unpaid_cutoff"
+	SubStatusProviderEnded    SubscriptionSubStatus = "provider_ended"
+	SubStatusChargeback       SubscriptionSubStatus = "chargeback"
+	SubStatusRefund           SubscriptionSubStatus = "refund"
+	SubStatusUpgrade          SubscriptionSubStatus = "upgrade"
+	SubStatusLegacyUnknown    SubscriptionSubStatus = "legacy_unknown"
+)
+
+// EndedSubStatusForCancelType maps a CancelType onto its canonical ended sub_status.
+func EndedSubStatusForCancelType(ct CancelType) SubscriptionSubStatus {
+	switch ct {
+	case CancelTypeUser:
+		return SubStatusUserCancel
+	case CancelTypeMerchant:
+		return SubStatusMerchantCancel
+	case CancelTypeExpired:
+		return SubStatusDunningExhausted
+	case CancelTypeChargeback:
+		return SubStatusChargeback
+	case CancelTypeUpgrade:
+		return SubStatusUpgrade
+	case CancelTypeProvider:
+		return SubStatusProviderEnded
+	default:
+		return SubStatusLegacyUnknown
+	}
 }
 
 // CancelType represents who/what caused the cancellation
@@ -51,7 +80,7 @@ const (
 // its provider confirmed, a start that never paid, or one OpenRails ended at
 // its provider.
 func (s *Subscription) CancelFinal() bool {
-	if s == nil || (s.Status != StatusCanceled && !s.CancelAtPeriodEnd) {
+	if s == nil || (s.Status != StatusEnded && !s.CancelAtPeriodEnd) {
 		return false
 	}
 	if s.ProviderEndedAt != nil {
@@ -130,8 +159,10 @@ type Subscription struct {
 	AccessDurationHoursSnapshot   *int `json:"access_duration_hours_snapshot"`
 	ProviderAccessDefaultSnapshot bool `json:"provider_access_default_snapshot"`
 
-	Status            SubscriptionStatus `json:"status"`
-	CancelAtPeriodEnd bool               `json:"cancel_at_period_end"`
+	Status            SubscriptionStatus     `json:"status"`
+	SubStatus         *SubscriptionSubStatus `json:"sub_status"`
+	SyncStatus        SyncStatus             `json:"sync_status"`
+	CancelAtPeriodEnd bool                   `json:"cancel_at_period_end"`
 	// StartedAt is when it began: as its provider states it, else the
 	// earliest evidence OpenRails holds. nil only until a read of its
 	// provider settles it (an import awaiting its first read).
@@ -159,9 +190,6 @@ type Subscription struct {
 	// Cancellation information
 	CancelType *CancelType `json:"cancel_type"` // Who/what caused cancellation
 	CanceledAt *time.Time  `json:"canceled_at"`
-	// UnverifiedReason is why an unverified row is (awaiting_provider or
-	// unconfirmed), kept by the database; nil otherwise.
-	UnverifiedReason *string `json:"unverified_reason"`
 
 	// DeletionScheduledAt is set when an NMI-backed cancellation defers the
 	// rail-side delete until shortly before the paid period ends. While set,
@@ -236,9 +264,21 @@ func (s *Subscription) ActivateWithPrice(price *Price) error {
 	s.ProductID = price.ProductID // Update product when price changes (upgrade/downgrade)
 	s.AccessDurationHoursSnapshot, s.ProviderAccessDefaultSnapshot = price.AccessDurationHours, price.ProviderAccessDefault
 	s.Status = StatusActive
+	s.SubStatus = nil
+	s.SyncStatus = SyncStatusVerified
 	s.decision = "paid_upgrade"
 
 	return nil
+}
+
+// IsAwaitingMethod reports whether the subscription is past_due awaiting a new payment method.
+func (s *Subscription) IsAwaitingMethod() bool {
+	return s != nil && s.Status == StatusPastDue && s.SubStatus != nil && *s.SubStatus == SubStatusAwaitingMethod
+}
+
+// IsUnverified reports whether the subscription is not yet verified against its provider.
+func (s *Subscription) IsUnverified() bool {
+	return s != nil && s.SyncStatus != "" && s.SyncStatus != SyncStatusVerified
 }
 
 // Validate checks activation preconditions. amountCents is integer minor
@@ -262,6 +302,8 @@ func (s *Subscription) Validate(amountCents int64, now time.Time) error {
 // it was, so it never makes a staff cancel decided on it stale.
 type Lifecycle struct {
 	status                 SubscriptionStatus
+	subStatus              SubscriptionSubStatus
+	syncStatus             SyncStatus
 	cancelAtPeriodEnd      bool
 	periodStart, periodEnd time.Time
 	cancelType             CancelType
@@ -270,7 +312,14 @@ type Lifecycle struct {
 
 // Lifecycle is s's lifecycle state.
 func (s *Subscription) Lifecycle() Lifecycle {
-	f := Lifecycle{status: s.Status, cancelAtPeriodEnd: s.CancelAtPeriodEnd}
+	syncStatus := s.SyncStatus
+	if syncStatus == "" {
+		syncStatus = SyncStatusVerified
+	}
+	f := Lifecycle{status: s.Status, syncStatus: syncStatus, cancelAtPeriodEnd: s.CancelAtPeriodEnd}
+	if s.SubStatus != nil {
+		f.subStatus = *s.SubStatus
+	}
 	if s.CurrentPeriodStartsAt != nil {
 		f.periodStart = s.CurrentPeriodStartsAt.UTC()
 	}
@@ -305,6 +354,12 @@ func (s *Subscription) StoppedBilling() bool {
 
 // LoadedStatus is the status as persisted when the lifecycle was remembered.
 func (s *Subscription) LoadedStatus() SubscriptionStatus { return s.loaded.status }
+
+// LoadedSubStatus is the sub_status as persisted when the lifecycle was remembered.
+func (s *Subscription) LoadedSubStatus() SubscriptionSubStatus { return s.loaded.subStatus }
+
+// LoadedSyncStatus is the sync_status as persisted when the lifecycle was remembered.
+func (s *Subscription) LoadedSyncStatus() SyncStatus { return s.loaded.syncStatus }
 
 // LoadedCancelAtPeriodEnd is whether cancel_at_period_end was set when the
 // lifecycle was remembered.
