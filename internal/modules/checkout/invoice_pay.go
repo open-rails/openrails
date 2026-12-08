@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -1034,6 +1035,9 @@ func (s *Collector) afterCardCharge(ctx context.Context, target payable, attempt
 	status := billing.PaymentIntentProcessing
 	if intents.EvidenceString(intent, "stripe_payment_intent_id") != "" && authenticationRequired(intent) {
 		status = billing.PaymentIntentRequiresAction
+	}
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforePending, Kind: intent.IntentType, Operation: intent.ID}); err != nil {
+		return InvoiceCharge{}, err
 	}
 	if target.session == nil {
 		return InvoiceCharge{}, s.deps.invoices.Pending(ctx, target.id, attemptID, status)

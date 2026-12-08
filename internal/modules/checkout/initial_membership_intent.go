@@ -382,6 +382,9 @@ func (h *InitialMembershipIntentHandler) Resolve(ctx context.Context, in gen.Bil
 			return intents.Outcome{}, errors.New("invalid enrollment progress")
 		}
 		if progress["initial_submitted"] == true {
+			if current.Rail == "stripe" {
+				return h.resolveStripeInitialNotExecuted(ctx, current)
+			}
 			return intents.Outcome{}, intents.RejectResolution("submitted NMI enrollment has no positive nonexecution proof contract")
 		}
 		return h.complete(ctx, current, intents.TerminalWithEvidence("enrollment was never submitted", map[string]any{"not_executed": true})), nil
@@ -755,7 +758,21 @@ func nmiIntentClientName(psp, rail string) string {
 // answered, not duplicated) and completes the request-level idempotency
 // record so client replays get the cached response.
 
+type initialMembershipFence func(context.Context, *intents.Store) (intents.InitialMembershipNonexecutionProof, bool, error)
+
 func (h *InitialMembershipIntentHandler) fenceInitialMembership(ctx context.Context, in gen.BillingAction, p InitialMembershipPayload) (intents.InitialMembershipNonexecutionProof, bool, error) {
+	return h.fenceInitialMembershipWith(ctx, in, p, func(ctx context.Context, s *intents.Store) (intents.InitialMembershipNonexecutionProof, bool, error) {
+		return s.BeginInitialMembershipPayment(ctx, in, h.Collector.now())
+	})
+}
+
+func (h *InitialMembershipIntentHandler) fenceInitialMembershipResend(ctx context.Context, in gen.BillingAction, p InitialMembershipPayload, attempt int) (intents.InitialMembershipNonexecutionProof, bool, error) {
+	return h.fenceInitialMembershipWith(ctx, in, p, func(ctx context.Context, s *intents.Store) (intents.InitialMembershipNonexecutionProof, bool, error) {
+		return s.BeginLostInitialMembershipResend(ctx, in, attempt, h.Collector.now())
+	})
+}
+
+func (h *InitialMembershipIntentHandler) fenceInitialMembershipWith(ctx context.Context, in gen.BillingAction, p InitialMembershipPayload, fence initialMembershipFence) (intents.InitialMembershipNonexecutionProof, bool, error) {
 	var proof intents.InitialMembershipNonexecutionProof
 	submitted := false
 	err := h.database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -789,7 +806,7 @@ func (h *InitialMembershipIntentHandler) fenceInitialMembership(ctx context.Cont
 		if err := payments.RecheckCustodianBinding(ctx, reg, d.Gen(ctx), payments.CustodyOf(d), method, p.Instrument.PSPID, deploymentURL, p.CustodianBinding); err != nil {
 			return err
 		}
-		proof, submitted, err = intents.NewStore(d).BeginInitialMembershipPayment(ctx, in)
+		proof, submitted, err = fence(ctx, intents.NewStore(d))
 		return err
 	})
 	return proof, submitted, err

@@ -86,7 +86,20 @@ UPDATE billing.checkout_sessions
 SET payment_status = sqlc.arg(payment_status)::text, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status = 'open' AND collection_id = sqlc.arg(operation_id)::uuid
-  AND sqlc.arg(payment_status)::text IN ('requires_action', 'processing');
+  AND payment_status IN ('requires_action', 'processing')
+  AND sqlc.arg(payment_status)::text IN ('requires_action', 'processing')
+  AND EXISTS (
+      SELECT 1 FROM billing.payment_collections c
+      WHERE c.merchant_id = billing.checkout_sessions.merchant_id
+        AND c.id = billing.checkout_sessions.collection_id
+        AND c.status IN ('requires_action', 'processing')
+        AND (c.action_id IS NULL OR EXISTS (
+            SELECT 1 FROM billing.actions a
+            WHERE a.merchant_id = c.merchant_id
+              AND a.id = c.action_id
+              AND a.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+        ))
+  );
 
 -- name: SetCheckoutPaymentFailed :execrows
 UPDATE billing.checkout_sessions

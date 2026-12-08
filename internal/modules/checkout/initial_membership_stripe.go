@@ -3,13 +3,16 @@ package checkout
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
@@ -56,6 +59,34 @@ func (h *InitialMembershipIntentHandler) executeStripeInitial(ctx context.Contex
 	if !first {
 		return h.executeStripeInitialDecline(ctx, in)
 	}
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.AfterFence, Kind: in.IntentType, Operation: in.ID}); err != nil {
+		return intents.Ambiguous(err.Error())
+	}
+	return h.dispatchStripeInitial(ctx, in, engine, target, params, proof)
+}
+
+// dispatchStripeInitial creates the PaymentIntent under the operation's
+// engine:<op> idempotency key. Only the writer of a fresh submission or resend
+// fence calls it, with a claim-bound nonexecution proof.
+func (h *InitialMembershipIntentHandler) dispatchStripeInitial(ctx context.Context, in gen.BillingAction, engine rails.CardEngineAdapter, target rails.PSPTarget, params rails.EnginePaymentParams, proof intents.InitialMembershipNonexecutionProof) intents.Outcome {
+	store := intents.NewStore(h.database())
+	current, err := store.Get(ctx, in.ID)
+	if err != nil {
+		return intents.Ambiguous("read Stripe initial submission fence: " + err.Error())
+	}
+	history, err := intents.LoadSubmissionHistory(current)
+	if err != nil {
+		return intents.Ambiguous(err.Error())
+	}
+	if err := store.RequireClaim(ctx, in.ID); err != nil {
+		return intents.Ambiguous("nothing sent: " + err.Error())
+	}
+	if !history.StripeReplaySafe(h.Collector.now()) {
+		return intents.Ambiguous("Stripe idempotency retention window elapsed; provider receipt or operator resolution required")
+	}
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeProvider, Kind: in.IntentType, Operation: in.ID}); err != nil {
+		return intents.Ambiguous(err.Error())
+	}
 	result, err := engine.CreateEnginePayment(ctx, target, params)
 	if errors.Is(err, charge.ErrNotDispatched) {
 		return h.completeInitialNonexecution(ctx, in, proof)
@@ -66,7 +97,7 @@ func (h *InitialMembershipIntentHandler) executeStripeInitial(ctx context.Contex
 	if result.PaymentIntentID == "" {
 		return intents.Ambiguous("Stripe initial payment has no retained identity")
 	}
-	if err := intents.NewStore(h.database()).RecordProgress(ctx, in.ID, map[string]any{"stripe_payment_intent_id": result.PaymentIntentID}); err != nil {
+	if err := store.RecordProgress(ctx, in.ID, map[string]any{"stripe_payment_intent_id": result.PaymentIntentID}); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	return h.executeStripeInitialDecline(ctx, in)
@@ -81,12 +112,16 @@ func (h *InitialMembershipIntentHandler) verifyStripeInitial(ctx context.Context
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	result, found, err := engine.ReadEnginePayment(ctx, target, params, intents.EvidenceString(in, "stripe_payment_intent_id"))
+	reference := intents.EvidenceString(in, "stripe_payment_intent_id")
+	result, found, err := engine.ReadEnginePayment(ctx, target, params, reference)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	if !found {
-		return intents.Ambiguous("Stripe initial payment is unresolved; no automatic resend")
+		if reference != "" {
+			return intents.Ambiguous("known Stripe payment is no longer readable; no replacement payment may be created")
+		}
+		return h.lostStripeInitial(ctx, in)
 	}
 	if err := intents.NewStore(h.database()).RecordProgress(ctx, in.ID, map[string]any{"stripe_payment_intent_id": result.PaymentIntentID}); err != nil {
 		return intents.Ambiguous(err.Error())
@@ -145,8 +180,14 @@ func (h *InitialMembershipIntentHandler) executeStripeInitialDecline(ctx context
 	}
 	reference := intents.EvidenceString(current, "stripe_payment_intent_id")
 	result, found, err := engine.ReadEnginePayment(ctx, target, params, reference)
-	if err != nil || !found {
-		return intents.Ambiguous("submitted Stripe payment requires exact readback; no resend")
+	if err != nil {
+		return h.Verify(ctx, current)
+	}
+	if !found {
+		if reference != "" {
+			return h.Verify(ctx, current)
+		}
+		return h.resendLostStripeInitial(ctx, current, engine, target, params)
 	}
 	if result.State == rails.EnginePaymentDeclined && result.FailureCode != "canceled" {
 		// Cancellation erases the decline and its advice at Stripe; retain
@@ -176,6 +217,75 @@ func (h *InitialMembershipIntentHandler) executeStripeInitialDecline(ctx context
 		}
 	}
 	return h.Verify(ctx, current)
+}
+
+func (h *InitialMembershipIntentHandler) lostStripeInitial(ctx context.Context, in gen.BillingAction) intents.Outcome {
+	history, err := intents.LoadSubmissionHistory(in)
+	if err != nil {
+		return intents.Ambiguous("Stripe initial payment has no submission timestamp: " + err.Error())
+	}
+	now := h.Collector.now()
+	if !history.Settled(now) {
+		return intents.Ambiguous("Stripe has no PaymentIntent yet; waiting for visibility")
+	}
+	if history.Resends >= intents.MaxLostSubmissionResends {
+		return intents.Ambiguous(fmt.Sprintf("Stripe has no PaymentIntent after %d resends", history.Resends))
+	}
+	if !history.StripeReplaySafe(now) {
+		return intents.Ambiguous("Stripe idempotency retention window elapsed; provider receipt or operator resolution required")
+	}
+	next := history.Resends + 1
+	if history.Armed < next {
+		if err := intents.NewStore(h.database()).ArmLostSubmissionResend(ctx, in, next); err != nil {
+			return intents.Ambiguous("arm Stripe initial resend: " + err.Error())
+		}
+	}
+	return intents.Retryable("Stripe has no PaymentIntent for the submitted payment; resending with the same idempotency key")
+}
+
+// resendLostStripeInitial sends an armed resend under the original engine:<op>
+// key inside Stripe's retention window after a clean empty readback.
+func (h *InitialMembershipIntentHandler) resendLostStripeInitial(ctx context.Context, in gen.BillingAction, engine rails.CardEngineAdapter, target rails.PSPTarget, params rails.EnginePaymentParams) intents.Outcome {
+	attempt := armedResend(in)
+	if attempt == 0 {
+		return h.Verify(ctx, in)
+	}
+	history, err := intents.LoadSubmissionHistory(in)
+	if err != nil || !history.StripeReplaySafe(h.Collector.now()) {
+		return h.Verify(ctx, in)
+	}
+	p, err := decodeInitialMembershipPayload(in)
+	if err != nil {
+		return intents.Ambiguous(err.Error())
+	}
+	proof, first, err := h.fenceInitialMembershipResend(ctx, in, p, attempt)
+	if err != nil {
+		if errors.Is(err, payments.ErrInstrumentChanged) {
+			proof, first, ferr := intents.NewStore(h.database()).BeginLostInitialMembershipResend(ctx, in, attempt, h.Collector.now())
+			if ferr != nil || !first {
+				return h.Verify(ctx, in)
+			}
+			return h.completeInitialNonexecution(ctx, in, proof)
+		}
+		return intents.Ambiguous("fence Stripe initial resend: " + err.Error())
+	}
+	if !first {
+		return h.Verify(ctx, in)
+	}
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.AfterFence, Kind: in.IntentType, Operation: in.ID}); err != nil {
+		return intents.Ambiguous(err.Error())
+	}
+	return h.dispatchStripeInitial(ctx, in, engine, target, params, proof)
+}
+
+func (h *InitialMembershipIntentHandler) resolveStripeInitialNotExecuted(ctx context.Context, current gen.BillingAction) (intents.Outcome, error) {
+	if _, _, err := h.stripeEngine(current); err != nil {
+		return intents.Outcome{}, err
+	}
+	if err := intents.NewStore(h.database()).RetainInitialStripeUnconfirmed(ctx, current, h.railRegistry(), h.Collector.now()); err != nil {
+		return intents.Outcome{}, err
+	}
+	return h.Verify(ctx, current), nil
 }
 
 func (h *InitialMembershipIntentHandler) authenticationAbandoned(p InitialMembershipPayload) bool {

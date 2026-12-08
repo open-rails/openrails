@@ -2,13 +2,18 @@ package checkout
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -39,7 +44,9 @@ func (h *CardSaleIntentHandler) stripeEngine(in gen.BillingAction) (rails.CardEn
 	}, nil
 }
 
-// submitStripeSale runs only for the unique submission-fence winner.
+// submitStripeSale runs only for the unique submission-fence or resend-fence
+// winner, using the operation's engine:<op> idempotency key inside Stripe's
+// 24h retention window.
 func (h *CardSaleIntentHandler) submitStripeSale(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	engine, target, err := h.stripeEngine(in)
 	if err != nil {
@@ -49,10 +56,28 @@ func (h *CardSaleIntentHandler) submitStripeSale(ctx context.Context, in gen.Bil
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
+	store := intents.NewStore(h.database())
+	current, err := store.Get(ctx, in.ID)
+	if err != nil {
+		return intents.Ambiguous("read Stripe sale submission fence: " + err.Error())
+	}
+	history, err := intents.LoadSubmissionHistory(current)
+	if err != nil {
+		return intents.Ambiguous(err.Error())
+	}
+	if err := store.RequireClaim(ctx, in.ID); err != nil {
+		return intents.Ambiguous("nothing sent: " + err.Error())
+	}
+	if !history.StripeReplaySafe(h.Collector.now()) {
+		return h.unresolvedStripeSale(ctx, current, "Stripe idempotency retention window elapsed; provider receipt or operator resolution required")
+	}
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeProvider, Kind: in.IntentType, Operation: in.ID}); err != nil {
+		return intents.Ambiguous(err.Error())
+	}
 	result, err := engine.CreateEnginePayment(ctx, target, params)
 	if errors.Is(err, charge.ErrNotDispatched) {
 		evidence := map[string]any{"request_refused": true}
-		if err := intents.NewStore(h.database()).RecordProgress(ctx, in.ID, evidence); err != nil {
+		if err := store.RecordProgress(ctx, in.ID, evidence); err != nil {
 			return intents.Ambiguous("cannot retain sale refusal: " + err.Error())
 		}
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence("provider refused the sale request", evidence))
@@ -60,14 +85,15 @@ func (h *CardSaleIntentHandler) submitStripeSale(ctx context.Context, in gen.Bil
 	if err != nil || result.PaymentIntentID == "" {
 		return intents.Ambiguous("Stripe sale outcome requires provider readback")
 	}
-	if err := intents.NewStore(h.database()).RecordProgress(ctx, in.ID, map[string]any{stripeSaleIntentKey: result.PaymentIntentID}); err != nil {
+	if err := store.RecordProgress(ctx, in.ID, map[string]any{stripeSaleIntentKey: result.PaymentIntentID}); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	return h.recoverStripeSale(ctx, in)
 }
 
-// recoverStripeSale is the Execute-lease path after submission: it may cancel
-// the SAME declined PaymentIntent (gated) before settling the refusal.
+// recoverStripeSale is the Execute-lease path after submission: it may resend
+// an armed lost submission under the same engine:<op> key inside retention, or
+// cancel a declined/abandoned PaymentIntent (gated) before settling.
 func (h *CardSaleIntentHandler) recoverStripeSale(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	current, err := intents.NewStore(h.database()).Get(ctx, in.ID)
 	if err != nil {
@@ -87,9 +113,16 @@ func (h *CardSaleIntentHandler) recoverStripeSale(ctx context.Context, in gen.Bi
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	result, found, err := engine.ReadEnginePayment(ctx, target, params, intents.EvidenceString(current, stripeSaleIntentKey))
-	if err != nil || !found {
-		return intents.Ambiguous("submitted Stripe sale requires exact readback; no resend")
+	reference := intents.EvidenceString(current, stripeSaleIntentKey)
+	result, found, err := engine.ReadEnginePayment(ctx, target, params, reference)
+	if err != nil {
+		return h.verifyStripeSale(ctx, current)
+	}
+	if !found {
+		if reference != "" {
+			return h.verifyStripeSale(ctx, current)
+		}
+		return h.resendLostStripeSale(ctx, current)
 	}
 	if result.State == rails.EnginePaymentAuthenticationRequired && h.authenticationAbandoned(current) {
 		if err := intents.NewStore(h.database()).RecordProgress(ctx, current.ID, map[string]any{"decline_code": "authentication_required"}); err != nil {
@@ -117,6 +150,44 @@ func (h *CardSaleIntentHandler) recoverStripeSale(ctx context.Context, in gen.Bi
 	return h.verifyStripeSale(ctx, current)
 }
 
+// resendLostStripeSale sends an armed resend under the original engine:<op> key
+// inside Stripe's retention window after a clean empty readback.
+func (h *CardSaleIntentHandler) resendLostStripeSale(ctx context.Context, in gen.BillingAction) intents.Outcome {
+	attempt := armedResend(in)
+	if attempt == 0 {
+		return h.verifyStripeSale(ctx, in)
+	}
+	history, err := intents.LoadSubmissionHistory(in)
+	if err != nil || !history.StripeReplaySafe(h.Collector.now()) {
+		return h.verifyStripeSale(ctx, in)
+	}
+	if intents.EvidenceString(in, invoiceClosedKey) == "true" {
+		return h.verifyStripeSale(ctx, in)
+	}
+	p, err := payments.DecodeNMISalePayload(in)
+	if err != nil {
+		return intents.Ambiguous(err.Error())
+	}
+	if err := h.recheckSaleInstrument(ctx, in, p); err != nil {
+		evidence := map[string]any{"request_refused": true}
+		if rerr := intents.NewStore(h.database()).RecordProgress(ctx, in.ID, evidence); rerr != nil {
+			return intents.Ambiguous("cannot retain sale refusal: " + rerr.Error())
+		}
+		return h.complete(ctx, in, nil, intents.TerminalWithEvidence("instrument changed before resend", evidence))
+	}
+	first, err := intents.NewStore(h.database()).BeginLostSaleResend(ctx, in, attempt, h.Collector.now())
+	if err != nil {
+		return intents.Ambiguous("fence Stripe sale resend: " + err.Error())
+	}
+	if !first {
+		return h.verifyStripeSale(ctx, in)
+	}
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.AfterFence, Kind: in.IntentType, Operation: in.ID}); err != nil {
+		return intents.Ambiguous(err.Error())
+	}
+	return h.submitStripeSale(ctx, in)
+}
+
 // verifyStripeSale never writes to the provider.
 func (h *CardSaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	engine, target, err := h.stripeEngine(in)
@@ -127,12 +198,16 @@ func (h *CardSaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.Bil
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	result, found, err := engine.ReadEnginePayment(ctx, target, params, intents.EvidenceString(in, stripeSaleIntentKey))
+	reference := intents.EvidenceString(in, stripeSaleIntentKey)
+	result, found, err := engine.ReadEnginePayment(ctx, target, params, reference)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	if !found {
-		return intents.Ambiguous("Stripe sale is unresolved; no automatic resend")
+		if reference != "" {
+			return h.unresolvedStripeSale(ctx, in, "known Stripe payment is no longer readable; no replacement payment may be created")
+		}
+		return h.lostStripeSale(ctx, in)
 	}
 	store := intents.NewStore(h.database())
 	progress := map[string]any{stripeSaleIntentKey: result.PaymentIntentID, "authentication_required": result.State == rails.EnginePaymentAuthenticationRequired}
@@ -173,6 +248,48 @@ func (h *CardSaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.Bil
 	}
 }
 
+func (h *CardSaleIntentHandler) lostStripeSale(ctx context.Context, in gen.BillingAction) intents.Outcome {
+	history, err := intents.LoadSubmissionHistory(in)
+	if err != nil {
+		return intents.Ambiguous("Stripe sale has no submission timestamp: " + err.Error())
+	}
+	now := h.Collector.now()
+	if !history.Settled(now) {
+		return intents.Ambiguous("Stripe has no PaymentIntent yet; waiting for visibility")
+	}
+	if history.Resends >= intents.MaxLostSubmissionResends {
+		return h.unresolvedStripeSale(ctx, in, fmt.Sprintf("Stripe has no PaymentIntent after %d resends", history.Resends))
+	}
+	if !history.StripeReplaySafe(now) {
+		return h.unresolvedStripeSale(ctx, in, "Stripe idempotency retention window elapsed; provider receipt or operator resolution required")
+	}
+	next := history.Resends + 1
+	if history.Armed < next {
+		if err := intents.NewStore(h.database()).ArmLostSubmissionResend(ctx, in, next); err != nil {
+			return intents.Ambiguous("arm Stripe sale resend: " + err.Error())
+		}
+	}
+	return intents.Retryable("Stripe has no PaymentIntent for the submitted sale; resending with the same idempotency key")
+}
+
+func (h *CardSaleIntentHandler) unresolvedStripeSale(ctx context.Context, in gen.BillingAction, reason string) intents.Outcome {
+	p, err := payments.DecodeNMISalePayload(in)
+	if err != nil {
+		return intents.Ambiguous(reason)
+	}
+	kind, id := salePayable(p)
+	evidence := map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, "reason": reason, kind + "_id": id}
+	raw, _ := json.Marshal(evidence)
+	action := fmt.Sprintf("Stripe cannot confirm the card sale for %s %s (customer %s): %s. Check Stripe for PaymentIntents tagged openrails_engine_operation=%s, then run `openrails intents resolve --intent %s --receipt <payment intent id>` if it was charged, or `--not-executed` past Stripe's 24h idempotency window with an actor and reason to release the %s.", kind, id, p.UserID, reason, in.ID, in.ID, kind)
+	wctx, cancel := intents.LedgerWriteContext(ctx)
+	defer cancel()
+	if _, err := incidents.Raise(wctx, h.database().Gen(wctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.OperationUnsettled,
+		Subject: SaleUnresolved, Action: action, Evidence: raw}, incidents.Item{Key: in.ID.String(), Body: raw}); err != nil {
+		h.Log.ErrorContext(ctx, "stripe sale: could not record the unresolved-sale finding", logx.Err(err), "operation_id", in.ID)
+	}
+	return intents.Ambiguous(reason)
+}
+
 func (h *CardSaleIntentHandler) resolveStripeSale(ctx context.Context, in gen.BillingAction, reference string) (intents.Outcome, error) {
 	if _, _, err := h.stripeEngine(in); err != nil {
 		return intents.Outcome{}, err
@@ -186,6 +303,36 @@ func (h *CardSaleIntentHandler) resolveStripeSale(ctx context.Context, in gen.Bi
 		return intents.Outcome{}, err
 	}
 	return h.complete(ctx, in, &receipt, intents.Succeeded(nil)), nil
+}
+
+func (h *CardSaleIntentHandler) resolveStripeSaleNotExecuted(ctx context.Context, in gen.BillingAction) (intents.Outcome, error) {
+	if _, paid, err := intents.LoadCollectedReceipt(in); err != nil {
+		return intents.Outcome{}, intents.RejectResolution("cannot read retained sale receipt: %v", err)
+	} else if paid {
+		return intents.Outcome{}, intents.RejectResolution("paid sale cannot be released")
+	}
+	if intents.EvidenceString(in, stripeSaleIntentKey) != "" {
+		return intents.Outcome{}, intents.RejectResolution("sale already has a Stripe payment; wait for readback or resolve with its receipt")
+	}
+	if history, err := intents.LoadSubmissionHistory(in); err == nil && history.StripeReplaySafe(h.Collector.now()) {
+		return intents.Outcome{}, intents.RejectResolution("Stripe idempotency retention window has not elapsed; automatic resend resolves it")
+	}
+	engine, target, err := h.stripeEngine(in)
+	if err != nil {
+		return intents.Outcome{}, err
+	}
+	params, err := intents.StripeEngineParams(in)
+	if err != nil {
+		return intents.Outcome{}, err
+	}
+	result, found, err := engine.ReadEnginePayment(ctx, target, params, "")
+	if err != nil {
+		return intents.Outcome{}, intents.RejectResolution("Stripe payment lookup is unavailable: %v", err)
+	}
+	if found {
+		return intents.Outcome{}, intents.RejectResolution("Stripe holds PaymentIntent %s for this sale; resolve with its receipt or wait for verification", result.PaymentIntentID)
+	}
+	return h.releaseUnconfirmed(ctx, in, "operator attested release after Stripe idempotency window elapsed and Stripe shows no PaymentIntent"), nil
 }
 
 // authenticationAbandoned: a buyer who started an issuer challenge and never

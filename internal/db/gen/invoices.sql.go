@@ -2136,7 +2136,20 @@ SET payment_status = $1::text,
     updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
   AND collection_id = $5::uuid AND status = 'open'
+  AND payment_status IN ('requires_action', 'processing')
   AND $1::text IN ('requires_action', 'processing')
+  AND EXISTS (
+      SELECT 1 FROM billing.payment_collections c
+      WHERE c.merchant_id = billing.invoices.merchant_id
+        AND c.id = billing.invoices.collection_id
+        AND c.status IN ('requires_action', 'processing')
+        AND (c.action_id IS NULL OR EXISTS (
+            SELECT 1 FROM billing.actions a
+            WHERE a.merchant_id = c.merchant_id
+              AND a.id = c.action_id
+              AND a.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+        ))
+  )
 `
 
 type SetInvoicePendingParams struct {
@@ -2148,7 +2161,9 @@ type SetInvoicePendingParams struct {
 }
 
 // The live collection awaits the customer (the invoice stays open) or the
-// provider (the payment is processing).
+// provider (the payment is processing). Requires the invoice to still be in a
+// pending payment state and the named collection (and any backing action) to
+// still be live, so a stale inline writer never overwrites a concurrent decline.
 func (q *Queries) SetInvoicePending(ctx context.Context, arg SetInvoicePendingParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setInvoicePending,
 		arg.PaymentStatus,

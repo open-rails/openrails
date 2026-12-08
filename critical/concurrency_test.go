@@ -101,6 +101,9 @@ func TestConcurrency(t *testing.T) {
 	t.Run("OR-J16-S202/two-due-runs-of-a-merchant-at-once-share-its-resumed-attempt-budget", resumedBudgetAcrossRuns)
 	t.Run("OR-J20-S201/a-stripe-refund-refused-over-its-key-in-use-is-read-back-never-released", stripeRefundKeyInUse)
 	t.Run("OR-J20-S202/a-chargeback-releases-a-held-refund-of-its-charge-which-is-never-sent", chargebackReleasesHeldRefund)
+	t.Run("OR-J09-S90/a-lost-stripe-sale-post-resends-with-the-same-key-and-settles", stripeSaleLostPostResends)
+	t.Run("OR-J18-S204/a-lost-stripe-upgrade-post-resends-with-the-same-key-and-completes", stripeUpgradeLostPostResends)
+	t.Run("OR-J08-S140/a-concurrent-decline-is-never-overwritten-back-to-processing", concurrentDeclineNotOverwrittenPending)
 }
 
 // A claims a refund and stalls past its lease. B recovers it, reads Stripe
@@ -782,4 +785,481 @@ func resumedBudgetAcrossRuns(t *testing.T) {
 	wakeOperations(t, fleet)
 	settleOperations(t, fleet)
 	require.Equal(t, 1, n.rebills(t, n.sub.ID)+n.rebills(t, bob.ID), "the day's budget admits one resumed attempt")
+}
+
+func stripePaymentIntentPosts(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/v1/payment_intents"
+}
+
+// A Stripe card sale whose initial POST never reached Stripe stays unknown
+// through the settle delay, then arms a resend inside Stripe's 24h retention
+// window, resends with the exact same engine:<op> idempotency key, and settles
+// once. Past the 24h window it never resends, and operator --not-executed
+// releases the invoice cleanly so the customer can pay again.
+func stripeSaleLostPostResends(t *testing.T) {
+	a, p := newPaymentWorld(t)
+	input := saleInput(t, a, p)
+	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+	runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
+	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+
+	// Part 1: lost initial POST inside the 24h retention window resends with the
+	// exact same idempotency key and settles once.
+	invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines}, openrails.WithIdempotencyKey("p4-sale-resend-inv"))
+	require.NoError(t, err)
+
+	var keysMu sync.Mutex
+	var seenKeys []string
+	var drops atomic.Int32
+	p.core.Intercept(stripePaymentIntentPosts, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+		keysMu.Lock()
+		seenKeys = append(seenKeys, r.Header.Get("Idempotency-Key"))
+		keysMu.Unlock()
+		if drops.Add(1) == 1 {
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Request:    r,
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"api_error","message":"lost before reaching Stripe"}}`)),
+			}, nil
+		}
+		return serve(), nil
+	})
+
+	token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+	pay := billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: decUSD(30_000_000), Reusable: ptr(true)}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "p4-sale-resend-pay"})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var processing billing.Invoice
+	require.NoError(t, json.Unmarshal(raw, &processing))
+	require.Equal(t, billing.InvoiceOpen, processing.Status)
+	require.Equal(t, billing.PaymentIntentProcessing, processing.Payment.Status)
+	require.Empty(t, p.effects(t), "first POST never reached Stripe")
+
+	var opID uuid.UUID
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT a.id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" a"+
+		" JOIN "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+" pc ON pc.merchant_id = a.merchant_id AND pc.action_id = a.id"+
+		" WHERE pc.merchant_id = $1 AND pc.invoice_id = $2 AND a.intent_type = 'card_sale'", a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&opID))
+
+	// Before the settle delay, verification stays unknown and sends nothing.
+	beforeSettle, err := runner.VerifyByID(ctx, opID)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusUnknownNeedsVerify, beforeSettle.Status)
+
+	// After the settle delay, a clean empty readback arms the resend; gated
+	// execution resends under the exact same engine:<op> key and settles.
+	a.clock.Advance(intents.LostSubmissionSettle)
+	armed, err := runner.VerifyByID(ctx, opID)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusFailedRetryable, armed.Status, "empty readback after settle delay must arm resend")
+
+	settled, err := runner.ExecuteNowByID(ctx, opID)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusSucceeded, settled.Status)
+
+	keysMu.Lock()
+	keys := append([]string(nil), seenKeys...)
+	keysMu.Unlock()
+	require.Len(t, keys, 2, "initial lost POST plus one same-key resend")
+	require.Equal(t, "engine:"+opID.String(), keys[0])
+	require.Equal(t, keys[0], keys[1], "resend must reuse the exact engine:<op> idempotency key")
+	require.Len(t, p.effects(t), 1, "one PaymentIntent charge at Stripe")
+
+	paid, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
+	require.NoError(t, err)
+	require.Equal(t, billing.InvoicePaid, paid.Status)
+	require.NotNil(t, paid.Payment.PaymentID)
+
+	// Part 2: past Stripe's 24h idempotency window, no resend occurs and
+	// operator --not-executed cleanly releases the invoice so it is payable again.
+	p.core.ClearIntercepts()
+	p.core.Intercept(stripePaymentIntentPosts, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Request:    r,
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"api_error","message":"lost before reaching Stripe"}}`)),
+		}, nil
+	})
+	invoice2, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines}, openrails.WithIdempotencyKey("p4-sale-expired-inv"))
+	require.NoError(t, err)
+	token2 := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+	pay2 := billing.PayParams{Payment: billing.PaymentParams{Token: token2}, ExpectedTotal: decUSD(30_000_000)}
+	status, raw = a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice2.ID.String()+"/pay", a.aliceToken, pay2, map[string]string{"Idempotency-Key": "p4-sale-expired-pay"})
+	require.Equal(t, http.StatusOK, status, string(raw))
+
+	var opID2 uuid.UUID
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT a.id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" a"+
+		" JOIN "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+" pc ON pc.merchant_id = a.merchant_id AND pc.action_id = a.id"+
+		" WHERE pc.merchant_id = $1 AND pc.invoice_id = $2 AND a.intent_type = 'card_sale'", a.alpha.MerchantID().UUID(), invoice2.ID.UUID()).Scan(&opID2))
+
+	// Inside the 24h window, --not-executed is refused (automatic resend owns it).
+	p.core.ClearIntercepts()
+	_, err = runner.Resolve(ctx, opID2, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Too early"})
+	require.ErrorIs(t, err, intents.ErrResolutionRejected)
+
+	// Past the 24h window, verification never resends; operator --not-executed
+	// releases the invoice cleanly.
+	a.clock.Advance(25 * time.Hour)
+	pastWindow, err := runner.VerifyByID(ctx, opID2)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusUnknownNeedsVerify, pastWindow.Status, "never resend past Stripe's 24h idempotency window")
+	require.Len(t, p.effects(t), 1, "still only the first invoice's charge at Stripe")
+
+	released, err := runner.Resolve(ctx, opID2, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Verified no PaymentIntent in Stripe past 24h"})
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusFailedTerminal, released.Status)
+
+	reopened, err := a.alpha.Invoices().Get(t.Context(), invoice2.ID)
+	require.NoError(t, err)
+	require.Equal(t, billing.InvoiceOpen, reopened.Status)
+	require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, reopened.Payment.Status)
+
+	token3 := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+	status, raw = a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice2.ID.String()+"/pay", a.aliceToken,
+		billing.PayParams{Payment: billing.PaymentParams{Token: token3}, ExpectedTotal: decUSD(30_000_000)},
+		map[string]string{"Idempotency-Key": "p4-sale-repay"})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var paid2 billing.Invoice
+	require.NoError(t, json.Unmarshal(raw, &paid2))
+	require.Equal(t, billing.InvoicePaid, paid2.Status)
+	require.Len(t, p.effects(t), 2)
+}
+
+// A Stripe engine upgrade (initial_membership) whose initial POST never reached
+// Stripe resends inside the 24h window with the exact same engine:<op> key and
+// completes. Past the 24h window it never resends, and operator --not-executed
+// cleanly releases the live tier-change index so the subscription can upgrade
+// or renew again. A stale claim's nonexecution proof never closes a newer resend.
+func stripeUpgradeLostPostResends(t *testing.T) {
+	a, p, sub := purchasedMembership(t)
+	runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
+	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+	higher := upgradePrice(t, a, sub)
+	a.clock.Advance(12 * time.Hour)
+
+	var keysMu sync.Mutex
+	var seenKeys []string
+	var drops atomic.Int32
+	p.core.Intercept(stripePaymentIntentPosts, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+		keysMu.Lock()
+		seenKeys = append(seenKeys, r.Header.Get("Idempotency-Key"))
+		keysMu.Unlock()
+		if drops.Add(1) == 1 {
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Request:    r,
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"api_error","message":"lost upgrade POST"}}`)),
+			}, nil
+		}
+		return serve(), nil
+	})
+
+	path := "/v1/me/subscriptions/" + sub.ID.String()
+	status, raw := a.request(t, http.MethodPost, path+"/change", a.aliceToken, map[string]any{"price_id": higher.ID}, map[string]string{"Idempotency-Key": "p4-upgrade-resend"})
+	require.Equal(t, http.StatusAccepted, status, string(raw))
+	require.Len(t, p.effects(t), 1, "only the initial enrollment charge exists at Stripe")
+
+	opID := subscriptionOperation(t, a.world, "initial_membership", sub.ID)
+	unknown, err := runner.Store.Get(ctx, opID)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusUnknownNeedsVerify, unknown.Status)
+
+	a.clock.Advance(intents.LostSubmissionSettle)
+	armed, err := runner.VerifyByID(ctx, opID)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusFailedRetryable, armed.Status, "empty readback after settle delay must arm upgrade resend")
+
+	settled, err := runner.ExecuteNowByID(ctx, opID)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusSucceeded, settled.Status)
+
+	keysMu.Lock()
+	keys := append([]string(nil), seenKeys...)
+	keysMu.Unlock()
+	require.Len(t, keys, 2, "initial lost POST plus one same-key resend")
+	require.Equal(t, "engine:"+opID.String(), keys[0])
+	require.Equal(t, keys[0], keys[1], "upgrade resend must reuse the exact engine:<op> idempotency key")
+	require.Len(t, p.effects(t), 2, "initial enrollment plus one upgrade charge")
+
+	upgraded, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+	require.NoError(t, err)
+	require.Equal(t, higher.ID, *upgraded.PriceID)
+
+	// Part 2: past 24h window, no resend occurs and operator --not-executed
+	// releases the live tier-change index so a subsequent upgrade succeeds.
+	topProduct, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+		Key: "membership-top", DisplayName: "Top", TierGroup: ptr("membership-level"), TierRank: 3, Entitlements: []string{"membership:top"},
+	})
+	require.NoError(t, err)
+	topPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+		ProductID: topProduct.ID, Key: "membership-top-day", Currency: "USD", Kind: "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(40_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)},
+	})
+	require.NoError(t, err)
+
+	p.core.ClearIntercepts()
+	p.core.Intercept(stripePaymentIntentPosts, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Request:    r,
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"api_error","message":"lost upgrade POST 2"}}`)),
+		}, nil
+	})
+	status, raw = a.request(t, http.MethodPost, path+"/change", a.aliceToken, map[string]any{"price_id": topPrice.ID}, map[string]string{"Idempotency-Key": "p4-upgrade-expired"})
+	require.Equal(t, http.StatusAccepted, status, string(raw))
+	opID2 := subscriptionOperation(t, a.world, "initial_membership", sub.ID)
+	require.NotEqual(t, opID, opID2)
+
+	// Inside the 24h window, --not-executed is refused.
+	p.core.ClearIntercepts()
+	_, err = runner.Resolve(ctx, opID2, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Too early"})
+	require.ErrorIs(t, err, intents.ErrResolutionRejected)
+
+	// Stale-claim fencing: arm resend 1, let claim A fence the resend and
+	// lapse, then take claim B. Claim A's stale nonexecution proof must be
+	// refused and never close claim B's live operation.
+	a.clock.Advance(intents.LostSubmissionSettle)
+	armed2, err := runner.VerifyByID(ctx, opID2)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusFailedRetryable, armed2.Status)
+	staleA, ok, err := runner.Store.ClaimNowByID(ctx, opID2, a.clock.Now(), intents.DefaultLease)
+	require.NoError(t, err)
+	require.True(t, ok)
+	proofA, fencedA, err := runner.Store.BeginLostInitialMembershipResend(ctx, staleA, 1, a.clock.Now())
+	require.NoError(t, err)
+	require.True(t, fencedA)
+	lapseLease(t, a.world, opID2)
+	_, err = runner.Store.PrepareDispatch(ctx, opID2, a.clock.Now())
+	require.NoError(t, err)
+	claimB, ok, err := runner.Store.ClaimUnknownByID(ctx, opID2, intents.DefaultLease)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Greater(t, claimB.ClaimToken, staleA.ClaimToken)
+	require.Error(t, runner.Store.RetainInitialMembershipNonexecution(ctx, staleA, proofA), "stale resend fence proof must not close a newer claim")
+	releasedB, err := runner.Store.ReleaseUnknownClaim(ctx, claimB)
+	require.NoError(t, err)
+	require.True(t, releasedB)
+
+	// Advance past 24h window: Verify stays unknown (no resend), and while
+	// unresolved the live tier-change index blocks the due renewal. Then
+	// --not-executed closes the upgrade cleanly, unblocking both renewal and
+	// a subsequent upgrade.
+	a.clock.Advance(25 * time.Hour)
+	pastWindow, err := runner.VerifyByID(ctx, opID2)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusUnknownNeedsVerify, pastWindow.Status)
+	require.Len(t, p.effects(t), 2, "no resend past 24h")
+
+	rt := internalengine.Graph(a.engine).Runtime
+	_, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+	require.Error(t, err, "unresolved upgrade holds the live tier-change index and blocks renewal")
+
+	released, err := runner.Resolve(ctx, opID2, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Verified no PaymentIntent in Stripe past 24h"})
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusFailedTerminal, released.Status)
+
+	// Releasing opID2 unblocks the due renewal first.
+	renewal, err := rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+	require.NoError(t, err)
+	renewal, err = runner.ExecuteNowByID(ctx, renewal.ID)
+	require.NoError(t, err)
+	require.Equal(t, intents.StatusSucceeded, renewal.Status)
+
+	// Subscription can now be upgraded cleanly under a new key (index released).
+	status, raw = a.request(t, http.MethodPost, path+"/change", a.aliceToken, map[string]any{"price_id": topPrice.ID}, map[string]string{"Idempotency-Key": "p4-upgrade-retry"})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	finalSub, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+	require.NoError(t, err)
+	require.Equal(t, topPrice.ID, *finalSub.PriceID)
+	require.Len(t, p.effects(t), 4)
+}
+
+// Replica E1 runs a card sale whose provider answer is lost (unknown_needs_verify)
+// and pauses right before afterCardCharge writes SetInvoicePending /
+// SetCheckoutPaymentPending. Meanwhile replica E2 verifies the decline at Stripe
+// and transitions the invoice / checkout session back to requires_payment_method.
+// When E1 resumes, its stale pending write must match 0 rows and never overwrite
+// the concurrent decline back to processing.
+func concurrentDeclineNotOverwrittenPending(t *testing.T) {
+	a, p := newPaymentWorld(t)
+	input := saleInput(t, a, p)
+	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+	runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
+	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+
+	// Subcase 1: Invoice (SetInvoicePending)
+	{
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines}, openrails.WithIdempotencyKey("p5-invoice"))
+		require.NoError(t, err)
+
+		p.core.SetDecline("4242", "generic_decline")
+		var lostOnce atomic.Int32
+		p.core.Intercept(stripePaymentIntentPosts, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			resp := serve()
+			if lostOnce.Add(1) == 1 {
+				_ = resp.Body.Close()
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Request:    r,
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"api_error","message":"reply lost after decline"}}`)),
+				}, nil
+			}
+			return resp, nil
+		})
+
+		arrived, release := make(chan struct{}), make(chan struct{})
+		releaseOnce := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseOnce)
+		var paused sync.Once
+		removeFP := failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+			if site.Point == failpoint.BeforePending && site.Kind == "card_sale" {
+				paused.Do(func() { close(arrived); <-release })
+			}
+			return nil
+		})
+
+		token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242", Decline: "insufficient_funds"})
+		pay := billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: decUSD(30_000_000)}
+		payDone := make(chan int, 1)
+		go func() {
+			status, _, _ := a.do(context.WithoutCancel(t.Context()), http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "p5-invoice-pay-1"})
+			payDone <- status
+		}()
+
+		select {
+		case <-arrived:
+		case <-time.After(15 * time.Second):
+			t.Fatal("E1 never reached BeforePending on invoice")
+		}
+		removeFP()
+		p.core.ClearIntercepts()
+
+		// E2 verifies the declined PaymentIntent and cancels/completes it.
+		var opID uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT a.id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" a"+
+			" JOIN "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+" pc ON pc.merchant_id = a.merchant_id AND pc.action_id = a.id"+
+			" WHERE pc.merchant_id = $1 AND pc.invoice_id = $2 AND a.intent_type = 'card_sale'", a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&opID))
+		v, err := runner.VerifyByID(ctx, opID)
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusFailedRetryable, v.Status)
+		runToEnd(t, a.world, opID, intents.StatusFailedTerminal)
+
+		declinedInv, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceOpen, declinedInv.Status)
+		require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, declinedInv.Payment.Status)
+
+		// Release E1: its stale SetInvoicePending must not overwrite the decline.
+		releaseOnce()
+		select {
+		case status := <-payDone:
+			require.Equal(t, http.StatusOK, status)
+		case <-time.After(15 * time.Second):
+			t.Fatal("E1 invoice pay never finished")
+		}
+
+		afterInv, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceOpen, afterInv.Status)
+		require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, afterInv.Payment.Status, "stale afterCardCharge must not overwrite a concurrent decline back to processing")
+
+		// Customer can pay the invoice again immediately and succeed.
+		p.core.SetDecline("4242", "")
+		tokenOK := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken,
+			billing.PayParams{Payment: billing.PaymentParams{Token: tokenOK}, ExpectedTotal: decUSD(30_000_000)},
+			map[string]string{"Idempotency-Key": "p5-invoice-pay-2"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var paidInv billing.Invoice
+		require.NoError(t, json.Unmarshal(raw, &paidInv))
+		require.Equal(t, billing.InvoicePaid, paidInv.Status)
+	}
+
+	// Subcase 2: Checkout session (SetCheckoutPaymentPending)
+	{
+		session, err := a.alpha.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: input.Lines}, openrails.WithIdempotencyKey("p5-checkout"))
+		require.NoError(t, err)
+
+		p.core.SetDecline("4242", "generic_decline")
+		var lostOnce atomic.Int32
+		p.core.Intercept(stripePaymentIntentPosts, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			resp := serve()
+			if lostOnce.Add(1) == 1 {
+				_ = resp.Body.Close()
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Request:    r,
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"api_error","message":"reply lost after decline"}}`)),
+				}, nil
+			}
+			return resp, nil
+		})
+
+		arrived, release := make(chan struct{}), make(chan struct{})
+		releaseOnce := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseOnce)
+		var paused sync.Once
+		removeFP := failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+			if site.Point == failpoint.BeforePending && site.Kind == "card_sale" {
+				paused.Do(func() { close(arrived); <-release })
+			}
+			return nil
+		})
+
+		token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242", Decline: "insufficient_funds"})
+		pay := billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: decUSD(30_000_000)}
+		payDone := make(chan int, 1)
+		go func() {
+			status, _, _ := a.do(context.WithoutCancel(t.Context()), http.MethodPost, checkoutPath(*session)+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "p5-checkout-pay-1"})
+			payDone <- status
+		}()
+
+		select {
+		case <-arrived:
+		case <-time.After(15 * time.Second):
+			t.Fatal("E1 never reached BeforePending on checkout")
+		}
+		removeFP()
+		p.core.ClearIntercepts()
+
+		var opID uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT a.id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" a"+
+			" JOIN "+pgx.Identifier{a.schema, "payment_collections"}.Sanitize()+" pc ON pc.merchant_id = a.merchant_id AND pc.action_id = a.id"+
+			" WHERE pc.merchant_id = $1 AND pc.checkout_session_id = $2 AND a.intent_type = 'card_sale'", a.alpha.MerchantID().UUID(), session.ID.UUID()).Scan(&opID))
+		v, err := runner.VerifyByID(ctx, opID)
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusFailedRetryable, v.Status)
+		runToEnd(t, a.world, opID, intents.StatusFailedTerminal)
+
+		declinedSession, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionOpen, declinedSession.Status)
+		require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, declinedSession.Payment.Status)
+
+		releaseOnce()
+		select {
+		case status := <-payDone:
+			require.Equal(t, http.StatusOK, status)
+		case <-time.After(15 * time.Second):
+			t.Fatal("E1 checkout pay never finished")
+		}
+
+		afterSession, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionOpen, afterSession.Status)
+		require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, afterSession.Payment.Status, "stale afterCardCharge must not overwrite a concurrent checkout decline back to processing")
+
+		p.core.SetDecline("4242", "")
+		tokenOK := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+		status, raw := a.request(t, http.MethodPost, checkoutPath(*session)+"/pay", a.aliceToken,
+			billing.PayParams{Payment: billing.PaymentParams{Token: tokenOK}, ExpectedTotal: decUSD(30_000_000)},
+			map[string]string{"Idempotency-Key": "p5-checkout-pay-2"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
+	}
 }

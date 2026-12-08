@@ -90,11 +90,22 @@ UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object('resend_armed', $1::int),
     updated_at = now()
 WHERE id = $2::uuid AND merchant_id = $3::uuid
-  AND intent_type = 'subscription_collection'
+  AND intent_type IN ('subscription_collection', 'card_sale', 'initial_membership')
   AND status IN ('in_flight', 'unknown_needs_verify')
   AND claim_token = $4::int
   AND COALESCE(result_evidence, '{}'::jsonb) ? 'submitted_at'
-  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ?| ARRAY['qualified_receipt', 'rebill_decline', 'stripe_recurring_decline', 'qualified_collection_nonexecution'])
+  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ?| ARRAY[
+      'qualified_receipt',
+      'rebill_decline',
+      'stripe_recurring_decline',
+      'qualified_collection_nonexecution',
+      'qualified_initial_refusal',
+      'stripe_payment_intent_id',
+      'declined',
+      'not_executed',
+      'request_refused',
+      'released_unconfirmed'
+  ])
   AND COALESCE((result_evidence->>'resend_armed')::int, 0) < $1::int
 `
 
@@ -105,7 +116,7 @@ type ArmActionResendParams struct {
 	ClaimToken int32
 }
 
-// A submitted engine collection whose provider read shows no transaction
+// A submitted Stripe engine payment whose provider read shows no transaction
 // after the settle delay is armed for one gated resend of the same operation.
 func (q *Queries) ArmActionResend(ctx context.Context, arg ArmActionResendParams) (int64, error) {
 	result, err := q.db.Exec(ctx, armActionResend,
@@ -3993,7 +4004,8 @@ WHERE id = $3::uuid
        OR ($1::text='qualified_initial_refusal' AND intent_type='initial_membership'
            AND NOT (coalesce(result_evidence,'{}'::jsonb) ?| ARRAY['qualified_receipt','qualified_enrollment'])
            AND (($2::jsonb->>'kind'='not_submitted' AND NOT (coalesce(result_evidence,'{}'::jsonb) ? 'initial_submitted'))
-             OR ($2::jsonb->>'kind' IN ('provider_declined','stripe_canceled','not_dispatched') AND result_evidence->>'initial_submitted'='true')))
+             OR ($2::jsonb->>'kind' IN ('provider_declined','stripe_canceled','not_dispatched') AND result_evidence->>'initial_submitted'='true')
+             OR ($2::jsonb->>'kind'='stripe_unconfirmed' AND rail='stripe' AND result_evidence->>'initial_submitted'='true' AND NOT (coalesce(result_evidence,'{}'::jsonb) ? 'stripe_payment_intent_id'))))
        OR ($1::text='stripe_recurring_decline' AND intent_type='subscription_collection' AND rail='stripe'
            AND COALESCE(result_evidence->>'submitted_at','') <> ''
            AND $2::jsonb->>'failure_code'='canceled'

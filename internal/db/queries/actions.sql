@@ -518,7 +518,8 @@ WHERE id = sqlc.arg(id)::uuid
        OR (sqlc.arg(evidence_key)::text='qualified_initial_refusal' AND intent_type='initial_membership'
            AND NOT (coalesce(result_evidence,'{}'::jsonb) ?| ARRAY['qualified_receipt','qualified_enrollment'])
            AND ((sqlc.arg(receipt)::jsonb->>'kind'='not_submitted' AND NOT (coalesce(result_evidence,'{}'::jsonb) ? 'initial_submitted'))
-             OR (sqlc.arg(receipt)::jsonb->>'kind' IN ('provider_declined','stripe_canceled','not_dispatched') AND result_evidence->>'initial_submitted'='true')))
+             OR (sqlc.arg(receipt)::jsonb->>'kind' IN ('provider_declined','stripe_canceled','not_dispatched') AND result_evidence->>'initial_submitted'='true')
+             OR (sqlc.arg(receipt)::jsonb->>'kind'='stripe_unconfirmed' AND rail='stripe' AND result_evidence->>'initial_submitted'='true' AND NOT (coalesce(result_evidence,'{}'::jsonb) ? 'stripe_payment_intent_id'))))
        OR (sqlc.arg(evidence_key)::text='stripe_recurring_decline' AND intent_type='subscription_collection' AND rail='stripe'
            AND COALESCE(result_evidence->>'submitted_at','') <> ''
            AND sqlc.arg(receipt)::jsonb->>'failure_code'='canceled'
@@ -583,17 +584,28 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
        OR result_evidence->'rebill_preparation' = sqlc.arg(preparation)::jsonb);
 
 -- name: ArmActionResend :execrows
--- A submitted engine collection whose provider read shows no transaction
+-- A submitted Stripe engine payment whose provider read shows no transaction
 -- after the settle delay is armed for one gated resend of the same operation.
 UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object('resend_armed', sqlc.arg(attempt)::int),
     updated_at = now()
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
-  AND intent_type = 'subscription_collection'
+  AND intent_type IN ('subscription_collection', 'card_sale', 'initial_membership')
   AND status IN ('in_flight', 'unknown_needs_verify')
   AND claim_token = sqlc.arg(claim_token)::int
   AND COALESCE(result_evidence, '{}'::jsonb) ? 'submitted_at'
-  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ?| ARRAY['qualified_receipt', 'rebill_decline', 'stripe_recurring_decline', 'qualified_collection_nonexecution'])
+  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ?| ARRAY[
+      'qualified_receipt',
+      'rebill_decline',
+      'stripe_recurring_decline',
+      'qualified_collection_nonexecution',
+      'qualified_initial_refusal',
+      'stripe_payment_intent_id',
+      'declined',
+      'not_executed',
+      'request_refused',
+      'released_unconfirmed'
+  ])
   AND COALESCE((result_evidence->>'resend_armed')::int, 0) < sqlc.arg(attempt)::int;
 
 -- name: RetainActionRebillDecline :execrows
