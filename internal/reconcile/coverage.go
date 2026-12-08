@@ -59,7 +59,7 @@ func (r *RunResult) hasUnapplied(provider string) bool {
 			continue
 		}
 		switch finding.Type {
-		case FindingLocalActiveRemoteDead, FindingStatusMismatch, FindingOrphanedSchedule, FindingPaymentMethodMismatch, FindingEvidenceStale:
+		case FindingLocalActiveRemoteDead, FindingStatusMismatch, FindingOrphanedSchedule, FindingPaymentMethodMismatch, FindingEvidenceStale, FindingType(FindingBillUnresolved):
 			continue
 		}
 		return true

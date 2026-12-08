@@ -1,6 +1,8 @@
 package reconcile
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -541,6 +543,9 @@ func diffProvider(provider Provider, snap *RemoteSnapshot, local *LocalState, lo
 	if caps.Transactions {
 		findings = append(findings, diffTransactions(provider, snap, idx, corr, paymentsByTxnID, traits, now, opts)...)
 	}
+	if len(snap.UnreadableBills) > 0 && !snap.ReversalsOnly {
+		findings = append(findings, diffUnreadableBills(provider, snap, idx)...)
+	}
 	if caps.Vault {
 		findings = append(findings, diffPaymentMethods(provider, local, ridx, traits)...)
 	}
@@ -749,28 +754,33 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 	if r.LastBilledAt != nil && (r.NextBillingAt == nil || r.LastBilledAt.Before(*r.NextBillingAt)) {
 		action.PeriodStartsAt = r.LastBilledAt
 	}
+	unreadableCharges := unreadableBillChargeSet(snap)
 	if t := latestChargeForRemoteSub(snap, r); t != nil {
-		currency, inherited := txnCurrency(t, link.price.Currency)
-		if minor, err := t.minorIn(currency); err != nil {
-			remoteEv["backfill_blocked"] = err.Error()
+		if unreadableCharges[t.TransactionID] {
+			remoteEv["backfill_blocked"] = "provider invoice for latest charge could not be read"
 		} else {
-			action.Backfill = &BackfillPaymentAction{
-				Rail:          link.railName,
-				TransactionID: t.TransactionID,
-				ProviderBill:  t.ProviderBill,
-				NextBillingAt: r.NextBillingAt,
-				AmountCents:   int64(minor),
-				Currency:      currency,
-				PurchasedAt:   t.OccurredAt,
-				PriceID:       link.price.ID,
-				CustomerID:    subjectID,
-				Metadata: map[string]any{
-					"reconcile_backfill":    true,
-					"reconcile_materialize": true,
-					"provider":              string(provider),
-				},
+			currency, inherited := txnCurrency(t, link.price.Currency)
+			if minor, err := t.minorIn(currency); err != nil {
+				remoteEv["backfill_blocked"] = err.Error()
+			} else {
+				action.Backfill = &BackfillPaymentAction{
+					Rail:          link.railName,
+					TransactionID: t.TransactionID,
+					ProviderBill:  t.ProviderBill,
+					NextBillingAt: r.NextBillingAt,
+					AmountCents:   int64(minor),
+					Currency:      currency,
+					PurchasedAt:   t.OccurredAt,
+					PriceID:       link.price.ID,
+					CustomerID:    subjectID,
+					Metadata: map[string]any{
+						"reconcile_backfill":    true,
+						"reconcile_materialize": true,
+						"provider":              string(provider),
+					},
+				}
+				t.recordCurrencyProvenance(action.Backfill.Metadata, inherited, "inherited_from_subscription_price")
 			}
-			t.recordCurrencyProvenance(action.Backfill.Metadata, inherited, "inherited_from_subscription_price")
 		}
 	}
 
@@ -1270,6 +1280,7 @@ func unresolvedAliases(snap *RemoteSnapshot, payments map[string]*LocalPayment) 
 func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, corr *correlator, paymentsByTxnID map[string]*LocalPayment, traits ProviderTraits, now time.Time, opts diffOptions) []Finding {
 	caps := snap.Capabilities
 	var findings []Finding
+	unreadableCharges := unreadableBillChargeSet(snap)
 
 	var conflicts map[string]bool
 	conflict := "Stripe charge contradicts its retained PaymentIntent allocation"
@@ -1330,6 +1341,12 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 			if !t.positive() {
 				continue
 			}
+			if unreadableCharges[t.TransactionID] {
+				// The invoice behind this charge could not be read and is
+				// already surfaced as pull.bill.unresolved; do not queue a
+				// doomed backfill apply without verified bill evidence.
+				continue
+			}
 			findings = append(findings, makePS4(provider, t, corr, now, opts.Materialize)...)
 
 		case TransactionTypeRefund:
@@ -1348,6 +1365,66 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 				findings = append(findings, f)
 			}
 		}
+	}
+	return findings
+}
+
+func unreadableBillChargeSet(snap *RemoteSnapshot) map[string]bool {
+	if snap == nil || len(snap.UnreadableBills) == 0 {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, b := range snap.UnreadableBills {
+		for _, ch := range b.ChargeIDs {
+			if ch != "" {
+				out[ch] = true
+			}
+		}
+	}
+	return out
+}
+
+func unreadableBillSubject(b UnreadableBill) string {
+	if id := strings.TrimSpace(b.InvoiceID); id != "" {
+		return "invoice:" + id
+	}
+	if len(b.ChargeIDs) > 0 && strings.TrimSpace(b.ChargeIDs[0]) != "" {
+		return receiptSubject(strings.TrimSpace(b.ChargeIDs[0]))
+	}
+	sum := sha256.Sum256([]byte(b.SubscriptionID + "\x00" + b.Reason))
+	return "invoice:unknown:" + hex.EncodeToString(sum[:6])
+}
+
+func diffUnreadableBills(provider Provider, snap *RemoteSnapshot, idx *localIndex) []Finding {
+	findings := make([]Finding, 0, len(snap.UnreadableBills))
+	for _, b := range snap.UnreadableBills {
+		remoteEv := map[string]any{"error": b.Reason}
+		if b.InvoiceID != "" {
+			remoteEv["invoice_id"] = b.InvoiceID
+		}
+		if b.SubscriptionID != "" {
+			remoteEv["subscription_id"] = b.SubscriptionID
+		}
+		if len(b.ChargeIDs) > 0 {
+			remoteEv["charge_ids"] = slices.Clone(b.ChargeIDs)
+		}
+		var localEv map[string]any
+		if b.SubscriptionID != "" {
+			if sub := idx.byPSID[b.SubscriptionID]; sub != nil {
+				localEv = localSubEvidence(sub)
+			}
+		}
+		findings = append(findings, Finding{
+			Provider:          provider,
+			Type:              FindingType(FindingBillUnresolved),
+			SubjectKey:        unreadableBillSubject(b),
+			Severity:          SeverityHigh,
+			Status:            FindingStatusRequiresReview,
+			RequiresAdmin:     true,
+			LocalEvidence:     localEv,
+			RemoteEvidence:    remoteEv,
+			RecommendedAction: "provider invoice could not be read or verified (" + b.Reason + "); inspect it at the provider and replay once corrected",
+		})
 	}
 	return findings
 }

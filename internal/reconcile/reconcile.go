@@ -238,6 +238,16 @@ type RemotePaymentMethod struct {
 	Raw        json.RawMessage `json:"raw,omitempty"`
 }
 
+// UnreadableBill records one finalized provider invoice a fetch could not
+// read or verify. The fetch skips it so one unreadable invoice never stalls
+// the PSP's refresh; reconcile records it as pull.bill.unresolved instead.
+type UnreadableBill struct {
+	InvoiceID      string   `json:"invoice_id,omitempty"`
+	SubscriptionID string   `json:"subscription_id,omitempty"`
+	ChargeIDs      []string `json:"charge_ids,omitempty"`
+	Reason         string   `json:"reason"`
+}
+
 // RemoteSnapshot is the normalized result of one fetch against one provider.
 type RemoteSnapshot struct {
 	// BillsRecorded marks already committed invoice/settlement observations.
@@ -252,6 +262,8 @@ type RemoteSnapshot struct {
 	Subscriptions  []RemoteSubscription  `json:"subscriptions"`
 	Transactions   []RemoteTransaction   `json:"transactions"`
 	PaymentMethods []RemotePaymentMethod `json:"vault_entries"`
+	// UnreadableBills are provider invoices the fetch could not read or verify.
+	UnreadableBills []UnreadableBill `json:"-"`
 	// Disputes are the dispute cases read, of every kind.
 	Disputes     []json.RawMessage `json:"-"`
 	Capabilities Capabilities      `json:"capabilities"`

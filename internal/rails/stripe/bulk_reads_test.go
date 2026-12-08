@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
 type recordedRequest struct {
@@ -1193,4 +1194,129 @@ func TestCreateEnginePaymentClassifiesPreDispatchRateLimitAsNotDispatched(t *tes
 	_, err = svc.CreateEnginePayment(ctx, enginePayment(mid, pspID))
 	require.ErrorIs(t, err, charge.ErrNotDispatched)
 	require.Equal(t, 0, postCount, "pre-dispatch rate limit must not send POST /v1/payment_intents")
+}
+
+func TestFetcherRecordsUnreadableInvoiceWithoutStallingWindow(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-24 * time.Hour)
+	until := now
+	periodEnd := now.Add(30 * 24 * time.Hour)
+
+	invGood := makeTestInvoice("in_good", "sub_good", "cus_good", "pi_good", "price_basic", 1000, since.Add(time.Hour), since.Add(time.Hour), periodEnd)
+	invBad := makeTestInvoice("in_bad", "sub_bad", "cus_bad", "pi_bad", "price_basic", 1000, since.Add(2*time.Hour), since.Add(2*time.Hour), periodEnd)
+	invBad["lines"] = map[string]any{"object": "list", "has_more": true, "data": []any{}}
+
+	subGood := makeTestSubscription("sub_good", "cus_good", "pm_good", "price_basic", 1000, since, periodEnd)
+	subBad := makeTestSubscription("sub_bad", "cus_bad", "pm_bad", "price_basic", 1000, since, periodEnd)
+	subDunningBad := makeTestSubscription("sub_dunning_bad", "cus_dunning_bad", "pm_dunning_bad", "price_basic", 1000, since.Add(-14*24*time.Hour), periodEnd)
+
+	charges := []map[string]any{
+		makeTestCharge("ch_good", "pi_good", "cus_good", "pm_good", 1000, since.Add(time.Hour)),
+		makeTestCharge("ch_bad", "pi_bad", "cus_bad", "pm_bad", 1000, since.Add(2*time.Hour)),
+		makeTestCharge("ch_dunning_bad", "pi_dunning_bad", "cus_dunning_bad", "pm_dunning_bad", 1000, since.Add(3*time.Hour)),
+	}
+
+	_, factory, key := newTestStripeClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/subscriptions":
+			writeJSON(w, map[string]any{"object": "list", "has_more": false, "data": []any{subGood, subBad, subDunningBad}})
+		case "/v1/charges":
+			writeJSON(w, map[string]any{"object": "list", "has_more": false, "data": charges})
+		case "/v1/invoices":
+			writeJSON(w, map[string]any{"object": "list", "has_more": false, "data": []any{invGood, invBad}})
+		case "/v1/invoices/in_bad/lines":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"resource_missing","message":"no lines"}}`))
+		case "/v1/invoice_payments":
+			if r.URL.Query().Get("payment[payment_intent]") == "pi_dunning_bad" {
+				writeJSON(w, map[string]any{
+					"object":   "list",
+					"has_more": false,
+					"data": []map[string]any{{
+						"id":      "inpay_dunning_bad",
+						"invoice": "in_dunning_bad",
+						"status":  "paid",
+						"payment": map[string]any{"type": "payment_intent", "payment_intent": "pi_dunning_bad"},
+					}},
+				})
+				return
+			}
+			writeJSON(w, map[string]any{"object": "list", "has_more": false, "data": []any{}})
+		case "/v1/invoices/in_dunning_bad":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"resource_missing","message":"no invoice"}}`))
+		case "/v1/refunds", "/v1/disputes":
+			writeJSON(w, map[string]any{"object": "list", "has_more": false, "data": []any{}})
+		default:
+			t.Errorf("unexpected request: %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	fetcher := &Fetcher{SecretKey: key, HTTPClient: factory.ReadOnlyClient(10 * time.Second)}
+	snap, err := fetcher.Fetch(t.Context(), reconcile.FetchParams{Since: since, Until: until, ObservedAt: now})
+	require.NoError(t, err)
+
+	billsByCharge := map[string]string{}
+	for _, txn := range snap.Transactions {
+		if txn.Type == reconcile.TransactionTypeSale && txn.ProviderBill != nil {
+			billsByCharge[txn.TransactionID] = txn.ProviderBill.(*StripeBill).ID
+		}
+	}
+	require.Equal(t, "in_good", billsByCharge["ch_good"], "healthy invoice in the same window must still hydrate")
+	require.NotContains(t, billsByCharge, "ch_bad")
+	require.NotContains(t, billsByCharge, "ch_dunning_bad")
+
+	unreadableByInv := map[string]reconcile.UnreadableBill{}
+	for _, u := range snap.UnreadableBills {
+		unreadableByInv[u.InvoiceID] = u
+	}
+	require.Len(t, unreadableByInv, 2)
+	require.Equal(t, "sub_bad", unreadableByInv["in_bad"].SubscriptionID)
+	require.Equal(t, []string{"ch_bad"}, unreadableByInv["in_bad"].ChargeIDs)
+	require.Equal(t, []string{"ch_dunning_bad"}, unreadableByInv["in_dunning_bad"].ChargeIDs)
+}
+
+func TestFetcherAbortsOnTransientOrAuthInvoiceErrors(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-24 * time.Hour)
+	until := now
+	periodEnd := now.Add(30 * 24 * time.Hour)
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   error
+	}{
+		{name: "transient_503", status: http.StatusServiceUnavailable, want: transient.ErrUnavailable},
+		{name: "timeout_408", status: http.StatusRequestTimeout, want: transient.ErrUnavailable},
+		{name: "auth_401", status: http.StatusUnauthorized, want: rails.ErrKeyRefused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := makeTestInvoice("in_fail", "sub_1", "cus_1", "pi_1", "price_basic", 1000, since.Add(time.Hour), since.Add(time.Hour), periodEnd)
+			inv["lines"] = map[string]any{"object": "list", "has_more": true, "data": []any{}}
+			sub := makeTestSubscription("sub_1", "cus_1", "pm_1", "price_basic", 1000, since, periodEnd)
+			ch := makeTestCharge("ch_1", "pi_1", "cus_1", "pm_1", 1000, since.Add(time.Hour))
+
+			_, factory, key := newTestStripeClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/subscriptions":
+					writeJSON(w, map[string]any{"object": "list", "has_more": false, "data": []any{sub}})
+				case "/v1/charges":
+					writeJSON(w, map[string]any{"object": "list", "has_more": false, "data": []any{ch}})
+				case "/v1/invoices":
+					writeJSON(w, map[string]any{"object": "list", "has_more": false, "data": []any{inv}})
+				case "/v1/invoices/in_fail/lines":
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(`{"error":{"message":"unavailable"}}`))
+				default:
+					writeJSON(w, map[string]any{"object": "list", "has_more": false, "data": []any{}})
+				}
+			})
+
+			fetcher := &Fetcher{SecretKey: key, HTTPClient: factory.ReadOnlyClient(10 * time.Second)}
+			_, err := fetcher.Fetch(t.Context(), reconcile.FetchParams{Since: since, Until: until, ObservedAt: now})
+			require.ErrorIs(t, err, tc.want, "transient and auth errors must abort Fetch rather than recording an unreadable invoice finding")
+		})
+	}
 }

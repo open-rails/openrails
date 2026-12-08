@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
@@ -153,6 +154,51 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 		}
 		reader := &HTTPStripeLivenessProber{SecretKey: f.SecretKey, HTTPClient: f.client()}
 		seenInvoices := make(map[string]bool, len(invoices))
+		unreadableByInv := map[string]int{}
+		unreadableCharges := map[string]bool{}
+		addUnreadableCharges := func(entry *reconcile.UnreadableBill, chargeIDs []string) {
+			for _, ch := range chargeIDs {
+				ch = strings.TrimSpace(ch)
+				if ch == "" {
+					continue
+				}
+				unreadableCharges[ch] = true
+				already := false
+				for _, existing := range entry.ChargeIDs {
+					if existing == ch {
+						already = true
+						break
+					}
+				}
+				if !already {
+					entry.ChargeIDs = append(entry.ChargeIDs, ch)
+				}
+			}
+		}
+		recordUnreadable := func(invID, subID string, chargeIDs []string, err error) {
+			invID = strings.TrimSpace(invID)
+			subID = strings.TrimSpace(subID)
+			if invID != "" {
+				if idx, ok := unreadableByInv[invID]; ok {
+					entry := &snap.UnreadableBills[idx]
+					if entry.SubscriptionID == "" {
+						entry.SubscriptionID = subID
+					}
+					addUnreadableCharges(entry, chargeIDs)
+					return
+				}
+			}
+			entry := reconcile.UnreadableBill{
+				InvoiceID:      invID,
+				SubscriptionID: subID,
+				Reason:         err.Error(),
+			}
+			addUnreadableCharges(&entry, chargeIDs)
+			snap.UnreadableBills = append(snap.UnreadableBills, entry)
+			if invID != "" {
+				unreadableByInv[invID] = len(snap.UnreadableBills) - 1
+			}
+		}
 		recordBill := func(bill StripeBill) error {
 			sub, ok := subByID[bill.SubscriptionID]
 			if !ok {
@@ -176,7 +222,8 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 		for _, raw := range invoices {
 			invID, subID, status, err := stripeInvoiceHeader(raw)
 			if err != nil {
-				return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+				recordUnreadable(stripeID(raw), "", extractRawInvoiceChargeIDs(raw, chargeIdx), err)
+				continue
 			}
 			if status == "draft" {
 				continue
@@ -195,10 +242,15 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 			}
 			bill, err := reader.hydrateBill(ctx, raw, chargeIdx)
 			if err != nil {
-				return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+				if isStripeBillFatalError(ctx, err) {
+					return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+				}
+				recordUnreadable(invID, subID, extractRawInvoiceChargeIDs(raw, chargeIdx), err)
+				continue
 			}
 			if err := recordBill(bill); err != nil {
-				return nil, err
+				recordUnreadable(bill.ID, bill.SubscriptionID, extractBillChargeIDs(bill), err)
+				continue
 			}
 		}
 
@@ -207,7 +259,11 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 		// created before the bulk invoice window.
 		for subID, rawInv := range subLatestInvoice {
 			invID, invSubID, status, created, finalizedAt, paidAt, err := stripeInvoiceActivity(rawInv)
-			if err != nil || invID == "" || status == "draft" || seenInvoices[invID] {
+			if err != nil {
+				recordUnreadable(stripeID(rawInv), subID, extractRawInvoiceChargeIDs(rawInv, chargeIdx), err)
+				continue
+			}
+			if invID == "" || status == "draft" || seenInvoices[invID] {
 				continue
 			}
 			if invSubID != "" && invSubID != subID {
@@ -220,10 +276,15 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 			seenInvoices[invID] = true
 			bill, err := reader.hydrateBill(ctx, rawInv, chargeIdx)
 			if err != nil {
-				return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+				if isStripeBillFatalError(ctx, err) {
+					return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+				}
+				recordUnreadable(invID, subID, extractRawInvoiceChargeIDs(rawInv, chargeIdx), err)
+				continue
 			}
 			if err := recordBill(bill); err != nil {
-				return nil, err
+				recordUnreadable(bill.ID, bill.SubscriptionID, extractBillChargeIDs(bill), err)
+				continue
 			}
 		}
 
@@ -239,23 +300,42 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 			if !ok || vc.Customer == "" || !subCustomers[vc.Customer] {
 				continue
 			}
+			if unreadableCharges[vc.ID] {
+				continue
+			}
 			invID, err := reader.findInvoiceIDForPayment(ctx, vc.ID, vc.PaymentIntentID)
 			if err != nil {
-				return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+				if isStripeBillFatalError(ctx, err) {
+					return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+				}
+				recordUnreadable("", "", []string{vc.ID}, err)
+				continue
 			}
-			if invID == "" || seenInvoices[invID] {
+			if invID == "" {
+				continue
+			}
+			if idx, bad := unreadableByInv[invID]; bad {
+				addUnreadableCharges(&snap.UnreadableBills[idx], []string{vc.ID})
+				continue
+			}
+			if seenInvoices[invID] {
 				continue
 			}
 			seenInvoices[invID] = true
 			bill, err := reader.readBillWithCharges(ctx, invID, chargeIdx)
 			if err != nil {
-				return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+				if isStripeBillFatalError(ctx, err) {
+					return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+				}
+				recordUnreadable(invID, "", []string{vc.ID}, err)
+				continue
 			}
 			if params.SubscriptionID != "" && bill.SubscriptionID != params.SubscriptionID {
 				continue
 			}
 			if err := recordBill(bill); err != nil {
-				return nil, err
+				recordUnreadable(bill.ID, bill.SubscriptionID, []string{vc.ID}, err)
+				continue
 			}
 		}
 	}
@@ -296,6 +376,81 @@ func stripeSubscriptionLatestInvoice(raw json.RawMessage) json.RawMessage {
 		return nil
 	}
 	return env.LatestInvoice
+}
+
+// isStripeBillFatalError reports errors that affect the whole PSP read
+// (canceled context, transient Stripe outage, network drop, or revoked API
+// key) rather than a single permanently unreadable invoice.
+func isStripeBillFatalError(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	var transportErr *billTransportError
+	return errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, transient.ErrUnavailable) ||
+		errors.Is(err, rails.ErrKeyRefused) ||
+		errors.Is(err, stripeapi.ErrKeyRefused) ||
+		errors.As(err, &transportErr)
+}
+
+func extractRawInvoiceChargeIDs(raw json.RawMessage, chargeIdx *stripeChargeIndex) []string {
+	var env struct {
+		Charge        json.RawMessage `json:"charge"`
+		PaymentIntent json.RawMessage `json:"payment_intent"`
+		Payments      *struct {
+			Data []struct {
+				Payment struct {
+					Charge json.RawMessage `json:"charge"`
+					Intent json.RawMessage `json:"payment_intent"`
+				} `json:"payment"`
+			} `json:"data"`
+		} `json:"payments"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	addIntent := func(piID string) {
+		if chargeIdx == nil || piID == "" {
+			return
+		}
+		for _, c := range chargeIdx.byPaymentIntentID[piID] {
+			add(c.ID)
+		}
+	}
+	add(stripeObjectID(env.Charge))
+	addIntent(stripeObjectID(env.PaymentIntent))
+	if env.Payments != nil {
+		for _, p := range env.Payments.Data {
+			add(stripeObjectID(p.Payment.Charge))
+			addIntent(stripeObjectID(p.Payment.Intent))
+		}
+	}
+	return out
+}
+
+func extractBillChargeIDs(bill StripeBill) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range bill.Payments {
+		id := strings.TrimSpace(p.ChargeID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
 }
 
 func stripeInvoiceHeader(raw json.RawMessage) (invoiceID, subscriptionID, status string, err error) {

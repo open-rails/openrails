@@ -989,19 +989,33 @@ products:
 		_, err = importArchive(t.Context(), refused, bytes.NewReader(archive))
 		require.Error(t, err, "usage needs an event store")
 
-		occupied, client := archiveTarget(t, source)
-		require.NoError(t, occupied.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+occupied.schema+"`.usage_events (merchant_id, event_id, customer_id, currency, event_type, outcome, occurred_at, admitted_at, ingested_at) VALUES (toUUID(?), generateUUIDv4(), toUUID(?), 'USD', 'compute', 'succeeded', now64(6), now64(6), now64(6))",
+		// Leftover ClickHouse usage with an empty PostgreSQL destination and no
+		// completed restore receipt is treated as an orphan of a crashed restore
+		// (whether raw events or limit rollups alone), deleted, and replaced.
+		orphanEvents, client := archiveTarget(t, source)
+		require.NoError(t, orphanEvents.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+orphanEvents.schema+"`.usage_events (merchant_id, event_id, customer_id, currency, event_type, outcome, occurred_at, admitted_at, ingested_at) VALUES (toUUID(?), generateUUIDv4(), toUUID(?), 'USD', 'compute', 'succeeded', now64(6), now64(6), now64(6))",
 			source.alpha.MerchantID().String(), customer.String()))
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
-		require.Error(t, err, "a merchant with usage in the store is not empty")
+		require.NoError(t, err, "orphan ClickHouse usage with empty Postgres is cleaned and retried")
+		require.EqualValues(t, 1, storeCount(t, orphanEvents, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = toUUID('"+source.alpha.MerchantID().String()+"')"))
 
-		limitsOnly, client := archiveTarget(t, source)
-		require.NoError(t, limitsOnly.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+limitsOnly.schema+"`.limit_usage (merchant_id, customer_id, limit_key, window_starts_at, units) VALUES (toUUID(?), toUUID(?), 'compute', now64(6), 7)",
+		orphanLimits, client := archiveTarget(t, source)
+		require.NoError(t, orphanLimits.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+orphanLimits.schema+"`.limit_usage (merchant_id, customer_id, limit_key, window_starts_at, units) VALUES (toUUID(?), toUUID(?), 'compute-quota', now64(6), 7000000)",
+			source.alpha.MerchantID().String(), customer.String()))
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err, "orphan limit_usage rollup with empty Postgres is cleaned and replaced")
+		require.EqualValues(t, 3*catalog.Unit, parseQty(t, customerAllowance(t, client, customer, "compute-quota").Used), "orphan limit_usage must not remain after restore")
+
+		occupied, client := archiveTarget(t, source)
+		_, err = client.Customers().Create(t.Context(), billing.CreateCustomerParams{CustomerID: billing.CustomerID(uuid.New())})
+		require.NoError(t, err)
+		require.NoError(t, occupied.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+occupied.schema+"`.usage_events (merchant_id, event_id, customer_id, currency, event_type, outcome, occurred_at, admitted_at, ingested_at) VALUES (toUUID(?), generateUUIDv4(), toUUID(?), 'USD', 'compute', 'succeeded', now64(6), now64(6), now64(6))",
 			source.alpha.MerchantID().String(), customer.String()))
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		var refusedArchive *billing.StatusError
 		require.ErrorAs(t, err, &refusedArchive)
-		require.Equal(t, billing.CodeBillingArchiveNotEmpty, refusedArchive.Code, "a usage rollup alone occupies the destination")
+		require.Equal(t, billing.CodeBillingArchiveNotEmpty, refusedArchive.Code, "occupied Postgres refuses restore without clearing ClickHouse")
+		require.EqualValues(t, 1, storeCount(t, occupied, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = toUUID('"+source.alpha.MerchantID().String()+"')"))
 
 		target, client := archiveTarget(t, source)
 		merchantLiteral := "toUUID('" + source.alpha.MerchantID().String() + "')"
@@ -1188,6 +1202,68 @@ products:
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome = 'refused' AND refusal = 'invalid_param' AND properties = ''"),
 			"the store keeps the refused event with its code and without what made it too large")
 		walletBalance(t, w.alpha, customer, 900, 100, 1000)
+	})
+}
+
+func TestUsageRestoreCrashRecovery(t *testing.T) {
+	t.Run("OR-J31-S33/a-restore-cleans-orphan-clickhouse-usage-of-a-crashed-restore-while-occupied-postgres-still-refuses", func(t *testing.T) {
+		source := newWorld(t)
+		walletMeter(t, source.alpha, 100)
+		computeQuota(t, source.alpha)
+		customer, _ := fundedCustomer(t, source)
+		syncUsage(t, source.alpha, billing.SyncUsageParams{SessionID: newStream(), Close: true, Events: []billing.UsageEvent{walletInput(customer, "archived", 3)}})
+		walletBalance(t, source.alpha, customer, 700, 300, 1000)
+		archive := archiveBytes(t, source.alpha)
+
+		// Part A: simulate a crashed restore that wrote partial usage rows
+		// into ClickHouse (both usage_events and limit_usage) before exiting
+		// while PostgreSQL rolled back, leaving no billing rows and no
+		// completed restore receipt. Another merchant's usage must stay intact.
+		crashed, client := archiveTarget(t, source)
+		mid := source.alpha.MerchantID()
+		merchantLiteral := "toUUID('" + mid.String() + "')"
+		events := "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = " + merchantLiteral
+		otherMerchantUsage := "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"
+		require.NoError(t, crashed.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+crashed.schema+"`.usage_events (merchant_id, event_id, customer_id, currency, event_type, outcome, occurred_at, admitted_at, ingested_at) VALUES (toUUID(?), generateUUIDv4(), toUUID(?), 'USD', 'compute', 'succeeded', now64(6), now64(6), now64(6))",
+			crashed.alpha.MerchantID().String(), customer.String()))
+		require.NoError(t, crashed.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+crashed.schema+"`.usage_events (merchant_id, event_id, customer_id, currency, event_type, outcome, occurred_at, admitted_at, ingested_at) VALUES (toUUID(?), generateUUIDv4(), toUUID(?), 'USD', 'compute', 'succeeded', now64(6), now64(6), now64(6))",
+			mid.String(), customer.String()))
+		require.NoError(t, crashed.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+crashed.schema+"`.limit_usage (merchant_id, customer_id, limit_key, window_starts_at, units) VALUES (toUUID(?), toUUID(?), 'compute-quota', now64(6), 77000000)",
+			mid.String(), customer.String()))
+
+		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err, "orphan ClickHouse usage with empty Postgres and no completed restore receipt must be cleaned and retried")
+		require.EqualValues(t, 1, storeCount(t, crashed, events), "only the archive's event remains after orphan cleanup")
+		require.EqualValues(t, 1, storeCount(t, crashed, otherMerchantUsage), "orphan cleanup preserves another merchant's usage")
+		billed := readUsage(t, crashed, mid)
+		require.Equal(t, billedUsage{Requests: 1, Quantity: qty("3"), PeriodQuantity: qty("3"), Units: qty("3")}, billed)
+		quota := customerAllowance(t, client, customer, "compute-quota")
+		require.EqualValues(t, 3*catalog.Unit, parseQty(t, quota.Used), "orphan limit_usage rows must not inflate the restored quota")
+
+		// Part B: once a completed restore receipt exists, restoring a
+		// different archive is refused not_empty without touching ClickHouse.
+		hostCLI(t, source, "merchant", "writes", "full", "--merchant", "id:"+mid.String(), "--by", "critical", "--reason", "reopen-for-second-archive")
+		syncUsage(t, source.alpha, billing.SyncUsageParams{SessionID: newStream(), Close: true, Events: []billing.UsageEvent{walletInput(customer, "second", 2)}})
+		secondArchive := archiveBytes(t, source.alpha)
+		_, err = importArchive(t.Context(), client, bytes.NewReader(secondArchive))
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, billing.CodeBillingArchiveNotEmpty, refused.Code, "a completed restore receipt still refuses a different archive")
+		require.EqualValues(t, 1, storeCount(t, crashed, events), "refused restore must preserve committed ClickHouse usage")
+
+		// Part C: when PostgreSQL holds merchant billing data (even without a
+		// completed restore receipt), restore refuses not_empty and leaves
+		// ClickHouse usage untouched.
+		occupiedPG, occupiedClient := archiveTarget(t, source)
+		_, err = occupiedClient.Customers().Create(t.Context(), billing.CreateCustomerParams{CustomerID: billing.CustomerID(uuid.New())})
+		require.NoError(t, err)
+		require.NoError(t, occupiedPG.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+occupiedPG.schema+"`.usage_events (merchant_id, event_id, customer_id, currency, event_type, outcome, occurred_at, admitted_at, ingested_at) VALUES (toUUID(?), generateUUIDv4(), toUUID(?), 'USD', 'compute', 'succeeded', now64(6), now64(6), now64(6))",
+			mid.String(), customer.String()))
+		_, err = importArchive(t.Context(), occupiedClient, bytes.NewReader(archive))
+		refused = nil
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, billing.CodeBillingArchiveNotEmpty, refused.Code, "occupied Postgres still refuses not_empty")
+		require.EqualValues(t, 1, storeCount(t, occupiedPG, events), "occupied Postgres refusal must not delete ClickHouse usage")
 	})
 }
 
