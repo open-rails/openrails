@@ -1157,8 +1157,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "No Content"
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -1939,13 +1946,6 @@
         "parameters": [
           {
             "name": "cursor",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "customer_id",
             "in": "query",
             "schema": {
               "type": "string"
@@ -7442,7 +7442,6 @@
           "resource_not_found",
           "scheduled_change_exists",
           "service_unavailable",
-          "stored_credential_required",
           "subscription_change_already_scheduled",
           "subscription_change_credit_exceeds_price",
           "subscription_change_cycle_unknown",
@@ -7834,7 +7833,6 @@
           "subscription_item_cannot_remove_primary",
           "subscription_item_credit_unsupported",
           "subscription_item_limit_exceeded",
-          "subscription_item_not_found",
           "subscription_multi_item_unsupported_on_rail",
           "subscription_not_active",
           "tax_address_required",
@@ -7939,7 +7937,6 @@
           "subscription_item_cannot_remove_primary",
           "subscription_item_credit_unsupported",
           "subscription_item_limit_exceeded",
-          "subscription_item_not_found",
           "subscription_multi_item_unsupported_on_rail",
           "subscription_not_active",
           "tax_address_required",
@@ -8070,7 +8067,6 @@
           "subscription_item_cannot_remove_primary",
           "subscription_item_credit_unsupported",
           "subscription_item_limit_exceeded",
-          "subscription_item_not_found",
           "subscription_multi_item_unsupported_on_rail",
           "subscription_not_active",
           "tax_address_required",
@@ -8201,7 +8197,6 @@
           "subscription_item_cannot_remove_primary",
           "subscription_item_credit_unsupported",
           "subscription_item_limit_exceeded",
-          "subscription_item_not_found",
           "subscription_multi_item_unsupported_on_rail",
           "subscription_not_active",
           "tax_address_required",
@@ -9520,7 +9515,6 @@
           "subscription_item_cannot_remove_primary",
           "subscription_item_credit_unsupported",
           "subscription_item_limit_exceeded",
-          "subscription_item_not_found",
           "subscription_multi_item_unsupported_on_rail",
           "subscription_not_active",
           "tax_address_required",
@@ -9611,7 +9605,6 @@
           "subscription_item_cannot_remove_primary",
           "subscription_item_credit_unsupported",
           "subscription_item_limit_exceeded",
-          "subscription_item_not_found",
           "subscription_multi_item_unsupported_on_rail",
           "subscription_not_active",
           "tax_address_required",
@@ -9727,7 +9720,6 @@
           "subscription_item_cannot_remove_primary",
           "subscription_item_credit_unsupported",
           "subscription_item_limit_exceeded",
-          "subscription_item_not_found",
           "subscription_multi_item_unsupported_on_rail",
           "subscription_not_active",
           "tax_address_required",
@@ -9843,7 +9835,6 @@
           "subscription_item_cannot_remove_primary",
           "subscription_item_credit_unsupported",
           "subscription_item_limit_exceeded",
-          "subscription_item_not_found",
           "subscription_multi_item_unsupported_on_rail",
           "subscription_not_active",
           "tax_address_required",
@@ -11300,8 +11291,8 @@
         ],
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
-          "address_not_found",
           "invalid_param",
+          "resource_not_found",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -11344,8 +11335,8 @@
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
           "address_limit_exceeded",
-          "address_not_found",
           "invalid_param",
+          "resource_not_found",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -11391,8 +11382,8 @@
         ],
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
-          "address_not_found",
           "invalid_param",
+          "resource_not_found",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -11445,8 +11436,8 @@
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
           "address_limit_exceeded",
-          "address_not_found",
           "invalid_param",
+          "resource_not_found",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -11491,8 +11482,8 @@
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
           "address_limit_exceeded",
-          "address_not_found",
           "invalid_param",
+          "resource_not_found",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -11501,7 +11492,7 @@
       }
     },
     "/v1/me/addresses/{id}/default": {
-      "post": {
+      "put": {
         "tags": [
           "customer"
         ],
@@ -11538,8 +11529,8 @@
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
           "address_limit_exceeded",
-          "address_not_found",
           "invalid_param",
+          "resource_not_found",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -11599,9 +11590,9 @@
           "root": "root:customer:read"
         },
         "x-openrails-errors": [
-          "address_not_found",
           "invalid_customer_id",
           "invalid_param",
+          "resource_not_found",
           "service_credential_customer_scope_denied",
           "service_unavailable"
         ],
@@ -11670,9 +11661,9 @@
         },
         "x-openrails-errors": [
           "address_limit_exceeded",
-          "address_not_found",
           "invalid_customer_id",
           "invalid_param",
+          "resource_not_found",
           "service_credential_customer_scope_denied",
           "service_unavailable"
         ],
@@ -11742,9 +11733,9 @@
           "root": "root:customer:read"
         },
         "x-openrails-errors": [
-          "address_not_found",
           "invalid_customer_id",
           "invalid_param",
+          "resource_not_found",
           "service_credential_customer_scope_denied",
           "service_unavailable"
         ],
@@ -11821,9 +11812,9 @@
         },
         "x-openrails-errors": [
           "address_limit_exceeded",
-          "address_not_found",
           "invalid_customer_id",
           "invalid_param",
+          "resource_not_found",
           "service_credential_customer_scope_denied",
           "service_unavailable"
         ],
@@ -11892,9 +11883,9 @@
         },
         "x-openrails-errors": [
           "address_limit_exceeded",
-          "address_not_found",
           "invalid_customer_id",
           "invalid_param",
+          "resource_not_found",
           "service_credential_customer_scope_denied",
           "service_unavailable"
         ],
@@ -11904,7 +11895,7 @@
       }
     },
     "/v1/customers/{customer_id}/addresses/{address_id}/default": {
-      "post": {
+      "put": {
         "tags": [
           "admin"
         ],
@@ -11964,9 +11955,9 @@
         },
         "x-openrails-errors": [
           "address_limit_exceeded",
-          "address_not_found",
           "invalid_customer_id",
           "invalid_param",
+          "resource_not_found",
           "service_credential_customer_scope_denied",
           "service_unavailable"
         ],
@@ -13652,9 +13643,9 @@
           "idempotency_key_required",
           "idempotency_key_reused",
           "invalid_param",
+          "resource_not_found",
           "service_unavailable",
           "usage_already_posted",
-          "usage_event_not_found",
           "usage_event_voided",
           "usage_expired",
           "usage_not_priced",
@@ -13740,9 +13731,9 @@
           "idempotency_key_required",
           "idempotency_key_reused",
           "invalid_param",
+          "resource_not_found",
           "service_unavailable",
           "usage_already_posted",
-          "usage_event_not_found",
           "usage_event_voided",
           "usage_expired",
           "usage_period_closed"
@@ -13894,7 +13885,7 @@
         },
         "x-openrails-event-store": true,
         "x-openrails-errors": [
-          "usage_backfill_not_found"
+          "resource_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:application",
@@ -20060,7 +20051,7 @@
         ]
       }
     },
-    "/v1/ops/payment-health": {
+    "/v1/deployment/payment-health": {
       "get": {
         "tags": [
           "metrics"
@@ -21874,7 +21865,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NetworkPaymentMethod"
+                  "$ref": "#/components/schemas/DeleteResult"
                 }
               }
             }
@@ -22018,7 +22009,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NetworkCustomerLink"
+                  "$ref": "#/components/schemas/DeleteResult"
                 }
               }
             }
@@ -24485,7 +24476,14 @@
             "type": "string"
           },
           "customer_contact": {
-            "$ref": "#/components/schemas/CustomerContact"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CustomerContact"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "origin": {
             "type": "string",
@@ -24709,6 +24707,7 @@
         },
         "required": [
           "id",
+          "customer_contact",
           "origin",
           "status",
           "revision",
@@ -29831,7 +29830,6 @@
             "type": "string",
             "enum": [
               "address_limit_exceeded",
-              "address_not_found",
               "allowance_not_granted",
               "already_owned",
               "application_required",
@@ -29854,14 +29852,12 @@
               "card_declined",
               "card_not_saved",
               "card_requires_https",
-              "card_vault_capture_unavailable",
               "catalog_apply_failed",
               "catalog_benefit_overlap",
               "catalog_managed_by_dashboard",
               "catalog_managed_by_file",
               "catalog_revision_conflict",
               "checkout_session_not_draft",
-              "checkout_session_not_editable",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
               "config_field_locked",
@@ -29869,7 +29865,6 @@
               "credential_revoked",
               "credit_note_exceeds_invoice",
               "credit_note_invalid",
-              "csrf_origin_denied",
               "currency_unsupported",
               "customer_action_required",
               "customer_email_required",
@@ -29901,7 +29896,6 @@
               "incident_facts_moved",
               "incident_not_actionable",
               "insufficient_credits",
-              "insufficient_funds",
               "internal_error",
               "invalid_cursor",
               "invalid_customer_id",
@@ -29910,7 +29904,6 @@
               "invalid_psp_reference",
               "invalid_query",
               "invalid_request_body",
-              "invalid_settlement_status_request",
               "invoice_action_not_allowed",
               "invoice_has_recurring_line",
               "invoice_not_finalized",
@@ -29947,7 +29940,6 @@
               "payment_method_not_psp_vaulted",
               "payment_method_not_usable",
               "payment_method_psp_mismatch",
-              "payment_method_required",
               "payment_method_same_vault",
               "payment_method_stale",
               "payment_method_update_failed",
@@ -29979,7 +29971,6 @@
               "psp_key_taken",
               "psp_last_active",
               "psp_probe_limited",
-              "purchase_review_resolved",
               "quantity_not_allowed",
               "rate_limit_exceeded",
               "rebill_terms_committed",
@@ -30005,7 +29996,6 @@
               "solana_transaction_refused",
               "step_up_required",
               "step_up_unavailable",
-              "stored_credential_required",
               "subscription_change_already_scheduled",
               "subscription_change_cadence_unsupported",
               "subscription_change_credit_exceeds_price",
@@ -30024,7 +30014,6 @@
               "subscription_item_cannot_remove_primary",
               "subscription_item_credit_unsupported",
               "subscription_item_limit_exceeded",
-              "subscription_item_not_found",
               "subscription_multi_item_unsupported_on_rail",
               "subscription_not_active",
               "subscription_paid_through",
@@ -30036,8 +30025,6 @@
               "unknown_field",
               "unsupported_media_type",
               "usage_already_posted",
-              "usage_backfill_not_found",
-              "usage_event_not_found",
               "usage_event_voided",
               "usage_events_expired",
               "usage_expired",
@@ -30820,7 +30807,14 @@
             "type": "string"
           },
           "customer_contact": {
-            "$ref": "#/components/schemas/CustomerContact"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CustomerContact"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "checkout_session_id": {
             "oneOf": [
@@ -31166,6 +31160,7 @@
         "required": [
           "id",
           "customer_id",
+          "customer_contact",
           "checkout_session_id",
           "origin",
           "status",
@@ -34935,7 +34930,14 @@
             "type": "string"
           },
           "customer_contact": {
-            "$ref": "#/components/schemas/CustomerContact"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CustomerContact"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "subscription_id": {
             "oneOf": [
@@ -35084,6 +35086,7 @@
           "amount_refunded",
           "currency",
           "customer_id",
+          "customer_contact",
           "subscription_id",
           "invoice_id",
           "checkout_session_id",
@@ -35179,7 +35182,6 @@
               "security_violation",
               "stolen_card",
               "stop_recurring",
-              "stored_credential_required",
               "suspected_fraud",
               "transaction_not_allowed",
               "try_again_later",
@@ -35249,7 +35251,14 @@
             "type": "string"
           },
           "customer_contact": {
-            "$ref": "#/components/schemas/CustomerContact"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CustomerContact"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "amount": {
             "type": "string",
@@ -35353,6 +35362,7 @@
           "rail",
           "psp_id",
           "customer_id",
+          "customer_contact",
           "amount",
           "currency",
           "attempted_at",
@@ -35435,7 +35445,6 @@
               "security_violation",
               "stolen_card",
               "stop_recurring",
-              "stored_credential_required",
               "suspected_fraud",
               "transaction_not_allowed",
               "try_again_later",
@@ -35901,7 +35910,6 @@
               "security_violation",
               "stolen_card",
               "stop_recurring",
-              "stored_credential_required",
               "suspected_fraud",
               "transaction_not_allowed",
               "try_again_later",
@@ -40266,7 +40274,12 @@
         "type": "object",
         "properties": {
           "collection_policy": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "engine",
+              "nmi_schedule",
+              "provider"
+            ]
           },
           "recovery": {
             "$ref": "#/components/schemas/PaymentRecovery"
@@ -40292,7 +40305,14 @@
             "type": "string"
           },
           "customer_contact": {
-            "$ref": "#/components/schemas/CustomerContact"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CustomerContact"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "product_id": {
             "type": "string"
@@ -40531,7 +40551,12 @@
             "type": "boolean"
           },
           "cancel_mode": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "destructive",
+              "external_portal",
+              "reversible"
+            ]
           },
           "price": {
             "$ref": "#/components/schemas/Price"
@@ -40572,6 +40597,7 @@
           "dunning",
           "id",
           "customer_id",
+          "customer_contact",
           "product_id",
           "price_id",
           "quantity",
@@ -40901,7 +40927,6 @@
                   "security_violation",
                   "stolen_card",
                   "stop_recurring",
-                  "stored_credential_required",
                   "suspected_fraud",
                   "transaction_not_allowed",
                   "try_again_later",
@@ -43417,7 +43442,6 @@
             "type": "string",
             "enum": [
               "address_limit_exceeded",
-              "address_not_found",
               "allowance_not_granted",
               "already_owned",
               "application_required",
@@ -43440,14 +43464,12 @@
               "card_declined",
               "card_not_saved",
               "card_requires_https",
-              "card_vault_capture_unavailable",
               "catalog_apply_failed",
               "catalog_benefit_overlap",
               "catalog_managed_by_dashboard",
               "catalog_managed_by_file",
               "catalog_revision_conflict",
               "checkout_session_not_draft",
-              "checkout_session_not_editable",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
               "config_field_locked",
@@ -43455,7 +43477,6 @@
               "credential_revoked",
               "credit_note_exceeds_invoice",
               "credit_note_invalid",
-              "csrf_origin_denied",
               "currency_unsupported",
               "customer_action_required",
               "customer_email_required",
@@ -43487,7 +43508,6 @@
               "incident_facts_moved",
               "incident_not_actionable",
               "insufficient_credits",
-              "insufficient_funds",
               "internal_error",
               "invalid_cursor",
               "invalid_customer_id",
@@ -43496,7 +43516,6 @@
               "invalid_psp_reference",
               "invalid_query",
               "invalid_request_body",
-              "invalid_settlement_status_request",
               "invoice_action_not_allowed",
               "invoice_has_recurring_line",
               "invoice_not_finalized",
@@ -43533,7 +43552,6 @@
               "payment_method_not_psp_vaulted",
               "payment_method_not_usable",
               "payment_method_psp_mismatch",
-              "payment_method_required",
               "payment_method_same_vault",
               "payment_method_stale",
               "payment_method_update_failed",
@@ -43565,7 +43583,6 @@
               "psp_key_taken",
               "psp_last_active",
               "psp_probe_limited",
-              "purchase_review_resolved",
               "quantity_not_allowed",
               "rate_limit_exceeded",
               "rebill_terms_committed",
@@ -43591,7 +43608,6 @@
               "solana_transaction_refused",
               "step_up_required",
               "step_up_unavailable",
-              "stored_credential_required",
               "subscription_change_already_scheduled",
               "subscription_change_cadence_unsupported",
               "subscription_change_credit_exceeds_price",
@@ -43610,7 +43626,6 @@
               "subscription_item_cannot_remove_primary",
               "subscription_item_credit_unsupported",
               "subscription_item_limit_exceeded",
-              "subscription_item_not_found",
               "subscription_multi_item_unsupported_on_rail",
               "subscription_not_active",
               "subscription_paid_through",
@@ -43622,8 +43637,6 @@
               "unknown_field",
               "unsupported_media_type",
               "usage_already_posted",
-              "usage_backfill_not_found",
-              "usage_event_not_found",
               "usage_event_voided",
               "usage_events_expired",
               "usage_expired",
@@ -44332,7 +44345,6 @@
             "type": "string",
             "enum": [
               "address_limit_exceeded",
-              "address_not_found",
               "allowance_not_granted",
               "already_owned",
               "application_required",
@@ -44355,14 +44367,12 @@
               "card_declined",
               "card_not_saved",
               "card_requires_https",
-              "card_vault_capture_unavailable",
               "catalog_apply_failed",
               "catalog_benefit_overlap",
               "catalog_managed_by_dashboard",
               "catalog_managed_by_file",
               "catalog_revision_conflict",
               "checkout_session_not_draft",
-              "checkout_session_not_editable",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
               "config_field_locked",
@@ -44370,7 +44380,6 @@
               "credential_revoked",
               "credit_note_exceeds_invoice",
               "credit_note_invalid",
-              "csrf_origin_denied",
               "currency_unsupported",
               "customer_action_required",
               "customer_email_required",
@@ -44402,7 +44411,6 @@
               "incident_facts_moved",
               "incident_not_actionable",
               "insufficient_credits",
-              "insufficient_funds",
               "internal_error",
               "invalid_cursor",
               "invalid_customer_id",
@@ -44411,7 +44419,6 @@
               "invalid_psp_reference",
               "invalid_query",
               "invalid_request_body",
-              "invalid_settlement_status_request",
               "invoice_action_not_allowed",
               "invoice_has_recurring_line",
               "invoice_not_finalized",
@@ -44448,7 +44455,6 @@
               "payment_method_not_psp_vaulted",
               "payment_method_not_usable",
               "payment_method_psp_mismatch",
-              "payment_method_required",
               "payment_method_same_vault",
               "payment_method_stale",
               "payment_method_update_failed",
@@ -44480,7 +44486,6 @@
               "psp_key_taken",
               "psp_last_active",
               "psp_probe_limited",
-              "purchase_review_resolved",
               "quantity_not_allowed",
               "rate_limit_exceeded",
               "rebill_terms_committed",
@@ -44506,7 +44511,6 @@
               "solana_transaction_refused",
               "step_up_required",
               "step_up_unavailable",
-              "stored_credential_required",
               "subscription_change_already_scheduled",
               "subscription_change_cadence_unsupported",
               "subscription_change_credit_exceeds_price",
@@ -44525,7 +44529,6 @@
               "subscription_item_cannot_remove_primary",
               "subscription_item_credit_unsupported",
               "subscription_item_limit_exceeded",
-              "subscription_item_not_found",
               "subscription_multi_item_unsupported_on_rail",
               "subscription_not_active",
               "subscription_paid_through",
@@ -44537,8 +44540,6 @@
               "unknown_field",
               "unsupported_media_type",
               "usage_already_posted",
-              "usage_backfill_not_found",
-              "usage_event_not_found",
               "usage_event_voided",
               "usage_events_expired",
               "usage_expired",
@@ -44736,11 +44737,6 @@
       "type": "invalid_request_error",
       "meaning": "The customer has reached the maximum number of saved addresses."
     },
-    "address_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "No saved address with that id exists for this customer."
-    },
     "allowance_not_granted": {
       "status": 409,
       "type": "invalid_request_error",
@@ -44851,11 +44847,6 @@
       "type": "invalid_request_error",
       "meaning": "Card data is accepted only over HTTPS."
     },
-    "card_vault_capture_unavailable": {
-      "status": 503,
-      "type": "api_error",
-      "meaning": "The card vault cannot capture cards right now."
-    },
     "catalog_apply_failed": {
       "status": 422,
       "type": "invalid_request_error",
@@ -44885,11 +44876,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The checkout session is no longer a draft: it froze when its customer started to pay."
-    },
-    "checkout_session_not_editable": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The checkout session can no longer be edited in its current state."
     },
     "checkout_session_not_expirable": {
       "status": 409,
@@ -44925,11 +44911,6 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "The credit note request or allocation is invalid; param names the field."
-    },
-    "csrf_origin_denied": {
-      "status": 403,
-      "type": "authorization_error",
-      "meaning": "A cookie-authenticated request came from an origin that is not allowed."
     },
     "currency_unsupported": {
       "status": 400,
@@ -45086,11 +45067,6 @@
       "type": "invalid_request_error",
       "meaning": "The customer's credit balance does not cover the operation."
     },
-    "insufficient_funds": {
-      "status": 402,
-      "type": "card_error",
-      "meaning": "The payment instrument lacks funds."
-    },
     "internal_error": {
       "status": 500,
       "type": "api_error",
@@ -45130,11 +45106,6 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "The request body could not be read or is not one JSON value."
-    },
-    "invalid_settlement_status_request": {
-      "status": 400,
-      "type": "invalid_request_error",
-      "meaning": "A settlement status read needs a customer and a price."
     },
     "invoice_action_not_allowed": {
       "status": 409,
@@ -45316,11 +45287,6 @@
       "type": "invalid_request_error",
       "meaning": "The payment method is vaulted by another PSP than the subscription's."
     },
-    "payment_method_required": {
-      "status": 400,
-      "type": "invalid_request_error",
-      "meaning": "The charge names neither a saved payment method nor a new card token."
-    },
     "payment_method_same_vault": {
       "status": 409,
       "type": "invalid_request_error",
@@ -45476,11 +45442,6 @@
       "type": "rate_limit_error",
       "meaning": "The provider refused this login twice within the hour, or it is being checked, and it locks out repeated failed logins; Retry-After says when it may be checked again."
     },
-    "purchase_review_resolved": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The purchase review was already resolved."
-    },
     "quantity_not_allowed": {
       "status": 422,
       "type": "invalid_request_error",
@@ -45606,11 +45567,6 @@
       "type": "authorization_error",
       "meaning": "The operation needs a recent sign-in and this credential cannot prove one."
     },
-    "stored_credential_required": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The card has no active agreement for a merchant-initiated charge; the customer makes this change."
-    },
     "subscription_change_already_scheduled": {
       "status": 409,
       "type": "invalid_request_error",
@@ -45701,11 +45657,6 @@
       "type": "invalid_request_error",
       "meaning": "The subscription has reached the maximum number of live recurring items."
     },
-    "subscription_item_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The addressed subscription item does not exist on this subscription."
-    },
     "subscription_multi_item_unsupported_on_rail": {
       "status": 409,
       "type": "invalid_request_error",
@@ -45760,16 +45711,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The correction would reduce a meter cell below the quantity or stated amount already posted to the ledger."
-    },
-    "usage_backfill_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "No usage backfill job matches the id."
-    },
-    "usage_event_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "No stored usage event matches the id and source within raw event retention."
     },
     "usage_event_voided": {
       "status": 409,

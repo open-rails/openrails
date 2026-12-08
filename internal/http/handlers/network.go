@@ -633,7 +633,7 @@ func DeleteNetworkPaymentMethod(r *httprequest.Request) {
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
-	r.JSON(http.StatusOK, toNetworkPaymentMethod(removed))
+	r.JSON(http.StatusOK, billing.DeleteResult{ID: removed.ID.String(), Deleted: true})
 }
 
 func SetDefaultNetworkPaymentMethod(r *httprequest.Request) {
@@ -692,5 +692,5 @@ func DeleteNetworkLink(r *httprequest.Request) {
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
-	r.JSON(http.StatusOK, toNetworkLink(revoked))
+	r.JSON(http.StatusOK, billing.DeleteResult{ID: revoked.ID.String(), Deleted: true})
 }

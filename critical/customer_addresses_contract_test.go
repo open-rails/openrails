@@ -109,8 +109,8 @@ func TestCustomerAddressesContracts(t *testing.T) {
 		require.Equal(t, third.ID, list.Items[2].ID)
 		require.True(t, list.Items[2].Default)
 
-		// Explicit POST /v1/me/addresses/{id}/default switches default to second.
-		status, raw = a.request(t, http.MethodPost, "/v1/me/addresses/"+second.ID.String()+"/default", a.aliceToken, nil)
+		// Explicit PUT /v1/me/addresses/{id}/default switches default to second.
+		status, raw = a.request(t, http.MethodPut, "/v1/me/addresses/"+second.ID.String()+"/default", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var promoted billing.CustomerAddress
 		require.NoError(t, json.Unmarshal(raw, &promoted))
@@ -149,11 +149,11 @@ func TestCustomerAddressesContracts(t *testing.T) {
 			{http.MethodGet, "/v1/me/addresses/" + third.ID.String(), nil},
 			{http.MethodPatch, "/v1/me/addresses/" + third.ID.String(), billing.UpdateCustomerAddressParams{RecipientName: ptr("Mallory")}},
 			{http.MethodDelete, "/v1/me/addresses/" + third.ID.String(), nil},
-			{http.MethodPost, "/v1/me/addresses/" + third.ID.String() + "/default", nil},
+			{http.MethodPut, "/v1/me/addresses/" + third.ID.String() + "/default", nil},
 		} {
 			st, b := a.request(t, tc.method, tc.path, a.bobToken, tc.body)
 			require.Equal(t, http.StatusNotFound, st, "%s %s: %s", tc.method, tc.path, string(b))
-			require.Contains(t, string(b), `"code":"address_not_found"`)
+			require.Contains(t, string(b), `"code":"resource_not_found"`)
 		}
 		// Staff cross-customer isolation: cannot read Alice's address under Bob's customer_id.
 		_, err = a.alpha.Customers().GetAddress(ctx, bob, third.ID)
@@ -296,7 +296,7 @@ func TestCustomerAddressesContracts(t *testing.T) {
 			{http.MethodPost, "/mapped/me/addresses", `{"recipient_name":"X","address":{"line1":"1 St","country":"US"}}`},
 			{http.MethodPatch, "/mapped/me/addresses/" + created.ID.String(), `{"recipient_name":"Y"}`},
 			{http.MethodDelete, "/mapped/me/addresses/" + created.ID.String(), ""},
-			{http.MethodPost, "/mapped/me/addresses/" + created.ID.String() + "/default", ""},
+			{http.MethodPut, "/mapped/me/addresses/" + created.ID.String() + "/default", ""},
 		} {
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			if tc.body != "" {

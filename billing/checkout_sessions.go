@@ -60,7 +60,7 @@ const (
 type CheckoutSession struct {
 	ID              CheckoutSessionID     `json:"id"`
 	CustomerID      CustomerID            `json:"customer_id,omitzero"`
-	CustomerContact *CustomerContact      `json:"customer_contact,omitempty"`
+	CustomerContact *CustomerContact      `json:"customer_contact"`
 	Origin          CheckoutSessionOrigin `json:"origin"`
 	Status          CheckoutSessionStatus `json:"status"`
 	// Revision counts a draft's changes (or shipping/address updates on an open
@@ -202,8 +202,7 @@ type CreateMyCheckoutSessionParams struct {
 	Attribution        *Attribution            `json:"attribution,omitempty"`
 }
 
-// CheckoutSessionListParams selects purchases newest first. A customer's own
-// list always uses the identity from their credential.
+// CheckoutSessionListParams selects purchases newest first for staff lists.
 type CheckoutSessionListParams struct {
 	CustomerID CustomerID            `form:"customer_id"`
 	Status     CheckoutSessionStatus `form:"status"`

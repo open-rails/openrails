@@ -23,7 +23,7 @@ import (
 )
 
 var (
-	errAddressNotFound      = apperr.New(http.StatusNotFound, billing.CodeAddressNotFound, "Saved address not found.")
+	errAddressNotFound      = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Saved address not found.")
 	errAddressLimitExceeded = apperr.New(http.StatusConflict, billing.CodeAddressLimitExceeded, fmt.Sprintf("Customer cannot store more than %d saved addresses.", billing.MaxCustomerAddresses))
 	addressCountryPattern   = regexp.MustCompile(`^[A-Z]{2}$`)
 )

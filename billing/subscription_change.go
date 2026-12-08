@@ -123,7 +123,4 @@ const (
 	// subscription is missing or differs from OpenRails' (another price, a
 	// provider schedule); reconcile it first.
 	CodeSubscriptionChangeProviderConflict ErrorCode = "subscription_change_provider_conflict"
-	// CodeStoredCredentialRequired is retained for historical merchant-initiated
-	// charge refusals. New staff changes schedule the next renewal.
-	CodeStoredCredentialRequired ErrorCode = "stored_credential_required"
 )

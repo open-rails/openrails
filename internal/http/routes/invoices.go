@@ -69,7 +69,7 @@ var invoicesRoutes = []Route{
 		Errors: codes("already_owned", "entitlement_required", "invalid_param", "invoice_action_not_allowed", "line_unavailable", "quantity_not_allowed", "resource_not_found", "service_unavailable", "tax_address_required", "tax_calculation_failed"), Handler: h(handlers.UpdateDraftInvoice)},
 	{Method: DELETE, Path: "/v1/invoices/{id}", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "DeleteInvoice",
 		Doc:       "DeleteInvoice deletes an editable draft merchant invoice and its lines; returns 409 once finalized.",
-		Responses: []Reply{{204, nil}},
+		Responses: []Reply{{200, billing.DeleteResult{}}},
 		Errors:    codes("invalid_param", "invoice_action_not_allowed", "resource_not_found", "service_unavailable"), Handler: h(handlers.DeleteDraftInvoice)},
 	{Method: POST, Path: "/v1/invoices/{id}/finalize", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "FinalizeInvoice",
 		Doc:     "FinalizeInvoice atomically assigns a sequential invoice number, sets finalized_at, transitions a draft merchant invoice to open (or paid if zero-total or unit-funded), optionally attaches a pay URL, and emits invoice.finalized.",

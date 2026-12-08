@@ -84,7 +84,7 @@ func DeleteMyAddress(r *httprequest.Request) {
 	})
 }
 
-// SetMyDefaultAddress handles POST /v1/me/addresses/{id}/default.
+// SetMyDefaultAddress handles PUT /v1/me/addresses/{id}/default.
 func SetMyDefaultAddress(r *httprequest.Request) {
 	customer, ok := selfAccountCustomer(r)
 	if !ok {
@@ -174,7 +174,7 @@ func DeleteCustomerAddress(r *httprequest.Request) {
 	})
 }
 
-// SetCustomerDefaultAddress handles POST /v1/customers/{customer_id}/addresses/{address_id}/default.
+// SetCustomerDefaultAddress handles PUT /v1/customers/{customer_id}/addresses/{address_id}/default.
 func SetCustomerDefaultAddress(r *httprequest.Request) {
 	customer, ok := customerParam(r)
 	if !ok {
@@ -205,7 +205,7 @@ func answerCustomerAddress[T any](r *httprequest.Request, status int, op func(*b
 func addressIDParam(r *httprequest.Request, name string) (billing.AddressID, bool) {
 	id, err := billing.ParseAddressID(r.Param(name))
 	if err != nil || id.IsZero() {
-		r.APIError(api.Coded(billing.CodeAddressNotFound, "Saved address not found.").WithParam(name))
+		r.APIError(api.Coded(billing.CodeResourceNotFound, "Saved address not found.").WithParam(name))
 		return billing.AddressID{}, false
 	}
 	return id, true

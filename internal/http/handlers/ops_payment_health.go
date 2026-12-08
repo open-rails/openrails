@@ -17,7 +17,7 @@ import (
 // signals.DeploymentPaymentHealth.
 type OpsPaymentHealthReader func(ctx context.Context, now time.Time, last string) (billing.DeploymentPaymentHealth, error)
 
-// GetDeploymentPaymentHealth handles GET /v1/ops/payment-health: a root-only
+// GetDeploymentPaymentHealth handles GET /v1/deployment/payment-health: a root-only
 // cross-merchant rollup of rail health, client portal failures, checkout
 // funnel by surface, and top degraded merchants over the trailing window.
 func GetDeploymentPaymentHealth(read OpsPaymentHealthReader) func(r *httprequest.Request) {

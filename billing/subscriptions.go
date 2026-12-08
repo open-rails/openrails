@@ -115,13 +115,40 @@ type SubscriptionListParams struct {
 	RiskReason MRRRiskReason `form:"risk_reason"`
 }
 
+// CollectionPolicy is read-only scheduling and recovery ownership for a
+// subscription.
+type CollectionPolicy string
+
+const (
+	// CollectionPolicyProvider: the provider charges and retries.
+	CollectionPolicyProvider CollectionPolicy = "provider"
+	// CollectionPolicyNMISchedule: NMI charges on its schedule and OpenRails
+	// recovers past-due renewals.
+	CollectionPolicyNMISchedule CollectionPolicy = "nmi_schedule"
+	// CollectionPolicyEngine: OpenRails charges and retries.
+	CollectionPolicyEngine CollectionPolicy = "engine"
+)
+
+// CancelMode classifies how subscriber-facing cancellation behaves for a
+// subscription.
+type CancelMode string
+
+const (
+	// CancelModeReversible: cancellation can be undone before the paid period ends.
+	CancelModeReversible CancelMode = "reversible"
+	// CancelModeDestructive: cancellation tears down the rail-side subscription.
+	CancelModeDestructive CancelMode = "destructive"
+	// CancelModeExternalPortal: the subscriber cancels or resumes on the rail's own site.
+	CancelModeExternalPortal CancelMode = "external_portal"
+)
+
 // Subscription is one subscription's lifecycle and recovery state. The
 // merchant routes and the customer's /v1/me/subscriptions routes serve this
 // one shape; the self routes also fill ScheduledChange's Price and Product,
 // CancelPortalURL and Access.
 type Subscription struct {
 	// CollectionPolicy is read-only scheduling/recovery ownership.
-	CollectionPolicy string           `json:"collection_policy"`
+	CollectionPolicy CollectionPolicy `json:"collection_policy"`
 	Recovery         *PaymentRecovery `json:"recovery,omitempty"`
 	// Dunning is the declined renewal being collected; null unless the
 	// subscription is past_due or awaiting_method.
@@ -130,8 +157,8 @@ type Subscription struct {
 	ID                  SubscriptionID       `json:"id"`
 	CustomerID          CustomerID           `json:"customer_id"`
 	// CustomerContact is the customer's directory contact on a staff list;
-	// absent when the directory holds none or could not answer.
-	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
+	// null when the directory holds none or could not answer.
+	CustomerContact *CustomerContact `json:"customer_contact"`
 	ProductID       ProductID        `json:"product_id"`
 	// PriceID is what it bills; null on a provider-run subscription whose
 	// price its source did not record (it adds no MRR until it is known).
@@ -176,7 +203,7 @@ type Subscription struct {
 	CancelType            *CancelType     `json:"cancel_type"`
 	Resumable             bool            `json:"resumable"`
 	CancelScheduled       bool            `json:"cancel_scheduled"`
-	CancelMode            string          `json:"cancel_mode"`
+	CancelMode            CancelMode      `json:"cancel_mode"`
 	Price                 *Price          `json:"price,omitempty"`
 	Product               *ProductSummary `json:"product,omitempty"`
 	// Card is display data for the card the subscription charges: its own
@@ -511,8 +538,6 @@ const CodeCustomerActionRequired ErrorCode = "customer_action_required"
 // account-scoped, so nothing was sent to the provider; collect the card again
 // on the subscription's active provider account.
 const CodePaymentMethodPSPMismatch ErrorCode = "payment_method_psp_mismatch"
-
-var ErrPaymentMethodPSPMismatch error = newCodedError(CodePaymentMethodPSPMismatch, ErrConflict)
 
 // DunningPlan is the resumed dunning backlog as the merchant's daily budget
 // will take it, for an operator to audit before collection runs: the resumed

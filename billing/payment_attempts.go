@@ -51,8 +51,8 @@ type PaymentAttempt struct {
 	PSPID         PSPID        `json:"psp_id"`
 	CustomerID    CustomerID   `json:"customer_id"`
 	// CustomerContact is the customer's directory contact on a staff list;
-	// absent when the directory holds none or could not answer.
-	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
+	// null when the directory holds none or could not answer.
+	CustomerContact *CustomerContact `json:"customer_contact"`
 	Amount          catalog.Decimal  `json:"amount"`
 	Currency        catalog.Currency `json:"currency"`
 	AttemptedAt     time.Time        `json:"attempted_at"`

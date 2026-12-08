@@ -7,7 +7,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | Code | Status | Type | Meaning |
 |---|---|---|---|
 | `address_limit_exceeded` | 409 | `invalid_request_error` | The customer has reached the maximum number of saved addresses. |
-| `address_not_found` | 404 | `invalid_request_error` | No saved address with that id exists for this customer. |
 | `allowance_not_granted` | 409 | `invalid_request_error` | The customer holds no metered entitlement on the allowance's meter. |
 | `already_owned` | 409 | `invalid_request_error` | The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume. |
 | `application_required` | 403 | `authorization_error` | The route is your backend's: it takes an application's credential, never a person's. |
@@ -30,14 +29,12 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `card_declined` | 402 | `card_error` | The provider declined the card; metadata.decline_reason says why. |
 | `card_not_saved` | 409 | `api_error` | The card was not saved; enter it again. |
 | `card_requires_https` | 400 | `invalid_request_error` | Card data is accepted only over HTTPS. |
-| `card_vault_capture_unavailable` | 503 | `api_error` | The card vault cannot capture cards right now. |
 | `catalog_apply_failed` | 422 | `invalid_request_error` | Objects of the catalog document did not apply; the rest did. catalog_receipt names them in failed. |
 | `catalog_benefit_overlap` | 409 | `invalid_request_error` | Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group. |
 | `catalog_managed_by_dashboard` | 409 | `invalid_request_error` | The merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file. |
 | `catalog_managed_by_file` | 409 | `invalid_request_error` | The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard. |
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
 | `checkout_session_not_draft` | 409 | `invalid_request_error` | The checkout session is no longer a draft: it froze when its customer started to pay. |
-| `checkout_session_not_editable` | 409 | `invalid_request_error` | The checkout session can no longer be edited in its current state. |
 | `checkout_session_not_expirable` | 409 | `invalid_request_error` | The checkout is complete or a draft (deleted, not expired), or its payment is processing. |
 | `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired, or a draft, which is paid once frozen. |
 | `config_field_locked` | 409 | `invalid_request_error` | One or more requested deployment configuration fields are locked by a higher-precedence source (config file, secret file, or environment variable); metadata.locked_fields lists them. |
@@ -45,7 +42,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
 | `credit_note_exceeds_invoice` | 409 | `invalid_request_error` | The credit note total or line amount exceeds the remaining creditable or refundable balance on the invoice. |
 | `credit_note_invalid` | 400 | `invalid_request_error` | The credit note request or allocation is invalid; param names the field. |
-| `csrf_origin_denied` | 403 | `authorization_error` | A cookie-authenticated request came from an origin that is not allowed. |
 | `currency_unsupported` | 400 | `invalid_request_error` | The currency is not in OpenRails' registry. |
 | `customer_action_required` | 403 | `authorization_error` | Only the customer may take this action, through their own step. |
 | `customer_email_required` | 400 | `invalid_request_error` | The rail needs the customer's verified email and username. |
@@ -77,7 +73,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `incident_facts_moved` | 409 | `invalid_request_error` | Re-checked before it ran, the incident's facts no longer hold (a charge already refunded or disputed at the PSP, a schedule already stopped, a subscription live again); nothing was sent. The incident resolves as its next read finds it. |
 | `incident_not_actionable` | 422 | `invalid_request_error` | The incident's type offers no such action, its item names nothing the action can act on, it holds kept provider facts that only fixing their cause places (dismiss one with why), or it holds work that its cause clearing releases. |
 | `insufficient_credits` | 402 | `invalid_request_error` | The customer's credit balance does not cover the operation. |
-| `insufficient_funds` | 402 | `card_error` | The payment instrument lacks funds. |
 | `internal_error` | 500 | `api_error` | OpenRails failed; request_id identifies the failure in its logs. |
 | `invalid_cursor` | 400 | `invalid_request_error` | The cursor is not one this list issued. |
 | `invalid_customer_id` | 400 | `invalid_request_error` | The customer id is missing or malformed. |
@@ -86,7 +81,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `invalid_psp_reference` | 400 | `invalid_request_error` | The PSP reference is invalid. |
 | `invalid_query` | 400 | `invalid_request_error` | A query parameter is malformed or out of range; param is the parameter. |
 | `invalid_request_body` | 400 | `invalid_request_error` | The request body could not be read or is not one JSON value. |
-| `invalid_settlement_status_request` | 400 | `invalid_request_error` | A settlement status read needs a customer and a price. |
 | `invoice_action_not_allowed` | 409 | `invalid_request_error` | The invoice's origin or status does not allow this action. |
 | `invoice_has_recurring_line` | 409 | `invalid_request_error` | An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid. |
 | `invoice_not_finalized` | 409 | `invalid_request_error` | The invoice is not finalized (draft or void) and cannot receive a credit note. |
@@ -123,7 +117,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `payment_method_not_psp_vaulted` | 409 | `invalid_request_error` | The payment method is not held in the provider vault. |
 | `payment_method_not_usable` | 409 | `invalid_request_error` | The payment method cannot be charged in its current state. |
 | `payment_method_psp_mismatch` | 409 | `invalid_request_error` | The payment method is vaulted by another PSP than the subscription's. |
-| `payment_method_required` | 400 | `invalid_request_error` | The charge names neither a saved payment method nor a new card token. |
 | `payment_method_same_vault` | 409 | `invalid_request_error` | The card is in the provider vault the subscription already bills. |
 | `payment_method_stale` | 402 | `card_error` | The saved payment method can no longer be charged; collect the card again. |
 | `payment_method_update_failed` | 502 | `api_error` | The provider could not update the payment method. |
@@ -155,7 +148,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `psp_key_taken` | 409 | `invalid_request_error` | Another live PSP holds the key. |
 | `psp_last_active` | 409 | `invalid_request_error` | The PSP is the last active one on its rail; pass allow_last to archive it. |
 | `psp_probe_limited` | 429 | `rate_limit_error` | The provider refused this login twice within the hour, or it is being checked, and it locks out repeated failed logins; Retry-After says when it may be checked again. |
-| `purchase_review_resolved` | 409 | `invalid_request_error` | The purchase review was already resolved. |
 | `quantity_not_allowed` | 422 | `invalid_request_error` | A quantity was sent for a price that is not sold per seat. |
 | `rate_limit_exceeded` | 429 | `rate_limit_error` | Too many requests; Retry-After says when to try again. |
 | `rebill_terms_committed` | 409 | `invalid_request_error` | An accepted recurring payment owns the pending price terms. |
@@ -181,7 +173,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `solana_transaction_refused` | 400 | `invalid_request_error` | The wallet transaction could not be prepared or confirmed; the message says why. |
 | `step_up_required` | 401 | `authentication_error` | The operation needs a recent sign-in (RFC 9470: WWW-Authenticate insufficient_user_authentication with max_age); metadata carries the provider's challenge. |
 | `step_up_unavailable` | 403 | `authorization_error` | The operation needs a recent sign-in and this credential cannot prove one. |
-| `stored_credential_required` | 409 | `invalid_request_error` | The card has no active agreement for a merchant-initiated charge; the customer makes this change. |
 | `subscription_change_already_scheduled` | 409 | `invalid_request_error` | A different period-end change is already scheduled. |
 | `subscription_change_cadence_unsupported` | 409 | `invalid_request_error` | A provider-billed subscription can change only to a price of the same cadence. |
 | `subscription_change_credit_exceeds_price` | 409 | `invalid_request_error` | The current plan's unused value exceeds the target price; change at period end. |
@@ -200,7 +191,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `subscription_item_cannot_remove_primary` | 409 | `invalid_request_error` | The subscription's primary item cannot be removed; cancel the subscription or change its base plan instead. |
 | `subscription_item_credit_unsupported` | 409 | `invalid_request_error` | Credit-granting products cannot be added or updated as subscription add-on items. |
 | `subscription_item_limit_exceeded` | 409 | `invalid_request_error` | The subscription has reached the maximum number of live recurring items. |
-| `subscription_item_not_found` | 404 | `invalid_request_error` | The addressed subscription item does not exist on this subscription. |
 | `subscription_multi_item_unsupported_on_rail` | 409 | `invalid_request_error` | This subscription's rail or collection policy does not support multi-item mutations. |
 | `subscription_not_active` | 409 | `invalid_request_error` | The subscription is not active. |
 | `subscription_paid_through` | 409 | `invalid_request_error` | A canceled subscription to this product is still paid; buy again once its paid period ends. |
@@ -212,8 +202,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `unknown_field` | 400 | `invalid_request_error` | The JSON body names a field the route does not accept; param is the field. |
 | `unsupported_media_type` | 415 | `invalid_request_error` | The request body is not application/json. |
 | `usage_already_posted` | 409 | `invalid_request_error` | The correction would reduce a meter cell below the quantity or stated amount already posted to the ledger. |
-| `usage_backfill_not_found` | 404 | `invalid_request_error` | No usage backfill job matches the id. |
-| `usage_event_not_found` | 404 | `invalid_request_error` | No stored usage event matches the id and source within raw event retention. |
 | `usage_event_voided` | 409 | `invalid_request_error` | The usage event was already voided and cannot be amended or voided again. |
 | `usage_events_expired` | 400 | `invalid_request_error` | Usage by invoker reads raw usage events, kept as long as the deployment keeps them (7 days by default); the window starts before them. History by event type and meter reaches back further. param is the window's start. |
 | `usage_expired` | 422 | `invalid_request_error` | The event could first have been sent longer ago than the event store keeps raw usage, less a day: a gate's resend, or an event dated that long ago on the events route. It is refused and not billed. |

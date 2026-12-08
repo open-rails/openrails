@@ -814,7 +814,7 @@ func checkAlreadyPosted(
 }
 
 func errUsageEventNotFound() error {
-	return apperr.New(http.StatusNotFound, billing.CodeUsageEventNotFound,
+	return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound,
 		"no stored usage event matches the id and source within raw event retention")
 }
 

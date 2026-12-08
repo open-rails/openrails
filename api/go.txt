@@ -107,7 +107,7 @@ pkg openrails, method (Entitlements) List(context.Context, billing.EntitlementLi
 pkg openrails, method (Entitlements) ListGrants(context.Context, billing.EntitlementGrantListParams) iter.Seq2[billing.EntitlementGrant, error]
 pkg openrails, method (Entitlements) Revoke(context.Context, billing.EntitlementGrantID, billing.RevokeEntitlementGrantParams) (*billing.DeleteResult, error)
 pkg openrails, method (Invoices) Create(context.Context, billing.CreateInvoiceParams, ...CallOption) (*billing.Invoice, error)
-pkg openrails, method (Invoices) Delete(context.Context, billing.InvoiceID) error
+pkg openrails, method (Invoices) Delete(context.Context, billing.InvoiceID) (*billing.DeleteResult, error)
 pkg openrails, method (Invoices) Finalize(context.Context, billing.InvoiceID, billing.FinalizeInvoiceParams) (*billing.Invoice, error)
 pkg openrails, method (Invoices) Get(context.Context, billing.InvoiceID) (*billing.Invoice, error)
 pkg openrails, method (Invoices) List(context.Context, billing.InvoiceListParams) iter.Seq2[billing.Invoice, error]
@@ -126,7 +126,7 @@ pkg openrails, method (Payments) Create(context.Context, billing.RecordExternalP
 pkg openrails, method (Payments) Get(context.Context, billing.PaymentID) (*billing.Payment, error)
 pkg openrails, method (Payments) List(context.Context, billing.PaymentListParams) iter.Seq2[billing.Payment, error]
 pkg openrails, method (Payments) Refund(context.Context, billing.PaymentID, billing.RefundPaymentParams, ...CallOption) (*billing.Payment, error)
-pkg openrails, method (ShippingProviders) List(context.Context) ([]billing.ShippingProviderConfig, error)
+pkg openrails, method (ShippingProviders) List(context.Context) iter.Seq2[billing.ShippingProviderConfig, error]
 pkg openrails, method (ShippingProviders) Set(context.Context, string, billing.SetShippingProviderParams) (*billing.ShippingProviderConfig, error)
 pkg openrails, method (ShippingRates) Create(context.Context, billing.CreateShippingRateParams) (*billing.ShippingRate, error)
 pkg openrails, method (ShippingRates) Get(context.Context, billing.ShippingRateID) (*billing.ShippingRate, error)
@@ -140,7 +140,7 @@ pkg openrails, method (Subscriptions) List(context.Context, billing.Subscription
 pkg openrails, method (Subscriptions) ListItems(context.Context, billing.SubscriptionID) iter.Seq2[billing.SubscriptionItem, error]
 pkg openrails, method (Subscriptions) PreviewItemChange(context.Context, billing.SubscriptionID, billing.PreviewSubscriptionItemChangeParams) (*billing.SubscriptionItemChangePreview, error)
 pkg openrails, method (Subscriptions) UpdateItem(context.Context, billing.SubscriptionID, billing.SubscriptionItemID, billing.UpdateSubscriptionItemParams, ...CallOption) (*billing.SubscriptionItemChange, error)
-pkg openrails, method (TaxProviders) List(context.Context) ([]billing.TaxProviderConfig, error)
+pkg openrails, method (TaxProviders) List(context.Context) iter.Seq2[billing.TaxProviderConfig, error]
 pkg openrails, method (TaxProviders) Set(context.Context, string, billing.SetTaxProviderParams) (*billing.TaxProviderConfig, error)
 pkg openrails, method (Usage) AmendEvent(context.Context, string, billing.AmendUsageEventParams, ...CallOption) (*billing.UsageEventCorrection, error)
 pkg openrails, method (Usage) Create(context.Context, billing.CreateUsageEventsParams) (*billing.CreateUsageEventsResult, error)
@@ -235,6 +235,9 @@ pkg openrails/billing, const BillingModePrepaid BillingMode = "prepaid"
 pkg openrails/billing, const BlockerDestructiveDisarmed PendingActionBlocker = "destructive_disarmed"
 pkg openrails/billing, const BlockerLimited PendingActionBlocker = "writes_limited"
 pkg openrails/billing, const BlockerReadonly PendingActionBlocker = "writes_readonly"
+pkg openrails/billing, const CancelModeDestructive CancelMode = "destructive"
+pkg openrails/billing, const CancelModeExternalPortal CancelMode = "external_portal"
+pkg openrails/billing, const CancelModeReversible CancelMode = "reversible"
 pkg openrails/billing, const CancelTypeAbandoned CancelType = "abandoned"
 pkg openrails/billing, const CancelTypeChargeback CancelType = "chargeback"
 pkg openrails/billing, const CancelTypeExpired CancelType = "expired"
@@ -276,7 +279,6 @@ pkg openrails/billing, const CheckoutSessionOpen CheckoutSessionStatus = "open"
 pkg openrails/billing, const CheckoutSessionOriginCustomer CheckoutSessionOrigin = "customer"
 pkg openrails/billing, const CheckoutSessionOriginMerchant CheckoutSessionOrigin = "merchant"
 pkg openrails/billing, const CodeAddressLimitExceeded ErrorCode = "address_limit_exceeded"
-pkg openrails/billing, const CodeAddressNotFound ErrorCode = "address_not_found"
 pkg openrails/billing, const CodeAllowanceNotGranted ErrorCode = "allowance_not_granted"
 pkg openrails/billing, const CodeAlreadyOwned ErrorCode = "already_owned"
 pkg openrails/billing, const CodeApplicationRequired ErrorCode = "application_required"
@@ -292,7 +294,6 @@ pkg openrails/billing, const CodeBillingArchivePlatformCards ErrorCode = "billin
 pkg openrails/billing, const CodeBillingArchiveUnavailable ErrorCode = "billing_archive_unavailable"
 pkg openrails/billing, const CodeBillingArchiveUnsupportedState ErrorCode = "billing_archive_unsupported_state"
 pkg openrails/billing, const CodeBillingDetailsRequired ErrorCode = "billing_details_required"
-pkg openrails/billing, const CodeCSRFOriginDenied ErrorCode = "csrf_origin_denied"
 pkg openrails/billing, const CodeCancelUnsupportedOnRail ErrorCode = "cancel_unsupported_on_rail"
 pkg openrails/billing, const CodeCaptchaInvalid ErrorCode = "captcha_invalid"
 pkg openrails/billing, const CodeCaptchaRequired ErrorCode = "captcha_required"
@@ -300,14 +301,12 @@ pkg openrails/billing, const CodeCardAttemptsBlocked ErrorCode = "card_attempts_
 pkg openrails/billing, const CodeCardDeclined ErrorCode = "card_declined"
 pkg openrails/billing, const CodeCardNotSaved ErrorCode = "card_not_saved"
 pkg openrails/billing, const CodeCardRequiresHTTPS ErrorCode = "card_requires_https"
-pkg openrails/billing, const CodeCardVaultCaptureUnavailable ErrorCode = "card_vault_capture_unavailable"
 pkg openrails/billing, const CodeCatalogApplyFailed ErrorCode = "catalog_apply_failed"
 pkg openrails/billing, const CodeCatalogBenefitOverlap ErrorCode = "catalog_benefit_overlap"
 pkg openrails/billing, const CodeCatalogManagedByDashboard ErrorCode = "catalog_managed_by_dashboard"
 pkg openrails/billing, const CodeCatalogManagedByFile ErrorCode = "catalog_managed_by_file"
 pkg openrails/billing, const CodeCatalogRevisionConflict ErrorCode = "catalog_revision_conflict"
 pkg openrails/billing, const CodeCheckoutSessionNotDraft ErrorCode = "checkout_session_not_draft"
-pkg openrails/billing, const CodeCheckoutSessionNotEditable ErrorCode = "checkout_session_not_editable"
 pkg openrails/billing, const CodeCheckoutSessionNotExpirable ErrorCode = "checkout_session_not_expirable"
 pkg openrails/billing, const CodeCheckoutSessionNotPayable ErrorCode = "checkout_session_not_payable"
 pkg openrails/billing, const CodeConfigFieldLocked ErrorCode = "config_field_locked"
@@ -346,7 +345,6 @@ pkg openrails/billing, const CodeIncidentActionFailed ErrorCode = "incident_acti
 pkg openrails/billing, const CodeIncidentFactsMoved ErrorCode = "incident_facts_moved"
 pkg openrails/billing, const CodeIncidentNotActionable ErrorCode = "incident_not_actionable"
 pkg openrails/billing, const CodeInsufficientCredits ErrorCode = "insufficient_credits"
-pkg openrails/billing, const CodeInsufficientFunds ErrorCode = "insufficient_funds"
 pkg openrails/billing, const CodeInternalError ErrorCode = "internal_error"
 pkg openrails/billing, const CodeInvalidCursor ErrorCode = "invalid_cursor"
 pkg openrails/billing, const CodeInvalidCustomerID ErrorCode = "invalid_customer_id"
@@ -355,7 +353,6 @@ pkg openrails/billing, const CodeInvalidParam ErrorCode = "invalid_param"
 pkg openrails/billing, const CodeInvalidPaymentMethod ErrorCode = "invalid_payment_method"
 pkg openrails/billing, const CodeInvalidQuery ErrorCode = "invalid_query"
 pkg openrails/billing, const CodeInvalidRequestBody ErrorCode = "invalid_request_body"
-pkg openrails/billing, const CodeInvalidSettlementStatusRequest ErrorCode = "invalid_settlement_status_request"
 pkg openrails/billing, const CodeInvoiceActionNotAllowed ErrorCode = "invoice_action_not_allowed"
 pkg openrails/billing, const CodeInvoiceHasRecurringLine ErrorCode = "invoice_has_recurring_line"
 pkg openrails/billing, const CodeInvoiceNotFinalized ErrorCode = "invoice_not_finalized"
@@ -400,7 +397,6 @@ pkg openrails/billing, const CodePaymentMethodDeleteUnsupported ErrorCode = "pay
 pkg openrails/billing, const CodePaymentMethodNotPSPVaulted ErrorCode = "payment_method_not_psp_vaulted"
 pkg openrails/billing, const CodePaymentMethodNotUsable ErrorCode = "payment_method_not_usable"
 pkg openrails/billing, const CodePaymentMethodPSPMismatch ErrorCode = "payment_method_psp_mismatch"
-pkg openrails/billing, const CodePaymentMethodRequired ErrorCode = "payment_method_required"
 pkg openrails/billing, const CodePaymentMethodSameVault ErrorCode = "payment_method_same_vault"
 pkg openrails/billing, const CodePaymentMethodStale ErrorCode = "payment_method_stale"
 pkg openrails/billing, const CodePaymentMethodUpdateFailed ErrorCode = "payment_method_update_failed"
@@ -424,7 +420,6 @@ pkg openrails/billing, const CodeProductTierGroupInUse ErrorCode = "product_tier
 pkg openrails/billing, const CodeProviderOutcomeUnknown ErrorCode = "provider_outcome_unknown"
 pkg openrails/billing, const CodeProviderPriceUnreadable ErrorCode = "provider_price_unreadable"
 pkg openrails/billing, const CodeProviderWritesDisabled ErrorCode = "provider_writes_disabled"
-pkg openrails/billing, const CodePurchaseReviewResolved ErrorCode = "purchase_review_resolved"
 pkg openrails/billing, const CodeQuantityNotAllowed ErrorCode = "quantity_not_allowed"
 pkg openrails/billing, const CodeRateLimitExceeded ErrorCode = "rate_limit_exceeded"
 pkg openrails/billing, const CodeRebillTermsCommitted ErrorCode = "rebill_terms_committed"
@@ -450,7 +445,6 @@ pkg openrails/billing, const CodeSolanaRPCUnavailable ErrorCode = "solana_rpc_un
 pkg openrails/billing, const CodeSolanaTransactionRefused ErrorCode = "solana_transaction_refused"
 pkg openrails/billing, const CodeStepUpRequired ErrorCode = "step_up_required"
 pkg openrails/billing, const CodeStepUpUnavailable ErrorCode = "step_up_unavailable"
-pkg openrails/billing, const CodeStoredCredentialRequired ErrorCode = "stored_credential_required"
 pkg openrails/billing, const CodeSubscriptionChangeAlreadyScheduled ErrorCode = "subscription_change_already_scheduled"
 pkg openrails/billing, const CodeSubscriptionChangeCadenceUnsupported ErrorCode = "subscription_change_cadence_unsupported"
 pkg openrails/billing, const CodeSubscriptionChangeCreditExceedsPrice ErrorCode = "subscription_change_credit_exceeds_price"
@@ -469,7 +463,6 @@ pkg openrails/billing, const CodeSubscriptionItemCadenceMismatch ErrorCode = "su
 pkg openrails/billing, const CodeSubscriptionItemCannotRemovePrimary ErrorCode = "subscription_item_cannot_remove_primary"
 pkg openrails/billing, const CodeSubscriptionItemCreditUnsupported ErrorCode = "subscription_item_credit_unsupported"
 pkg openrails/billing, const CodeSubscriptionItemLimitExceeded ErrorCode = "subscription_item_limit_exceeded"
-pkg openrails/billing, const CodeSubscriptionItemNotFound ErrorCode = "subscription_item_not_found"
 pkg openrails/billing, const CodeSubscriptionMultiItemUnsupportedOnRail ErrorCode = "subscription_multi_item_unsupported_on_rail"
 pkg openrails/billing, const CodeSubscriptionNotActive ErrorCode = "subscription_not_active"
 pkg openrails/billing, const CodeSubscriptionPaidThrough ErrorCode = "subscription_paid_through"
@@ -481,8 +474,6 @@ pkg openrails/billing, const CodeTotalChanged ErrorCode = "total_changed"
 pkg openrails/billing, const CodeUnknownField ErrorCode = "unknown_field"
 pkg openrails/billing, const CodeUnsupportedMediaType ErrorCode = "unsupported_media_type"
 pkg openrails/billing, const CodeUsageAlreadyPosted ErrorCode = "usage_already_posted"
-pkg openrails/billing, const CodeUsageBackfillNotFound ErrorCode = "usage_backfill_not_found"
-pkg openrails/billing, const CodeUsageEventNotFound ErrorCode = "usage_event_not_found"
 pkg openrails/billing, const CodeUsageEventVoided ErrorCode = "usage_event_voided"
 pkg openrails/billing, const CodeUsageEventsExpired ErrorCode = "usage_events_expired"
 pkg openrails/billing, const CodeUsageExpired ErrorCode = "usage_expired"
@@ -493,6 +484,9 @@ pkg openrails/billing, const CodeUsageValueMissing ErrorCode = "usage_value_miss
 pkg openrails/billing, const CodeWebhookAccountMismatch ErrorCode = "webhook_account_mismatch"
 pkg openrails/billing, const CollectChargeAutomatically InvoiceCollectionMethod = "charge_automatically"
 pkg openrails/billing, const CollectSendInvoice InvoiceCollectionMethod = "send_invoice"
+pkg openrails/billing, const CollectionPolicyEngine CollectionPolicy = "engine"
+pkg openrails/billing, const CollectionPolicyNMISchedule CollectionPolicy = "nmi_schedule"
+pkg openrails/billing, const CollectionPolicyProvider CollectionPolicy = "provider"
 pkg openrails/billing, const CountrySourceBillingAddress CountrySource = "billing_address"
 pkg openrails/billing, const CountrySourceIP CountrySource = "ip"
 pkg openrails/billing, const CreditFundingGrant CreditFundingSource = "grant"
@@ -578,7 +572,6 @@ pkg openrails/billing, const DeclineRetryLater DeclineReason = "retry_later"
 pkg openrails/billing, const DeclineSecurityViolation DeclineReason = "security_violation"
 pkg openrails/billing, const DeclineStolenCard DeclineReason = "stolen_card"
 pkg openrails/billing, const DeclineStopRecurring DeclineReason = "stop_recurring"
-pkg openrails/billing, const DeclineStoredCredentialRequired DeclineReason = "stored_credential_required"
 pkg openrails/billing, const DeclineSuspectedFraud DeclineReason = "suspected_fraud"
 pkg openrails/billing, const DeclineTransactionNotAllowed DeclineReason = "transaction_not_allowed"
 pkg openrails/billing, const DeclineTryAgainLater DeclineReason = "try_again_later"
@@ -1071,7 +1064,6 @@ pkg openrails/billing, const SubStatusUserCancel SubscriptionSubStatus = "user_c
 pkg openrails/billing, const SubscriptionActive SubscriptionStatus = "active"
 pkg openrails/billing, const SubscriptionDiscountActive SubscriptionDiscountStatus = "active"
 pkg openrails/billing, const SubscriptionDiscountExhausted SubscriptionDiscountStatus = "exhausted"
-pkg openrails/billing, const SubscriptionDiscountRemoved SubscriptionDiscountStatus = "removed"
 pkg openrails/billing, const SubscriptionEnded SubscriptionStatus = "ended"
 pkg openrails/billing, const SubscriptionPastDue SubscriptionStatus = "past_due"
 pkg openrails/billing, const SubscriptionSortCanceledAt SubscriptionSort = "canceled_at"
@@ -1629,6 +1621,7 @@ pkg openrails/billing, type BillingImportResult struct, Updated []string `json:"
 pkg openrails/billing, type BillingMode string
 pkg openrails/billing, type BookStatus struct
 pkg openrails/billing, type BookStatus struct, Armed bool `json:"armed"`
+pkg openrails/billing, type CancelMode string
 pkg openrails/billing, type CancelProviderOperationsParams struct
 pkg openrails/billing, type CancelProviderOperationsParams struct, DryRun bool `json:"dry_run"`
 pkg openrails/billing, type CancelProviderOperationsParams struct, IDs []ProviderOperationID `json:"ids"`
@@ -1781,7 +1774,7 @@ pkg openrails/billing, type CheckoutSession struct, CollectShipping bool `json:"
 pkg openrails/billing, type CheckoutSession struct, CompletedAt *time.Time `json:"completed_at"`
 pkg openrails/billing, type CheckoutSession struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type CheckoutSession struct, Currency catalog.Currency `json:"currency"`
-pkg openrails/billing, type CheckoutSession struct, CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
+pkg openrails/billing, type CheckoutSession struct, CustomerContact *CustomerContact `json:"customer_contact"`
 pkg openrails/billing, type CheckoutSession struct, CustomerID CustomerID `json:"customer_id,omitzero"`
 pkg openrails/billing, type CheckoutSession struct, Discount *DiscountSnapshot `json:"discount"`
 pkg openrails/billing, type CheckoutSession struct, DiscountAmount catalog.Decimal `json:"discount_amount"`
@@ -1855,6 +1848,7 @@ pkg openrails/billing, type ClaimDiscountParams struct, Code string `json:"code"
 pkg openrails/billing, type ClickHouseConfig struct
 pkg openrails/billing, type ClickHouseConfig struct, Database string `yaml:"-"`
 pkg openrails/billing, type ClickHouseConfig struct, EventsKeptDays int `yaml:"-"`
+pkg openrails/billing, type CollectionPolicy string
 pkg openrails/billing, type Config struct
 pkg openrails/billing, type Config struct, Captcha CaptchaAccount `yaml:"captcha"`
 pkg openrails/billing, type Config struct, CardVault CardVaultConfig `yaml:"card_vault"`
@@ -3095,7 +3089,7 @@ pkg openrails/billing, type Invoice struct, CompletedAt *time.Time `json:"comple
 pkg openrails/billing, type Invoice struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type Invoice struct, CreditedAmount catalog.Decimal `json:"credited_amount"`
 pkg openrails/billing, type Invoice struct, Currency catalog.Currency `json:"currency"`
-pkg openrails/billing, type Invoice struct, CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
+pkg openrails/billing, type Invoice struct, CustomerContact *CustomerContact `json:"customer_contact"`
 pkg openrails/billing, type Invoice struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type Invoice struct, CustomerTaxID *TaxID `json:"customer_tax_id"`
 pkg openrails/billing, type Invoice struct, Discount *DiscountSnapshot `json:"discount"`
@@ -3863,7 +3857,7 @@ pkg openrails/billing, type Payment struct, Channel PaymentChannel `json:"channe
 pkg openrails/billing, type Payment struct, CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id"`
 pkg openrails/billing, type Payment struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type Payment struct, Currency catalog.Currency `json:"currency"`
-pkg openrails/billing, type Payment struct, CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
+pkg openrails/billing, type Payment struct, CustomerContact *CustomerContact `json:"customer_contact"`
 pkg openrails/billing, type Payment struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type Payment struct, ID PaymentID `json:"id"`
 pkg openrails/billing, type Payment struct, InvoiceID *InvoiceID `json:"invoice_id"`
@@ -3889,7 +3883,7 @@ pkg openrails/billing, type PaymentAttempt struct, Card *CardDetails `json:"card
 pkg openrails/billing, type PaymentAttempt struct, CardBIN string `json:"card_bin"`
 pkg openrails/billing, type PaymentAttempt struct, CardEntry string `json:"card_entry"`
 pkg openrails/billing, type PaymentAttempt struct, Currency catalog.Currency `json:"currency"`
-pkg openrails/billing, type PaymentAttempt struct, CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
+pkg openrails/billing, type PaymentAttempt struct, CustomerContact *CustomerContact `json:"customer_contact"`
 pkg openrails/billing, type PaymentAttempt struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type PaymentAttempt struct, DeclineCause DeclineCause `json:"decline_cause"`
 pkg openrails/billing, type PaymentAttempt struct, ID PaymentAttemptID `json:"id"`
@@ -4883,17 +4877,17 @@ pkg openrails/billing, type StopUsageSessionParams struct, StoppedAt *time.Time 
 pkg openrails/billing, type Subscription struct
 pkg openrails/billing, type Subscription struct, Access *SubscriptionAccess `json:"access,omitempty"`
 pkg openrails/billing, type Subscription struct, CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
-pkg openrails/billing, type Subscription struct, CancelMode string `json:"cancel_mode"`
+pkg openrails/billing, type Subscription struct, CancelMode CancelMode `json:"cancel_mode"`
 pkg openrails/billing, type Subscription struct, CancelPortalURL *string `json:"cancel_portal_url,omitempty"`
 pkg openrails/billing, type Subscription struct, CancelScheduled bool `json:"cancel_scheduled"`
 pkg openrails/billing, type Subscription struct, CancelType *CancelType `json:"cancel_type"`
 pkg openrails/billing, type Subscription struct, CanceledAt *time.Time `json:"canceled_at"`
 pkg openrails/billing, type Subscription struct, Card *CardDetails `json:"card,omitempty"`
-pkg openrails/billing, type Subscription struct, CollectionPolicy string `json:"collection_policy"`
+pkg openrails/billing, type Subscription struct, CollectionPolicy CollectionPolicy `json:"collection_policy"`
 pkg openrails/billing, type Subscription struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type Subscription struct, CurrentPeriodEndsAt *time.Time `json:"current_period_ends_at"`
 pkg openrails/billing, type Subscription struct, CurrentPeriodStartsAt *time.Time `json:"current_period_starts_at"`
-pkg openrails/billing, type Subscription struct, CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
+pkg openrails/billing, type Subscription struct, CustomerContact *CustomerContact `json:"customer_contact"`
 pkg openrails/billing, type Subscription struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type Subscription struct, DeletionScheduledAt *time.Time `json:"deletion_scheduled_at,omitempty"`
 pkg openrails/billing, type Subscription struct, Dunning *SubscriptionDunning `json:"dunning"`
@@ -5763,7 +5757,6 @@ pkg openrails/billing, type WorkerHealth struct, Overrunning int64 `json:"overru
 pkg openrails/billing, type WorkerHealth struct, PeriodSeconds *int64 `json:"period_seconds"`
 pkg openrails/billing, type WorkerHealth struct, Retryable int64 `json:"retryable"`
 pkg openrails/billing, type WorkerHealth struct, TimeoutSeconds int64 `json:"timeout_seconds"`
-pkg openrails/billing, var ErrCardDeclined error
 pkg openrails/billing, var ErrConflict error
 pkg openrails/billing, var ErrDenied error
 pkg openrails/billing, var ErrEventStoreRequired error
@@ -5784,17 +5777,13 @@ pkg openrails/billing, var ErrMerchantUnresolved error
 pkg openrails/billing, var ErrMigrationsRequired error
 pkg openrails/billing, var ErrNotFound error
 pkg openrails/billing, var ErrPSPImportInProgress error
-pkg openrails/billing, var ErrPaymentMethodPSPMismatch error
-pkg openrails/billing, var ErrPaymentMethodRequired error
 pkg openrails/billing, var ErrPaymentMethodStale error
-pkg openrails/billing, var ErrPaymentProviderRejected error
 pkg openrails/billing, var ErrPaymentRefused error
 pkg openrails/billing, var ErrPermissionRequired error
 pkg openrails/billing, var ErrPriceKeyCadenceConflict error
 pkg openrails/billing, var ErrRefundRailUnavailable error
 pkg openrails/billing, var ErrRefundUnsupported error
 pkg openrails/billing, var ErrRenamesDisabled error
-pkg openrails/billing, var ErrRequestBodyTooLarge error
 pkg openrails/billing, var ErrResponseTooLarge error
 pkg openrails/billing, var ErrUnauthorized error
 pkg openrails/billing, var ErrUnreachable error
@@ -6267,6 +6256,348 @@ pkg openrails/embedded, type StripePSP struct, WebhookSigningSecret string `psp:
 pkg openrails/embedded, type StripePSP struct, WebhookSigningSecretPrevious string `psp:"secrets.webhook_signing_secret_previous"`
 pkg openrails/embedded, type StripePSP struct, WebhookSigningSecretThin string `psp:"secrets.webhook_signing_secret_thin"`
 pkg openrails/embedded, var ErrContactsRequired error
+pkg openrails/network, const DefaultSchema string = "billing_network"
+pkg openrails/network, const LinkMethodCheckout LinkMethod = "checkout"
+pkg openrails/network, const LinkMethodConnect LinkMethod = "connect"
+pkg openrails/network, const LinkMethodSignIn LinkMethod = "sign_in"
+pkg openrails/network, const LinkRevokedByAccountDeleted LinkRevokedBy = "account_deleted"
+pkg openrails/network, const LinkRevokedByCustomer LinkRevokedBy = "customer"
+pkg openrails/network, const LinkRevokedByMerchantErased LinkRevokedBy = "merchant_erased"
+pkg openrails/network, const LinkRevokedByMerchantLeft LinkRevokedBy = "merchant_left"
+pkg openrails/network, const LinkStatusActive LinkStatus = "active"
+pkg openrails/network, const LinkStatusRevoked LinkStatus = "revoked"
+pkg openrails/network, const MaxAddressesPerProfile untyped int = 50
+pkg openrails/network, const PaymentMethodStatusActive PaymentMethodStatus = "active"
+pkg openrails/network, const PaymentMethodStatusRemoved PaymentMethodStatus = "removed"
+pkg openrails/network, const PaymentMethodStatusRemoving PaymentMethodStatus = "removing"
+pkg openrails/network, const ProfileStatusActive ProfileStatus = "active"
+pkg openrails/network, const ProfileStatusDeleted ProfileStatus = "deleted"
+pkg openrails/network, const ProfileStatusDeleting ProfileStatus = "deleting"
+pkg openrails/network, func NewService(ServiceOptions) (*Service, error)
+pkg openrails/network, func NormalizeAddress(billing.BillingAddress) (billing.BillingAddress, error)
+pkg openrails/network, func ParseAddressID(string) (AddressID, error)
+pkg openrails/network, func ParseLinkID(string) (LinkID, error)
+pkg openrails/network, func ParsePaymentMethodID(string) (PaymentMethodID, error)
+pkg openrails/network, func ParseProfileID(string) (ProfileID, error)
+pkg openrails/network, func SchemaName(string) string
+pkg openrails/network, method (*AddressID) UnmarshalText([]byte) error
+pkg openrails/network, method (*LinkID) UnmarshalText([]byte) error
+pkg openrails/network, method (*PaymentMethod) UnmarshalJSON([]byte) error
+pkg openrails/network, method (*PaymentMethodID) UnmarshalText([]byte) error
+pkg openrails/network, method (*ProfileID) UnmarshalText([]byte) error
+pkg openrails/network, method (*Service) AuthorizeCheckout(context.Context, ProfileID, PaymentMethodID, billing.MerchantID, billing.CustomerID, bool, string) (PaymentMethod, AuthorizeCheckoutResult, error)
+pkg openrails/network, method (*Service) ClaimGuestProfile(context.Context, ClaimGuestProfileInput) (Profile, error)
+pkg openrails/network, method (*Service) CreateAddress(context.Context, ProfileID, CreateAddressParams) (Address, error)
+pkg openrails/network, method (*Service) DeleteAddress(context.Context, ProfileID, AddressID) error
+pkg openrails/network, method (*Service) EnsureLink(context.Context, EnsureLinkParams) (CustomerLink, error)
+pkg openrails/network, method (*Service) GetActiveLink(context.Context, ProfileID, billing.MerchantID) (CustomerLink, error)
+pkg openrails/network, method (*Service) GetAddress(context.Context, ProfileID, AddressID) (Address, error)
+pkg openrails/network, method (*Service) GetLink(context.Context, ProfileID, LinkID) (CustomerLink, error)
+pkg openrails/network, method (*Service) GetOrCreateClaimedProfile(context.Context, ClaimedProfileInput) (Profile, error)
+pkg openrails/network, method (*Service) GetOrCreateUnclaimedGuest(context.Context, UnclaimedGuestInput) (Profile, error)
+pkg openrails/network, method (*Service) GetPaymentMethod(context.Context, ProfileID, PaymentMethodID) (PaymentMethod, error)
+pkg openrails/network, method (*Service) GetProfile(context.Context, ProfileID) (Profile, error)
+pkg openrails/network, method (*Service) HandleMerchantCustomerErased(context.Context, billing.MerchantID, billing.CustomerID) (CustomerErasureResult, error)
+pkg openrails/network, method (*Service) HandleMerchantRetired(context.Context, billing.MerchantID) (MerchantRetirementResult, error)
+pkg openrails/network, method (*Service) ListActiveLinks(context.Context, ProfileID) ([]CustomerLink, error)
+pkg openrails/network, method (*Service) ListActiveProvisionedMethods(context.Context, ProfileID, PaymentMethodID) ([]ProvisionedMethod, error)
+pkg openrails/network, method (*Service) ListAddresses(context.Context, ProfileID) (AddressList, error)
+pkg openrails/network, method (*Service) ListPaymentMethods(context.Context, ProfileID) (PaymentMethodList, error)
+pkg openrails/network, method (*Service) MarkProvisionedMethodRemoved(context.Context, ProfileID, PaymentMethodID, billing.MerchantID, billing.PaymentMethodID) error
+pkg openrails/network, method (*Service) PurgeProfile(context.Context, ProfileID, time.Time, func(context.Context, ProvisionedMethod) error) error
+pkg openrails/network, method (*Service) RecordProvisionedMethod(context.Context, ProvisionedMethod) (ProvisionedMethod, error)
+pkg openrails/network, method (*Service) RemovePaymentMethod(context.Context, ProfileID, PaymentMethodID, func(context.Context, ProvisionedMethod) error) (PaymentMethod, error)
+pkg openrails/network, method (*Service) RevokeLink(context.Context, ProfileID, LinkID, LinkRevokedBy) (CustomerLink, error)
+pkg openrails/network, method (*Service) SavePaymentMethod(context.Context, ProfileID, SavePaymentMethodParams) (PaymentMethod, error)
+pkg openrails/network, method (*Service) Schema() string
+pkg openrails/network, method (*Service) SetDefaultAddress(context.Context, ProfileID, AddressID) error
+pkg openrails/network, method (*Service) SetDefaultPaymentMethod(context.Context, ProfileID, PaymentMethodID) error
+pkg openrails/network, method (*Service) Store() Store
+pkg openrails/network, method (*Service) Terms() TermsGate
+pkg openrails/network, method (*Service) UpdateAddress(context.Context, ProfileID, AddressID, UpdateAddressParams) (Address, error)
+pkg openrails/network, method (*Service) UpdateProfile(context.Context, ProfileID, UpdateProfileParams) (Profile, error)
+pkg openrails/network, method (*Service) Vault() VaultProvider
+pkg openrails/network, method (AddressID) IsZero() bool
+pkg openrails/network, method (AddressID) MarshalText() ([]byte, error)
+pkg openrails/network, method (AddressID) String() string
+pkg openrails/network, method (AddressID) UUID() uuid.UUID
+pkg openrails/network, method (AuthorizeCheckoutRequest) GoString() string
+pkg openrails/network, method (AuthorizeCheckoutRequest) String() string
+pkg openrails/network, method (AuthorizeCheckoutResult) GoString() string
+pkg openrails/network, method (AuthorizeCheckoutResult) String() string
+pkg openrails/network, method (LinkID) IsZero() bool
+pkg openrails/network, method (LinkID) MarshalText() ([]byte, error)
+pkg openrails/network, method (LinkID) String() string
+pkg openrails/network, method (LinkID) UUID() uuid.UUID
+pkg openrails/network, method (LinkMethod) Valid() bool
+pkg openrails/network, method (LinkRevokedBy) Valid() bool
+pkg openrails/network, method (LinkStatus) Valid() bool
+pkg openrails/network, method (PaymentMethod) GoString() string
+pkg openrails/network, method (PaymentMethod) MarshalJSON() ([]byte, error)
+pkg openrails/network, method (PaymentMethod) String() string
+pkg openrails/network, method (PaymentMethodID) IsZero() bool
+pkg openrails/network, method (PaymentMethodID) MarshalText() ([]byte, error)
+pkg openrails/network, method (PaymentMethodID) String() string
+pkg openrails/network, method (PaymentMethodID) UUID() uuid.UUID
+pkg openrails/network, method (PaymentMethodStatus) Valid() bool
+pkg openrails/network, method (Profile) Claimed() bool
+pkg openrails/network, method (ProfileID) IsZero() bool
+pkg openrails/network, method (ProfileID) MarshalText() ([]byte, error)
+pkg openrails/network, method (ProfileID) String() string
+pkg openrails/network, method (ProfileID) UUID() uuid.UUID
+pkg openrails/network, method (ProfileStatus) Valid() bool
+pkg openrails/network, method (RemoveMethodRequest) GoString() string
+pkg openrails/network, method (RemoveMethodRequest) String() string
+pkg openrails/network, type Actor struct
+pkg openrails/network, type Actor struct, Issuer string
+pkg openrails/network, type Actor struct, ProfileID ProfileID
+pkg openrails/network, type Actor struct, Subject uuid.UUID
+pkg openrails/network, type Actor struct, TenantID uuid.UUID
+pkg openrails/network, type Address struct
+pkg openrails/network, type Address struct, Address billing.BillingAddress `json:"address"`
+pkg openrails/network, type Address struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/network, type Address struct, ID AddressID `json:"id"`
+pkg openrails/network, type Address struct, Label string `json:"label,omitempty"`
+pkg openrails/network, type Address struct, Phone string `json:"phone,omitempty"`
+pkg openrails/network, type Address struct, ProfileID ProfileID `json:"profile_id"`
+pkg openrails/network, type Address struct, RecipientName string `json:"recipient_name,omitempty"`
+pkg openrails/network, type Address struct, UpdatedAt time.Time `json:"updated_at"`
+pkg openrails/network, type AddressID [16]byte
+pkg openrails/network, type AddressList struct
+pkg openrails/network, type AddressList struct, DefaultAddressID *AddressID `json:"default_address_id,omitempty"`
+pkg openrails/network, type AddressList struct, Items []Address `json:"items"`
+pkg openrails/network, type AuthorizeCheckoutRequest struct
+pkg openrails/network, type AuthorizeCheckoutRequest struct, CustomerID billing.CustomerID
+pkg openrails/network, type AuthorizeCheckoutRequest struct, IdempotencyKey string
+pkg openrails/network, type AuthorizeCheckoutRequest struct, MerchantID billing.MerchantID
+pkg openrails/network, type AuthorizeCheckoutRequest struct, PaymentMethodID PaymentMethodID
+pkg openrails/network, type AuthorizeCheckoutRequest struct, ProfileID ProfileID
+pkg openrails/network, type AuthorizeCheckoutRequest struct, Reusable bool
+pkg openrails/network, type AuthorizeCheckoutRequest struct, VaultNamespace string
+pkg openrails/network, type AuthorizeCheckoutRequest struct, VaultTokenRef string
+pkg openrails/network, type AuthorizeCheckoutResult struct
+pkg openrails/network, type AuthorizeCheckoutResult struct, ExpiresAt *time.Time
+pkg openrails/network, type AuthorizeCheckoutResult struct, Token string
+pkg openrails/network, type AuthorizeCheckoutResult struct, VaultNamespace string
+pkg openrails/network, type ClaimGuestProfileInput struct
+pkg openrails/network, type ClaimGuestProfileInput struct, Email string
+pkg openrails/network, type ClaimGuestProfileInput struct, Issuer string
+pkg openrails/network, type ClaimGuestProfileInput struct, ProfileID ProfileID
+pkg openrails/network, type ClaimGuestProfileInput struct, Subject uuid.UUID
+pkg openrails/network, type ClaimGuestProfileInput struct, TenantID uuid.UUID
+pkg openrails/network, type ClaimGuestProfileInput struct, TermsVersion string
+pkg openrails/network, type ClaimedProfileInput struct
+pkg openrails/network, type ClaimedProfileInput struct, Email string
+pkg openrails/network, type ClaimedProfileInput struct, FullName string
+pkg openrails/network, type ClaimedProfileInput struct, Issuer string
+pkg openrails/network, type ClaimedProfileInput struct, Phone string
+pkg openrails/network, type ClaimedProfileInput struct, Subject uuid.UUID
+pkg openrails/network, type ClaimedProfileInput struct, TenantID uuid.UUID
+pkg openrails/network, type ClaimedProfileInput struct, TermsVersion string
+pkg openrails/network, type CreateAddressParams struct
+pkg openrails/network, type CreateAddressParams struct, Address billing.BillingAddress
+pkg openrails/network, type CreateAddressParams struct, Label string
+pkg openrails/network, type CreateAddressParams struct, Phone string
+pkg openrails/network, type CreateAddressParams struct, RecipientName string
+pkg openrails/network, type CreateAddressParams struct, SetDefault bool
+pkg openrails/network, type CustomerErasureResult struct
+pkg openrails/network, type CustomerErasureResult struct, LinksRevoked int64
+pkg openrails/network, type CustomerErasureResult struct, ProvisionedMethodsMarkedRemoved int64
+pkg openrails/network, type CustomerLink struct
+pkg openrails/network, type CustomerLink struct, CustomerID billing.CustomerID `json:"customer_id"`
+pkg openrails/network, type CustomerLink struct, ID LinkID `json:"id"`
+pkg openrails/network, type CustomerLink struct, LinkedAt time.Time `json:"linked_at"`
+pkg openrails/network, type CustomerLink struct, MerchantID billing.MerchantID `json:"merchant_id"`
+pkg openrails/network, type CustomerLink struct, Method LinkMethod `json:"method"`
+pkg openrails/network, type CustomerLink struct, ProfileID ProfileID `json:"profile_id"`
+pkg openrails/network, type CustomerLink struct, RevokedAt *time.Time `json:"revoked_at,omitempty"`
+pkg openrails/network, type CustomerLink struct, RevokedBy LinkRevokedBy `json:"revoked_by,omitempty"`
+pkg openrails/network, type CustomerLink struct, Status LinkStatus `json:"status"`
+pkg openrails/network, type CustomerLink struct, TermsVersion string `json:"terms_version,omitempty"`
+pkg openrails/network, type EnsureLinkParams struct
+pkg openrails/network, type EnsureLinkParams struct, CustomerID billing.CustomerID
+pkg openrails/network, type EnsureLinkParams struct, MerchantID billing.MerchantID
+pkg openrails/network, type EnsureLinkParams struct, Method LinkMethod
+pkg openrails/network, type EnsureLinkParams struct, ProfileID ProfileID
+pkg openrails/network, type EnsureLinkParams struct, TermsVersion string
+pkg openrails/network, type LinkID [16]byte
+pkg openrails/network, type LinkMethod string
+pkg openrails/network, type LinkRevokedBy string
+pkg openrails/network, type LinkStatus string
+pkg openrails/network, type MerchantRetirementResult struct
+pkg openrails/network, type MerchantRetirementResult struct, LinksRevoked int64
+pkg openrails/network, type MerchantRetirementResult struct, ProvisionedMethodsMarkedRemoved int64
+pkg openrails/network, type PaymentMethod struct
+pkg openrails/network, type PaymentMethod struct, BillingDetails *billing.BillingDetails `json:"billing_details,omitempty"`
+pkg openrails/network, type PaymentMethod struct, CardBrand string `json:"card_brand,omitempty"`
+pkg openrails/network, type PaymentMethod struct, CardExpMonth int `json:"card_exp_month,omitempty"`
+pkg openrails/network, type PaymentMethod struct, CardExpYear int `json:"card_exp_year,omitempty"`
+pkg openrails/network, type PaymentMethod struct, CardLast4 string `json:"card_last4,omitempty"`
+pkg openrails/network, type PaymentMethod struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/network, type PaymentMethod struct, Fingerprint string `json:"fingerprint,omitempty"`
+pkg openrails/network, type PaymentMethod struct, ID PaymentMethodID `json:"id"`
+pkg openrails/network, type PaymentMethod struct, ProfileID ProfileID `json:"profile_id"`
+pkg openrails/network, type PaymentMethod struct, RemovedAt *time.Time `json:"removed_at,omitempty"`
+pkg openrails/network, type PaymentMethod struct, Status PaymentMethodStatus `json:"status"`
+pkg openrails/network, type PaymentMethod struct, TermsVersion string `json:"terms_version,omitempty"`
+pkg openrails/network, type PaymentMethod struct, VaultNamespace string `json:"vault_namespace"`
+pkg openrails/network, type PaymentMethod struct, VaultTokenRef string
+pkg openrails/network, type PaymentMethodID [16]byte
+pkg openrails/network, type PaymentMethodList struct
+pkg openrails/network, type PaymentMethodList struct, DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id,omitempty"`
+pkg openrails/network, type PaymentMethodList struct, Items []PaymentMethod `json:"items"`
+pkg openrails/network, type PaymentMethodStatus string
+pkg openrails/network, type Profile struct
+pkg openrails/network, type Profile struct, ClaimedAt *time.Time `json:"claimed_at,omitempty"`
+pkg openrails/network, type Profile struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/network, type Profile struct, DefaultAddressID *AddressID `json:"default_address_id,omitempty"`
+pkg openrails/network, type Profile struct, DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id,omitempty"`
+pkg openrails/network, type Profile struct, Email string `json:"email,omitempty"`
+pkg openrails/network, type Profile struct, FullName string `json:"full_name,omitempty"`
+pkg openrails/network, type Profile struct, ID ProfileID `json:"id"`
+pkg openrails/network, type Profile struct, Issuer string `json:"issuer"`
+pkg openrails/network, type Profile struct, Phone string `json:"phone,omitempty"`
+pkg openrails/network, type Profile struct, Status ProfileStatus `json:"status"`
+pkg openrails/network, type Profile struct, Subject *uuid.UUID `json:"subject,omitempty"`
+pkg openrails/network, type Profile struct, TenantID uuid.UUID `json:"tenant_id"`
+pkg openrails/network, type Profile struct, TermsVersion string `json:"terms_version,omitempty"`
+pkg openrails/network, type Profile struct, UpdatedAt time.Time `json:"updated_at"`
+pkg openrails/network, type ProfileID [16]byte
+pkg openrails/network, type ProfileStatus string
+pkg openrails/network, type ProvisionedMethod struct
+pkg openrails/network, type ProvisionedMethod struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/network, type ProvisionedMethod struct, CustomerID billing.CustomerID `json:"customer_id"`
+pkg openrails/network, type ProvisionedMethod struct, MerchantID billing.MerchantID `json:"merchant_id"`
+pkg openrails/network, type ProvisionedMethod struct, NetworkPaymentMethodID PaymentMethodID `json:"network_payment_method_id"`
+pkg openrails/network, type ProvisionedMethod struct, PaymentMethodID billing.PaymentMethodID `json:"payment_method_id"`
+pkg openrails/network, type ProvisionedMethod struct, ProfileID ProfileID `json:"profile_id"`
+pkg openrails/network, type ProvisionedMethod struct, Removed bool `json:"removed"`
+pkg openrails/network, type ProvisionedMethod struct, RemovedAt *time.Time `json:"removed_at,omitempty"`
+pkg openrails/network, type RemoveMethodRequest struct
+pkg openrails/network, type RemoveMethodRequest struct, PaymentMethodID PaymentMethodID
+pkg openrails/network, type RemoveMethodRequest struct, ProfileID ProfileID
+pkg openrails/network, type RemoveMethodRequest struct, VaultNamespace string
+pkg openrails/network, type RemoveMethodRequest struct, VaultTokenRef string
+pkg openrails/network, type SavePaymentMethodParams struct
+pkg openrails/network, type SavePaymentMethodParams struct, BillingDetails *billing.BillingDetails
+pkg openrails/network, type SavePaymentMethodParams struct, CardBrand string
+pkg openrails/network, type SavePaymentMethodParams struct, CardExpMonth int
+pkg openrails/network, type SavePaymentMethodParams struct, CardExpYear int
+pkg openrails/network, type SavePaymentMethodParams struct, CardLast4 string
+pkg openrails/network, type SavePaymentMethodParams struct, Fingerprint string
+pkg openrails/network, type SavePaymentMethodParams struct, SetDefault bool
+pkg openrails/network, type SavePaymentMethodParams struct, TermsVersion string
+pkg openrails/network, type SavePaymentMethodParams struct, VaultNamespace string
+pkg openrails/network, type SavePaymentMethodParams struct, VaultTokenRef string
+pkg openrails/network, type Service struct
+pkg openrails/network, type ServiceOptions struct
+pkg openrails/network, type ServiceOptions struct, Now func() time.Time
+pkg openrails/network, type ServiceOptions struct, Store Store
+pkg openrails/network, type ServiceOptions struct, Terms TermsGate
+pkg openrails/network, type ServiceOptions struct, Vault VaultProvider
+pkg openrails/network, type Store interface
+pkg openrails/network, type Store interface, ClaimGuestProfile(context.Context, ClaimGuestProfileInput) (Profile, error)
+pkg openrails/network, type Store interface, CreateAddress(context.Context, ProfileID, CreateAddressParams) (Address, error)
+pkg openrails/network, type Store interface, DeleteAddress(context.Context, ProfileID, AddressID) error
+pkg openrails/network, type Store interface, EnsureLink(context.Context, EnsureLinkParams) (CustomerLink, error)
+pkg openrails/network, type Store interface, GetActiveLink(context.Context, ProfileID, billing.MerchantID) (CustomerLink, error)
+pkg openrails/network, type Store interface, GetAddress(context.Context, ProfileID, AddressID) (Address, error)
+pkg openrails/network, type Store interface, GetLink(context.Context, ProfileID, LinkID) (CustomerLink, error)
+pkg openrails/network, type Store interface, GetOrCreateClaimedProfile(context.Context, ClaimedProfileInput) (Profile, error)
+pkg openrails/network, type Store interface, GetOrCreateUnclaimedGuest(context.Context, UnclaimedGuestInput) (Profile, error)
+pkg openrails/network, type Store interface, GetPaymentMethod(context.Context, ProfileID, PaymentMethodID) (PaymentMethod, error)
+pkg openrails/network, type Store interface, GetProfile(context.Context, ProfileID) (Profile, error)
+pkg openrails/network, type Store interface, HandleMerchantCustomerErased(context.Context, billing.MerchantID, billing.CustomerID) (CustomerErasureResult, error)
+pkg openrails/network, type Store interface, HandleMerchantRetired(context.Context, billing.MerchantID) (MerchantRetirementResult, error)
+pkg openrails/network, type Store interface, ListActiveLinks(context.Context, ProfileID) ([]CustomerLink, error)
+pkg openrails/network, type Store interface, ListActiveProvisionedMethods(context.Context, ProfileID, PaymentMethodID) ([]ProvisionedMethod, error)
+pkg openrails/network, type Store interface, ListAddresses(context.Context, ProfileID) (AddressList, error)
+pkg openrails/network, type Store interface, ListPaymentMethods(context.Context, ProfileID) (PaymentMethodList, error)
+pkg openrails/network, type Store interface, MarkProvisionedMethodRemoved(context.Context, ProfileID, PaymentMethodID, billing.MerchantID, billing.PaymentMethodID) error
+pkg openrails/network, type Store interface, PurgeProfile(context.Context, ProfileID, time.Time, func(context.Context, ProvisionedMethod) error) error
+pkg openrails/network, type Store interface, RecordProvisionedMethod(context.Context, ProvisionedMethod) (ProvisionedMethod, error)
+pkg openrails/network, type Store interface, RemovePaymentMethod(context.Context, ProfileID, PaymentMethodID, func(context.Context, ProvisionedMethod) error) (PaymentMethod, error)
+pkg openrails/network, type Store interface, RevokeLink(context.Context, ProfileID, LinkID, LinkRevokedBy) (CustomerLink, error)
+pkg openrails/network, type Store interface, SavePaymentMethod(context.Context, ProfileID, SavePaymentMethodParams) (PaymentMethod, error)
+pkg openrails/network, type Store interface, Schema() string
+pkg openrails/network, type Store interface, SetDefaultAddress(context.Context, ProfileID, AddressID) error
+pkg openrails/network, type Store interface, SetDefaultPaymentMethod(context.Context, ProfileID, PaymentMethodID) error
+pkg openrails/network, type Store interface, UpdateAddress(context.Context, ProfileID, AddressID, UpdateAddressParams) (Address, error)
+pkg openrails/network, type Store interface, UpdateProfile(context.Context, ProfileID, UpdateProfileParams) (Profile, error)
+pkg openrails/network, type TermsGate interface
+pkg openrails/network, type TermsGate interface, Accepted(context.Context, Actor, string) (bool, error)
+pkg openrails/network, type UnclaimedGuestInput struct
+pkg openrails/network, type UnclaimedGuestInput struct, Email string
+pkg openrails/network, type UnclaimedGuestInput struct, FullName string
+pkg openrails/network, type UnclaimedGuestInput struct, Issuer string
+pkg openrails/network, type UnclaimedGuestInput struct, Phone string
+pkg openrails/network, type UnclaimedGuestInput struct, TenantID uuid.UUID
+pkg openrails/network, type UnclaimedGuestInput struct, TermsVersion string
+pkg openrails/network, type UpdateAddressParams struct
+pkg openrails/network, type UpdateAddressParams struct, Address *billing.BillingAddress
+pkg openrails/network, type UpdateAddressParams struct, Label *string
+pkg openrails/network, type UpdateAddressParams struct, Phone *string
+pkg openrails/network, type UpdateAddressParams struct, RecipientName *string
+pkg openrails/network, type UpdateAddressParams struct, SetDefault *bool
+pkg openrails/network, type UpdateProfileParams struct
+pkg openrails/network, type UpdateProfileParams struct, Email *string
+pkg openrails/network, type UpdateProfileParams struct, FullName *string
+pkg openrails/network, type UpdateProfileParams struct, Phone *string
+pkg openrails/network, type UpdateProfileParams struct, TermsVersion *string
+pkg openrails/network, type VaultProvider interface
+pkg openrails/network, type VaultProvider interface, AuthorizeCheckout(context.Context, AuthorizeCheckoutRequest) (AuthorizeCheckoutResult, error)
+pkg openrails/network, type VaultProvider interface, Namespace() string
+pkg openrails/network, type VaultProvider interface, RemoveMethod(context.Context, RemoveMethodRequest) error
+pkg openrails/network, var ErrAddressLimitReached error
+pkg openrails/network, var ErrConflict error
+pkg openrails/network, var ErrDuplicatePaymentMethod error
+pkg openrails/network, var ErrInvalid error
+pkg openrails/network, var ErrNotFound error
+pkg openrails/network, var ErrPaymentMethodNotActive error
+pkg openrails/network, var ErrProfileDeleted error
+pkg openrails/network, var ErrProfileDeleting error
+pkg openrails/network, var ErrProfileUnclaimed error
+pkg openrails/network, var ErrTermsNotAccepted error
+pkg openrails/network, var ErrVaultRequired error
+pkg openrails/network/postgres, const MigratekitApp string = "openrails_network"
+pkg openrails/network/postgres, func Migrate(context.Context, *pgxpool.Pool, string) error
+pkg openrails/network/postgres, func NewStore(*pgxpool.Pool, Options) (*Store, error)
+pkg openrails/network/postgres, func Validate(context.Context, *pgxpool.Pool, string) error
+pkg openrails/network/postgres, method (*Store) BeginRemovePaymentMethod(context.Context, network.ProfileID, network.PaymentMethodID) (network.PaymentMethod, error)
+pkg openrails/network/postgres, method (*Store) ClaimGuestProfile(context.Context, network.ClaimGuestProfileInput) (network.Profile, error)
+pkg openrails/network/postgres, method (*Store) CreateAddress(context.Context, network.ProfileID, network.CreateAddressParams) (network.Address, error)
+pkg openrails/network/postgres, method (*Store) DeleteAddress(context.Context, network.ProfileID, network.AddressID) error
+pkg openrails/network/postgres, method (*Store) EnsureLink(context.Context, network.EnsureLinkParams) (network.CustomerLink, error)
+pkg openrails/network/postgres, method (*Store) FinishRemovePaymentMethod(context.Context, network.ProfileID, network.PaymentMethodID) (network.PaymentMethod, error)
+pkg openrails/network/postgres, method (*Store) GetActiveLink(context.Context, network.ProfileID, billing.MerchantID) (network.CustomerLink, error)
+pkg openrails/network/postgres, method (*Store) GetAddress(context.Context, network.ProfileID, network.AddressID) (network.Address, error)
+pkg openrails/network/postgres, method (*Store) GetLink(context.Context, network.ProfileID, network.LinkID) (network.CustomerLink, error)
+pkg openrails/network/postgres, method (*Store) GetOrCreateClaimedProfile(context.Context, network.ClaimedProfileInput) (network.Profile, error)
+pkg openrails/network/postgres, method (*Store) GetOrCreateUnclaimedGuest(context.Context, network.UnclaimedGuestInput) (network.Profile, error)
+pkg openrails/network/postgres, method (*Store) GetPaymentMethod(context.Context, network.ProfileID, network.PaymentMethodID) (network.PaymentMethod, error)
+pkg openrails/network/postgres, method (*Store) GetProfile(context.Context, network.ProfileID) (network.Profile, error)
+pkg openrails/network/postgres, method (*Store) HandleMerchantCustomerErased(context.Context, billing.MerchantID, billing.CustomerID) (network.CustomerErasureResult, error)
+pkg openrails/network/postgres, method (*Store) HandleMerchantRetired(context.Context, billing.MerchantID) (network.MerchantRetirementResult, error)
+pkg openrails/network/postgres, method (*Store) ListActiveLinks(context.Context, network.ProfileID) ([]network.CustomerLink, error)
+pkg openrails/network/postgres, method (*Store) ListActiveProvisionedMethods(context.Context, network.ProfileID, network.PaymentMethodID) ([]network.ProvisionedMethod, error)
+pkg openrails/network/postgres, method (*Store) ListAddresses(context.Context, network.ProfileID) (network.AddressList, error)
+pkg openrails/network/postgres, method (*Store) ListPaymentMethods(context.Context, network.ProfileID) (network.PaymentMethodList, error)
+pkg openrails/network/postgres, method (*Store) MarkProvisionedMethodRemoved(context.Context, network.ProfileID, network.PaymentMethodID, billing.MerchantID, billing.PaymentMethodID) error
+pkg openrails/network/postgres, method (*Store) PurgeProfile(context.Context, network.ProfileID, time.Time, func(context.Context, network.ProvisionedMethod) error) error
+pkg openrails/network/postgres, method (*Store) RecordProvisionedMethod(context.Context, network.ProvisionedMethod) (network.ProvisionedMethod, error)
+pkg openrails/network/postgres, method (*Store) RemovePaymentMethod(context.Context, network.ProfileID, network.PaymentMethodID, func(context.Context, network.ProvisionedMethod) error) (network.PaymentMethod, error)
+pkg openrails/network/postgres, method (*Store) RevokeLink(context.Context, network.ProfileID, network.LinkID, network.LinkRevokedBy) (network.CustomerLink, error)
+pkg openrails/network/postgres, method (*Store) SavePaymentMethod(context.Context, network.ProfileID, network.SavePaymentMethodParams) (network.PaymentMethod, error)
+pkg openrails/network/postgres, method (*Store) Schema() string
+pkg openrails/network/postgres, method (*Store) SetDefaultAddress(context.Context, network.ProfileID, network.AddressID) error
+pkg openrails/network/postgres, method (*Store) SetDefaultPaymentMethod(context.Context, network.ProfileID, network.PaymentMethodID) error
+pkg openrails/network/postgres, method (*Store) UpdateAddress(context.Context, network.ProfileID, network.AddressID, network.UpdateAddressParams) (network.Address, error)
+pkg openrails/network/postgres, method (*Store) UpdateProfile(context.Context, network.ProfileID, network.UpdateProfileParams) (network.Profile, error)
+pkg openrails/network/postgres, type Options struct
+pkg openrails/network/postgres, type Options struct, Now func() time.Time
+pkg openrails/network/postgres, type Options struct, Schema string
+pkg openrails/network/postgres, type Options struct, Vault network.VaultProvider
+pkg openrails/network/postgres, type Store struct
 pkg openrails/openrailstest, func CheckAuth(testing.TB, embedded.Routes, authtest.Cases)
 pkg openrails/openrailstest, method (*UserInfo) Delete(string)
 pkg openrails/openrailstest, method (*UserInfo) Get(context.Context, []string) (map[string]userinfo.User, error)
@@ -6398,8 +6729,6 @@ pkg openrails/openrailstest/stripemock, type Mock struct
 pkg openrails/openrailstest/stripemock, type Options struct
 pkg openrails/openrailstest/stripemock, type Options struct, Clock func() time.Time
 pkg openrails/server, const ConsoleClientID untyped string = "openrails-console"
-pkg openrails/server, const MerchantRolesManage billing.Permission = "merchant:roles:manage"
-pkg openrails/server, const MerchantRolesRead billing.Permission = "merchant:roles:read"
 pkg openrails/server, func DefaultConfig() Config
 pkg openrails/server, func MerchantRole(string) (iam.Role, bool)
 pkg openrails/server, func MerchantRoles() []iam.Role

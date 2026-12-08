@@ -298,7 +298,6 @@ export const ko: BillingUiMessageBundle = {
       "제공업체가 이 카드를 삭제하지 못했습니다. 나중에 다시 시도하세요.",
     customer_session_required: "이 작업을 하려면 다시 로그인하세요.",
     invoker_scoped_principal: "이 계정은 결제를 관리할 수 없습니다.",
-    csrf_origin_denied: "요청이 차단되었습니다. 페이지를 새로고침하세요.",
     wallet_rejected: "지갑 요청이 거절되었습니다.",
     wallet_no_signature: "지갑이 트랜잭션에 서명하지 않았습니다.",
     subscription_change_in_flight:

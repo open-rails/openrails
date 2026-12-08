@@ -2,6 +2,7 @@ package openrails
 
 import (
 	"context"
+	"iter"
 
 	"github.com/open-rails/openrails/billing"
 )
@@ -14,12 +15,19 @@ func (c *Client) TaxProviders() TaxProviders { return TaxProviders{c} }
 
 // List reads the merchant's Vault-backed external tax provider configurations
 // without returning secret values.
-func (g TaxProviders) List(ctx context.Context) ([]billing.TaxProviderConfig, error) {
-	page, err := call[billing.ListPage[billing.TaxProviderConfig]](ctx, g.c, "GET /v1/tax-providers", nil, "", nil)
-	if err != nil {
-		return nil, err
+func (g TaxProviders) List(ctx context.Context) iter.Seq2[billing.TaxProviderConfig, error] {
+	return func(yield func(billing.TaxProviderConfig, error) bool) {
+		page, err := call[billing.ListPage[billing.TaxProviderConfig]](ctx, g.c, "GET /v1/tax-providers", nil, "", nil)
+		if err != nil {
+			yield(billing.TaxProviderConfig{}, err)
+			return
+		}
+		for _, item := range page.Items {
+			if !yield(item, nil) {
+				return
+			}
+		}
 	}
-	return page.Items, nil
 }
 
 // Set creates or updates one merchant external tax provider in Vault at its

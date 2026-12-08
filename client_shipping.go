@@ -42,12 +42,19 @@ func (c *Client) ShippingProviders() ShippingProviders { return ShippingProvider
 
 // List reads the merchant's Vault-backed external shipping provider
 // configurations without returning secret values.
-func (g ShippingProviders) List(ctx context.Context) ([]billing.ShippingProviderConfig, error) {
-	page, err := call[billing.ListPage[billing.ShippingProviderConfig]](ctx, g.c, "GET /v1/shipping-providers", nil, "", nil)
-	if err != nil {
-		return nil, err
+func (g ShippingProviders) List(ctx context.Context) iter.Seq2[billing.ShippingProviderConfig, error] {
+	return func(yield func(billing.ShippingProviderConfig, error) bool) {
+		page, err := call[billing.ListPage[billing.ShippingProviderConfig]](ctx, g.c, "GET /v1/shipping-providers", nil, "", nil)
+		if err != nil {
+			yield(billing.ShippingProviderConfig{}, err)
+			return
+		}
+		for _, item := range page.Items {
+			if !yield(item, nil) {
+				return
+			}
+		}
 	}
-	return page.Items, nil
 }
 
 // Set creates or updates one merchant external shipping provider in Vault at

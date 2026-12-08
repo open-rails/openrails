@@ -640,6 +640,6 @@ func backfillByIdempotencyKey(ctx context.Context, q *gen.Queries, merchantID uu
 }
 
 func errUsageBackfillNotFound() error {
-	return apperr.New(http.StatusNotFound, billing.CodeUsageBackfillNotFound,
+	return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound,
 		"no usage backfill job matches the id")
 }

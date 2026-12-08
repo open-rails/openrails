@@ -34,7 +34,7 @@ var opsRoutes = []Route{
 		Doc:       "GetMetricsSchema lists every measure, dimension and grain a query may use; operator-group (ops) measures are included only for callers holding root:metrics:read.",
 		Responses: []Reply{{200, billing.MetricsSchema{}}}, Errors: codes("authorization_unavailable"),
 		Bind: func(e *Env) router.Handler { return h(handlers.MerchantMetricsSchema(e.rootMetricsCan)) }},
-	{Method: GET, Path: "/v1/ops/payment-health", Group: Metrics, Auth: AuthRoot, Permission: Pair{Root: billing.RootMetricsRead}, NoConn: true, Name: "GetDeploymentPaymentHealth",
+	{Method: GET, Path: "/v1/deployment/payment-health", Group: Metrics, Auth: AuthRoot, Permission: Pair{Root: billing.RootMetricsRead}, NoConn: true, Name: "GetDeploymentPaymentHealth",
 		Doc:   "GetDeploymentPaymentHealth returns a cross-merchant deployment rollup of payment rail health, client portal failures, checkout funnel by surface, and top degraded merchants over the trailing window. Requires root:metrics:read.",
 		Query: billing.DeploymentPaymentHealthParams{}, Responses: []Reply{{200, billing.DeploymentPaymentHealth{}}}, Errors: codes("invalid_param", "service_unavailable"),
 		Bind: func(e *Env) router.Handler { return h(handlers.GetDeploymentPaymentHealth(e.opsPaymentHealth)) }},

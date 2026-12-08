@@ -52,8 +52,8 @@ type Payment struct {
 	Currency       catalog.Currency `json:"currency"`
 	CustomerID     CustomerID       `json:"customer_id"`
 	// CustomerContact is the customer's directory contact on a staff list;
-	// absent when the directory holds none or could not answer.
-	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
+	// null when the directory holds none or could not answer.
+	CustomerContact *CustomerContact `json:"customer_contact"`
 	SubscriptionID  *SubscriptionID  `json:"subscription_id"`
 	// InvoiceID is the invoice the charge paid; its lines say what it bought.
 	InvoiceID         *InvoiceID         `json:"invoice_id"`

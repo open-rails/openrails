@@ -728,6 +728,10 @@ products:
 	// Card deletion and GDPR profile purge now succeed cleanly with ZERO ErrMerchantUnresolved deadlock!
 	delPMRec := doJSON(t, mux, http.MethodDelete, "/v1/network/payment-methods/"+savedPMID, shopperToken, "", nil)
 	require.Equal(t, http.StatusOK, delPMRec.Code, delPMRec.Body.String())
+	var delPMRes billing.DeleteResult
+	require.NoError(t, json.Unmarshal(delPMRec.Body.Bytes(), &delPMRes))
+	require.True(t, delPMRes.Deleted)
+	require.Equal(t, savedPMID, delPMRes.ID)
 	require.Contains(t, vault.removedTokens, "vref_secret_tok_1")
 
 	delProfRec := doJSON(t, mux, http.MethodDelete, "/v1/network/profile", shopperToken, "", nil)

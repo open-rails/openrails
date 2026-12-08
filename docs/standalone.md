@@ -540,8 +540,8 @@ A merchant's scope is its AuthKit group, whose id is the merchant's
 (`Server.MerchantScope`). Team members and API keys hold a declared role
 (`server.MerchantRoles`: `owner` and the presets of `billing.TeamRoles`) or,
 for a restricted API key, a custom one holding any `merchant:` permissions,
-made over AuthKit's API; managing custom roles takes
-`server.MerchantRolesManage` and reading them `server.MerchantRolesRead`, and
+made over AuthKit's API; managing and reading custom roles use AuthKit's
+built-in custom-role permissions on the merchant group, and
 an editor grants only what they hold. Checks read roles live: deleting a role
 revokes the keys and invitations carrying it. A key's secret is shown once; its
 prefix `openrails_st_<key_id>` identifies it. Grant a backend only what it needs:

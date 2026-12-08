@@ -311,7 +311,6 @@ export const es: BillingUiMessageBundle = {
       "El proveedor no pudo eliminar esta tarjeta. Inténtalo más tarde.",
     customer_session_required: "Vuelve a iniciar sesión para hacer esto.",
     invoker_scoped_principal: "Esta cuenta no puede gestionar la facturación.",
-    csrf_origin_denied: "La solicitud fue bloqueada. Recarga la página.",
     wallet_rejected: "Se rechazó la solicitud de la billetera.",
     wallet_no_signature: "La billetera no firmó la transacción.",
     subscription_change_in_flight:

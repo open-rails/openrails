@@ -89,7 +89,7 @@ A customer acting on its own account.
 | GET | `/v1/me/addresses/{id}` | customer | — | — | 200 `CustomerAddress` |  |
 | PATCH | `/v1/me/addresses/{id}` | customer | — | `UpdateCustomerAddressParams` | 200 `CustomerAddress` |  |
 | DELETE | `/v1/me/addresses/{id}` | customer | — | — | 200 `DeleteResult` |  |
-| POST | `/v1/me/addresses/{id}/default` | customer | — | — | 200 `CustomerAddress` |  |
+| PUT | `/v1/me/addresses/{id}/default` | customer | — | — | 200 `CustomerAddress` |  |
 | GET | `/v1/me` | customer | — | — | 200 `CustomerAccount` |  |
 | PUT | `/v1/me/low-balance-lines/{currency}` | customer | — | `SetLowBalanceLineParams` | 200 `EffectiveLowBalanceLine` |  |
 | GET | `/v1/me/credit-transactions` | customer | — | — | 200 `ListPage<CreditTransaction>` |  |
@@ -160,7 +160,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CustomerAddress` |  |
 | PATCH | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `UpdateCustomerAddressParams` | 200 `CustomerAddress` |  |
 | DELETE | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
-| POST | `/v1/customers/{customer_id}/addresses/{address_id}/default` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `CustomerAddress` |  |
+| PUT | `/v1/customers/{customer_id}/addresses/{address_id}/default` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `CustomerAddress` |  |
 | POST | `/v1/customer-sessions` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerSessionParams` | 201 `CustomerSession` |  |
 | DELETE | `/v1/customer-sessions/{id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
 | POST | `/v1/credit-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCreditGrantParams` | 201 `CreditGrant`<br>200 `CreditGrant` | limit `grant` |
@@ -299,7 +299,7 @@ Revenue, sales and the dashboard, read-only, with `RouteGroups.Metrics`.
 | POST | `/v1/metrics/query` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | `QueryMetricsParams` | 200 `MetricsResult` |  |
 | POST | `/v1/metrics/batch` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | `QueryMetricsBatchParams` | 200 `application/x-ndjson` of `MetricsBatchAnswer` |  |
 | GET | `/v1/metrics/schema` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | — | 200 `MetricsSchema` |  |
-| GET | `/v1/ops/payment-health` | root | `root:metrics:read` | — | 200 `DeploymentPaymentHealth` |  |
+| GET | `/v1/deployment/payment-health` | root | `root:metrics:read` | — | 200 `DeploymentPaymentHealth` |  |
 | GET | `/v1/dispute-programs` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | — | 200 `ListPage<DisputeStanding>` |  |
 | GET | `/v1/revenue-report` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | — | 200 `RevenueReport` |  |
 | GET | `/v1/dashboard` | merchant | `merchant:metrics:read`<br>`root:metrics:read` | — | 200 `Dashboard` |  |
@@ -322,7 +322,7 @@ The host backend's own calls, with `RouteGroups.Programmatic`: an application th
 | GET | `/v1/invoices/{id}/payment-intent` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `PaymentIntent` |  |
 | POST | `/v1/invoices` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `CreateInvoiceParams` | 200 `Invoice`<br>201 `Invoice` | `Idempotency-Key` |
 | PATCH | `/v1/invoices/{id}` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `UpdateInvoiceParams` | 200 `Invoice` |  |
-| DELETE | `/v1/invoices/{id}` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 204 — |  |
+| DELETE | `/v1/invoices/{id}` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `DeleteResult` |  |
 | POST | `/v1/invoices/{id}/finalize` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `FinalizeInvoiceParams` | 200 `Invoice` |  |
 | POST | `/v1/invoices/{id}/void` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `Invoice` |  |
 | POST | `/v1/checkout-sessions` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | `CreateCheckoutSessionParams` | 200 `CheckoutSession`<br>201 `CheckoutSession` | `Idempotency-Key` |
@@ -374,9 +374,9 @@ Opt-in deployment-global customer profiles (Shop Pay model), saved addresses, va
 | PUT | `/v1/network/addresses/{address_id}/default` | network | — | — | 200 `NetworkAddress` | when `network` |
 | GET | `/v1/network/payment-methods` | network | — | — | 200 `NetworkPaymentMethodList` | when `network` |
 | POST | `/v1/network/payment-methods` | network | — | `SaveNetworkPaymentMethodParams` | 201 `NetworkPaymentMethod` | when `network` |
-| DELETE | `/v1/network/payment-methods/{payment_method_id}` | network | — | — | 200 `NetworkPaymentMethod` | when `network` |
+| DELETE | `/v1/network/payment-methods/{payment_method_id}` | network | — | — | 200 `DeleteResult` | when `network` |
 | PUT | `/v1/network/payment-methods/{payment_method_id}/default` | network | — | — | 200 `NetworkPaymentMethod` | when `network` |
 | GET | `/v1/network/links` | network | — | — | 200 `NetworkLinkList` | when `network` |
-| DELETE | `/v1/network/links/{link_id}` | network | — | — | 200 `NetworkCustomerLink` | when `network` |
+| DELETE | `/v1/network/links/{link_id}` | network | — | — | 200 `DeleteResult` | when `network` |
 | POST | `/v1/network/checkout-sessions/{checkout_session_id}/prepare` | network | — | `PrepareNetworkCheckoutParams` | 200 `PrepareNetworkCheckoutResponse` | when `network` |
 | POST | `/v1/network/checkout-sessions/{checkout_session_id}/pay` | network | — | `PayNetworkCheckoutParams` | 200 `PayNetworkCheckoutResponse` | when `network`; `Idempotency-Key` |

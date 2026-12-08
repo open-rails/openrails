@@ -1391,8 +1391,7 @@ func TestTax(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NotContains(t, string(raw), "sk_super_secret_tax_key")
 
-		listed, err := va.alphaRemote.TaxProviders().List(t.Context())
-		require.NoError(t, err)
+		listed := collect(t, va.alphaRemote.TaxProviders().List(t.Context()))
 		require.Len(t, listed, 1)
 		require.Equal(t, "primary", listed[0].Key)
 		require.True(t, listed[0].Credentials["api_key"].Configured)

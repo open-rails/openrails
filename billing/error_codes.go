@@ -49,7 +49,6 @@ const (
 	CodeIdempotencyKeyReused   ErrorCode = "idempotency_key_reused"
 	CodeIdempotencyKeyInUse    ErrorCode = "idempotency_key_in_use"
 	CodeInsufficientCredits    ErrorCode = "insufficient_credits"
-	CodeInsufficientFunds      ErrorCode = "insufficient_funds"
 	// CodeUsageNotPriced: a priced meter cannot price a usage event.
 	CodeUsageNotPriced ErrorCode = "usage_not_priced"
 	// CodeEventStoreRequired: the feature needs the event store, which the
@@ -66,7 +65,6 @@ const (
 	CodeCheckoutSessionNotPayable   ErrorCode = "checkout_session_not_payable"
 	CodeCheckoutSessionNotExpirable ErrorCode = "checkout_session_not_expirable"
 	CodeCheckoutSessionNotDraft     ErrorCode = "checkout_session_not_draft"
-	CodeCheckoutSessionNotEditable  ErrorCode = "checkout_session_not_editable"
 	CodeInvoiceActionNotAllowed     ErrorCode = "invoice_action_not_allowed"
 	CodePaymentOptionUnavailable    ErrorCode = "payment_option_unavailable"
 	// Payments recorded outside OpenRails.
@@ -86,7 +84,6 @@ const (
 	CodeTaxAddressRequired   ErrorCode = "tax_address_required"
 	CodeTaxCalculationFailed ErrorCode = "tax_calculation_failed"
 	// Customer saved addresses.
-	CodeAddressNotFound      ErrorCode = "address_not_found"
 	CodeAddressLimitExceeded ErrorCode = "address_limit_exceeded"
 	// Shipping calculation and manual shipping rates.
 	CodeShippingAddressRequired   ErrorCode = "shipping_address_required"
@@ -150,9 +147,6 @@ const (
 	// that counts it reads as its value (its value_property, by default
 	// value): it is refused, never counted as zero.
 	CodeUsageValueMissing ErrorCode = "usage_value_missing"
-	// CodeUsageEventNotFound: no active raw usage event matches (source, id)
-	// within raw event retention.
-	CodeUsageEventNotFound ErrorCode = "usage_event_not_found"
 	// CodeUsageEventVoided: the usage event was already voided and cannot be
 	// amended or voided again.
 	CodeUsageEventVoided ErrorCode = "usage_event_voided"
@@ -163,8 +157,6 @@ const (
 	// meter cell below the quantity or stated amount already posted to the
 	// billing ledger.
 	CodeUsageAlreadyPosted ErrorCode = "usage_already_posted"
-	// CodeUsageBackfillNotFound: no usage backfill job matches the id.
-	CodeUsageBackfillNotFound ErrorCode = "usage_backfill_not_found"
 )
 
 // CodePSPProbeLimited: the provider refused this login twice within the hour,
@@ -224,7 +216,6 @@ const (
 const (
 	CodeDatabaseBusy           ErrorCode = "database_busy"
 	CodeIdempotencyKeyRequired ErrorCode = "idempotency_key_required"
-	CodeCSRFOriginDenied       ErrorCode = "csrf_origin_denied"
 	CodeCaptchaRequired        ErrorCode = "captcha_required"
 	CodeCaptchaInvalid         ErrorCode = "captcha_invalid"
 	CodeCardRequiresHTTPS      ErrorCode = "card_requires_https"
@@ -242,7 +233,6 @@ const (
 	CodeProviderOutcomeUnknown         ErrorCode = "provider_outcome_unknown"
 	CodeCardNotSaved                   ErrorCode = "card_not_saved"
 	CodeCardAttemptsBlocked            ErrorCode = "card_attempts_blocked"
-	CodeCardVaultCaptureUnavailable    ErrorCode = "card_vault_capture_unavailable"
 	CodeCustomerPaymentUnsupported     ErrorCode = "customer_payment_unsupported"
 	CodeInvalidPaymentMethod           ErrorCode = "invalid_payment_method"
 	CodePaymentIdempotencyConflict     ErrorCode = "payment_idempotency_conflict"
@@ -271,7 +261,6 @@ const (
 	CodeCustomerEmailRequired                  ErrorCode = "customer_email_required"
 	CodeSolanaTransactionRefused               ErrorCode = "solana_transaction_refused"
 	CodeSolanaRPCUnavailable                   ErrorCode = "solana_rpc_unavailable"
-	CodeSubscriptionItemNotFound               ErrorCode = "subscription_item_not_found"
 	CodeSubscriptionMultiItemUnsupportedOnRail ErrorCode = "subscription_multi_item_unsupported_on_rail"
 	CodeSubscriptionItemCadenceMismatch        ErrorCode = "subscription_item_cadence_mismatch"
 	CodeSubscriptionItemCannotRemovePrimary    ErrorCode = "subscription_item_cannot_remove_primary"
@@ -281,11 +270,10 @@ const (
 
 // Credit and customer codes.
 const (
-	CodeCurrencyUnsupported            ErrorCode = "currency_unsupported"
-	CodeMerchantUnitUnsupported        ErrorCode = "merchant_unit_unsupported"
-	CodeInvalidSettlementStatusRequest ErrorCode = "invalid_settlement_status_request"
-	CodeCustomerKeyTaken               ErrorCode = "customer_key_taken"
-	CodeInvalidCustomerID              ErrorCode = "invalid_customer_id"
+	CodeCurrencyUnsupported     ErrorCode = "currency_unsupported"
+	CodeMerchantUnitUnsupported ErrorCode = "merchant_unit_unsupported"
+	CodeCustomerKeyTaken        ErrorCode = "customer_key_taken"
+	CodeInvalidCustomerID       ErrorCode = "invalid_customer_id"
 )
 
 // Catalog and metering codes.
@@ -303,7 +291,6 @@ const (
 	CodeMeterInUse                ErrorCode = "meter_in_use"
 	CodeMeterPriceConflict        ErrorCode = "meter_price_conflict"
 	CodeMeteredPriceOverlap       ErrorCode = "metered_price_overlap"
-	CodePurchaseReviewResolved    ErrorCode = "purchase_review_resolved"
 )
 
 // Incident, merchant configuration and PSP codes.
@@ -368,7 +355,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeIdempotencyKeyReused, 422, invalid, "The idempotency key already committed with different terms."},
 	{CodeIdempotencyKeyInUse, 409, invalid, "The request first sent with this Idempotency-Key is still running; retry once it finishes."},
 	{CodeInsufficientCredits, 402, invalid, "The customer's credit balance does not cover the operation."},
-	{CodeInsufficientFunds, 402, card, "The payment instrument lacks funds."},
 	{CodeDatabaseBusy, 503, fault, "No database connection is available; retry shortly."},
 
 	// Request shape and transport.
@@ -385,7 +371,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeMethodNotAllowed, 405, invalid, "The path exists but not for this method; Allow lists its methods."},
 	{CodeMerchantMismatch, 412, invalid, "The credential is bound to a different merchant than OpenRails-Expected-Merchant; the operation was not executed."},
 	{CodeIdempotencyKeyRequired, 400, invalid, "The operation needs an idempotency key: the Idempotency-Key header, or the idempotency_key query parameter of a read that takes one."},
-	{CodeCSRFOriginDenied, 403, authz, "A cookie-authenticated request came from an origin that is not allowed."},
 	{CodeCaptchaRequired, 403, invalid, "The caller must solve a captcha and resend with its token."},
 	{CodeCaptchaInvalid, 403, invalid, "The captcha token was rejected."},
 	{CodeCardRequiresHTTPS, 400, invalid, "Card data is accepted only over HTTPS."},
@@ -415,7 +400,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeCardDeclined, 402, card, "The provider declined the card; metadata.decline_reason says why."},
 	{CodePaymentMethodStale, 402, card, "The saved payment method can no longer be charged; collect the card again."},
 	{CodePaymentProviderRejected, 502, fault, "The provider refused to process the charge for a gateway or account reason."},
-	{CodePaymentMethodRequired, 400, invalid, "The charge names neither a saved payment method nor a new card token."},
 	{CodePaymentDuplicateRefused, 409, invalid, "The provider refused an identical charge it had just made; retry after its duplicate window."},
 	{CodePaymentMethodSameVault, 409, invalid, "The card is in the provider vault the subscription already bills."},
 	{CodePaymentMethodPSPMismatch, 409, invalid, "The payment method is vaulted by another PSP than the subscription's."},
@@ -429,7 +413,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeCardNotSaved, 409, fault, "The card was not saved; enter it again."},
 	{CodeCardAttemptsBlocked, 429, limit, "Too many declined card attempts; try again later."},
 	{CodeBillingDetailsRequired, 400, invalid, "A billing detail the merchant's checkout.billing_fields require of a new card is missing; param names it."},
-	{CodeCardVaultCaptureUnavailable, 503, fault, "The card vault cannot capture cards right now."},
 	{CodeCustomerPaymentUnsupported, 400, invalid, "Customer-present payment is unsupported for this rail or method."},
 	{CodeInvalidPaymentMethod, 400, invalid, "The payment method is not eligible for this operation."},
 	{CodePaymentIdempotencyConflict, 409, invalid, "The idempotency key belongs to another payment request."},
@@ -458,7 +441,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeCheckoutSessionNotPayable, 409, invalid, "The checkout is complete or expired, or a draft, which is paid once frozen."},
 	{CodeCheckoutSessionNotExpirable, 409, invalid, "The checkout is complete or a draft (deleted, not expired), or its payment is processing."},
 	{CodeCheckoutSessionNotDraft, 409, invalid, "The checkout session is no longer a draft: it froze when its customer started to pay."},
-	{CodeCheckoutSessionNotEditable, 409, invalid, "The checkout session can no longer be edited in its current state."},
 	{CodeInvoiceActionNotAllowed, 409, invalid, "The invoice's origin or status does not allow this action."},
 	{CodePaymentOptionUnavailable, 422, invalid, "No PSP that can take the invoice's lines accepts this payment."},
 	{CodeInvoiceHasRecurringLine, 409, invalid, "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid."},
@@ -485,7 +467,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeSubscriptionChangeTargetInactive, 422, invalid, "The target price or its product is archived."},
 	{CodeSubscriptionChangeUnsupportedOnRail, 400, invalid, "The subscription's rail cannot make this change."},
 	{CodeSubscriptionChangeProviderConflict, 409, invalid, "The provider's copy of the subscription is missing or differs; reconcile it first."},
-	{CodeStoredCredentialRequired, 409, invalid, "The card has no active agreement for a merchant-initiated charge; the customer makes this change."},
 	{CodeCustomerEmailRequired, 400, invalid, "The rail needs the customer's verified email and username."},
 	{CodeSolanaTransactionRefused, 400, invalid, "The wallet transaction could not be prepared or confirmed; the message says why."},
 	{CodeSolanaRPCUnavailable, 502, fault, "The Solana RPC endpoints did not answer; retry."},
@@ -493,7 +474,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePriceMigrationInProgress, 409, invalid, "A live price migration already moves these prices' subscribers; cancel it first."},
 	{CodePriceChangeCurrencyMismatch, 422, invalid, "The target price must be in the subscription's currency."},
 	{CodePriceChangeTargetArchived, 422, invalid, "The target price is archived."},
-	{CodeSubscriptionItemNotFound, 404, invalid, "The addressed subscription item does not exist on this subscription."},
 	{CodeSubscriptionMultiItemUnsupportedOnRail, 409, invalid, "This subscription's rail or collection policy does not support multi-item mutations."},
 	{CodeSubscriptionItemCadenceMismatch, 409, invalid, "The item's billing cadence must match the subscription's primary item."},
 	{CodeSubscriptionItemCannotRemovePrimary, 409, invalid, "The subscription's primary item cannot be removed; cancel the subscription or change its base plan instead."},
@@ -507,7 +487,6 @@ var errorCodes = []ErrorCodeInfo{
 	// Credits and admission.
 	{CodeCurrencyUnsupported, 400, invalid, "The currency is not in OpenRails' registry."},
 	{CodeMerchantUnitUnsupported, 400, invalid, "The currency is one of the merchant's own units, which the operation does not take: it takes a currency from OpenRails' registry."},
-	{CodeInvalidSettlementStatusRequest, 400, invalid, "A settlement status read needs a customer and a price."},
 
 	// Customers.
 	{CodeCustomerKeyTaken, 409, invalid, "Another customer of the merchant holds the key."},
@@ -535,12 +514,9 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeAllowanceNotGranted, 409, invalid, "The customer holds no metered entitlement on the allowance's meter."},
 	{CodeUsageExpired, 422, invalid, "The event could first have been sent longer ago than the event store keeps raw usage, less a day: a gate's resend, or an event dated that long ago on the events route. It is refused and not billed."},
 	{CodeUsageValueMissing, 422, invalid, "The usage event lacks the property its sum meter reads as its value (value_property, by default value)."},
-	{CodeUsageEventNotFound, 404, invalid, "No stored usage event matches the id and source within raw event retention."},
 	{CodeUsageEventVoided, 409, invalid, "The usage event was already voided and cannot be amended or voided again."},
 	{CodeUsagePeriodClosed, 409, invalid, "An issued usage invoice already closes the period covering this event; closed periods cannot be mutated."},
 	{CodeUsageAlreadyPosted, 409, invalid, "The correction would reduce a meter cell below the quantity or stated amount already posted to the ledger."},
-	{CodeUsageBackfillNotFound, 404, invalid, "No usage backfill job matches the id."},
-	{CodePurchaseReviewResolved, 409, invalid, "The purchase review was already resolved."},
 
 	// Incidents.
 	{CodeIncidentNotActionable, 422, invalid, "The incident's type offers no such action, its item names nothing the action can act on, it holds kept provider facts that only fixing their cause places (dismiss one with why), or it holds work that its cause clearing releases."},
@@ -594,7 +570,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeTaxCalculationFailed, 503, fault, "External tax calculation failed and the merchant's tax fallback policy is fail_closed."},
 
 	// Customer saved addresses.
-	{CodeAddressNotFound, 404, invalid, "No saved address with that id exists for this customer."},
 	{CodeAddressLimitExceeded, 409, invalid, "The customer has reached the maximum number of saved addresses."},
 
 	// Shipping calculation and manual shipping rates.

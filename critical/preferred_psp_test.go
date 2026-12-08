@@ -254,7 +254,7 @@ func TestPreferredPSP(t *testing.T) {
 		require.Equal(t, nmi, agreement, "a card its PSP's vault holds keeps its agreement there")
 		current, err := a.alpha.Subscriptions().Get(t.Context(), schedule.ID)
 		require.NoError(t, err)
-		require.Equal(t, "nmi_schedule", current.CollectionPolicy, "its provider still runs it")
+		require.Equal(t, billing.CollectionPolicyNMISchedule, current.CollectionPolicy, "its provider still runs it")
 		require.Empty(t, sentWith(journal, "validate", backupKey), "nothing is stored on the preferred account")
 
 		// The merchant-vault card's subscription moves.

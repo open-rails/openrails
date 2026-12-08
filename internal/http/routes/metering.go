@@ -66,7 +66,7 @@ var meteringRoutes = []Route{
 			"immutable. Closed (invoiced) periods return usage_period_closed; downward amendments below already-posted " +
 			"ledger totals return usage_already_posted; voided events return usage_event_voided. Requires Idempotency-Key.",
 		Request: billing.AmendUsageEventParams{}, Responses: []Reply{{200, billing.UsageEventCorrection{}}},
-		Errors:  codes(billing.CodeCurrencyUnsupported, billing.CodeIdempotencyKeyRequired, billing.CodeIdempotencyKeyReused, billing.CodeInvalidParam, billing.CodeServiceUnavailable, billing.CodeUsageAlreadyPosted, billing.CodeUsageEventNotFound, billing.CodeUsageEventVoided, billing.CodeUsageExpired, billing.CodeUsageNotPriced, billing.CodeUsagePeriodClosed, billing.CodeUsageValueMissing),
+		Errors:  codes(billing.CodeCurrencyUnsupported, billing.CodeIdempotencyKeyRequired, billing.CodeIdempotencyKeyReused, billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeServiceUnavailable, billing.CodeUsageAlreadyPosted, billing.CodeUsageEventVoided, billing.CodeUsageExpired, billing.CodeUsageNotPriced, billing.CodeUsagePeriodClosed, billing.CodeUsageValueMissing),
 		Handler: h(handlers.AmendUsageEvent)},
 	{Method: POST, Path: "/v1/usage/events/{id}/void", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, IdempotencyKey: true, Name: "VoidUsageEvent",
 		Doc: "VoidUsageEvent cancels an active usage event in an open billing period by appending a signed compensating " +
@@ -74,7 +74,7 @@ var meteringRoutes = []Route{
 			"usage_period_closed; voiding below already-posted ledger totals returns usage_already_posted; already-voided " +
 			"events return usage_event_voided. Requires Idempotency-Key.",
 		Request: billing.VoidUsageEventParams{}, Responses: []Reply{{200, billing.UsageEventCorrection{}}},
-		Errors:  codes(billing.CodeIdempotencyKeyRequired, billing.CodeIdempotencyKeyReused, billing.CodeInvalidParam, billing.CodeServiceUnavailable, billing.CodeUsageAlreadyPosted, billing.CodeUsageEventNotFound, billing.CodeUsageEventVoided, billing.CodeUsageExpired, billing.CodeUsagePeriodClosed),
+		Errors:  codes(billing.CodeIdempotencyKeyRequired, billing.CodeIdempotencyKeyReused, billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeServiceUnavailable, billing.CodeUsageAlreadyPosted, billing.CodeUsageEventVoided, billing.CodeUsageExpired, billing.CodeUsagePeriodClosed),
 		Handler: h(handlers.VoidUsageEvent)},
 	{Method: POST, Path: "/v1/usage/backfills", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, IdempotencyKey: true, Name: "CreateUsageBackfill",
 		Doc: "CreateUsageBackfill submits 1 to billing.MaxUsageEvents historical usage events dated up to 35 days back " +
@@ -87,7 +87,7 @@ var meteringRoutes = []Route{
 	{Method: GET, Path: "/v1/usage/backfills/{id}", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "GetUsageBackfill",
 		Doc:       "GetUsageBackfill returns the status, counts, and per-event refusal details of a usage backfill job.",
 		Responses: []Reply{{200, billing.UsageBackfill{}}},
-		Errors:    codes(billing.CodeUsageBackfillNotFound),
+		Errors:    codes(billing.CodeResourceNotFound),
 		Handler:   h(handlers.GetUsageBackfill)},
 	{Method: POST, Path: "/v1/usage-sessions", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "StartUsageSession",
 		Doc: "StartUsageSession starts charging a customer at a rate per hour, or answers the session " +

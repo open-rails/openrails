@@ -197,7 +197,7 @@ func TestFindingAlerts(t *testing.T) {
 			require.NotNil(t, invoice.Lines[0].SubscriptionID)
 			sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 			require.NoError(t, err)
-			require.Equal(t, "engine", sub.CollectionPolicy)
+			require.Equal(t, billing.CollectionPolicyEngine, sub.CollectionPolicy)
 			subs = append(subs, sub)
 		}
 		cancel := func(i int) (int, []byte) {

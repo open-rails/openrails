@@ -321,8 +321,8 @@ func TestMetricsOpsPermissionSeparation(t *testing.T) {
 		}
 	})
 
-	t.Run("GET /v1/ops/payment-health is root:metrics:read only and rejects merchant callers", func(t *testing.T) {
-		route := declared(t, "GET /v1/ops/payment-health")
+	t.Run("GET /v1/deployment/payment-health is root:metrics:read only and rejects merchant callers", func(t *testing.T) {
+		route := declared(t, "GET /v1/deployment/payment-health")
 		require.Equal(t, AuthRoot, route.Auth)
 		require.Equal(t, Pair{Root: billing.RootMetricsRead}, route.Needs())
 		require.True(t, route.NoConn)

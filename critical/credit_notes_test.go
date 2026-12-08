@@ -112,7 +112,10 @@ func TestCreditNotes(t *testing.T) {
 		require.Equal(t, "finance", updated1.Metadata["dept"])
 
 		// Delete draft1 cleanly and verify 404 on subsequent Get.
-		require.NoError(t, a.alphaRemote.Invoices().Delete(t.Context(), draft1.ID))
+		delRes, err := a.alphaRemote.Invoices().Delete(t.Context(), draft1.ID)
+		require.NoError(t, err)
+		require.True(t, delRes.Deleted)
+		require.Equal(t, draft1.ID.String(), delRes.ID)
 		_, err = a.alphaRemote.Invoices().Get(t.Context(), draft1.ID)
 		require.Error(t, err)
 		code, ok = billing.ErrorCodeFrom(err)
@@ -160,7 +163,7 @@ func TestCreditNotes(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, billing.CodeInvoiceActionNotAllowed, code)
 
-		err = a.alphaRemote.Invoices().Delete(t.Context(), finalized.ID)
+		_, err = a.alphaRemote.Invoices().Delete(t.Context(), finalized.ID)
 		require.Error(t, err)
 		code, ok = billing.ErrorCodeFrom(err)
 		require.True(t, ok)

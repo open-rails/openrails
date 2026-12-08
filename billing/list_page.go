@@ -15,7 +15,7 @@ type PageRequest struct {
 	Cursor string `form:"cursor"`
 }
 
-// ListPage is one page of a list, in the list's own invoice. HasMore reports
+// ListPage is one page of a list, in the list's own order. HasMore reports
 // whether another page follows; Next is the opaque cursor of the following
 // page ("" marks the last page).
 //

@@ -62,7 +62,7 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 - `MerchantScope` is a live merchant's group scope; route gates ask `Can` there or in
   the root scope. Roles: `MerchantRoles` (`owner` and the presets of `billing.TeamRoles`,
   declared from their permissions in `controlplane/catalog.go`) plus custom roles for
-  restricted API keys (`MerchantRolesRead`, `MerchantRolesManage`). The console's Team
+  restricted API keys (`merchant:roles:read`, `merchant:roles:manage`). The console's Team
   assigns one preset per person and has no role editor; the root group's people are
   **Server → Server operators**, apart from every merchant's team.
 - AuthKit's routes mount selectively: `IntentionalRouteGroups`, registration when

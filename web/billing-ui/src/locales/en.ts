@@ -489,7 +489,6 @@ export const en = {
       "The provider couldn't remove this card. Try again later.",
     customer_session_required: "Sign in again to do this.",
     invoker_scoped_principal: "This account can't manage billing.",
-    csrf_origin_denied: "The request was blocked. Reload the page.",
     wallet_rejected: "The wallet request was declined.",
     wallet_no_signature: "The wallet did not sign the transaction.",
     subscription_change_in_flight:

@@ -166,10 +166,10 @@ type AddressList struct {
 // network profile. VaultTokenRef is internal custody metadata and is always
 // omitted from JSON serialization and string formatting.
 type PaymentMethod struct {
-	ID             PaymentMethodID         `json:"id"`
-	ProfileID      ProfileID               `json:"profile_id"`
-	VaultNamespace string                  `json:"vault_namespace"`
-	VaultTokenRef  string                  `json:"-"`
+	ID             PaymentMethodID `json:"id"`
+	ProfileID      ProfileID       `json:"profile_id"`
+	VaultNamespace string          `json:"vault_namespace"`
+	VaultTokenRef  string
 	CardBrand      string                  `json:"card_brand,omitempty"`
 	CardLast4      string                  `json:"card_last4,omitempty"`
 	CardExpMonth   int                     `json:"card_exp_month,omitempty"`
