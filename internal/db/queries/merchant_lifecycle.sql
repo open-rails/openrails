@@ -207,10 +207,10 @@ WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR due_alert_amount IS NOT 
     OR delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL);
 
 -- name: CountMerchantRowsCustomerLimits :one
-SELECT count(*) FROM billing.customer_limits WHERE merchant_id = $1;
+SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND limits <> '{}'::jsonb;
 
 -- name: PurgeMerchantRowsCustomerLimits :exec
-DELETE FROM billing.customer_limits WHERE merchant_id = $1;
+UPDATE billing.customers SET limits = '{}'::jsonb WHERE merchant_id = $1 AND limits <> '{}'::jsonb;
 
 -- name: CountMerchantRowsNotifierContacts :one
 SELECT count(*) FROM billing.notifier_contacts WHERE merchant_id = $1;

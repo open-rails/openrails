@@ -8,12 +8,12 @@ import (
 	"github.com/open-rails/openrails/billing"
 )
 
-// refuseNumbersPastCounter refuses restored invoices numbered past the
-// merchant's restored invoice counter: its next invoice would take one of
-// their numbers.
+// refuseNumbersPastCounter refuses restored invoices numbered at or past the
+// merchant's restored invoice document sequence counter: its next invoice
+// would take one of their numbers.
 func refuseNumbersPastCounter(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
 	return refuseRowsAs(ctx, tx, id, "integrity", "invoices",
-		"number > COALESCE((SELECT last_number FROM billing.invoice_counters WHERE merchant_id = $1), 0)")
+		"number >= COALESCE((SELECT next_number FROM billing.merchant_document_sequences WHERE merchant_id = $1 AND doc_kind = 'invoice'), 1)")
 }
 
 // refuseCreditNoteNumbersPastSequence refuses restored credit notes numbered at

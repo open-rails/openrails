@@ -151,7 +151,7 @@ func (q *Queries) CountMerchantRowsCustomerKeys(ctx context.Context, merchantID 
 }
 
 const countMerchantRowsCustomerLimits = `-- name: CountMerchantRowsCustomerLimits :one
-SELECT count(*) FROM billing.customer_limits WHERE merchant_id = $1
+SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND limits <> '{}'::jsonb
 `
 
 func (q *Queries) CountMerchantRowsCustomerLimits(ctx context.Context, merchantID uuid.UUID) (int64, error) {
@@ -554,7 +554,7 @@ func (q *Queries) PurgeMerchantRowsCustomerKeys(ctx context.Context, merchantID 
 }
 
 const purgeMerchantRowsCustomerLimits = `-- name: PurgeMerchantRowsCustomerLimits :exec
-DELETE FROM billing.customer_limits WHERE merchant_id = $1
+UPDATE billing.customers SET limits = '{}'::jsonb WHERE merchant_id = $1 AND limits <> '{}'::jsonb
 `
 
 func (q *Queries) PurgeMerchantRowsCustomerLimits(ctx context.Context, merchantID uuid.UUID) error {

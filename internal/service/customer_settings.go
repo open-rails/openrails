@@ -668,7 +668,7 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 			}
 			continue
 		}
-		if err := q.PutCustomerLimit(ctx, gen.PutCustomerLimitParams{MerchantID: mid, CustomerID: c.customer, LimitKey: l.key, Amount: l.amount, Now: now}); err != nil {
+		if err := q.PutCustomerLimit(ctx, gen.PutCustomerLimitParams{MerchantID: mid, CustomerID: c.customer, LimitKey: l.key, Amount: l.amount}); err != nil {
 			return err
 		}
 	}
@@ -795,12 +795,18 @@ func customerSettings(ctx context.Context, q *gen.Queries, mid uuid.UUID, custom
 		return nil, err
 	}
 	for _, r := range limits {
-		limit, ok := merchant.LimitOf(r.LimitKey)
-		if !ok {
-			continue
+		var amounts map[string]int64
+		if err := models.FromJSONB(r.Limits, &amounts, "limits"); err != nil {
+			return nil, err
 		}
 		doc := out[r.CustomerID]
-		doc.Limits = append(doc.Limits, billing.CustomerLimit{Key: r.LimitKey, Amount: limit.Written(r.Amount)})
+		for _, key := range slices.Sorted(maps.Keys(amounts)) {
+			limit, ok := merchant.LimitOf(key)
+			if !ok {
+				continue
+			}
+			doc.Limits = append(doc.Limits, billing.CustomerLimit{Key: key, Amount: limit.Written(amounts[key])})
+		}
 		out[r.CustomerID] = doc
 	}
 	lines, err := q.ListCustomerLowBalanceAmounts(ctx, gen.ListCustomerLowBalanceAmountsParams{MerchantID: mid, CustomerIds: customers})

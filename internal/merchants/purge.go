@@ -679,6 +679,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	present["customer_limits"] = present["customers"]
 	present["customer_billing_contacts"] = present["customers"]
 	present["customer_keys"] = present["customers"]
 	present["customer_tax_details"] = present["customers"]

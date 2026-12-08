@@ -105,6 +105,29 @@ func TestMigration0003SchemaRewrite(t *testing.T) {
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
 }
 
+func TestMigration0004SchemaRewrite(t *testing.T) {
+	raw, err := fs.ReadFile(postgresmigrations.FS, "0004_storage_audit_table_consolidations_contract.up.sql")
+	require.NoError(t, err)
+
+	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
+	require.NoError(t, err)
+
+	for _, want := range []string{
+		"ALTER TABLE tenant_billing.catalog_grants",
+		"ON tenant_billing.catalog_grants (merchant_id)",
+		"DROP TABLE tenant_billing.catalog_grant_versions;",
+		"ALTER TABLE tenant_billing.merchant_document_sequences",
+		"DROP TABLE tenant_billing.invoice_counters;",
+		"ALTER TABLE tenant_billing.customers",
+		"DROP TABLE tenant_billing.customer_limits;",
+	} {
+		require.Contains(t, relocated, want)
+	}
+
+	stripped := stripSQLCommentsAndStrings(relocated)
+	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+}
+
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))

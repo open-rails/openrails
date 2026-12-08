@@ -390,17 +390,17 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		// The merchant's invoice numbering moves with its book: the
 		// destination's next invoice continues past every restored one.
-		numbering := func(w *world) (last, highest int64) {
+		numbering := func(w *world) (next, highest int64) {
 			t.Helper()
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT c.last_number, (SELECT max(i.number) FROM "+booksTable(w, "invoices")+" i WHERE i.merchant_id = c.merchant_id) FROM "+
-				booksTable(w, "invoice_counters")+" c WHERE c.merchant_id = $1", source.alpha.MerchantID().UUID()).Scan(&last, &highest))
-			return last, highest
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT s.next_number, (SELECT max(i.number) FROM "+booksTable(w, "invoices")+" i WHERE i.merchant_id = s.merchant_id) FROM "+
+				booksTable(w, "merchant_document_sequences")+" s WHERE s.merchant_id = $1 AND s.doc_kind = 'invoice'", source.alpha.MerchantID().UUID()).Scan(&next, &highest))
+			return next, highest
 		}
-		last, highest := numbering(source)
+		next, highest := numbering(source)
 		require.Positive(t, highest)
-		same(t, highest, last)
-		restoredLast, restoredHighest := numbering(targetWorld)
-		same(t, last, restoredLast)
+		same(t, highest+1, next)
+		restoredNext, restoredHighest := numbering(targetWorld)
+		same(t, next, restoredNext)
 		same(t, highest, restoredHighest)
 		require.Equal(t, source.alpha.MerchantID(), receipt.MerchantID)
 		require.NotEmpty(t, receipt.Digest)

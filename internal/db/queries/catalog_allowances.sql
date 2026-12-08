@@ -24,9 +24,17 @@ FROM billing.catalog_allowances l
 WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.key = sqlc.arg(allowance_key)::text;
 
 -- name: UpsertCatalogAllowance :execrows
--- Writes an allowance and, when it changed, its revision's version, in
--- force from effective_from.
-WITH up AS (
+-- Writes an allowance and, when it is a versioned kind (overage = 'charge' or
+-- a credit allowance) and has no version yet or its (amount, levels) changed,
+-- records its revision in catalog_allowance_versions from effective_from.
+WITH prev AS (
+    SELECT v.amount, v.levels
+    FROM billing.catalog_allowance_versions v
+    WHERE v.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND v.allowance_key = sqlc.arg(allowance_key)::text
+    ORDER BY v.revision DESC
+    LIMIT 1
+), up AS (
     INSERT INTO billing.catalog_allowances AS prior (merchant_id, key, meter_key, rated_spend, currency, amount, levels,
         usage_period_interval, usage_period_kind, overage, overrun, max_rollover_amount, min_rollover_amount, preserve_overage_at_reset)
     VALUES (
@@ -46,10 +54,17 @@ WITH up AS (
         IS DISTINCT FROM ROW(EXCLUDED.meter_key, EXCLUDED.rated_spend, EXCLUDED.currency, EXCLUDED.amount, EXCLUDED.levels, EXCLUDED.usage_period_interval,
             EXCLUDED.usage_period_kind, EXCLUDED.overage, EXCLUDED.overrun, EXCLUDED.max_rollover_amount,
             EXCLUDED.min_rollover_amount, EXCLUDED.preserve_overage_at_reset)
-    RETURNING prior.merchant_id, prior.key, prior.revision, prior.amount, prior.levels
+    RETURNING prior.merchant_id, prior.key, prior.revision, prior.amount, prior.levels, prior.overage, prior.meter_key, prior.rated_spend
+), ver AS (
+    INSERT INTO billing.catalog_allowance_versions (merchant_id, allowance_key, revision, amount, levels, effective_from)
+    SELECT up.merchant_id, up.key, up.revision, up.amount, up.levels, sqlc.arg(effective_from)::timestamptz
+    FROM up
+    LEFT JOIN prev ON true
+    WHERE (up.overage = 'charge' OR (up.meter_key IS NULL AND NOT up.rated_spend))
+      AND (prev.amount IS NULL OR ROW(prev.amount, prev.levels) IS DISTINCT FROM ROW(up.amount, up.levels))
+    RETURNING 1
 )
-INSERT INTO billing.catalog_allowance_versions (merchant_id, allowance_key, revision, amount, levels, effective_from)
-SELECT up.merchant_id, up.key, up.revision, up.amount, up.levels, sqlc.arg(effective_from)::timestamptz FROM up;
+SELECT up.revision FROM up LEFT JOIN ver ON true;
 
 -- The versions of allowances among keys, by key and revision.
 -- name: ListCatalogAllowanceVersions :many
@@ -78,7 +93,7 @@ WITH c AS (
 ), held AS (
     SELECT c.id AS customer_id, g.entitlements
     FROM c
-    JOIN billing.catalog_grants g ON g.merchant_id = sqlc.arg(merchant_id)::uuid
+    JOIN billing.catalog_grants g ON g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.superseded_at IS NULL
     UNION ALL
     SELECT pa.customer_id, p.entitlements
     FROM billing.product_access pa
@@ -114,7 +129,7 @@ ORDER BY 1, 2, 3;
 -- The catalog's grants as each revision gave them, by revision.
 -- name: ListCatalogGrantVersions :many
 SELECT entitlements::text[] AS entitlements, effective_from
-FROM billing.catalog_grant_versions
+FROM billing.catalog_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY revision;
 
@@ -147,27 +162,39 @@ SELECT (EXISTS (
     WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.entitlements @> ARRAY[sqlc.arg(key)::text]
 ) OR EXISTS (
     SELECT 1 FROM billing.catalog_grants g
-    WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.entitlements @> ARRAY[sqlc.arg(key)::text]
+    WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.superseded_at IS NULL AND g.entitlements @> ARRAY[sqlc.arg(key)::text]
 ))::boolean AS granted;
 
 -- name: ListCatalogGrants :many
 SELECT entitlements, revision, created_at, updated_at
 FROM billing.catalog_grants
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND superseded_at IS NULL;
 
 -- name: UpsertCatalogGrant :execrows
--- Writes a grant and, when it changed, its revision's version, in force
--- from effective_from.
-WITH up AS (
-    INSERT INTO billing.catalog_grants AS prior (merchant_id, entitlements)
-    VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(entitlements)::text[])
-    ON CONFLICT (merchant_id) DO UPDATE SET
-        entitlements = EXCLUDED.entitlements, updated_at = now(), revision = prior.revision + 1
-    WHERE prior.entitlements IS DISTINCT FROM EXCLUDED.entitlements
-    RETURNING prior.merchant_id, prior.revision, prior.entitlements
+-- Writes a grant revision in force from effective_from when entitlements
+-- changed (or none exists yet), superseding the prior current row.
+WITH cur AS (
+    SELECT revision, entitlements
+    FROM billing.catalog_grants
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND superseded_at IS NULL
+    FOR UPDATE
+), retired AS (
+    UPDATE billing.catalog_grants g
+    SET superseded_at = sqlc.arg(effective_from)::timestamptz,
+        updated_at = now()
+    FROM cur
+    WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND g.revision = cur.revision
+      AND cur.entitlements IS DISTINCT FROM sqlc.arg(entitlements)::text[]
+    RETURNING cur.revision
 )
-INSERT INTO billing.catalog_grant_versions (merchant_id, revision, entitlements, effective_from)
-SELECT up.merchant_id, up.revision, up.entitlements, sqlc.arg(effective_from)::timestamptz FROM up;
+INSERT INTO billing.catalog_grants (merchant_id, revision, entitlements, effective_from)
+SELECT sqlc.arg(merchant_id)::uuid,
+       COALESCE((SELECT revision + 1 FROM retired), 1),
+       sqlc.arg(entitlements)::text[],
+       sqlc.arg(effective_from)::timestamptz
+WHERE NOT EXISTS (SELECT 1 FROM cur)
+   OR EXISTS (SELECT 1 FROM retired);
 
 -- name: MeterHasMeteredPrice :one
 SELECT EXISTS (
