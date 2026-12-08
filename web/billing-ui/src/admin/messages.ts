@@ -2077,4 +2077,21 @@ export const billingAdminMessages = {
   "Still active": "Still active",
   Stopped: "Stopped",
   "A customer": "A customer",
+  Forecast: "Forecast",
+  "Forecast horizon": "Forecast horizon",
+  "Forward projection": "Forward projection",
+  "Projects forward from today using scheduled changes and recent rates, independent of the historical date range above.":
+    "Projects forward from today using scheduled changes and recent rates, independent of the historical date range above.",
+  "Next 30 days": "Next 30 days",
+  "Next 90 days": "Next 90 days",
+  "Next 6 months": "Next 6 months",
+  "Next 12 months": "Next 12 months",
+  "Follows the forecast horizon picked on the dashboard.":
+    "Follows the forecast horizon picked on the dashboard.",
+  "Follows the range picked on the dashboard.":
+    "Follows the range picked on the dashboard.",
+  "Scheduled MRR changes from pending cancellations, downgrades, and upgrades.":
+    "Scheduled MRR changes from pending cancellations, downgrades, and upgrades.",
+  "Paid deferred revenue scheduled to be recognised over the window.":
+    "Paid deferred revenue scheduled to be recognised over the window.",
 } as const

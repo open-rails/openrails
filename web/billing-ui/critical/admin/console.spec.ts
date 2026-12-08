@@ -228,7 +228,12 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   await page.addStyleTag({
     content: "#app { max-width: 1230px; margin: auto }",
   })
-  for (const section of ["Members and revenue", "Retention", "Payment health"])
+  for (const section of [
+    "Members and revenue",
+    "Retention",
+    "Payment health",
+    "Forecast",
+  ])
     await expect(
       page.getByRole("heading", { name: section, exact: true })
     ).toBeVisible()
@@ -237,12 +242,18 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     page.getByRole("heading", { name: "Plans", exact: true })
   ).toHaveCount(0)
   await expect(page.locator('[data-widget="cohort-retention"]')).toBeVisible()
-  // The overview leads with the owner's tiles, each one headline number over
-  // the page's range with its info: the renewals it expects over as long
-  // ahead alone on its tile, and in its info how it is reached (what is
-  // due, less what is scheduled, less what is expected) and the rates it
+  // Forward-looking projections live in their own Forecast section with an
+  // independent forward horizon selector: the renewals expected over the
+  // chosen horizon alone on its tile, and in its info how it is reached (what
+  // is due, less what is scheduled, less what is expected) and the rates it
   // assumes, or what it needs when unknown.
-  const forecast = page.locator('[data-widget="kpi-expected-renewals"]')
+  const forecastSection = page.locator('[data-dashboard-section="forecast"]')
+  await expect(
+    forecastSection.getByRole("combobox", { name: "Forecast horizon" })
+  ).toHaveText("Next 30 days")
+  const forecast = forecastSection.locator(
+    '[data-widget="kpi-expected-renewals"]'
+  )
   await expect(forecast.locator("[data-headline]")).toBeVisible()
   await expect(forecast.locator("[data-figure]")).toHaveCount(0)
   await expect(forecast).not.toContainText("→")
@@ -352,6 +363,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   for (const tile of [
     "kpi-mrr",
     "kpi-new-customers",
+    "kpi-recognized-revenue",
     "kpi-voluntary-churn",
     "kpi-involuntary-churn",
     "kpi-nrr",
@@ -363,17 +375,20 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   }
   // Members now is the total; no tile repeats it.
   await expect(page.locator('[data-widget="members-by-state"]')).toHaveCount(0)
-  for (const chart of ["members-by-day", "scheduled-mrr"])
+  for (const chart of [
+    "members-by-day",
+    "mrr-movements",
+    "renewals-due",
+    "scheduled-mrr",
+  ])
     await expect(page.locator(`[data-widget="${chart}"]`)).toBeVisible()
   await expect(page.locator('[data-widget="kpi-subscribers"]')).toHaveCount(0)
-  // Revenue is the churn already scheduled: no MRR, revenue or cash charts.
   // Payment health on Overview keeps only the headline KPIs (authorization rate
   // and VAMP ratio); its forensic charts and tables live on /payments/health.
   for (const gone of [
     "mrr",
     "revenue-vs-cash",
     "cash-by-psp",
-    "mrr-movements",
     "at-risk-by-reason",
     "rebill-rate",
     "kpi-refund-rate",

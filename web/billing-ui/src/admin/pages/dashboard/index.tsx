@@ -34,7 +34,8 @@ import {
 import type { Compare, MetricsPage, Widget } from "#orba/lib/api/metrics"
 
 import { deepLinkFor } from "./lib"
-import { metricsRange, resolvedDates } from "./range"
+import { metricsRange, resolvedDates, splitDashboardWidgets } from "./range"
+import { ForecastHorizonPicker } from "./forecast-horizon-picker"
 import { FreshnessNote } from "./freshness-note"
 import { ProductPicker } from "./product-picker"
 import { pickedEntries, widgetMatchesProducts } from "./products"
@@ -225,6 +226,105 @@ function compactLayout(widgets: Widget[]): Layout {
   return items
 }
 
+// normalizeSectionLayout maps a section's widgets into a 0-based grid layout:
+// compacting when filtered, else rebasing y from the section's top row so each
+// section starts flush at y=0.
+export function normalizeSectionLayout(
+  widgets: Widget[],
+  filtered: boolean
+): Layout {
+  if (filtered) return compactLayout(widgets)
+  if (widgets.length === 0) return []
+  const minY = widgets.reduce((min, w) => Math.min(min, w.grid.y), Infinity)
+  const offset = Number.isFinite(minY) ? minY : 0
+  return widgets.map((w) => ({
+    i: w.id,
+    x: w.grid.x,
+    y: Math.max(0, w.grid.y - offset),
+    w: w.grid.w,
+    h: w.grid.h,
+    minW: w.viz === "heading" ? COLS : 2,
+    minH: w.viz === "heading" ? 1 : 2,
+  }))
+}
+
+// mergeSectionLayout applies a drag or resize from either the historical or
+// forecast grid back into the full widget list, keeping the forecast heading
+// and forecast widgets anchored cleanly below historical widgets without
+// overlapping coordinates.
+export function mergeSectionLayout(
+  widgets: Widget[],
+  section: "historical" | "forecast",
+  layout: Layout
+): Widget[] | null {
+  const byId = new Map(layout.map((l) => [l.i, l]))
+  const { historical, forecast, forecastHeading } =
+    splitDashboardWidgets(widgets)
+
+  const historicalUpdated = historical.map((w) => {
+    if (section !== "historical") return w
+    const l = byId.get(w.id)
+    if (!l) return w
+    return { ...w, grid: { x: l.x, y: l.y, w: l.w, h: l.h } }
+  })
+  const historicalBottom = historicalUpdated.reduce(
+    (y, w) => Math.max(y, w.grid.y + w.grid.h),
+    0
+  )
+  const headingHeight = forecastHeading
+    ? Math.max(1, forecastHeading.grid.h)
+    : 0
+  const forecastOffset = historicalBottom + headingHeight
+  const forecastBaseY =
+    forecast.length > 0
+      ? forecast.reduce((min, w) => Math.min(min, w.grid.y), Infinity)
+      : 0
+
+  const nextById = new Map<string, Widget>()
+  for (const w of historicalUpdated) nextById.set(w.id, w)
+  if (forecastHeading) {
+    nextById.set(forecastHeading.id, {
+      ...forecastHeading,
+      grid: { x: 0, y: historicalBottom, w: COLS, h: headingHeight },
+    })
+  }
+  for (const w of forecast) {
+    if (section === "forecast") {
+      const l = byId.get(w.id)
+      nextById.set(
+        w.id,
+        l
+          ? {
+              ...w,
+              grid: { x: l.x, y: forecastOffset + l.y, w: l.w, h: l.h },
+            }
+          : w
+      )
+    } else {
+      const relY = Math.max(0, w.grid.y - forecastBaseY)
+      nextById.set(w.id, {
+        ...w,
+        grid: { ...w.grid, y: forecastOffset + relY },
+      })
+    }
+  }
+
+  let changed = false
+  const next = widgets.map((w) => {
+    const updated = nextById.get(w.id) ?? w
+    if (
+      updated.grid.x !== w.grid.x ||
+      updated.grid.y !== w.grid.y ||
+      updated.grid.w !== w.grid.w ||
+      updated.grid.h !== w.grid.h
+    ) {
+      changed = true
+    }
+    return updated
+  })
+  return changed ? next : null
+}
+
 // DashboardPage is the console's home: the metrics dashboard for a caller
 // holding Metrics, else their first area.
 export function DashboardPage() {
@@ -305,7 +405,7 @@ function newWidget(widgets: Widget[]): Widget {
 
 function MetricsDashboard() {
   const { toastApiError, adminMutations, adminQueries } = useAdminServices()
-  const { text: adminText } = useAdminUI()
+  const { id: adminId, text: adminText } = useAdminUI()
 
   const queryClient = useQueryClient()
   // The layout is the merchant's configuration, over its metrics: editable
@@ -328,6 +428,12 @@ function MetricsDashboard() {
     added: boolean
   } | null>(null)
   const { width, containerRef, mounted, el } = useMeasuredWidth()
+  const {
+    width: forecastWidth,
+    containerRef: forecastContainerRef,
+    mounted: forecastMounted,
+    el: forecastEl,
+  } = useMeasuredWidth()
   const [view, setView] = useDashboardView()
   const registry = useRegistry()
   const confirm = useConfirm()
@@ -406,43 +512,26 @@ function MetricsDashboard() {
   // A drag or a resize that moved its widget is the viewer's change; the
   // grid's own compaction of a board on first view is not, so a board nobody
   // changed is never saved and keeps following the overview's defaults.
-  const onMoved = (
-    layout: Layout,
-    before: Layout[number] | null,
-    after: Layout[number] | null
-  ) => {
-    if (
-      !before ||
-      !after ||
-      (before.x === after.x &&
-        before.y === after.y &&
-        before.w === after.w &&
-        before.h === after.h)
-    )
-      return
-    onLayoutChange(layout)
-  }
-
-  const onLayoutChange = (layout: Layout) => {
-    if (!widgets || !editable || filtered) return
-    const byId = new Map(layout.map((l) => [l.i, l]))
-    let changed = false
-    const next = widgets.map((w) => {
-      const l = byId.get(w.id)
-      if (!l) return w
+  const onSectionMoved =
+    (section: "historical" | "forecast") =>
+    (
+      nextLayout: Layout,
+      before: Layout[number] | null,
+      after: Layout[number] | null
+    ) => {
       if (
-        l.x !== w.grid.x ||
-        l.y !== w.grid.y ||
-        l.w !== w.grid.w ||
-        l.h !== w.grid.h
-      ) {
-        changed = true
-        return { ...w, grid: { x: l.x, y: l.y, w: l.w, h: l.h } }
-      }
-      return w
-    })
-    if (changed) update(next)
-  }
+        !before ||
+        !after ||
+        (before.x === after.x &&
+          before.y === after.y &&
+          before.w === after.w &&
+          before.h === after.h)
+      )
+        return
+      if (!widgets || !editable || filtered) return
+      const next = mergeSectionLayout(widgets, section, nextLayout)
+      if (next) update(next)
+    }
 
   const saveWidget = (id: string, draft: WidgetDraft, added: boolean) => {
     if (!widgets) return
@@ -539,29 +628,49 @@ function MetricsDashboard() {
     </div>
   )
 
+  const {
+    historical: historicalWidgets,
+    forecast: forecastWidgets,
+    forecastHeading,
+  } = React.useMemo(
+    () =>
+      visibleWidgets
+        ? splitDashboardWidgets(visibleWidgets)
+        : { historical: [], forecast: [], forecastHeading: null },
+    [visibleWidgets]
+  )
+
   // The saved grid needs room for each tile label; the reflow also keeps
   // room for a four-digit amount, and never less than the widest label.
-  const labels = React.useMemo(
+  const historicalLabels = React.useMemo(
     () =>
-      el && visibleWidgets
-        ? labelRoom(visibleWidgets, getComputedStyle(el).fontFamily, editable)
+      el
+        ? labelRoom(
+            historicalWidgets,
+            getComputedStyle(el).fontFamily,
+            editable
+          )
         : 0,
-    [el, visibleWidgets, editable]
+    [el, historicalWidgets, editable]
   )
-  const layout = React.useMemo<Layout>(
+  const forecastLabels = React.useMemo(
     () =>
-      filtered
-        ? compactLayout(visibleWidgets ?? [])
-        : (visibleWidgets ?? []).map((w) => ({
-            i: w.id,
-            x: w.grid.x,
-            y: w.grid.y,
-            w: w.grid.w,
-            h: w.grid.h,
-            minW: w.viz === "heading" ? COLS : 2,
-            minH: w.viz === "heading" ? 1 : 2,
-          })),
-    [visibleWidgets, filtered]
+      forecastEl
+        ? labelRoom(
+            forecastWidgets,
+            getComputedStyle(forecastEl).fontFamily,
+            editable
+          )
+        : 0,
+    [forecastEl, forecastWidgets, editable]
+  )
+  const historicalLayout = React.useMemo<Layout>(
+    () => normalizeSectionLayout(historicalWidgets, filtered),
+    [historicalWidgets, filtered]
+  )
+  const forecastLayout = React.useMemo<Layout>(
+    () => normalizeSectionLayout(forecastWidgets, filtered),
+    [forecastWidgets, filtered]
   )
 
   if (loading && !widgets)
@@ -595,15 +704,6 @@ function MetricsDashboard() {
       </div>
     )
 
-  const tileMin = Math.max(TILE_MIN, labels)
-  const hasTiles = visibleWidgets.some((w) => kindOf(w) === "tile")
-  const hasCharts = visibleWidgets.some((w) => kindOf(w) === "chart")
-  const fits =
-    mounted &&
-    el !== null &&
-    (!hasTiles || narrowest(visibleWidgets, width, "tile") >= tileMin) &&
-    (!hasCharts || narrowest(visibleWidgets, width, "chart") >= CHART_MIN)
-
   const tile = (w: Widget) => (
     <WidgetTile
       widget={w}
@@ -618,6 +718,79 @@ function MetricsDashboard() {
     />
   )
 
+  const renderGrid = (
+    section: "historical" | "forecast",
+    sectionWidgets: Widget[],
+    sectionLayout: Layout,
+    sectionWidth: number,
+    sectionMounted: boolean,
+    sectionEl: HTMLDivElement | null,
+    sectionLabels: number
+  ) => {
+    const tileMin = Math.max(TILE_MIN, sectionLabels)
+    const hasTiles = sectionWidgets.some((w) => kindOf(w) === "tile")
+    const hasCharts = sectionWidgets.some((w) => kindOf(w) === "chart")
+    const fits =
+      sectionMounted &&
+      sectionEl !== null &&
+      (!hasTiles ||
+        narrowest(sectionWidgets, sectionWidth, "tile") >= tileMin) &&
+      (!hasCharts ||
+        narrowest(sectionWidgets, sectionWidth, "chart") >= CHART_MIN)
+    if (!sectionMounted) return null
+    if (!fits) {
+      return (
+        <div className="flex flex-col gap-3">
+          {runs(stackedWidgets(sectionWidgets, sectionLayout)).map((run) => (
+            <div
+              key={run.widgets[0].id}
+              className="grid gap-3"
+              style={{
+                gridTemplateColumns: `repeat(${
+                  run.kind === "heading"
+                    ? 1
+                    : balancedColumns(
+                        run.widgets.length,
+                        sectionWidth,
+                        run.kind === "tile" ? tileMin : CHART_MIN
+                      )
+                }, minmax(0, 1fr))`,
+              }}
+            >
+              {run.widgets.map((w) => (
+                <div key={w.id} className={reflowHeight(w)}>
+                  {tile(w)}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      )
+    }
+    return (
+      <GridLayout
+        layout={sectionLayout}
+        width={sectionWidth}
+        gridConfig={{
+          cols: COLS,
+          rowHeight: ROW_HEIGHT,
+          margin: [12, 12],
+        }}
+        dragConfig={{
+          enabled: editable && !filtered,
+          handle: ".widget-drag-handle",
+        }}
+        resizeConfig={{ enabled: editable && !filtered }}
+        onDragStop={onSectionMoved(section)}
+        onResizeStop={onSectionMoved(section)}
+      >
+        {sectionWidgets.map((w) => (
+          <div key={w.id}>{tile(w)}</div>
+        ))}
+      </GridLayout>
+    )
+  }
+
   return (
     <div className="flex flex-col gap-4">
       {header}
@@ -630,10 +803,7 @@ function MetricsDashboard() {
             <AdminMessage id={"Catalog"} />
           </Link>
           <AdminMessage id={" and connect a PSP in "} />
-          <Link
-            to="/settings/psps"
-            className="underline underline-offset-2"
-          >
+          <Link to="/settings/psps" className="underline underline-offset-2">
             <AdminMessage id={"Settings › Payment providers"} />
           </Link>
           <AdminMessage id={" to start taking payments."} />
@@ -641,61 +811,67 @@ function MetricsDashboard() {
       ) : null}
 
       <div ref={containerRef} className="min-h-0 w-full">
-        {visibleWidgets.length === 0 ? (
+        {historicalWidgets.length === 0 && forecastWidgets.length === 0 ? (
           <div className="flex h-48 flex-col items-center justify-center gap-3 rounded-xl border border-dashed">
             <p className="text-sm text-muted-foreground">
               <AdminMessage id={"No widgets yet"} />
             </p>
           </div>
-        ) : mounted && !fits ? (
-          <div className="flex flex-col gap-3">
-            {runs(stackedWidgets(visibleWidgets, layout)).map((run) => (
-              <div
-                key={run.widgets[0].id}
-                className="grid gap-3"
-                style={{
-                  gridTemplateColumns: `repeat(${
-                    run.kind === "heading"
-                      ? 1
-                      : balancedColumns(
-                          run.widgets.length,
-                          width,
-                          run.kind === "tile" ? tileMin : CHART_MIN
-                        )
-                  }, minmax(0, 1fr))`,
-                }}
-              >
-                {run.widgets.map((w) => (
-                  <div key={w.id} className={reflowHeight(w)}>
-                    {tile(w)}
-                  </div>
-                ))}
-              </div>
-            ))}
-          </div>
-        ) : mounted ? (
-          <GridLayout
-            layout={layout}
-            width={width}
-            gridConfig={{
-              cols: COLS,
-              rowHeight: ROW_HEIGHT,
-              margin: [12, 12],
-            }}
-            dragConfig={{
-              enabled: editable && !filtered,
-              handle: ".widget-drag-handle",
-            }}
-            resizeConfig={{ enabled: editable && !filtered }}
-            onDragStop={onMoved}
-            onResizeStop={onMoved}
-          >
-            {visibleWidgets.map((w) => (
-              <div key={w.id}>{tile(w)}</div>
-            ))}
-          </GridLayout>
+        ) : historicalWidgets.length > 0 ? (
+          renderGrid(
+            "historical",
+            historicalWidgets,
+            historicalLayout,
+            width,
+            mounted,
+            el,
+            historicalLabels
+          )
         ) : null}
       </div>
+
+      {forecastWidgets.length > 0 ? (
+        <section
+          aria-labelledby={adminId("forecast-heading")}
+          data-dashboard-section="forecast"
+          className="mt-2 flex flex-col gap-3 rounded-xl border bg-muted/20 p-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3">
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center gap-2">
+                <h2
+                  id={adminId("forecast-heading")}
+                  className="text-base font-semibold tracking-tight"
+                >
+                  {forecastHeading?.title ?? adminText("Forecast")}
+                </h2>
+                <span className="rounded-full border bg-background px-2 py-0.5 text-[0.6875rem] font-medium text-muted-foreground">
+                  <AdminMessage id={"Forward projection"} />
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                <AdminMessage
+                  id={
+                    "Projects forward from today using scheduled changes and recent rates, independent of the historical date range above."
+                  }
+                />
+              </p>
+            </div>
+            <ForecastHorizonPicker />
+          </div>
+          <div ref={forecastContainerRef} className="min-h-0 w-full">
+            {renderGrid(
+              "forecast",
+              forecastWidgets,
+              forecastLayout,
+              forecastWidth,
+              forecastMounted,
+              forecastEl,
+              forecastLabels
+            )}
+          </div>
+        </section>
+      ) : null}
 
       {editing ? (
         <WidgetEditor

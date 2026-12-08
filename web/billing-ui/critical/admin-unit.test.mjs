@@ -5628,3 +5628,357 @@ describe("live and test merchant environment switching and visual indicators", (
     }
   })
 })
+
+describe("Dashboard Forecast separation and forward horizon", () => {
+  it("classifies forecast widgets and splits historical vs forecast sections", async () => {
+    const rangeMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/range.ts"
+    )
+    const { isForecastWidget, isForecastHeading, splitDashboardWidgets } =
+      rangeMod
+
+    const mrr = {
+      id: "kpi-mrr",
+      title: "MRR",
+      viz: "kpi",
+      query: { measures: ["mrr"], range: { last: "30d" }, compare: "previous_period" },
+      grid: { x: 0, y: 0, w: 3, h: 3 },
+      fixed_range: false,
+    }
+    const revHeading = {
+      id: "section-members-revenue",
+      title: "Members and revenue",
+      viz: "heading",
+      query: {},
+      grid: { x: 0, y: 3, w: 12, h: 1 },
+      fixed_range: false,
+    }
+    const mrrMoves = {
+      id: "mrr-movements",
+      title: "MRR movements over time",
+      viz: "bar",
+      query: { measures: ["mrr_movements"], by: ["time", "movement"], grain: "auto", range: { last: "30d" } },
+      grid: { x: 6, y: 4, w: 6, h: 4 },
+      fixed_range: false,
+    }
+    const forecastHeading = {
+      id: "section-forecast",
+      title: "Forecast",
+      viz: "heading",
+      query: {},
+      grid: { x: 0, y: 8, w: 12, h: 1 },
+      fixed_range: false,
+    }
+    const expectedRenewals = {
+      id: "kpi-expected-renewals",
+      title: "Expected renewal revenue",
+      viz: "forecast",
+      query: { measures: ["expected_renewal_revenue", "renewals_due"], range: { next: "30d" } },
+      grid: { x: 0, y: 9, w: 3, h: 3 },
+      fixed_range: false,
+    }
+    const scheduledMrr = {
+      id: "scheduled-mrr",
+      title: "Scheduled cancels and downgrades",
+      viz: "bar",
+      query: { measures: ["scheduled_mrr"], by: ["time", "movement"], grain: "auto", range: { next: "30d" } },
+      grid: { x: 6, y: 12, w: 6, h: 4 },
+      fixed_range: false,
+    }
+    const runoffByMeasureOnly = {
+      id: "kpi-scheduled-revenue",
+      title: "Revenue still to recognise",
+      viz: "stat",
+      query: { measures: ["scheduled_revenue"] },
+      grid: { x: 9, y: 9, w: 3, h: 3 },
+      fixed_range: false,
+    }
+
+    assert.equal(isForecastWidget(mrr), false)
+    assert.equal(isForecastWidget(revHeading), false)
+    assert.equal(isForecastWidget(mrrMoves), false)
+    assert.equal(isForecastWidget(forecastHeading), false)
+    assert.equal(isForecastHeading(forecastHeading), true)
+    assert.equal(isForecastHeading(revHeading), false)
+    assert.equal(isForecastWidget(expectedRenewals), true)
+    assert.equal(isForecastWidget(scheduledMrr), true)
+    assert.equal(isForecastWidget(runoffByMeasureOnly), true)
+
+    const split = splitDashboardWidgets([
+      mrr,
+      revHeading,
+      mrrMoves,
+      forecastHeading,
+      expectedRenewals,
+      scheduledMrr,
+      runoffByMeasureOnly,
+    ])
+    assert.deepEqual(
+      split.historical.map((w) => w.id),
+      ["kpi-mrr", "section-members-revenue", "mrr-movements"]
+    )
+    assert.equal(split.forecastHeading?.id, "section-forecast")
+    assert.deepEqual(
+      split.forecast.map((w) => w.id),
+      ["kpi-expected-renewals", "scheduled-mrr", "kpi-scheduled-revenue"]
+    )
+  })
+
+  it("maps forward horizon range, grain, dates, and comparison independently of historical range", async () => {
+    const rangeMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/range.ts"
+    )
+    const {
+      DEFAULT_FORECAST_HORIZON,
+      forecastHorizonFromParams,
+      withForecastHorizon,
+      forecastGrain,
+      forecastDates,
+      widgetQuery,
+      collectedQuery,
+    } = rangeMod
+
+    assert.equal(
+      forecastHorizonFromParams(new URLSearchParams("")),
+      DEFAULT_FORECAST_HORIZON
+    )
+    assert.equal(
+      forecastHorizonFromParams(new URLSearchParams("forecast=90d")),
+      "90d"
+    )
+    assert.equal(
+      forecastHorizonFromParams(new URLSearchParams("forecast=invalid")),
+      "30d"
+    )
+    assert.equal(
+      withForecastHorizon(new URLSearchParams("range=6m"), "30d").toString(),
+      "range=6m"
+    )
+    assert.equal(
+      withForecastHorizon(new URLSearchParams("range=6m"), "12m").toString(),
+      "range=6m&forecast=12m"
+    )
+
+    assert.equal(forecastGrain("30d"), "day")
+    assert.equal(forecastGrain("90d"), "week")
+    assert.equal(forecastGrain("6m"), "month")
+    assert.equal(forecastGrain("12m"), "month")
+
+    const anchor = new Date("2026-12-08T12:00:00Z")
+    assert.deepEqual(forecastDates("30d", anchor), {
+      from: "2026-12-08",
+      to: "2027-01-06",
+    })
+    assert.deepEqual(forecastDates("6m", anchor), {
+      from: "2026-12-08",
+      to: "2027-06-07",
+    })
+
+    const stubRegistry = {
+      loaded: true,
+      takesCurrency: () => true,
+      dims: () => ["currency", "product_group"],
+      perProduct: () => false,
+    }
+    const view = {
+      range: { from: "2026-11-09", to: "2026-12-08" },
+      forecastHorizon: "90d",
+      currency: "EUR",
+      compare: "previous_year",
+      products: ["prod_1"],
+    }
+
+    const forecastTile = {
+      id: "kpi-expected-renewals",
+      title: "Expected renewal revenue",
+      viz: "forecast",
+      query: { measures: ["expected_renewal_revenue"], range: { next: "30d" } },
+      grid: { x: 0, y: 0, w: 3, h: 3 },
+      fixed_range: false,
+    }
+    const forecastSeries = {
+      id: "scheduled-mrr",
+      title: "Scheduled cancels and downgrades",
+      viz: "bar",
+      query: {
+        measures: ["scheduled_mrr"],
+        by: ["time", "movement"],
+        grain: "auto",
+        range: { next: "30d" },
+      },
+      grid: { x: 0, y: 3, w: 6, h: 4 },
+      fixed_range: false,
+    }
+    const historicalTile = {
+      id: "kpi-mrr",
+      title: "MRR",
+      viz: "kpi",
+      query: {
+        measures: ["mrr"],
+        range: { last: "30d" },
+        compare: "previous_period",
+      },
+      grid: { x: 0, y: 0, w: 3, h: 3 },
+      fixed_range: false,
+    }
+
+    const qForecastTile = widgetQuery(forecastTile, view, stubRegistry)
+    assert.deepEqual(qForecastTile.range, { next: "90d" })
+    assert.equal(qForecastTile.compare, undefined)
+    assert.deepEqual(qForecastTile.filters?.currency, ["EUR"])
+    assert.deepEqual(qForecastTile.filters?.product_group, ["prod_1"])
+
+    const qForecastSeries = widgetQuery(forecastSeries, view, stubRegistry)
+    assert.deepEqual(qForecastSeries.range, { next: "90d" })
+    assert.equal(qForecastSeries.grain, "week")
+    assert.deepEqual(qForecastSeries.filters?.currency, ["EUR"])
+
+    const qForecastSeries6m = widgetQuery(
+      forecastSeries,
+      { ...view, forecastHorizon: "6m" },
+      stubRegistry
+    )
+    assert.deepEqual(qForecastSeries6m.range, { next: "6m" })
+    assert.equal(qForecastSeries6m.grain, "month")
+
+    const qHistorical = widgetQuery(historicalTile, view, stubRegistry)
+    assert.deepEqual(qHistorical.range, { from: "2026-11-09", to: "2026-12-08" })
+    assert.equal(qHistorical.compare, "previous_year")
+
+    const qCollected = collectedQuery(view, "EUR")
+    assert.deepEqual(qCollected.range, { last: "90d" })
+    assert.deepEqual(qCollected.filters?.currency, ["EUR"])
+  })
+
+  it("re-anchors forecast coordinates below historical widgets on drag and registers all new messages", async () => {
+    const dashMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/index.tsx"
+    )
+    const { normalizeSectionLayout, mergeSectionLayout } = dashMod
+
+    const widgets = [
+      {
+        id: "kpi-mrr",
+        title: "MRR",
+        viz: "kpi",
+        query: { measures: ["mrr"], range: { last: "30d" } },
+        grid: { x: 0, y: 0, w: 3, h: 3 },
+        fixed_range: false,
+      },
+      {
+        id: "section-forecast",
+        title: "Forecast",
+        viz: "heading",
+        query: {},
+        grid: { x: 0, y: 3, w: 12, h: 1 },
+        fixed_range: false,
+      },
+      {
+        id: "kpi-expected-renewals",
+        title: "Expected renewal revenue",
+        viz: "forecast",
+        query: { measures: ["expected_renewal_revenue"], range: { next: "30d" } },
+        grid: { x: 0, y: 4, w: 3, h: 3 },
+        fixed_range: false,
+      },
+      {
+        id: "scheduled-mrr",
+        title: "Scheduled cancels and downgrades",
+        viz: "bar",
+        query: { measures: ["scheduled_mrr"], by: ["time", "movement"], range: { next: "30d" } },
+        grid: { x: 0, y: 7, w: 6, h: 4 },
+        fixed_range: false,
+      },
+    ]
+
+    const forecastNorm = normalizeSectionLayout(widgets.slice(2), false)
+    assert.equal(forecastNorm[0].y, 0)
+    assert.equal(forecastNorm[1].y, 3)
+
+    const afterForecastDrag = mergeSectionLayout(widgets, "forecast", [
+      { i: "kpi-expected-renewals", x: 3, y: 0, w: 3, h: 3 },
+      { i: "scheduled-mrr", x: 6, y: 3, w: 6, h: 4 },
+    ])
+    assert.ok(afterForecastDrag)
+    assert.deepEqual(
+      afterForecastDrag.find((w) => w.id === "section-forecast")?.grid,
+      { x: 0, y: 3, w: 12, h: 1 }
+    )
+    assert.deepEqual(
+      afterForecastDrag.find((w) => w.id === "kpi-expected-renewals")?.grid,
+      { x: 3, y: 4, w: 3, h: 3 }
+    )
+    assert.deepEqual(
+      afterForecastDrag.find((w) => w.id === "scheduled-mrr")?.grid,
+      { x: 6, y: 7, w: 6, h: 4 }
+    )
+
+    const afterHistGrow = mergeSectionLayout(widgets, "historical", [
+      { i: "kpi-mrr", x: 0, y: 0, w: 6, h: 5 },
+    ])
+    assert.ok(afterHistGrow)
+    assert.equal(
+      afterHistGrow.find((w) => w.id === "section-forecast")?.grid.y,
+      5
+    )
+    assert.equal(
+      afterHistGrow.find((w) => w.id === "kpi-expected-renewals")?.grid.y,
+      6
+    )
+    assert.equal(
+      afterHistGrow.find((w) => w.id === "scheduled-mrr")?.grid.y,
+      9
+    )
+
+    const { billingAdminMessages } = await ssr.ssrLoadModule(
+      "/src/admin/messages.ts"
+    )
+    for (const key of [
+      "Forecast",
+      "Forecast horizon",
+      "Forward projection",
+      "Projects forward from today using scheduled changes and recent rates, independent of the historical date range above.",
+      "Next 30 days",
+      "Next 90 days",
+      "Next 6 months",
+      "Next 12 months",
+      "Follows the forecast horizon picked on the dashboard.",
+      "Follows the range picked on the dashboard.",
+      "Scheduled MRR changes from pending cancellations, downgrades, and upgrades.",
+      "Paid deferred revenue scheduled to be recognised over the window.",
+    ]) {
+      assert.ok(
+        key in billingAdminMessages,
+        `expected message key ${JSON.stringify(key)} in messages.ts`
+      )
+    }
+
+    const html = renderWithServices(
+      React.createElement(dashMod.DashboardPage),
+      {
+        pathname: "/admin/billing",
+        search: "?range=7d&forecast=90d",
+        access: { metrics: true },
+        seed: (queryClient, services) => {
+          queryClient.setQueryData(services.adminQueries.dashboard().queryKey, {
+            widgets,
+            is_default: true,
+            profile: { subscriptions: true, card_payments: true },
+          })
+          queryClient.setQueryData(
+            services.adminQueries.metricsSchema().queryKey,
+            { measures: [], dimensions: [] }
+          )
+        },
+      }
+    )
+    assert.ok(html.includes('data-dashboard-section="forecast"'))
+    assert.ok(html.includes("Forward projection"))
+    assert.ok(html.includes("Forecast horizon"))
+    assert.ok(
+      html.includes(
+        "Projects forward from today using scheduled changes and recent rates, independent of the historical date range above."
+      )
+    )
+  })
+})

@@ -28,6 +28,105 @@ export const RANGE_PRESETS = [
 
 export const DEFAULT_PRESET = "30d"
 
+// FORECAST_HORIZONS project forward from today, independent of the historical
+// date range selector: days in days, months in calendar months, as the API
+// reads "next".
+export const FORECAST_HORIZONS = [
+  { value: "30d", label: "Next 30 days" },
+  { value: "90d", label: "Next 90 days" },
+  { value: "6m", label: "Next 6 months" },
+  { value: "12m", label: "Next 12 months" },
+] as const
+
+export type ForecastHorizon = (typeof FORECAST_HORIZONS)[number]["value"]
+
+export const DEFAULT_FORECAST_HORIZON: ForecastHorizon = "30d"
+
+export const FORECAST_MEASURES = new Set([
+  "expected_renewal_revenue",
+  "renewals_due",
+  "scheduled_renewal_loss",
+  "expected_renewal_loss",
+  "expected_cancel_rate",
+  "expected_rebill_rate",
+  "expected_involuntary_rate",
+  "scheduled_mrr",
+  "scheduled_revenue",
+])
+
+export function forecastHorizonFromParams(
+  params: URLSearchParams
+): ForecastHorizon {
+  const raw = params.get("forecast")
+  return FORECAST_HORIZONS.some((h) => h.value === raw)
+    ? (raw as ForecastHorizon)
+    : DEFAULT_FORECAST_HORIZON
+}
+
+// withForecastHorizon is params showing horizon; the default leaves no trace.
+export function withForecastHorizon(
+  params: URLSearchParams,
+  horizon: ForecastHorizon
+): URLSearchParams {
+  const p = new URLSearchParams(params)
+  if (horizon === DEFAULT_FORECAST_HORIZON) p.delete("forecast")
+  else p.set("forecast", horizon)
+  return p
+}
+
+export function forecastRange(horizon: ForecastHorizon): MetricsRange {
+  return { next: horizon }
+}
+
+// forecastGrain picks an idiomatic time bucket for each forward horizon:
+// daily over 30 days, weekly over 90 days, and monthly over 6 or 12 months.
+export function forecastGrain(
+  horizon: ForecastHorizon
+): "day" | "week" | "month" {
+  switch (horizon) {
+    case "30d":
+      return "day"
+    case "90d":
+      return "week"
+    case "6m":
+    case "12m":
+      return "month"
+  }
+}
+
+export function isForecastHeading(widget: Widget): boolean {
+  return widget.viz === "heading" && widget.id === "section-forecast"
+}
+
+// isForecastWidget reports whether a widget renders a forward-looking
+// projection that belongs in the Forecast section and follows its horizon
+// rather than the historical past-date selector.
+export function isForecastWidget(widget: Widget): boolean {
+  if (widget.viz === "heading") return false
+  if (widget.viz === "forecast") return true
+  if (widget.query.range?.next) return true
+  const measures = widget.query.measures ?? []
+  return measures.length > 0 && measures.every((m) => FORECAST_MEASURES.has(m))
+}
+
+// splitDashboardWidgets partitions a board into its historical widgets, its
+// forward-looking forecast widgets, and the forecast section heading (if any).
+export function splitDashboardWidgets(widgets: Widget[]): {
+  historical: Widget[]
+  forecast: Widget[]
+  forecastHeading: Widget | null
+} {
+  const historical: Widget[] = []
+  const forecast: Widget[] = []
+  let forecastHeading: Widget | null = null
+  for (const w of widgets) {
+    if (isForecastHeading(w)) forecastHeading = w
+    else if (isForecastWidget(w)) forecast.push(w)
+    else historical.push(w)
+  }
+  return { historical, forecast, forecastHeading }
+}
+
 export interface CalendarRange {
   from: string
   to: string
@@ -100,6 +199,31 @@ export function rangeDates(
   if (unit === "m") start.setUTCMonth(start.getUTCMonth() - count)
   if (unit === "y") start.setUTCFullYear(start.getUTCFullYear() - count)
   return { from: utcDate(start), to: utcDate(now) }
+}
+
+// forecastDates is the forward horizon as inclusive UTC dates starting today,
+// matching how the API resolves "next".
+export function forecastDates(
+  horizon: ForecastHorizon,
+  now = new Date()
+): CalendarRange {
+  const [, n, unit] = /^(\d+)([dwmy])$/.exec(horizon) ?? ["", "30", "d"]
+  const count = Number(n)
+  const start = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  )
+  const end = new Date(start)
+  if (unit === "d") end.setUTCDate(end.getUTCDate() + count - 1)
+  if (unit === "w") end.setUTCDate(end.getUTCDate() + 7 * count - 1)
+  if (unit === "m") {
+    end.setUTCMonth(end.getUTCMonth() + count)
+    end.setUTCDate(end.getUTCDate() - 1)
+  }
+  if (unit === "y") {
+    end.setUTCFullYear(end.getUTCFullYear() + count)
+    end.setUTCDate(end.getUTCDate() - 1)
+  }
+  return { from: utcDate(start), to: utcDate(end) }
 }
 
 // calendarDate is the YYYY-MM-DD date an instant falls on in timeZone.
@@ -177,6 +301,7 @@ export function fitGrain(
 // change is measured against, its products, and an optional PSP filter.
 export interface DashboardView extends ProductView {
   range: DashboardRange
+  forecastHorizon?: ForecastHorizon
   dates?: CalendarRange
   currency?: string
   compare?: Compare
@@ -186,20 +311,38 @@ export interface DashboardView extends ProductView {
 // widgetQuery is the query a widget runs on a dashboard showing view, as
 // the registry says its measures take the view's currency and products;
 // onPage, it is read in its page's batch, whose server applies both.
+// Forecast widgets follow the independent forward horizon and never inherit
+// the historical range or historical comparison selector.
 export function widgetQuery(
   widget: Widget,
   view: DashboardView,
   registry: Registry,
   onPage = false
 ): QueryMetricsParams {
+  if (isForecastWidget(widget)) {
+    const horizon = view.forecastHorizon ?? DEFAULT_FORECAST_HORIZON
+    const query: QueryMetricsParams = widget.fixed_range
+      ? { ...widget.query, compare: undefined }
+      : {
+          ...widget.query,
+          compare: undefined,
+          range: forecastRange(horizon),
+          ...(widget.query.by?.includes("time")
+            ? { grain: forecastGrain(horizon) }
+            : {}),
+        }
+    if (onPage) return query
+    return productScoped(
+      inCurrency(query, view.currency, registry),
+      view,
+      registry
+    )
+  }
   const query: QueryMetricsParams = widget.fixed_range
     ? { ...widget.query }
     : {
         ...widget.query,
-        range:
-          widget.viz === "forecast"
-            ? aheadOf(view.range)
-            : metricsRange(view.range),
+        range: metricsRange(view.range),
       }
   if (!widget.fixed_range && query.grain && query.grain !== "auto")
     query.grain = fitGrain(query.grain, view.range)
@@ -224,28 +367,23 @@ export function inCurrency(
   return { ...query, filters: { ...query.filters, currency: [currency] } }
 }
 
-// aheadOf is a forecast's range for a page showing range: as long again
-// from today.
-export function aheadOf(range: DashboardRange): MetricsRange {
-  if (!("from" in range)) return { next: range.preset }
-  return { next: `${rangeDays(range)}d` }
-}
-
 // rangeDays is how many days range spans, today included.
 export function rangeDays(range: DashboardRange, now = new Date()): number {
   const { from, to } = rangeDates(range, now)
   return Math.round((Date.parse(to) - Date.parse(from)) / dayMs) + 1
 }
 
-// collectedQuery is what renewals brought over the page's range: a
-// forecast's comparison.
+// collectedQuery is what renewals brought over the trailing window matching
+// the forecast horizon: a forecast's comparison, independent of the
+// historical date range picker.
 export function collectedQuery(
   view: DashboardView,
   currency?: string
 ): QueryMetricsParams {
+  const horizon = view.forecastHorizon ?? DEFAULT_FORECAST_HORIZON
   return {
     measures: ["cash"],
-    range: metricsRange(view.range),
+    range: { last: horizon },
     filters: {
       kind: ["renewal"],
       cash_kind: ["payment"],
