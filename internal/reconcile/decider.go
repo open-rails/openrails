@@ -74,6 +74,8 @@ var DefaultDunningWindow = collection.DefaultPolicy.LongestWindow()
 type SubscriptionState struct {
 	CollectionPolicy   models.CollectionPolicy
 	Status             string // subscriptions.status
+	SubStatus          string // subscriptions.sub_status
+	SyncStatus         string // subscriptions.sync_status
 	CancelAtPeriodEnd  bool   // subscriptions.cancel_at_period_end
 	Rail               string
 	RailSubscriptionID string
@@ -669,6 +671,9 @@ func decideFromFirstParty(sub SubscriptionState, now time.Time) Decision {
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {
 		return Decision{Kind: TransitionNone, Reason: "engine_collection_owned"}
 	}
+	if sub.SyncStatus != "" && sub.SyncStatus != string(models.SyncStatusVerified) {
+		return Decision{Kind: TransitionNone, Reason: "awaiting_provider_verification"}
+	}
 	switch sub.Status {
 	case string(models.StatusActive):
 		if sub.PeriodEnd == nil || !sub.PeriodEnd.Before(now) {
@@ -683,6 +688,9 @@ func decideFromFirstParty(sub SubscriptionState, now time.Time) Decision {
 		return Decision{Kind: TransitionNone, Reason: "within_grace_slack"}
 
 	case string(models.StatusPastDue):
+		if sub.SubStatus == string(models.SubStatusAwaitingMethod) {
+			return Decision{Kind: TransitionNone}
+		}
 		graceElapsed := sub.GraceEndsAt != nil && sub.GraceEndsAt.Before(now)
 		if graceElapsed && !sub.NextRetryScheduled && !sub.AdviceDeferred {
 			return Decision{Kind: TransitionParkUnknown, Reason: "dunning_stalled_past_grace"}

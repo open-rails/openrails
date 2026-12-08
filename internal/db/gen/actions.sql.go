@@ -4384,3 +4384,48 @@ func (q *Queries) TouchOpenIncidentLastSeen(ctx context.Context, arg TouchOpenIn
 	_, err := q.db.Exec(ctx, touchOpenIncidentLastSeen, arg.Now, arg.MerchantID, arg.ID)
 	return err
 }
+
+const wakeDeferredLocalActionsForPSP = `-- name: WakeDeferredLocalActionsForPSP :many
+UPDATE billing.actions a
+SET next_attempt_at = LEAST(a.next_attempt_at, $1::timestamptz),
+    updated_at = now()
+FROM billing.subscriptions s
+WHERE a.merchant_id = $2::uuid
+  AND a.rail = 'local'
+  AND a.intent_type IN ('subscription_end', 'reconcile_apply')
+  AND a.status = 'pending'
+  AND a.blocked_by IS NULL
+  AND a.next_attempt_at > $1::timestamptz
+  AND s.merchant_id = a.merchant_id
+  AND s.id = a.subscription_id
+  AND s.psp_id = $3::uuid
+RETURNING a.id
+`
+
+type WakeDeferredLocalActionsForPSPParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Wakes pending local subscription_end / reconcile_apply actions deferred
+// waiting on a stale PSP once that PSP's catch-up completes.
+func (q *Queries) WakeDeferredLocalActionsForPSP(ctx context.Context, arg WakeDeferredLocalActionsForPSPParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, wakeDeferredLocalActionsForPSP, arg.Now, arg.MerchantID, arg.PspID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

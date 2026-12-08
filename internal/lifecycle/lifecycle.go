@@ -505,7 +505,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}}, nil
 
 	case DunningStale:
-		if !s.Status.Live() || !s.SyncStatus.verified() || s.CancelAtPeriodEnd {
+		if !s.Status.Live() || s.SubStatus == SubAwaitingMethod || !s.SyncStatus.verified() || s.CancelAtPeriodEnd {
 			return s, nil, nil
 		}
 		if s.Owner == Engine {

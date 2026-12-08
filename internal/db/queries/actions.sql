@@ -1229,3 +1229,21 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND status = 'in_flight'
   AND (lease_expires_at IS NULL OR lease_expires_at > now());
+
+-- Wakes pending local subscription_end / reconcile_apply actions deferred
+-- waiting on a stale PSP once that PSP's catch-up completes.
+-- name: WakeDeferredLocalActionsForPSP :many
+UPDATE billing.actions a
+SET next_attempt_at = LEAST(a.next_attempt_at, sqlc.arg(now)::timestamptz),
+    updated_at = now()
+FROM billing.subscriptions s
+WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND a.rail = 'local'
+  AND a.intent_type IN ('subscription_end', 'reconcile_apply')
+  AND a.status = 'pending'
+  AND a.blocked_by IS NULL
+  AND a.next_attempt_at > sqlc.arg(now)::timestamptz
+  AND s.merchant_id = a.merchant_id
+  AND s.id = a.subscription_id
+  AND s.psp_id = sqlc.arg(psp_id)::uuid
+RETURNING a.id;

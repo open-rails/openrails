@@ -935,6 +935,8 @@ func decideApply(s *LocalSubscription, snap *RemoteSnapshot, now time.Time, opts
 		CycleHours:         s.CycleHours,
 		CycleMonths:        s.CycleMonths,
 		Status:             s.Status,
+		SubStatus:          s.SubStatus,
+		SyncStatus:         s.SyncStatus,
 		CancelAtPeriodEnd:  s.CancelAtPeriodEnd,
 		Rail:               s.Rail,
 		CollectionPolicy:   s.CollectionPolicy,

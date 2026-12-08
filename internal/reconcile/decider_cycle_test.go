@@ -3,6 +3,8 @@ package reconcile
 import (
 	"testing"
 	"time"
+
+	"github.com/open-rails/openrails/internal/db/models"
 )
 
 // A renewal adds its price's cycle per charge, never the paid period's width:
@@ -170,5 +172,37 @@ func TestDecideCancelAtPeriodEndNeverRenewsOrParks(t *testing.T) {
 	d = Decide(sub, EvidenceBundle{Snapshot: endedSnap, EvidenceFloor: start}, now, DefaultDunningWindow)
 	if d.Kind != TransitionCancel || !d.RemoteGone {
 		t.Fatalf("canceled-snapshot cancel_at_period_end = %+v, want TransitionCancel (RemoteGone)", d)
+	}
+}
+
+func TestDecideFirstPartyIgnoresAwaitingMethodAndUnverified(t *testing.T) {
+	end := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	graceEnd := end.Add(14 * 24 * time.Hour)
+	now := graceEnd.Add(24 * time.Hour)
+
+	awaiting := SubscriptionState{
+		CollectionPolicy:   models.CollectionPolicyNMISchedule,
+		Status:             string(models.StatusPastDue),
+		SubStatus:          string(models.SubStatusAwaitingMethod),
+		SyncStatus:         string(models.SyncStatusVerified),
+		Rail:               "nmi",
+		RailSubscriptionID: "sched_awaiting",
+		PeriodEnd:          &end,
+		GraceEndsAt:        &graceEnd,
+	}
+	if d := Decide(awaiting, EvidenceBundle{}, now, DefaultDunningWindow); d.Kind != TransitionNone {
+		t.Fatalf("awaiting_method past grace must stay TransitionNone, got %+v", d)
+	}
+
+	unverified := SubscriptionState{
+		CollectionPolicy:   models.CollectionPolicyNMISchedule,
+		Status:             string(models.StatusActive),
+		SyncStatus:         string(models.SyncStatusUnverified),
+		Rail:               "nmi",
+		RailSubscriptionID: "sched_unverified",
+		PeriodEnd:          &end,
+	}
+	if d := Decide(unverified, EvidenceBundle{}, now, DefaultDunningWindow); d.Kind != TransitionNone {
+		t.Fatalf("unverified active past grace must stay TransitionNone, got %+v", d)
 	}
 }

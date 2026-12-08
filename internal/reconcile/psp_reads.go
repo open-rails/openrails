@@ -2,6 +2,8 @@ package reconcile
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -926,19 +928,68 @@ func (v *Verifier) walkRoster(ctx context.Context, reader PSPReader, mid billing
 	return landed, gaps
 }
 
+// rosterWalkLockKey derives a deterministic 64-bit Postgres advisory lock key
+// for one (schema, merchant, PSP) tuple so concurrent daily/catch-up
+// ReadNewTransactions runs serialize their daily roster walk check and write.
+func rosterWalkLockKey(schema string, mid, psp uuid.UUID) int64 {
+	h := sha256.New()
+	_, _ = h.Write([]byte("openrails:psp_roster_walk\x00"))
+	_, _ = h.Write([]byte(schema))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(mid[:])
+	_, _ = h.Write(psp[:])
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return int64(binary.BigEndian.Uint64(sum[:8])) // #nosec G115 -- 64-bit hash reinterpreted as signed bigint advisory lock key
+}
+
+// acquireRosterWalkLock acquires a blocking, session-scoped Postgres advisory
+// lock for (schema, mid, psp) on a dedicated session (safe behind PgBouncer
+// transaction mode). Returns a no-op release when no DB pool is wired.
+func acquireRosterWalkLock(ctx context.Context, database *db.DB, mid, psp uuid.UUID) (func(), error) {
+	if database == nil || database.Pool() == nil {
+		return func() {}, nil
+	}
+	conn, err := database.ConnectSession(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("psp roster walk lock: connect session: %w", err)
+	}
+	key := rosterWalkLockKey(database.DataPool().Schema(), mid, psp)
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1::bigint)", key); err != nil { //openrails:session conn is a dedicated session dialed for the roster walk lock
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = conn.Close(closeCtx)
+		cancel()
+		return nil, fmt.Errorf("psp roster walk lock: acquire: %w", err)
+	}
+	return func() {
+		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.Exec(releaseCtx, "SELECT pg_advisory_unlock($1::bigint)", key) //openrails:session conn is a dedicated session dialed for the roster walk lock
+		_ = conn.Close(releaseCtx)
+	}, nil
+}
+
 // walkRosterDaily walks the PSP's roster when a day has passed since its
 // last walk, or it was never walked, and queues what the walk found.
+// Serializes per-PSP via a dedicated session advisory lock so concurrent daily
+// or catch-up transaction reads cannot double-walk the roster within a day.
 func (v *Verifier) walkRosterDaily(ctx context.Context, armed MerchantPullClients, provider Provider, mid billing.MerchantID, psp uuid.UUID, now time.Time) error {
-	last, err := v.DB.Gen(ctx).GetPSPRosterMark(ctx, gen.GetPSPRosterMarkParams{MerchantID: mid.UUID(), PspID: psp})
-	switch {
-	case err == nil && now.Before(last.Add(RosterWalkInterval-rosterWalkSlack)):
-		return nil
-	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+	due, err := v.rosterWalkDue(ctx, mid.UUID(), psp, now)
+	if err != nil || !due {
 		return err
 	}
 	reader := v.pspReader(provider, armed, mid.UUID(), psp, false)
 	if reader == nil {
 		return nil
+	}
+	release, err := acquireRosterWalkLock(ctx, v.DB, mid.UUID(), psp)
+	if err != nil {
+		return err
+	}
+	defer release()
+	due, err = v.rosterWalkDue(ctx, mid.UUID(), psp, now)
+	if err != nil || !due {
+		return err
 	}
 	landed, gaps := v.walkRoster(ctx, reader, mid, psp, now)
 	if len(landed)+len(gaps) == 0 {
@@ -947,6 +998,17 @@ func (v *Verifier) walkRosterDaily(ctx context.Context, armed MerchantPullClient
 	return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return queueRosterGaps(ctx, v.DB.NewWithPgxTx(tx), mid.UUID(), psp, provider, landed, gaps, now)
 	})
+}
+
+func (v *Verifier) rosterWalkDue(ctx context.Context, merchantID, psp uuid.UUID, now time.Time) (bool, error) {
+	last, err := v.DB.Gen(ctx).GetPSPRosterMark(ctx, gen.GetPSPRosterMarkParams{MerchantID: merchantID, PspID: psp})
+	switch {
+	case err == nil && now.Before(last.Add(RosterWalkInterval-rosterWalkSlack)):
+		return false, nil
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		return false, err
+	}
+	return true, nil
 }
 
 // queueRosterGaps converges each gap a walk could not land and queues a read

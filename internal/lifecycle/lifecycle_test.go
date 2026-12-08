@@ -162,3 +162,21 @@ func TestCancelAtPeriodEndLifecycle(t *testing.T) {
 		t.Fatalf("unexpected canceled past_due snapshot: %+v", canceledPastDue)
 	}
 }
+
+func TestDunningStaleIgnoresAwaitingMethod(t *testing.T) {
+	periodEnd := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	awaiting := lifecycle.Snapshot{
+		Owner:       lifecycle.Provider,
+		Status:      lifecycle.PastDue,
+		SubStatus:   lifecycle.SubAwaitingMethod,
+		SyncStatus:  lifecycle.SyncVerified,
+		PaidThrough: periodEnd,
+	}
+	got, eff, err := lifecycle.Apply(awaiting, lifecycle.DunningStale{})
+	if err != nil {
+		t.Fatalf("DunningStale on awaiting_method: %v", err)
+	}
+	if len(eff) != 0 || got != awaiting {
+		t.Fatalf("DunningStale must be a no-op on awaiting_method: got=%+v eff=%v", got, eff)
+	}
+}

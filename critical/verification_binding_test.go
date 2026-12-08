@@ -301,7 +301,9 @@ func TestVerificationBinding(t *testing.T) {
 			customer := book.Customers[i].Customer
 			eventually(t, func() bool {
 				subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
-				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subs.Items[0].CurrentPeriodEndsAt.After(now)
+				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive &&
+					subs.Items[0].SyncStatus == billing.SyncStatusVerified &&
+					subs.Items[0].CurrentPeriodEndsAt != nil && subs.Items[0].CurrentPeriodEndsAt.After(now)
 			}, 2*time.Minute, 50*time.Millisecond, "the archived account's flagged renewals are read with its own credentials")
 		}
 		// Bootstrap verification (>100 rows) pages the owning account's roster
