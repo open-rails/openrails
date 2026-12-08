@@ -946,8 +946,11 @@ func (r *posting) fellSince() time.Time {
 // (splitFalls). In a real currency its credit share pays what rose at once,
 // the rest coming back as credit (giveCredit), and its cash share comes off
 // the draft's due, then earlier invoices', then is refunded (returnCash).
-// In a merchant's unit a fall first takes back what rose, then pays back
-// the overdraft, then comes back as credit.
+// In a merchant's unit a fall's unpaid share reduces the wallet's overdraft
+// first; the rest plans what live credit comes back, which pays what rose
+// at once, then reduces any remaining overdraft, then comes back as credit,
+// while any lapsed share is recorded lapsed and never nets against rises or
+// overdraft.
 func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *posting) error {
 	if err := s.openDraftFor(ctx, q, a, r.start, r.end); err != nil {
 		return err
@@ -985,19 +988,27 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 	}
 	var total, due, paid int64
 	if IsMerchantUnit(a.currency) {
-		net := rise - falls.amount
-		total, paid = net, rise
-		if net > 0 {
-			spent, _, err := draw(net)
-			if err != nil {
-				return err
-			}
-			paid = rise - (net - spent)
-		} else if net < 0 {
-			if err := s.fallInUnit(ctx, q, a, coord, -net, falls.invoices, r.fellSince()); err != nil {
-				return err
-			}
+		off, err := s.reduceUnitOverdraft(ctx, q, a, falls.unpaid)
+		if err != nil {
+			return err
 		}
+		plan, err := s.planCredit(ctx, q, a, falls.amount-off, falls.invoices, r.fellSince())
+		if err != nil {
+			return err
+		}
+		netted := min(rise, plan.back())
+		spent, _, err := draw(rise - netted)
+		if err != nil {
+			return err
+		}
+		reduce, err := s.reduceUnitOverdraft(ctx, q, a, plan.back()-netted)
+		if err != nil {
+			return err
+		}
+		if err := s.giveCredit(ctx, q, a, coord, plan, netted+reduce); err != nil {
+			return err
+		}
+		total, paid = rise-falls.amount, netted+spent
 	} else {
 		plan, err := s.planCredit(ctx, q, a, falls.creditShare, falls.invoices, r.fellSince())
 		if err != nil {
@@ -1012,13 +1023,13 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 			return err
 		}
 		// The cash share comes off the draft's due, then moves off it.
-		took := min(falls.cash, usage.Due(*a.draft)+owed)
-		if moved := falls.cash - took; moved > 0 {
+		took := min(falls.unpaid, usage.Due(*a.draft)+owed)
+		if moved := falls.unpaid - took; moved > 0 {
 			if err := s.returnCash(ctx, q, a, coord, moved); err != nil {
 				return err
 			}
 		}
-		total, due, paid = rise-falls.amount+falls.cash-took, owed-took, netted+spent
+		total, due, paid = rise-falls.amount+falls.unpaid-took, owed-took, netted+spent
 	}
 	credits, chargeCredits := r.lineCredits(paid, falls.credit)
 	for i, l := range r.lines {
@@ -1050,35 +1061,33 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 	return nil
 }
 
-// fallInUnit gives back, in a merchant's unit, what a net fall leaves: it
-// pays back the wallet's overdraft first, under the lock its grants settle
-// it by, then comes back as the credit the fallen periods' usage drew, and
-// what no draw explains never lapsing (a unit is never owed).
-func (s *Service) fallInUnit(ctx context.Context, q *gen.Queries, a *usageAccount, coord Coord, amount int64, invoices []uuid.UUID, since time.Time) error {
+// reduceUnitOverdraft takes up to amount off a merchant unit's wallet
+// overdraft, under the customer lock grants settle it by, and returns what
+// it took off.
+func (s *Service) reduceUnitOverdraft(ctx context.Context, q *gen.Queries, a *usageAccount, amount int64) (int64, error) {
+	if amount <= 0 {
+		return 0, nil
+	}
 	if _, err := lockCustomer(ctx, q, billing.CustomerID(a.customer)); err != nil {
-		return err
+		return 0, err
 	}
 	w, err := q.GetWallet(ctx, gen.GetWalletParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && w.Overdraft <= 0) {
+		return 0, nil
 	}
-	if err == nil && w.Overdraft > 0 {
-		reduce := min(amount, w.Overdraft)
-		if _, err := q.ReduceWalletOverdraft(ctx, gen.ReduceWalletOverdraftParams{
-			MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency, Amount: reduce,
-		}); err != nil {
-			return err
-		}
-		amount -= reduce
-	}
-	if amount == 0 {
-		return nil
-	}
-	plan, err := s.planCredit(ctx, q, a, amount, invoices, since)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return s.giveCredit(ctx, q, a, coord, plan, 0)
+	reduce := min(amount, w.Overdraft)
+	if _, err := q.ReduceWalletOverdraft(ctx, gen.ReduceWalletOverdraftParams{
+		MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency, Amount: reduce,
+	}); err != nil {
+		return 0, err
+	}
+	if err := db.MarkBalanceChanged(ctx, q, a.merchant, a.customer, a.currency); err != nil {
+		return 0, err
+	}
+	return reduce, nil
 }
 
 func meteredSource(meter string) string { return "metered:" + meter }
