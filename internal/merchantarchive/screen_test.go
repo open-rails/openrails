@@ -448,7 +448,7 @@ func TestRestoreLineDerivesSubscriptionColumns(t *testing.T) {
 // A JSON number is read as PostgreSQL stores it: one it does not write so,
 // an exponent above all, is refused in every JSON column.
 func TestJSONNumbersAreAsPostgreSQLWritesThem(t *testing.T) {
-	customers := testPlan("customers", "invoice_tax jsonb", "low_balance_amounts jsonb")
+	customers := testPlan("customers", "invoice_tax jsonb", "limits jsonb", "low_balance_amounts jsonb")
 	paymentsPlan := testPlan("payments", "metadata jsonb")
 	for _, c := range []struct {
 		t   *tablePlan
@@ -457,9 +457,11 @@ func TestJSONNumbersAreAsPostgreSQLWritesThem(t *testing.T) {
 	}{
 		{customers, map[string]string{"invoice_tax": `{"a": 4.111111111111111e15}`}, false},
 		{customers, map[string]string{"invoice_tax": `{"a": 4111111111111111E0}`}, false},
+		{customers, map[string]string{"limits": `{"daily-spend": 4.111111111111111e15}`}, false},
 		{customers, map[string]string{"low_balance_amounts": `{"USD": 4.111111111111111e15}`}, false},
 		{paymentsPlan, map[string]string{"metadata": `{"a": 1e3}`}, false},
 		{customers, map[string]string{"invoice_tax": `{"a": -3, "b": 1.50, "c": 0}`}, true},
+		{customers, map[string]string{"limits": `{"daily-spend": ` + testCard + `}`}, true},
 		{customers, map[string]string{"low_balance_amounts": `{"USD": ` + testCard + `}`}, true},
 	} {
 		if err := inspectRow(c.t, c.row); (err == nil) != c.ok {
@@ -471,13 +473,14 @@ func TestJSONNumbersAreAsPostgreSQLWritesThem(t *testing.T) {
 // An exempt leaf takes one value, never a list, and a plan id its row's own
 // rail.
 func TestExemptLeavesAreNotWidened(t *testing.T) {
-	customers := testPlan("customers", "low_balance_amounts jsonb")
+	customers := testPlan("customers", "limits jsonb", "low_balance_amounts jsonb")
 	operations := testPlan("actions", "intent_type text", "rail text", "payload jsonb")
 	collections := testPlan("payment_collections", "collection_type text", "rail text", "rail_state jsonb")
 	for _, c := range []struct {
 		t   *tablePlan
 		row map[string]string
 	}{
+		{customers, map[string]string{"limits": `{"daily-spend": [` + testCard + `]}`}},
 		{customers, map[string]string{"low_balance_amounts": `{"USD": [` + testCard + `]}`}},
 		{collections, map[string]string{"collection_type": "solana_pay", "rail": "solana", "rail_state": `{"plan_id": ["` + testPlanID + `"]}`}},
 		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"request_fingerprint": ["` + testDigest + `"]}`}},

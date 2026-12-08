@@ -184,7 +184,7 @@ type BillingCatalogAllowanceVersion struct {
 	EffectiveFrom time.Time
 }
 
-// Entitlement keys a merchant grants without a product to every customer, one with no customers row included.
+// Each revision of the entitlement keys a merchant grants without a product to every customer, one with no customers row included. The row with superseded_at IS NULL is current; historical rows remain so allowance levels read the grants in force at each use. Retention: permanent, never pruned.
 type BillingCatalogGrant struct {
 	MerchantID uuid.UUID
 	// The keys granted, in byte order.
@@ -192,14 +192,10 @@ type BillingCatalogGrant struct {
 	Revision     int64
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
-}
-
-// Each revision of a catalog grant: the keys it granted from effective_from until the next. Allowance levels read the grants in force at each use, so a grant applies from when it was made, never before. Retention: permanent, never pruned.
-type BillingCatalogGrantVersion struct {
-	MerchantID    uuid.UUID
-	Revision      int64
-	Entitlements  []string
+	// When this grant revision took effect.
 	EffectiveFrom time.Time
+	// When a newer revision replaced this one; NULL on the merchant's current grant row.
+	SupersededAt *time.Time
 }
 
 // Usage meters a merchant bills on: which usage event type each counts and how it adds them up (sum, count, max...), for metered pricing.
@@ -480,6 +476,8 @@ type BillingCustomer struct {
 	TaxExempt string
 	// Customer's default saved address in billing.customer_addresses; cleared on address delete or customer erasure.
 	DefaultAddressID *uuid.UUID
+	// A customer's own amounts on the merchant's limits by limit key, in native units of each limit's form: micro-units of its meter's unit, or its currency's. A limit the merchant no longer declares holds nothing back.
+	Limits []byte
 }
 
 // Merchant-scoped saved postal/shipping addresses for a customer; deleted on customer erasure.
@@ -516,16 +514,6 @@ type BillingCustomerDiscount struct {
 	RevokedAt         *time.Time
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
-}
-
-// A customer's own amount on one of the merchant's limits (merchant configuration limits), in native units of the limit's form: micro-units of its meter's unit, or its currency's. A limit the merchant no longer declares holds nothing back.
-type BillingCustomerLimit struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	LimitKey   string
-	Amount     int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
 }
 
 // Short-lived opaque browser sessions for customers on /v1/me/*; only the SHA-256 digest of the bearer secret is stored. Retention: rows are deleted 24 hours after expires_at.
@@ -870,7 +858,7 @@ type BillingInvoice struct {
 	Status   string
 	Currency string
 	Total    int64
-	// The invoice number, the merchant's next from invoice_counters when the invoice is finalized (issued open or paid), kept through paid, void and uncollectible; NULL on a draft, and on a void invoice an earlier build never numbered. Unique per merchant. Numbers an earlier build took from a schema-wide sequence keep their gaps.
+	// The invoice number, the merchant's next from merchant_document_sequences (doc_kind = 'invoice') when the invoice is finalized (issued open or paid), kept through paid, void and uncollectible; NULL on a draft, and on a void invoice an earlier build never numbered. Unique per merchant. Numbers an earlier build took from a schema-wide sequence keep their gaps.
 	Number         *int64
 	IdempotencyKey *string
 	RequestDigest  []byte
@@ -983,13 +971,6 @@ type BillingInvoice struct {
 	TaxBehavior *string
 	// Immutable sale-time currency valuation snapshot (e.g. SOL to USD via Pyth) used by Commit and Reverse workers.
 	TaxValuation []byte
-}
-
-// Each merchant's invoice numbering, created by its first invoice. Finalizing an invoice takes the next number under this row's lock, held until its transaction ends: a merchant's numbers follow one another in commit order, and a rolled-back finalization takes none.
-type BillingInvoiceCounter struct {
-	MerchantID uuid.UUID
-	// The last number issued; every numbered invoice of the merchant is at most this.
-	LastNumber int64
 }
 
 // The lines of an invoice (price, quantity, amount, what it grants), frozen with the invoice (a draft usage invoice's grow until it is issued), and what paying each produced (access, subscription, credit). Retention: deleted with their invoice.
@@ -1174,7 +1155,7 @@ type BillingMerchantConfigChange struct {
 // Per-merchant gapless document sequences (starting at 1), incremented inside the issuing transaction under row lock so rolled-back transactions leave zero gaps.
 type BillingMerchantDocumentSequence struct {
 	MerchantID uuid.UUID
-	// Document kind numbered by this sequence: credit_note.
+	// Document kind numbered by this sequence: invoice, credit_note.
 	DocKind string
 	// Next sequence number to allocate (starts at 1).
 	NextNumber int64

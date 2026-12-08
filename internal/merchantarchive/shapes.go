@@ -84,6 +84,7 @@ var columnShapes = func() map[string]shape {
 		"invoices.shipping_option":                open("amount:amount original_amount:amount"),
 		"payment_collections.rail_state":          open("plan_id:plan checkout_url:link token_amount:amount amount_base_units:amount"),
 		"merchant_config_changes.changes":         open("").with(map[string]shape{"fields": open("").with(map[string]shape{"plans": open("").with(map[string]shape{"before": plans, "after": plans})})}),
+		"customers.limits":                        open("*:amount"),
 		"customers.low_balance_amounts":           open("*:amount"),
 		"subscriptions.tier_change_receipt":       open("amount_due_now:amount next_charge_amount:amount"),
 		"products.credit_grant":                   open("amount:amount"),

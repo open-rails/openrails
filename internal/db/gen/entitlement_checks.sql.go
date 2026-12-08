@@ -372,6 +372,7 @@ SELECT k.key::text AS entitlement
 FROM billing.catalog_grants g
 CROSS JOIN LATERAL unnest(g.entitlements) AS k(key)
 WHERE g.merchant_id = $1::uuid
+  AND g.superseded_at IS NULL
   AND (cardinality($2::text[]) = 0 OR k.key = ANY($2::text[]))
   AND k.key COLLATE "C" >= $3::text
   AND ($4::text = '' OR k.key COLLATE "C" < $4::text)

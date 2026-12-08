@@ -4,6 +4,7 @@
 migration 0001_schema.up.sql sha256:aa6941ddee21af3781735a7752701b3eba66bb8b288add69378a68ae587ecda7
 migration 0002_customer_discounts_and_free_shipping.up.sql sha256:388e04f1d56b04e3587bcc9ec409c79a7e393e81cba57b513d829d22ac47558f
 migration 0003_storage_audit_mrr_and_indexes_contract.up.sql sha256:2b4fe7772904c80de4c6f605b7e19e0b0756a358fdff2972f83f673b400d28da
+migration 0004_storage_audit_table_consolidations_contract.up.sql sha256:f9845ff92575a0f318936c714839db489609cbd95a77e09143f1688addd756d8
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -231,28 +232,20 @@ table billing.catalog_allowances
   index CREATE INDEX catalog_allowances_meter_key_idx ON billing.catalog_allowances USING btree (merchant_id, meter_key) WHERE (meter_key IS NOT NULL)
   index CREATE UNIQUE INDEX catalog_allowances_pkey ON billing.catalog_allowances USING btree (merchant_id, key)
 
-table billing.catalog_grant_versions
-  column merchant_id uuid NOT NULL
-  column revision bigint NOT NULL
-  column entitlements text[] COLLATE "C" NOT NULL
-  column effective_from timestamp with time zone NOT NULL
-  constraint catalog_grant_versions_grant_fkey FOREIGN KEY (merchant_id) REFERENCES billing.catalog_grants(merchant_id) ON DELETE CASCADE
-  constraint catalog_grant_versions_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
-  constraint catalog_grant_versions_pkey PRIMARY KEY (merchant_id, revision)
-  constraint catalog_grant_versions_revision_check CHECK ((revision >= 1))
-  index CREATE UNIQUE INDEX catalog_grant_versions_pkey ON billing.catalog_grant_versions USING btree (merchant_id, revision)
-
 table billing.catalog_grants
   column merchant_id uuid NOT NULL
   column entitlements text[] COLLATE "C" NOT NULL
   column revision bigint NOT NULL DEFAULT 1
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  column effective_from timestamp with time zone NOT NULL DEFAULT now()
+  column superseded_at timestamp with time zone
   constraint catalog_grants_entitlements_check CHECK (((cardinality(entitlements) <= 10000) AND billing.entitlement_keys_valid(entitlements)))
   constraint catalog_grants_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
-  constraint catalog_grants_pkey PRIMARY KEY (merchant_id)
+  constraint catalog_grants_pkey PRIMARY KEY (merchant_id, revision)
   constraint catalog_grants_revision_check CHECK ((revision >= 1))
-  index CREATE UNIQUE INDEX catalog_grants_pkey ON billing.catalog_grants USING btree (merchant_id)
+  index CREATE UNIQUE INDEX catalog_grants_current_key ON billing.catalog_grants USING btree (merchant_id) WHERE (superseded_at IS NULL)
+  index CREATE UNIQUE INDEX catalog_grants_pkey ON billing.catalog_grants USING btree (merchant_id, revision)
 
 table billing.catalog_meters
   column merchant_id uuid NOT NULL
@@ -691,20 +684,6 @@ table billing.customer_discounts
   index CREATE INDEX customer_discounts_customer_created_idx ON billing.customer_discounts USING btree (merchant_id, customer_id, created_at DESC, id DESC)
   index CREATE UNIQUE INDEX customer_discounts_pkey ON billing.customer_discounts USING btree (merchant_id, id)
 
-table billing.customer_limits
-  column merchant_id uuid NOT NULL
-  column customer_id uuid NOT NULL
-  column limit_key text NOT NULL
-  column amount bigint NOT NULL
-  column created_at timestamp with time zone NOT NULL DEFAULT now()
-  column updated_at timestamp with time zone NOT NULL DEFAULT now()
-  constraint customer_limits_amount_check CHECK ((amount >= 0))
-  constraint customer_limits_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE CASCADE
-  constraint customer_limits_limit_key_check CHECK ((limit_key ~ '^[a-z][a-z0-9_-]{0,63}$'::text))
-  constraint customer_limits_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
-  constraint customer_limits_pkey PRIMARY KEY (merchant_id, customer_id, limit_key)
-  index CREATE UNIQUE INDEX customer_limits_pkey ON billing.customer_limits USING btree (merchant_id, customer_id, limit_key)
-
 table billing.customer_sessions
   column merchant_id uuid NOT NULL
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -751,6 +730,7 @@ table billing.customers
   column tax_id_value text
   column tax_exempt text NOT NULL DEFAULT 'none'::text
   column default_address_id uuid
+  column limits jsonb NOT NULL DEFAULT '{}'::jsonb
   constraint customers_id_default_address_id_fkey FOREIGN KEY (merchant_id, id, default_address_id) REFERENCES billing.customer_addresses(merchant_id, customer_id, id) ON DELETE SET NULL (default_address_id) DEFERRABLE INITIALLY DEFERRED
   constraint customers_id_default_payment_method_id_fkey FOREIGN KEY (merchant_id, id, default_payment_method_id) REFERENCES billing.payment_methods(merchant_id, customer_id, id) ON DELETE SET NULL (default_payment_method_id) DEFERRABLE INITIALLY DEFERRED
   constraint customers_invoice_collection_method_check CHECK ((invoice_collection_method = ANY (ARRAY['charge_automatically'::text, 'send_invoice'::text])))
@@ -761,6 +741,7 @@ table billing.customers
   constraint customers_issuer_check CHECK (((issuer = btrim(issuer)) AND (issuer <> ''::text)))
   constraint customers_key_check CHECK (((key = btrim(key)) AND (key <> ''::text) AND (octet_length(key) <= 255)))
   constraint customers_key_key UNIQUE (merchant_id, key)
+  constraint customers_limits_check CHECK (((jsonb_typeof(limits) = 'object'::text) AND (NOT jsonb_path_exists(limits, 'strict $.keyvalue()?(((!(@."key" like_regex "^[a-z][a-z0-9_-]{0,63}$") || @."value".type() != "number") || !(@."value".string() like_regex "^[0-9]+$")) || @."value" > 9223372036854775807)'::jsonpath))))
   constraint customers_low_balance_amounts_check CHECK (((jsonb_typeof(low_balance_amounts) = 'object'::text) AND (NOT jsonb_path_exists(low_balance_amounts, 'strict $.keyvalue()?(((!(@."key" like_regex "^[A-Z0-9]{3,12}$") || @."value".type() != "number") || !(@."value".string() like_regex "^[0-9]+$")) || @."value" > 9223372036854775807)'::jsonpath))))
   constraint customers_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint customers_pkey PRIMARY KEY (merchant_id, id)
@@ -1281,14 +1262,6 @@ table billing.incidents
   index CREATE INDEX incidents_resolved_idx ON billing.incidents USING btree (merchant_id, GREATEST(resolved_at, last_seen_at)) WHERE (state = 'resolved'::text)
   index CREATE INDEX incidents_subject_idx ON billing.incidents USING btree (type, subject)
 
-table billing.invoice_counters
-  column merchant_id uuid NOT NULL
-  column last_number bigint NOT NULL
-  constraint invoice_counters_last_number_check CHECK ((last_number >= 0))
-  constraint invoice_counters_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
-  constraint invoice_counters_pkey PRIMARY KEY (merchant_id)
-  index CREATE UNIQUE INDEX invoice_counters_pkey ON billing.invoice_counters USING btree (merchant_id)
-
 table billing.invoice_lines
   column merchant_id uuid NOT NULL
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1684,7 +1657,7 @@ table billing.merchant_document_sequences
   column merchant_id uuid NOT NULL
   column doc_kind text NOT NULL
   column next_number bigint NOT NULL DEFAULT 1
-  constraint merchant_document_sequences_doc_kind_check CHECK ((doc_kind = 'credit_note'::text))
+  constraint merchant_document_sequences_doc_kind_check CHECK ((doc_kind = ANY (ARRAY['invoice'::text, 'credit_note'::text])))
   constraint merchant_document_sequences_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint merchant_document_sequences_next_number_check CHECK ((next_number >= 1))
   constraint merchant_document_sequences_pkey PRIMARY KEY (merchant_id, doc_kind)

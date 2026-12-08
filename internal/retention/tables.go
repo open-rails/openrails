@@ -45,7 +45,7 @@ var Tables = map[string]Table{
 	// What billing judges allowances with overage charge by: the
 	// definitions and grants in force at each use.
 	"catalog_allowance_versions": {Permanent, permanent},
-	"catalog_grant_versions":     {Permanent, permanent},
+	"catalog_grants":             {Permanent, permanent},
 	"mrr_log":                    {Permanent, permanent},
 
 	"subscription_changes":       {Rows, "rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms and pending changes are permanent."},
@@ -76,7 +76,6 @@ var Tables = map[string]Table{
 	"import_records":              {Class: State},
 	"customers":                   {Class: State},
 	"customer_addresses":          {Class: State},
-	"customer_limits":             {Class: State},
 	"notifier_contacts":           {Class: State},
 	"notice_circuits":             {Class: State},
 	"custodians":                  {Class: State},
@@ -101,7 +100,6 @@ var Tables = map[string]Table{
 	"price_psp_bindings":          {Class: State},
 	"catalog_meters":              {Class: State},
 	"catalog_allowances":          {Class: State},
-	"catalog_grants":              {Class: State},
 	"allowance_balances":          {Class: State},
 	"charge_checkpoints":          {Class: State},
 	"payment_methods":             {Class: State},
@@ -112,7 +110,6 @@ var Tables = map[string]Table{
 	"psp_refresh_watermarks":      {Class: State},
 	"psp_sync_state":              {Class: State},
 	"psp_reads":                   {Class: State},
-	"invoice_counters":            {Class: State},
 	"mrr_recompute_queue":         {Class: State},
 	"mrr_movements":               {Class: State},
 	"mrr_movement_lines":          {Class: State},

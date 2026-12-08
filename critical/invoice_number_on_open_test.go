@@ -266,14 +266,14 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return tx.QueryRow(ctx, "SELECT last_number FROM "+booksTable(a.world, "invoice_counters")+" WHERE merchant_id = $1", mid).Scan(&last)
+			return tx.QueryRow(ctx, "SELECT next_number FROM "+booksTable(a.world, "merchant_document_sequences")+" WHERE merchant_id = $1 AND doc_kind = 'invoice'", mid).Scan(&last)
 		}))
 		require.Equal(t, string(billing.InvoiceOpen), renewal1.Status)
 		require.NotNil(t, renewal1.Number)
 		require.Greater(t, *renewal1.Number, *initial.Number)
 		require.Equal(t, renewal1.ID, renewal2.ID)
 		require.Equal(t, renewal1.Number, renewal2.Number)
-		same(t, *renewal1.Number, last, "opening the period again took no number")
+		same(t, *renewal1.Number+1, last, "opening the period again took no number")
 
 		// Observed invoice: open first (numbered immediately), then settled (preserves exact number).
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
