@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/decline"
@@ -70,6 +71,13 @@ func (r InitialMembershipRefusal) Validate(in gen.BillingAction) error {
 		if string(evidence["initial_submitted"]) != "true" || r.data.ResponseCode != 0 || r.data.LocalizationID != "" {
 			return errors.New("initial nonexecution has no fresh submitted fence")
 		}
+	case "stripe_unconfirmed":
+		if in.Rail != "stripe" || string(evidence["initial_submitted"]) != "true" || r.data.StripePaymentIntentID != "" || r.data.StripeFailureCode != "" || r.data.ResponseCode != 0 || r.data.LocalizationID != "" {
+			return errors.New("Stripe unconfirmed initial release contradicts submission or payment custody")
+		}
+		if _, hasPI := evidence["stripe_payment_intent_id"]; hasPI {
+			return errors.New("Stripe unconfirmed initial release contradicts retained payment")
+		}
 	case "not_submitted":
 		if _, present := evidence["initial_submitted"]; present || r.data.ResponseCode != 0 || r.data.LocalizationID != "" {
 			return errors.New("initial unsent closure contradicts submission")
@@ -83,6 +91,9 @@ func (r InitialMembershipRefusal) Validate(in gen.BillingAction) error {
 func (r InitialMembershipRefusal) Outcome() Outcome {
 	if r.data.Kind == "not_dispatched" {
 		return TerminalWithEvidence("initial payment was refused before provider dispatch", map[string]any{"not_executed": true})
+	}
+	if r.data.Kind == "stripe_unconfirmed" {
+		return TerminalWithEvidence("operator attested release after Stripe idempotency window elapsed and Stripe shows no PaymentIntent", map[string]any{"not_executed": true, "released_unconfirmed": true})
 	}
 	if r.data.Kind == "stripe_canceled" {
 		code := r.data.StripeDeclineCode
@@ -247,6 +258,66 @@ func (s *Store) RetainInitialStripeDecline(ctx context.Context, in gen.BillingAc
 	return err
 }
 
+// RetainInitialStripeUnconfirmed releases a submitted Stripe initial membership
+// or engine upgrade after Stripe's 24h idempotency window has elapsed and a
+// fresh readback confirms Stripe holds no PaymentIntent for the operation.
+func (s *Store) RetainInitialStripeUnconfirmed(ctx context.Context, in gen.BillingAction, railReg *rails.Registry, now time.Time) error {
+	if in.IntentType != subscriptions.TypeInitialMembership || in.Rail != "stripe" {
+		return RejectResolution("not a Stripe initial enrollment")
+	}
+	if OperatorResolutionRecord(ctx)["not_executed"] != true {
+		return RejectResolution("operator attestation is required to release an unconfirmed Stripe enrollment")
+	}
+	current, err := s.Get(ctx, in.ID)
+	if err != nil {
+		return err
+	}
+	if _, paid, err := LoadCollectedReceipt(current); err != nil {
+		return RejectResolution("cannot read retained enrollment receipt: %v", err)
+	} else if paid {
+		return RejectResolution("paid enrollment cannot be released")
+	}
+	if EvidenceString(current, "stripe_payment_intent_id") != "" {
+		return RejectResolution("enrollment already has a Stripe payment; wait for readback or resolve with its receipt")
+	}
+	if history, err := LoadSubmissionHistory(current); err == nil && history.StripeReplaySafe(now) {
+		return RejectResolution("Stripe idempotency retention window has not elapsed; automatic resend resolves it")
+	}
+	params, err := StripeEngineParams(current)
+	if err != nil {
+		return err
+	}
+	target, err := intentPSPTarget(current)
+	if err != nil {
+		return err
+	}
+	engine, ok := rails.As[rails.CardEngineAdapter](railReg, target.Rail)
+	if !ok {
+		return errors.New("Stripe engine adapter unavailable")
+	}
+	result, found, err := engine.ReadEnginePayment(ctx, target, params, "")
+	if err != nil {
+		return RejectResolution("Stripe payment lookup is unavailable: %v", err)
+	}
+	if found {
+		return RejectResolution("Stripe holds PaymentIntent %s for this enrollment; resolve with its receipt or wait for verification", result.PaymentIntentID)
+	}
+	binding, err := collectionBinding(current)
+	if err != nil {
+		return err
+	}
+	token, err := ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return err
+	}
+	fact := InitialMembershipRefusal{data: initialMembershipRefusal{Binding: binding, Kind: "stripe_unconfirmed"}}
+	if err := fact.Validate(current); err != nil {
+		return err
+	}
+	_, err = s.retainClaimedEvidence(ctx, current, qualifiedInitialRefusalKey, fact.data, &token)
+	return err
+}
+
 // InitialMembershipNonexecutionProof exists only in the unique fresh sender's
 // stack. Reloading an operation never recreates authority to declare nonexecution.
 type InitialMembershipNonexecutionProof struct {
@@ -254,7 +325,7 @@ type InitialMembershipNonexecutionProof struct {
 	claim   int32
 }
 
-func (s *Store) BeginInitialMembershipPayment(ctx context.Context, in gen.BillingAction) (InitialMembershipNonexecutionProof, bool, error) {
+func (s *Store) BeginInitialMembershipPayment(ctx context.Context, in gen.BillingAction, now time.Time) (InitialMembershipNonexecutionProof, bool, error) {
 	if in.IntentType != subscriptions.TypeInitialMembership {
 		return InitialMembershipNonexecutionProof{}, false, errors.New("not an initial membership")
 	}
@@ -264,6 +335,9 @@ func (s *Store) BeginInitialMembershipPayment(ctx context.Context, in gen.Billin
 	}
 	status, token, err := claimForRow(ctx, in)
 	if err != nil {
+		return InitialMembershipNonexecutionProof{}, false, err
+	}
+	if _, err := s.recordProgressIfAbsentWithClaim(ctx, in.ID, status, token, "submitted_at", now.UTC().Format(time.RFC3339Nano)); err != nil {
 		return InitialMembershipNonexecutionProof{}, false, err
 	}
 	first, err := s.recordProgressIfAbsentWithClaim(ctx, in.ID, status, token, "initial_submitted", true)

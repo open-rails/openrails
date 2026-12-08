@@ -37,6 +37,9 @@ const (
 	// AfterStore fires after the event store took a usage sync's events,
 	// before the sync commits.
 	AfterStore Point = "after-store"
+	// BeforePending fires after a card charge returned an unfinished intent and
+	// before the payable's pending status is written.
+	BeforePending Point = "before-pending"
 )
 
 // Site is one hit: the point, the operation and its subscription.

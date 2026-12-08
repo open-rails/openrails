@@ -2048,7 +2048,20 @@ UPDATE billing.checkout_sessions
 SET payment_status = $1::text, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
   AND status = 'open' AND collection_id = $5::uuid
+  AND payment_status IN ('requires_action', 'processing')
   AND $1::text IN ('requires_action', 'processing')
+  AND EXISTS (
+      SELECT 1 FROM billing.payment_collections c
+      WHERE c.merchant_id = billing.checkout_sessions.merchant_id
+        AND c.id = billing.checkout_sessions.collection_id
+        AND c.status IN ('requires_action', 'processing')
+        AND (c.action_id IS NULL OR EXISTS (
+            SELECT 1 FROM billing.actions a
+            WHERE a.merchant_id = c.merchant_id
+              AND a.id = c.action_id
+              AND a.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+        ))
+  )
 `
 
 type SetCheckoutPaymentPendingParams struct {

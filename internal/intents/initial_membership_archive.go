@@ -66,7 +66,8 @@ func ValidateInitialMembershipTerminal(in gen.BillingAction) error {
 		}
 		expectedStripeFailure, _ := refusal.Outcome().Evidence["failure_code"].(string)
 		declined := refusal.data.Kind == "provider_declined" || refusal.data.Kind == "stripe_canceled"
-		if evidence.StripePaymentIntentID != refusal.data.StripePaymentIntentID || evidence.StripeFailureCode != expectedStripeFailure || scheduled || paid || evidence.RequestRefused || evidence.Declined != declined || evidence.NotExecuted == declined || evidence.Submitted != (declined || refusal.data.Kind == "not_dispatched") || evidence.ResponseCode != refusal.data.ResponseCode || evidence.LocalizationID != refusal.data.LocalizationID || evidence.SubscriptionID != uuid.Nil || evidence.ProviderSubscriptionID != "" || evidence.TransactionID != "" {
+		submittedExpected := declined || refusal.data.Kind == "not_dispatched" || refusal.data.Kind == "stripe_unconfirmed"
+		if evidence.StripePaymentIntentID != refusal.data.StripePaymentIntentID || evidence.StripeFailureCode != expectedStripeFailure || scheduled || paid || evidence.RequestRefused || evidence.Declined != declined || evidence.NotExecuted == declined || evidence.Submitted != submittedExpected || evidence.ResponseCode != refusal.data.ResponseCode || evidence.LocalizationID != refusal.data.LocalizationID || evidence.SubscriptionID != uuid.Nil || evidence.ProviderSubscriptionID != "" || evidence.TransactionID != "" {
 			return errors.New("initial refusal contradicts provider custody or its submission fence")
 		}
 	default:

@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 )
@@ -99,7 +100,7 @@ func DuplicateRefusedAt(in gen.BillingAction) (time.Time, bool) {
 // key after its retention and observation checks.
 func (s *Store) ArmLostSubmissionResend(ctx context.Context, in gen.BillingAction, attempt int) error {
 	if in.Rail != "stripe" {
-		return errors.New("only Stripe renewals support idempotent resubmission")
+		return errors.New("only Stripe engine payments support idempotent resubmission")
 	}
 	if attempt < 1 || attempt > MaxLostSubmissionResends {
 		return errors.New("resend attempt is outside the cap")
@@ -141,6 +142,47 @@ func (s *Store) BeginLostSubmissionResend(ctx context.Context, in gen.BillingAct
 		return CollectionNonexecutionProof{}, false, err
 	}
 	return CollectionNonexecutionProof{binding: binding, submittedAt: EvidenceString(in, "submitted_at"), claim: token}, true, nil
+}
+
+// BeginLostSaleResend is the claim-fenced resend fence for an armed Stripe card
+// sale resend. Only its writer may send; a crash after it counts toward the cap.
+func (s *Store) BeginLostSaleResend(ctx context.Context, in gen.BillingAction, attempt int, now time.Time) (bool, error) {
+	if in.Rail != "stripe" || in.IntentType != payments.TypeCardSale {
+		return false, errors.New("only Stripe card sales resend lost submissions")
+	}
+	if attempt < 1 || attempt > MaxLostSubmissionResends || evidenceInt(in, resendArmedKey) != attempt {
+		return false, errors.New("resend is not armed")
+	}
+	status, token, err := claimForRow(ctx, in)
+	if err != nil {
+		return false, err
+	}
+	return s.recordProgressIfAbsentWithClaim(ctx, in.ID, status, token, resentKey(attempt), now.UTC().Format(time.RFC3339Nano))
+}
+
+// BeginLostInitialMembershipResend is the claim-fenced resend fence for an armed
+// Stripe initial membership or engine upgrade resend. The proof it mints carries
+// this claim's token so a stale fence holder cannot close a newer resend.
+func (s *Store) BeginLostInitialMembershipResend(ctx context.Context, in gen.BillingAction, attempt int, now time.Time) (InitialMembershipNonexecutionProof, bool, error) {
+	if in.Rail != "stripe" || in.IntentType != subscriptions.TypeInitialMembership {
+		return InitialMembershipNonexecutionProof{}, false, errors.New("only Stripe initial memberships resend lost submissions")
+	}
+	if attempt < 1 || attempt > MaxLostSubmissionResends || evidenceInt(in, resendArmedKey) != attempt {
+		return InitialMembershipNonexecutionProof{}, false, errors.New("resend is not armed")
+	}
+	binding, err := collectionBinding(in)
+	if err != nil {
+		return InitialMembershipNonexecutionProof{}, false, err
+	}
+	status, token, err := claimForRow(ctx, in)
+	if err != nil {
+		return InitialMembershipNonexecutionProof{}, false, err
+	}
+	first, err := s.recordProgressIfAbsentWithClaim(ctx, in.ID, status, token, resentKey(attempt), now.UTC().Format(time.RFC3339Nano))
+	if err != nil || !first {
+		return InitialMembershipNonexecutionProof{}, false, err
+	}
+	return InitialMembershipNonexecutionProof{binding: binding, claim: token}, true, nil
 }
 
 // ReadNMIOrderAttempts reads this attempt's transactions under the

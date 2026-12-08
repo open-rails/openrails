@@ -335,13 +335,28 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 
 -- name: SetInvoicePending :execrows
 -- The live collection awaits the customer (the invoice stays open) or the
--- provider (the payment is processing).
+-- provider (the payment is processing). Requires the invoice to still be in a
+-- pending payment state and the named collection (and any backing action) to
+-- still be live, so a stale inline writer never overwrites a concurrent decline.
 UPDATE billing.invoices
 SET payment_status = sqlc.arg(payment_status)::text,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND collection_id = sqlc.arg(operation_id)::uuid AND status = 'open'
-  AND sqlc.arg(payment_status)::text IN ('requires_action', 'processing');
+  AND payment_status IN ('requires_action', 'processing')
+  AND sqlc.arg(payment_status)::text IN ('requires_action', 'processing')
+  AND EXISTS (
+      SELECT 1 FROM billing.payment_collections c
+      WHERE c.merchant_id = billing.invoices.merchant_id
+        AND c.id = billing.invoices.collection_id
+        AND c.status IN ('requires_action', 'processing')
+        AND (c.action_id IS NULL OR EXISTS (
+            SELECT 1 FROM billing.actions a
+            WHERE a.merchant_id = c.merchant_id
+              AND a.id = c.action_id
+              AND a.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+        ))
+  );
 
 -- name: SetInvoiceDeclined :execrows
 UPDATE billing.invoices

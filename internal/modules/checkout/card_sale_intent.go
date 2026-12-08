@@ -375,10 +375,10 @@ func (h *CardSaleIntentHandler) proxyOutcome(ctx context.Context, in gen.Billing
 	return h.complete(ctx, in, nil, intents.TerminalWithEvidence(reason, evidence))
 }
 
-// fenceSale re-checks the accepted instrument and takes the write-once
-// submission fence. Only the fence winner may send money.
-func (h *CardSaleIntentHandler) fenceSale(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload) (intents.Outcome, bool) {
-	err := h.database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+// recheckSaleInstrument verifies the accepted payment method and mandates still
+// match before a first submission or armed Stripe resend.
+func (h *CardSaleIntentHandler) recheckSaleInstrument(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload) error {
+	return h.database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// A new card is saved by the sale itself: no method exists yet.
 		if p.NewCard {
 			return nil
@@ -399,19 +399,22 @@ func (h *CardSaleIntentHandler) fenceSale(ctx context.Context, in gen.BillingAct
 		}
 		return payments.RecheckMandate(ctx, q, in.MerchantID, p.Instrument.Mandate)
 	})
-	if err != nil {
+}
+
+// fenceSale re-checks the accepted instrument and takes the write-once
+// submission fence. Only the fence winner may send money.
+func (h *CardSaleIntentHandler) fenceSale(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload) (intents.Outcome, bool) {
+	if err := h.recheckSaleInstrument(ctx, in, p); err != nil {
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence("instrument changed before submission", map[string]any{"not_executed": true})), false
 	}
-	// An NMI sale's submission time starts its receipt observation delay. It
-	// is written before the fence, so a fenced sale always carries it.
+	// The submission time starts receipt observation and Stripe idempotency
+	// retention tracking. Written before the fence, so a fenced sale carries it.
 	store := intents.NewStore(h.database())
 	if err := store.RequireClaim(ctx, in.ID); err != nil {
 		return intents.Ambiguous(err.Error()), false
 	}
-	if in.Rail != string(models.RailStripe) {
-		if _, err := store.RecordProgressIfAbsent(ctx, in.ID, "submitted_at", h.Collector.now().Format(time.RFC3339Nano)); err != nil {
-			return intents.Ambiguous("cannot retain sale submission time: " + err.Error()), false
-		}
+	if _, err := store.RecordProgressIfAbsent(ctx, in.ID, "submitted_at", h.Collector.now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return intents.Ambiguous("cannot retain sale submission time: " + err.Error()), false
 	}
 	submitted, err := store.RecordProgressIfAbsent(ctx, in.ID, "sale_submitted", true)
 	if err != nil {
@@ -608,7 +611,7 @@ func (h *CardSaleIntentHandler) Resolve(ctx context.Context, in gen.BillingActio
 	}
 	if in.Rail == string(models.RailStripe) {
 		if resolution.NotExecuted {
-			return intents.Outcome{}, intents.RejectResolution("post-submission sale nonexecution is not provable from search absence")
+			return h.resolveStripeSaleNotExecuted(ctx, in)
 		}
 		return h.resolveStripeSale(ctx, in, resolution.ProviderReference)
 	}
@@ -747,6 +750,10 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 		if outcome.Evidence["released_unconfirmed"] == true {
 			action := fmt.Sprintf("Sale for customer %s, %s %s was released without proof of nonexecution. Check order %s at NMI. If the sale appears at NMI later, refund it in the NMI dashboard. OpenRails books neither that sale nor its refund. A terminal intent cannot accept --receipt; release does not schedule further verification.", p.UserID, kind, id, payments.NMISaleOrderReference(in.ID, p.E2ERunID))
 			facts := map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, kind + "_id": id, "order_reference": payments.NMISaleOrderReference(in.ID, p.E2ERunID), "submitted_at": evidence["submitted_at"], "reason": evidence["release_reason"]}
+			if in.Rail == string(models.RailStripe) {
+				action = fmt.Sprintf("Stripe sale for customer %s, %s %s (operation %s) was released after Stripe's idempotency window elapsed with no PaymentIntent found. If a PaymentIntent for this operation appears at Stripe later, refund it in the Stripe dashboard. OpenRails books neither that sale nor its refund.", p.UserID, kind, id, in.ID)
+				facts = map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, kind + "_id": id, "submitted_at": evidence["submitted_at"], "reason": evidence["release_reason"]}
+			}
 			raw, err := json.Marshal(facts)
 			if err != nil {
 				return err
@@ -841,7 +848,7 @@ func nmiSaleDeclineEvidence(order rails.OrderAttempts) map[string]any {
 func saleResultEvidence(evidence map[string]any) map[string]any {
 	out := make(map[string]any, len(evidence))
 	for key, value := range evidence {
-		if key != "qualified_receipt" && key != "qualified_enrollment" && key != "qualified_initial_refusal" && key != "account_requalifications" {
+		if key != "qualified_receipt" && key != "qualified_enrollment" && key != "qualified_initial_refusal" && key != "account_requalifications" && key != "resend_armed" {
 			out[key] = value
 		}
 	}
