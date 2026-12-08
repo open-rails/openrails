@@ -125,6 +125,49 @@ func (q *Queries) GetSubscriptionLastLine(ctx context.Context, arg GetSubscripti
 	return i, err
 }
 
+const hasNoLiveProviderSchedule = `-- name: HasNoLiveProviderSchedule :one
+SELECT (
+    EXISTS (
+        SELECT 1
+        FROM billing.actions a
+        WHERE a.merchant_id = $1::uuid
+          AND a.subscription_id = $2::uuid
+          AND a.intent_type = 'reconcile_apply'
+          AND a.status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
+          AND a.payload ->> 'kind' = 'apply_decision'
+          AND a.payload -> 'decision' ->> 'Kind' = 'cancel'
+          AND a.payload -> 'decision' ->> 'RemoteGone' = 'true'
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM billing.incident_items ii
+        WHERE ii.merchant_id = $1::uuid
+          AND ii.type = 'subscription.terms'
+          AND ii.key = 'subscription:' || $2::uuid::text
+          AND ii.cleared_at IS NULL
+          AND ii.body ->> 'reason' = $3::text
+    )
+)::boolean AS no_live_schedule
+`
+
+type HasNoLiveProviderScheduleParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	PausedReason   string
+}
+
+// Reports whether a subscription without accepted terms has already been
+// confirmed by its provider to hold no live recurring billing schedule: either
+// a held provider-confirmed end (pending reconcile_apply cancel with
+// RemoteGone=true) or an open unproven subscription.terms finding stating the
+// schedule is paused.
+func (q *Queries) HasNoLiveProviderSchedule(ctx context.Context, arg HasNoLiveProviderScheduleParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasNoLiveProviderSchedule, arg.MerchantID, arg.SubscriptionID, arg.PausedReason)
+	var no_live_schedule bool
+	err := row.Scan(&no_live_schedule)
+	return no_live_schedule, err
+}
+
 const listOpenIncidentSubjects = `-- name: ListOpenIncidentSubjects :many
 SELECT substr(subject, length($1::text) + 1)::text AS subject FROM billing.incidents
 WHERE merchant_id = $2::uuid AND type = $3::text AND state = 'open'

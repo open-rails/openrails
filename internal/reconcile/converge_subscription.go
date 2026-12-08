@@ -218,6 +218,11 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 	// mid-cycle upgrade invoices outside the decider's boundary window). The
 	// lookback cap in backfillSubscriptionPayments bounds age.
 	d.Backfill = snapshotChargesFor(sub, snap)
+	if (d.Kind == TransitionCancel && d.RemoteGone) || snapshotSchedulePaused(sub, snap) {
+		for i := range d.Backfill {
+			d.Backfill[i].HistoryOnly = true
+		}
+	}
 	out.Decision = d
 
 	mirror := func() error {
@@ -251,6 +256,11 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 			}
 			d = Decide(state, EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
 			d.Backfill = snapshotChargesFor(sub, snap)
+			if (d.Kind == TransitionCancel && d.RemoteGone) || snapshotSchedulePaused(sub, snap) {
+				for i := range d.Backfill {
+					d.Backfill[i].HistoryOnly = true
+				}
+			}
 			out.Decision = d
 			if applied, err = ApplyDecision(ctx, database, lc, sub, d, now); err != nil {
 				return out, err
@@ -321,6 +331,20 @@ func snapshotScheduleActive(sub *models.Subscription, snap *RemoteSnapshot) *boo
 		}
 	}
 	return nil
+}
+
+// snapshotSchedulePaused reports whether snap's record for sub states that the
+// provider holds its recurring schedule paused.
+func snapshotSchedulePaused(sub *models.Subscription, snap *RemoteSnapshot) bool {
+	if sub == nil || snap == nil || sub.RailSubscriptionID == "" {
+		return false
+	}
+	for i := range snap.Subscriptions {
+		if rails.SameSubscription(string(sub.Rail), snap.Subscriptions[i].RailSubscriptionID, sub.RailSubscriptionID) {
+			return snap.Subscriptions[i].Paused
+		}
+	}
+	return false
 }
 
 // applyDecisionSideEffects lands a decision's evidence-derived side data:
