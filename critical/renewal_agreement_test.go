@@ -174,6 +174,57 @@ func TestRenewalAgreements(t *testing.T) {
 		require.Equal(t, "collected", cycles.Items[0].Outcome)
 		require.Equal(t, decUSD(60_000_000), cycles.Items[0].Amount)
 	})
+
+	t.Run("OR-J14-S205/an-hourly-renewal-a-late-pass-misses-renews-within-its-grace-and-catches-up", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t, 1)
+		due := *sub.CurrentPeriodEndsAt
+		fleet := quietFleet(t, a.world)
+		periodStartsAt := func(at time.Time) {
+			t.Helper()
+			eventually(t, func() bool {
+				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+				return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(at)
+			}, 20*time.Second, 20*time.Millisecond, "the period starting %s is collected", at)
+		}
+		// The first pass after the due comes past the hour, inside the 2h grace
+		// that kept the member's access through it: that period is collected,
+		// then the one already due, without waiting for another pass.
+		a.clock.advanceTo(due.Add(time.Hour + 5*time.Minute))
+		require.False(t, runPass(t, fleet))
+		periodStartsAt(due.Add(time.Hour))
+		require.EqualValues(t, 1000, lastCharge(t, p, 3), "one charge for each due period")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, ""))
+
+		// Caught up, a later single missed pass is late once again, not stalled.
+		a.clock.advanceTo(due.Add(3*time.Hour + 5*time.Minute))
+		require.False(t, runPass(t, fleet))
+		periodStartsAt(due.Add(3 * time.Hour))
+		require.EqualValues(t, 1000, lastCharge(t, p, 5))
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, ""))
+		cycles, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, cycles.Items, 4, "each due period once")
+
+		// Past its grace a period is old debt: nothing is charged.
+		next := due.Add(4 * time.Hour)
+		a.clock.advanceTo(next.Add(2*time.Hour + time.Minute))
+		require.False(t, runPass(t, fleet))
+		stalled := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, "")
+		require.Len(t, stalled, 1)
+		require.Contains(t, incidentItems(t, a.alpha, stalled[0].ID), sub.ID.UUID().String())
+		require.Len(t, p.effects(t), 5)
+		// Each later pass refuses it again into the same incident and item.
+		a.clock.advanceTo(next.Add(3*time.Hour + time.Minute))
+		require.False(t, runPass(t, fleet))
+		again := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, "")
+		require.Len(t, again, 1)
+		require.Equal(t, stalled[0].ID, again[0].ID)
+		require.Equal(t, []string{sub.ID.UUID().String()}, incidentItems(t, a.alpha, again[0].ID))
+		require.Len(t, p.effects(t), 5)
+		after, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		sameInstant(t, next, *after.CurrentPeriodEndsAt)
+	})
 }
 
 // boughtSeats is alice buying seats of a $10-a-seat daily team price in a

@@ -304,9 +304,6 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 	if h.now().Before(p.AcceptedAt) {
 		return method, intents.CollectionNonexecutionProof{}, false, errors.New("engine admission time has not arrived")
 	}
-	if intents.EvidenceString(in, "submitted_at") == "" && !h.now().Before(p.Renewal.PeriodEnd) {
-		return method, intents.CollectionNonexecutionProof{}, false, errors.Join(errEngineObligationChanged, errors.New("the entire accepted renewal period elapsed before submission"))
-	}
 	var proof intents.CollectionNonexecutionProof
 	var first bool
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -330,6 +327,13 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 		}
 		if sub.CollectionPolicy != models.CollectionPolicyEngine || string(sub.Rail) != in.Rail || sub.RailSubscriptionID != "" || sub.CustomerID != p.Renewal.CustomerID || sub.PspID != p.Renewal.PSPID || charged == nil || *charged != p.PaymentMethodID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) || sub.PriceID != p.Renewal.FromPriceID || sub.ProductID != p.Renewal.FromProductID || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) || sub.CancelAtPeriodEnd || sub.CanceledAt != nil || sub.DeletionScheduledAt != nil || failures != p.FailureCount {
 			return errEngineObligationChanged
+		}
+		admissionEnd, err := subscriptions.EngineRenewalAdmissionEnd(sub.Status, p.Renewal.PeriodStart, p.Renewal.PeriodEnd)
+		if err != nil {
+			return err
+		}
+		if intents.EvidenceString(in, "submitted_at") == "" && !h.now().Before(admissionEnd) {
+			return errors.Join(errEngineObligationChanged, errors.New("the accepted renewal period elapsed before submission"))
 		}
 		if len(p.Renewal.Items) > 0 {
 			liveItems, err := q.ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
@@ -717,7 +721,20 @@ func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *
 			}
 			return intents.RefundChargeAfterCancel(ctx, d, payment, h.Clock)
 		}
-		return h.lifecycle(d).RenewMembership(ctx, params)
+		if err := h.lifecycle(d).RenewMembership(ctx, params); err != nil {
+			return err
+		}
+		// A late renewal's next period may be due already: collect it now.
+		// In a savepoint and only logged: the catch-up never holds up the
+		// receipt, and the hourly pass collects the period otherwise.
+		if !p.Renewal.PeriodEnd.After(h.now()) {
+			if err := d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return controls.QueueDue(ctx, d.NewWithPgxTx(tx).Gen(ctx), in.MerchantID)
+			}); err != nil {
+				h.Log.WarnContext(ctx, "renewal: could not queue the catch-up of the next due period", logx.Err(err), "subscription_id", p.Renewal.SubscriptionID)
+			}
+		}
+		return nil
 	}
 }
 

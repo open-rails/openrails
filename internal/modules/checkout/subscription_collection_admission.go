@@ -188,6 +188,9 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 					return err
 				}
 				settledZero = true
+				if !terms.PeriodEnd.After(admittedAt) {
+					return controls.QueueDue(ctx, q, mid.UUID())
+				}
 				return nil
 			}
 			if customer != uuid.Nil {
@@ -287,7 +290,7 @@ func (s *Collector) OpenDueRenewalInvoice(ctx context.Context, subscriptionID uu
 			if err != nil {
 				return err
 			}
-			if terms, err = subscriptions.SelectEngineRenewalPeriod(terms, at); err != nil {
+			if terms, err = subscriptions.SelectEngineRenewalPeriod(terms, sub.Status, at); err != nil {
 				return err
 			}
 			// The card cannot be charged: the customer pays it by its case's end.
@@ -425,7 +428,7 @@ func (s *Collector) quoteCollection(ctx context.Context, d *db.DB, sub *models.S
 	if err != nil {
 		return quote, err
 	}
-	terms, err = subscriptions.SelectEngineRenewalPeriod(terms, admittedAt)
+	terms, err = subscriptions.SelectEngineRenewalPeriod(terms, sub.Status, admittedAt)
 	if err != nil {
 		return quote, err
 	}
