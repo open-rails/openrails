@@ -311,8 +311,8 @@ type Runtime struct {
 	// without a captcha (safe no-op).
 	CardAbuseGuard *abuse.CardAbuseGuard
 	// AbuseState is the process's one store of rate-limit windows, admin
-	// lockouts, captcha challenges and spent DPoP proofs: in Redis, else in
-	// memory.
+	// lockouts, captcha challenges, card-testing declines and provider pacing
+	// slots: in Redis, else in memory.
 	AbuseState *abusestate.Store
 	// Admission keeps usage holds and rate limits' counts: in Redis, else in
 	// memory.

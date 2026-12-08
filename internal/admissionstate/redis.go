@@ -61,8 +61,20 @@ local function count(key, kind, w, b, cap, p, at, units, now)
   local start = math.floor((at / 1000 - p) / b) * b + p
   local keep = (start + b + w) * 1000 - now
   if keep > 0 then
-    local fresh = redis.call('HEXISTS', key, int(start)) == 0
-    redis.call('HINCRBY', key, int(start), int(units))
+    local field = int(start)
+    if units <= 0 then
+      local cur = tonumber(redis.call('HGET', key, field))
+      if not cur then return end
+      local next = cur + units
+      if next <= 0 then
+        redis.call('HDEL', key, field)
+      else
+        redis.call('HSET', key, field, int(next))
+      end
+      return
+    end
+    local fresh = redis.call('HEXISTS', key, field) == 0
+    redis.call('HINCRBY', key, field, int(units))
     if fresh then
       -- A new bucket: drop the ones past every window.
       local from = math.floor((now / 1000 - w - p) / b) * b + p
@@ -75,17 +87,37 @@ local function count(key, kind, w, b, cap, p, at, units, now)
 end
 `
 
-// replaceScript replaces one stream's holds on one customer. KEYS: the
-// holds. ARGV: stream, now (ms), lease (ms), idle (ms), holds, then each
-// hold's allowance, unit and amount.
+// replaceScript replaces one stream's holds on one customer and prunes any
+// expired streams from the customer's holds hash. KEYS: the holds. ARGV:
+// stream, now (ms), lease (ms), idle (ms), holds, then each hold's allowance,
+// unit and amount.
 var replaceScript = redis.NewScript(luaCommon + `
 local key, stream = KEYS[1], ARGV[1]
 local now, lease, idle, n = tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5])
-local suffix = '|' .. stream
-for _, k in ipairs(redis.call('HKEYS', key)) do
-  if string.sub(k, 1, 2) == 'h|' and string.sub(k, -#suffix) == suffix then redis.call('HDEL', key, k) end
+local f = redis.call('HGETALL', key)
+local exp = {}
+for i = 1, #f, 2 do
+  local k = f[i]
+  if string.sub(k, 1, 2) == 'x|' then
+    exp[string.sub(k, 3)] = tonumber(f[i + 1]) or 0
+  end
 end
-redis.call('HDEL', key, 'x|' .. stream)
+local del = {}
+for i = 1, #f, 2 do
+  local k = f[i]
+  if string.sub(k, 1, 2) == 'x|' then
+    local s = string.sub(k, 3)
+    if s == stream or (exp[s] or 0) <= now then del[#del + 1] = k end
+  elseif string.sub(k, 1, 2) == 'h|' then
+    local s = string.match(k, '|([^|]*)$')
+    if s == stream or (exp[s] or 0) <= now then del[#del + 1] = k end
+  end
+end
+for i = 1, #del, 500 do
+  local last = math.min(i + 499, #del)
+  redis.call('HDEL', key, unpack(del, i, last))
+end
+local suffix = '|' .. stream
 for i = 1, n do
   local a = 5 + (i - 1) * 3
   redis.call('HSET', key, 'h|' .. ARGV[a + 1] .. '|' .. ARGV[a + 2] .. suffix, ARGV[a + 3])
@@ -175,33 +207,38 @@ end
 return 1`)
 
 // readScript is Read. KEYS: the holds, then the throttles. ARGV: except,
-// now (ms), then each throttle's kind, window (s), bucket (s), capacity and
-// phase (s). A fixed window counts only its current bucket.
+// now (ms), skipHolds ('1' skips HGETALL KEYS[1]), then each throttle's kind,
+// window (s), bucket (s), capacity and phase (s). A fixed window counts only
+// its current bucket.
 var readScript = redis.NewScript(luaCommon + `
-local except, now = ARGV[1], tonumber(ARGV[2])
+local except, now, skipHolds = ARGV[1], tonumber(ARGV[2]), ARGV[3] == '1'
 local out = {}
-local f = redis.call('HGETALL', KEYS[1])
-local h = {}
-for i = 1, #f, 2 do h[f[i]] = f[i + 1] end
-local held = {}
-for k, v in pairs(h) do
-  if string.sub(k, 1, 2) == 'h|' then
-    local stream = string.match(k, '|([^|]*)$')
-    if stream ~= except and tonumber(h['x|' .. stream] or '0') > now then
-      local hk = string.sub(k, 3, #k - #stream - 1)
-      held[hk] = (held[hk] or 0) + tonumber(v)
+if skipHolds then
+  table.insert(out, 0)
+else
+  local f = redis.call('HGETALL', KEYS[1])
+  local h = {}
+  for i = 1, #f, 2 do h[f[i]] = f[i + 1] end
+  local held = {}
+  for k, v in pairs(h) do
+    if string.sub(k, 1, 2) == 'h|' then
+      local stream = string.match(k, '|([^|]*)$')
+      if stream ~= except and tonumber(h['x|' .. stream] or '0') > now then
+        local hk = string.sub(k, 3, #k - #stream - 1)
+        held[hk] = (held[hk] or 0) + tonumber(v)
+      end
     end
   end
-end
-local n = 0
-for _ in pairs(held) do n = n + 1 end
-table.insert(out, n)
-for hk, v in pairs(held) do
-  table.insert(out, hk)
-  table.insert(out, v)
+  local n = 0
+  for _ in pairs(held) do n = n + 1 end
+  table.insert(out, n)
+  for hk, v in pairs(held) do
+    table.insert(out, hk)
+    table.insert(out, v)
+  end
 end
 for i = 2, #KEYS do
-  local a = 2 + (i - 2) * 5
+  local a = 3 + (i - 2) * 5
   local used, oldest = level(KEYS[i], ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4]), tonumber(ARGV[a + 5]), now)
   table.insert(out, used)
   table.insert(out, oldest)
@@ -238,13 +275,24 @@ type call struct {
 	args []any
 }
 
-func (s *Store) redisCount(ctx context.Context, merchant, customer uuid.UUID, now time.Time, counts []Count) error {
-	c := call{args: []any{now.UnixMilli()}}
-	for _, n := range counts {
-		c.keys = append(c.keys, throttleKey(merchant, customer, n.Throttle))
-		c.args = append(c.args, n.kind(), n.WindowSeconds, n.BucketSeconds(), clamp(n.Capacity), n.PhaseSeconds, n.At.UnixMilli(), clamp(n.Units))
+func (s *Store) redisCountBatch(ctx context.Context, now time.Time, reqs []CountRequest) error {
+	calls := make([]call, 0, len(reqs))
+	nowMS := now.UnixMilli()
+	for _, req := range reqs {
+		if len(req.Counts) == 0 {
+			continue
+		}
+		c := call{args: []any{nowMS}}
+		for _, n := range req.Counts {
+			c.keys = append(c.keys, throttleKey(req.Merchant, req.Customer, n.Throttle))
+			c.args = append(c.args, n.kind(), n.WindowSeconds, n.BucketSeconds(), clamp(n.Capacity), n.PhaseSeconds, n.At.UnixMilli(), clamp(n.Units))
+		}
+		calls = append(calls, c)
 	}
-	_, err := s.eval(ctx, countScript, []call{c})
+	if len(calls) == 0 {
+		return nil
+	}
+	_, err := s.eval(ctx, countScript, calls)
 	return err
 }
 
@@ -316,7 +364,11 @@ func (s *Store) redisRelease(ctx context.Context, merchant, customer uuid.UUID, 
 func (s *Store) redisRead(ctx context.Context, now time.Time, reqs []ReadRequest) ([]Read, error) {
 	calls := make([]call, len(reqs))
 	for i, r := range reqs {
-		c := call{keys: []string{holdsKey(r.Merchant, r.Customer)}, args: []any{exceptOf(r.Except), now.UnixMilli()}}
+		skip := "0"
+		if r.SkipHolds {
+			skip = "1"
+		}
+		c := call{keys: []string{holdsKey(r.Merchant, r.Customer)}, args: []any{exceptOf(r.Except), now.UnixMilli(), skip}}
 		for j, t := range r.Throttles {
 			c.keys = append(c.keys, throttleKey(r.Merchant, r.Customer, t))
 			c.args = append(c.args, t.kind(), t.WindowSeconds, t.BucketSeconds(), clamp(r.Capacities[j]), t.PhaseSeconds)

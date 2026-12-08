@@ -10,9 +10,14 @@ package abusestate
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +25,15 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/redis/go-redis/v9"
 )
+
+// keyPrefix namespaces every key abusestate writes in Redis so OpenRails never
+// collides with a host application sharing the same Redis database.
+const keyPrefix = "openrails:"
+
+func redisKey(key string) string { return keyPrefix + key }
+
+// addressKeyTTL is the life of the fleet's rotating address HMAC key.
+const addressKeyTTL = 7 * 24 * time.Hour
 
 // tableLimit bounds each memory table; a full table drops the entry closest
 // to expiry.
@@ -35,6 +49,10 @@ type Store struct {
 	now func() time.Time
 
 	counts, holds, marks, values, slots *table
+
+	addrMu   sync.Mutex
+	addrMAC  []byte
+	addrRead time.Time
 
 	mu       sync.Mutex
 	observed bool
@@ -57,16 +75,52 @@ func New(logger *slog.Logger, rdb redis.UniversalClient) *Store {
 // SetClock replaces the clock (tests).
 func (s *Store) SetClock(now func() time.Time) { s.now = now }
 
+// Now returns the store's current instant.
+func (s *Store) Now() time.Time { return s.now() }
+
+// decrCount decrements KEYS[1] by ARGV[1], deleting it rather than going
+// negative and never creating a missing key.
+var decrCount = redis.NewScript(`
+local cur = tonumber(redis.call('GET', KEYS[1]))
+if not cur or cur <= 0 then return 0 end
+local next = cur - tonumber(ARGV[1])
+if next <= 0 then
+  redis.call('DEL', KEYS[1])
+  return 0
+end
+return redis.call('DECRBY', KEYS[1], ARGV[1])`)
+
 // Count adds n to key's current window, a clock-aligned span of window, and
 // returns the window's count and the time until it ends.
 func (s *Store) Count(ctx context.Context, key string, n int64, window time.Duration) (int64, time.Duration) {
+	return s.CountAt(ctx, key, n, window, s.now())
+}
+
+// CountAt adds n to key's window containing at, a clock-aligned span of
+// window, and returns the window's count and the time until it ends. A
+// negative n never drops a window below 0 or resurrects an expired window.
+func (s *Store) CountAt(ctx context.Context, key string, n int64, window time.Duration, at time.Time) (int64, time.Duration) {
 	now := s.now()
-	k, end := windowKey(key, window, now)
+	k, end := windowKey(key, window, at)
 	ttl := end.Sub(now)
+	if ttl <= 0 {
+		return 0, 0
+	}
+	if n < 0 {
+		if s.redis() {
+			val, err := decrCount.Run(ctx, s.rdb, []string{redisKey(k)}, -n).Int64()
+			if err == nil {
+				return val, ttl
+			}
+			s.fail(ctx, err)
+		}
+		return s.counts.sub(k, -n, now), ttl
+	}
 	if s.redis() {
+		rk := redisKey(k)
 		pipe := s.rdb.TxPipeline()
-		pipe.SetNX(ctx, k, 0, ttl)
-		incr := pipe.IncrBy(ctx, k, n)
+		pipe.SetNX(ctx, rk, 0, ttl)
+		incr := pipe.IncrBy(ctx, rk, n)
 		_, err := pipe.Exec(ctx)
 		if err == nil {
 			return incr.Val(), ttl
@@ -90,7 +144,7 @@ func (s *Store) ResetCounts(ctx context.Context, window time.Duration, keys ...s
 func (s *Store) Hold(ctx context.Context, key string, ttl time.Duration) {
 	now := s.now()
 	if s.redis() {
-		err := s.rdb.Set(ctx, key, 1, ttl).Err()
+		err := s.rdb.Set(ctx, redisKey(key), 1, ttl).Err()
 		if err == nil {
 			return
 		}
@@ -99,10 +153,27 @@ func (s *Store) Hold(ctx context.Context, key string, ttl time.Duration) {
 	s.holds.set(key, now.Add(ttl), now)
 }
 
+// ClaimOnce claims key for ttl if it is not already claimed, returning true
+// for the first caller and false for subsequent callers until ttl elapses.
+func (s *Store) ClaimOnce(ctx context.Context, key string, ttl time.Duration) bool {
+	if ttl <= 0 {
+		return false
+	}
+	now := s.now()
+	if s.redis() {
+		ok, err := s.rdb.SetNX(ctx, redisKey(key), 1, ttl).Result()
+		if err == nil {
+			return ok
+		}
+		s.fail(ctx, err)
+	}
+	return s.holds.claimOnce(key, now.Add(ttl), now)
+}
+
 // Held is how long key is still held; zero when it is not.
 func (s *Store) Held(ctx context.Context, key string) time.Duration {
 	if s.redis() {
-		d, err := s.rdb.PTTL(ctx, key).Result()
+		d, err := s.rdb.PTTL(ctx, redisKey(key)).Result()
 		if err == nil {
 			return max(d, 0)
 		}
@@ -135,7 +206,7 @@ func (s *Store) Claim(ctx context.Context, key string, now, next time.Time) (tim
 	}
 	keep := max(2*next.Sub(now), time.Second) // the record outlives its slot; the instant decides
 	if s.redis() {
-		held, err := claimSlot.Run(ctx, s.rdb, []string{key}, now.UnixMilli(), next.UnixMilli(), keep.Milliseconds()).Int64()
+		held, err := claimSlot.Run(ctx, s.rdb, []string{redisKey(key)}, now.UnixMilli(), next.UnixMilli(), keep.Milliseconds()).Int64()
 		if err == nil {
 			if held != 0 {
 				return time.UnixMilli(held).UTC(), false
@@ -154,7 +225,7 @@ func (s *Store) Claim(ctx context.Context, key string, now, next time.Time) (tim
 // caller's clock.
 func (s *Store) Opens(ctx context.Context, key string, now time.Time) (time.Time, bool) {
 	if s.redis() {
-		v, err := s.rdb.Get(ctx, key).Int64()
+		v, err := s.rdb.Get(ctx, redisKey(key)).Int64()
 		switch {
 		case err == nil && v > now.UnixMilli():
 			return time.UnixMilli(v).UTC(), true
@@ -197,7 +268,7 @@ func (s *Store) Reserve(ctx context.Context, key string, now time.Time, spacing,
 	from := now.UnixMilli()
 	step, within := max(spacing.Milliseconds(), 1), max(ahead.Milliseconds(), 0)
 	if s.redis() {
-		got, err := reserveSlot.Run(ctx, s.rdb, []string{key}, now.UnixMilli(), from, step, within).Int64Slice()
+		got, err := reserveSlot.Run(ctx, s.rdb, []string{redisKey(key)}, now.UnixMilli(), from, step, within).Int64Slice()
 		if err == nil && len(got) == 2 {
 			return time.UnixMilli(got[0]).UTC(), got[1] == 1
 		}
@@ -226,7 +297,7 @@ func (s *Store) Defer(ctx context.Context, key string, now, until time.Time) {
 	ms := ceilMilli(until)
 	keep := max(2*time.UnixMilli(ms).Sub(now), time.Second)
 	if s.redis() {
-		err := deferSlot.Run(ctx, s.rdb, []string{key}, ms, keep.Milliseconds()).Err()
+		err := deferSlot.Run(ctx, s.rdb, []string{redisKey(key)}, ms, keep.Milliseconds()).Err()
 		if err == nil {
 			return
 		}
@@ -244,19 +315,6 @@ func ceilMilli(t time.Time) int64 {
 	return ms
 }
 
-// Put keeps value under key for ttl, until Take spends it.
-func (s *Store) Put(ctx context.Context, key string, value []byte, ttl time.Duration) {
-	now := s.now()
-	if s.redis() {
-		err := s.rdb.Set(ctx, key, value, ttl).Err()
-		if err == nil {
-			return
-		}
-		s.fail(ctx, err)
-	}
-	s.values.put(key, value, now.Add(ttl), now)
-}
-
 // keepValue is Keep in Redis: store ARGV[1] for ARGV[2] ms if KEYS[1] is absent,
 // and always return the value held under KEYS[1] atomically.
 var keepValue = redis.NewScript(`
@@ -271,7 +329,7 @@ func (s *Store) Keep(ctx context.Context, key string, value []byte, ttl time.Dur
 	now := s.now()
 	if s.redis() {
 		px := max(ttl.Milliseconds(), 1)
-		kept, err := keepValue.Run(ctx, s.rdb, []string{key}, value, px).Text()
+		kept, err := keepValue.Run(ctx, s.rdb, []string{redisKey(key)}, value, px).Text()
 		if err == nil {
 			return []byte(kept)
 		}
@@ -280,45 +338,106 @@ func (s *Store) Keep(ctx context.Context, key string, value []byte, ttl time.Dur
 	return s.values.keep(key, value, now.Add(ttl), now)
 }
 
-// Take spends key's value: at most one caller gets it, before its ttl ends.
-func (s *Store) Take(ctx context.Context, key string) ([]byte, bool) {
-	if s.redis() {
-		v, err := s.rdb.GetDel(ctx, key).Bytes()
-		switch {
-		case err == nil:
-			return v, true
-		case errors.Is(err, redis.Nil):
-			return nil, false
-		default:
-			s.fail(ctx, err)
-		}
+// HashAddress returns a keyed HMAC-SHA256 tag of addr under a fleet-shared
+// rotating key kept in the store, so raw client IP addresses are never stored
+// in Redis keys. Empty addr returns "unknown".
+func (s *Store) HashAddress(ctx context.Context, addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return "unknown"
 	}
-	return s.values.take(key, s.now())
+	key := s.addressKey(ctx)
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(addr))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
 }
 
+func (s *Store) addressKey(ctx context.Context) []byte {
+	now := s.now()
+	s.addrMu.Lock()
+	key, read := s.addrMAC, s.addrRead
+	s.addrMu.Unlock()
+	if len(key) > 0 && !now.Before(read) && now.Sub(read) <= time.Minute {
+		return key
+	}
+	fresh := make([]byte, 32)
+	_, _ = rand.Read(fresh)
+	kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	key = s.Keep(kctx, "ratelimit_address_key", fresh, addressKeyTTL)
+	cancel()
+	s.addrMu.Lock()
+	s.addrMAC, s.addrRead = key, now
+	s.addrMu.Unlock()
+	return key
+}
+
+// markMember records ARGV[2] in sorted set KEYS[1] with expiry score ARGV[1] (ms),
+// prunes expired members at or before ARGV[3] (now ms), optionally trims to at
+// most ARGV[5] newest members, and extends PEXPIRE to at least ARGV[4] (ttl ms)
+// atomically so a ZSet is never left without a TTL.
+var markMember = redis.NewScript(`
+local expireAt = tonumber(ARGV[1])
+local member = ARGV[2]
+local now = tonumber(ARGV[3])
+local ttl = tonumber(ARGV[4])
+local cap = tonumber(ARGV[5])
+redis.call('ZADD', KEYS[1], expireAt, member)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+if cap > 0 then
+  local card = redis.call('ZCARD', KEYS[1])
+  if card > cap then
+    redis.call('ZREMRANGEBYRANK', KEYS[1], 0, card - cap - 1)
+  end
+end
+if ttl > 0 then
+  local pttl = redis.call('PTTL', KEYS[1])
+  if pttl < ttl then
+    redis.call('PEXPIRE', KEYS[1], ttl)
+  end
+end
+return 1`)
+
 // A Mark puts Member in Set until TTL passes; marking it again restarts it.
+// MaxMembers, when positive, caps the set at that many newest members (by
+// expiry score) after pruning expired ones.
 type Mark struct {
 	Set, Member string
 	TTL         time.Duration
+	MaxMembers  int64
 }
 
 // Mark records marks at now, the caller's clock.
 func (s *Store) Mark(ctx context.Context, now time.Time, marks ...Mark) {
+	if len(marks) == 0 {
+		return
+	}
 	if s.redis() {
-		pipe := s.rdb.Pipeline()
-		for _, m := range marks {
-			pipe.ZAdd(ctx, m.Set, redis.Z{Score: float64(now.Add(m.TTL).UnixMilli()), Member: m.Member})
-			pipe.ZRemRangeByScore(ctx, m.Set, "-inf", strconv.FormatInt(now.UnixMilli(), 10))
-			pipe.PExpire(ctx, m.Set, m.TTL)
+		nowMS := now.UnixMilli()
+		run := func() error {
+			pipe := s.rdb.Pipeline()
+			for _, m := range marks {
+				expireMS := now.Add(m.TTL).UnixMilli()
+				ttlMS := max(m.TTL.Milliseconds(), 1)
+				markMember.EvalSha(ctx, pipe, []string{redisKey(m.Set)}, expireMS, m.Member, nowMS, ttlMS, m.MaxMembers)
+			}
+			_, err := pipe.Exec(ctx)
+			return err
 		}
-		_, err := pipe.Exec(ctx)
+		err := run()
+		if err != nil && redis.HasErrorPrefix(err, "NOSCRIPT") {
+			if loadErr := markMember.Load(ctx, s.rdb).Err(); loadErr != nil {
+				err = loadErr
+			} else {
+				err = run()
+			}
+		}
 		if err == nil {
 			return
 		}
 		s.fail(ctx, err)
 	}
 	for _, m := range marks {
-		s.marks.mark(m.Set, m.Member, now.Add(m.TTL), now)
+		s.marks.mark(m.Set, m.Member, now.Add(m.TTL), now, m.MaxMembers)
 	}
 }
 
@@ -330,7 +449,7 @@ func (s *Store) Marked(ctx context.Context, now time.Time, sets ...string) []int
 		live := "(" + strconv.FormatInt(now.UnixMilli(), 10)
 		counts := make([]*redis.IntCmd, len(sets))
 		for i, set := range sets {
-			counts[i] = pipe.ZCount(ctx, set, live, "+inf")
+			counts[i] = pipe.ZCount(ctx, redisKey(set), live, "+inf")
 		}
 		if _, err := pipe.Exec(ctx); err == nil {
 			for i, c := range counts {
@@ -361,7 +480,7 @@ func (s *Store) release(ctx context.Context, t *table, keys []string) error {
 	// One DEL per key: a cluster refuses one that spans hash slots.
 	pipe := s.rdb.Pipeline()
 	for _, key := range keys {
-		pipe.Del(ctx, key)
+		pipe.Del(ctx, redisKey(key))
 	}
 	if _, err := pipe.Exec(ctx); err != nil {
 		s.fail(ctx, err)
@@ -415,6 +534,16 @@ func (s *Store) redis() bool {
 	return true
 }
 
+// ReportRedisErr records an operational Redis failure observed by a sibling
+// subsystem sharing the same Redis client so callers fail over to memory
+// immediately instead of stalling until the next Probe tick.
+func (s *Store) ReportRedisErr(ctx context.Context, err error) {
+	if s == nil || s.rdb == nil || err == nil || errors.Is(err, redis.Nil) {
+		return
+	}
+	s.fail(ctx, err)
+}
+
 // fail leaves Redis for memory until Probe hears it again. A request that
 // ended is not Redis failing.
 func (s *Store) fail(ctx context.Context, err error) {
@@ -452,6 +581,10 @@ func (s *Store) clearFallback() {
 	s.marks.clear()
 	s.values.clear()
 	s.slots.clear()
+	s.addrMu.Lock()
+	s.addrMAC = nil
+	s.addrRead = time.Time{}
+	s.addrMu.Unlock()
 }
 
 // windowKey is key's window of window at now, and when it ends.

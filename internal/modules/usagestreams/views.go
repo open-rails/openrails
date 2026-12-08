@@ -458,7 +458,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 		entitled := v.entitled[k.customer]
 		reader := allowances.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer, Entitled: &entitled,
 			Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
-			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances, Uses: uses, OwnLimits: v.ownLimits[k.customer],
+			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Levels: v.usage.throttleLevels(k.customer), Balances: balances, Uses: uses, OwnLimits: v.ownLimits[k.customer],
 			Charges: func(ctx context.Context) (map[string]allowances.ChargeStanding, error) {
 				return v.usage.chargeStandings(ctx, k.customer)
 			},

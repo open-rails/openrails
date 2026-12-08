@@ -5840,6 +5840,7 @@ pkg openrails/catalog, const MaxApplicationBytes untyped int = 1048576
 pkg openrails/catalog, const MaxApplicationItems untyped int = 2000
 pkg openrails/catalog, const MaxEntitlementReplacements untyped int = 100
 pkg openrails/catalog, const MaxQuantity untyped int = 10000
+pkg openrails/catalog, const MaxRateUsagePeriodSeconds untyped int = 604800
 pkg openrails/catalog, const MaxShippingMeasure untyped int = 100000000
 pkg openrails/catalog, const MaxUsagePeriodMonths untyped int = 12
 pkg openrails/catalog, const MaxUsagePeriodSeconds untyped int = 31622400

@@ -15,7 +15,7 @@ type table struct {
 	limit   int
 	entries map[string]*entry
 	expiry  expiryHeap
-	sets    map[string]int
+	sets    map[string]map[string]*entry
 }
 
 type entry struct {
@@ -28,7 +28,7 @@ type entry struct {
 }
 
 func newTable(limit int) *table {
-	return &table{limit: limit, entries: map[string]*entry{}, sets: map[string]int{}}
+	return &table{limit: limit, entries: map[string]*entry{}, sets: map[string]map[string]*entry{}}
 }
 
 // add adds n to key's value, starting at n until expires when key is absent.
@@ -44,6 +44,24 @@ func (t *table) add(key string, n int64, expires, now time.Time) int64 {
 	return n
 }
 
+// sub subtracts n from key's value, never dropping below 0 or creating an entry.
+func (t *table) sub(key string, n int64, now time.Time) int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sweep(now)
+	e, ok := t.entries[key]
+	if !ok || e.value <= 0 {
+		return 0
+	}
+	next := e.value - n
+	if next <= 0 {
+		t.drop(heap.Remove(&t.expiry, e.index).(*entry))
+		return 0
+	}
+	e.value = next
+	return e.value
+}
+
 // set holds key until expires.
 func (t *table) set(key string, expires, now time.Time) {
 	t.mu.Lock()
@@ -57,8 +75,21 @@ func (t *table) set(key string, expires, now time.Time) {
 	t.insert(key, "", 1, expires)
 }
 
-// mark holds member in set until expires.
-func (t *table) mark(set, member string, expires, now time.Time) {
+// claimOnce holds key until expires if absent; returns true if claimed.
+func (t *table) claimOnce(key string, expires, now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sweep(now)
+	if _, ok := t.entries[key]; ok {
+		return false
+	}
+	t.insert(key, "", 1, expires)
+	return true
+}
+
+// mark holds member in set until expires, trimming oldest entries when
+// maxMembers > 0.
+func (t *table) mark(set, member string, expires, now time.Time, maxMembers int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.sweep(now)
@@ -66,21 +97,23 @@ func (t *table) mark(set, member string, expires, now time.Time) {
 	if e, ok := t.entries[key]; ok {
 		e.expires = expires
 		heap.Fix(&t.expiry, e.index)
-		return
+	} else {
+		t.insert(key, set, 1, expires)
 	}
-	t.insert(key, set, 1, expires)
-}
-
-// put holds value under key until expires.
-func (t *table) put(key string, value []byte, expires, now time.Time) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.sweep(now)
-	if e, ok := t.entries[key]; ok {
-		t.drop(heap.Remove(&t.expiry, e.index).(*entry))
+	if maxMembers > 0 {
+		for int64(len(t.sets[set])) > maxMembers {
+			var oldest *entry
+			for _, e := range t.sets[set] {
+				if oldest == nil || e.expires.Before(oldest.expires) {
+					oldest = e
+				}
+			}
+			if oldest == nil {
+				break
+			}
+			t.drop(heap.Remove(&t.expiry, oldest.index).(*entry))
+		}
 	}
-	t.insert(key, "", 0, expires)
-	t.entries[key].blob = append([]byte(nil), value...)
 }
 
 // keep holds value under key until expires unless key holds one; it returns
@@ -95,19 +128,6 @@ func (t *table) keep(key string, value []byte, expires, now time.Time) []byte {
 	t.insert(key, "", 0, expires)
 	t.entries[key].blob = append([]byte(nil), value...)
 	return t.entries[key].blob
-}
-
-// take removes key and returns its value.
-func (t *table) take(key string, now time.Time) ([]byte, bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.sweep(now)
-	e, ok := t.entries[key]
-	if !ok {
-		return nil, false
-	}
-	t.drop(heap.Remove(&t.expiry, e.index).(*entry))
-	return e.blob, true
 }
 
 // held is the instant key's slot opens when that is after at; ok=false when
@@ -186,7 +206,7 @@ func (t *table) members(set string, now time.Time) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.sweep(now)
-	return t.sets[set]
+	return len(t.sets[set])
 }
 
 // left is how long key has before it expires; zero when absent.
@@ -230,7 +250,10 @@ func (t *table) insert(key, set string, value int64, expires time.Time) {
 	heap.Push(&t.expiry, e)
 	t.entries[key] = e
 	if set != "" {
-		t.sets[set]++
+		if t.sets[set] == nil {
+			t.sets[set] = map[string]*entry{}
+		}
+		t.sets[set][key] = e
 	}
 }
 
@@ -240,7 +263,8 @@ func (t *table) drop(e *entry) {
 	if e.set == "" {
 		return
 	}
-	if t.sets[e.set]--; t.sets[e.set] == 0 {
+	delete(t.sets[e.set], e.key)
+	if len(t.sets[e.set]) == 0 {
 		delete(t.sets, e.set)
 	}
 }

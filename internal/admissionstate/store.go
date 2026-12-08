@@ -181,12 +181,20 @@ type Hold struct {
 type HoldKey struct{ Allowance, Unit string }
 
 // ReadRequest asks where one customer stands: the holds of every live
-// stream but Except, and the level of each throttle at its capacity.
+// stream but Except (unless SkipHolds is set), and the level of each throttle
+// at its capacity.
 type ReadRequest struct {
 	Merchant, Customer uuid.UUID
 	Except             uuid.UUID
+	SkipHolds          bool
 	Throttles          []Throttle
 	Capacities         []int64
+}
+
+// CountRequest is one customer's throttle counts for CountBatch.
+type CountRequest struct {
+	Merchant, Customer uuid.UUID
+	Counts             []Count
 }
 
 // Level is a throttle's level; Oldest is a rolling allowance's oldest bucket
@@ -229,11 +237,19 @@ func (s *Store) Count(ctx context.Context, merchant, customer uuid.UUID, now tim
 	if len(counts) == 0 {
 		return nil
 	}
-	if s.rdb == nil {
-		s.mem.count(merchant, customer, now, counts)
+	return s.CountBatch(ctx, now, []CountRequest{{Merchant: merchant, Customer: customer, Counts: counts}})
+}
+
+// CountBatch adds each customer's counts to their throttles in one round-trip.
+func (s *Store) CountBatch(ctx context.Context, now time.Time, reqs []CountRequest) error {
+	if len(reqs) == 0 {
 		return nil
 	}
-	return s.redisCount(ctx, merchant, customer, now, counts)
+	if s.rdb == nil {
+		s.mem.countBatch(now, reqs)
+		return nil
+	}
+	return s.redisCountBatch(ctx, now, reqs)
 }
 
 // Read is where each customer stands at now.

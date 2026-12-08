@@ -64,10 +64,14 @@ func (s *Service) CountThrottles(ctx context.Context, q *gen.Queries, settled *U
 	var once sync.Once
 	apply := func(ctx context.Context) {
 		once.Do(func() {
+			reqs := make([]admissionstate.CountRequest, 0, len(counts))
 			for customer, cs := range counts {
-				if err := store.Count(ctx, merchant, customer, now, cs); err != nil && s.db.Log != nil {
-					s.db.Log.WarnContext(ctx, "usage intake: rate-allowance counts were not written", "customer_id", customer, logx.Err(err))
+				if len(cs) > 0 {
+					reqs = append(reqs, admissionstate.CountRequest{Merchant: merchant, Customer: customer, Counts: cs})
 				}
+			}
+			if err := store.CountBatch(ctx, now, reqs); err != nil && s.db.Log != nil {
+				s.db.Log.WarnContext(ctx, "usage intake: rate-allowance counts were not written", "customers", len(reqs), logx.Err(err))
 			}
 		})
 	}
