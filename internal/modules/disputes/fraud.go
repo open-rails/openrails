@@ -59,6 +59,7 @@ func (s *Service) RecordFraudWarning(ctx context.Context, d *db.DB, w FraudWarni
 			response = billing.DisputeResponsePending
 		}
 	}
+	checkedAt := s.now().UTC()
 	var out gen.BillingDispute
 	added := false
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -69,6 +70,7 @@ func (s *Service) RecordFraudWarning(ctx context.Context, d *db.DB, w FraudWarni
 			CustomerID: w.Payment.CustomerID, PaymentID: w.Payment.ID, Network: string(disputerules.Network(models.DerefStr(w.Payment.CardBrand))),
 			ProviderReason: nonEmpty(w.FraudType), Amount: w.Payment.Amount, Currency: w.Payment.Currency,
 			DisputedAt: orNow(w.ReportedAt, s.now()), Actionable: w.Actionable, Response: string(response),
+			SyncCheckedAt: &checkedAt,
 		})
 		switch {
 		case err == nil:
@@ -87,7 +89,7 @@ func (s *Service) RecordFraudWarning(ctx context.Context, d *db.DB, w FraudWarni
 			if existing.Kind != string(billing.DisputeFraudWarning) {
 				return fmt.Errorf("fraud warning %s: the PSP reported a %s case under the same reference", ref, existing.Kind)
 			}
-			if out, err = q.NoteFraudWarningActionable(ctx, gen.NoteFraudWarningActionableParams{MerchantID: mid.UUID(), ID: existing.ID, Actionable: w.Actionable}); err != nil {
+			if out, err = q.NoteFraudWarningActionable(ctx, gen.NoteFraudWarningActionableParams{MerchantID: mid.UUID(), ID: existing.ID, Actionable: w.Actionable, SyncCheckedAt: &checkedAt}); err != nil {
 				return fmt.Errorf("update fraud warning %s: %w", ref, err)
 			}
 			prevActionable := existing.Actionable != nil && *existing.Actionable

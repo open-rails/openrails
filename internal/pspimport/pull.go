@@ -180,6 +180,7 @@ func (im *Importer) pull(ctx context.Context, row gen.BillingImport, scope merch
 		}
 		through = until
 	}
+	im.verifyDisputes(ctx, src, scope)
 	if err := im.link(ctx, row); err != nil {
 		return err
 	}
@@ -201,6 +202,21 @@ func (im *Importer) recordDisputes(ctx context.Context, src rails.ImportSource, 
 	}
 	if err != nil {
 		im.Log.WarnContext(ctx, "psp import: recording pulled disputes failed; the next pull records them", logx.Err(err), "psp_id", scope.ID)
+	}
+}
+
+// verifyDisputes re-pulls dirty (unverified) disputes on scope directly from
+// the PSP when src supports reading disputes by provider reference.
+func (im *Importer) verifyDisputes(ctx context.Context, src rails.ImportSource, scope merchants.PSPScope) {
+	if im.Disputes == nil {
+		return
+	}
+	reader, ok := src.(reconcile.DisputeByIDReader)
+	if !ok {
+		return
+	}
+	if err := im.Disputes.VerifyUnverifiedDisputes(ctx, scope.ID, reconcile.Provider(scope.Rail), reader, nil); err != nil {
+		im.Log.WarnContext(ctx, "psp import: verifying unverified disputes failed; the next pull retries them", logx.Err(err), "psp_id", scope.ID)
 	}
 }
 

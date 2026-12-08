@@ -1427,6 +1427,7 @@ export type Dispute = {
   payment_id: string | null
   kind: "chargeback" | "fraud_warning" | "inquiry" | "prevented" | "unknown"
   status: "closed" | "lost" | "open" | "unreported" | "won"
+  sync_status: "unconfirmed" | "unverified" | "verified"
   network: "amex" | "diners" | "discover" | "jcb" | "mastercard" | "other" | "unionpay" | "unknown" | "visa"
   reason: "authorization" | "canceled_recurring" | "credit_not_processed" | "duplicate" | "fraud" | "not_as_described" | "not_received" | "other" | "processing_error" | "unknown" | "unrecognized"
   reason_code: string

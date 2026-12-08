@@ -81,6 +81,9 @@ type Report struct {
 	At         time.Time
 	// Pulled is a report a reconcile pull read, not a provider's notice.
 	Pulled bool
+	// SyncStatus is the record's provider verification standing; empty defaults
+	// to verified (confirmed by a live notice or provider pull).
+	SyncStatus models.SyncStatus
 }
 
 // Case is a dispute as recorded.
@@ -129,11 +132,18 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := d.NewWithPgxTx(tx)
 		q := txDB.Gen(ctx)
+		syncStatus := models.NormalizeSyncStatus(string(r.SyncStatus))
+		var syncCheckedAt *time.Time
+		if syncStatus != models.SyncStatusUnverified {
+			checkedAt := at.UTC()
+			syncCheckedAt = &checkedAt
+		}
 		params := gen.InsertDisputeParams{
 			MerchantID: mid.UUID(), PspID: r.PSPID, Rail: string(r.Rail), ProviderRef: strings.TrimSpace(r.ProviderRef),
 			Kind: string(r.Kind), Network: string(network), Reason: string(reason),
 			ReasonCode: nonEmpty(r.ReasonCode), ProviderReason: nonEmpty(r.ProviderReason),
 			Status: string(r.Status), DisputedAt: disputedAt, ObservedVia: observedVia(r),
+			SyncStatus: string(syncStatus), SyncCheckedAt: syncCheckedAt,
 		}
 		if r.Payment != nil {
 			params.PaymentID, params.CustomerID = &r.Payment.ID, &r.Payment.CustomerID
@@ -209,12 +219,18 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 }
 
 func (s *Service) update(ctx context.Context, q *gen.Queries, existing gen.BillingDispute, r Report, network billing.CardNetwork, reason billing.DisputeReason, at time.Time) (Case, error) {
+	syncStatus := models.NormalizeSyncStatus(string(r.SyncStatus))
+	var syncCheckedAt *time.Time
+	if syncStatus != models.SyncStatusUnverified {
+		checkedAt := at.UTC()
+		syncCheckedAt = &checkedAt
+	}
 	next := gen.UpdateDisputeParams{
 		MerchantID: existing.MerchantID, ID: existing.ID, Kind: existing.Kind, Network: existing.Network, Reason: existing.Reason,
 		ReasonCode: existing.ReasonCode, ProviderReason: existing.ProviderReason, Amount: existing.Amount, Currency: existing.Currency,
 		Status: existing.Status, ChargebackAt: existing.ChargebackAt, ClosedAt: existing.ClosedAt,
 		ReversalPaymentID: existing.ReversalPaymentID, RecoveryPaymentID: existing.RecoveryPaymentID,
-		ObservedVia: existing.ObservedVia,
+		ObservedVia: existing.ObservedVia, SyncStatus: string(syncStatus), SyncCheckedAt: syncCheckedAt,
 	}
 	// A notice of a case a pull found makes it a notice's.
 	if !r.Pulled {
@@ -244,9 +260,11 @@ func (s *Service) update(ctx context.Context, q *gen.Queries, existing gen.Billi
 		next.Amount, next.Currency = &r.Amount, &r.Currency
 	}
 	// A decided case stays decided against a late notice from before the
-	// decision; only a new stage, an inquiry escalated, reopens it.
+	// decision; only a new stage, an inquiry escalated, or a provider pull
+	// verifying a dirty record reopens or corrects it.
 	decided := closes(billing.DisputeStatus(existing.Status))
-	if r.Status != "" && string(r.Kind) == next.Kind && (!decided || escalated) {
+	dirtyPull := r.Pulled && models.NormalizeSyncStatus(existing.SyncStatus) != models.SyncStatusVerified
+	if r.Status != "" && string(r.Kind) == next.Kind && (!decided || escalated || dirtyPull) {
 		if next.Kind == string(billing.DisputeChargeback) || (r.Status != billing.DisputeWon && r.Status != billing.DisputeLost && r.Status != billing.DisputeUnreported) {
 			next.Status = string(r.Status)
 		}

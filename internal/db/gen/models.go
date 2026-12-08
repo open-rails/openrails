@@ -777,6 +777,10 @@ type BillingDispute struct {
 	RespondedAt *time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	// Orthogonal provider verification standing: verified (confirmed against the PSP or received live), unverified (imported or flagged dirty awaiting a PSP read), or unconfirmed (a PSP read failed or returned missing/ambiguous dispute state).
+	SyncStatus string
+	// When the dispute's sync_status was last checked against its provider; NULL until a verification read runs.
+	SyncCheckedAt *time.Time
 }
 
 // Each merchant's event log: the facts hosts and readers consume (host facts, customer notifications), in order. Retention: events expire after the configured event retention, independently of reader progress.

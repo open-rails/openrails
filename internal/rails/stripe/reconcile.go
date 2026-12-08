@@ -103,4 +103,5 @@ var (
 	_ reconcile.ChargeReader         = (*Rail)(nil)
 	_ reconcile.OperationReader      = (*Fetcher)(nil)
 	_ reconcile.PaymentAliasResolver = (*Fetcher)(nil)
+	_ reconcile.DisputeByIDReader    = (*Fetcher)(nil)
 )

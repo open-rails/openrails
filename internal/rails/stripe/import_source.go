@@ -438,6 +438,10 @@ func (s *importSource) Disputes(ctx context.Context, since, until time.Time) ([]
 	return cases, nil
 }
 
+func (s *importSource) ReadDisputeByID(ctx context.Context, kind billing.DisputeKind, providerRef string) (json.RawMessage, bool, error) {
+	return s.fetcher.ReadDisputeByID(ctx, kind, providerRef)
+}
+
 // readBillsWindow pages finalized subscription invoices created in
 // [since - invoiceDraftLookback, until] in bulk and indexes them by the
 // charges that paid them, resolving payments in O(1) from chargeIdx without
@@ -532,3 +536,4 @@ func (s *importSource) resolveCrossWindowRefundCharge(ctx context.Context, bills
 }
 
 var _ rails.DisputeImportSource = (*importSource)(nil)
+var _ reconcile.DisputeByIDReader = (*importSource)(nil)

@@ -18,6 +18,7 @@ import type {
   DiscardPendingActionsParams,
   DiscardPendingActionsResult,
   DismissIncidentParams,
+  Dispute,
   Incident,
   IncidentActionParams,
   IncidentActionResult,
@@ -135,6 +136,18 @@ export interface PaymentFilters {
   rail?: string
   kind?: Payment["kind"]
   transaction_id?: string
+}
+
+export interface DisputeFilters {
+  kind?: string
+  status?: string
+  reason?: string
+  network?: string
+  psp_id?: string
+  customer_id?: string
+  payment_id?: string
+  from?: string
+  to?: string
 }
 
 // --- Payment attempts and renewals (#1116) ---
@@ -419,6 +432,19 @@ export function createEndpoints(client: AdminClient) {
 
   const getPayment = (id: string, signal?: AbortSignal) =>
     api<Payment>(`/payments/${id}`, { signal })
+
+  const listDisputes = (
+    filters: DisputeFilters,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<Dispute>>("/disputes", {
+      query: { ...filters, ...page },
+      signal,
+    })
+
+  const getDispute = (id: string, signal?: AbortSignal) =>
+    api<Dispute>(`/disputes/${id}`, { signal })
 
   // refundPayment answers the refund: succeeded, or pending (202) while the
   // rail settles it. A retry with the same key returns the same refund.
@@ -833,6 +859,8 @@ export function createEndpoints(client: AdminClient) {
     changeSubscription,
     listPayments,
     getPayment,
+    listDisputes,
+    getDispute,
     refundPayment,
     listPaymentAttempts,
     getPaymentAttempt,

@@ -1674,6 +1674,7 @@ export const billingAdminMessages = {
     "What happened before OpenRails recorded this subscription is not shown.",
   "MRR at risk": "MRR at risk",
   Disputed: "Disputed",
+  Disputes: "Disputes",
   Blocked: "Blocked",
   Signup: "Signup",
   Upgrade: "Upgrade",

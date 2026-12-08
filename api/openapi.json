@@ -28866,6 +28866,14 @@
               "won"
             ]
           },
+          "sync_status": {
+            "type": "string",
+            "enum": [
+              "unconfirmed",
+              "unverified",
+              "verified"
+            ]
+          },
           "network": {
             "type": "string",
             "enum": [
@@ -29006,6 +29014,7 @@
           "payment_id",
           "kind",
           "status",
+          "sync_status",
           "network",
           "reason",
           "reason_code",

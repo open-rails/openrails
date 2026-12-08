@@ -28,6 +28,7 @@ type Verifier struct {
 	Clock       clockwork.Clock
 	Builder     MerchantFetcherBuilder
 	DeferDelete subscriptions.ProviderCancelScheduler
+	Disputes    DisputeRecorder
 	Log         *slog.Logger
 
 	once     sync.Once

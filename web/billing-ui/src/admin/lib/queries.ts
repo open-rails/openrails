@@ -9,6 +9,7 @@ import {
   type AttemptFilters,
   type CustomerFilter,
   type CycleFilters,
+  type DisputeFilters,
   type IncidentFilter,
   type PaymentFilters,
   type SubscriptionFilters,
@@ -63,6 +64,8 @@ const buildQueryKeys = (root: () => MerchantRoot) => ({
   subscription: (id: string) => [...root(), "subscriptions", id] as const,
   payments: () => [...root(), "payments"] as const,
   payment: (id: string) => [...root(), "payments", id] as const,
+  disputes: () => [...root(), "disputes"] as const,
+  dispute: (id: string) => [...root(), "disputes", id] as const,
   attempts: () => [...root(), "payment-attempts"] as const,
   cycles: () => [...root(), "renewals"] as const,
   catalog: () => [...root(), "catalog"] as const,
@@ -93,6 +96,8 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     getMerchantConfiguration,
     getMerchantControls,
     getPayment,
+    listDisputes,
+    getDispute,
     getPaymentAttempt,
     getPrice,
     getPriceHistory,
@@ -360,6 +365,21 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryKey: queryKeys.payment(id),
         queryFn: ({ signal }) => getPayment(id, signal),
         enabled: Boolean(id),
+      }),
+    disputes: (filters: DisputeFilters, limit: number, cursor?: string) =>
+      queryOptions({
+        queryKey: [...queryKeys.disputes(), { filters, limit, cursor }],
+        queryFn: ({ signal }) =>
+          listDisputes(filters, { limit, cursor }, signal),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load disputes" },
+      }),
+    dispute: (id: string) =>
+      queryOptions({
+        queryKey: queryKeys.dispute(id),
+        queryFn: ({ signal }) => getDispute(id, signal),
+        enabled: Boolean(id),
+        meta: { errorAction: "Load dispute" },
       }),
     attempts: (filters: AttemptFilters, limit: number, cursor?: string) =>
       queryOptions({

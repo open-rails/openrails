@@ -2677,6 +2677,7 @@ pkg openrails/billing, type Dispute struct, RecoveryPaymentID *PaymentID `json:"
 pkg openrails/billing, type Dispute struct, Response *DisputeResponse `json:"response"`
 pkg openrails/billing, type Dispute struct, ReversalPaymentID *PaymentID `json:"reversal_payment_id"`
 pkg openrails/billing, type Dispute struct, Status DisputeStatus `json:"status"`
+pkg openrails/billing, type Dispute struct, SyncStatus RecordSyncStatus `json:"sync_status"`
 pkg openrails/billing, type DisputeHostEvent struct
 pkg openrails/billing, type DisputeHostEvent struct, Amount *catalog.Decimal `json:"amount,omitempty"`
 pkg openrails/billing, type DisputeHostEvent struct, ClosedAt *time.Time `json:"closed_at,omitempty"`

@@ -21,6 +21,7 @@ const tones: Record<string, string> = {
   current: settled,
   redeemed: settled,
   verified: settled,
+  won: settled,
   held,
   past_due: held,
   grace: held,
