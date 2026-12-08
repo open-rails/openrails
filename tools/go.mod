@@ -9,8 +9,8 @@ require (
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/jonboulle/clockwork v0.5.0
 	github.com/open-rails/authkit v1.66.0
-	github.com/open-rails/openrails v0.293.0
-	github.com/open-rails/openrails/server v0.293.0
+	github.com/open-rails/openrails v0.294.0
+	github.com/open-rails/openrails/server v0.294.0
 	github.com/redis/go-redis/v9 v9.23.0
 	github.com/riverqueue/river v0.49.0
 	github.com/riverqueue/river/riverdriver/riverpgxv5 v0.49.0
