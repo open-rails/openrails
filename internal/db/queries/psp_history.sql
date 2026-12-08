@@ -11,7 +11,7 @@ WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.psp_id = sqlc.arg(psp_id
 
 -- name: ListCustomerPSPSubscriptions :many
 -- The named customers' subscriptions at the PSP, ended ones included.
-SELECT id, customer_id, rail_subscription_id, started_at, ended_at
+SELECT id, customer_id, rail_subscription_id, status, cancel_type, started_at, ended_at
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
   AND deleted_at IS NULL
