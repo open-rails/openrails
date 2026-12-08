@@ -849,7 +849,7 @@ type BillingImport struct {
 	UpdatedAt time.Time
 }
 
-// One row per imported source record (customer, subscription, card, grant...): what it became in OpenRails and its state, kept across import runs.
+// One row per imported source record (customer, subscription, card, grant...): what it became in OpenRails and its state, kept across import runs. Retention: settled non-subscription records (customer, transaction, payment_method, grant, purchase in landed or ended state) have their raw facts and data payloads scrubbed 180 days after updated_at; provenance rows and subscription records are kept.
 type BillingImportRecord struct {
 	MerchantID  uuid.UUID
 	ID          uuid.UUID
@@ -1098,7 +1098,7 @@ type BillingInvoiceLine struct {
 	SubscriptionID       *uuid.UUID
 	ProductAccessID      *uuid.UUID
 	CreatedAt            time.Time
-	// A usage line's kind: metered:<meter>, running_charge, chargeback or price_drop (a fall's cash moved to earlier invoices: positive on the draft it leaves, negative on each issued invoice it comes off); NULL on a priced line. Metered and price_drop lines are signed. An earlier build's units:<unit> lines are units bought on account, and its forgiven lines what a merchant's unit forgave.
+	// A usage line's kind: metered:<meter>, usage_session, chargeback or price_drop (a fall's cash moved to earlier invoices: positive on the draft it leaves, negative on each issued invoice it comes off); NULL on a priced line. Metered and price_drop lines are signed. An earlier build's units:<unit> lines are units bought on account, and its forgiven lines what a merchant's unit forgave.
 	Source *string
 	// The provider's amount is authoritative (seat rounding, signed adjustments); quantity and unit_amount stay the accepted snapshot.
 	ProviderAmount bool
@@ -1225,14 +1225,19 @@ type BillingMerchant struct {
 	FirstPullCompletedAt *time.Time
 	// When the standalone merchant manifest first created or bound this merchant; the manifest configures a merchant found by its name only once it holds this or has no user owner.
 	ManifestBoundAt *time.Time
-	// When the hour began that the merchant's convergence cancellations are counted in; NULL before its first.
-	CancelWindowStartedAt *time.Time
-	// The cancellations convergence admitted in that hour, by every pass, read batch and replica: one that would take them past the cancellation cap of the merchant's book applies none.
-	CancelsInWindow int32
 	// Where the allowance fold job read ended allowance windows through: its next pass reads those that ended since. NULL before its first pass.
 	AllowancesFoldedThrough *time.Time
 	// Per-merchant customer account isolation mode: isolated (default, strictly merchant-firewalled) or shared (opts into deployment-global network profiles when network.enabled is true).
 	CustomerAccountMode string
+}
+
+// Per-merchant convergence cancellation rate window, decoupled from billing.merchants so cancellation admission locks do not contend with merchant config or lifecycle writes.
+type BillingMerchantCancelWindow struct {
+	MerchantID uuid.UUID
+	// When the hour began that the merchant's convergence cancellations are counted in; -infinity before its first.
+	CancelWindowStartedAt time.Time
+	// The cancellations convergence admitted in that hour, by every pass, read batch and replica: one that would take them past the cancellation cap of the merchant's book applies none.
+	CancelsInWindow int64
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.

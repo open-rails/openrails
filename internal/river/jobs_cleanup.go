@@ -138,6 +138,7 @@ type CleanupResult struct {
 	UsageBackfillJobs        int64
 	ExpiredCustomerDiscounts int64
 	CustomerDiscounts        int64
+	ImportRecordPayloads     int64
 	SignalCounts             int64
 	Incidents                int64
 	ProviderIntents          int64
@@ -210,6 +211,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 			UsageBackfillJobCutoff:    now.Add(-retention.UsageBackfillJobs),
 			Now:                       now,
 			CustomerDiscountCutoff:    now.Add(-retention.CustomerDiscounts),
+			ImportRecordPayloadCutoff: now.Add(-retention.ImportRecordPayloads),
 			After:                     after,
 			MerchantLimit:             limit,
 		})
@@ -241,7 +243,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 	if result == (CleanupResult{}) && cleanupErr == nil && next == nil {
 		level = slog.LevelDebug
 	}
-	logx.EmitMetricAt(ctx, w.Log, level, logx.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "checkout_drafts", result.CheckoutDrafts, "idempotency_keys", result.IdempotencyKeys, "customer_sessions", result.CustomerSessions, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "allowance_log", result.AllowanceLog, "usage_streams", result.UsageStreams, "usage_totals", result.UsageTotals, "usage_rating_failures", result.UsageRatingFailures, "usage_backfill_jobs", result.UsageBackfillJobs, "expired_customer_discounts", result.ExpiredCustomerDiscounts, "customer_discounts", result.CustomerDiscounts, "signal_counts", result.SignalCounts, "incidents", result.Incidents, "provider_intents", result.ProviderIntents, "kept_facts", result.KeptFacts})
+	logx.EmitMetricAt(ctx, w.Log, level, logx.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "checkout_drafts", result.CheckoutDrafts, "idempotency_keys", result.IdempotencyKeys, "customer_sessions", result.CustomerSessions, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "allowance_log", result.AllowanceLog, "usage_streams", result.UsageStreams, "usage_totals", result.UsageTotals, "usage_rating_failures", result.UsageRatingFailures, "usage_backfill_jobs", result.UsageBackfillJobs, "expired_customer_discounts", result.ExpiredCustomerDiscounts, "customer_discounts", result.CustomerDiscounts, "import_record_payloads", result.ImportRecordPayloads, "signal_counts", result.SignalCounts, "incidents", result.Incidents, "provider_intents", result.ProviderIntents, "kept_facts", result.KeptFacts})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)
@@ -440,6 +442,14 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 	sweep("delete terminal customer discounts", &result.CustomerDiscounts, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
 		return q.DeleteTerminalCustomerDiscountsBefore(ctx, gen.DeleteTerminalCustomerDiscountsBeforeParams{
 			MerchantID: mid, Cutoff: now.Add(-retention.CustomerDiscounts), RowLimit: limit,
+		})
+	})
+
+	// Raw JSONB payloads on settled non-subscription import records past
+	// retention are scrubbed while retaining provenance columns.
+	sweep("scrub settled import record payloads", &result.ImportRecordPayloads, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
+		return q.ScrubSettledImportRecordPayloadsBefore(ctx, gen.ScrubSettledImportRecordPayloadsBeforeParams{
+			MerchantID: mid, Cutoff: now.Add(-retention.ImportRecordPayloads), Now: now, RowLimit: limit,
 		})
 	})
 

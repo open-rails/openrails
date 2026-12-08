@@ -2156,6 +2156,7 @@ pkg openrails/billing, type CreditNote struct
 pkg openrails/billing, type CreditNote struct, AppliedToInvoiceAmount catalog.Decimal `json:"applied_to_invoice_amount"`
 pkg openrails/billing, type CreditNote struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type CreditNote struct, CreditAmount catalog.Decimal `json:"credit_amount"`
+pkg openrails/billing, type CreditNote struct, CreditGrantID *CreditGrantID `json:"credit_grant_id"`
 pkg openrails/billing, type CreditNote struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type CreditNote struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type CreditNote struct, ID CreditNoteID `json:"id"`
@@ -2176,10 +2177,10 @@ pkg openrails/billing, type CreditNote struct, Subtotal catalog.Decimal `json:"s
 pkg openrails/billing, type CreditNote struct, TaxAmount catalog.Decimal `json:"tax_amount"`
 pkg openrails/billing, type CreditNote struct, TaxInclusiveAmount catalog.Decimal `json:"tax_inclusive_amount"`
 pkg openrails/billing, type CreditNote struct, Total catalog.Decimal `json:"total"`
-pkg openrails/billing, type CreditNote struct, WalletGrantID *CreditGrantID `json:"wallet_grant_id"`
 pkg openrails/billing, type CreditNoteHostEvent struct
 pkg openrails/billing, type CreditNoteHostEvent struct, AppliedToInvoiceAmount catalog.Decimal `json:"applied_to_invoice_amount"`
 pkg openrails/billing, type CreditNoteHostEvent struct, CreditAmount catalog.Decimal `json:"credit_amount"`
+pkg openrails/billing, type CreditNoteHostEvent struct, CreditGrantID *CreditGrantID `json:"credit_grant_id,omitempty"`
 pkg openrails/billing, type CreditNoteHostEvent struct, CreditNoteID CreditNoteID `json:"credit_note_id"`
 pkg openrails/billing, type CreditNoteHostEvent struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type CreditNoteHostEvent struct, CustomerID CustomerID `json:"customer_id"`
@@ -2195,7 +2196,6 @@ pkg openrails/billing, type CreditNoteHostEvent struct, RefundPaymentID *Payment
 pkg openrails/billing, type CreditNoteHostEvent struct, Subtotal catalog.Decimal `json:"subtotal"`
 pkg openrails/billing, type CreditNoteHostEvent struct, TaxAmount catalog.Decimal `json:"tax_amount"`
 pkg openrails/billing, type CreditNoteHostEvent struct, Total catalog.Decimal `json:"total"`
-pkg openrails/billing, type CreditNoteHostEvent struct, WalletGrantID *CreditGrantID `json:"wallet_grant_id,omitempty"`
 pkg openrails/billing, type CreditNoteID [16]byte
 pkg openrails/billing, type CreditNoteLine struct
 pkg openrails/billing, type CreditNoteLine struct, Amount catalog.Decimal `json:"amount"`

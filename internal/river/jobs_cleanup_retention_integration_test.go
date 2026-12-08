@@ -293,6 +293,53 @@ func TestCleanupExpiredDataWorkerRetentionSweeps(t *testing.T) {
 		mid.UUID(), cdKeptRedeemed, custID, discID4, invID, oldDiscAt)
 	require.NoError(t, err)
 
+	// 6. import_records: raw JSONB facts/data on settled non-subscription records
+	// older than 180d are scrubbed while provenance columns stay intact; fresh
+	// settled rows, unsettled rows, and subscription rows (including data->>'plan')
+	// keep their facts/data untouched.
+	oldImpAt := now.Add(-retention.ImportRecordPayloads - 24*time.Hour)
+	freshImpAt := now.Add(-30 * 24 * time.Hour)
+	impID := uuid.New()
+	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("imports")+`
+		(merchant_id, id, kind, status, as_of, imported, updated, skipped, blocked, created_at, updated_at)
+		VALUES ($1, $2, 'book', 'landed', $3, 1, 0, 0, 0, $3, $3)`,
+		mid.UUID(), impID, oldImpAt)
+	require.NoError(t, err)
+
+	insertImportRecord := func(kind, state, sourceID string, customerID, objectID *uuid.UUID, reason *string, facts, data string, updatedAt time.Time) uuid.UUID {
+		t.Helper()
+		id := uuid.New()
+		_, ierr := rawPool.Exec(ctx, `INSERT INTO `+tbl("import_records")+`
+			(merchant_id, id, import_id, kind, source_id, psp_id, customer_id, object_id, state, reason, facts, data, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $13)`,
+			mid.UUID(), id, impID, kind, sourceID, pspID, customerID, objectID, state, reason, facts, data, updatedAt)
+		require.NoError(t, ierr)
+		return id
+	}
+
+	objCust := uuid.New()
+	objGrant := uuid.New()
+	objTxn := uuid.New()
+	objPM := uuid.New()
+	objPurch := uuid.New()
+	objFreshCust := uuid.New()
+	objSubLanded := uuid.New()
+	objSubRead := uuid.New()
+	conflictReason := "two candidates"
+
+	scrubbedCustID := insertImportRecord("customer", "landed", "src:cust:old", &custID, &objCust, nil, `{"email":["a@example.com"]}`, `{"cards":[{"method_ref":"pm_1"}]}`, oldImpAt)
+	scrubbedGrantID := insertImportRecord("grant", "ended", "src:grant:old", &custID, &objGrant, nil, `{"customer_ref":"c1"}`, `{"raw":"grant-blob"}`, oldImpAt)
+	scrubbedTxnID := insertImportRecord("transaction", "landed", "src:txn:old", &custID, &objTxn, nil, `{"order_id":["o1"]}`, `{"decimal":"9.99"}`, oldImpAt)
+	scrubbedPMID := insertImportRecord("payment_method", "landed", "src:pm:old", &custID, &objPM, nil, `{"billing_id":["b1"]}`, `{"raw":"pm-blob"}`, oldImpAt)
+	scrubbedPurchID := insertImportRecord("purchase", "landed", "src:purch:old", &custID, &objPurch, nil, `{"order_id":["o2"]}`, `{"raw":"purch-blob"}`, oldImpAt)
+
+	keptFreshCustID := insertImportRecord("customer", "landed", "src:cust:fresh", &custID, &objFreshCust, nil, `{"email":["fresh@example.com"]}`, `{"cards":[]}`, freshImpAt)
+	keptUnmatchedID := insertImportRecord("customer", "unmatched", "src:cust:unmatched", nil, nil, nil, `{"email":["u@example.com"]}`, `{"raw":"keep"}`, oldImpAt)
+	keptLinkedID := insertImportRecord("customer", "linked", "src:cust:linked", &custID, nil, nil, `{"email":["l@example.com"]}`, `{"raw":"keep"}`, oldImpAt)
+	keptConflictID := insertImportRecord("transaction", "conflict", "src:txn:conflict", nil, nil, &conflictReason, `{"email":["c@example.com"]}`, `{"raw":"keep"}`, oldImpAt)
+	keptSubLandedID := insertImportRecord("subscription", "landed", "src:sub:landed", &custID, &objSubLanded, nil, `{"email":["s@example.com"]}`, `{"plan":"plan_pro"}`, oldImpAt)
+	keptSubReadID := insertImportRecord("subscription", "read", "src:sub:read", &custID, &objSubRead, nil, `{"email":["s2@example.com"]}`, `{"plan":"plan_vip"}`, oldImpAt)
+
 	// Run cleanup worker!
 	w := CleanupExpiredDataWorker{
 		DB:     database,
@@ -364,4 +411,60 @@ func TestCleanupExpiredDataWorkerRetentionSweeps(t *testing.T) {
 	require.False(t, existsByID("customer_discounts", "id", cdPrunedRevoked))
 	require.True(t, existsByID("customer_discounts", "id", cdKeptFreshExpired))
 	require.True(t, existsByID("customer_discounts", "id", cdKeptRedeemed))
+
+	// Verify 6: import_records payload scrubbing
+	type importRecordCheck struct {
+		importID   uuid.UUID
+		sourceID   string
+		state      string
+		customerID *uuid.UUID
+		objectID   *uuid.UUID
+		facts      *string
+		data       *string
+	}
+	readImportRecord := func(id uuid.UUID) importRecordCheck {
+		t.Helper()
+		var got importRecordCheck
+		require.NoError(t, rawPool.QueryRow(ctx,
+			`SELECT import_id, source_id, state, customer_id, object_id, facts::text, data::text
+			 FROM `+tbl("import_records")+` WHERE merchant_id = $1 AND id = $2`,
+			mid.UUID(), id).Scan(&got.importID, &got.sourceID, &got.state, &got.customerID, &got.objectID, &got.facts, &got.data))
+		return got
+	}
+
+	for _, tc := range []struct {
+		id       uuid.UUID
+		sourceID string
+		state    string
+		objID    uuid.UUID
+	}{
+		{scrubbedCustID, "src:cust:old", "landed", objCust},
+		{scrubbedGrantID, "src:grant:old", "ended", objGrant},
+		{scrubbedTxnID, "src:txn:old", "landed", objTxn},
+		{scrubbedPMID, "src:pm:old", "landed", objPM},
+		{scrubbedPurchID, "src:purch:old", "landed", objPurch},
+	} {
+		got := readImportRecord(tc.id)
+		require.Nil(t, got.facts, "settled non-subscription %s facts must be scrubbed", tc.sourceID)
+		require.Nil(t, got.data, "settled non-subscription %s data must be scrubbed", tc.sourceID)
+		require.Equal(t, impID, got.importID, "provenance import_id must remain")
+		require.Equal(t, tc.sourceID, got.sourceID, "provenance source_id must remain")
+		require.Equal(t, tc.state, got.state, "provenance state must remain")
+		require.NotNil(t, got.customerID)
+		require.Equal(t, custID, *got.customerID)
+		require.NotNil(t, got.objectID)
+		require.Equal(t, tc.objID, *got.objectID)
+	}
+
+	for _, id := range []uuid.UUID{keptFreshCustID, keptUnmatchedID, keptLinkedID, keptConflictID, keptSubLandedID, keptSubReadID} {
+		got := readImportRecord(id)
+		require.NotNil(t, got.facts, "record %s must keep facts", got.sourceID)
+		require.NotNil(t, got.data, "record %s must keep data", got.sourceID)
+	}
+
+	var plan string
+	require.NoError(t, rawPool.QueryRow(ctx,
+		`SELECT data->>'plan' FROM `+tbl("import_records")+` WHERE merchant_id = $1 AND id = $2`,
+		mid.UUID(), keptSubLandedID).Scan(&plan))
+	require.Equal(t, "plan_pro", plan, "subscription data->>'plan' must stay intact")
 }

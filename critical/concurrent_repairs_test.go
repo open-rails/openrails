@@ -328,8 +328,8 @@ func TestConcurrentRepairs(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, capped.Items, 1, "the held batch raises the cancellation cap")
 		// The hour runs on the database's clock: it is over once its start is.
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+
-			" SET cancel_window_started_at = now() - interval '61 minutes' WHERE id = $1", w.alpha.MerchantID().UUID())
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "merchant_cancel_windows"}.Sanitize()+
+			" SET cancel_window_started_at = now() - interval '61 minutes' WHERE merchant_id = $1", w.alpha.MerchantID().UUID())
 		require.NoError(t, err)
 		require.False(t, gate(3), "the next hour admits them")
 	})

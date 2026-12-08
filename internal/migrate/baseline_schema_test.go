@@ -205,6 +205,63 @@ func TestMigration0006SchemaRewrite(t *testing.T) {
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
 }
 
+func TestMigration0007SchemaRewrite(t *testing.T) {
+	upRaw, err := fs.ReadFile(postgresmigrations.FS, "0007_storage_audit_wire_locks_and_imports_contract.up.sql")
+	require.NoError(t, err)
+	downRaw, err := os.ReadFile("postgres/0007_storage_audit_wire_locks_and_imports_contract.down.sql")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		isUp bool
+		raw  []byte
+	}{
+		{isUp: true, raw: upRaw},
+		{isUp: false, raw: downRaw},
+	} {
+		relocated, err := sqlschema.Rewrite(string(tc.raw), "tenant_billing")
+		require.NoError(t, err)
+
+		if tc.isUp {
+			for _, want := range []string{
+				"ALTER TABLE tenant_billing.invoice_lines",
+				"UPDATE tenant_billing.invoice_lines",
+				"COMMENT ON COLUMN tenant_billing.invoice_lines.source",
+				"CREATE TABLE tenant_billing.merchant_cancel_windows",
+				"REFERENCES tenant_billing.merchants (id) ON DELETE CASCADE",
+				"COMMENT ON TABLE tenant_billing.merchant_cancel_windows",
+				"COMMENT ON COLUMN tenant_billing.merchant_cancel_windows.cancel_window_started_at",
+				"COMMENT ON COLUMN tenant_billing.merchant_cancel_windows.cancels_in_window",
+				"INSERT INTO tenant_billing.merchant_cancel_windows",
+				"FROM tenant_billing.merchants",
+				"ALTER TABLE tenant_billing.merchants",
+				"ON tenant_billing.import_records (merchant_id, updated_at)",
+				"COMMENT ON TABLE tenant_billing.import_records",
+			} {
+				require.Contains(t, relocated, want)
+			}
+		} else {
+			for _, want := range []string{
+				"DROP INDEX tenant_billing.import_records_settled_payload_idx;",
+				"COMMENT ON TABLE tenant_billing.import_records",
+				"ALTER TABLE tenant_billing.merchants",
+				"COMMENT ON COLUMN tenant_billing.merchants.cancel_window_started_at",
+				"COMMENT ON COLUMN tenant_billing.merchants.cancels_in_window",
+				"UPDATE tenant_billing.merchants m",
+				"FROM tenant_billing.merchant_cancel_windows w",
+				"DROP TABLE tenant_billing.merchant_cancel_windows;",
+				"ALTER TABLE tenant_billing.invoice_lines",
+				"UPDATE tenant_billing.invoice_lines",
+				"COMMENT ON COLUMN tenant_billing.invoice_lines.source",
+			} {
+				require.Contains(t, relocated, want)
+			}
+		}
+
+		stripped := stripSQLCommentsAndStrings(relocated)
+		require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+	}
+}
+
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))
@@ -466,4 +523,71 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT subscription_live_engine FROM billing.subscription_items WHERE merchant_id = $1 AND id = $2`, merchantID, itemID).Scan(&liveFlag))
 	require.False(t, liveFlag, "direct UPDATE must not bypass guard_subscription_item")
+
+	// Migration 0007 constraints: invoice_lines_usage_check requires source='usage_session',
+	// and merchant_cancel_windows enforces non-negative cancels_in_window while merchants drops them.
+	for _, col := range []string{"cancel_window_started_at", "cancels_in_window"} {
+		var cnt int
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT count(*) FROM information_schema.columns
+			 WHERE table_schema = 'billing' AND table_name = 'merchants' AND column_name = $1`, col,
+		).Scan(&cnt))
+		require.Equal(t, 0, cnt, "%s must be removed from billing.merchants", col)
+	}
+
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.merchant_cancel_windows (merchant_id, cancels_in_window) VALUES ($1, -1)`,
+		merchantID,
+	)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
+
+	sessionID := uuid.New()
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.usage_sessions (id, merchant_id, customer_id, reference, currency, rate_per_hour, overdraft_amount, started_at, posted_through_at, posted_amount)
+		 VALUES ($1, $2, $3, 'sess-0007', 'USD', 360000, 0, now() - interval '1 hour', now() - interval '1 hour', 0)`,
+		sessionID, merchantID, customerID,
+	)
+	require.NoError(t, err)
+
+	usageInvID := uuid.New()
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.invoices
+			(merchant_id, id, customer_id, origin, status, payment_status, currency,
+			 subtotal, discount_amount, shipping_amount, shipping_provider,
+			 tax_amount, tax_inclusive_amount, tax_provider, tax_exempt, total, amount_paid,
+			 period_starts_at, period_ends_at, due_at, collection_method,
+			 tax, billing_contacts, dunning_declines, dunning_transient_declines)
+		VALUES ($1, $2, $3, 'usage', 'draft', 'requires_payment_method', 'USD',
+		        0, 0, 0, 'none', 0, 0, 'none', 'none', 0, 0,
+		        now() - interval '1 hour', now(), now(), 'send_invoice',
+		        '{}'::jsonb, '[]'::jsonb, 0, 0)`,
+		merchantID, usageInvID, customerID,
+	)
+	require.NoError(t, err)
+
+	// Old source 'running_charge' is rejected by invoice_lines_usage_check (23514).
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.invoice_lines
+			(merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
+			 usage_session_id, period_starts_at, period_ends_at, credit)
+		VALUES ($1, $2, $3, $4, 0, 'sess-0007', 1000, 1000, 'running_charge',
+		        $5, now() - interval '1 hour', now(), 0)`,
+		merchantID, uuid.New(), usageInvID, customerID, sessionID,
+	)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
+
+	// Aligned source 'usage_session' is accepted.
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.invoice_lines
+			(merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
+			 usage_session_id, period_starts_at, period_ends_at, credit)
+		VALUES ($1, $2, $3, $4, 0, 'sess-0007', 1000, 1000, 'usage_session',
+		        $5, now() - interval '1 hour', now(), 0)`,
+		merchantID, uuid.New(), usageInvID, customerID, sessionID,
+	)
+	require.NoError(t, err)
 }

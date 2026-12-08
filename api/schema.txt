@@ -7,6 +7,7 @@ migration 0003_storage_audit_mrr_and_indexes_contract.up.sql sha256:2b4fe7772904
 migration 0004_storage_audit_table_consolidations_contract.up.sql sha256:f9845ff92575a0f318936c714839db489609cbd95a77e09143f1688addd756d8
 migration 0005_align_table_names_contract.up.sql sha256:65edf60bbe225f07ac0754b563ecdb470bbbc341ffba214bf50926e81c24fb89
 migration 0006_storage_audit_retention_and_triggers_contract.up.sql sha256:ad8151240746470e179cb98336deb3f7105ab31f0e5f9d765f773a946d3d9f2e
+migration 0007_storage_audit_wire_locks_and_imports_contract.up.sql sha256:c1bdf7c22414fef0abc3c10e1330494e341557bad11b7cdc63e43381c08d993b
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1274,6 +1275,7 @@ table billing.import_records
   index CREATE UNIQUE INDEX import_records_pkey ON billing.import_records USING btree (merchant_id, id)
   index CREATE INDEX import_records_plan_idx ON billing.import_records USING btree (merchant_id, psp_id, ((data ->> 'plan'::text))) WHERE (kind = 'subscription'::text)
   index CREATE INDEX import_records_psp_read_idx ON billing.import_records USING btree (merchant_id, psp_id, object_id) INCLUDE (state, updated_at) WHERE ((kind = 'subscription'::text) AND (state = ANY (ARRAY['awaiting_schedule'::text, 'awaiting_read'::text, 'read'::text, 'unresolved'::text])))
+  index CREATE INDEX import_records_settled_payload_idx ON billing.import_records USING btree (merchant_id, updated_at) WHERE ((kind = ANY (ARRAY['customer'::text, 'transaction'::text, 'payment_method'::text, 'grant'::text, 'purchase'::text])) AND (state = ANY (ARRAY['landed'::text, 'ended'::text])) AND ((facts IS NOT NULL) OR (data IS NOT NULL)))
   index CREATE UNIQUE INDEX import_records_source_key ON billing.import_records USING btree (merchant_id, kind, source_id)
   index CREATE INDEX import_records_unmatched_idx ON billing.import_records USING btree (merchant_id, id) WHERE ((customer_id IS NULL) AND (manual_customer_id IS NULL))
 
@@ -1480,7 +1482,7 @@ table billing.invoice_lines
   constraint invoice_lines_subscription_item_id_fkey FOREIGN KEY (merchant_id, subscription_id, subscription_item_id) REFERENCES billing.subscription_items(merchant_id, subscription_id, id) ON DELETE RESTRICT
   constraint invoice_lines_tax_amount_check CHECK ((tax_amount >= 0))
   constraint invoice_lines_tax_inclusive_amount_check CHECK ((tax_inclusive_amount >= 0))
-  constraint invoice_lines_usage_check CHECK ((((metered_quantity IS NOT NULL) = (source ~~ 'metered:%'::text)) AND ((metered_quantity IS NULL) OR ((price_id IS NOT NULL) AND (period_starts_at IS NOT NULL))) AND ((cell IS NULL) OR (metered_quantity IS NOT NULL)) AND ((usage_session_id IS NOT NULL) = ((source = 'running_charge'::text) AND (period_starts_at IS NOT NULL))) AND ((period_starts_at IS NULL) = ((metered_quantity IS NULL) AND (usage_session_id IS NULL))) AND ((period_starts_at IS NULL) = (period_ends_at IS NULL)) AND (period_ends_at > period_starts_at)))
+  constraint invoice_lines_usage_check CHECK ((((metered_quantity IS NOT NULL) = (source ~~ 'metered:%'::text)) AND ((metered_quantity IS NULL) OR ((price_id IS NOT NULL) AND (period_starts_at IS NOT NULL))) AND ((cell IS NULL) OR (metered_quantity IS NOT NULL)) AND ((usage_session_id IS NOT NULL) = ((source = 'usage_session'::text) AND (period_starts_at IS NOT NULL))) AND ((period_starts_at IS NULL) = ((metered_quantity IS NULL) AND (usage_session_id IS NULL))) AND ((period_starts_at IS NULL) = (period_ends_at IS NULL)) AND (period_ends_at > period_starts_at)))
   constraint invoice_lines_usage_session_id_fkey FOREIGN KEY (merchant_id, usage_session_id) REFERENCES billing.usage_sessions(merchant_id, id)
   index CREATE UNIQUE INDEX invoice_lines_chargeback_key ON billing.invoice_lines USING btree (merchant_id, invoice_id) WHERE (source = 'chargeback'::text)
   index CREATE UNIQUE INDEX invoice_lines_invoice_id_position_key ON billing.invoice_lines USING btree (merchant_id, invoice_id, "position")
@@ -1776,6 +1778,15 @@ table billing.mandates
   index CREATE UNIQUE INDEX mandates_unscheduled_live_key ON billing.mandates USING btree (merchant_id, customer_id) WHERE ((kind = 'unscheduled'::text) AND (status = ANY (ARRAY['active'::text, 'requires_reconsent'::text])))
   trigger CREATE TRIGGER guard_mandate_update BEFORE UPDATE ON billing.mandates FOR EACH ROW EXECUTE FUNCTION billing.guard_mandate_update()
 
+table billing.merchant_cancel_windows
+  column merchant_id uuid NOT NULL
+  column cancel_window_started_at timestamp with time zone NOT NULL DEFAULT '-infinity'::timestamp with time zone
+  column cancels_in_window bigint NOT NULL DEFAULT 0
+  constraint merchant_cancel_windows_cancels_in_window_check CHECK ((cancels_in_window >= 0))
+  constraint merchant_cancel_windows_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
+  constraint merchant_cancel_windows_pkey PRIMARY KEY (merchant_id)
+  index CREATE UNIQUE INDEX merchant_cancel_windows_pkey ON billing.merchant_cancel_windows USING btree (merchant_id)
+
 table billing.merchant_config_changes
   column merchant_id uuid NOT NULL
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1830,11 +1841,8 @@ table billing.merchants
   column catalog_source text NOT NULL DEFAULT 'file'::text
   column first_pull_completed_at timestamp with time zone
   column manifest_bound_at timestamp with time zone
-  column cancel_window_started_at timestamp with time zone
-  column cancels_in_window integer NOT NULL DEFAULT 0
   column allowances_folded_through timestamp with time zone
   column customer_account_mode text NOT NULL DEFAULT 'isolated'::text
-  constraint merchants_cancels_in_window_check CHECK ((cancels_in_window >= 0))
   constraint merchants_catalog_revision_check CHECK ((catalog_revision >= 0))
   constraint merchants_catalog_source_check CHECK ((catalog_source = ANY (ARRAY['file'::text, 'dashboard'::text])))
   constraint merchants_customer_account_mode_check CHECK ((customer_account_mode = ANY (ARRAY['isolated'::text, 'shared'::text])))

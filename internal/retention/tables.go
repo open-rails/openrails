@@ -69,11 +69,12 @@ var Tables = map[string]Table{
 	"usage_totals":               {Rows, "rows are deleted two days after their period is last read, 113 days after period_starts_at."},
 
 	"merchants":                    {Class: State},
+	"merchant_cancel_windows":      {Class: State},
 	"book_identity":                {Class: State},
 	"replicas":                     {Class: State},
 	"dashboard_configs":            {Class: State},
 	"imports":                      {Class: State},
-	"import_records":               {Class: State},
+	"import_records":               {Rows, "settled non-subscription records (customer, transaction, payment_method, grant, purchase in landed or ended state) have their raw facts and data payloads scrubbed 180 days after updated_at; provenance rows and subscription records are kept."},
 	"customers":                    {Class: State},
 	"customer_addresses":           {Class: State},
 	"customer_contacts":            {Class: State},

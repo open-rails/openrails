@@ -12,22 +12,27 @@ import (
 )
 
 const admitCancelWindow = `-- name: AdmitCancelWindow :execrows
-UPDATE billing.merchants
-SET cancel_window_started_at = CASE WHEN cancel_window_started_at > now() - make_interval(secs => $1::float8) THEN cancel_window_started_at ELSE now() END,
+INSERT INTO billing.merchant_cancel_windows AS w (merchant_id, cancel_window_started_at, cancels_in_window)
+VALUES ($1::uuid, now(), $2::bigint)
+ON CONFLICT (merchant_id) DO UPDATE
+SET cancel_window_started_at = CASE
+        WHEN w.cancel_window_started_at > now() - make_interval(secs => $3::float8)
+        THEN w.cancel_window_started_at
+        ELSE now()
+    END,
     cancels_in_window = $2::bigint
-WHERE id = $3::uuid
 `
 
 type AdmitCancelWindowParams struct {
-	WindowSeconds float64
-	Admitted      int64
 	MerchantID    uuid.UUID
+	Admitted      int64
+	WindowSeconds float64
 }
 
 // Records the hour's admitted cancellations; an hour begun window_seconds or
 // more ago is replaced by one beginning now, on the database's clock.
 func (q *Queries) AdmitCancelWindow(ctx context.Context, arg AdmitCancelWindowParams) (int64, error) {
-	result, err := q.db.Exec(ctx, admitCancelWindow, arg.WindowSeconds, arg.Admitted, arg.MerchantID)
+	result, err := q.db.Exec(ctx, admitCancelWindow, arg.MerchantID, arg.Admitted, arg.WindowSeconds)
 	if err != nil {
 		return 0, err
 	}
@@ -76,22 +81,24 @@ func (q *Queries) CountMerchantLiveLinkedSubscriptions(ctx context.Context, merc
 }
 
 const lockCancelWindow = `-- name: LockCancelWindow :one
-SELECT (CASE WHEN cancel_window_started_at > now() - make_interval(secs => $1::float8) THEN cancels_in_window ELSE 0 END)::int AS admitted
-FROM billing.merchants
-WHERE id = $2::uuid
-FOR NO KEY UPDATE
+INSERT INTO billing.merchant_cancel_windows AS w (merchant_id)
+VALUES ($1::uuid)
+ON CONFLICT (merchant_id) DO UPDATE
+SET cancels_in_window = w.cancels_in_window
+RETURNING (CASE WHEN w.cancel_window_started_at > now() - make_interval(secs => $2::float8) THEN w.cancels_in_window ELSE 0 END)::int AS admitted
 `
 
 type LockCancelWindowParams struct {
-	WindowSeconds float64
 	MerchantID    uuid.UUID
+	WindowSeconds float64
 }
 
-// The cancellations convergence admitted in the merchant's hour, under the
-// merchant's row lock; an hour begun window_seconds or more ago, on the
-// database's clock, counts none.
+// The cancellations convergence admitted in the merchant's hour, under a
+// dedicated per-merchant row lock on billing.merchant_cancel_windows; a
+// missing row initializes atomically, and an hour begun window_seconds or more
+// ago, on the database's clock, counts none.
 func (q *Queries) LockCancelWindow(ctx context.Context, arg LockCancelWindowParams) (int32, error) {
-	row := q.db.QueryRow(ctx, lockCancelWindow, arg.WindowSeconds, arg.MerchantID)
+	row := q.db.QueryRow(ctx, lockCancelWindow, arg.MerchantID, arg.WindowSeconds)
 	var admitted int32
 	err := row.Scan(&admitted)
 	return admitted, err

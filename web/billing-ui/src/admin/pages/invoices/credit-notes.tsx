@@ -498,9 +498,9 @@ function CreditNoteDetailSheet({
                     </dt>
                     <dd className="mt-0.5 font-medium tabular-nums">
                       {fmt(cn.credit_amount, cn.currency)}
-                      {cn.wallet_grant_id && (
+                      {cn.credit_grant_id && (
                         <span className="block font-mono text-[11px] text-muted-foreground">
-                          {shortId(cn.wallet_grant_id, 14)}
+                          {shortId(cn.credit_grant_id, 14)}
                         </span>
                       )}
                     </dd>

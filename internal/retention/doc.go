@@ -22,7 +22,7 @@
 // 90 days after completion; idempotency_keys at expiry; allowance_log 90 days;
 // usage_streams 61 days
 // after the last sync; usage_totals two days after their period is last read (UsageTotals after its start);
-// signal_counts 90 days.
+// signal_counts 90 days; settled non-subscription import_records raw payloads 180 days.
 //
 // The event store's ClickHouse tables expire by their TTLs (EventStoreTTLs):
 // usage_events the deployment's Config.ClickHouse.EventsKeptDays (7 by

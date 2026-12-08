@@ -120,6 +120,14 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
           AND cd.status IN ('expired', 'revoked')
           AND cd.updated_at < sqlc.arg(customer_discount_cutoff)::timestamptz
     )
+    OR EXISTS (
+        SELECT 1 FROM billing.import_records ir
+        WHERE ir.merchant_id = m.id
+          AND ir.kind IN ('customer', 'transaction', 'payment_method', 'grant', 'purchase')
+          AND ir.state IN ('landed', 'ended')
+          AND (ir.facts IS NOT NULL OR ir.data IS NOT NULL)
+          AND ir.updated_at < sqlc.arg(import_record_payload_cutoff)::timestamptz
+    )
   )
 ORDER BY m.id
 LIMIT sqlc.arg(merchant_limit)::int;
@@ -317,6 +325,27 @@ WHERE (cd.merchant_id, cd.id) IN (
     FROM billing.customer_discounts e
     WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
       AND e.status IN ('expired', 'revoked')
+      AND e.updated_at < sqlc.arg(cutoff)::timestamptz
+    ORDER BY e.updated_at
+    LIMIT sqlc.arg(row_limit)::int
+    FOR UPDATE SKIP LOCKED
+);
+
+-- Raw facts and data payloads on settled non-subscription import records past
+-- retention are scrubbed while retaining provenance columns (import_id,
+-- source_id, object_id, customer_id, state).
+-- name: ScrubSettledImportRecordPayloadsBefore :execrows
+UPDATE billing.import_records ir
+SET facts = NULL,
+    data = NULL,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE (ir.merchant_id, ir.id) IN (
+    SELECT e.merchant_id, e.id
+    FROM billing.import_records e
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND e.kind IN ('customer', 'transaction', 'payment_method', 'grant', 'purchase')
+      AND e.state IN ('landed', 'ended')
+      AND (e.facts IS NOT NULL OR e.data IS NOT NULL)
       AND e.updated_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY e.updated_at
     LIMIT sqlc.arg(row_limit)::int

@@ -580,9 +580,17 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
           AND cd.status IN ('expired', 'revoked')
           AND cd.updated_at < $18::timestamptz
     )
+    OR EXISTS (
+        SELECT 1 FROM billing.import_records ir
+        WHERE ir.merchant_id = m.id
+          AND ir.kind IN ('customer', 'transaction', 'payment_method', 'grant', 'purchase')
+          AND ir.state IN ('landed', 'ended')
+          AND (ir.facts IS NOT NULL OR ir.data IS NOT NULL)
+          AND ir.updated_at < $19::timestamptz
+    )
   )
 ORDER BY m.id
-LIMIT $19::int
+LIMIT $20::int
 `
 
 type ListRetentionWorkMerchantsParams struct {
@@ -604,6 +612,7 @@ type ListRetentionWorkMerchantsParams struct {
 	UsageBackfillJobCutoff    time.Time
 	Now                       time.Time
 	CustomerDiscountCutoff    time.Time
+	ImportRecordPayloadCutoff time.Time
 	MerchantLimit             int32
 }
 
@@ -632,6 +641,7 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.UsageBackfillJobCutoff,
 		arg.Now,
 		arg.CustomerDiscountCutoff,
+		arg.ImportRecordPayloadCutoff,
 		arg.MerchantLimit,
 	)
 	if err != nil {
@@ -650,4 +660,46 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		return nil, err
 	}
 	return items, nil
+}
+
+const scrubSettledImportRecordPayloadsBefore = `-- name: ScrubSettledImportRecordPayloadsBefore :execrows
+UPDATE billing.import_records ir
+SET facts = NULL,
+    data = NULL,
+    updated_at = $1::timestamptz
+WHERE (ir.merchant_id, ir.id) IN (
+    SELECT e.merchant_id, e.id
+    FROM billing.import_records e
+    WHERE e.merchant_id = $2::uuid
+      AND e.kind IN ('customer', 'transaction', 'payment_method', 'grant', 'purchase')
+      AND e.state IN ('landed', 'ended')
+      AND (e.facts IS NOT NULL OR e.data IS NOT NULL)
+      AND e.updated_at < $3::timestamptz
+    ORDER BY e.updated_at
+    LIMIT $4::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type ScrubSettledImportRecordPayloadsBeforeParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// Raw facts and data payloads on settled non-subscription import records past
+// retention are scrubbed while retaining provenance columns (import_id,
+// source_id, object_id, customer_id, state).
+func (q *Queries) ScrubSettledImportRecordPayloadsBefore(ctx context.Context, arg ScrubSettledImportRecordPayloadsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, scrubSettledImportRecordPayloadsBefore,
+		arg.Now,
+		arg.MerchantID,
+		arg.Cutoff,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

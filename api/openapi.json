@@ -26224,7 +26224,7 @@
               }
             ]
           },
-          "wallet_grant_id": {
+          "credit_grant_id": {
             "oneOf": [
               {
                 "type": "string"
@@ -26290,7 +26290,7 @@
           "refund_payment_id",
           "refund_action_id",
           "refund_status",
-          "wallet_grant_id",
+          "credit_grant_id",
           "reason",
           "memo",
           "lines",
