@@ -426,7 +426,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	runtime.LedgerService.SetAdmission(admission)
 	// MRR and revenue-runoff reads are cached for metrics.CacheTTL (10
 	// minutes): in Redis while it answers, in process memory otherwise.
-	runtime.MetricsService.Cache(redisClient, clock.Now, func() bool { return abuseState.RedisErr() == nil })
+	runtime.MetricsService.Cache(redisClient, clock.Now, func() bool { return abuseState.RedisErr() == nil }, abuseState.ReportRedisErr)
 
 	var exported metric.Int64Counter
 	if opts.Meter != nil {

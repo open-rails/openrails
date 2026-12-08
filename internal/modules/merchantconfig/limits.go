@@ -74,6 +74,9 @@ func NormalizeLimits(in map[string]billing.Limit) ([]Limit, error) {
 		}
 		// A limit's windows are an allowance's: the engine classifies them.
 		def := lim.Definition()
+		if spends == catalog.SpendsMeter && (period.Rolling() || period.Rate()) && period.Seconds() > catalog.MaxRateUsagePeriodSeconds {
+			return nil, fmt.Errorf("%s.usage_period.interval: a %s limit on a meter must be at most 7 days", at, period.Kind)
+		}
 		if spends == catalog.SpendsMeter && !def.Throttle() {
 			return nil, fmt.Errorf("%s.usage_period: a limit on a meter counts per window of at most a day", at)
 		}

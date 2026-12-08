@@ -29,14 +29,19 @@ const memoryEntries = 1024
 // key computes once at a time: in this process, and across processes while
 // one holds its Redis lock.
 type resultCache struct {
-	rdb     redis.UniversalClient
-	redisUp func() bool
-	now     func() time.Time
+	rdb        redis.UniversalClient
+	redisUp    func() bool
+	onRedisErr func(context.Context, error)
+	now        func() time.Time
 
 	mu      sync.Mutex
 	memory  map[string]cachedResult
 	pending map[string]*flight
 }
+
+// redisOpTimeout bounds each best-effort Redis cache operation so a blackholed
+// Redis never stalls metrics queries for seconds before failing over to memory.
+const redisOpTimeout = 500 * time.Millisecond
 
 type cachedResult struct {
 	At   time.Time
@@ -51,9 +56,10 @@ type flight struct {
 
 // Cache keeps the cached reports for CacheTTL on now's clock: in rdb while
 // redisUp, the runtime's last word on Redis, says it answers; in process
-// memory otherwise.
-func (s *Service) Cache(rdb redis.UniversalClient, now func() time.Time, redisUp func() bool) {
-	s.cache = &resultCache{rdb: rdb, redisUp: redisUp, now: now, memory: map[string]cachedResult{}, pending: map[string]*flight{}}
+// memory otherwise. onRedisErr, when non-nil, is notified on operational Redis
+// errors so shared health state fails over immediately.
+func (s *Service) Cache(rdb redis.UniversalClient, now func() time.Time, redisUp func() bool, onRedisErr func(context.Context, error)) {
+	s.cache = &resultCache{rdb: rdb, redisUp: redisUp, onRedisErr: onRedisErr, now: now, memory: map[string]cachedResult{}, pending: map[string]*flight{}}
 }
 
 // cached reports a plan any of whose measures reads the MRR facts, the
@@ -111,15 +117,28 @@ func (c *resultCache) redisAvailable() bool {
 	return c.rdb != nil && (c.redisUp == nil || c.redisUp())
 }
 
+func (c *resultCache) reportRedisErr(parentCtx context.Context, err error) {
+	if err == nil || errors.Is(err, redis.Nil) || parentCtx.Err() != nil {
+		return
+	}
+	if c.onRedisErr != nil {
+		c.onRedisErr(parentCtx, err)
+	}
+}
+
 // get is key's fresh result, if any.
 func (c *resultCache) get(ctx context.Context, key string) (*Result, bool) {
 	var e cachedResult
 	if c.redisAvailable() {
-		raw, err := c.rdb.Get(ctx, key).Bytes()
+		opCtx, cancel := context.WithTimeout(ctx, redisOpTimeout)
+		raw, err := c.rdb.Get(opCtx, key).Bytes()
+		cancel()
 		if err == nil {
 			if err := json.Unmarshal(raw, &e); err != nil {
 				e = cachedResult{}
 			}
+		} else {
+			c.reportRedisErr(ctx, err)
 		}
 	}
 	if e.Body == nil || !c.fresh(e) {
@@ -149,8 +168,14 @@ func (c *resultCache) put(ctx context.Context, key string, res *Result) {
 	}
 	e := cachedResult{At: c.now(), Body: body}
 	if c.redisAvailable() {
-		if raw, err := json.Marshal(e); err == nil && c.rdb.Set(ctx, key, raw, CacheTTL).Err() == nil {
-			return
+		if raw, err := json.Marshal(e); err == nil {
+			opCtx, cancel := context.WithTimeout(ctx, redisOpTimeout)
+			err = c.rdb.Set(opCtx, key, raw, CacheTTL).Err()
+			cancel()
+			if err == nil {
+				return
+			}
+			c.reportRedisErr(ctx, err)
 		}
 	}
 	c.mu.Lock()
@@ -226,16 +251,24 @@ func (c *resultCache) computeOnce(ctx context.Context, key string, compute func(
 		lock := key + ":computing"
 		token := uuid.NewString()
 		for {
-			taken, err := c.rdb.SetNX(ctx, lock, token, computeLockTTL).Result()
+			opCtx, cancel := context.WithTimeout(ctx, redisOpTimeout)
+			taken, err := c.rdb.SetNX(opCtx, lock, token, computeLockTTL).Result()
+			cancel()
 			if err != nil {
-				// Redis failed: fall back to computing locally.
+				// Redis failed: trip shared health state and fall back to computing locally.
+				c.reportRedisErr(ctx, err)
 				break
 			}
 			if taken {
 				defer func() {
+					if !c.redisAvailable() {
+						return
+					}
 					unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), computeUnlockTimeout)
 					defer cancel()
-					_ = releaseLock.Run(unlockCtx, c.rdb, []string{lock}, token).Err()
+					if err := releaseLock.Run(unlockCtx, c.rdb, []string{lock}, token).Err(); err != nil {
+						c.reportRedisErr(context.WithoutCancel(ctx), err)
+					}
 				}()
 				break
 			}
