@@ -1747,7 +1747,7 @@ export function EditPSPDialog({
                   <p className="text-xs text-muted-foreground">
                     <AdminMessage
                       id={
-                        "One-time payments use the new wallet immediately. Existing subscriptions keep renewing on their published on-chain plans, and existing recurring Solana prices need new plans published for the new wallet."
+                        "Treasury addresses cannot be changed for existing subscriptions. A new treasury address applies only to new subscriptions as they are created (and one-time payments immediately)."
                       }
                     />
                   </p>
@@ -1948,7 +1948,7 @@ const ACCOUNT_FIELDS: Record<
   treasury: {
     label: "Treasury wallet address",
     hint: "Solana public key (wallet address) where customer payments are received.",
-    info: "The Solana wallet public address where customer crypto payments are sent directly on-chain.",
+    info: "The Solana wallet public address where customer crypto payments are sent directly on-chain. Treasury addresses are locked on-chain for existing subscriptions; changing this address later applies only to new subscriptions as they are created (and one-time payments).",
   },
 }
 
@@ -2688,6 +2688,15 @@ export function AddPSPDialog({
                                       })
                                     }
                                   />
+                                  {name === "treasury" && (
+                                    <p className="text-xs text-muted-foreground">
+                                      <AdminMessage
+                                        id={
+                                          "Treasury addresses cannot be changed for existing subscriptions. A new treasury address applies only to new subscriptions as they are created (and one-time payments immediately)."
+                                        }
+                                      />
+                                    </p>
+                                  )}
                                 </Field>
                               )
                             })}
