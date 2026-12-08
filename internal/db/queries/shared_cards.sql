@@ -4,21 +4,72 @@
 -- fingerprint, else by its brand, last four and expiry. A group's customers
 -- are most recently subscribed first, its face the most recently updated
 -- copy; groups newest shared subscription first. customer_id keeps the groups
--- it is in.
-WITH live AS (
+-- it is in, short-circuiting through that customer's own cards first.
+WITH seed_cards AS MATERIALIZED (
+    SELECT pm.fingerprint, lower(pm.card_brand) AS card_brand, pm.card_last4, pm.card_exp_month, pm.card_exp_year
+    FROM billing.payment_methods pm
+    WHERE sqlc.narg(customer_id)::uuid IS NOT NULL
+      AND pm.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND pm.customer_id = sqlc.narg(customer_id)::uuid
+      AND pm.status NOT IN ('requires_action', 'removed')
+      AND (pm.fingerprint IS NOT NULL OR (pm.card_brand IS NOT NULL AND pm.card_last4 IS NOT NULL AND pm.card_exp_year IS NOT NULL))
+      AND EXISTS (
+          SELECT 1 FROM billing.subscriptions s
+          WHERE s.merchant_id = pm.merchant_id AND s.customer_id = pm.customer_id
+            AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due')
+      )
+), candidate_pms AS (
+    SELECT pm.id, pm.customer_id, pm.fingerprint, pm.card_brand, pm.card_last4, pm.card_exp_month, pm.card_exp_year, pm.updated_at
+    FROM billing.payment_methods pm
+    WHERE sqlc.narg(customer_id)::uuid IS NOT NULL
+      AND pm.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND pm.status NOT IN ('requires_action', 'removed')
+      AND pm.fingerprint IS NOT NULL
+      AND pm.fingerprint IN (SELECT sc.fingerprint FROM seed_cards sc WHERE sc.fingerprint IS NOT NULL)
+    UNION ALL
+    SELECT pm.id, pm.customer_id, pm.fingerprint, pm.card_brand, pm.card_last4, pm.card_exp_month, pm.card_exp_year, pm.updated_at
+    FROM billing.payment_methods pm
+    WHERE sqlc.narg(customer_id)::uuid IS NOT NULL
+      AND pm.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND pm.status NOT IN ('requires_action', 'removed')
+      AND pm.fingerprint IS NULL
+      AND pm.card_brand IS NOT NULL AND pm.card_last4 IS NOT NULL AND pm.card_exp_year IS NOT NULL
+      AND EXISTS (
+          SELECT 1 FROM seed_cards sc
+          WHERE sc.fingerprint IS NULL
+            AND sc.card_brand = lower(pm.card_brand)
+            AND sc.card_last4 = pm.card_last4
+            AND sc.card_exp_month = pm.card_exp_month
+            AND sc.card_exp_year = pm.card_exp_year
+      )
+    UNION ALL
+    SELECT pm.id, pm.customer_id, pm.fingerprint, pm.card_brand, pm.card_last4, pm.card_exp_month, pm.card_exp_year, pm.updated_at
+    FROM billing.payment_methods pm
+    WHERE sqlc.narg(customer_id)::uuid IS NULL
+      AND pm.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND pm.status NOT IN ('requires_action', 'removed')
+      AND (pm.fingerprint IS NOT NULL OR (pm.card_brand IS NOT NULL AND pm.card_last4 IS NOT NULL AND pm.card_exp_year IS NOT NULL))
+), live AS (
     SELECT s.customer_id, max(COALESCE(s.started_at, s.created_at)) AS started_at
     FROM billing.subscriptions s
-    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
+    WHERE sqlc.narg(customer_id)::uuid IS NULL
+      AND s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
       AND s.status IN ('active', 'past_due')
+    GROUP BY s.customer_id
+    UNION ALL
+    SELECT s.customer_id, max(COALESCE(s.started_at, s.created_at)) AS started_at
+    FROM billing.subscriptions s
+    WHERE sqlc.narg(customer_id)::uuid IS NOT NULL
+      AND s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
+      AND s.status IN ('active', 'past_due')
+      AND s.customer_id IN (SELECT pm.customer_id FROM candidate_pms pm)
     GROUP BY s.customer_id
 ), held AS (
     SELECT DISTINCT ON (k.card_key, pm.customer_id) k.card_key, pm.customer_id, l.started_at, pm.id AS payment_method_id, pm.updated_at
-    FROM billing.payment_methods pm
+    FROM candidate_pms pm
     JOIN live l ON l.customer_id = pm.customer_id
     CROSS JOIN LATERAL (SELECT md5(COALESCE('fingerprint:' || pm.fingerprint,
         'card:' || lower(pm.card_brand) || ':' || pm.card_last4 || ':' || pm.card_exp_month || ':' || pm.card_exp_year)) AS card_key) k
-    WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.status NOT IN ('requires_action', 'removed')
-      AND (pm.fingerprint IS NOT NULL OR (pm.card_brand IS NOT NULL AND pm.card_last4 IS NOT NULL AND pm.card_exp_year IS NOT NULL))
     ORDER BY k.card_key, pm.customer_id, pm.updated_at DESC
 ), groups AS (
     SELECT h.card_key, max(h.started_at) AS last_started_at,

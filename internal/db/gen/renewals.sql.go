@@ -99,84 +99,115 @@ func (q *Queries) ListRenewalDeclines(ctx context.Context, arg ListRenewalDeclin
 const listRenewals = `-- name: ListRenewals :many
 WITH due AS (
     SELECT a.subscription_id, a.renewal_due_at AS due_at FROM billing.payment_attempts a
-     WHERE a.merchant_id = $11::uuid AND a.renewal_due_at IS NOT NULL
-       AND ($12::uuid[] IS NULL OR a.subscription_id = ANY($12::uuid[]))
-       AND ($13::timestamptz[] IS NULL OR a.renewal_due_at = ANY($13::timestamptz[]))
+     WHERE a.merchant_id = $7::uuid AND a.renewal_due_at IS NOT NULL
+       AND ($8::uuid[] IS NULL OR a.subscription_id = ANY($8::uuid[]))
+       AND ($9::timestamptz[] IS NULL OR a.renewal_due_at = ANY($9::timestamptz[]))
+       AND ($10::timestamptz IS NULL OR a.renewal_due_at >= $10::timestamptz)
+       AND ($11::timestamptz IS NULL OR a.renewal_due_at < $11::timestamptz)
+       AND ($12::timestamptz IS NULL
+            OR (a.renewal_due_at, a.subscription_id) < ($12::timestamptz, $13::uuid))
     UNION
     SELECT c.subscription_id, c.from_current_period_ends_at FROM billing.subscription_changes c
-     WHERE c.merchant_id = $11::uuid AND c.kind = 'renewal_missed'
-       AND ($12::uuid[] IS NULL OR c.subscription_id = ANY($12::uuid[]))
-       AND ($13::timestamptz[] IS NULL OR c.from_current_period_ends_at = ANY($13::timestamptz[]))
-), cy AS (
-    SELECT s.id AS subscription_id, s.customer_id, COALESCE(f.psp_id, s.psp_id) AS psp_id, COALESCE(f.rail, s.rail) AS rail,
-           COALESCE(f.owner, s.collection_policy) AS owner, d.due_at::timestamptz AS due_at,
-           COALESCE(t.amount, v.from_amount, s.terms_amount, pr.amount * COALESCE(s.quantity, 1), 0)::bigint AS amount,
-           COALESCE(t.currency, v.from_currency, s.terms_currency, pr.currency, '')::text AS currency,
-           m.occurred_at AS missed_at, m.decision AS miss_reason
+     WHERE c.merchant_id = $7::uuid AND c.kind = 'renewal_missed'
+       AND ($8::uuid[] IS NULL OR c.subscription_id = ANY($8::uuid[]))
+       AND ($9::timestamptz[] IS NULL OR c.from_current_period_ends_at = ANY($9::timestamptz[]))
+       AND ($10::timestamptz IS NULL OR c.from_current_period_ends_at >= $10::timestamptz)
+       AND ($11::timestamptz IS NULL OR c.from_current_period_ends_at < $11::timestamptz)
+       AND ($12::timestamptz IS NULL
+            OR (c.from_current_period_ends_at, c.subscription_id) < ($12::timestamptz, $13::uuid))
+), cf AS (
+    SELECT s.id AS subscription_id, s.customer_id, COALESCE(pa.first_psp_id, s.psp_id) AS psp_id, COALESCE(pa.first_rail, s.rail) AS rail,
+           COALESCE(pa.first_owner, s.collection_policy) AS owner, d.due_at::timestamptz AS due_at,
+           COALESCE(pa.cur_amount, v.from_amount, s.terms_amount, pr.amount * COALESCE(s.quantity, 1), 0)::bigint AS amount,
+           COALESCE(pa.cur_currency, v.from_currency, s.terms_currency, pr.currency, '')::text AS currency,
+           m.occurred_at AS missed_at, m.decision AS miss_reason,
+           w.attempted_at AS won_at,
+           CASE WHEN m.occurred_at IS NOT NULL THEN 'missed'
+                WHEN pa.first_outcome IS NULL THEN 'pending'
+                ELSE pa.first_outcome END::text AS first_outcome,
+           LEAST(w.attempted_at,
+                 CASE WHEN s.deleted_at IS NULL AND s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, d.due_at) END,
+                 d.due_at + interval '360 hours')::timestamptz AS closed_at,
+           CASE WHEN w.id IS NULL OR NOT (m.occurred_at IS NOT NULL OR COALESCE(pa.first_outcome <> 'approved', false)) THEN ''
+                WHEN w.source = 'provider_schedule' THEN 'late_provider_charge'
+                WHEN EXISTS (SELECT 1 FROM billing.payment_methods u
+                              WHERE u.merchant_id = $7::uuid AND u.id = w.payment_method_id
+                                AND u.card_changed_at >= COALESCE(m.occurred_at, pa.first_attempted_at) AND u.card_changed_at <= w.attempted_at) THEN 'updated_card'
+                WHEN w.kind = 'customer_retry' THEN 'customer_retry'
+                ELSE 'dunning_retry' END::text AS recovered_by,
+           CASE WHEN w.id IS NOT NULL THEN 'collected'
+                WHEN LEAST(CASE WHEN s.deleted_at IS NULL AND s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, d.due_at) END,
+                           d.due_at + interval '360 hours') <= $14::timestamptz THEN 'lost'
+                ELSE 'open' END::text AS outcome
       FROM due d
-      JOIN billing.subscriptions s ON s.merchant_id = $11::uuid AND s.id = d.subscription_id
+      JOIN billing.subscriptions s ON s.merchant_id = $7::uuid AND s.id = d.subscription_id
       LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-      LEFT JOIN LATERAL (SELECT a.psp_id, a.rail, a.owner FROM billing.payment_attempts a
-                          WHERE a.merchant_id = s.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at
-                          ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
-      LEFT JOIN LATERAL (SELECT a.amount, a.currency FROM billing.payment_attempts a
-                          WHERE a.merchant_id = s.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at
-                            AND a.currency IS NOT NULL
-                          ORDER BY a.attempted_at, a.id LIMIT 1) t ON true
+      LEFT JOIN LATERAL (
+          SELECT (array_agg(x.psp_id) FILTER (WHERE x.rn = 1))[1]::uuid AS first_psp_id,
+                 (array_agg(x.rail) FILTER (WHERE x.rn = 1))[1]::text AS first_rail,
+                 (array_agg(x.owner) FILTER (WHERE x.rn = 1))[1]::text AS first_owner,
+                 (array_agg(x.outcome) FILTER (WHERE x.rn = 1))[1]::text AS first_outcome,
+                 (array_agg(x.attempted_at) FILTER (WHERE x.rn = 1))[1]::timestamptz AS first_attempted_at,
+                 (array_agg(x.amount) FILTER (WHERE x.rn = x.cur_rn))[1]::bigint AS cur_amount,
+                 (array_agg(x.currency) FILTER (WHERE x.rn = x.cur_rn))[1]::text AS cur_currency,
+                 (array_agg(x.id) FILTER (WHERE x.rn = x.won_rn))[1]::uuid AS won_id
+            FROM (
+                SELECT r.id, r.psp_id, r.rail, r.owner, r.outcome, r.attempted_at, r.amount, r.currency, r.rn,
+                       min(r.rn) FILTER (WHERE r.currency IS NOT NULL) OVER () AS cur_rn,
+                       min(r.rn) FILTER (WHERE r.outcome = 'approved') OVER () AS won_rn
+                  FROM (
+                      SELECT a.id, a.psp_id, a.rail, a.owner, a.outcome, a.attempted_at, a.amount, a.currency,
+                             row_number() OVER (ORDER BY a.attempted_at, a.id) AS rn
+                        FROM billing.payment_attempts a
+                       WHERE a.merchant_id = s.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at
+                  ) r
+            ) x
+      ) pa ON true
+      LEFT JOIN billing.payment_attempts w ON w.merchant_id = s.merchant_id AND w.id = pa.won_id
       LEFT JOIN LATERAL (SELECT c.from_amount, c.from_currency FROM billing.subscription_changes c
-                          WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'terms' AND c.to_due_at > d.due_at
+                          WHERE (pa.cur_amount IS NULL OR pa.cur_currency IS NULL)
+                            AND c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'terms' AND c.to_due_at > d.due_at
                           ORDER BY c.to_due_at, c.id LIMIT 1) v ON true
       LEFT JOIN billing.subscription_changes m ON m.merchant_id = s.merchant_id AND m.subscription_id = d.subscription_id
            AND m.kind = 'renewal_missed' AND m.from_current_period_ends_at = d.due_at
     UNION ALL
     SELECT s.id, s.customer_id, s.psp_id, s.rail, 'engine'::text, s.current_period_ends_at,
-           pr.amount * COALESCE(s.quantity, 1)::bigint, pr.currency,
-           s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $14::float8 ELSE $15::float8 END),
+           (pr.amount * COALESCE(s.quantity, 1))::bigint, pr.currency,
+           s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $15::float8 ELSE $16::float8 END),
            CASE WHEN s.status = 'past_due' AND s.sub_status = 'awaiting_method' THEN 'method_unusable'
                 WHEN EXISTS (SELECT 1 FROM billing.incident_items fs JOIN billing.incidents n ON n.id = fs.incident_id
                               WHERE fs.merchant_id = s.merchant_id AND fs.type = 'renewal.stalled' AND fs.key = s.id::text
                                 AND fs.cleared_at IS NULL AND n.subject = 'refused') THEN 'refused'
-                ELSE 'not_attempted' END::text
+                ELSE 'not_attempted' END::text,
+           NULL::timestamptz,
+           'missed'::text,
+           LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, s.current_period_ends_at) END,
+                 s.current_period_ends_at + interval '360 hours')::timestamptz,
+           ''::text,
+           CASE WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, s.current_period_ends_at) END,
+                           s.current_period_ends_at + interval '360 hours') <= $14::timestamptz THEN 'lost'
+                ELSE 'open' END::text
       FROM billing.subscriptions s
       JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-     WHERE s.merchant_id = $11::uuid
-       AND ($12::uuid[] IS NULL OR s.id = ANY($12::uuid[]))
-       AND ($13::timestamptz[] IS NULL OR s.current_period_ends_at = ANY($13::timestamptz[]))
+     WHERE s.merchant_id = $7::uuid
+       AND ($1::text[] IS NULL OR 'engine' = ANY($1::text[]))
+       AND ($2::text[] IS NULL OR 'missed' = ANY($2::text[]))
+       AND ($4::uuid IS NULL OR s.psp_id = $4::uuid)
+       AND ($8::uuid[] IS NULL OR s.id = ANY($8::uuid[]))
+       AND ($9::timestamptz[] IS NULL OR s.current_period_ends_at = ANY($9::timestamptz[]))
+       AND ($10::timestamptz IS NULL OR s.current_period_ends_at >= $10::timestamptz)
+       AND ($11::timestamptz IS NULL OR s.current_period_ends_at < $11::timestamptz)
+       AND ($12::timestamptz IS NULL
+            OR (s.current_period_ends_at, s.id) < ($12::timestamptz, $13::uuid))
        AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND (s.status = 'active' OR (s.status = 'past_due' AND s.sub_status = 'awaiting_method')) AND s.deleted_at IS NULL
-       AND s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $14::float8 ELSE $15::float8 END) <= $16::timestamptz
+       AND s.current_period_ends_at <= $14::timestamptz - make_interval(secs => LEAST($15::float8, $16::float8))
+       AND s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $15::float8 ELSE $16::float8 END) <= $14::timestamptz
        AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a
                         WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.renewal_due_at = s.current_period_ends_at)
        AND NOT EXISTS (SELECT 1 FROM billing.actions i
                         WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
                           AND i.intent_type IN ('subscription_collection', 'solana_pull')
                           AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
-), cf AS (
-    SELECT c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency,
-           c.missed_at, c.miss_reason, CASE WHEN w.id IS NOT NULL THEN w.attempted_at END AS won_at,
-           CASE WHEN c.missed_at IS NOT NULL THEN 'missed'
-                WHEN f.outcome IS NULL THEN 'pending'
-                ELSE f.outcome END::text AS first_outcome,
-           LEAST(w.attempted_at, CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END,
-                 c.due_at + interval '360 hours')::timestamptz AS closed_at,
-           CASE WHEN w.id IS NULL OR NOT (c.missed_at IS NOT NULL OR COALESCE(f.outcome <> 'approved', false)) THEN ''
-                WHEN w.source = 'provider_schedule' THEN 'late_provider_charge'
-                WHEN EXISTS (SELECT 1 FROM billing.payment_methods u
-                              WHERE u.merchant_id = $11::uuid AND u.id = w.payment_method_id
-                                AND u.card_changed_at >= COALESCE(c.missed_at, f.attempted_at) AND u.card_changed_at <= w.attempted_at) THEN 'updated_card'
-                WHEN w.kind = 'customer_retry' THEN 'customer_retry'
-                ELSE 'dunning_retry' END::text AS recovered_by,
-           CASE WHEN w.id IS NOT NULL THEN 'collected'
-                WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '360 hours') <= $16::timestamptz THEN 'lost'
-                ELSE 'open' END::text AS outcome
-      FROM cy c
-      LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM billing.payment_attempts a
-                          WHERE a.merchant_id = $11::uuid AND a.subscription_id = c.subscription_id AND a.renewal_due_at = c.due_at
-                          ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
-      LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id FROM billing.payment_attempts a
-                          WHERE a.merchant_id = $11::uuid AND a.subscription_id = c.subscription_id AND a.renewal_due_at = c.due_at
-                            AND a.outcome = 'approved'
-                          ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
-      LEFT JOIN billing.subscriptions s ON s.merchant_id = $11::uuid AND s.id = c.subscription_id AND s.deleted_at IS NULL
 )
 SELECT cf.subscription_id, cf.customer_id, cf.psp_id, cf.rail, cf.owner, cf.due_at, cf.amount, cf.currency, cf.missed_at, cf.miss_reason, cf.won_at, cf.first_outcome, cf.closed_at, cf.recovered_by, cf.outcome
 FROM cf
@@ -184,13 +215,9 @@ WHERE ($1::text[] IS NULL OR cf.owner = ANY($1::text[]))
   AND ($2::text[] IS NULL OR cf.first_outcome = ANY($2::text[]))
   AND ($3::text[] IS NULL OR cf.miss_reason = ANY($3::text[]))
   AND ($4::uuid IS NULL OR cf.psp_id = $4::uuid)
-  AND ($5::timestamptz IS NULL OR cf.due_at >= $5::timestamptz)
-  AND ($6::timestamptz IS NULL OR cf.due_at < $6::timestamptz)
-  AND ($7::text[] IS NULL OR cf.outcome = ANY($7::text[]))
-  AND ($8::timestamptz IS NULL
-       OR (cf.due_at, cf.subscription_id) < ($8::timestamptz, $9::uuid))
+  AND ($5::text[] IS NULL OR cf.outcome = ANY($5::text[]))
 ORDER BY cf.due_at DESC, cf.subscription_id DESC
-LIMIT $10::int
+LIMIT $6::int
 `
 
 type ListRenewalsParams struct {
@@ -198,18 +225,18 @@ type ListRenewalsParams struct {
 	FirstOutcomes         []string
 	MissReasons           []string
 	PspID                 *uuid.UUID
-	DueSince              *time.Time
-	DueUntil              *time.Time
 	Outcomes              []string
-	AfterAt               *time.Time
-	AfterID               *uuid.UUID
 	RowLimit              int32
 	MerchantID            uuid.UUID
 	SubscriptionIds       []uuid.UUID
 	Dues                  []time.Time
+	DueSince              *time.Time
+	DueUntil              *time.Time
+	AfterAt               *time.Time
+	AfterID               *uuid.UUID
+	Now                   time.Time
 	SolanaDeadlineSeconds float64
 	EngineDeadlineSeconds float64
-	Now                   time.Time
 }
 
 type ListRenewalsRow struct {
@@ -249,18 +276,18 @@ func (q *Queries) ListRenewals(ctx context.Context, arg ListRenewalsParams) ([]L
 		arg.FirstOutcomes,
 		arg.MissReasons,
 		arg.PspID,
-		arg.DueSince,
-		arg.DueUntil,
 		arg.Outcomes,
-		arg.AfterAt,
-		arg.AfterID,
 		arg.RowLimit,
 		arg.MerchantID,
 		arg.SubscriptionIds,
 		arg.Dues,
+		arg.DueSince,
+		arg.DueUntil,
+		arg.AfterAt,
+		arg.AfterID,
+		arg.Now,
 		arg.SolanaDeadlineSeconds,
 		arg.EngineDeadlineSeconds,
-		arg.Now,
 	)
 	if err != nil {
 		return nil, err

@@ -111,15 +111,19 @@ var Tables = map[string]Table{
 	"psp_refresh_watermarks":       {Class: State},
 	"psp_sync_state":               {Class: State},
 	"psp_reads":                    {Class: State},
-	"mrr_recompute_queue":          {Class: State},
-	"mrr_movements":                {Class: State},
-	"mrr_movement_lines":           {Class: State},
-	"mrr_cancel_episodes":          {Class: State},
-	"mrr_rollup_hourly":            {Class: State},
-	"mrr_checkpoint_daily":         {Class: State},
-	"mrr_checkpoint_watermark":     {Class: State},
-	"mrr_cohort_monthly":           {Class: State},
-	"mrr_retention_monthly":        {Class: State},
+	// Derived MRR projections, rollups, watermarks, and recompute queue
+	// materialized from permanent mrr_log; rebuilt in place on recompute or
+	// backfill and removed on merchant purge. Kept as State (no Retention:
+	// table comment) until a schema migration introduces a distinct class.
+	"mrr_recompute_queue":      {Class: State},
+	"mrr_movements":            {Class: State},
+	"mrr_movement_lines":       {Class: State},
+	"mrr_cancel_episodes":      {Class: State},
+	"mrr_rollup_hourly":        {Class: State},
+	"mrr_checkpoint_daily":     {Class: State},
+	"mrr_checkpoint_watermark": {Class: State},
+	"mrr_cohort_monthly":       {Class: State},
+	"mrr_retention_monthly":    {Class: State},
 }
 
 // EventStoreTTLs are how long the event store keeps each usage table, as its
