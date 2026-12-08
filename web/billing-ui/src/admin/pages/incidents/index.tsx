@@ -38,6 +38,7 @@ import type { Incident } from "#orck/wire"
 
 import { IncidentBadges } from "./badges"
 import { incidentPath, SEVERITIES, severityTone, STATES } from "./model"
+import { incidentListSubtitle } from "./summary"
 
 export function IncidentsPage() {
   return useMerchantConfig() ? <Incidents /> : null
@@ -256,8 +257,7 @@ function Incidents() {
                       {f.label}
                     </Link>
                     <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
-                      {f.type}
-                      {f.subject ? ` · ${f.subject}` : ""}
+                      {incidentListSubtitle(f)}
                     </p>
                   </TableCell>
                   <TableCell className="text-right tabular-nums">

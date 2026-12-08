@@ -1578,7 +1578,7 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 		if err != nil {
 			return err
 		}
-		if err := reconcile.RaiseRefundAfterCancel(ctx, d, locked, transactionID); err != nil {
+		if err := reconcile.RaiseRefundAfterCancel(ctx, d, locked, transactionID, s.now()); err != nil {
 			return err
 		}
 		return reconcile.StopMemberCanceled(ctx, d, locked, s.now())

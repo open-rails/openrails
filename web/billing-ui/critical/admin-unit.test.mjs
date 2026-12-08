@@ -95,6 +95,11 @@ let splitPSPCredentialKeys
 let buildCreatePSPPayload
 let AddPSPWebhookStep
 let webhookOnboardingSuffix
+let IncidentDetailPage
+let stripRecommendation
+let evidenceMatches
+let formatAfterCancelGap
+let incidentListSubtitle
 
 before(async () => {
   ssr = await createServer({
@@ -199,6 +204,15 @@ before(async () => {
     AddPSPWebhookStep,
     webhookOnboardingSuffix,
   } = await ssr.ssrLoadModule("/src/admin/pages/settings/index.tsx"))
+  ;({ IncidentDetailPage } = await ssr.ssrLoadModule(
+    "/src/admin/pages/incidents/detail.tsx"
+  ))
+  ;({
+    stripRecommendation,
+    evidenceMatches,
+    formatAfterCancelGap,
+    incidentListSubtitle,
+  } = await ssr.ssrLoadModule("/src/admin/pages/incidents/summary.ts"))
 })
 
 after(async () => {
@@ -4521,5 +4535,339 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(nmiConfiguredStepHtml.includes("Leave blank to keep"))
     assert.ok(nmiConfiguredStepHtml.includes(">Done<"))
     assert.equal(nmiConfiguredStepHtml.includes("Skip for now"), false)
+  })
+
+  it("renders pull.charge.after_cancel incident detail as an actionable ticket with hydrated customer, hidden recommendation.params, collapsed technical details, and button tooltips", () => {
+    const customerId = "019d0000-0000-7000-8000-000000000111"
+    const subId = "sub_019d0000-0000-7000-8000-000000000222"
+    const payId = "pay_019d0000-0000-7000-8000-000000000333"
+    const invId = "in_019d0000-0000-7000-8000-000000000444"
+    const evidence = {
+      provider: "nmi",
+      local: {
+        customer_id: customerId,
+        subscription_id: subId,
+        payment_id: payId,
+        invoice_id: invId,
+        cancel_type: "user",
+        canceled_at: "2026-10-01T13:12:00Z",
+        schedule_active: true,
+        recommendation: {
+          action: "refund_charge",
+          params: {
+            refund_payment_id: payId,
+            refund_reason: "charged_after_cancel",
+          },
+        },
+      },
+      remote: {
+        transaction_id: "txn_999",
+        amount: "23000000",
+        currency: "USD",
+        charged_at: "2026-10-01T14:30:00Z",
+        rail_subscription_id: "nmi-sched-77",
+      },
+    }
+
+    assert.equal(formatAfterCancelGap("2026-10-01T14:30:00Z", "2026-10-01T13:12:00Z"), "1.3 hours")
+    assert.equal(
+      JSON.stringify(stripRecommendation(evidence)).includes("refund_payment_id"),
+      false
+    )
+    assert.equal(evidenceMatches(evidence, structuredClone(evidence)), true)
+
+    const baseIncident = {
+      id: "inc_after_cancel_1",
+      deployment: false,
+      type: "pull.charge.after_cancel",
+      label: "Provider charged after cancellation",
+      severity: "critical",
+      status: "open",
+      needs_person: true,
+      subject: `payment:019d0000-0000-7000-8000-000000000333`,
+      provider: "nmi",
+      psp_id: "psp_1",
+      open_items: 1,
+      items_dropped: 0,
+      episode: 1,
+      opened_at: "2026-10-01T14:35:00Z",
+      last_seen_at: "2026-10-01T14:35:00Z",
+      acknowledged_at: null,
+      acknowledged_by: null,
+      snoozed_until: null,
+      resolved_at: null,
+      resolved_by: null,
+      reason: null,
+      hold: null,
+      expires_at: null,
+      fix: "Operator action: refund the charge (refund_charge), or dismiss it saying why.",
+      action: "Provider charged 23.00 USD on Oct 1, 2026 after cancellation (user) on Oct 1, 2026. Refund this charge.",
+      evidence,
+      actions: ["refund_charge"],
+    }
+    const singleItem = {
+      key: `payment:019d0000-0000-7000-8000-000000000333`,
+      body: structuredClone(evidence),
+      first_seen_at: "2026-10-01T14:35:00Z",
+      last_seen_at: "2026-10-01T14:35:00Z",
+      cleared_at: null,
+      dismissed_at: null,
+      dismissed_by: null,
+      action: null,
+      acted_by: null,
+      acted_at: null,
+      action_failed: false,
+      failed_operation_ids: [],
+      actions: ["refund_charge"],
+    }
+
+    const subtitle = incidentListSubtitle(baseIncident)
+    assert.ok(subtitle.includes("$23.00 USD"))
+    assert.ok(subtitle.includes("1.3 hours after cancel"))
+    assert.ok(subtitle.includes("schedule active"))
+    assert.equal(subtitle.includes("payment:019d"), false)
+
+    const html = renderWithServices(React.createElement(IncidentDetailPage), {
+      pathname: "/admin/billing/ops/incidents/inc_after_cancel_1",
+      params: { id: "inc_after_cancel_1" },
+      access: { admin: "update", merchant_config: "update" },
+      seed: (qc, services) => {
+        qc.setQueryData(
+          services.adminQueries.incident("inc_after_cancel_1").queryKey,
+          baseIncident
+        )
+        qc.setQueryData(
+          services.adminQueries.incidentItems(
+            "inc_after_cancel_1",
+            { limit: 25, cursor: "" },
+            false
+          ).queryKey,
+          { data: [singleItem], next_cursor: "" }
+        )
+        qc.setQueryData(
+          services.adminQueries.customer(customerId).queryKey,
+          {
+            id: customerId,
+            key: null,
+            contact: {
+              name: "Jane Doe",
+              email: "jane@example.com",
+              username: null,
+            },
+            created_at: "2026-01-01T00:00:00Z",
+            settings: {},
+            credit_balances: [],
+            default_payment_method_id: null,
+            default_address_id: null,
+            payment_summaries: [],
+            tax_address: null,
+            tax_id: null,
+            tax_exempt: "none",
+          }
+        )
+      },
+    })
+
+    // Live customer hydration & plain-English summary card.
+    assert.ok(html.includes('data-testid="incident-summary"'))
+    assert.ok(html.includes("Jane Doe (jane@example.com)"))
+    assert.ok(html.includes("$23.00 USD"))
+    assert.ok(html.includes("1.3 hours"))
+    assert.ok(html.includes("canceled by customer"))
+    assert.ok(html.includes("Still active"))
+    assert.ok(html.includes(`/customers/${customerId}`))
+    assert.ok(html.includes(`/subscriptions/${subId}`))
+    assert.ok(html.includes(`/payments/${payId}`))
+    assert.ok(html.includes(`/invoices/${invId}`))
+
+    // Never render recommendation.params / refund_payment_id, never duplicate "What OpenRails saw".
+    assert.equal(html.includes("refund_payment_id"), false)
+    assert.equal(html.includes("What OpenRails saw"), false)
+    assert.ok(html.includes('data-testid="technical-details"'))
+    assert.ok(html.includes("<details"))
+    assert.equal(html.includes("<details open"), false)
+
+    // Prominent primary remediation button + clear tooltips on ticket controls.
+    assert.ok(html.includes("Refund the charge"))
+    assert.ok(
+      html.includes(
+        "Marks this ticket as seen/in progress while keeping it open"
+      )
+    )
+    assert.ok(html.includes("Fixed — will reopen if detected again"))
+    assert.ok(
+      html.includes(
+        "Not an issue / false positive — suppresses future alerts for this item"
+      )
+    )
+    assert.ok(html.includes("Hides for 24h, then returns automatically"))
+
+    // Acknowledged state renders explicit "Acknowledged (in progress)" badge + who/when,
+    // and gracefully falls back to customer_id when customer record is missing.
+    const ackHtml = renderWithServices(React.createElement(IncidentDetailPage), {
+      pathname: "/admin/billing/ops/incidents/inc_after_cancel_1",
+      params: { id: "inc_after_cancel_1" },
+      access: { admin: "read", merchant_config: "update" },
+      seed: (qc, services) => {
+        qc.setQueryData(
+          services.adminQueries.incident("inc_after_cancel_1").queryKey,
+          {
+            ...baseIncident,
+            acknowledged_at: "2026-10-01T15:00:00Z",
+            acknowledged_by: "staff:alice",
+          }
+        )
+        qc.setQueryData(
+          services.adminQueries.incidentItems(
+            "inc_after_cancel_1",
+            { limit: 25, cursor: "" },
+            false
+          ).queryKey,
+          { data: [singleItem], next_cursor: "" }
+        )
+      },
+    })
+    assert.ok(ackHtml.includes("Acknowledged (in progress)"))
+    assert.ok(ackHtml.includes('data-testid="incident-acknowledged-badge"'))
+    assert.ok(ackHtml.includes("staff:alice"))
+    assert.ok(ackHtml.includes(customerId))
+  })
+
+  it("renders billing.duplicate incident detail with hydrated customer, structured duplicate/kept links, and hidden recommendation.params", () => {
+    const customerId = "019d0000-0000-7000-8000-000000000555"
+    const dupSubId = "sub_019d0000-0000-7000-8000-000000000666"
+    const keptSubId = "sub_019d0000-0000-7000-8000-000000000777"
+    const payId = "pay_019d0000-0000-7000-8000-000000000888"
+    const dupBody = {
+      customer_id: customerId,
+      product_key: "pro",
+      match: "customer_id",
+      duplicate: {
+        subscription_id: dupSubId,
+        amount: "10000000",
+        currency: "USD",
+        rail: "nmi",
+      },
+      kept: {
+        subscription_id: keptSubId,
+        amount: "10000000",
+        currency: "USD",
+        rail: "stripe",
+      },
+      charges: [
+        {
+          payment_id: payId,
+          amount: "10000000",
+          currency: "USD",
+          purchased_at: "2026-10-01T10:00:00Z",
+        },
+      ],
+      refundable_totals: { USD: "20000000" },
+      recommendation: {
+        action: "cancel_and_refund",
+        params: {
+          subscription_id: dupSubId,
+          kept_subscription_id: keptSubId,
+        },
+      },
+    }
+    const html = renderWithServices(React.createElement(IncidentDetailPage), {
+      pathname: "/admin/billing/ops/incidents/inc_dup_1",
+      params: { id: "inc_dup_1" },
+      access: { admin: "update", merchant_config: "update" },
+      seed: (qc, services) => {
+        qc.setQueryData(
+          services.adminQueries.incident("inc_dup_1").queryKey,
+          {
+            id: "inc_dup_1",
+            deployment: false,
+            type: "billing.duplicate",
+            label: "Customer billed twice",
+            severity: "high",
+            status: "open",
+            needs_person: true,
+            subject: "subscription",
+            provider: null,
+            psp_id: null,
+            open_items: 1,
+            items_dropped: 0,
+            episode: 1,
+            opened_at: "2026-10-01T12:00:00Z",
+            last_seen_at: "2026-10-01T12:00:00Z",
+            acknowledged_at: null,
+            acknowledged_by: null,
+            snoozed_until: null,
+            resolved_at: null,
+            resolved_by: null,
+            reason: null,
+            hold: null,
+            expires_at: null,
+            fix: "Cancel and refund the duplicate subscription.",
+            action: null,
+            evidence: null,
+            actions: ["cancel_and_refund"],
+          }
+        )
+        qc.setQueryData(
+          services.adminQueries.incidentItems(
+            "inc_dup_1",
+            { limit: 25, cursor: "" },
+            false
+          ).queryKey,
+          {
+            data: [
+              {
+                key: "dup:1",
+                body: dupBody,
+                first_seen_at: "2026-10-01T12:00:00Z",
+                last_seen_at: "2026-10-01T12:00:00Z",
+                cleared_at: null,
+                dismissed_at: null,
+                dismissed_by: null,
+                action: null,
+                acted_by: null,
+                acted_at: null,
+                action_failed: false,
+                failed_operation_ids: [],
+                actions: ["cancel_and_refund"],
+              },
+            ],
+            next_cursor: "",
+          }
+        )
+        qc.setQueryData(
+          services.adminQueries.customer(customerId).queryKey,
+          {
+            id: customerId,
+            key: null,
+            contact: {
+              name: "Sam Member",
+              email: "sam@example.com",
+              username: null,
+            },
+            created_at: "2026-01-01T00:00:00Z",
+            settings: {},
+            credit_balances: [],
+            default_payment_method_id: null,
+            default_address_id: null,
+            payment_summaries: [],
+            tax_address: null,
+            tax_id: null,
+            tax_exempt: "none",
+          }
+        )
+      },
+    })
+
+    assert.ok(html.includes("Sam Member (sam@example.com)"))
+    assert.ok(html.includes('data-testid="duplicate-item-summary"'))
+    assert.ok(html.includes(`/subscriptions/${dupSubId}`))
+    assert.ok(html.includes(`/subscriptions/${keptSubId}`))
+    assert.ok(html.includes(`/payments/${payId}`))
+    assert.ok(html.includes('data-field="refundable_totals"'))
+    assert.ok(html.includes("$20.00"))
+    assert.ok(html.includes("Cancel and refund"))
+    assert.equal(html.includes("kept_subscription_id"), false)
+    assert.ok(html.includes('data-testid="technical-details"'))
   })
 })

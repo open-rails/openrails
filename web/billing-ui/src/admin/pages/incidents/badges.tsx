@@ -6,7 +6,13 @@ import type { Incident } from "#orck/wire"
 
 // IncidentBadges is where an incident stands: its state, whether a person
 // is needed or OpenRails is repairing it, its episode, and who took it.
-export function IncidentBadges({ incident: f }: { incident: Incident }) {
+export function IncidentBadges({
+  incident: f,
+  detail = false,
+}: {
+  incident: Incident
+  detail?: boolean
+}) {
   return (
     <div className="flex flex-wrap gap-1">
       <StatusBadge status={f.status} />
@@ -27,8 +33,19 @@ export function IncidentBadges({ incident: f }: { incident: Incident }) {
         </Badge>
       )}
       {f.acknowledged_at && (
-        <Badge variant="secondary">
-          <AdminMessage id={"Acknowledged"} />
+        <Badge
+          variant="secondary"
+          className={detail ? "bg-settled-surface text-settled" : undefined}
+          data-testid="incident-acknowledged-badge"
+          title={
+            f.acknowledged_by
+              ? `${f.acknowledged_by} · ${formatDate(f.acknowledged_at)}`
+              : formatDate(f.acknowledged_at)
+          }
+        >
+          <AdminMessage
+            id={detail ? "Acknowledged (in progress)" : "Acknowledged"}
+          />
         </Badge>
       )}
       {f.snoozed_until && (
