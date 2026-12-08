@@ -39,6 +39,6 @@ AND (capture->>'expires_at')::timestamptz<=sqlc.arg(now)::timestamptz;
 SELECT count(*) FROM billing.payment_methods pm
 WHERE pm.merchant_id=sqlc.arg(merchant_id)::uuid AND pm.capture IS NOT NULL
 AND (
- NOT EXISTS(SELECT 1 FROM billing.custodians c WHERE c.merchant_id=pm.merchant_id AND c.id::text=pm.capture->>'custodian_id' AND c.kind=pm.custodian AND c.account_id=pm.capture->>'account_id')
+ NOT EXISTS(SELECT 1 FROM billing.card_vaults c WHERE c.merchant_id=pm.merchant_id AND c.id::text=pm.capture->>'custodian_id' AND c.kind=pm.custodian AND c.account_id=pm.capture->>'account_id')
  OR EXISTS(SELECT 1 FROM billing.payment_methods target WHERE target.merchant_id=pm.merchant_id AND target.customer_id<>pm.customer_id AND target.id::text=pm.capture->>'payment_method_id')
 );

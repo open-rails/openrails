@@ -89,7 +89,7 @@ func (q *Queries) InsertUsageStream(ctx context.Context, arg InsertUsageStreamPa
 }
 
 const listRunningRatesOf = `-- name: ListRunningRatesOf :many
-SELECT customer_id, currency, SUM(rate_per_hour)::bigint AS rate_per_hour FROM billing.running_charges
+SELECT customer_id, currency, SUM(rate_per_hour)::bigint AS rate_per_hour FROM billing.usage_sessions
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[]) AND stopped_at IS NULL
 GROUP BY customer_id, currency
 `

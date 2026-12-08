@@ -28,7 +28,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: MarkVaultStoredCardChecks :many
 INSERT INTO billing.stored_card_checks (merchant_id, payment_method_id, due_at)
 SELECT pm.merchant_id, pm.id, sqlc.arg(due_at)::timestamptz
-FROM billing.custodians v
+FROM billing.card_vaults v
 JOIN billing.payment_methods pm ON pm.merchant_id = v.merchant_id AND pm.custodian_id = v.id
 WHERE v.merchant_id = sqlc.arg(merchant_id)::uuid AND v.key = sqlc.arg(custodian_key)::text
   AND pm.custodian = ANY(sqlc.arg(custodians)::text[]) AND pm.status = 'active'

@@ -44,8 +44,8 @@ var excludedTables = map[string]string{
 	"mrr_recompute_queue":      "transient deployment queue; destination projects its restored mrr_log cleanly",
 	"mrr_retention_monthly":    "derived: recomputed deterministically from mrr_log at the destination",
 	"mrr_rollup_hourly":        "derived: recomputed deterministically from mrr_log at the destination",
+	"customer_contacts":        "the source's kept contacts: at the destination the customer signs in again and an import declares them",
 	"notice_circuits":          "transient: a failing notice destination of the source; the destination's notices open their own",
-	"notifier_contacts":        "the source's kept contacts: at the destination the customer signs in again and an import declares them",
 	"payment_attempts":         "decline analytics, kept 25 months; money is payments, payment_collections, and actions",
 	"psp_reads":                "transient: reads waiting on a PSP; the destination's imports and reads queue their own",
 	"psp_sync_state":           "the source's reads and webhooks: a restore opens a stale episode until the destination reads",
@@ -107,7 +107,7 @@ var omittedColumns = map[string][]string{
 	"receivables": {
 		"due_alerted_at",
 	},
-	"wallets": {
+	"credit_balances": {
 		"low_alerted_at",
 		"depleted_alerted_at",
 	},

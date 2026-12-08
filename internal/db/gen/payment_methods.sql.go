@@ -147,7 +147,7 @@ SELECT
     NULLIF($15::text, ''), NULLIF($16::text, ''),
     COALESCE(NULLIF($17::text, ''), 'pan_proxy'),
     CASE WHEN $18::text IS NULL THEN 'active' ELSE 'requires_action' END, $18::text
-FROM billing.custodians c
+FROM billing.card_vaults c
 WHERE c.merchant_id = $19::uuid
   AND (c.id = $20::uuid
        OR ($20::uuid IS NULL AND c.psp_id = $21::uuid))
@@ -241,7 +241,7 @@ func (q *Queries) CustomerHasVaultedPaymentMethod(ctx context.Context, arg Custo
 const getCollectionCustodianAccountsForShare = `-- name: GetCollectionCustodianAccountsForShare :one
 SELECT p.id, p.merchant_id, p.key, p.rail, p.environment, p.account_id, p.credentials_validated_at, p.webhook_endpoint_id, p.created_at, p.updated_at, p.credential_fingerprint, p.credential_duplicate_at, p.superseded_at, p.live, p.webhook_digest, c.id, c.merchant_id, c.psp_id, c.key, c.kind, c.environment, c.account_id, c.created_at, c.updated_at
 FROM billing.psps p
-JOIN billing.custodians c ON c.merchant_id = p.merchant_id
+JOIN billing.card_vaults c ON c.merchant_id = p.merchant_id
 WHERE p.merchant_id = $1::uuid
   AND p.id = $2::uuid
   AND c.id = $3::uuid
@@ -256,7 +256,7 @@ type GetCollectionCustodianAccountsForShareParams struct {
 
 type GetCollectionCustodianAccountsForShareRow struct {
 	BillingPsp       BillingPsp
-	BillingCustodian BillingCustodian
+	BillingCardVault BillingCardVault
 }
 
 // Existing obligations retain the saved card's explicit custody/account, even
@@ -280,21 +280,21 @@ func (q *Queries) GetCollectionCustodianAccountsForShare(ctx context.Context, ar
 		&i.BillingPsp.SupersededAt,
 		&i.BillingPsp.Live,
 		&i.BillingPsp.WebhookDigest,
-		&i.BillingCustodian.ID,
-		&i.BillingCustodian.MerchantID,
-		&i.BillingCustodian.PspID,
-		&i.BillingCustodian.Key,
-		&i.BillingCustodian.Kind,
-		&i.BillingCustodian.Environment,
-		&i.BillingCustodian.AccountID,
-		&i.BillingCustodian.CreatedAt,
-		&i.BillingCustodian.UpdatedAt,
+		&i.BillingCardVault.ID,
+		&i.BillingCardVault.MerchantID,
+		&i.BillingCardVault.PspID,
+		&i.BillingCardVault.Key,
+		&i.BillingCardVault.Kind,
+		&i.BillingCardVault.Environment,
+		&i.BillingCardVault.AccountID,
+		&i.BillingCardVault.CreatedAt,
+		&i.BillingCardVault.UpdatedAt,
 	)
 	return i, err
 }
 
 const getPSPVault = `-- name: GetPSPVault :one
-SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
+SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.card_vaults
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
 `
 
@@ -304,9 +304,9 @@ type GetPSPVaultParams struct {
 }
 
 // The custodian a PSP's own vault is.
-func (q *Queries) GetPSPVault(ctx context.Context, arg GetPSPVaultParams) (BillingCustodian, error) {
+func (q *Queries) GetPSPVault(ctx context.Context, arg GetPSPVaultParams) (BillingCardVault, error) {
 	row := q.db.QueryRow(ctx, getPSPVault, arg.MerchantID, arg.PspID)
-	var i BillingCustodian
+	var i BillingCardVault
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,

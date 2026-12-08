@@ -128,6 +128,44 @@ func TestMigration0004SchemaRewrite(t *testing.T) {
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
 }
 
+func TestMigration0005SchemaRewrite(t *testing.T) {
+	raw, err := fs.ReadFile(postgresmigrations.FS, "0005_align_table_names_contract.up.sql")
+	require.NoError(t, err)
+
+	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
+	require.NoError(t, err)
+
+	for _, want := range []string{
+		"ALTER TABLE tenant_billing.custodians RENAME TO card_vaults;",
+		"ALTER INDEX tenant_billing.custodians_key_key RENAME TO card_vaults_key_key;",
+		"COMMENT ON TABLE tenant_billing.card_vaults",
+		"ALTER TABLE tenant_billing.wallets RENAME TO credit_balances;",
+		"ALTER FUNCTION tenant_billing.guard_wallet() RENAME TO guard_credit_balance;",
+		"CREATE OR REPLACE FUNCTION tenant_billing.guard_credit_balance()",
+		"SET search_path TO 'pg_catalog', 'tenant_billing', 'pg_temp'",
+		"ALTER TRIGGER guard_wallet ON tenant_billing.credit_balances RENAME TO guard_credit_balance;",
+		"ALTER TABLE tenant_billing.wallet_grants RENAME TO credit_grants;",
+		"ALTER FUNCTION tenant_billing.guard_wallet_grant_facts() RENAME TO guard_credit_grant_facts;",
+		"ALTER TABLE tenant_billing.wallet_transactions RENAME TO credit_transactions;",
+		"ALTER TABLE tenant_billing.credit_notes RENAME COLUMN wallet_grant_id TO credit_grant_id;",
+		"CREATE OR REPLACE FUNCTION tenant_billing.check_billing_restore_balances(p_merchant uuid)",
+		"FROM tenant_billing.credit_grants g",
+		"FROM tenant_billing.credit_transactions",
+		"FROM tenant_billing.credit_balances",
+		"ALTER TABLE tenant_billing.running_charges RENAME TO usage_sessions;",
+		"ALTER TRIGGER immutable_running_charge_facts ON tenant_billing.usage_sessions RENAME TO immutable_usage_session_facts;",
+		"ALTER TABLE tenant_billing.invoice_lines RENAME COLUMN running_charge_id TO usage_session_id;",
+		"ALTER TABLE tenant_billing.charge_checkpoints RENAME TO allowance_charge_checkpoints;",
+		"ALTER TABLE tenant_billing.notifier_contacts RENAME TO customer_contacts;",
+		"COMMENT ON INDEX tenant_billing.customer_contacts_user_name_idx",
+	} {
+		require.Contains(t, relocated, want)
+	}
+
+	stripped := stripSQLCommentsAndStrings(relocated)
+	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+}
+
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))

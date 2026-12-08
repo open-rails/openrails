@@ -1013,7 +1013,7 @@ func threeMonthsBefore(end time.Time, zone *time.Location) time.Time {
 
 // compileDepletion: customers whose prepaid balance at the edge covers <= N days
 // of their trailing-7d burn, in any currency. Uses a single scan of
-// wallet_transactions per active wallet with width_bucket + suffix SUM. The
+// credit_transactions per active balance with width_bucket + suffix SUM. The
 // burns are read from the event store before.
 func compileDepletion(plan *Plan, merchantID uuid.UUID, leaves []*Measure, burns []burn) (stmt, error) {
 	edges := snapshotEdges(plan, leaves)
@@ -1033,7 +1033,7 @@ func compileDepletion(plan *Plan, merchantID uuid.UUID, leaves []*Measure, burns
   SELECT e.k, e.bucket, burn.customer_id, burn.currency, burn.burn, w.balance
   FROM unnest($3::timestamptz[], $4::uuid[], $5::text[], $6::bigint[]) AS burn(edge, customer_id, currency, burn)
   JOIN edges e ON e.bucket = burn.edge
-  JOIN billing.wallets w
+  JOIN billing.credit_balances w
     ON w.merchant_id = $1 AND w.customer_id = burn.customer_id AND w.currency = burn.currency AND w.opened_at IS NOT NULL
   WHERE burn.burn > 0
 ), active_wallets AS (
@@ -1043,7 +1043,7 @@ func compileDepletion(plan *Plan, merchantID uuid.UUID, leaves []*Measure, burns
          width_bucket(x.created_at, $2::timestamptz[]) AS k,
          SUM(x.amount) AS amount
   FROM active_wallets aw
-  JOIN billing.wallet_transactions x
+  JOIN billing.credit_transactions x
     ON x.merchant_id = $1 AND x.customer_id = aw.customer_id AND x.currency = aw.currency
    AND x.created_at >= $7::timestamptz
   GROUP BY x.customer_id, x.currency, 3

@@ -566,7 +566,7 @@ func TestCreditNotes(t *testing.T) {
 		require.Equal(t, decUSD(15_000_000), grant.RemainingAmount)
 		var grantSource, grantSourceID string
 		err = a.pool.QueryRow(t.Context(),
-			"SELECT source, source_id FROM "+pgx.Identifier{a.schema, "wallet_grants"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			"SELECT source, source_id FROM "+pgx.Identifier{a.schema, "credit_grants"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 			a.alpha.MerchantID().UUID(), cnMixed.WalletGrantID.UUID()).Scan(&grantSource, &grantSourceID)
 		require.NoError(t, err)
 		require.Equal(t, "credit_note", grantSource)

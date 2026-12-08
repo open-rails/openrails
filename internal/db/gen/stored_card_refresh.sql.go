@@ -221,7 +221,7 @@ func (q *Queries) ListPlannedStoredCardChecks(ctx context.Context, arg ListPlann
 const markVaultStoredCardChecks = `-- name: MarkVaultStoredCardChecks :many
 INSERT INTO billing.stored_card_checks (merchant_id, payment_method_id, due_at)
 SELECT pm.merchant_id, pm.id, $1::timestamptz
-FROM billing.custodians v
+FROM billing.card_vaults v
 JOIN billing.payment_methods pm ON pm.merchant_id = v.merchant_id AND pm.custodian_id = v.id
 WHERE v.merchant_id = $2::uuid AND v.key = $3::text
   AND pm.custodian = ANY($4::text[]) AND pm.status = 'active'

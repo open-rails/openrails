@@ -655,7 +655,7 @@ func TestBillingArchive(t *testing.T) {
 			{"customers", "invoice_tax", `{"checkout_url": "https://pay.critical.invalid/?signature=6deaa6624932193858afdeb8fde84697ebf9b64b5631a638927cdd69d0260f50&u=4111 1111 1111 1111"}`},
 			{"customers", "default_payment_method_id", "4111-1111-1111-1111-1111-1111-1111-1111"},
 			{"customers", "created_at", "4111 1111 1111 1111"},
-			{"wallet_transactions", "source_id", forgedCustomer},
+			{"credit_transactions", "source_id", forgedCustomer},
 		} {
 			name := forged.table + "." + forged.column + " " + forged.value
 			edited := forgedArchive(t, archive, forged.table, func(row map[string]*string) { row[forged.column] = &forged.value })
@@ -694,7 +694,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
 		var custodian, psp uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+table("custodians")+" WHERE merchant_id=$1 AND kind='hyperswitch'", mid).Scan(&custodian))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+table("card_vaults")+" WHERE merchant_id=$1 AND kind='hyperswitch'", mid).Scan(&custodian))
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+table("psps")+" WHERE merchant_id=$1 AND key='hs'", mid).Scan(&psp))
 		// The save as the purchase service opens it (CreateCapturedPaymentMethod).
 		capture, err := json.Marshal(models.CardCapture{MerchantID: mid, CustomerID: customer.UUID(), PSPID: psp, CustodianID: custodian, Environment: "test",

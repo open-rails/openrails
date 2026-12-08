@@ -7,8 +7,8 @@
 -- the registry is a unit. A settings change may not remove or rescale one.
 SELECT DISTINCT u.code::text AS code
 FROM (
-    SELECT b.currency AS code FROM billing.wallets b WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
-    UNION ALL SELECT l.currency FROM billing.wallet_grants l WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
+    SELECT b.currency AS code FROM billing.credit_balances b WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
+    UNION ALL SELECT l.currency FROM billing.credit_grants l WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
     UNION ALL SELECT p.currency FROM billing.prices p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
     UNION ALL SELECT pr.credit_grant ->> 'currency' FROM billing.products pr WHERE pr.merchant_id = sqlc.arg(merchant_id)::uuid AND pr.credit_grant IS NOT NULL
     UNION ALL SELECT a.currency FROM billing.catalog_allowances a WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid

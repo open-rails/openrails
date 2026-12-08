@@ -169,11 +169,11 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [collections.sql](../internal/db/queries/collections.sql) | 10 | `payment_collections` |
 | [allowances.sql](../internal/db/queries/allowances.sql) | 2 | `allowance_balances`, `allowance_log` |
 | [receivables.sql](../internal/db/queries/receivables.sql) | 9 | `receivables` |
-| [wallet_grants.sql](../internal/db/queries/wallet_grants.sql) | 1 | `wallet_grants` |
+| [wallet_grants.sql](../internal/db/queries/wallet_grants.sql) | 1 | `credit_grants` |
 | [custodian_capture.sql](../internal/db/queries/custodian_capture.sql) | 3 | `payment_methods` |
 | [custodian_method_delete.sql](../internal/db/queries/custodian_method_delete.sql) | 4 | `actions`, `payment_methods` |
-| [custodians.sql](../internal/db/queries/custodians.sql) | 1 | `custodians` |
-| [customer_contacts.sql](../internal/db/queries/customer_contacts.sql) | 5 | `customers`, `import_records`, `invoices`, `notifier_contacts`, `payment_methods` |
+| [custodians.sql](../internal/db/queries/custodians.sql) | 1 | `card_vaults` |
+| [customer_contacts.sql](../internal/db/queries/customer_contacts.sql) | 5 | `customers`, `import_records`, `invoices`, `customer_contacts`, `payment_methods` |
 | [customer_low_balance.sql](../internal/db/queries/customer_low_balance.sql) | 1 | `customers` |
 | [customer_messages.sql](../internal/db/queries/customer_messages.sql) | 1 | `psps`, `payments`, `invoices`, `subscriptions` |
 | [customers.sql](../internal/db/queries/customers.sql) | 5 | `customers` |
@@ -186,7 +186,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [holds.sql](../internal/db/queries/holds.sql) | 2 | `actions`, `psp_reads` |
 | [incidents.sql](../internal/db/queries/incidents.sql) | 35 | `incident_items`, `incidents` |
 | [idempotency_keys.sql](../internal/db/queries/idempotency_keys.sql) | 6 | `idempotency_keys` |
-| [import_landing.sql](../internal/db/queries/import_landing.sql) | 8 | `customers`, `import_records`, `notifier_contacts`, `subscriptions` |
+| [import_landing.sql](../internal/db/queries/import_landing.sql) | 8 | `customers`, `import_records`, `customer_contacts`, `subscriptions` |
 | [imports.sql](../internal/db/queries/imports.sql) | 19 | `import_records`, `imports`, `subscriptions` |
 | [invoice_pay_url.sql](../internal/db/queries/invoice_pay_url.sql) | 3 | `idempotency_keys`, `invoices` |
 | [invoice_profiles.sql](../internal/db/queries/invoice_profiles.sql) | 1 | `customers` |
@@ -198,7 +198,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [merchant_config.sql](../internal/db/queries/merchant_config.sql) | 1 | none (`pg_timezone_names`) |
 | [merchant_controls.sql](../internal/db/queries/merchant_controls.sql) | 3 | `book_identity`, `merchants` |
 | [merchant_deletion.sql](../internal/db/queries/merchant_deletion.sql) | 1 | `merchants` |
-| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 22 | `actions`, `allowance_balances`, `allowance_log`, `checkout_session_lines`, `checkout_sessions`, `customers`, `disputes`, `import_records`, `incident_items`, `invoices`, `mandates`, `notice_circuits`, `notifier_contacts`, `payment_attempts`, `payment_collections`, `payment_methods`, `payments`, `product_access`, `psp_customers`, `receivables`, `subscriptions` |
+| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 22 | `actions`, `allowance_balances`, `allowance_log`, `checkout_session_lines`, `checkout_sessions`, `customers`, `disputes`, `import_records`, `incident_items`, `invoices`, `mandates`, `notice_circuits`, `customer_contacts`, `payment_attempts`, `payment_collections`, `payment_methods`, `payments`, `product_access`, `psp_customers`, `receivables`, `subscriptions` |
 | [merchant_secret_cleanup.sql](../internal/db/queries/merchant_secret_cleanup.sql) | 2 | `maintenance_runs` |
 | [merchants.sql](../internal/db/queries/merchants.sql) | 4 | `maintenance_runs`, `merchants` |
 | [merchants_platform.sql](../internal/db/queries/merchants_platform.sql) | 2 | `merchants` |
@@ -231,7 +231,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [replicas.sql](../internal/db/queries/replicas.sql) | 3 | `replicas` |
 | [retention.sql](../internal/db/queries/retention.sql) | 11 | `actions`, `allowance_log`, `incident_items`, `incidents`, `payment_collections`, `subscription_changes`, `usage_streams`, `usage_totals` |
 | [revenue.sql](../internal/db/queries/revenue.sql) | 4 | `invoice_lines` |
-| [running_charges.sql](../internal/db/queries/running_charges.sql) | 3 | `running_charges` |
+| [running_charges.sql](../internal/db/queries/running_charges.sql) | 3 | `usage_sessions` |
 | [signals.sql](../internal/db/queries/signals.sql) | 3 | `signal_counts` |
 | [solana_pay.sql](../internal/db/queries/solana_pay.sql) | 6 | `payment_collections` |
 | [solana_subscriptions.sql](../internal/db/queries/solana_subscriptions.sql) | 1 | `subscriptions` |
@@ -241,15 +241,15 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [terms.sql](../internal/db/queries/terms.sql) | 1 | `subscription_changes`, `subscriptions` |
 | [usage_billing.sql](../internal/db/queries/usage_billing.sql) | 7 | `receivables` |
 | [usage_invoices.sql](../internal/db/queries/usage_invoices.sql) | 20 | `invoice_lines`, `invoices`, `payments` |
-| [usage_posting.sql](../internal/db/queries/usage_posting.sql) | 4 | `usage_totals`, `wallets` |
-| [wallets.sql](../internal/db/queries/wallets.sql) | 6 | `wallet_grants`, `wallet_transactions`, `wallets` |
+| [usage_posting.sql](../internal/db/queries/usage_posting.sql) | 4 | `usage_totals`, `credit_balances` |
+| [wallets.sql](../internal/db/queries/wallets.sql) | 6 | `credit_grants`, `credit_transactions`, `credit_balances` |
 | [webhook_events.sql](../internal/db/queries/webhook_events.sql) | 2 | `webhook_events` |
 | [webhook_health.sql](../internal/db/queries/webhook_health.sql) | 4 | `psp_refresh_watermarks`, `psp_sync_state` |
 
 The list covers the billing tables declared by the migrations. Usage events live in ClickHouse. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 
-- `wallet_transactions`, `wallets`, `book_identity`
-- `allowance_balances`, `allowance_log`, `catalog_meters`, `catalog_allowances`, `catalog_grants`, `merchant_config_changes`, `wallet_grants`
+- `credit_transactions`, `credit_balances`, `book_identity`
+- `allowance_balances`, `allowance_log`, `catalog_meters`, `catalog_allowances`, `catalog_grants`, `merchant_config_changes`, `credit_grants`
 - `customers`, `dashboard_configs`, `destructive_actions`
 - `disputes`, `eventlog_events`, `eventlog_streams`, `incident_items`, `incidents`
 - `idempotency_keys`, `import_records`, `imports`
@@ -259,7 +259,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `actions`, `payment_attempts`, `payment_collections`, `payment_methods`, `payments`
 - `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `products`
 - `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`
-- `replicas`, `running_charges`, `signal_counts`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
+- `replicas`, `usage_sessions`, `signal_counts`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
 - `stored_card_checks`, `subscription_changes`
 - `subscriptions`, `usage_totals`, `webhook_events`
 

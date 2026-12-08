@@ -241,7 +241,7 @@ func (s *Service) postUsageTx(ctx context.Context, q *gen.Queries, merchantID, c
 // running charges not posted through their stop.
 type pendingUsage struct {
 	usage   *customerUsage
-	charges []gen.BillingRunningCharge
+	charges []gen.BillingUsageSession
 }
 
 // pending reads what the account has that no posting took. A store out of
@@ -812,7 +812,7 @@ func (s *Service) reschedule(ctx context.Context, q *gen.Queries, a *usageAccoun
 // than its stop, and lists what that adds. An instant not past its last
 // posting leaves it. The row moves before the balance does, so the accrual
 // read from it no longer counts what is being posted.
-func (s *Service) takeRunningCharge(ctx context.Context, q *gen.Queries, r *posting, c gen.BillingRunningCharge) error {
+func (s *Service) takeRunningCharge(ctx context.Context, q *gen.Queries, r *posting, c gen.BillingUsageSession) error {
 	end := r.through
 	if c.StoppedAt != nil && c.StoppedAt.Before(end) {
 		end = c.StoppedAt.UTC()
@@ -1035,7 +1035,7 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 	}
 	for i, c := range r.charges {
 		if err := q.AddUsageChargeLine(ctx, gen.AddUsageChargeLineParams{MerchantID: a.merchant, ID: uuidutil.NewV7(), InvoiceID: invoice, CustomerID: a.customer,
-			Description: c.reference, Amount: c.amount, RunningChargeID: c.runningChargeID, StartsAt: c.startsAt, EndsAt: c.endsAt, Credit: chargeCredits[i], Now: now}); err != nil {
+			Description: c.reference, Amount: c.amount, UsageSessionID: c.runningChargeID, StartsAt: c.startsAt, EndsAt: c.endsAt, Credit: chargeCredits[i], Now: now}); err != nil {
 			return err
 		}
 	}

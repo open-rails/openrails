@@ -56,9 +56,9 @@ Revenue is read on both bases from the same facts, and nothing is stored per bas
 
 - `cash` is cash income, gross of processor fees, signed by `cash_kind`: a payment and a won dispute add, a refund and a chargeback subtract; its total is net cash. Payments and their reversals are `payments` rows, read by `(merchant_id, occurred_at)`. By `account`, the revenue account a payment's bill funds.
 - `recognized_revenue` is the accrual basis, computed on read: each paid line earns its money over its service as each accounting month ends, at each change to its money and at its end; credit as it is spent or lapses at its grant's rate; usage owed as it accrues. By `account`: `subscription_revenue`, `one_time_revenue`, `usage_revenue` and `breakage_revenue` add; `refunds`, `chargebacks` and `revenue_adjustments` subtract; the total is net revenue.
-- `balance` is a balance at t, by `account`: `deferred_revenue` (paid lines' money not yet earned), `deferred_revenue_credit` (open grants' remaining units at their rate), `usage_receivable` (usage owed) and `customer_units` (credit held, per unit at face), `usage_receivable` what customers owe now (`receivables.amount_due`) less what their usage invoices' lines, payments, wallet spends and write-offs moved from t, `customer_units` today's `wallets` balances less what moved from t (`occurred_at`).
+- `balance` is a balance at t, by `account`: `deferred_revenue` (paid lines' money not yet earned), `deferred_revenue_credit` (open grants' remaining units at their rate), `usage_receivable` (usage owed) and `customer_units` (credit held, per unit at face), `usage_receivable` what customers owe now (`receivables.amount_due`) less what their usage invoices' lines, payments, wallet spends and write-offs moved from t, `customer_units` today's `credit_balances` balances less what moved from t (`occurred_at`).
 - `scheduled_revenue` is deferred revenue's forward waterfall: what paid lines will still recognise, dated as each recognition will be, by `account` and `product_id`; read it with `range.next`. It grows with live subscriptions, so its results are cached like the MRR reads.
-- `credits_sold` is what paid wallet grants cost, `wallet_grants.paid_amount` as each was made, by currency and product.
+- `credits_sold` is what paid credit grants cost, `credit_grants.paid_amount` as each was made, by currency and product.
 - `GET /v1/revenue-report` answers an accounting month's figures per currency and product (`GET /v1/revenue-report`), which the console's Reports page downloads as CSV. A month that has not started is refused. A past month reads the same every time.
 - `accounting.basis` (`accrual` by default, or `cash`) picks which basis leads the Revenue charts of an overview without subscriptions.
 
@@ -110,10 +110,10 @@ The widget kinds are general, so adding a tile or chart is adding a widget to `D
 6. `Schema()` renders the registry for `GET /v1/metrics/schema`: measures with formulas, groups, directions, thresholds, dimensions and their values, grains, examples, `Caveats`, `Deferred` names and the limits.
 
 The engine owns no table and runs no job. It reads `payments`, `invoice_lines`,
-`prices`, `subscriptions`, `mrr_log`, `price_migrations`, `provider_intents` (a migration push a provider refused), `receivables`, `customers`, `payment_methods`, `wallet_grants`,
+`prices`, `subscriptions`, `mrr_log`, `price_migrations`, `provider_intents` (a migration push a provider refused), `receivables`, `customers`, `payment_methods`, `credit_grants`,
 `product_access`, `products`,
-`invoice_lines`, `wallet_grants`, `wallet_transactions`, `signal_counts`,
-`psps`, `custodians`, `payment_attempts`,
+`invoice_lines`, `credit_grants`, `credit_transactions`, `signal_counts`,
+`psps`, `card_vaults`, `payment_attempts`,
 `provider_intents`, `subscription_changes`, `psp_sync_state`,
 `incidents` and `disputes`; at-risk MRR and members read who is delinquent from `delinquency.Read` (the customers' overdue usage `invoices`), bound into the query; the usage families read the event store's usage history, priced as usage reports price it (`metrics.Service.runUsage`), and `scheduled_revenue` runs the live schedules forward in Go (`metrics.Service.runRunoff`). A measure sees only what those tables still retain:
 payment attempts (and so renewals) and status transitions 25 months;

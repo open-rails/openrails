@@ -338,7 +338,7 @@ func (q *Queries) LockUsagePolicy(ctx context.Context, policyKey string) error {
 const markUsageAccountsDue = `-- name: MarkUsageAccountsDue :exec
 WITH s AS (
     SELECT m.merchant_id, m.customer_id, m.currency, m.usage_next_bill_at, m.usage_minimum_invoice_amount, a.effective_threshold, m.amount_due AS owed,
-        GREATEST(a.pending - COALESCE((SELECT w.balance FROM billing.wallets w
+        GREATEST(a.pending - COALESCE((SELECT w.balance FROM billing.credit_balances w
             WHERE w.merchant_id = m.merchant_id AND w.customer_id = m.customer_id AND w.currency = m.currency), 0), 0) AS pending,
         (SELECT COALESCE(sum(i.total - i.amount_paid), 0) FROM billing.invoices i
             WHERE i.merchant_id = m.merchant_id AND i.customer_id = m.customer_id AND i.currency = m.currency

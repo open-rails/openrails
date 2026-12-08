@@ -56,7 +56,7 @@ func (q *Queries) CountMerchantRowsAllowanceLog(ctx context.Context, merchantID 
 }
 
 const countMerchantRowsChargeCheckpoints = `-- name: CountMerchantRowsChargeCheckpoints :one
-SELECT count(*) FROM billing.charge_checkpoints WHERE merchant_id = $1
+SELECT count(*) FROM billing.allowance_charge_checkpoints WHERE merchant_id = $1
 `
 
 func (q *Queries) CountMerchantRowsChargeCheckpoints(ctx context.Context, merchantID uuid.UUID) (int64, error) {
@@ -259,7 +259,7 @@ func (q *Queries) CountMerchantRowsNoticeCircuits(ctx context.Context, merchantI
 }
 
 const countMerchantRowsNotifierContacts = `-- name: CountMerchantRowsNotifierContacts :one
-SELECT count(*) FROM billing.notifier_contacts WHERE merchant_id = $1
+SELECT count(*) FROM billing.customer_contacts WHERE merchant_id = $1
 `
 
 func (q *Queries) CountMerchantRowsNotifierContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
@@ -455,7 +455,7 @@ func (q *Queries) PurgeMerchantRowsAllowanceLog(ctx context.Context, merchantID 
 }
 
 const purgeMerchantRowsChargeCheckpoints = `-- name: PurgeMerchantRowsChargeCheckpoints :exec
-DELETE FROM billing.charge_checkpoints WHERE merchant_id = $1
+DELETE FROM billing.allowance_charge_checkpoints WHERE merchant_id = $1
 `
 
 func (q *Queries) PurgeMerchantRowsChargeCheckpoints(ctx context.Context, merchantID uuid.UUID) error {
@@ -655,7 +655,7 @@ func (q *Queries) PurgeMerchantRowsNoticeCircuits(ctx context.Context, merchantI
 }
 
 const purgeMerchantRowsNotifierContacts = `-- name: PurgeMerchantRowsNotifierContacts :exec
-DELETE FROM billing.notifier_contacts WHERE merchant_id = $1
+DELETE FROM billing.customer_contacts WHERE merchant_id = $1
 `
 
 func (q *Queries) PurgeMerchantRowsNotifierContacts(ctx context.Context, merchantID uuid.UUID) error {

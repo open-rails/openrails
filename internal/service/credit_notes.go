@@ -444,7 +444,7 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 			OutOfBandAmount:        computed.OutOfBandAmount,
 			RefundPaymentID:        refundPaymentID,
 			RefundActionID:         refundActionID,
-			WalletGrantID:          walletGrantID,
+			CreditGrantID:          walletGrantID,
 			Reason:                 string(params.Reason),
 			Memo:                   computed.Memo,
 			IdempotencyKey:         key,
@@ -515,8 +515,8 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 			id := billing.ProviderOperationID(*row.RefundActionID)
 			payload.RefundActionID = &id
 		}
-		if row.WalletGrantID != nil {
-			id := billing.CreditGrantID(*row.WalletGrantID)
+		if row.CreditGrantID != nil {
+			id := billing.CreditGrantID(*row.CreditGrantID)
 			payload.WalletGrantID = &id
 		}
 		rawPayload, err := json.Marshal(payload)

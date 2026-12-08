@@ -1,6 +1,6 @@
 -- billing.receivables: per (merchant, customer, registry currency) what is
 -- owed (amount_due), the terms it is billed on and the
--- arrears schedule; billing.wallets: what a unit holds; billing.usage_accounts:
+-- arrears schedule; billing.credit_balances: what a unit holds; billing.usage_accounts:
 -- whether usage awaits posting. Admission reads them in one row. Any writer opens a receivable; a NULL billing_mode is one no
 -- settings write has chosen a mode for, read as prepaid.
 
@@ -31,7 +31,7 @@ SELECT
     COALESCE(r.credit_limit, 0)::bigint AS credit_limit,
     COALESCE(r.amount_due, 0)::bigint AS amount_due
 FROM billing.customers c
-LEFT JOIN billing.wallets w ON w.merchant_id = c.merchant_id AND w.customer_id = c.id AND w.currency = sqlc.arg(currency)::text
+LEFT JOIN billing.credit_balances w ON w.merchant_id = c.merchant_id AND w.customer_id = c.id AND w.currency = sqlc.arg(currency)::text
 LEFT JOIN billing.usage_accounts u ON u.merchant_id = c.merchant_id AND u.customer_id = c.id AND u.currency = sqlc.arg(currency)::text
 LEFT JOIN billing.receivables r ON r.merchant_id = c.merchant_id AND r.customer_id = c.id AND r.currency = sqlc.arg(currency)::text
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_id)::uuid
@@ -49,7 +49,7 @@ SELECT
     COALESCE(r.credit_limit, 0)::bigint AS credit_limit,
     COALESCE(r.amount_due, 0)::bigint AS amount_due
 FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS c(id)
-LEFT JOIN billing.wallets w
+LEFT JOIN billing.credit_balances w
   ON w.merchant_id = sqlc.arg(merchant_id)::uuid AND w.customer_id = c.id AND w.currency = sqlc.arg(currency)::text
 LEFT JOIN billing.usage_accounts u
   ON u.merchant_id = sqlc.arg(merchant_id)::uuid AND u.customer_id = c.id AND u.currency = sqlc.arg(currency)::text
@@ -168,7 +168,7 @@ ORDER BY 2, 1;
 -- in: one row per customer and currency or unit, which bounds row_limit.
 SELECT DISTINCT customer_id::uuid AS customer_id, currency::text AS currency
 FROM (
-    SELECT customer_id, currency FROM billing.wallets
+    SELECT customer_id, currency FROM billing.credit_balances
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
       AND opened_at IS NOT NULL
     UNION ALL
@@ -201,7 +201,7 @@ LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListCustomerMoneyCurrencies :many
 -- Every currency the customer has a wallet or a receivable in.
-SELECT currency FROM billing.wallets
+SELECT currency FROM billing.credit_balances
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
 UNION
 SELECT currency FROM billing.receivables
@@ -212,7 +212,7 @@ ORDER BY currency;
 -- Customers' running charges in a currency with accrual not yet posted: what
 -- ledger.Accrued prices.
 SELECT customer_id, rate_per_hour, started_at, stopped_at, posted_amount
-FROM billing.running_charges
+FROM billing.usage_sessions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
   AND currency = sqlc.arg(currency)::text AND stopped_at IS DISTINCT FROM posted_through_at
 ORDER BY customer_id, id;

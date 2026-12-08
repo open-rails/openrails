@@ -103,7 +103,7 @@ func (f *queryParityPG) createCustomer(t *testing.T, email string) uuid.UUID {
 	require.NoError(t, err)
 	if email != "" {
 		_, err = f.pool.Exec(t.Context(),
-			fmt.Sprintf("INSERT INTO %s (merchant_id, customer_id, email) VALUES ($1, $2, $3)", f.tbl("notifier_contacts")),
+			fmt.Sprintf("INSERT INTO %s (merchant_id, customer_id, email) VALUES ($1, $2, $3)", f.tbl("customer_contacts")),
 			f.mid, id, email)
 		require.NoError(t, err)
 	}

@@ -140,7 +140,7 @@ func (s *creditShop) owe(t *testing.T, amount int64, request string) {
 // in the order they were made.
 func grantTransactions(t *testing.T, w *world, grant billing.CreditGrantID, typ string) []int64 {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT amount FROM "+booksTable(w, "wallet_transactions")+" WHERE merchant_id=$1 AND grant_id=$2 AND type=$3 ORDER BY created_at, id",
+	rows, err := w.pool.Query(t.Context(), "SELECT amount FROM "+booksTable(w, "credit_transactions")+" WHERE merchant_id=$1 AND grant_id=$2 AND type=$3 ORDER BY created_at, id",
 		w.alpha.MerchantID().UUID(), grant.UUID(), typ)
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, pgx.RowTo[int64])

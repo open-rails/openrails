@@ -192,13 +192,13 @@ var referenceChecks = []rowCheck{
 
 	// A bought grant keeps its invoice line's promise: the frozen benefit per
 	// unit, and the line's amount as what was paid for it.
-	{"wallet_grants", `payment_id IS NOT NULL AND funding_source IN ('purchase', 'recurring') AND NOT EXISTS (
-  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=wallet_grants.payment_id
-    AND p.reversal_kind IS NULL AND p.customer_id=wallet_grants.customer_id AND p.currency=wallet_grants.paid_currency
+	{"credit_grants", `payment_id IS NOT NULL AND funding_source IN ('purchase', 'recurring') AND NOT EXISTS (
+  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=credit_grants.payment_id
+    AND p.reversal_kind IS NULL AND p.customer_id=credit_grants.customer_id AND p.currency=credit_grants.paid_currency
     AND EXISTS (SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.invoice_id=p.invoice_id
-        AND l.product_id=wallet_grants.product_id AND l.credit_grant IS NOT NULL
-        AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=wallet_grants.amount
-        AND (l.amount - l.discount_amount - l.tax_inclusive_amount)=wallet_grants.paid_amount))`},
+        AND l.product_id=credit_grants.product_id AND l.credit_grant IS NOT NULL
+        AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=credit_grants.amount
+        AND (l.amount - l.discount_amount - l.tax_inclusive_amount)=credit_grants.paid_amount))`},
 
 	{"actions", `intent_type='method_delete' AND rail='nmi' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
           (m.id::text=(CASE WHEN actions.intent_type='initial_membership' THEN actions.payload->'terms'->>'payment_method_id' ELSE actions.payload->>'payment_method_id' END) OR

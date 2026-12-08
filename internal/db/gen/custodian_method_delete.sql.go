@@ -147,7 +147,7 @@ func (q *Queries) CustodianMethodDeletionState(ctx context.Context, arg Custodia
 }
 
 const lockCustodianDeletionAccount = `-- name: LockCustodianDeletionAccount :one
-SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
+SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.card_vaults
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR SHARE
 `
@@ -157,9 +157,9 @@ type LockCustodianDeletionAccountParams struct {
 	ID         uuid.UUID
 }
 
-func (q *Queries) LockCustodianDeletionAccount(ctx context.Context, arg LockCustodianDeletionAccountParams) (BillingCustodian, error) {
+func (q *Queries) LockCustodianDeletionAccount(ctx context.Context, arg LockCustodianDeletionAccountParams) (BillingCardVault, error) {
 	row := q.db.QueryRow(ctx, lockCustodianDeletionAccount, arg.MerchantID, arg.ID)
-	var i BillingCustodian
+	var i BillingCardVault
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,

@@ -124,7 +124,7 @@ func endingBalanceUnderConcurrency(t *testing.T) {
 	}
 	require.EqualValues(t, 1_000_000+12*100_000-12*50_000, balanceAgrees(t, w, customer, walletUnit))
 	var below int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "wallet_transactions")+" WHERE merchant_id = $1 AND ending_balance < 0", mid).Scan(&below))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "credit_transactions")+" WHERE merchant_id = $1 AND ending_balance < 0", mid).Scan(&below))
 	require.Zero(t, below)
 }
 
