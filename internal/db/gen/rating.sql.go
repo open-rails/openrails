@@ -130,6 +130,7 @@ WHERE pa.merchant_id = $1::uuid
   AND pa.customer_id = ANY($2::uuid[])
   AND pa.product_id = ANY($3::uuid[])
   AND pa.deleted_at IS NULL
+  AND (pa.source_type <> 'grace' OR pa.provisional OR pa.granted_ends_at IS NULL OR pa.granted_ends_at > pa.created_at)
   AND pa.starts_at <= $4::timestamptz
   AND LEAST(COALESCE(pa.ends_at, 'infinity'::timestamptz), COALESCE(pa.revoked_at, 'infinity'::timestamptz)) > $5::timestamptz
 ORDER BY pa.customer_id, pa.product_id, pa.starts_at
@@ -153,6 +154,7 @@ type ListHeldProductWindowsRow struct {
 
 // When customers held products, over the windows that overlap [since, until]:
 // each held from starts_at until the earlier of ends_at and revoked_at.
+// Closed historical grace windows landed from a book import do not rate usage.
 func (q *Queries) ListHeldProductWindows(ctx context.Context, arg ListHeldProductWindowsParams) ([]ListHeldProductWindowsRow, error) {
 	rows, err := q.db.Query(ctx, listHeldProductWindows,
 		arg.MerchantID,

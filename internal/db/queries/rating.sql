@@ -28,6 +28,7 @@ ORDER BY cm.key, product.id;
 
 -- When customers held products, over the windows that overlap [since, until]:
 -- each held from starts_at until the earlier of ends_at and revoked_at.
+-- Closed historical grace windows landed from a book import do not rate usage.
 -- name: ListHeldProductWindows :many
 SELECT pa.customer_id, pa.product_id, pa.starts_at, pa.ends_at, pa.revoked_at
 FROM billing.product_access pa
@@ -35,6 +36,7 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pa.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
   AND pa.product_id = ANY(sqlc.arg(product_ids)::uuid[])
   AND pa.deleted_at IS NULL
+  AND (pa.source_type <> 'grace' OR pa.provisional OR pa.granted_ends_at IS NULL OR pa.granted_ends_at > pa.created_at)
   AND pa.starts_at <= sqlc.arg(until)::timestamptz
   AND LEAST(COALESCE(pa.ends_at, 'infinity'::timestamptz), COALESCE(pa.revoked_at, 'infinity'::timestamptz)) > sqlc.arg(since)::timestamptz
 ORDER BY pa.customer_id, pa.product_id, pa.starts_at;
