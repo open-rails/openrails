@@ -34,6 +34,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "#orba/components/ui/tabs"
 import { Textarea } from "#orba/components/ui/textarea"
 import {
+  useAdminArea,
   useMerchantConfig,
   usePendingActions,
   usePendingActionsUpdates,
@@ -54,12 +55,14 @@ import type {
 type Category = PendingActionItem["category"]
 type Blocker = PendingActionItem["blockers"][number]
 
+const PRIMARY_CATEGORIES: Category[] = ["charge", "provider_write", "message"]
+
 const CATEGORY_ORDER: Category[] = [
   "charge",
-  "end",
-  "reconcile",
   "provider_write",
   "message",
+  "end",
+  "reconcile",
 ]
 
 const CATEGORIES: Record<Category, string> = {
@@ -86,6 +89,7 @@ export function PendingActionsPage() {
 function PendingActionsView() {
   const { adminQueries } = useAdminServices()
   const config = useMerchantConfig()
+  const canReadSupport = useAdminArea()
   const canManage = usePendingActionsUpdates()
   const { data: psps } = useQuery({ ...adminQueries.psps(), enabled: config })
   const pending = useQuery(adminQueries.pendingActions())
@@ -96,10 +100,18 @@ function PendingActionsView() {
     <div className="flex flex-col gap-4">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">
-          <AdminMessage id="Pending actions" />
+          <AdminMessage id="Provider Outbox" />
         </h1>
         <p className="text-sm text-muted-foreground">
-          <AdminMessage id="Concrete staged actions waiting on controls and held customer notices. Approve or discard items individually with a reason." />
+          <AdminMessage id="Queued outbound PSP writes (charges, provider cancels and deletes, refunds) and held customer notices waiting on writes posture, destructive_armed, or manual approval. Verified local state updates apply automatically; future-day dunning lives under " />
+          {canReadSupport ? (
+            <Link className="underline" to="/subscriptions/dunning">
+              <AdminMessage id="Subscriptions › Dunning" />
+            </Link>
+          ) : (
+            <AdminMessage id="Subscriptions › Dunning" />
+          )}
+          {"."}
         </p>
       </div>
       {pending.data && <Controls controls={pending.data.controls} />}
@@ -144,16 +156,16 @@ function Controls({ controls }: { controls: PendingActionControls }) {
           </Badge>
         </div>
         <p className="text-muted-foreground">
-          <AdminMessage id="Every staged action re-checks live state before executing and self-cancels if state moved." />
+          <AdminMessage id="Every queued outbound write re-checks live provider and billing state before sending and self-cancels if state moved." />
         </p>
         {!controls.book_armed && (
           <p className="text-held">
-            <AdminMessage id="This database is a disarmed copy of the billing book. Nothing runs until the book is armed." />
+            <AdminMessage id="This database is a disarmed copy of the billing book. No outbound write runs until the book is armed." />
           </p>
         )}
         {controls.writes === "readonly" && (
           <p className="text-held">
-            <AdminMessage id="Nothing runs under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now." />
+            <AdminMessage id="No outbound PSP write or customer notice sends under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now." />
           </p>
         )}
       </CardContent>
@@ -203,6 +215,15 @@ function PendingActionsSection({
     for (const it of allItems) map[it.category] = (map[it.category] ?? 0) + 1
     return map
   }, [allItems])
+
+  const visibleCategories = React.useMemo(
+    () =>
+      CATEGORY_ORDER.filter(
+        (c) =>
+          PRIMARY_CATEGORIES.includes(c) || (counts[c] ?? 0) > 0 || category === c
+      ),
+    [counts, category]
+  )
 
   const items = React.useMemo(
     () =>
@@ -314,7 +335,7 @@ function PendingActionsSection({
     <section className="flex flex-col gap-3">
       {pending && (
         <p className="text-xs text-muted-foreground">
-          <AdminMessage id="Nothing here has run. As of " />
+          <AdminMessage id="Nothing here has been sent to a provider. As of " />
           {formatDate(pending.at)}.
         </p>
       )}
@@ -351,7 +372,7 @@ function PendingActionsSection({
             <TabsTrigger value="all">
               {text("All categories")} ({counts.all})
             </TabsTrigger>
-            {CATEGORY_ORDER.map((c) => (
+            {visibleCategories.map((c) => (
               <TabsTrigger key={c} value={c}>
                 {text(CATEGORIES[c])} ({counts[c] ?? 0})
               </TabsTrigger>
@@ -410,7 +431,11 @@ function PendingActionsSection({
         </p>
       ) : !items.length ? (
         <p className="text-sm text-muted-foreground">
-          <AdminMessage id="Nothing pending." />
+          {category === "all" ? (
+            <AdminMessage id="No outbound provider writes or held notices are queued." />
+          ) : (
+            <AdminMessage id="No queued items in this category." />
+          )}
         </p>
       ) : (
         <div className="overflow-x-auto rounded-md border">
@@ -530,20 +555,20 @@ function PendingActionsSection({
           <DialogHeader>
             <DialogTitle>
               {modal === "approve" ? (
-                <AdminMessage id="Approve pending actions" />
+                <AdminMessage id="Approve outbox actions" />
               ) : (
-                <AdminMessage id="Discard pending actions" />
+                <AdminMessage id="Discard outbox items" />
               )}
             </DialogTitle>
             <DialogDescription>
               {modal === "approve" ? (
                 readOnly ? (
-                  <AdminMessage id="Nothing runs under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now." />
+                  <AdminMessage id="No outbound PSP write or customer notice sends under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now." />
                 ) : (
-                  <AdminMessage id="Every staged action re-checks live state before executing and self-cancels if state moved." />
+                  <AdminMessage id="Every queued outbound write re-checks live provider and billing state before sending and self-cancels if state moved." />
                 )
               ) : (
-                <AdminMessage id="Discarding permanently cancels unsubmitted staged actions or held customer notices and suppresses re-staging." />
+                <AdminMessage id="Discarding permanently cancels unsent queued writes or held customer notices and prevents them from re-queuing." />
               )}
             </DialogDescription>
           </DialogHeader>

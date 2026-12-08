@@ -1674,7 +1674,7 @@ try {
     "AdminConsole must not render standalone nav chrome"
   )
 
-  // Verify Ops -> Pending actions nav entry and /ops/pending-actions route + area access gating.
+  // Verify Ops -> Provider Outbox nav entry and /ops/pending-actions route + area access gating.
   const nav = admin.billingNav(
     {
       admin: "none",
@@ -1691,18 +1691,20 @@ try {
   assert.ok(
     opsNav.items?.some(
       (item) =>
-        item.title === "Pending actions" &&
+        item.title === "Provider Outbox" &&
         item.href === "/admin/billing/ops/pending-actions"
     ),
-    "Ops nav must expose Pending actions at /ops/pending-actions"
+    "Ops nav must expose Provider Outbox at /ops/pending-actions"
   )
   assert.equal(
     opsNav.items?.some(
       (item) =>
-        item.title === "Forecast" || item.href === "/admin/billing/ops/forecast"
+        item.title === "Pending actions" ||
+        item.title === "Forecast" ||
+        item.href === "/admin/billing/ops/forecast"
     ),
     false,
-    "Ops nav must no longer label Pending actions as Forecast"
+    "Ops nav must label /ops/pending-actions as Provider Outbox, not Pending actions or Forecast"
   )
 
   const testMerchant = { id: "m_1", name: "Shop", slug: "shop" }
@@ -1768,7 +1770,7 @@ try {
       `${route} must resolve as a valid billing page`
     )
     assert.equal(
-      allowedHtml.includes("pending actions"),
+      allowedHtml.includes("the provider outbox"),
       false,
       `${route} must be allowed when pending_actions is read`
     )
@@ -1787,7 +1789,7 @@ try {
       `${route} must match a route before checking area access`
     )
     assert.ok(
-      deniedHtml.includes("pending actions"),
+      deniedHtml.includes("the provider outbox"),
       `${route} must gate access by pending_actions, not merchant_config`
     )
   }
