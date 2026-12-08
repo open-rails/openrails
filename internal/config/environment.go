@@ -33,8 +33,8 @@ const (
 )
 
 // A money class is what a PSP's environment means for money: live, or test
-// for every environment that moves none. A PSP's identity and its custodians
-// use it. A merchant's PSPs mix classes freely.
+// for every environment that moves none. A merchant book belongs to one money
+// class (live or test) and admits only PSPs of that class.
 const (
 	ClassLive = "live"
 	ClassTest = "test"
@@ -51,6 +51,35 @@ func EnvironmentClass(rail, environment string) string {
 		return ClassLive
 	}
 	return ClassTest
+}
+
+// ValidatePSPMerchantEnvironment refuses a PSP whose money class does not
+// match its merchant book's environment. Card/hosted rails (Stripe, NMI,
+// CCBill) require live in a live book and test/sandbox in a test book; Solana
+// requires mainnet in a live book and devnet/testnet in a test book.
+func ValidatePSPMerchantEnvironment(merchantEnv billing.MerchantEnvironment, rail, pspEnv string) error {
+	env, err := billing.NormalizeMerchantEnvironment(merchantEnv)
+	if err != nil {
+		return err
+	}
+	rail = strings.ToLower(strings.TrimSpace(rail))
+	pspEnv = strings.TrimSpace(pspEnv)
+	if pspEnv == "" {
+		pspEnv = rails.DefaultEnvironment(models.Rail(rail))
+	}
+	if EnvironmentClass(rail, pspEnv) == string(env) {
+		return nil
+	}
+	if env == billing.MerchantEnvironmentLive {
+		if rail == string(models.RailSolana) {
+			return fmt.Errorf("a live merchant refuses Solana %s PSPs (use mainnet in live, or declare %s in the merchant's test environment)", pspEnv, pspEnv)
+		}
+		return fmt.Errorf("a live merchant refuses %s %s PSPs (use live in live, or declare %s in the merchant's test environment)", rail, pspEnv, pspEnv)
+	}
+	if rail == string(models.RailSolana) {
+		return fmt.Errorf("a test merchant refuses Solana %s PSPs (use devnet or testnet in test, or declare mainnet in the merchant's live environment)", pspEnv)
+	}
+	return fmt.Errorf("a test merchant refuses %s %s PSPs (use test or sandbox in test, or declare live in the merchant's live environment)", rail, pspEnv)
 }
 
 // ResolvePSPEnvironment is the environment a PSP on rail declares: its

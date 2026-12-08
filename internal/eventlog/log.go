@@ -42,8 +42,15 @@ func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, r
 	if scoped, ok := merchant.FromContext(ctx); ok && scoped != merchantID {
 		return billing.EventPage{}, apperr.Invalidf("event merchant differs from the authorized scope")
 	}
+	env := billing.MerchantEnvironmentLive
 	log := shared.Log{Source: "openrails", Scope: merchantID.String(), Retention: eventRetention, Now: func() time.Time { return now }, NormalizeQuery: normalizeQuery, ReadSnapshot: func(ctx context.Context, fn func(shared.Snapshot) error) error {
-		return database.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error { return fn(snapshot{q: gen.New(tx), mid: merchantID}) })
+		return database.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := gen.New(tx)
+			if row, err := q.GetMerchantEnvironment(ctx, merchantID.UUID()); err == nil && row.Environment != "" {
+				env = billing.MerchantEnvironment(row.Environment)
+			}
+			return fn(snapshot{q: q, mid: merchantID})
+		})
 	}}
 	p, err := log.ListEvents(ctx, shared.Query{After: query.Cursor, Types: query.Types, Limit: query.Limit})
 	if errors.Is(err, shared.ErrInvalidCursor) {
@@ -69,7 +76,7 @@ func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, r
 		if err != nil {
 			return billing.EventPage{}, fmt.Errorf("event %s: %w", e.ID, err)
 		}
-		out.Data = append(out.Data, billing.Event{ID: e.ID, MerchantID: merchantID, Source: e.Source, Type: e.Type, Version: e.Version, OccurredAt: e.OccurredAt, RecordedAt: e.RecordedAt, Subject: billing.EventSubject{Type: e.Subject.Type, ID: e.Subject.ID}, Data: data})
+		out.Data = append(out.Data, billing.Event{ID: e.ID, MerchantID: merchantID, Environment: env, Source: e.Source, Type: e.Type, Version: e.Version, OccurredAt: e.OccurredAt, RecordedAt: e.RecordedAt, Subject: billing.EventSubject{Type: e.Subject.Type, ID: e.Subject.ID}, Data: data})
 	}
 	return out, nil
 }

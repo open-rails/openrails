@@ -19,7 +19,9 @@ SELECT m.writes, m.destructive_armed, m.first_pull_completed_at,
     (SELECT concat_ws(', ',
         CASE WHEN count(DISTINCT r.redis) FILTER (WHERE r.redis_since <= now() - interval '5 minutes') > 1 THEN 'Redis' END,
         CASE WHEN count(DISTINCT r.event_store) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'event store' END,
-        CASE WHEN count(DISTINCT coalesce(r.merchant_configs ->> m.slug, r.merchant_config_default)) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'merchant configuration' END)
+        CASE WHEN count(DISTINCT CASE WHEN m.environment = 'test'
+            THEN coalesce(r.merchant_configs ->> (m.slug || ':test'), r.merchant_configs ->> m.slug, r.merchant_config_default)
+            ELSE coalesce(r.merchant_configs ->> m.slug, r.merchant_config_default) END) FILTER (WHERE r.started_at <= now() - interval '5 minutes') > 1 THEN 'merchant configuration' END)
      FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute')::text AS replicas_disagree
 FROM billing.merchants m
 LEFT JOIN billing.merchant_config_changes l ON l.merchant_id = m.id AND l.id = (

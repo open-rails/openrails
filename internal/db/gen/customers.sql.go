@@ -753,18 +753,20 @@ func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustome
 }
 
 const listMerchantsForCustomerSubject = `-- name: ListMerchantsForCustomerSubject :many
-SELECT m.id, m.slug
+SELECT m.id, m.slug, m.environment, m.paired_merchant_id
 FROM billing.merchants m
 WHERE m.deleted_at IS NULL
   AND m.status = 'active'
   AND m.id IN (SELECT c.merchant_id FROM billing.customers c
                WHERE c.id = $1::uuid AND c.issuer IS NULL AND c.signed_in_at IS NOT NULL)
-ORDER BY m.slug
+ORDER BY m.slug, m.environment
 `
 
 type ListMerchantsForCustomerSubjectRow struct {
-	ID   uuid.UUID
-	Slug string
+	ID               uuid.UUID
+	Slug             string
+	Environment      string
+	PairedMerchantID *uuid.UUID
 }
 
 // The hosted portal's "which merchants am I a customer of" directory, read
@@ -781,7 +783,12 @@ func (q *Queries) ListMerchantsForCustomerSubject(ctx context.Context, subject u
 	var items []ListMerchantsForCustomerSubjectRow
 	for rows.Next() {
 		var i ListMerchantsForCustomerSubjectRow
-		if err := rows.Scan(&i.ID, &i.Slug); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Environment,
+			&i.PairedMerchantID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

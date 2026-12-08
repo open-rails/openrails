@@ -114,6 +114,7 @@ func Deliver(ctx context.Context, database *db.DB, client *http.Client, readOnly
 		return err
 	}
 	var sent int64
+	env := billing.MerchantEnvironmentLive
 	if dest != nil {
 		if err := database.RunInMerchantConn(ctx, func(ctx context.Context) error {
 			q := database.Gen(ctx)
@@ -124,13 +125,16 @@ func Deliver(ctx context.Context, database *db.DB, client *http.Client, readOnly
 			if held {
 				return ErrReadOnly
 			}
+			if row, envErr := q.GetMerchantEnvironment(ctx, mid.UUID()); envErr == nil && row.Environment != "" {
+				env = billing.MerchantEnvironment(row.Environment)
+			}
 			sent, err = head(ctx, q, mid)
 			return err
 		}); err != nil {
 			return err
 		}
 		if sent > 0 {
-			if err := post(ctx, client, *dest, mid, sent, time.Now()); err != nil {
+			if err := post(ctx, client, *dest, mid, env, sent, time.Now()); err != nil {
 				return err
 			}
 		}
@@ -198,12 +202,12 @@ func NewClient() *http.Client {
 	return c
 }
 
-func post(ctx context.Context, client *http.Client, dest billing.EventNoticesConfig, mid billing.MerchantID, position int64, now time.Time) error {
+func post(ctx context.Context, client *http.Client, dest billing.EventNoticesConfig, mid billing.MerchantID, env billing.MerchantEnvironment, position int64, now time.Time) error {
 	secret, err := webhook.ParseSecret(dest.Secrets.SigningSecret)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
-	body, err := json.Marshal(billing.EventNotice{Type: billing.EventLogUpdated, Data: billing.EventNoticeData{MerchantID: mid, Position: position}})
+	body, err := json.Marshal(billing.EventNotice{Type: billing.EventLogUpdated, Data: billing.EventNoticeData{MerchantID: mid, Environment: env, Position: position}})
 	if err != nil {
 		return err
 	}

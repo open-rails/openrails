@@ -17,12 +17,16 @@ func ProvisionMerchant(ctx context.Context, cp *controlplane.ControlPlane, req b
 	if err := billing.ValidateMerchantSlug(slug); err != nil {
 		return nil, fmt.Errorf("%w: %w", billing.ErrInvalidMerchantSlug, err)
 	}
+	env, err := billing.NormalizeMerchantEnvironment(req.Environment)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", billing.ErrInvalid, err)
+	}
 	release, err := cp.AdmitMerchantCreation(ctx, slug, req.OwnerUserID)
 	if err != nil {
 		return nil, fmt.Errorf("control plane provision: %w", err)
 	}
 	defer release()
-	m, created, err := cp.ProvisionMerchant(ctx, slug, req.OwnerUserID)
+	m, created, err := cp.ProvisionMerchantIn(ctx, slug, env, req.OwnerUserID)
 	if err != nil {
 		return nil, fmt.Errorf("control plane provision %q: %w", slug, err)
 	}
@@ -32,5 +36,11 @@ func ProvisionMerchant(ctx context.Context, cp *controlplane.ControlPlane, req b
 			return nil, fmt.Errorf("control plane provision %q: display name: %w", slug, err)
 		}
 	}
-	return &billing.ProvisionMerchantResult{MerchantID: m.ID, GroupID: m.PermissionGroupID, Created: created}, nil
+	return &billing.ProvisionMerchantResult{
+		MerchantID:       m.ID,
+		Environment:      m.Environment,
+		PairedMerchantID: m.PairedMerchantID,
+		GroupID:          m.PermissionGroupID,
+		Created:          created,
+	}, nil
 }

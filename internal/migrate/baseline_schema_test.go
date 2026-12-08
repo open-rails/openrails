@@ -392,6 +392,29 @@ func TestMigration0011SchemaRewrite(t *testing.T) {
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
 }
 
+func TestMigration0012SchemaRewrite(t *testing.T) {
+	raw, err := fs.ReadFile(postgresmigrations.FS, "0012_merchant_environments.up.sql")
+	require.NoError(t, err)
+
+	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
+	require.NoError(t, err)
+
+	for _, want := range []string{
+		"ALTER TABLE tenant_billing.merchants",
+		"REFERENCES tenant_billing.merchants (id)",
+		"COMMENT ON COLUMN tenant_billing.merchants.environment",
+		"COMMENT ON COLUMN tenant_billing.merchants.paired_merchant_id",
+		"ON tenant_billing.merchants (paired_merchant_id)",
+		"DROP INDEX tenant_billing.merchants_slug_key",
+		"ON tenant_billing.merchants (slug, environment)",
+	} {
+		require.Contains(t, relocated, want)
+	}
+
+	stripped := stripSQLCommentsAndStrings(relocated)
+	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+}
+
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))
@@ -744,4 +767,34 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, errors.As(err, &pgErr))
 	require.Equal(t, "23514", pgErr.Code)
+
+	// Migration 0012 constraints: merchant environment defaults to 'live',
+	// rejects unknown environments and self-pairing, and allows one live + one
+	// test row sharing a slug while rejecting duplicate (slug, environment).
+	var env string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT environment FROM billing.merchants WHERE id = $1`, merchantID).Scan(&env))
+	require.Equal(t, "live", env)
+
+	_, err = pool.Exec(ctx, `INSERT INTO billing.merchants (id, slug, environment, status) VALUES ($1, 'bad-env', 'staging', 'active')`, uuid.New())
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
+
+	_, err = pool.Exec(ctx, `UPDATE billing.merchants SET paired_merchant_id = id WHERE id = $1`, merchantID)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
+
+	var slug string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT slug FROM billing.merchants WHERE id = $1`, merchantID).Scan(&slug))
+	testMerchantID := uuid.New()
+	_, err = pool.Exec(ctx, `INSERT INTO billing.merchants (id, slug, environment, status, paired_merchant_id) VALUES ($1, $2, 'test', 'active', $3)`, testMerchantID, slug, merchantID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE billing.merchants SET paired_merchant_id = $2 WHERE id = $1`, merchantID, testMerchantID)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `INSERT INTO billing.merchants (id, slug, environment, status) VALUES ($1, $2, 'test', 'active')`, uuid.New(), slug)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23505", pgErr.Code)
 }

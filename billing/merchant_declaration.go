@@ -7,6 +7,10 @@ type MerchantDocument struct {
 	// Slug is the merchant's name. A manifest entry's is its key, and the
 	// field is ignored there with a warning.
 	Slug string `yaml:"slug,omitempty"`
+	// Environment is the merchant book's money environment: live (the default)
+	// or test. A live book accepts only live/mainnet PSPs; a test book accepts
+	// only test/sandbox/devnet/testnet PSPs.
+	Environment MerchantEnvironment `yaml:"environment,omitempty"`
 	// DisplayName is the merchant's name as its customers see it.
 	DisplayName string `yaml:"display_name"`
 	// PSPs is the operator-declared PSP catalog: the merchant's payment

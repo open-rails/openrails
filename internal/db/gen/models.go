@@ -1208,7 +1208,7 @@ type BillingMandate struct {
 // The businesses OpenRails bills for, one row per merchant: its public name (slug), status, the AuthKit group that holds its staff permissions and its operator safety switches. A new merchant is readonly, its destructive actions disarmed and its catalog from a file until an operator changes them; each change is in merchant_config_changes.
 type BillingMerchant struct {
 	ID uuid.UUID
-	// Public name, unique among live merchants; a renamed merchant answers only at its new name.
+	// Public name, unique per environment among active merchants; a renamed merchant answers only at its new name.
 	Slug   string
 	Status string
 	// The merchant's AuthKit permission group, with no foreign key into the auth schema; NULL for a host-owned merchant without a control plane.
@@ -1233,6 +1233,10 @@ type BillingMerchant struct {
 	AllowancesFoldedThrough *time.Time
 	// Per-merchant customer account isolation mode: isolated (default, strictly merchant-firewalled) or shared (opts into deployment-global network profiles when network.enabled is true).
 	CustomerAccountMode string
+	// The merchant book's money environment: live (real money) or test (firewalled test/sandbox/devnet book).
+	Environment string
+	// The paired twin book in the other environment (live <-> test) sharing this merchant's slug; NULL when unpaired.
+	PairedMerchantID *uuid.UUID
 }
 
 // Per-merchant convergence cancellation rate window, decoupled from billing.merchants so cancellation admission locks do not contend with merchant config or lifecycle writes.

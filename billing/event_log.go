@@ -29,15 +29,16 @@ type EventSubject struct {
 // (evt_ for new host events; retained hev_ IDs may appear within retention)
 // names one fact, so readers deduplicate by it.
 type Event struct {
-	ID         string          `json:"id"`
-	MerchantID MerchantID      `json:"merchant_id"`
-	Source     string          `json:"source"`
-	Type       string          `json:"type"`
-	Version    int             `json:"version"`
-	RecordedAt time.Time       `json:"recorded_at"`
-	OccurredAt time.Time       `json:"occurred_at"`
-	Subject    EventSubject    `json:"subject"`
-	Data       json.RawMessage `json:"data"`
+	ID          string              `json:"id"`
+	MerchantID  MerchantID          `json:"merchant_id"`
+	Environment MerchantEnvironment `json:"environment"`
+	Source      string              `json:"source"`
+	Type        string              `json:"type"`
+	Version     int                 `json:"version"`
+	RecordedAt  time.Time           `json:"recorded_at"`
+	OccurredAt  time.Time           `json:"occurred_at"`
+	Subject     EventSubject        `json:"subject"`
+	Data        json.RawMessage     `json:"data"`
 }
 
 // EventPage changes no source state. Save NextCursor only after the returned
@@ -68,7 +69,8 @@ type EventNotice struct {
 
 // EventNoticeData names the merchant and its log's head when sent.
 type EventNoticeData struct {
-	MerchantID MerchantID `json:"merchant_id"`
+	MerchantID  MerchantID          `json:"merchant_id"`
+	Environment MerchantEnvironment `json:"environment"`
 	// Position counts the facts ever appended to the merchant's log; it only
 	// grows.
 	Position int64 `json:"position"`

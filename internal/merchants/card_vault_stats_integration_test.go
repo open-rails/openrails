@@ -19,13 +19,15 @@ import (
 func TestCardVaultStatsAndConnectionActiveSubscriptions(t *testing.T) {
 	svc, database, src, alpha, beta := testSolanaPostgres(t)
 	ctx := t.Context()
+	_, err := database.DataPool().Exec(ctx, `UPDATE billing.merchants SET environment = 'live' WHERE id IN ($1, $2)`, alpha.UUID(), beta.UUID())
+	require.NoError(t, err)
 
 	// Seed merchant Alpha with:
 	// - External vaults: bt-live (basis_theory, active with cards), hs-empty (hyperswitch, unused)
 	// - PSPs: nmi-primary (active, cards), nmi-empty (active, unused), nmi-archived (archived, legacy card),
 	//         ccbill-main (excluded from card vaults), solana-main (excluded from card vaults).
 	// Seed merchant Beta with its own NMI PSP + active card to prove tenant isolation.
-	_, err := src.PutCustodian(ctx, alpha, "bt-live", merchantdocs.Custodian{
+	_, err = src.PutCustodian(ctx, alpha, "bt-live", merchantdocs.Custodian{
 		Kind:        "basis_theory",
 		Environment: "live",
 		AccountID:   "ten_alpha_bt",
@@ -72,7 +74,7 @@ func TestCardVaultStatsAndConnectionActiveSubscriptions(t *testing.T) {
 	require.NoError(t, err)
 	_, err = src.PutPSP(ctx, alpha, "solana-main", merchantdocs.PSP{
 		Rail:        "solana",
-		Environment: "devnet",
+		Environment: "mainnet",
 		AccountID:   testSolanaTreasuryA,
 	}, 0)
 	require.NoError(t, err)

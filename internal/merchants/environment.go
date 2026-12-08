@@ -1,12 +1,18 @@
 package merchants
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/db/gen"
 )
 
 // WithFakeProviders names the fake providers this deployment wires (loopback
@@ -55,4 +61,63 @@ func (s *Service) environmentRefusal(rail, environment string) string {
 		return fmt.Sprintf("a live PSP never talks to a fake provider (%s)", strings.Join(fakes, ", "))
 	}
 	return ""
+}
+
+// MerchantEnvironment returns the merchant book's environment (live or test)
+// and its paired twin ID, if any.
+func (s *Service) MerchantEnvironment(ctx context.Context, id billing.MerchantID) (billing.MerchantEnvironment, *billing.MerchantID, error) {
+	if s == nil || s.database == nil {
+		return billing.MerchantEnvironmentLive, nil, nil
+	}
+	row, err := s.database.GenDirectory().GetMerchantEnvironment(ctx, id.UUID())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, billing.ErrMerchantNotFound
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	env, err := billing.NormalizeMerchantEnvironment(billing.MerchantEnvironment(row.Environment))
+	if err != nil {
+		return "", nil, err
+	}
+	return env, pairedMerchantID(row.PairedMerchantID), nil
+}
+
+// merchantEnvironmentRefusal checks the merchant book's live/test firewall
+// and deployment fake-provider guards for rail in environment.
+func (s *Service) merchantEnvironmentRefusal(ctx context.Context, id billing.MerchantID, rail, environment string) (string, error) {
+	if s != nil && s.database != nil && !id.IsZero() {
+		merchantEnv, _, err := s.MerchantEnvironment(ctx, id)
+		if err != nil && !errors.Is(err, billing.ErrMerchantNotFound) {
+			return "", err
+		}
+		if err == nil {
+			if verr := config.ValidatePSPMerchantEnvironment(merchantEnv, rail, environment); verr != nil {
+				return verr.Error(), nil
+			}
+		}
+	}
+	if why := s.environmentRefusal(rail, environment); why != "" {
+		return why, nil
+	}
+	return "", nil
+}
+
+// sameOrPairedMerchant reports whether a and b are the same merchant book or a
+// paired live/test twin sharing one merchant identity.
+func (s *Service) sameOrPairedMerchant(ctx context.Context, q *gen.Queries, a, b uuid.UUID) (bool, error) {
+	if a == b {
+		return true, nil
+	}
+	if q == nil || a == uuid.Nil || b == uuid.Nil {
+		return false, nil
+	}
+	row, err := q.GetMerchantEnvironment(ctx, a)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return row.PairedMerchantID != nil && *row.PairedMerchantID == b, nil
 }

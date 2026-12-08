@@ -37,6 +37,8 @@ const (
 type Merchant struct {
 	ID                billing.MerchantID
 	Slug              string
+	Environment       billing.MerchantEnvironment
+	PairedMerchantID  *billing.MerchantID
 	Status            MerchantStatus
 	PermissionGroupID string // The merchant's own AuthKit permission-group id.
 }
@@ -47,6 +49,8 @@ type ProvisionRequest struct {
 	ID billing.MerchantID
 	// Slug is the name the new merchant claims.
 	Slug string
+	// Environment is the book environment: live (default) or test.
+	Environment billing.MerchantEnvironment
 	// PermissionGroupID is the merchant's own AuthKit permission-group id.
 	// Required for control-plane provisioning; embedded/no-AuthKit registration
 	// uses internal/db.RegisterUnboundMerchant.
@@ -236,6 +240,10 @@ func (s *Service) Provision(ctx context.Context, req ProvisionRequest, bind func
 	if err := billing.ValidateMerchantSlug(slug); err != nil {
 		return nil, err
 	}
+	env, err := billing.NormalizeMerchantEnvironment(req.Environment)
+	if err != nil {
+		return nil, err
+	}
 	groupID := strings.TrimSpace(req.PermissionGroupID)
 	if groupID == "" {
 		return nil, ErrPermissionGroupRequired
@@ -257,7 +265,7 @@ func (s *Service) Provision(ctx context.Context, req ProvisionRequest, bind func
 			return nil, err
 		}
 	}
-	if err := gen.New(tx).InsertMerchant(ctx, gen.InsertMerchantParams{ID: id, Slug: slug, GroupID: groupID}); err != nil {
+	if err := gen.New(tx).InsertMerchant(ctx, gen.InsertMerchantParams{ID: id, Slug: slug, Environment: string(env), GroupID: groupID}); err != nil {
 		return nil, fmt.Errorf("merchants: provision %q: %w", slug, nameClaimError(err))
 	}
 	if req.ManifestBound {
@@ -278,11 +286,65 @@ func (s *Service) Provision(ctx context.Context, req ProvisionRequest, bind func
 // acquire a new billing identity after deletion.
 func (s *Service) merchantByGroupID(ctx context.Context, groupID string) (*Merchant, error) {
 	row, err := s.database.Gen(ctx).GetMerchantByGroupID(ctx, groupID)
-	m, err := toMerchant(row.ID, row.Slug, row.Status, row.PermissionGroupID, err)
+	m, err := toMerchant(row.ID, row.Slug, row.Status, row.PermissionGroupID, row.Environment, row.PairedMerchantID, err)
 	if err == nil && m.Status != StatusActive {
 		return nil, ErrMerchantDeleted
 	}
 	return m, err
+}
+
+// Pair links a live merchant book and its test twin under one shared slug.
+// Pairing is idempotent when the two books are already paired to each other.
+func (s *Service) Pair(ctx context.Context, first, second billing.MerchantID) error {
+	if first.IsZero() || second.IsZero() || first == second {
+		return fmt.Errorf("%w: pairing requires two distinct merchants", billing.ErrInvalid)
+	}
+	a, b := first.UUID(), second.UUID()
+	if strings.Compare(a.String(), b.String()) > 0 {
+		a, b = b, a
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := gen.New(tx)
+	rowA, err := q.GetMerchantDirectoryByID(ctx, a)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return billing.ErrMerchantNotFound
+	}
+	if err != nil {
+		return err
+	}
+	rowB, err := q.GetMerchantDirectoryByID(ctx, b)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return billing.ErrMerchantNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if rowA.Slug != rowB.Slug {
+		return fmt.Errorf("%w: paired books must share a slug (%q vs %q)", billing.ErrConflict, rowA.Slug, rowB.Slug)
+	}
+	if rowA.Environment == rowB.Environment {
+		return fmt.Errorf("%w: paired books must be live and test, not both %s", billing.ErrConflict, rowA.Environment)
+	}
+	if rowA.PairedMerchantID != nil && *rowA.PairedMerchantID != b {
+		return fmt.Errorf("%w: merchant %s is already paired to another book", billing.ErrConflict, a)
+	}
+	if rowB.PairedMerchantID != nil && *rowB.PairedMerchantID != a {
+		return fmt.Errorf("%w: merchant %s is already paired to another book", billing.ErrConflict, b)
+	}
+	if rowA.PairedMerchantID != nil && *rowA.PairedMerchantID == b && rowB.PairedMerchantID != nil && *rowB.PairedMerchantID == a {
+		return nil
+	}
+	if err := q.SetMerchantPairedID(ctx, gen.SetMerchantPairedIDParams{ID: a, PairedMerchantID: b}); err != nil {
+		return err
+	}
+	if err := q.SetMerchantPairedID(ctx, gen.SetMerchantPairedIDParams{ID: b, PairedMerchantID: a}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Service) changed(id billing.MerchantID) {
@@ -306,25 +368,45 @@ func (s *Service) Get(ctx context.Context, id billing.MerchantID) (*Merchant, er
 // DirectoryRef is a merchant's public-facing directory identity: its name, the
 // human-readable name an operator gave it, and its AuthKit group.
 type DirectoryRef struct {
-	ID          billing.MerchantID
-	Slug        string
-	DisplayName string
-	GroupID     string
+	ID               billing.MerchantID
+	Slug             string
+	Environment      billing.MerchantEnvironment
+	PairedMerchantID *billing.MerchantID
+	DisplayName      string
+	GroupID          string
 }
 
 func normalizeSlug(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
 
+func pairedMerchantID(raw *uuid.UUID) *billing.MerchantID {
+	if raw == nil || *raw == uuid.Nil {
+		return nil
+	}
+	id := billing.MerchantID(*raw)
+	return &id
+}
+
 // toMerchant maps a directory row read with err; no row is billing.ErrMerchantNotFound.
-func toMerchant(id uuid.UUID, slug, status string, groupID *string, err error) (*Merchant, error) {
+func toMerchant(id uuid.UUID, slug, status string, groupID *string, environment string, pairedID *uuid.UUID, err error) (*Merchant, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, billing.ErrMerchantNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	m := &Merchant{ID: billing.MerchantID(id), Slug: slug, Status: MerchantStatus(status)}
+	env := billing.MerchantEnvironment(environment)
+	if env == "" {
+		env = billing.MerchantEnvironmentLive
+	}
+	m := &Merchant{
+		ID:               billing.MerchantID(id),
+		Slug:             slug,
+		Environment:      env,
+		PairedMerchantID: pairedMerchantID(pairedID),
+		Status:           MerchantStatus(status),
+	}
 	if groupID != nil {
 		m.PermissionGroupID = *groupID
 	}
@@ -333,7 +415,7 @@ func toMerchant(id uuid.UUID, slug, status string, groupID *string, err error) (
 
 func (s *Service) merchantByID(ctx context.Context, id billing.MerchantID) (*Merchant, error) {
 	row, err := s.database.Gen(ctx).GetMerchantDirectoryByID(ctx, id.UUID())
-	return toMerchant(row.ID, row.Slug, row.Status, row.PermissionGroupID, err)
+	return toMerchant(row.ID, row.Slug, row.Status, row.PermissionGroupID, row.Environment, row.PairedMerchantID, err)
 }
 
 // WithRails wires the rail registry whose adapters probe a PSP's credentials

@@ -12,7 +12,7 @@ import (
 )
 
 const getMerchantDirectoryByID = `-- name: GetMerchantDirectoryByID :one
-SELECT id,slug,status,permission_group_id
+SELECT id, slug, status, permission_group_id, environment, paired_merchant_id
 FROM billing.merchants WHERE id=$1::uuid AND deleted_at IS NULL
 `
 
@@ -21,6 +21,8 @@ type GetMerchantDirectoryByIDRow struct {
 	Slug              string
 	Status            string
 	PermissionGroupID *string
+	Environment       string
+	PairedMerchantID  *uuid.UUID
 }
 
 func (q *Queries) GetMerchantDirectoryByID(ctx context.Context, id uuid.UUID) (GetMerchantDirectoryByIDRow, error) {
@@ -31,24 +33,31 @@ func (q *Queries) GetMerchantDirectoryByID(ctx context.Context, id uuid.UUID) (G
 		&i.Slug,
 		&i.Status,
 		&i.PermissionGroupID,
+		&i.Environment,
+		&i.PairedMerchantID,
 	)
 	return i, err
 }
 
 const registerUnboundMerchant = `-- name: RegisterUnboundMerchant :one
-INSERT INTO billing.merchants (slug, status)
-VALUES ($1, 'active')
-ON CONFLICT (slug) WHERE deleted_at IS NULL DO UPDATE SET updated_at = billing.merchants.updated_at
+INSERT INTO billing.merchants (slug, environment, status)
+VALUES ($1::text, $2::text, 'active')
+ON CONFLICT (slug, environment) WHERE deleted_at IS NULL DO UPDATE SET updated_at = billing.merchants.updated_at
 WHERE billing.merchants.permission_group_id IS NULL
 RETURNING id
 `
+
+type RegisterUnboundMerchantParams struct {
+	Slug        string
+	Environment string
+}
 
 // Register a merchant (billing bucket) from config, idempotently. The
 // merchant carries ONLY billing/rail state; NO auth. A live group-bound
 // merchant holding the name returns no row: it is never adopted as a
 // host-owned merchant.
-func (q *Queries) RegisterUnboundMerchant(ctx context.Context, slug string) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, registerUnboundMerchant, slug)
+func (q *Queries) RegisterUnboundMerchant(ctx context.Context, arg RegisterUnboundMerchantParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, registerUnboundMerchant, arg.Slug, arg.Environment)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err

@@ -49,6 +49,14 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 	reject := func(path, why string) { set.Rejected[path] = why }
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
+		merchantEnv := billing.MerchantEnvironmentLive
+		if envRow, err := q.GetMerchantEnvironment(ctx, id.UUID()); err == nil {
+			if normalized, nerr := billing.NormalizeMerchantEnvironment(billing.MerchantEnvironment(envRow.Environment)); nerr == nil {
+				merchantEnv = normalized
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		for _, key := range set.CustodianKeys() {
 			c := set.Custodians[key].Value
 			if err := validateCustodianDocument(key, c); err != nil {
@@ -117,6 +125,10 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 			}
 			if why := s.environmentRefusal(p.Rail, p.Environment); why != "" {
 				reject(merchantdocs.PSPDoc(key), why)
+				continue
+			}
+			if err := config.ValidatePSPMerchantEnvironment(merchantEnv, p.Rail, p.Environment); err != nil {
+				reject(merchantdocs.PSPDoc(key), err.Error())
 				continue
 			}
 			// Refused before any label moves: an account another merchant

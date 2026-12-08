@@ -16,9 +16,11 @@ import (
 // the directory identity a hosted portal needs to scope
 // the subject's self-service billing to.
 type MerchantForSubject struct {
-	ID          billing.MerchantID
-	Slug        string
-	DisplayName string
+	ID               billing.MerchantID
+	Slug             string
+	Environment      billing.MerchantEnvironment
+	PairedMerchantID *billing.MerchantID
+	DisplayName      string
 }
 
 // ListMerchantsForSubject returns the active merchants where subject, a user
@@ -54,7 +56,18 @@ func (c *ControlPlane) ListMerchantsForSubject(ctx context.Context, subject stri
 	out := make([]MerchantForSubject, 0, len(rows))
 	for _, row := range rows {
 		id := billing.MerchantID(row.ID)
-		out = append(out, MerchantForSubject{ID: id, Slug: row.Slug, DisplayName: directory.DisplayName(ctx, id)})
+		var paired *billing.MerchantID
+		if row.PairedMerchantID != nil {
+			p := billing.MerchantID(*row.PairedMerchantID)
+			paired = &p
+		}
+		out = append(out, MerchantForSubject{
+			ID:               id,
+			Slug:             row.Slug,
+			Environment:      billing.MerchantEnvironment(row.Environment),
+			PairedMerchantID: paired,
+			DisplayName:      directory.DisplayName(ctx, id),
+		})
 	}
 	return out, nil
 }

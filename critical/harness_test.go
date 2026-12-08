@@ -131,6 +131,17 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	for _, change := range configure {
 		change(w)
 	}
+	// Worlds wired with test seams cannot declare live PSPs; default their
+	// test merchants to the test environment unless a scenario explicitly sets
+	// an environment or declares a live PSP.
+	if worldHasTestSeams(w.deps) {
+		for i := range w.cfg.Merchants {
+			m := &w.cfg.Merchants[i]
+			if m.Environment == "" && !declaresLivePSP(m.PSPs) {
+				m.Environment = billing.MerchantEnvironmentTest
+			}
+		}
+	}
 	// A configure that rebuilt alpha's or beta's declaration (a Vault
 	// world's slug-only one) keeps walletUnit.
 	for i := range w.cfg.Merchants {
@@ -144,7 +155,7 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	if w.cfg.Vault.KVMount != "" {
 		for i := range w.cfg.Merchants {
 			if units := w.cfg.Merchants[i].PricingUnits; len(units) > 0 {
-				vaultUnits[w.cfg.Merchants[i].Slug] = units
+				vaultUnits[merchantSelector(w.cfg.Merchants[i])] = units
 			}
 			w.cfg.Merchants[i].PricingUnits = nil
 		}
@@ -274,11 +285,34 @@ func catalogsFromDashboard(t *testing.T, pool *pgxpool.Pool, schema string) {
 func declaredMerchants(w *world) []billing.MerchantID {
 	var declared []billing.MerchantID
 	for _, m := range w.cfg.Merchants {
-		if id, err := w.engine.DeclaredMerchant(m.Slug); err == nil {
+		if id, err := w.engine.DeclaredMerchant(merchantSelector(m)); err == nil {
 			declared = append(declared, id)
 		}
 	}
 	return declared
+}
+
+func merchantSelector(m billing.MerchantDeclaration) string {
+	if m.Environment == billing.MerchantEnvironmentTest {
+		return m.Slug + ":test"
+	}
+	return m.Slug
+}
+
+func worldHasTestSeams(deps embedded.Deps) bool {
+	return deps.Clock != nil || deps.FXTransport != nil || deps.StripeTransport != nil ||
+		deps.NMITransport != nil || deps.BasisTheoryTransport != nil ||
+		deps.ProviderEndpoints.NMIGatewayURL != "" || deps.ProviderEndpoints.StripeAPIURL != "" ||
+		deps.ProviderEndpoints.CCBillDataLinkURL != "" || len(deps.ProviderEndpoints.CCBillWebhookSources) > 0
+}
+
+func declaresLivePSP(psps billing.PSPs) bool {
+	for _, p := range psps {
+		if p.Environment == "" || p.Environment == billing.EnvironmentLive || p.Environment == billing.EnvironmentMainnet {
+			return true
+		}
+	}
+	return false
 }
 
 // fullWrites leaves the declared merchants' write posture full.

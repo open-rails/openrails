@@ -1,13 +1,13 @@
 -- Merchant directory: provisioning and names.
 
 -- name: InsertMerchant :exec
-INSERT INTO billing.merchants (id, slug, status, permission_group_id)
-VALUES (sqlc.arg(id)::uuid, sqlc.arg(slug)::text, 'active', sqlc.arg(group_id)::text);
+INSERT INTO billing.merchants (id, slug, environment, status, permission_group_id)
+VALUES (sqlc.arg(id)::uuid, sqlc.arg(slug)::text, sqlc.arg(environment)::text, 'active', sqlc.arg(group_id)::text);
 
 -- Never adopts or rebinds an existing row (restore destinations).
 -- name: InsertRestoredMerchant :one
-INSERT INTO billing.merchants (id, slug, status, permission_group_id)
-VALUES (sqlc.arg(id)::uuid, sqlc.arg(slug)::text, 'active', NULLIF(sqlc.arg(group_id)::text, ''))
+INSERT INTO billing.merchants (id, slug, environment, status, permission_group_id)
+VALUES (sqlc.arg(id)::uuid, sqlc.arg(slug)::text, sqlc.arg(environment)::text, 'active', NULLIF(sqlc.arg(group_id)::text, ''))
 ON CONFLICT DO NOTHING
 RETURNING id;
 
@@ -20,13 +20,13 @@ SELECT * FROM billing.merchants
 WHERE id = sqlc.arg(id)::uuid AND deleted_at IS NULL;
 
 -- name: ListLiveMerchantsByGroupIDs :many
-SELECT id, slug, permission_group_id::text AS group_id
+SELECT id, slug, environment, paired_merchant_id, permission_group_id::text AS group_id
 FROM billing.merchants
 WHERE permission_group_id = ANY(sqlc.arg(group_ids)::text[]) AND deleted_at IS NULL
-ORDER BY slug;
+ORDER BY slug, environment;
 
 -- name: LockMerchantNameForRename :one
-SELECT slug FROM billing.merchants
+SELECT slug, paired_merchant_id FROM billing.merchants
 WHERE id = sqlc.arg(id)::uuid AND deleted_at IS NULL
 FOR UPDATE;
 
@@ -35,9 +35,25 @@ UPDATE billing.merchants SET slug = sqlc.arg(slug)::text, updated_at = now()
 WHERE id = sqlc.arg(id)::uuid;
 
 -- name: GetLiveMerchantBySlug :one
-SELECT id, slug, status, permission_group_id
+SELECT id, slug, status, permission_group_id, environment, paired_merchant_id
 FROM billing.merchants
-WHERE slug = sqlc.arg(slug)::text AND deleted_at IS NULL;
+WHERE slug = sqlc.arg(slug)::text AND environment = 'live' AND deleted_at IS NULL;
+
+-- name: GetLiveMerchantBySlugAndEnvironment :one
+SELECT id, slug, status, permission_group_id, environment, paired_merchant_id
+FROM billing.merchants
+WHERE slug = sqlc.arg(slug)::text AND environment = sqlc.arg(environment)::text AND deleted_at IS NULL;
+
+-- name: GetMerchantEnvironment :one
+SELECT environment, paired_merchant_id
+FROM billing.merchants
+WHERE id = sqlc.arg(id)::uuid AND deleted_at IS NULL;
+
+-- name: SetMerchantPairedID :exec
+UPDATE billing.merchants
+SET paired_merchant_id = sqlc.arg(paired_merchant_id)::uuid,
+    updated_at = now()
+WHERE id = sqlc.arg(id)::uuid;
 
 -- name: RecordPurgeInventory :one
 INSERT INTO billing.maintenance_runs (merchant_id, kind, status, inventory_manifest, inventory_total_rows, finished_at)

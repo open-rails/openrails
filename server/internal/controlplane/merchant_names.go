@@ -120,7 +120,15 @@ func (c *ControlPlane) ListUserMerchants(ctx context.Context, userID string) ([]
 		for i, p := range perms {
 			names[i] = p.String()
 		}
-		out = append(out, billing.UserMerchant{ID: ref.ID, Slug: ref.Slug, DisplayName: ref.DisplayName, Role: role.Name(), Permissions: names})
+		out = append(out, billing.UserMerchant{
+			ID:               ref.ID,
+			Slug:             ref.Slug,
+			Environment:      ref.Environment,
+			PairedMerchantID: ref.PairedMerchantID,
+			DisplayName:      ref.DisplayName,
+			Role:             role.Name(),
+			Permissions:      names,
+		})
 	}
 	return out, nil
 }

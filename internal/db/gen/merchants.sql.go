@@ -39,7 +39,7 @@ func (q *Queries) CountMatchingPurgeInventories(ctx context.Context, arg CountMa
 }
 
 const getLiveMerchant = `-- name: GetLiveMerchant :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, allowances_folded_through, customer_account_mode FROM billing.merchants
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, allowances_folded_through, customer_account_mode, environment, paired_merchant_id FROM billing.merchants
 WHERE id = $1::uuid AND deleted_at IS NULL
 `
 
@@ -63,14 +63,16 @@ func (q *Queries) GetLiveMerchant(ctx context.Context, id uuid.UUID) (BillingMer
 		&i.ManifestBoundAt,
 		&i.AllowancesFoldedThrough,
 		&i.CustomerAccountMode,
+		&i.Environment,
+		&i.PairedMerchantID,
 	)
 	return i, err
 }
 
 const getLiveMerchantBySlug = `-- name: GetLiveMerchantBySlug :one
-SELECT id, slug, status, permission_group_id
+SELECT id, slug, status, permission_group_id, environment, paired_merchant_id
 FROM billing.merchants
-WHERE slug = $1::text AND deleted_at IS NULL
+WHERE slug = $1::text AND environment = 'live' AND deleted_at IS NULL
 `
 
 type GetLiveMerchantBySlugRow struct {
@@ -78,6 +80,8 @@ type GetLiveMerchantBySlugRow struct {
 	Slug              string
 	Status            string
 	PermissionGroupID *string
+	Environment       string
+	PairedMerchantID  *uuid.UUID
 }
 
 func (q *Queries) GetLiveMerchantBySlug(ctx context.Context, slug string) (GetLiveMerchantBySlugRow, error) {
@@ -88,12 +92,48 @@ func (q *Queries) GetLiveMerchantBySlug(ctx context.Context, slug string) (GetLi
 		&i.Slug,
 		&i.Status,
 		&i.PermissionGroupID,
+		&i.Environment,
+		&i.PairedMerchantID,
+	)
+	return i, err
+}
+
+const getLiveMerchantBySlugAndEnvironment = `-- name: GetLiveMerchantBySlugAndEnvironment :one
+SELECT id, slug, status, permission_group_id, environment, paired_merchant_id
+FROM billing.merchants
+WHERE slug = $1::text AND environment = $2::text AND deleted_at IS NULL
+`
+
+type GetLiveMerchantBySlugAndEnvironmentParams struct {
+	Slug        string
+	Environment string
+}
+
+type GetLiveMerchantBySlugAndEnvironmentRow struct {
+	ID                uuid.UUID
+	Slug              string
+	Status            string
+	PermissionGroupID *string
+	Environment       string
+	PairedMerchantID  *uuid.UUID
+}
+
+func (q *Queries) GetLiveMerchantBySlugAndEnvironment(ctx context.Context, arg GetLiveMerchantBySlugAndEnvironmentParams) (GetLiveMerchantBySlugAndEnvironmentRow, error) {
+	row := q.db.QueryRow(ctx, getLiveMerchantBySlugAndEnvironment, arg.Slug, arg.Environment)
+	var i GetLiveMerchantBySlugAndEnvironmentRow
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Status,
+		&i.PermissionGroupID,
+		&i.Environment,
+		&i.PairedMerchantID,
 	)
 	return i, err
 }
 
 const getMerchantByGroupID = `-- name: GetMerchantByGroupID :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, allowances_folded_through, customer_account_mode FROM billing.merchants WHERE permission_group_id = $1::text
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, allowances_folded_through, customer_account_mode, environment, paired_merchant_id FROM billing.merchants WHERE permission_group_id = $1::text
 `
 
 // Includes deleted rows so a group cannot silently acquire a new identity.
@@ -117,6 +157,8 @@ func (q *Queries) GetMerchantByGroupID(ctx context.Context, groupID string) (Bil
 		&i.ManifestBoundAt,
 		&i.AllowancesFoldedThrough,
 		&i.CustomerAccountMode,
+		&i.Environment,
+		&i.PairedMerchantID,
 	)
 	return i, err
 }
@@ -134,56 +176,88 @@ func (q *Queries) GetMerchantCustomerAccountMode(ctx context.Context, id uuid.UU
 	return customer_account_mode, err
 }
 
+const getMerchantEnvironment = `-- name: GetMerchantEnvironment :one
+SELECT environment, paired_merchant_id
+FROM billing.merchants
+WHERE id = $1::uuid AND deleted_at IS NULL
+`
+
+type GetMerchantEnvironmentRow struct {
+	Environment      string
+	PairedMerchantID *uuid.UUID
+}
+
+func (q *Queries) GetMerchantEnvironment(ctx context.Context, id uuid.UUID) (GetMerchantEnvironmentRow, error) {
+	row := q.db.QueryRow(ctx, getMerchantEnvironment, id)
+	var i GetMerchantEnvironmentRow
+	err := row.Scan(&i.Environment, &i.PairedMerchantID)
+	return i, err
+}
+
 const insertMerchant = `-- name: InsertMerchant :exec
 
-INSERT INTO billing.merchants (id, slug, status, permission_group_id)
-VALUES ($1::uuid, $2::text, 'active', $3::text)
+INSERT INTO billing.merchants (id, slug, environment, status, permission_group_id)
+VALUES ($1::uuid, $2::text, $3::text, 'active', $4::text)
 `
 
 type InsertMerchantParams struct {
-	ID      uuid.UUID
-	Slug    string
-	GroupID string
+	ID          uuid.UUID
+	Slug        string
+	Environment string
+	GroupID     string
 }
 
 // Merchant directory: provisioning and names.
 func (q *Queries) InsertMerchant(ctx context.Context, arg InsertMerchantParams) error {
-	_, err := q.db.Exec(ctx, insertMerchant, arg.ID, arg.Slug, arg.GroupID)
+	_, err := q.db.Exec(ctx, insertMerchant,
+		arg.ID,
+		arg.Slug,
+		arg.Environment,
+		arg.GroupID,
+	)
 	return err
 }
 
 const insertRestoredMerchant = `-- name: InsertRestoredMerchant :one
-INSERT INTO billing.merchants (id, slug, status, permission_group_id)
-VALUES ($1::uuid, $2::text, 'active', NULLIF($3::text, ''))
+INSERT INTO billing.merchants (id, slug, environment, status, permission_group_id)
+VALUES ($1::uuid, $2::text, $3::text, 'active', NULLIF($4::text, ''))
 ON CONFLICT DO NOTHING
 RETURNING id
 `
 
 type InsertRestoredMerchantParams struct {
-	ID      uuid.UUID
-	Slug    string
-	GroupID string
+	ID          uuid.UUID
+	Slug        string
+	Environment string
+	GroupID     string
 }
 
 // Never adopts or rebinds an existing row (restore destinations).
 func (q *Queries) InsertRestoredMerchant(ctx context.Context, arg InsertRestoredMerchantParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, insertRestoredMerchant, arg.ID, arg.Slug, arg.GroupID)
+	row := q.db.QueryRow(ctx, insertRestoredMerchant,
+		arg.ID,
+		arg.Slug,
+		arg.Environment,
+		arg.GroupID,
+	)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
 }
 
 const listLiveMerchantsByGroupIDs = `-- name: ListLiveMerchantsByGroupIDs :many
-SELECT id, slug, permission_group_id::text AS group_id
+SELECT id, slug, environment, paired_merchant_id, permission_group_id::text AS group_id
 FROM billing.merchants
 WHERE permission_group_id = ANY($1::text[]) AND deleted_at IS NULL
-ORDER BY slug
+ORDER BY slug, environment
 `
 
 type ListLiveMerchantsByGroupIDsRow struct {
-	ID      uuid.UUID
-	Slug    string
-	GroupID string
+	ID               uuid.UUID
+	Slug             string
+	Environment      string
+	PairedMerchantID *uuid.UUID
+	GroupID          string
 }
 
 func (q *Queries) ListLiveMerchantsByGroupIDs(ctx context.Context, groupIds []string) ([]ListLiveMerchantsByGroupIDsRow, error) {
@@ -195,7 +269,13 @@ func (q *Queries) ListLiveMerchantsByGroupIDs(ctx context.Context, groupIds []st
 	var items []ListLiveMerchantsByGroupIDsRow
 	for rows.Next() {
 		var i ListLiveMerchantsByGroupIDsRow
-		if err := rows.Scan(&i.ID, &i.Slug, &i.GroupID); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Environment,
+			&i.PairedMerchantID,
+			&i.GroupID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -216,16 +296,21 @@ func (q *Queries) LockMerchantManifestBootstrap(ctx context.Context, lockKey int
 }
 
 const lockMerchantNameForRename = `-- name: LockMerchantNameForRename :one
-SELECT slug FROM billing.merchants
+SELECT slug, paired_merchant_id FROM billing.merchants
 WHERE id = $1::uuid AND deleted_at IS NULL
 FOR UPDATE
 `
 
-func (q *Queries) LockMerchantNameForRename(ctx context.Context, id uuid.UUID) (string, error) {
+type LockMerchantNameForRenameRow struct {
+	Slug             string
+	PairedMerchantID *uuid.UUID
+}
+
+func (q *Queries) LockMerchantNameForRename(ctx context.Context, id uuid.UUID) (LockMerchantNameForRenameRow, error) {
 	row := q.db.QueryRow(ctx, lockMerchantNameForRename, id)
-	var slug string
-	err := row.Scan(&slug)
-	return slug, err
+	var i LockMerchantNameForRenameRow
+	err := row.Scan(&i.Slug, &i.PairedMerchantID)
+	return i, err
 }
 
 const recordPurgeInventory = `-- name: RecordPurgeInventory :one
@@ -276,6 +361,23 @@ type SetMerchantCustomerAccountModeParams struct {
 
 func (q *Queries) SetMerchantCustomerAccountMode(ctx context.Context, arg SetMerchantCustomerAccountModeParams) error {
 	_, err := q.db.Exec(ctx, setMerchantCustomerAccountMode, arg.CustomerAccountMode, arg.ID)
+	return err
+}
+
+const setMerchantPairedID = `-- name: SetMerchantPairedID :exec
+UPDATE billing.merchants
+SET paired_merchant_id = $1::uuid,
+    updated_at = now()
+WHERE id = $2::uuid
+`
+
+type SetMerchantPairedIDParams struct {
+	PairedMerchantID uuid.UUID
+	ID               uuid.UUID
+}
+
+func (q *Queries) SetMerchantPairedID(ctx context.Context, arg SetMerchantPairedIDParams) error {
+	_, err := q.db.Exec(ctx, setMerchantPairedID, arg.PairedMerchantID, arg.ID)
 	return err
 }
 

@@ -63,7 +63,7 @@ func TestPostInvalidConfigReturnsErrInvalidConfig(t *testing.T) {
 	err := post(t.Context(), http.DefaultClient, billing.EventNoticesConfig{
 		URL:     "https://example.com/events",
 		Secrets: billing.NotificationsSecrets{SigningSecret: "not-a-valid-whsec"},
-	}, mid, 1, now)
+	}, mid, billing.MerchantEnvironmentLive, 1, now)
 	if !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("invalid signing secret: got %v, want ErrInvalidConfig", err)
 	}

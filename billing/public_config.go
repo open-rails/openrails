@@ -44,11 +44,12 @@ type CustomerConfig struct {
 // PublicMerchant is the merchant as its customers see it: its name, and its
 // logo and support page when its settings name https ones.
 type PublicMerchant struct {
-	DisplayName string  `json:"display_name"`
-	LogoURL     *string `json:"logo_url"`
-	SupportURL  *string `json:"support_url"`
-	TermsURL    *string `json:"terms_url"`
-	PrivacyURL  *string `json:"privacy_url"`
+	DisplayName string              `json:"display_name"`
+	Environment MerchantEnvironment `json:"environment"`
+	LogoURL     *string             `json:"logo_url"`
+	SupportURL  *string             `json:"support_url"`
+	TermsURL    *string             `json:"terms_url"`
+	PrivacyURL  *string             `json:"privacy_url"`
 	// StatementDescriptor is the name card charges carry on statements.
 	StatementDescriptor *string `json:"statement_descriptor"`
 	// EmbedOrigins are the origins that may frame its embedded payment pages.

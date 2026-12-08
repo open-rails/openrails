@@ -141,6 +141,7 @@ const listReplicaSetMerchants = `-- name: ListReplicaSetMerchants :many
 SELECT m.id, m.slug FROM billing.merchants m
 WHERE m.deleted_at IS NULL AND (
     m.slug IN (SELECT jsonb_object_keys(r.merchant_configs) FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute')
+    OR (m.environment = 'test' AND (m.slug || ':test') IN (SELECT jsonb_object_keys(r.merchant_configs) FROM billing.replicas r WHERE r.seen_at > now() - interval '1 minute'))
     OR EXISTS (SELECT 1 FROM billing.incidents f
         WHERE f.merchant_id = m.id AND f.type = $1::text AND f.state = 'open'))
 ORDER BY m.slug

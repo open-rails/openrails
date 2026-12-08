@@ -109,7 +109,7 @@ func TestListPSPsAndGetPSPLoadOnce(t *testing.T) {
 	cache.SetSync(svc.SyncConfig)
 
 	alpha := billing.MerchantID(uuid.New())
-	_, err = pool.Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, alpha.UUID(), "perf-"+uuid.NewString()[:8])
+	_, err = pool.Exec(ctx, `INSERT INTO billing.merchants (id, slug, environment, status) VALUES ($1, $2, 'test', 'active')`, alpha.UUID(), "perf-"+uuid.NewString()[:8])
 	require.NoError(t, err)
 	_, err = src.PutMerchant(ctx, alpha, merchantdocs.Merchant{DisplayName: "perf"}, 0)
 	require.NoError(t, err)

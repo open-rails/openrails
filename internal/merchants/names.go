@@ -20,8 +20,8 @@ import (
 // merchant, unique among them. A rename changes it; the former name resolves
 // nothing and is free to claim.
 
-// Rename gives a live merchant a new name; renaming to its own name changes
-// nothing.
+// Rename gives an active merchant (and its paired twin book, if any) a new
+// name; renaming to its own name changes nothing.
 func (s *Service) Rename(ctx context.Context, id billing.MerchantID, name string, policy config.NamingPolicy) (*Merchant, error) {
 	name = normalizeSlug(name)
 	if err := billing.ValidateMerchantSlug(name); err != nil {
@@ -32,14 +32,25 @@ func (s *Service) Rename(ctx context.Context, id billing.MerchantID, name string
 	}
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		slug, err := q.LockMerchantNameForRename(ctx, id.UUID())
+		locked, err := q.LockMerchantNameForRename(ctx, id.UUID())
 		if errors.Is(err, pgx.ErrNoRows) {
 			return billing.ErrMerchantNotFound
 		}
-		if err != nil || slug == name {
+		if err != nil || locked.Slug == name {
 			return err
 		}
-		return q.RenameMerchant(ctx, gen.RenameMerchantParams{ID: id.UUID(), Slug: name})
+		if err := q.RenameMerchant(ctx, gen.RenameMerchantParams{ID: id.UUID(), Slug: name}); err != nil {
+			return err
+		}
+		if locked.PairedMerchantID != nil {
+			if _, err := q.LockMerchantNameForRename(ctx, *locked.PairedMerchantID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if err := q.RenameMerchant(ctx, gen.RenameMerchantParams{ID: *locked.PairedMerchantID, Slug: name}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, nameClaimError(err)
@@ -47,11 +58,29 @@ func (s *Service) Rename(ctx context.Context, id billing.MerchantID, name string
 	return s.Get(ctx, id)
 }
 
-// GetBySlug resolves a live merchant's current name.
+// GetBySlug resolves an active merchant's current name. A bare "<slug>"
+// resolves the live book; "<slug>:test" or "<slug>:live" selects that
+// environment explicitly.
 func (s *Service) GetBySlug(ctx context.Context, name string) (*Merchant, error) {
+	slug, env, _, err := billing.ParseMerchantSelector(name)
+	if err != nil {
+		return nil, billing.ErrMerchantNotFound
+	}
+	return s.GetBySlugAndEnvironment(ctx, slug, env)
+}
+
+// GetBySlugAndEnvironment resolves an active merchant by slug and environment.
+func (s *Service) GetBySlugAndEnvironment(ctx context.Context, name string, env billing.MerchantEnvironment) (*Merchant, error) {
 	name = normalizeSlug(name)
-	row, err := s.database.Gen(ctx).GetLiveMerchantBySlug(ctx, name)
-	return toMerchant(row.ID, row.Slug, row.Status, row.PermissionGroupID, err)
+	normalized, err := billing.NormalizeMerchantEnvironment(env)
+	if err != nil {
+		return nil, billing.ErrMerchantNotFound
+	}
+	row, err := s.database.Gen(ctx).GetLiveMerchantBySlugAndEnvironment(ctx, gen.GetLiveMerchantBySlugAndEnvironmentParams{
+		Slug:        name,
+		Environment: string(normalized),
+	})
+	return toMerchant(row.ID, row.Slug, row.Status, row.PermissionGroupID, row.Environment, row.PairedMerchantID, err)
 }
 
 // ListByGroups returns the live merchants bound to the given AuthKit groups,
@@ -66,7 +95,14 @@ func (s *Service) ListByGroups(ctx context.Context, groupIDs []string) ([]Direct
 	}
 	var out []DirectoryRef
 	for _, row := range rows {
-		out = append(out, DirectoryRef{ID: billing.MerchantID(row.ID), Slug: row.Slug, DisplayName: s.DisplayName(ctx, billing.MerchantID(row.ID)), GroupID: row.GroupID})
+		out = append(out, DirectoryRef{
+			ID:               billing.MerchantID(row.ID),
+			Slug:             row.Slug,
+			Environment:      billing.MerchantEnvironment(row.Environment),
+			PairedMerchantID: pairedMerchantID(row.PairedMerchantID),
+			DisplayName:      s.DisplayName(ctx, billing.MerchantID(row.ID)),
+			GroupID:          row.GroupID,
+		})
 	}
 	return out, nil
 }

@@ -8,6 +8,8 @@
 # a map one <key>.
 # Slug is the merchant's name.
 slug: ""
+# Environment is the merchant book's money environment: live (the default) or test.
+environment: ""
 # DisplayName is the merchant's name as its customers see it.
 display_name: ""
 # PSPs is the operator-declared PSP catalog: the merchant's payment service providers, keyed by PSP key (e.g. mobius).

@@ -17,7 +17,13 @@ func ListMerchantsForSubject(ctx context.Context, cp *controlplane.ControlPlane,
 	}
 	out := make([]billing.MerchantRef, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, billing.MerchantRef{ID: r.ID, Slug: r.Slug, DisplayName: r.DisplayName})
+		out = append(out, billing.MerchantRef{
+			ID:               r.ID,
+			Slug:             r.Slug,
+			Environment:      r.Environment,
+			PairedMerchantID: r.PairedMerchantID,
+			DisplayName:      r.DisplayName,
+		})
 	}
 	return out, nil
 }

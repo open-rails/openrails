@@ -60,7 +60,7 @@ func (s *Service) ListDirectory(ctx context.Context, params billing.MerchantList
 	cut := pagination.Cut(rows, limit, func(row gen.ListPlatformMerchantsRow) any { return pagination.TimeID{At: row.CreatedAt, ID: row.ID} })
 	out := &billing.ListPage[billing.Merchant]{Items: make([]billing.Merchant, 0, len(cut.Items)), HasMore: cut.HasMore, Next: cut.Next}
 	for _, row := range cut.Items {
-		m := s.directoryMerchant(ctx, row.ID, row.Slug, row.Status, row.CustomerAccountMode)
+		m := s.directoryMerchant(ctx, row.ID, row.Slug, row.Status, row.Environment, row.PairedMerchantID, row.CustomerAccountMode)
 		m.CreatedAt, m.UpdatedAt, m.DeletedAt = row.CreatedAt, row.UpdatedAt, row.DeletedAt
 		if err := s.withActivity(ctx, &m); err != nil {
 			return nil, err
@@ -77,7 +77,7 @@ func (s *Service) DirectoryEntry(ctx context.Context, id billing.MerchantID) (*b
 	if err != nil {
 		return nil, directoryError(id, err)
 	}
-	m := s.directoryMerchant(ctx, row.ID, row.Slug, row.Status, row.CustomerAccountMode)
+	m := s.directoryMerchant(ctx, row.ID, row.Slug, row.Status, row.Environment, row.PairedMerchantID, row.CustomerAccountMode)
 	m.CreatedAt, m.UpdatedAt, m.DeletedAt = row.CreatedAt, row.UpdatedAt, row.DeletedAt
 	if err := s.withActivity(ctx, &m); err != nil {
 		return nil, err
@@ -101,7 +101,7 @@ func (s *Service) SoftDelete(ctx context.Context, id billing.MerchantID) (*billi
 	if err := s.retired(ctx, id); err != nil {
 		return nil, err
 	}
-	m := s.directoryMerchant(ctx, row.ID, row.Slug, row.Status, row.CustomerAccountMode)
+	m := s.directoryMerchant(ctx, row.ID, row.Slug, row.Status, row.Environment, row.PairedMerchantID, row.CustomerAccountMode)
 	m.CreatedAt, m.UpdatedAt, m.DeletedAt = row.CreatedAt, row.UpdatedAt, row.DeletedAt
 	return &m, nil
 }
@@ -124,17 +124,23 @@ func (s *Service) Restore(ctx context.Context, id billing.MerchantID) (*billing.
 		return nil, directoryError(id, err)
 	}
 	s.changed(id)
-	m := s.directoryMerchant(ctx, row.ID, row.Slug, row.Status, row.CustomerAccountMode)
+	m := s.directoryMerchant(ctx, row.ID, row.Slug, row.Status, row.Environment, row.PairedMerchantID, row.CustomerAccountMode)
 	m.CreatedAt, m.UpdatedAt, m.DeletedAt = row.CreatedAt, row.UpdatedAt, row.DeletedAt
 	return &m, nil
 }
 
 // directoryMerchant is a directory row with the display name its
 // configuration sets.
-func (s *Service) directoryMerchant(ctx context.Context, id uuid.UUID, slug, status, accountMode string) billing.Merchant {
+func (s *Service) directoryMerchant(ctx context.Context, id uuid.UUID, slug, status, environment string, pairedID *uuid.UUID, accountMode string) billing.Merchant {
+	env := billing.MerchantEnvironment(environment)
+	if env == "" {
+		env = billing.MerchantEnvironmentLive
+	}
 	m := billing.Merchant{
 		ID:                  billing.MerchantID(id),
 		Slug:                slug,
+		Environment:         env,
+		PairedMerchantID:    pairedMerchantID(pairedID),
 		Status:              billing.MerchantStatus(status),
 		CustomerAccountMode: billing.CustomerAccountMode(accountMode),
 		RailsArmed:          []billing.Rail{},

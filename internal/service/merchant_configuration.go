@@ -57,8 +57,10 @@ func (s *Service) GetMerchantConfigurationState(ctx context.Context) (*billing.M
 }
 
 func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID, set merchantdocs.Set) (*billing.MerchantConfigurationState, error) {
+	var dirRow gen.GetMerchantDirectoryByIDRow
 	err := s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		_, err := s.rt.DB.Gen(ctx).GetMerchantDirectoryByID(ctx, mid.UUID())
+		var err error
+		dirRow, err = s.rt.DB.Gen(ctx).GetMerchantDirectoryByID(ctx, mid.UUID())
 		if errors.Is(err, pgx.ErrNoRows) {
 			return billing.ErrMerchantNotFound
 		}
@@ -75,8 +77,21 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 		sc.Webhook = &wh
 		settings.Shipping = &sc
 	}
+	env := billing.MerchantEnvironment(dirRow.Environment)
+	if env == "" {
+		env = billing.MerchantEnvironmentLive
+	}
+	var paired *billing.MerchantID
+	if dirRow.PairedMerchantID != nil {
+		id := billing.MerchantID(*dirRow.PairedMerchantID)
+		paired = &id
+	}
 	state := &billing.MerchantConfigurationState{
-		Revision: set.Merchant.Revision, DisplayName: set.Merchant.Value.DisplayName, MerchantSettings: settings,
+		Revision:         set.Merchant.Revision,
+		Environment:      env,
+		PairedMerchantID: paired,
+		DisplayName:      set.Merchant.Value.DisplayName,
+		MerchantSettings: settings,
 	}
 	if refused, ok := set.RefusedRevisions[merchantdocs.MerchantDoc]; ok {
 		state.RefusedRevision = &refused

@@ -7,7 +7,7 @@
 -- name: ListPlatformMerchants :many
 -- One page of the directory, newest first, after a (created_at, id) cursor;
 -- query searches current names only.
-SELECT id, slug, status, customer_account_mode, created_at, updated_at, deleted_at
+SELECT id, slug, status, environment, paired_merchant_id, customer_account_mode, created_at, updated_at, deleted_at
 FROM billing.merchants
 WHERE (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
   AND (sqlc.narg(query)::text IS NULL OR strpos(slug, lower(sqlc.narg(query)::text)) > 0)
@@ -16,7 +16,7 @@ ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: GetPlatformMerchant :one
-SELECT id, slug, status, customer_account_mode, created_at, updated_at, deleted_at
+SELECT id, slug, status, environment, paired_merchant_id, customer_account_mode, created_at, updated_at, deleted_at
 FROM billing.merchants
 WHERE id = $1;
 
@@ -26,7 +26,7 @@ UPDATE billing.merchants
        deleted_at = COALESCE(deleted_at, current_timestamp),
        updated_at = current_timestamp
  WHERE id = $1
-RETURNING id, slug, status, customer_account_mode, created_at, updated_at, deleted_at;
+RETURNING id, slug, status, environment, paired_merchant_id, customer_account_mode, created_at, updated_at, deleted_at;
 
 -- name: RestorePlatformMerchant :one
 -- A merchant whose permission group is deleted, or whose rows a purge
@@ -38,7 +38,7 @@ UPDATE billing.merchants m
  WHERE m.id = $1 AND m.permission_group_deleted_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM billing.maintenance_runs r
                    WHERE r.merchant_id = m.id AND r.kind = 'merchant_purge' AND r.affected->>'database_purged' = 'true')
-RETURNING m.id, m.slug, m.status, m.customer_account_mode, m.created_at, m.updated_at, m.deleted_at;
+RETURNING m.id, m.slug, m.status, m.environment, m.paired_merchant_id, m.customer_account_mode, m.created_at, m.updated_at, m.deleted_at;
 
 -- name: MerchantExists :one
 SELECT EXISTS (SELECT 1 FROM billing.merchants WHERE id = $1);

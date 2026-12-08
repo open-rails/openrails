@@ -17,13 +17,14 @@ SELECT count(*)::bigint AS total,
               AND (pay.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = pay.merchant_id AND lp.id = pay.psp_id AND lp.live))
               AND pay.occurred_at >= sqlc.arg(since)::timestamptz)))::bigint AS active_revenue
 FROM billing.merchants m
-WHERE m.deleted_at IS NULL AND m.status = 'active'
+WHERE m.deleted_at IS NULL AND m.status = 'active' AND m.environment = 'live'
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR m.id <> sqlc.narg(exclude_merchant_id)::uuid);
 
 -- Settled sale volume per currency in the window. Sale rows only.
 -- name: FleetRevenueByCurrency :many
 SELECT p.currency::text AS currency, count(*)::bigint AS payments, COALESCE(sum(p.amount), 0)::bigint AS settled_amount
 FROM billing.payments p
+JOIN billing.merchants m ON m.id = p.merchant_id AND m.environment = 'live'
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
   AND (p.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live))
   AND p.occurred_at >= sqlc.arg(since)::timestamptz
@@ -38,6 +39,7 @@ WITH charges AS (
            count(*) FILTER (WHERE a.outcome = 'approved') AS ok,
            count(*) FILTER (WHERE a.outcome <> 'approved') AS refused
       FROM billing.payment_attempts a
+      JOIN billing.merchants m ON m.id = a.merchant_id AND m.environment = 'live'
      WHERE a.attempted_at >= sqlc.arg(since)::timestamptz AND a.kind <> 'verify'
        AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = a.merchant_id AND lp.id = a.psp_id AND lp.live)
        AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR a.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
@@ -45,6 +47,7 @@ WITH charges AS (
 ), disputes AS (
     SELECT p.rail AS r, count(*) AS n
       FROM billing.payments p
+      JOIN billing.merchants m ON m.id = p.merchant_id AND m.environment = 'live'
      WHERE p.occurred_at >= sqlc.arg(since)::timestamptz AND p.reversal_kind = 'chargeback' AND p.status = 'succeeded'
        AND p.deleted_at IS NULL
        AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live)
@@ -63,6 +66,7 @@ ORDER BY 1;
 WITH active_subs AS (
     SELECT s.merchant_id, s.id AS subscription_id
     FROM billing.subscriptions s
+    JOIN billing.merchants m ON m.id = s.merchant_id AND m.environment = 'live'
     JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
     JOIN billing.psps lp ON lp.merchant_id = s.merchant_id AND lp.id = s.psp_id AND lp.live
     WHERE s.status = 'active' AND s.deleted_at IS NULL
@@ -94,7 +98,7 @@ SELECT generate_series(date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC'), 
 -- name: FleetWeeklyNewMerchants :many
 SELECT date_trunc('week', created_at, 'UTC')::timestamptz AS week_start, count(*)::bigint AS merchants
 FROM billing.merchants
-WHERE deleted_at IS NULL AND status = 'active'
+WHERE deleted_at IS NULL AND status = 'active' AND environment = 'live'
   AND created_at >= date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC')
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR id <> sqlc.narg(exclude_merchant_id)::uuid)
 GROUP BY 1;
@@ -103,6 +107,7 @@ GROUP BY 1;
 -- name: FleetWeeklyActiveMerchants :many
 SELECT date_trunc('week', p.occurred_at, 'UTC')::timestamptz AS week_start, count(DISTINCT p.merchant_id)::bigint AS merchants
 FROM billing.payments p
+JOIN billing.merchants m ON m.id = p.merchant_id AND m.environment = 'live'
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
   AND (p.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live))
   AND p.occurred_at >= date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC')
@@ -113,6 +118,7 @@ GROUP BY 1;
 -- name: FleetWeeklyCanceledSubscriptions :many
 SELECT date_trunc('week', s.canceled_at, 'UTC')::timestamptz AS week_start, count(*)::bigint AS cancellations
 FROM billing.subscriptions s
+JOIN billing.merchants m ON m.id = s.merchant_id AND m.environment = 'live'
 WHERE s.canceled_at IS NOT NULL AND s.deleted_at IS NULL
   AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = s.merchant_id AND lp.id = s.psp_id AND lp.live)
   AND s.canceled_at >= date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC')
@@ -124,6 +130,7 @@ GROUP BY 1;
 SELECT date_trunc('week', p.occurred_at, 'UTC')::timestamptz AS week_start, p.currency::text AS currency,
        count(*)::bigint AS payments, COALESCE(sum(p.amount), 0)::bigint AS settled_amount
 FROM billing.payments p
+JOIN billing.merchants m ON m.id = p.merchant_id AND m.environment = 'live'
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
   AND (p.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live))
   AND p.occurred_at >= date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC')

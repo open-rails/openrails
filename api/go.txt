@@ -841,6 +841,8 @@ pkg openrails/billing, const MerchantCustomerManage Permission = "merchant:custo
 pkg openrails/billing, const MerchantCustomerRead Permission = "merchant:customer:read"
 pkg openrails/billing, const MerchantDeleted MerchantStatus = "deleted"
 pkg openrails/billing, const MerchantEntitlementsRead Permission = "merchant:entitlements:read"
+pkg openrails/billing, const MerchantEnvironmentLive MerchantEnvironment = "live"
+pkg openrails/billing, const MerchantEnvironmentTest MerchantEnvironment = "test"
 pkg openrails/billing, const MerchantEventsRead Permission = "merchant:events:read"
 pkg openrails/billing, const MerchantGroupPersona untyped string = "merchant"
 pkg openrails/billing, const MerchantInvoicesManage Permission = "merchant:invoices:manage"
@@ -1154,6 +1156,7 @@ pkg openrails/billing, func MRRRiskReasons() []MRRRiskReason
 pkg openrails/billing, func NewCard(string, int, int, string) (*Card, error)
 pkg openrails/billing, func NewPriceID(string, string, int64) (PriceID, error)
 pkg openrails/billing, func NewRenewalID(SubscriptionID, time.Time) RenewalID
+pkg openrails/billing, func NormalizeMerchantEnvironment(MerchantEnvironment) (MerchantEnvironment, error)
 pkg openrails/billing, func NormalizeMerchantSlug(string) string
 pkg openrails/billing, func ParseAddressID(string) (AddressID, error)
 pkg openrails/billing, func ParseCheckoutSessionID(string) (CheckoutSessionID, error)
@@ -1178,6 +1181,7 @@ pkg openrails/billing, func ParseLogEntryID(string) (LogEntryID, error)
 pkg openrails/billing, func ParseMandateID(string) (MandateID, error)
 pkg openrails/billing, func ParseMerchantConfigurationYAML([]byte) (*UpdateMerchantConfigurationParams, error)
 pkg openrails/billing, func ParseMerchantID(string) (MerchantID, error)
+pkg openrails/billing, func ParseMerchantSelector(string) (string, MerchantEnvironment, bool, error)
 pkg openrails/billing, func ParseNotificationID(string) (NotificationID, error)
 pkg openrails/billing, func ParsePSPID(string) (PSPID, error)
 pkg openrails/billing, func ParsePSPImportID(string) (PSPImportID, error)
@@ -2866,6 +2870,7 @@ pkg openrails/billing, type ErrorDetails struct, Type ErrorType `json:"type"`
 pkg openrails/billing, type ErrorType string
 pkg openrails/billing, type Event struct
 pkg openrails/billing, type Event struct, Data json.RawMessage `json:"data"`
+pkg openrails/billing, type Event struct, Environment MerchantEnvironment `json:"environment"`
 pkg openrails/billing, type Event struct, ID string `json:"id"`
 pkg openrails/billing, type Event struct, MerchantID MerchantID `json:"merchant_id"`
 pkg openrails/billing, type Event struct, OccurredAt time.Time `json:"occurred_at"`
@@ -2882,6 +2887,7 @@ pkg openrails/billing, type EventNotice struct
 pkg openrails/billing, type EventNotice struct, Data EventNoticeData `json:"data"`
 pkg openrails/billing, type EventNotice struct, Type EventNoticeType `json:"type"`
 pkg openrails/billing, type EventNoticeData struct
+pkg openrails/billing, type EventNoticeData struct, Environment MerchantEnvironment `json:"environment"`
 pkg openrails/billing, type EventNoticeData struct, MerchantID MerchantID `json:"merchant_id"`
 pkg openrails/billing, type EventNoticeData struct, Position int64 `json:"position"`
 pkg openrails/billing, type EventNoticeType string
@@ -3329,8 +3335,10 @@ pkg openrails/billing, type Merchant struct, CreatedAt time.Time `json:"created_
 pkg openrails/billing, type Merchant struct, CustomerAccountMode CustomerAccountMode `json:"customer_account_mode,omitempty"`
 pkg openrails/billing, type Merchant struct, DeletedAt *time.Time `json:"deleted_at"`
 pkg openrails/billing, type Merchant struct, DisplayName *string `json:"display_name"`
+pkg openrails/billing, type Merchant struct, Environment MerchantEnvironment `json:"environment"`
 pkg openrails/billing, type Merchant struct, ID MerchantID `json:"id"`
 pkg openrails/billing, type Merchant struct, LastPaymentAt *time.Time `json:"last_payment_at"`
+pkg openrails/billing, type Merchant struct, PairedMerchantID *MerchantID `json:"paired_merchant_id"`
 pkg openrails/billing, type Merchant struct, RailsArmed []Rail `json:"rails_armed"`
 pkg openrails/billing, type Merchant struct, Slug string `json:"slug"`
 pkg openrails/billing, type Merchant struct, Status MerchantStatus `json:"status"`
@@ -3341,6 +3349,8 @@ pkg openrails/billing, type MerchantCheckoutSettings struct, EmbedOrigins []stri
 pkg openrails/billing, type MerchantCheckoutSettings struct, Fallbacks map[string]CheckoutFallback `json:"fallbacks,omitempty"`
 pkg openrails/billing, type MerchantConfigurationState struct
 pkg openrails/billing, type MerchantConfigurationState struct, DisplayName string `json:"display_name"`
+pkg openrails/billing, type MerchantConfigurationState struct, Environment MerchantEnvironment `json:"environment"`
+pkg openrails/billing, type MerchantConfigurationState struct, PairedMerchantID *MerchantID `json:"paired_merchant_id"`
 pkg openrails/billing, type MerchantConfigurationState struct, RefusedRevision *int64 `json:"refused_revision"`
 pkg openrails/billing, type MerchantConfigurationState struct, Revision int64 `json:"revision"`
 pkg openrails/billing, type MerchantConfigurationState struct, embedded MerchantSettings
@@ -3351,6 +3361,7 @@ pkg openrails/billing, type MerchantDeclaration struct, embedded MerchantDocumen
 pkg openrails/billing, type MerchantDocument struct
 pkg openrails/billing, type MerchantDocument struct, CardVaults CardVaults `yaml:"card_vaults,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, DisplayName string `yaml:"display_name"`
+pkg openrails/billing, type MerchantDocument struct, Environment MerchantEnvironment `yaml:"environment,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, EventNotices *EventNoticesConfig `yaml:"event_notices,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, Messages *MessageSettings `yaml:"messages,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, Notifications *NotificationsConfig `yaml:"notifications,omitempty"`
@@ -3360,6 +3371,7 @@ pkg openrails/billing, type MerchantDocument struct, Slug string `yaml:"slug,omi
 pkg openrails/billing, type MerchantDocument struct, SourceDigest string `yaml:"-"`
 pkg openrails/billing, type MerchantDocument struct, TaxProviders TaxProviders `yaml:"tax_providers,omitempty"`
 pkg openrails/billing, type MerchantDocument struct, embedded MerchantSettings
+pkg openrails/billing, type MerchantEnvironment string
 pkg openrails/billing, type MerchantID [16]byte
 pkg openrails/billing, type MerchantListParams struct
 pkg openrails/billing, type MerchantListParams struct, Query string
@@ -3392,7 +3404,9 @@ pkg openrails/billing, type MerchantPurgeInventory struct, RowCounts map[string]
 pkg openrails/billing, type MerchantPurgeInventory struct, TotalRows int `json:"total_rows"`
 pkg openrails/billing, type MerchantRef struct
 pkg openrails/billing, type MerchantRef struct, DisplayName string `json:"display_name"`
+pkg openrails/billing, type MerchantRef struct, Environment MerchantEnvironment `json:"environment"`
 pkg openrails/billing, type MerchantRef struct, ID MerchantID `json:"id"`
+pkg openrails/billing, type MerchantRef struct, PairedMerchantID *MerchantID `json:"paired_merchant_id"`
 pkg openrails/billing, type MerchantRef struct, Slug string `json:"slug"`
 pkg openrails/billing, type MerchantSettings struct
 pkg openrails/billing, type MerchantSettings struct, Accounting *AccountingSettings `json:"accounting,omitempty"`
@@ -4398,12 +4412,15 @@ pkg openrails/billing, type ProviderReadRequest struct, To *time.Time `json:"to"
 pkg openrails/billing, type ProviderRefundAccess string
 pkg openrails/billing, type ProvisionMerchantParams struct
 pkg openrails/billing, type ProvisionMerchantParams struct, DisplayName string
+pkg openrails/billing, type ProvisionMerchantParams struct, Environment MerchantEnvironment
 pkg openrails/billing, type ProvisionMerchantParams struct, OwnerUserID string
 pkg openrails/billing, type ProvisionMerchantParams struct, Slug string
 pkg openrails/billing, type ProvisionMerchantResult struct
 pkg openrails/billing, type ProvisionMerchantResult struct, Created bool
+pkg openrails/billing, type ProvisionMerchantResult struct, Environment MerchantEnvironment
 pkg openrails/billing, type ProvisionMerchantResult struct, GroupID string
 pkg openrails/billing, type ProvisionMerchantResult struct, MerchantID MerchantID
+pkg openrails/billing, type ProvisionMerchantResult struct, PairedMerchantID *MerchantID
 pkg openrails/billing, type PublicConfig struct
 pkg openrails/billing, type PublicConfig struct, Capabilities Capabilities `json:"capabilities"`
 pkg openrails/billing, type PublicConfig struct, Captcha *CaptchaConfig `json:"captcha"`
@@ -4415,6 +4432,7 @@ pkg openrails/billing, type PublicMerchant struct
 pkg openrails/billing, type PublicMerchant struct, CustomerAccountMode CustomerAccountMode `json:"customer_account_mode,omitempty"`
 pkg openrails/billing, type PublicMerchant struct, DisplayName string `json:"display_name"`
 pkg openrails/billing, type PublicMerchant struct, EmbedOrigins []string `json:"embed_origins"`
+pkg openrails/billing, type PublicMerchant struct, Environment MerchantEnvironment `json:"environment"`
 pkg openrails/billing, type PublicMerchant struct, LogoURL *string `json:"logo_url"`
 pkg openrails/billing, type PublicMerchant struct, NetworkEnabled bool `json:"network_enabled,omitempty"`
 pkg openrails/billing, type PublicMerchant struct, PrivacyURL *string `json:"privacy_url"`
@@ -5683,7 +5701,9 @@ pkg openrails/billing, type UsageSuspension struct, Reason string `json:"reason"
 pkg openrails/billing, type UsageSuspension struct, SuspendedAt time.Time `json:"suspended_at"`
 pkg openrails/billing, type UserMerchant struct
 pkg openrails/billing, type UserMerchant struct, DisplayName string `json:"display_name"`
+pkg openrails/billing, type UserMerchant struct, Environment MerchantEnvironment `json:"environment"`
 pkg openrails/billing, type UserMerchant struct, ID MerchantID `json:"id"`
+pkg openrails/billing, type UserMerchant struct, PairedMerchantID *MerchantID `json:"paired_merchant_id"`
 pkg openrails/billing, type UserMerchant struct, Permissions []string `json:"permissions"`
 pkg openrails/billing, type UserMerchant struct, Role string `json:"role"`
 pkg openrails/billing, type UserMerchant struct, Slug string `json:"slug"`

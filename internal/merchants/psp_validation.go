@@ -16,6 +16,11 @@ import (
 // its provider, read-only. It reports whether a check ran: a rail with no
 // check, or a PSP without the credentials one reads, is not probed.
 func (s *Service) probePaymentProviderCredentials(ctx context.Context, id billing.MerchantID, p merchantdocs.PSP) (bool, error) {
+	if why, err := s.merchantEnvironmentRefusal(ctx, id, p.Rail, p.Environment); err != nil {
+		return false, err
+	} else if why != "" {
+		return false, fmt.Errorf("%w: %s", ErrPSPEnvironmentRefused, why)
+	}
 	reg, err := s.railsRegistry()
 	if err != nil {
 		return false, err

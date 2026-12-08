@@ -14,6 +14,7 @@ sql:
       - "internal/migrate/postgres/0009_provider_record_sync_status.up.sql"
       - "internal/migrate/postgres/0010_subscription_status_sub_status_sync_status_contract.up.sql"
       - "internal/migrate/postgres/0011_dispute_sync_status.up.sql"
+      - "internal/migrate/postgres/0012_merchant_environments.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

@@ -156,7 +156,13 @@ func loadPublicMerchant(r *httprequest.Request, mid billing.MerchantID) (billing
 		r.ErrorCode(billing.CodeInternalError, "failed to load the merchant")
 		return billing.PublicMerchant{}, nil, billing.BillingFieldSettings{}, false
 	}
-	who := billing.PublicMerchant{DisplayName: name, EmbedOrigins: merchantconfig.EmbedOrigins(settings)}
+	env := billing.MerchantEnvironmentLive
+	if r.State != nil && r.State.Merchants != nil {
+		if mEnv, _, envErr := r.State.Merchants.MerchantEnvironment(r.Request.Context(), mid); envErr == nil {
+			env = mEnv
+		}
+	}
+	who := billing.PublicMerchant{DisplayName: name, Environment: env, EmbedOrigins: merchantconfig.EmbedOrigins(settings)}
 	if r.State != nil && r.State.NetworkEnabled() {
 		if mode := billing.CustomerAccountMode(strings.ToLower(strings.TrimSpace(string(settings.CustomerAccountMode)))); mode == billing.CustomerAccountModeShared {
 			who.NetworkEnabled = true

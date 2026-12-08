@@ -1626,6 +1626,7 @@ export type ErrorDetails = {
 export type Event = {
   id: string
   merchant_id: string
+  environment: "live" | "test"
   source: string
   type: string
   version: number
@@ -2022,6 +2023,8 @@ export type MerchantCheckoutSettings = {
 export type MerchantConfigurationState = {
   revision: number
   refused_revision: number | null
+  environment: "live" | "test"
+  paired_merchant_id: string | null
   display_name: string
   usage_billing?: UsageBillingSettings
   profile?: MerchantProfile
@@ -3117,6 +3120,7 @@ export type PublicConfig = {
 
 export type PublicMerchant = {
   display_name: string
+  environment: "live" | "test"
   logo_url: string | null
   support_url: string | null
   terms_url: string | null

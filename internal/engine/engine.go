@@ -40,6 +40,11 @@ type Deps struct {
 	CheckoutAssets fs.FS
 }
 
+type declaredKey struct {
+	slug string
+	env  billing.MerchantEnvironment
+}
+
 // Engine is one embedded engine.
 type Engine struct {
 	App *app.App
@@ -48,8 +53,8 @@ type Engine struct {
 	// declMu guards declared, issuers and bySlug: a merchant whose
 	// provisioning failed at New joins them once a background retry succeeds.
 	declMu sync.RWMutex
-	// declared are Config.Merchants' provisioned ids, by slug.
-	declared map[string]billing.MerchantID
+	// declared are Config.Merchants' provisioned ids, by (slug, environment).
+	declared map[declaredKey]billing.MerchantID
 	issuers  map[app.IssuerTenant]billing.MerchantID
 	bySlug   map[billing.MerchantID]billing.MerchantDeclaration
 
@@ -123,7 +128,7 @@ func New(ctx context.Context, cfg billing.Config, deps Deps) (*Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap application: %w", err)
 	}
-	e := &Engine{App: application, declared: map[string]billing.MerchantID{}, issuers: map[app.IssuerTenant]billing.MerchantID{}, bySlug: map[billing.MerchantID]billing.MerchantDeclaration{}, Log: logger}
+	e := &Engine{App: application, declared: map[declaredKey]billing.MerchantID{}, issuers: map[app.IssuerTenant]billing.MerchantID{}, bySlug: map[billing.MerchantID]billing.MerchantDeclaration{}, Log: logger}
 	fail := func(err error) (*Engine, error) {
 		_ = e.Close(ctx)
 		return nil, err
@@ -142,14 +147,16 @@ func New(ctx context.Context, cfg billing.Config, deps Deps) (*Engine, error) {
 	// Each declared merchant is provisioned before a route or a worker can
 	// see it; the issuer that binds its credentials is recorded with it. One
 	// that cannot be is refused alone and retried in the background.
+	prePairDeclared(ctx, application, declarations)
 	for _, m := range declarations {
 		id, err := upsertMerchantConfig(ctx, application, m)
 		if err != nil {
 			e.provisionLater(m, err)
 			continue
 		}
-		e.admit(m, id, false)
+		e.admit(ctx, m, id, false)
 	}
+	e.pairDeclared(ctx)
 	e.publishDeclared()
 	if e.svc, err = service.New(logger, rt); err != nil {
 		return fail(err)
@@ -167,10 +174,11 @@ func New(ctx context.Context, cfg billing.Config, deps Deps) (*Engine, error) {
 // admit records a provisioned declared merchant. late is a merchant a
 // background retry provisioned after New: it is published and verified at
 // once.
-func (e *Engine) admit(m billing.MerchantDeclaration, id billing.MerchantID, late bool) {
+func (e *Engine) admit(ctx context.Context, m billing.MerchantDeclaration, id billing.MerchantID, late bool) {
 	rt := e.App.Runtime
+	env, _ := billing.NormalizeMerchantEnvironment(m.Environment)
 	e.declMu.Lock()
-	e.declared[m.Slug], e.bySlug[id] = id, m
+	e.declared[declaredKey{slug: m.Slug, env: env}], e.bySlug[id] = id, m
 	if m.Issuer != "" {
 		if len(m.Tenants) == 0 {
 			e.issuers[app.IssuerTenant{Issuer: m.Issuer}] = id
@@ -182,10 +190,40 @@ func (e *Engine) admit(m billing.MerchantDeclaration, id billing.MerchantID, lat
 	e.declMu.Unlock()
 	rt.NameMerchant(id, m.Slug)
 	if late {
+		e.pairDeclared(ctx)
 		e.publishDeclared()
 		rt.Unrefuse(merchantSubject(m.Slug))
 		rt.PreloadMerchantConfig(id)
 		rt.StartProviderPosture(e.declaredIDs()...)
+	}
+}
+
+// pairDeclared links any live and test declarations sharing a slug so both
+// books reference each other as paired twins.
+func (e *Engine) pairDeclared(ctx context.Context) {
+	if e.App == nil || e.App.Runtime == nil || e.App.Runtime.Merchants == nil {
+		return
+	}
+	e.declMu.RLock()
+	type pair struct{ live, test billing.MerchantID }
+	bySlug := map[string]pair{}
+	for k, id := range e.declared {
+		p := bySlug[k.slug]
+		if k.env == billing.MerchantEnvironmentTest {
+			p.test = id
+		} else {
+			p.live = id
+		}
+		bySlug[k.slug] = p
+	}
+	e.declMu.RUnlock()
+	for slug, p := range bySlug {
+		if p.live.IsZero() || p.test.IsZero() {
+			continue
+		}
+		if err := e.App.Runtime.Merchants.Pair(ctx, p.live, p.test); err != nil && e.Log != nil {
+			e.Log.WarnContext(ctx, "openrails: failed to pair live/test merchant environments", "slug", slug, logx.Err(err))
+		}
 	}
 }
 
@@ -201,7 +239,7 @@ func (e *Engine) provisionLater(m billing.MerchantDeclaration, err error) {
 				rt.Refuse(merchantSubject(m.Slug), fmt.Errorf("%w; the merchant is not provisioned, retrying in the background", err))
 				return err
 			}
-			e.admit(m, id, true)
+			e.admit(ctx, m, id, true)
 			return nil
 		}, nil)
 	})
@@ -218,13 +256,19 @@ func (e *Engine) publishDeclared() {
 	e.App.Runtime.DeclareMerchants(e.declaredIDs(), issuers)
 }
 
-// declaredIDs are the provisioned declared merchants, in slug order.
+// declaredIDs are the provisioned declared merchants, in (slug, environment) order.
 func (e *Engine) declaredIDs() []billing.MerchantID {
 	e.declMu.RLock()
 	defer e.declMu.RUnlock()
-	ids := make([]billing.MerchantID, 0, len(e.declared))
-	for _, slug := range slices.Sorted(maps.Keys(e.declared)) {
-		ids = append(ids, e.declared[slug])
+	keys := slices.SortedFunc(maps.Keys(e.declared), func(a, b declaredKey) int {
+		if c := strings.Compare(a.slug, b.slug); c != 0 {
+			return c
+		}
+		return strings.Compare(string(a.env), string(b.env))
+	})
+	ids := make([]billing.MerchantID, 0, len(keys))
+	for _, k := range keys {
+		ids = append(ids, e.declared[k])
 	}
 	return ids
 }
@@ -266,7 +310,7 @@ func validate(cfg *billing.Config, deps Deps) ([]billing.MerchantDeclaration, []
 	for i, m := range declarations {
 		if err := config.RefuseDeclarationBesideVault(cfg, m.Slug, m.MerchantDocument); err != nil {
 			refused = append(refused, config.Degradation{Field: merchantSubject(m.Slug) + ".declaration", Err: fmt.Errorf("%w; Vault's configuration serves", err)})
-			declarations[i] = billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{Slug: m.Slug}, Issuer: m.Issuer, Tenants: m.Tenants}
+			declarations[i] = billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{Slug: m.Slug, Environment: m.Environment}, Issuer: m.Issuer, Tenants: m.Tenants}
 		}
 	}
 	return declarations, refused, nil
@@ -331,13 +375,25 @@ func validRiverSchema(schema string) error {
 	return nil
 }
 
-// DeclaredMerchant is the merchant Config declares under slug, once
-// provisioned.
-func (e *Engine) DeclaredMerchant(slug string) (billing.MerchantID, bool) {
+// DeclaredMerchant is the merchant Config declares under selector ("<slug>",
+// "<slug>:live", or "<slug>:test"), once provisioned. Bare "<slug>" prefers
+// live, falling back to test when only a test book is declared for that slug.
+func (e *Engine) DeclaredMerchant(selector string) (billing.MerchantID, bool) {
+	slug, env, explicit, err := billing.ParseMerchantSelector(selector)
+	if err != nil {
+		return billing.MerchantID{}, false
+	}
 	e.declMu.RLock()
 	defer e.declMu.RUnlock()
-	id, ok := e.declared[billing.NormalizeMerchantSlug(slug)]
-	return id, ok && !id.IsZero()
+	if id, ok := e.declared[declaredKey{slug: slug, env: env}]; ok && !id.IsZero() {
+		return id, true
+	}
+	if !explicit {
+		if id, ok := e.declared[declaredKey{slug: slug, env: billing.MerchantEnvironmentTest}]; ok && !id.IsZero() {
+			return id, true
+		}
+	}
+	return billing.MerchantID{}, false
 }
 
 // Start starts OpenRails' workers on goroutines Close stops: its own River
