@@ -170,6 +170,64 @@ func (q *Queries) CountLiveDiscountRedemptions(ctx context.Context, arg CountLiv
 	return i, err
 }
 
+const createCustomerDiscount = `-- name: CreateCustomerDiscount :one
+INSERT INTO billing.customer_discounts (
+    merchant_id, id, customer_id, discount_id, discount_code_id,
+    status, source, claimed_via, expires_at, created_at, updated_at
+) VALUES (
+    $1::uuid, $2::uuid, $3::uuid,
+    $4::uuid, $5::uuid,
+    'active', $6::text, $7::text,
+    $8::timestamptz, $9::timestamptz, $9::timestamptz
+)
+RETURNING merchant_id, id, customer_id, discount_id, discount_code_id, status, source, claimed_via, expires_at, checkout_session_id, invoice_id, redeemed_at, revoked_at, created_at, updated_at
+`
+
+type CreateCustomerDiscountParams struct {
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	CustomerID     uuid.UUID
+	DiscountID     uuid.UUID
+	DiscountCodeID *uuid.UUID
+	Source         string
+	ClaimedVia     *string
+	ExpiresAt      *time.Time
+	Now            time.Time
+}
+
+func (q *Queries) CreateCustomerDiscount(ctx context.Context, arg CreateCustomerDiscountParams) (BillingCustomerDiscount, error) {
+	row := q.db.QueryRow(ctx, createCustomerDiscount,
+		arg.MerchantID,
+		arg.ID,
+		arg.CustomerID,
+		arg.DiscountID,
+		arg.DiscountCodeID,
+		arg.Source,
+		arg.ClaimedVia,
+		arg.ExpiresAt,
+		arg.Now,
+	)
+	var i BillingCustomerDiscount
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.DiscountID,
+		&i.DiscountCodeID,
+		&i.Status,
+		&i.Source,
+		&i.ClaimedVia,
+		&i.ExpiresAt,
+		&i.CheckoutSessionID,
+		&i.InvoiceID,
+		&i.RedeemedAt,
+		&i.RevokedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const createDiscount = `-- name: CreateDiscount :one
 
 INSERT INTO billing.discounts (
@@ -398,6 +456,30 @@ func (q *Queries) CreateSubscriptionDiscount(ctx context.Context, arg CreateSubs
 	return i, err
 }
 
+const customerHasActiveDiscounts = `-- name: CustomerHasActiveDiscounts :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.customer_discounts
+    WHERE merchant_id = $1::uuid
+      AND customer_id = $2::uuid
+      AND status = 'active'
+      AND checkout_session_id IS NULL
+      AND (expires_at IS NULL OR expires_at > $3::timestamptz)
+)::boolean AS has_active
+`
+
+type CustomerHasActiveDiscountsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Now        time.Time
+}
+
+func (q *Queries) CustomerHasActiveDiscounts(ctx context.Context, arg CustomerHasActiveDiscountsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, customerHasActiveDiscounts, arg.MerchantID, arg.CustomerID, arg.Now)
+	var has_active bool
+	err := row.Scan(&has_active)
+	return has_active, err
+}
+
 const customerHasPriorPaidPurchase = `-- name: CustomerHasPriorPaidPurchase :one
 SELECT (
     EXISTS (
@@ -436,6 +518,125 @@ func (q *Queries) CustomerHasPriorPaidPurchase(ctx context.Context, arg Customer
 	return has_prior_paid, err
 }
 
+const deleteCustomerDiscountsForCustomer = `-- name: DeleteCustomerDiscountsForCustomer :exec
+DELETE FROM billing.customer_discounts
+WHERE merchant_id = $1::uuid
+  AND customer_id = $2::uuid
+`
+
+type DeleteCustomerDiscountsForCustomerParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+func (q *Queries) DeleteCustomerDiscountsForCustomer(ctx context.Context, arg DeleteCustomerDiscountsForCustomerParams) error {
+	_, err := q.db.Exec(ctx, deleteCustomerDiscountsForCustomer, arg.MerchantID, arg.CustomerID)
+	return err
+}
+
+const expireCustomerDiscountByID = `-- name: ExpireCustomerDiscountByID :execrows
+UPDATE billing.customer_discounts
+SET status = 'expired',
+    checkout_session_id = NULL,
+    updated_at = $1::timestamptz
+WHERE merchant_id = $2::uuid
+  AND customer_id = $3::uuid
+  AND id = $4::uuid
+  AND status = 'active'
+`
+
+type ExpireCustomerDiscountByIDParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) ExpireCustomerDiscountByID(ctx context.Context, arg ExpireCustomerDiscountByIDParams) (int64, error) {
+	result, err := q.db.Exec(ctx, expireCustomerDiscountByID,
+		arg.Now,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const expireLapsedCustomerDiscountsForDiscount = `-- name: ExpireLapsedCustomerDiscountsForDiscount :exec
+UPDATE billing.customer_discounts cd
+SET status = 'expired',
+    updated_at = $1::timestamptz
+FROM billing.discounts d
+WHERE cd.merchant_id = d.merchant_id
+  AND cd.discount_id = d.id
+  AND cd.merchant_id = $2::uuid
+  AND cd.customer_id = $3::uuid
+  AND cd.discount_id = $4::uuid
+  AND cd.status = 'active'
+  AND cd.checkout_session_id IS NULL
+  AND (
+      (cd.expires_at IS NOT NULL AND cd.expires_at <= $1::timestamptz)
+      OR (d.redeem_by IS NOT NULL AND d.redeem_by <= $1::timestamptz)
+  )
+`
+
+type ExpireLapsedCustomerDiscountsForDiscountParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	DiscountID uuid.UUID
+}
+
+func (q *Queries) ExpireLapsedCustomerDiscountsForDiscount(ctx context.Context, arg ExpireLapsedCustomerDiscountsForDiscountParams) error {
+	_, err := q.db.Exec(ctx, expireLapsedCustomerDiscountsForDiscount,
+		arg.Now,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.DiscountID,
+	)
+	return err
+}
+
+const getActiveCustomerDiscountByDiscount = `-- name: GetActiveCustomerDiscountByDiscount :one
+SELECT merchant_id, id, customer_id, discount_id, discount_code_id, status, source, claimed_via, expires_at, checkout_session_id, invoice_id, redeemed_at, revoked_at, created_at, updated_at FROM billing.customer_discounts
+WHERE merchant_id = $1::uuid
+  AND customer_id = $2::uuid
+  AND discount_id = $3::uuid
+  AND status = 'active'
+`
+
+type GetActiveCustomerDiscountByDiscountParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	DiscountID uuid.UUID
+}
+
+func (q *Queries) GetActiveCustomerDiscountByDiscount(ctx context.Context, arg GetActiveCustomerDiscountByDiscountParams) (BillingCustomerDiscount, error) {
+	row := q.db.QueryRow(ctx, getActiveCustomerDiscountByDiscount, arg.MerchantID, arg.CustomerID, arg.DiscountID)
+	var i BillingCustomerDiscount
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.DiscountID,
+		&i.DiscountCodeID,
+		&i.Status,
+		&i.Source,
+		&i.ClaimedVia,
+		&i.ExpiresAt,
+		&i.CheckoutSessionID,
+		&i.InvoiceID,
+		&i.RedeemedAt,
+		&i.RevokedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getActiveSubscriptionDiscount = `-- name: GetActiveSubscriptionDiscount :one
 SELECT merchant_id, id, subscription_id, discount_id, discount_code_id, name, kind, percent_bps, amount, currency, duration, duration_cycles, cycles_applied, status, applied_at, exhausted_at, removed_at, updated_at FROM billing.subscription_discounts
 WHERE merchant_id = $1::uuid
@@ -469,6 +670,42 @@ func (q *Queries) GetActiveSubscriptionDiscount(ctx context.Context, arg GetActi
 		&i.AppliedAt,
 		&i.ExhaustedAt,
 		&i.RemovedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getCustomerDiscount = `-- name: GetCustomerDiscount :one
+SELECT merchant_id, id, customer_id, discount_id, discount_code_id, status, source, claimed_via, expires_at, checkout_session_id, invoice_id, redeemed_at, revoked_at, created_at, updated_at FROM billing.customer_discounts
+WHERE merchant_id = $1::uuid
+  AND customer_id = $2::uuid
+  AND id = $3::uuid
+`
+
+type GetCustomerDiscountParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) GetCustomerDiscount(ctx context.Context, arg GetCustomerDiscountParams) (BillingCustomerDiscount, error) {
+	row := q.db.QueryRow(ctx, getCustomerDiscount, arg.MerchantID, arg.CustomerID, arg.ID)
+	var i BillingCustomerDiscount
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.DiscountID,
+		&i.DiscountCodeID,
+		&i.Status,
+		&i.Source,
+		&i.ClaimedVia,
+		&i.ExpiresAt,
+		&i.CheckoutSessionID,
+		&i.InvoiceID,
+		&i.RedeemedAt,
+		&i.RevokedAt,
+		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
@@ -618,6 +855,77 @@ func (q *Queries) InsertRedeemedCheckoutDiscountRedemption(ctx context.Context, 
 		arg.Now,
 	)
 	return err
+}
+
+const listCustomerDiscounts = `-- name: ListCustomerDiscounts :many
+SELECT cd.merchant_id, cd.id, cd.customer_id, cd.discount_id, cd.discount_code_id, cd.status, cd.source, cd.claimed_via, cd.expires_at, cd.checkout_session_id, cd.invoice_id, cd.redeemed_at, cd.revoked_at, cd.created_at, cd.updated_at FROM billing.customer_discounts cd
+JOIN billing.discounts d ON d.merchant_id = cd.merchant_id AND d.id = cd.discount_id
+WHERE cd.merchant_id = $1::uuid
+  AND cd.customer_id = $2::uuid
+  AND ($3::text IS NULL OR $3::text = CASE
+       WHEN cd.status = 'active' AND (
+           (cd.expires_at IS NOT NULL AND cd.expires_at <= $4::timestamptz)
+           OR (d.redeem_by IS NOT NULL AND d.redeem_by <= $4::timestamptz)
+       ) THEN 'expired'
+       ELSE cd.status END)
+  AND ($5::timestamptz IS NULL
+       OR (cd.created_at, cd.id) < ($5::timestamptz, $6::uuid))
+ORDER BY cd.created_at DESC, cd.id DESC
+LIMIT $7::int
+`
+
+type ListCustomerDiscountsParams struct {
+	MerchantID     uuid.UUID
+	CustomerID     uuid.UUID
+	Status         *string
+	Now            time.Time
+	AfterCreatedAt *time.Time
+	AfterID        *uuid.UUID
+	RowLimit       int32
+}
+
+func (q *Queries) ListCustomerDiscounts(ctx context.Context, arg ListCustomerDiscountsParams) ([]BillingCustomerDiscount, error) {
+	rows, err := q.db.Query(ctx, listCustomerDiscounts,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Status,
+		arg.Now,
+		arg.AfterCreatedAt,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingCustomerDiscount
+	for rows.Next() {
+		var i BillingCustomerDiscount
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CustomerID,
+			&i.DiscountID,
+			&i.DiscountCodeID,
+			&i.Status,
+			&i.Source,
+			&i.ClaimedVia,
+			&i.ExpiresAt,
+			&i.CheckoutSessionID,
+			&i.InvoiceID,
+			&i.RedeemedAt,
+			&i.RevokedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listDiscountCodes = `-- name: ListDiscountCodes :many
@@ -844,6 +1152,95 @@ func (q *Queries) ListDiscountsByIDs(ctx context.Context, arg ListDiscountsByIDs
 	return items, nil
 }
 
+const listEligibleActiveCustomerDiscounts = `-- name: ListEligibleActiveCustomerDiscounts :many
+SELECT merchant_id, id, customer_id, discount_id, discount_code_id, status, source, claimed_via, expires_at, checkout_session_id, invoice_id, redeemed_at, revoked_at, created_at, updated_at FROM billing.customer_discounts
+WHERE merchant_id = $1::uuid
+  AND customer_id = $2::uuid
+  AND status = 'active'
+  AND checkout_session_id IS NULL
+  AND (expires_at IS NULL OR expires_at > $3::timestamptz)
+ORDER BY created_at ASC, id ASC
+`
+
+type ListEligibleActiveCustomerDiscountsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Now        time.Time
+}
+
+func (q *Queries) ListEligibleActiveCustomerDiscounts(ctx context.Context, arg ListEligibleActiveCustomerDiscountsParams) ([]BillingCustomerDiscount, error) {
+	rows, err := q.db.Query(ctx, listEligibleActiveCustomerDiscounts, arg.MerchantID, arg.CustomerID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingCustomerDiscount
+	for rows.Next() {
+		var i BillingCustomerDiscount
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CustomerID,
+			&i.DiscountID,
+			&i.DiscountCodeID,
+			&i.Status,
+			&i.Source,
+			&i.ClaimedVia,
+			&i.ExpiresAt,
+			&i.CheckoutSessionID,
+			&i.InvoiceID,
+			&i.RedeemedAt,
+			&i.RevokedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockCustomerDiscount = `-- name: LockCustomerDiscount :one
+SELECT merchant_id, id, customer_id, discount_id, discount_code_id, status, source, claimed_via, expires_at, checkout_session_id, invoice_id, redeemed_at, revoked_at, created_at, updated_at FROM billing.customer_discounts
+WHERE merchant_id = $1::uuid
+  AND customer_id = $2::uuid
+  AND id = $3::uuid
+FOR UPDATE
+`
+
+type LockCustomerDiscountParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) LockCustomerDiscount(ctx context.Context, arg LockCustomerDiscountParams) (BillingCustomerDiscount, error) {
+	row := q.db.QueryRow(ctx, lockCustomerDiscount, arg.MerchantID, arg.CustomerID, arg.ID)
+	var i BillingCustomerDiscount
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.DiscountID,
+		&i.DiscountCodeID,
+		&i.Status,
+		&i.Source,
+		&i.ClaimedVia,
+		&i.ExpiresAt,
+		&i.CheckoutSessionID,
+		&i.InvoiceID,
+		&i.RedeemedAt,
+		&i.RevokedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const lockDiscount = `-- name: LockDiscount :one
 SELECT merchant_id, id, name, kind, percent_bps, amount, currency, duration, duration_cycles, applies_to_product_ids, applies_to_price_ids, min_subtotal, min_subtotal_currency, first_time_only, max_redemptions, max_redemptions_per_customer, redeem_by, status, created_at, updated_at, archived_at FROM billing.discounts
 WHERE merchant_id = $1::uuid AND id = $2::uuid
@@ -915,6 +1312,90 @@ func (q *Queries) LockDiscountCode(ctx context.Context, arg LockDiscountCodePara
 	return i, err
 }
 
+const lockEligibleActiveCustomerDiscounts = `-- name: LockEligibleActiveCustomerDiscounts :many
+SELECT merchant_id, id, customer_id, discount_id, discount_code_id, status, source, claimed_via, expires_at, checkout_session_id, invoice_id, redeemed_at, revoked_at, created_at, updated_at FROM billing.customer_discounts
+WHERE merchant_id = $1::uuid
+  AND customer_id = $2::uuid
+  AND status = 'active'
+  AND checkout_session_id IS NULL
+  AND (expires_at IS NULL OR expires_at > $3::timestamptz)
+ORDER BY id ASC
+FOR UPDATE
+`
+
+type LockEligibleActiveCustomerDiscountsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Now        time.Time
+}
+
+func (q *Queries) LockEligibleActiveCustomerDiscounts(ctx context.Context, arg LockEligibleActiveCustomerDiscountsParams) ([]BillingCustomerDiscount, error) {
+	rows, err := q.db.Query(ctx, lockEligibleActiveCustomerDiscounts, arg.MerchantID, arg.CustomerID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingCustomerDiscount
+	for rows.Next() {
+		var i BillingCustomerDiscount
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CustomerID,
+			&i.DiscountID,
+			&i.DiscountCodeID,
+			&i.Status,
+			&i.Source,
+			&i.ClaimedVia,
+			&i.ExpiresAt,
+			&i.CheckoutSessionID,
+			&i.InvoiceID,
+			&i.RedeemedAt,
+			&i.RevokedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const redeemCheckoutCustomerDiscount = `-- name: RedeemCheckoutCustomerDiscount :execrows
+UPDATE billing.customer_discounts
+SET status = 'redeemed',
+    invoice_id = $1::uuid,
+    redeemed_at = $2::timestamptz,
+    updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid
+  AND checkout_session_id = $4::uuid
+  AND status = 'active'
+`
+
+type RedeemCheckoutCustomerDiscountParams struct {
+	InvoiceID         uuid.UUID
+	Now               time.Time
+	MerchantID        uuid.UUID
+	CheckoutSessionID uuid.UUID
+}
+
+func (q *Queries) RedeemCheckoutCustomerDiscount(ctx context.Context, arg RedeemCheckoutCustomerDiscountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, redeemCheckoutCustomerDiscount,
+		arg.InvoiceID,
+		arg.Now,
+		arg.MerchantID,
+		arg.CheckoutSessionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const redeemCheckoutDiscountRedemption = `-- name: RedeemCheckoutDiscountRedemption :execrows
 UPDATE billing.discount_redemptions
 SET status = 'redeemed',
@@ -942,6 +1423,79 @@ func (q *Queries) RedeemCheckoutDiscountRedemption(ctx context.Context, arg Rede
 		arg.MerchantID,
 		arg.CheckoutSessionID,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const redeemUnpinnedCheckoutCustomerDiscount = `-- name: RedeemUnpinnedCheckoutCustomerDiscount :execrows
+UPDATE billing.customer_discounts cd
+SET status = 'redeemed',
+    checkout_session_id = $1::uuid,
+    invoice_id = $2::uuid,
+    redeemed_at = $3::timestamptz,
+    updated_at = $3::timestamptz
+FROM (
+    SELECT id
+    FROM billing.customer_discounts
+    WHERE merchant_id = $4::uuid
+      AND customer_id = $5::uuid
+      AND discount_id = $6::uuid
+      AND status = 'active'
+      AND checkout_session_id IS NULL
+      AND discount_code_id IS NOT DISTINCT FROM $7::uuid
+    ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
+    LIMIT 1
+    FOR UPDATE
+) target
+WHERE cd.merchant_id = $4::uuid
+  AND cd.id = target.id
+`
+
+type RedeemUnpinnedCheckoutCustomerDiscountParams struct {
+	CheckoutSessionID uuid.UUID
+	InvoiceID         uuid.UUID
+	Now               time.Time
+	MerchantID        uuid.UUID
+	CustomerID        uuid.UUID
+	DiscountID        uuid.UUID
+	DiscountCodeID    *uuid.UUID
+}
+
+func (q *Queries) RedeemUnpinnedCheckoutCustomerDiscount(ctx context.Context, arg RedeemUnpinnedCheckoutCustomerDiscountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, redeemUnpinnedCheckoutCustomerDiscount,
+		arg.CheckoutSessionID,
+		arg.InvoiceID,
+		arg.Now,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.DiscountID,
+		arg.DiscountCodeID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const releaseCheckoutCustomerDiscount = `-- name: ReleaseCheckoutCustomerDiscount :execrows
+UPDATE billing.customer_discounts
+SET checkout_session_id = NULL,
+    updated_at = $1::timestamptz
+WHERE merchant_id = $2::uuid
+  AND checkout_session_id = $3::uuid
+  AND status = 'active'
+`
+
+type ReleaseCheckoutCustomerDiscountParams struct {
+	Now               time.Time
+	MerchantID        uuid.UUID
+	CheckoutSessionID uuid.UUID
+}
+
+func (q *Queries) ReleaseCheckoutCustomerDiscount(ctx context.Context, arg ReleaseCheckoutCustomerDiscountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseCheckoutCustomerDiscount, arg.Now, arg.MerchantID, arg.CheckoutSessionID)
 	if err != nil {
 		return 0, err
 	}
@@ -1008,6 +1562,40 @@ func (q *Queries) ReleaseInvoiceDiscountRedemption(ctx context.Context, arg Rele
 	return result.RowsAffected(), nil
 }
 
+const reserveCustomerDiscountForCheckout = `-- name: ReserveCustomerDiscountForCheckout :execrows
+UPDATE billing.customer_discounts
+SET checkout_session_id = $1::uuid,
+    updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid
+  AND id = $4::uuid
+  AND customer_id = $5::uuid
+  AND status = 'active'
+  AND checkout_session_id IS NULL
+  AND (expires_at IS NULL OR expires_at > $2::timestamptz)
+`
+
+type ReserveCustomerDiscountForCheckoutParams struct {
+	CheckoutSessionID uuid.UUID
+	Now               time.Time
+	MerchantID        uuid.UUID
+	ID                uuid.UUID
+	CustomerID        uuid.UUID
+}
+
+func (q *Queries) ReserveCustomerDiscountForCheckout(ctx context.Context, arg ReserveCustomerDiscountForCheckoutParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reserveCustomerDiscountForCheckout,
+		arg.CheckoutSessionID,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+		arg.CustomerID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const reserveDiscountRedemption = `-- name: ReserveDiscountRedemption :one
 INSERT INTO billing.discount_redemptions (
     merchant_id, id, discount_id, discount_code_id, customer_id,
@@ -1062,6 +1650,113 @@ func (q *Queries) ReserveDiscountRedemption(ctx context.Context, arg ReserveDisc
 		&i.RedeemedAt,
 		&i.ReleasedAt,
 		&i.ReleaseReason,
+	)
+	return i, err
+}
+
+const revokeCustomerDiscount = `-- name: RevokeCustomerDiscount :execrows
+UPDATE billing.customer_discounts
+SET status = 'revoked',
+    checkout_session_id = NULL,
+    revoked_at = $1::timestamptz,
+    updated_at = $1::timestamptz
+WHERE merchant_id = $2::uuid
+  AND customer_id = $3::uuid
+  AND id = $4::uuid
+  AND status = 'active'
+`
+
+type RevokeCustomerDiscountParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) RevokeCustomerDiscount(ctx context.Context, arg RevokeCustomerDiscountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeCustomerDiscount,
+		arg.Now,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const shareLockUncappedDiscount = `-- name: ShareLockUncappedDiscount :one
+SELECT merchant_id, id, name, kind, percent_bps, amount, currency, duration, duration_cycles, applies_to_product_ids, applies_to_price_ids, min_subtotal, min_subtotal_currency, first_time_only, max_redemptions, max_redemptions_per_customer, redeem_by, status, created_at, updated_at, archived_at FROM billing.discounts
+WHERE merchant_id = $1::uuid
+  AND id = $2::uuid
+  AND max_redemptions IS NULL
+FOR SHARE
+`
+
+type ShareLockUncappedDiscountParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) ShareLockUncappedDiscount(ctx context.Context, arg ShareLockUncappedDiscountParams) (BillingDiscount, error) {
+	row := q.db.QueryRow(ctx, shareLockUncappedDiscount, arg.MerchantID, arg.ID)
+	var i BillingDiscount
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Name,
+		&i.Kind,
+		&i.PercentBps,
+		&i.Amount,
+		&i.Currency,
+		&i.Duration,
+		&i.DurationCycles,
+		&i.AppliesToProductIds,
+		&i.AppliesToPriceIds,
+		&i.MinSubtotal,
+		&i.MinSubtotalCurrency,
+		&i.FirstTimeOnly,
+		&i.MaxRedemptions,
+		&i.MaxRedemptionsPerCustomer,
+		&i.RedeemBy,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ArchivedAt,
+	)
+	return i, err
+}
+
+const shareLockUncappedDiscountCode = `-- name: ShareLockUncappedDiscountCode :one
+SELECT merchant_id, id, discount_id, code, code_normalized, customer_id, max_redemptions, max_redemptions_per_customer, expires_at, status, created_at, updated_at FROM billing.discount_codes
+WHERE merchant_id = $1::uuid
+  AND id = $2::uuid
+  AND max_redemptions IS NULL
+FOR SHARE
+`
+
+type ShareLockUncappedDiscountCodeParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) ShareLockUncappedDiscountCode(ctx context.Context, arg ShareLockUncappedDiscountCodeParams) (BillingDiscountCode, error) {
+	row := q.db.QueryRow(ctx, shareLockUncappedDiscountCode, arg.MerchantID, arg.ID)
+	var i BillingDiscountCode
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.DiscountID,
+		&i.Code,
+		&i.CodeNormalized,
+		&i.CustomerID,
+		&i.MaxRedemptions,
+		&i.MaxRedemptionsPerCustomer,
+		&i.ExpiresAt,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

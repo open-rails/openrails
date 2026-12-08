@@ -41,6 +41,9 @@ type PaymentMethod struct {
 	Rail       Rail                `json:"rail"`
 	PSPID      *PSPID              `json:"psp_id"`
 	Status     PaymentMethodStatus `json:"status"`
+	// SyncStatus is whether the stored card has been confirmed against its PSP,
+	// orthogonal to Status.
+	SyncStatus RecordSyncStatus `json:"sync_status"`
 	// NextAction is the bank's authentication of a card being saved, while
 	// Status is requires_action; read it from the save or its confirm.
 	NextAction *NextAction `json:"next_action"`

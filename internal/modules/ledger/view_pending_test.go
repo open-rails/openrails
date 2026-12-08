@@ -437,3 +437,38 @@ func TestEffectiveReadAtCapsSlowReadStaleness(t *testing.T) {
 	slowDone := start.Add(12 * time.Second)
 	require.True(t, effectiveReadAt(start, slowDone).Equal(start), "genuinely slow read stamps start time so it cannot mask cross-replica staleness")
 }
+
+func TestViewPendingCloseViewsStopsRunPromptly(t *testing.T) {
+	s := NewService(nil, nil)
+	k := pendingKey{merchant: uuid.New(), customer: uuid.New(), currency: "USD"}
+	now := s.views.clockNow()
+	s.views.mu.Lock()
+	s.views.accounts[k] = &pendingEntry{
+		usage:  newCustomerUsage(),
+		readAt: now,
+		usedAt: now,
+	}
+	s.views.mu.Unlock()
+
+	s.views.start()
+
+	start := time.Now()
+	s.CloseViews()
+	// Calling CloseViews twice must be idempotent.
+	s.CloseViews()
+
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for {
+		s.views.mu.Lock()
+		running := s.views.running
+		s.views.mu.Unlock()
+		if !running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("viewPending.run did not stop promptly after CloseViews (elapsed %s)", time.Since(start))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	require.Less(t, time.Since(start), 300*time.Millisecond, "CloseViews must wake run() immediately instead of blocking for viewPendingRefresh")
+}

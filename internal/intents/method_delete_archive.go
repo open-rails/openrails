@@ -49,7 +49,7 @@ func (nmiMethodDeleteCodec) MatchesCard(in gen.BillingAction, pm *models.Payment
 
 func (nmiMethodDeleteCodec) TargetCard(in gen.BillingAction) (uuid.UUID, uuid.UUID, bool) {
 	p, err := DecodeNMIVaultDeletePayload(in)
-	if err != nil || in.IntentType != TypeMethodDelete || in.Rail != string(models.RailNMI) || in.PspID == nil || *in.PspID == uuid.Nil || in.CustodianID != nil || !methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
+	if err != nil || in.IntentType != TypeMethodDelete || in.Rail != string(models.RailNMI) || in.PspID == nil || *in.PspID == uuid.Nil || in.CardVaultID != nil || !methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
 		return uuid.Nil, uuid.Nil, false
 	}
 	customer, err := uuid.Parse(p.UserID)
@@ -66,7 +66,7 @@ func (nmiMethodDeleteCodec) ValidateArchived(in gen.BillingAction) (uuid.UUID, u
 		return uuid.Nil, uuid.Nil, err
 	}
 	customer, err := uuid.Parse(p.UserID)
-	if err != nil || in.Rail != string(models.RailNMI) || customer == uuid.Nil || in.PspID == nil || *in.PspID == uuid.Nil || in.CustodianID != nil || !methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
+	if err != nil || in.Rail != string(models.RailNMI) || customer == uuid.Nil || in.PspID == nil || *in.PspID == uuid.Nil || in.CardVaultID != nil || !methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
 		return uuid.Nil, uuid.Nil, invalid
 	}
 	var receipt struct {

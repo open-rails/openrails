@@ -20,6 +20,9 @@ type MerchantDocument struct {
 	// TaxProviders is the operator-declared external tax provider catalog,
 	// keyed by tax provider key (for example "primary-tax").
 	TaxProviders TaxProviders `yaml:"tax_providers,omitempty"`
+	// ShippingProviders is the operator-declared external shipping provider
+	// catalog, keyed by shipping provider key (for example "primary-shipping").
+	ShippingProviders ShippingProviders `yaml:"shipping_providers,omitempty"`
 	// MerchantSettings are the merchant's settings, beside display_name: the
 	// same fields the configuration API reads and applies, validated the same
 	// way. Omitted fields keep their stored values; a declared list replaces
@@ -208,6 +211,29 @@ type TaxProviderDeclaration struct {
 	Archived bool `yaml:"archived,omitempty"`
 	// Settings are the declared non-secret knobs validated against the kind's
 	// descriptor (for example endpoint_url).
+	Settings map[string]any `yaml:"settings,omitempty"`
+	// Secrets are the kind's write-only credential slots (for example api_key).
+	Secrets map[string]string `yaml:"secrets,omitempty"`
+}
+
+// ShippingProviders are a merchant's declared external shipping providers by key.
+type ShippingProviders map[string]ShippingProviderDeclaration
+
+// ShippingProviderDeclaration is one declared external shipping provider: the
+// merchant's account with an external shipping rate quoting provider.
+type ShippingProviderDeclaration struct {
+	// Kind is the registered external shipping provider driver.
+	Kind ShippingProviderKind `yaml:"kind"`
+	// Environment is the provider's money class: live (the default) or test.
+	Environment Environment `yaml:"environment,omitempty"`
+	// Active selects this provider for new shipping quotes when shipping.mode
+	// is external. At most one non-archived provider may be active per merchant.
+	Active bool `yaml:"active,omitempty"`
+	// Archived stops new shipping quotes on this key while retaining the
+	// configuration record in Vault.
+	Archived bool `yaml:"archived,omitempty"`
+	// Settings are the declared non-secret knobs validated against the kind's
+	// descriptor.
 	Settings map[string]any `yaml:"settings,omitempty"`
 	// Secrets are the kind's write-only credential slots (for example api_key).
 	Secrets map[string]string `yaml:"secrets,omitempty"`

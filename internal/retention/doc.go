@@ -22,7 +22,7 @@
 // 90 days after completion; idempotency_keys at expiry; allowance_log 90 days;
 // usage_streams 61 days
 // after the last sync; usage_totals two days after their period is last read (UsageTotals after its start);
-// signal_counts 90 days.
+// signal_counts 90 days; settled non-subscription import_records raw payloads 180 days.
 //
 // The event store's ClickHouse tables expire by their TTLs (EventStoreTTLs):
 // usage_events the deployment's Config.ClickHouse.EventsKeptDays (7 by
@@ -43,5 +43,6 @@
 // back, the events route's up to raw retention less a day; a
 // usage stream answers resends for 61 days after its last sync; a spend window lasts
 // the configured window; usage reports and series read the whole history by
-// event type and meter, and by invoker the raw events' 90 days.
+// event type and meter, and by invoker the raw events'
+// Config.ClickHouse.EventsKeptDays (7 days by default).
 package retention

@@ -154,6 +154,8 @@ const TONE: Record<string, StatusTone> = {
   expiring_soon: "warning",
   needs_attention: "warning",
   requires_reconsent: "warning",
+  unverified: "warning",
+  unconfirmed: "warning",
   partially_refunded: "neutral",
   failed: "destructive",
   expired: "destructive",

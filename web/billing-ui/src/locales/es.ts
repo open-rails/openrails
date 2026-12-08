@@ -331,6 +331,12 @@ export const es: BillingUiMessageBundle = {
     checkout: "Finalizar compra",
     emptyCart: "Vaciar carrito",
   },
+  discount: {
+    label: "Descuento",
+    freeShipping: "Envío gratis",
+    percentOff: "{percent} de descuento",
+    free: "Gratis",
+  },
   embeddedPayment: {
     title: "Pago",
     loading: "Cargando página de pago segura…",

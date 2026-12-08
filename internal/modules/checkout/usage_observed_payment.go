@@ -187,7 +187,7 @@ func (s *Collector) RecoverObservedUsagePayment(ctx context.Context, receipt Obs
 		if err != nil {
 			return fmt.Errorf("%w: retained invoice unavailable: %v", ErrUsageRecoveryHeld, err)
 		}
-		existing, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: mid.UUID(), ID: operation})
+		existing, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: mid.UUID(), ID: operation})
 		if err == nil {
 			accepted, decodeErr := intents.DecodeInvoiceCollectionPayload(existing)
 			if decodeErr != nil || accepted.InvoiceID != invoiceID || existing.PspID == nil || *existing.PspID != receipt.psp {

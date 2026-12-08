@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (287), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (294), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant and never bound to a merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -65,6 +65,8 @@ A customer acting on its own account.
 | POST | `/v1/me/checkout-sessions/{id}/expire` | customer | — | — | 200 `CheckoutSession` |  |
 | POST | `/v1/me/checkout-sessions/{id}/pay-url-failure` | customer | — | — | 204 — |  |
 | POST | `/v1/me/portal-failures` | customer | — | `ReportPortalFailureParams` | 204 — |  |
+| POST | `/v1/me/discounts/claim` | customer | — | `ClaimDiscountParams` | 200 `CustomerDiscount`<br>201 `CustomerDiscount` |  |
+| GET | `/v1/me/discounts` | customer | — | — | 200 `ListPage<CustomerDiscount>` |  |
 | POST | `/v1/me/subscriptions/{id}/cancel` | customer | — | `CustomerCancelSubscriptionParams` | 200 `Subscription` |  |
 | POST | `/v1/me/subscriptions/{id}/resume` | customer | — | — | 200 `Subscription` |  |
 | PUT | `/v1/me/subscriptions/{id}/payment-method` | customer | — | `SetSubscriptionPaymentMethodParams` | 200 `Subscription` |  |
@@ -121,6 +123,9 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/credit-notes/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CreditNote` |  |
 | GET | `/v1/checkout-sessions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CheckoutSession>` |  |
 | GET | `/v1/checkout-sessions/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CheckoutSession` |  |
+| POST | `/v1/customers/{customer_id}/discounts` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerDiscountParams` | 200 `CustomerDiscount`<br>201 `CustomerDiscount` |  |
+| GET | `/v1/customers/{customer_id}/discounts` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CustomerDiscount>` |  |
+| DELETE | `/v1/customers/{customer_id}/discounts/{attachment_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
 | GET | `/v1/subscriptions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Subscription>` |  |
 | GET | `/v1/subscriptions/dunning-plan` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `DunningPlan` |  |
 | GET | `/v1/subscriptions/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Subscription` |  |
@@ -230,6 +235,8 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 |---|---|---|---|---|---|---|
 | GET | `/v1/tax-providers` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<TaxProviderConfig>` |  |
 | PUT | `/v1/tax-providers/{key}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetTaxProviderParams` | 200 `TaxProviderConfig` | when `merchant_config_edits` |
+| GET | `/v1/shipping-providers` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<ShippingProviderConfig>` |  |
+| PUT | `/v1/shipping-providers/{key}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetShippingProviderParams` | 200 `ShippingProviderConfig` | when `merchant_config_edits` |
 | POST | `/v1/shipping-rates` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreateShippingRateParams` | 201 `ShippingRate` |  |
 | GET | `/v1/shipping-rates` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<ShippingRate>` |  |
 | GET | `/v1/shipping-rates/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ShippingRate` |  |

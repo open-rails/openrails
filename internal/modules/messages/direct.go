@@ -79,15 +79,16 @@ func (d direct) send(ctx context.Context, p notify.Publication) error {
 	m := greet(c.message(p.Kind), to.Name)
 	m.ID, m.To, m.From = del.EventID, message.Recipient{UserID: p.RecipientID, Email: to.Email}, del.From
 	key := fmt.Sprintf("customer_message:%s:%s", mid, customer)
-	if sent, left := s.Abuse.Count(ctx, key, 1, RateWindow); sent > RateCap {
-		s.Abuse.Count(ctx, key, -1, RateWindow)
+	at := s.Abuse.Now()
+	if sent, left := s.Abuse.CountAt(ctx, key, 1, RateWindow, at); sent > RateCap {
+		s.Abuse.CountAt(ctx, key, -1, RateWindow, at)
 		return s.capped(ctx, customer, factKind(p.Kind), del.EventID, false, left)
 	}
 	err = s.Email.Send(ctx, m)
 	if err == nil {
 		return nil
 	}
-	s.Abuse.Count(ctx, key, -1, RateWindow)
+	s.Abuse.CountAt(ctx, key, -1, RateWindow, at)
 	if message.IsRefused(err) || errors.Is(err, message.ErrNoAddress) || del.Age >= MaxWait {
 		// The sender's error can quote the address: it is not logged.
 		s.Log.WarnContext(ctx, "customer messages: not sent", "merchant_id", mid, "event_id", del.EventID,

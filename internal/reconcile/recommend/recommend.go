@@ -25,8 +25,11 @@ const (
 	ActionRefundCharge = "refund_charge"
 	// ActionCancelAndRefund cancels a duplicate of kept_subscription_id (its
 	// provider stop goes through the intents ledger) and refunds what the
-	// duplicate charged since the kept one began.
-	// Params: subscription_id (sub_<uuid>); kept_subscription_id (sub_<uuid>).
+	// duplicate charged since the kept one began — or, when refund_scope is
+	// "latest" / refund_payment_id is named, at most that single most recent
+	// duplicate charge.
+	// Params: subscription_id (sub_<uuid>); kept_subscription_id (sub_<uuid>);
+	// refund_scope ("latest", optional); refund_payment_id (pay_<uuid>, optional).
 	ActionCancelAndRefund = "cancel_and_refund"
 	// ActionRevokeAccess revokes one product-access window as of a time, or
 	// what a subscription grants.
@@ -118,6 +121,21 @@ func RefundChargeRec(payment billing.PaymentID, amount int64, why billing.Refund
 func CancelDuplicateRec(duplicate, kept billing.SubscriptionID) Recommendation {
 	return Recommendation{Action: ActionCancelAndRefund, Params: map[string]any{
 		"subscription_id": duplicate.String(), "kept_subscription_id": kept.String()}}
+}
+
+// CancelDuplicateLatestRec cancels duplicate beside kept and refunds only the
+// single most recent refundable duplicate charge (latestPayment, when non-zero),
+// never older historical cycles.
+func CancelDuplicateLatestRec(duplicate, kept billing.SubscriptionID, latestPayment billing.PaymentID) Recommendation {
+	params := map[string]any{
+		"subscription_id":      duplicate.String(),
+		"kept_subscription_id": kept.String(),
+		"refund_scope":         "latest",
+	}
+	if !latestPayment.IsZero() {
+		params["refund_payment_id"] = latestPayment.String()
+	}
+	return Recommendation{Action: ActionCancelAndRefund, Params: params}
 }
 
 // RevokeAccessRec revokes one product-access window as of asOf (empty: now

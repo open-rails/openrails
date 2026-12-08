@@ -145,7 +145,16 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 		}
 		// A charge Stripe made after a final cancel is a person's to refund,
 		// and a member's subscription is stopped there.
-		if err := reconcile.RaiseRefundsAfterCancel(ctx, s.DB, sub, now); err != nil {
+		var scheduleActive *bool
+		switch strings.ToLower(strings.TrimSpace(rec.Status)) {
+		case "active", "trialing", "past_due", "unpaid":
+			active := true
+			scheduleActive = &active
+		case "canceled", "incomplete_expired":
+			active := false
+			scheduleActive = &active
+		}
+		if err := reconcile.RaiseRefundsAfterCancel(ctx, s.DB, sub, now, scheduleActive); err != nil {
 			return sub.CustomerID, fmt.Errorf("stripe converge: charges after cancel: %w", err)
 		}
 	}

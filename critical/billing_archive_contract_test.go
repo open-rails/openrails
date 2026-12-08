@@ -390,17 +390,17 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		// The merchant's invoice numbering moves with its book: the
 		// destination's next invoice continues past every restored one.
-		numbering := func(w *world) (last, highest int64) {
+		numbering := func(w *world) (next, highest int64) {
 			t.Helper()
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT c.last_number, (SELECT max(i.number) FROM "+booksTable(w, "invoices")+" i WHERE i.merchant_id = c.merchant_id) FROM "+
-				booksTable(w, "invoice_counters")+" c WHERE c.merchant_id = $1", source.alpha.MerchantID().UUID()).Scan(&last, &highest))
-			return last, highest
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT s.next_number, (SELECT max(i.number) FROM "+booksTable(w, "invoices")+" i WHERE i.merchant_id = s.merchant_id) FROM "+
+				booksTable(w, "merchant_document_sequences")+" s WHERE s.merchant_id = $1 AND s.doc_kind = 'invoice'", source.alpha.MerchantID().UUID()).Scan(&next, &highest))
+			return next, highest
 		}
-		last, highest := numbering(source)
+		next, highest := numbering(source)
 		require.Positive(t, highest)
-		same(t, highest, last)
-		restoredLast, restoredHighest := numbering(targetWorld)
-		same(t, last, restoredLast)
+		same(t, highest+1, next)
+		restoredNext, restoredHighest := numbering(targetWorld)
+		same(t, next, restoredNext)
 		same(t, highest, restoredHighest)
 		require.Equal(t, source.alpha.MerchantID(), receipt.MerchantID)
 		require.NotEmpty(t, receipt.Digest)
@@ -655,7 +655,7 @@ func TestBillingArchive(t *testing.T) {
 			{"customers", "invoice_tax", `{"checkout_url": "https://pay.critical.invalid/?signature=6deaa6624932193858afdeb8fde84697ebf9b64b5631a638927cdd69d0260f50&u=4111 1111 1111 1111"}`},
 			{"customers", "default_payment_method_id", "4111-1111-1111-1111-1111-1111-1111-1111"},
 			{"customers", "created_at", "4111 1111 1111 1111"},
-			{"wallet_transactions", "source_id", forgedCustomer},
+			{"credit_transactions", "source_id", forgedCustomer},
 		} {
 			name := forged.table + "." + forged.column + " " + forged.value
 			edited := forgedArchive(t, archive, forged.table, func(row map[string]*string) { row[forged.column] = &forged.value })
@@ -694,7 +694,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
 		var custodian, psp uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+table("custodians")+" WHERE merchant_id=$1 AND kind='hyperswitch'", mid).Scan(&custodian))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+table("card_vaults")+" WHERE merchant_id=$1 AND kind='hyperswitch'", mid).Scan(&custodian))
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+table("psps")+" WHERE merchant_id=$1 AND key='hs'", mid).Scan(&psp))
 		// The save as the purchase service opens it (CreateCapturedPaymentMethod).
 		capture, err := json.Marshal(models.CardCapture{MerchantID: mid, CustomerID: customer.UUID(), PSPID: psp, CustodianID: custodian, Environment: "test",
@@ -702,7 +702,7 @@ func TestBillingArchive(t *testing.T) {
 			VendorCustomerID: "cus_critical", VendorSessionID: "ses_critical", ExpiresAt: a.clock.Now().Add(15 * time.Minute).UTC().Truncate(time.Microsecond), SecretCiphertext: "sealed-sdk-authorization"})
 		require.NoError(t, err)
 		method := uuid.New()
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("payment_methods")+" (id,merchant_id,customer_id,rail,custodian,custodian_id,charge_via,status,setup_ref,capture,created_at,updated_at) "+
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("payment_methods")+" (id,merchant_id,customer_id,rail,custodian,card_vault_id,charge_via,status,setup_ref,capture,created_at,updated_at) "+
 			"VALUES ($1,$2,$3,'nmi','hyperswitch',$4,'pan_proxy','requires_action','ses_critical',$5,now(),now())", method, mid, customer.UUID(), custodian, capture)
 		require.NoError(t, err)
 		err = exportArchive(t.Context(), a.alpha, io.Discard)
@@ -848,7 +848,6 @@ func TestBillingArchiveMoves(t *testing.T) {
 		inFlight := "SELECT (SELECT count(*) FROM " + table("actions") + " WHERE status NOT IN ('succeeded','failed_terminal','expired','superseded','discarded'))" +
 			" + (SELECT count(*) FROM " + table("payment_collections") + " WHERE status IN ('requires_action','processing'))" +
 			" + (SELECT count(*) FROM " + table("payments") + " WHERE status = 'pending')" +
-			" + (SELECT count(*) FROM " + table("webhook_events") + " WHERE completed_at IS NULL)" +
 			" + (SELECT count(*) FROM " + table("destructive_actions") + " WHERE state IN ('reserved','started','uncertain'))"
 		eventually(t, func() bool {
 			var n int64
@@ -998,7 +997,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 			require.NoError(t, rows.Err())
 			return out
 		}
-		held := map[string]string{"nmi_sale": "mastercard 5454", "invoice_collection": "visa 4242"}
+		held := map[string]string{"card_sale": "mastercard 5454", "invoice_collection": "visa 4242"}
 		require.Equal(t, held, cards(source.world))
 		// The reporter is done: its stream holds nothing the archive drops.
 		syncUsage(t, source.alpha, billing.SyncUsageParams{SessionID: stream, Close: true})

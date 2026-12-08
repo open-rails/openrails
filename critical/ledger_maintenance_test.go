@@ -38,12 +38,12 @@ func TestLedgerMaintenance(t *testing.T) {
 					var customer uuid.UUID
 					require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "customers"}.Sanitize()+" (merchant_id) VALUES ($1) RETURNING id", merchant).Scan(&customer))
 					if what == "grant" {
-						_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+
+						_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "credit_grants"}.Sanitize()+
 							" (merchant_id,customer_id,currency,unit_scale,amount,remaining,priority,funding_source,paid_amount,source,invoker,effective_at) VALUES ($1,$2,$3,2,5,5,1,'grant',0,'critical','critical',now())", merchant, customer, walletUnit)
 						require.NoError(t, err)
 						return
 					}
-					_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+
+					_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "credit_balances"}.Sanitize()+
 						" (merchant_id,customer_id,currency,balance,opened_at) VALUES ($1,$2,$3,1,now())", merchant, customer, walletUnit)
 					require.NoError(t, err)
 				}
@@ -124,7 +124,7 @@ func TestLedgerMaintenance(t *testing.T) {
 
 		// Privileged corruption is fixture injection, not a supported money API.
 		// The operator diagnostic must still detect it without a periodic worker.
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+" SET balance=balance+1 WHERE merchant_id=$1 AND customer_id=$2 AND currency=$3",
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "credit_balances"}.Sanitize()+" SET balance=balance+1 WHERE merchant_id=$1 AND customer_id=$2 AND currency=$3",
 			w.alpha.MerchantID().UUID(), customer.UUID(), walletUnit)
 		require.NoError(t, err)
 		output, err := hostCLIResult(t, w, "balance-audit", "--merchant", "id:"+w.alpha.MerchantID().String())

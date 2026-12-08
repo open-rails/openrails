@@ -77,7 +77,7 @@ func DecodeInvoiceCollectionPayload(intent gen.BillingAction) (InvoiceCollection
 	if intent.PspID == nil || *intent.PspID != p.Instrument.PSPID {
 		return p, errors.New("invoice collection payload's provider account is not the operation's")
 	}
-	if intent.ID == uuid.Nil || intent.MerchantID == uuid.Nil || intent.IntentType != TypeInvoiceCollection || intent.Rail != p.Rail || intent.CustodianID != nil {
+	if intent.ID == uuid.Nil || intent.MerchantID == uuid.Nil || intent.IntentType != TypeInvoiceCollection || intent.Rail != p.Rail || intent.CardVaultID != nil {
 		return p, errors.New("collection operation identity is incomplete or inconsistent")
 	}
 	if p.Currency != strings.ToUpper(strings.TrimSpace(p.Currency)) {

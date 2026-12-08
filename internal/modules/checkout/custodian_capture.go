@@ -284,7 +284,7 @@ func (s *Collector) SaveCustodianCard(ctx context.Context, req billing.CreatePay
 	}
 	_, err = s.deps.db.Gen(ctx).CreateCapturedPaymentMethod(ctx, gen.CreateCapturedPaymentMethodParams{
 		ID: id, MerchantID: owner.UUID(), CustomerID: customer, Custodian: resolved.kind,
-		CustodianID: state.CustodianID, SetupRef: state.VendorSessionID, Capture: raw,
+		CardVaultID: state.CustodianID, SetupRef: state.VendorSessionID, Capture: raw,
 		BillingDetails: details, Now: now,
 	})
 	if err != nil {
@@ -444,7 +444,7 @@ func (s *Collector) ConfirmCustodianCard(ctx context.Context, id uuid.UUID, user
 		if locked.Status != "requires_action" || !s.now().Before(canonical.ExpiresAt) {
 			return ErrCollectionExpired
 		}
-		if _, err = q.GetCardCaptureAccountsForShare(c, gen.GetCardCaptureAccountsForShareParams{MerchantID: owner.UUID(), PspID: canonical.PSPID, CustodianID: canonical.CustodianID}); err != nil {
+		if _, err = q.GetCardCaptureAccountsForShare(c, gen.GetCardCaptureAccountsForShareParams{MerchantID: owner.UUID(), PspID: canonical.PSPID, CardVaultID: canonical.CustodianID}); err != nil {
 			return err
 		}
 		psp, custodian, err := s.captureAccounts(c, owner, canonical.PSPID)
@@ -457,7 +457,7 @@ func (s *Collector) ConfirmCustodianCard(ctx context.Context, id uuid.UUID, user
 		}
 		canonical.PaymentMethodID = id
 		var replacement *uuid.UUID
-		existing, err := q.GetCapturedInstrument(c, gen.GetCapturedInstrumentParams{MerchantID: owner.UUID(), CustodianID: canonical.CustodianID, VendorCustomerID: canonical.VendorCustomerID, VendorMethodID: confirmed.VendorMethodID, Custodian: locked.Custodian})
+		existing, err := q.GetCapturedInstrument(c, gen.GetCapturedInstrumentParams{MerchantID: owner.UUID(), CardVaultID: canonical.CustodianID, VendorCustomerID: canonical.VendorCustomerID, VendorMethodID: confirmed.VendorMethodID, Custodian: locked.Custodian})
 		if err == nil {
 			if existing.CustomerID != method.CustomerID {
 				return ErrCollectionConflict

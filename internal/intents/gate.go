@@ -24,10 +24,14 @@ func ActingOrigin(in gen.BillingAction) Origin {
 // a copy of the billing book. controls.View satisfies it.
 type ModeView = controls.Reader
 
-// Work is in as the gate asks of it (holds.Check): a provider write, its PSP,
-// whether it is the system's own, a write the merchant's destructive arming
-// holds, and the breaker class it spends from.
+// Work is in as the gate asks of it (holds.Check): external provider writes
+// carry Write=true with their PSP, origin, destructive arming, and breaker
+// class; local convergence actions (RailLocal) are local DB/entitlement
+// transitions and never wait on provider write posture or destructive arming.
 func Work(ctx context.Context, in gen.BillingAction) holds.Work {
+	if in.Rail == RailLocal {
+		return holds.Work{Merchant: in.MerchantID}
+	}
 	system := ActingOrigin(in) == OriginSystem
 	w := holds.Work{Merchant: in.MerchantID, Write: true, PSP: in.PspID, System: system,
 		Armed: WaitsOnArming(in) && !requestedPaymentMethodDelete(ctx, in)}

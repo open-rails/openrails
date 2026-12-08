@@ -459,6 +459,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 			return Consumed{}, err
 		}
 	}
+	c.Levels = nil
 	after, err := c.Lines(ctx, counting)
 	return Consumed{Lines: after}, err
 }
@@ -605,6 +606,8 @@ func (c Customer) exhausted(ctx context.Context, h Holder, line Line) *billing.R
 	def := line.Def
 	resets := line.ResetsAt
 	if def.Throttle() {
+		// Re-read fresh throttle state after a Take refusal.
+		h.Levels = nil
 		if w, err := c.window(ctx, def); err == nil {
 			claim := Claim{Key: def.Key, Meter: def.Meter, Unit: def.Unit, UsagePeriod: def.UsagePeriod, Window: w, Capacity: def.Amount, Overrun: def.Overrun}
 			resets = h.ResetsAt(ctx, claim, Standing{Capacity: line.Capacity, Settled: line.Used, Held: line.Held})
@@ -622,5 +625,5 @@ func (c Customer) exhausted(ctx context.Context, h Holder, line Line) *billing.R
 // holder is the customer's Holder.
 func (c Customer) holder() Holder {
 	return Holder{Q: c.Q, MerchantID: c.MerchantID, CustomerID: c.CustomerID, Now: c.Now, ExceptStream: c.ExceptStream,
-		Spend: c.Spend, Admission: c.Admission, Holds: c.Holds}
+		Spend: c.Spend, Admission: c.Admission, Holds: c.Holds, Levels: c.Levels}
 }

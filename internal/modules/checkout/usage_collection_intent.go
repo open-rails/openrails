@@ -868,7 +868,7 @@ func recordCollectionAttempt(ctx context.Context, q *gen.Queries, in gen.Billing
 		rail = in.Rail
 	}
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail, a.Kind, a.At, a.Step = in.MerchantID, p.CustomerID, p.Instrument.PSPID, rail, payments.AttemptKindCollection, at, "charge"
-	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID, a.InvoiceID = p.Amount, p.Currency, &p.PaymentMethodID, &in.ID, &p.InvoiceID
+	a.Amount, a.Currency, a.PaymentMethodID, a.ActionID, a.InvoiceID = p.Amount, p.Currency, &p.PaymentMethodID, &in.ID, &p.InvoiceID
 	a.TokenType = payments.DefaultTokenType(rail, p.Instrument.Custodian)
 	a.Sent = p.Instrument.Mandate
 	return payments.RecordAttempt(ctx, q, a)

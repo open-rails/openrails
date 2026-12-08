@@ -41,7 +41,7 @@ func grantMatchesTransactions(t *testing.T, w *world, id billing.CreditGrantID) 
 	var units, remaining, logged int64
 	var emptied bool
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT g.amount, g.remaining, g.emptied_at IS NOT NULL, COALESCE(sum(x.amount), 0)::bigint"+
-		" FROM "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+" g LEFT JOIN "+pgx.Identifier{w.schema, "wallet_transactions"}.Sanitize()+
+		" FROM "+pgx.Identifier{w.schema, "credit_grants"}.Sanitize()+" g LEFT JOIN "+pgx.Identifier{w.schema, "credit_transactions"}.Sanitize()+
 		" x ON x.merchant_id = g.merchant_id AND x.grant_id = g.id WHERE g.merchant_id = $1 AND g.id = $2"+
 		" GROUP BY g.amount, g.remaining, g.emptied_at", w.alpha.MerchantID().UUID(), id.UUID()).
 		Scan(&units, &remaining, &emptied, &logged))
@@ -143,7 +143,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 
 	// The audit names a grant whose remaining amount fell past its
 	// transactions (its guard lets it fall).
-	_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+" SET remaining = remaining - 1 WHERE merchant_id = $1 AND id = $2",
+	_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "credit_grants"}.Sanitize()+" SET remaining = remaining - 1 WHERE merchant_id = $1 AND id = $2",
 		a.alpha.MerchantID().UUID(), otherGrant[0].ID.UUID())
 	require.NoError(t, err)
 	output, err := hostCLIResult(t, w, "balance-audit", "--merchant", "id:"+a.alpha.MerchantID().String())

@@ -13,7 +13,7 @@ import (
 )
 
 const addWallet = `-- name: AddWallet :one
-INSERT INTO billing.wallets AS w (merchant_id, customer_id, currency, balance, opened_at)
+INSERT INTO billing.credit_balances AS w (merchant_id, customer_id, currency, balance, opened_at)
 VALUES ($1::uuid, $2::uuid, $3::text, $4::bigint, now())
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE
 SET balance = w.balance + EXCLUDED.balance,
@@ -45,7 +45,7 @@ func (q *Queries) AddWallet(ctx context.Context, arg AddWalletParams) (int64, er
 }
 
 const addWalletOverdraft = `-- name: AddWalletOverdraft :one
-INSERT INTO billing.wallets AS w (merchant_id, customer_id, currency, balance, overdraft, opened_at)
+INSERT INTO billing.credit_balances AS w (merchant_id, customer_id, currency, balance, overdraft, opened_at)
 VALUES ($1::uuid, $2::uuid, $3::text, 0, $4::bigint, $5::timestamptz)
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE
 SET overdraft = w.overdraft + EXCLUDED.overdraft,
@@ -78,7 +78,7 @@ func (q *Queries) AddWalletOverdraft(ctx context.Context, arg AddWalletOverdraft
 }
 
 const drawWalletGrant = `-- name: DrawWalletGrant :execrows
-UPDATE billing.wallet_grants
+UPDATE billing.credit_grants
 SET remaining = remaining - $1::bigint,
     emptied_at = CASE WHEN remaining = $1::bigint THEN $2::timestamptz ELSE emptied_at END
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND customer_id = $5::uuid
@@ -109,7 +109,7 @@ func (q *Queries) DrawWalletGrant(ctx context.Context, arg DrawWalletGrantParams
 }
 
 const getGrantUnitScale = `-- name: GetGrantUnitScale :one
-SELECT unit_scale::int AS scale FROM billing.wallet_grants
+SELECT unit_scale::int AS scale FROM billing.credit_grants
 WHERE merchant_id = $1::uuid AND currency = $2::text
 LIMIT 1
 `
@@ -128,7 +128,7 @@ func (q *Queries) GetGrantUnitScale(ctx context.Context, arg GetGrantUnitScalePa
 }
 
 const getWallet = `-- name: GetWallet :one
-SELECT merchant_id, customer_id, currency, balance, opened_at, low_alerted_at, depleted_alerted_at, created_at, updated_at, overdraft FROM billing.wallets
+SELECT merchant_id, customer_id, currency, balance, opened_at, low_alerted_at, depleted_alerted_at, created_at, updated_at, overdraft FROM billing.credit_balances
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
 `
 
@@ -138,9 +138,9 @@ type GetWalletParams struct {
 	Currency   string
 }
 
-func (q *Queries) GetWallet(ctx context.Context, arg GetWalletParams) (BillingWallet, error) {
+func (q *Queries) GetWallet(ctx context.Context, arg GetWalletParams) (BillingCreditBalance, error) {
 	row := q.db.QueryRow(ctx, getWallet, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var i BillingWallet
+	var i BillingCreditBalance
 	err := row.Scan(
 		&i.MerchantID,
 		&i.CustomerID,
@@ -157,7 +157,7 @@ func (q *Queries) GetWallet(ctx context.Context, arg GetWalletParams) (BillingWa
 }
 
 const getWalletTransactionAtKey = `-- name: GetWalletTransactionAtKey :one
-SELECT merchant_id, id, customer_id, currency, type, grant_id, amount, ending_balance, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.wallet_transactions
+SELECT merchant_id, id, customer_id, currency, type, grant_id, amount, ending_balance, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.credit_transactions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND operation = $4::text
   AND source = $5::text AND source_id = $6::text
@@ -176,7 +176,7 @@ type GetWalletTransactionAtKeyParams struct {
 }
 
 // The movement a replay's insert lost to.
-func (q *Queries) GetWalletTransactionAtKey(ctx context.Context, arg GetWalletTransactionAtKeyParams) (BillingWalletTransaction, error) {
+func (q *Queries) GetWalletTransactionAtKey(ctx context.Context, arg GetWalletTransactionAtKeyParams) (BillingCreditTransaction, error) {
 	row := q.db.QueryRow(ctx, getWalletTransactionAtKey,
 		arg.MerchantID,
 		arg.CustomerID,
@@ -187,7 +187,7 @@ func (q *Queries) GetWalletTransactionAtKey(ctx context.Context, arg GetWalletTr
 		arg.Type,
 		arg.GrantID,
 	)
-	var i BillingWalletTransaction
+	var i BillingCreditTransaction
 	err := row.Scan(
 		&i.MerchantID,
 		&i.ID,
@@ -234,7 +234,7 @@ func (q *Queries) InsertOpenUsageAccounts(ctx context.Context, arg InsertOpenUsa
 
 const insertWalletTransaction = `-- name: InsertWalletTransaction :one
 
-INSERT INTO billing.wallet_transactions (
+INSERT INTO billing.credit_transactions (
     merchant_id, customer_id, currency, type, grant_id, amount, ending_balance, invoice_id, payment_id,
     operation, source, source_id, invoker, resource, occurred_at, created_at
 ) VALUES (
@@ -242,7 +242,7 @@ INSERT INTO billing.wallet_transactions (
     $5::uuid, $6::bigint, $7::bigint, $8::uuid, $9::uuid,
     $10::text, $11::text, $12::text, $13::text, $14::text,
     $15::timestamptz,
-    GREATEST(clock_timestamp(), (SELECT max(x.created_at) + interval '1 microsecond' FROM billing.wallet_transactions x
+    GREATEST(clock_timestamp(), (SELECT max(x.created_at) + interval '1 microsecond' FROM billing.credit_transactions x
         WHERE x.merchant_id = $1::uuid AND x.customer_id = $2::uuid AND x.currency = $3::text))
 )
 ON CONFLICT DO NOTHING
@@ -267,15 +267,15 @@ type InsertWalletTransactionParams struct {
 	OccurredAt    time.Time
 }
 
-// Customers' wallets: wallets.balance (one row per customer and currency or
-// unit), the append-only wallet_transactions that move it and the wallet
+// Customers' wallets: credit_balances.balance (one row per customer and currency or
+// unit), the append-only credit_transactions that move it and the wallet
 // grants they name. balance.Post is the one writer.
 // A movement at its once-only key: a replay inserts nothing and returns no
 // row, whatever the caller's lock order. Stored under the customer's lock,
 // it is stored after every movement of the customer in the currency: a
 // transaction that began earlier and commits later is never stored before
 // what committed first; its ending_balance is the wallet's after it.
-func (q *Queries) InsertWalletTransaction(ctx context.Context, arg InsertWalletTransactionParams) (BillingWalletTransaction, error) {
+func (q *Queries) InsertWalletTransaction(ctx context.Context, arg InsertWalletTransactionParams) (BillingCreditTransaction, error) {
 	row := q.db.QueryRow(ctx, insertWalletTransaction,
 		arg.MerchantID,
 		arg.CustomerID,
@@ -293,7 +293,7 @@ func (q *Queries) InsertWalletTransaction(ctx context.Context, arg InsertWalletT
 		arg.Resource,
 		arg.OccurredAt,
 	)
-	var i BillingWalletTransaction
+	var i BillingCreditTransaction
 	err := row.Scan(
 		&i.MerchantID,
 		&i.ID,
@@ -318,7 +318,7 @@ func (q *Queries) InsertWalletTransaction(ctx context.Context, arg InsertWalletT
 
 const listCustomersWallets = `-- name: ListCustomersWallets :many
 SELECT w.customer_id::uuid AS customer_id, w.currency, w.balance, w.overdraft
-FROM billing.wallets w
+FROM billing.credit_balances w
 WHERE w.merchant_id = $1::uuid AND w.customer_id = ANY($2::uuid[])
   AND w.opened_at IS NOT NULL
 ORDER BY w.customer_id, w.currency
@@ -366,8 +366,8 @@ func (q *Queries) ListCustomersWallets(ctx context.Context, arg ListCustomersWal
 
 const listGrantDrifts = `-- name: ListGrantDrifts :many
 SELECT g.id, g.customer_id, g.currency, g.remaining AS stored, COALESCE(x.amount, 0)::bigint AS logged
-FROM billing.wallet_grants g
-LEFT JOIN (SELECT grant_id, sum(amount) AS amount FROM billing.wallet_transactions
+FROM billing.credit_grants g
+LEFT JOIN (SELECT grant_id, sum(amount) AS amount FROM billing.credit_transactions
     WHERE merchant_id = $1::uuid GROUP BY grant_id) x ON x.grant_id = g.id
 WHERE g.merchant_id = $1::uuid AND g.remaining <> COALESCE(x.amount, 0)
 ORDER BY g.currency, g.id
@@ -410,7 +410,7 @@ func (q *Queries) ListGrantDrifts(ctx context.Context, merchantID uuid.UUID) ([]
 
 const listGrantUnitScales = `-- name: ListGrantUnitScales :many
 SELECT DISTINCT currency::text AS unit, unit_scale::int AS scale
-FROM billing.wallet_grants
+FROM billing.credit_grants
 WHERE merchant_id = $1::uuid AND currency <> ALL($2::text[])
 ORDER BY 1, 2
 `
@@ -450,9 +450,9 @@ const listWalletDrifts = `-- name: ListWalletDrifts :many
 SELECT COALESCE(w.customer_id, x.customer_id)::uuid AS customer_id, COALESCE(w.currency, x.currency)::text AS currency,
        COALESCE(w.balance, 0)::bigint AS stored, COALESCE(x.amount, 0)::bigint AS logged,
        COALESCE(x.ending, 0)::bigint AS ending, (w.customer_id IS NOT NULL)::boolean AS kept
-FROM (SELECT merchant_id, customer_id, currency, balance, opened_at, low_alerted_at, depleted_alerted_at, created_at, updated_at, overdraft FROM billing.wallets WHERE merchant_id = $1::uuid) w
+FROM (SELECT merchant_id, customer_id, currency, balance, opened_at, low_alerted_at, depleted_alerted_at, created_at, updated_at, overdraft FROM billing.credit_balances WHERE merchant_id = $1::uuid) w
 FULL JOIN (SELECT customer_id, currency, sum(amount) AS amount, (array_agg(ending_balance ORDER BY created_at DESC, id DESC))[1] AS ending
-    FROM billing.wallet_transactions WHERE merchant_id = $1::uuid GROUP BY customer_id, currency) x
+    FROM billing.credit_transactions WHERE merchant_id = $1::uuid GROUP BY customer_id, currency) x
   ON x.customer_id = w.customer_id AND x.currency = w.currency
 WHERE w.customer_id IS NULL OR COALESCE(x.amount, 0) <> w.balance OR COALESCE(x.ending, 0) <> w.balance
 ORDER BY 2, 1
@@ -497,7 +497,7 @@ func (q *Queries) ListWalletDrifts(ctx context.Context, merchantID uuid.UUID) ([
 }
 
 const listWalletTransactionsAtKey = `-- name: ListWalletTransactionsAtKey :many
-SELECT merchant_id, id, customer_id, currency, type, grant_id, amount, ending_balance, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.wallet_transactions
+SELECT merchant_id, id, customer_id, currency, type, grant_id, amount, ending_balance, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.credit_transactions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND type = $4::text
   AND operation = $5::text AND source = $6::text AND source_id = $7::text
@@ -516,7 +516,7 @@ type ListWalletTransactionsAtKeyParams struct {
 
 // An operation's movements of a type at its key, whatever grants they drew:
 // a replay finds them before it chooses grants.
-func (q *Queries) ListWalletTransactionsAtKey(ctx context.Context, arg ListWalletTransactionsAtKeyParams) ([]BillingWalletTransaction, error) {
+func (q *Queries) ListWalletTransactionsAtKey(ctx context.Context, arg ListWalletTransactionsAtKeyParams) ([]BillingCreditTransaction, error) {
 	rows, err := q.db.Query(ctx, listWalletTransactionsAtKey,
 		arg.MerchantID,
 		arg.CustomerID,
@@ -530,9 +530,9 @@ func (q *Queries) ListWalletTransactionsAtKey(ctx context.Context, arg ListWalle
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingWalletTransaction
+	var items []BillingCreditTransaction
 	for rows.Next() {
-		var i BillingWalletTransaction
+		var i BillingCreditTransaction
 		if err := rows.Scan(
 			&i.MerchantID,
 			&i.ID,
@@ -563,7 +563,7 @@ func (q *Queries) ListWalletTransactionsAtKey(ctx context.Context, arg ListWalle
 }
 
 const listWalletTransactionsByCustomer = `-- name: ListWalletTransactionsByCustomer :many
-SELECT merchant_id, id, customer_id, currency, type, grant_id, amount, ending_balance, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.wallet_transactions
+SELECT merchant_id, id, customer_id, currency, type, grant_id, amount, ending_balance, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.credit_transactions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text
   AND ($4::timestamptz IS NULL
@@ -582,7 +582,7 @@ type ListWalletTransactionsByCustomerParams struct {
 }
 
 // A customer's movements in one currency, newest first.
-func (q *Queries) ListWalletTransactionsByCustomer(ctx context.Context, arg ListWalletTransactionsByCustomerParams) ([]BillingWalletTransaction, error) {
+func (q *Queries) ListWalletTransactionsByCustomer(ctx context.Context, arg ListWalletTransactionsByCustomerParams) ([]BillingCreditTransaction, error) {
 	rows, err := q.db.Query(ctx, listWalletTransactionsByCustomer,
 		arg.MerchantID,
 		arg.CustomerID,
@@ -595,9 +595,9 @@ func (q *Queries) ListWalletTransactionsByCustomer(ctx context.Context, arg List
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingWalletTransaction
+	var items []BillingCreditTransaction
 	for rows.Next() {
-		var i BillingWalletTransaction
+		var i BillingCreditTransaction
 		if err := rows.Scan(
 			&i.MerchantID,
 			&i.ID,
@@ -628,7 +628,7 @@ func (q *Queries) ListWalletTransactionsByCustomer(ctx context.Context, arg List
 }
 
 const listWalletTransactionsByIDs = `-- name: ListWalletTransactionsByIDs :many
-SELECT merchant_id, id, customer_id, currency, type, grant_id, amount, ending_balance, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.wallet_transactions
+SELECT merchant_id, id, customer_id, currency, type, grant_id, amount, ending_balance, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.credit_transactions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
   AND customer_id = $3::uuid
 ORDER BY created_at DESC, id DESC
@@ -641,15 +641,15 @@ type ListWalletTransactionsByIDsParams struct {
 }
 
 // A customer's named movements, newest first.
-func (q *Queries) ListWalletTransactionsByIDs(ctx context.Context, arg ListWalletTransactionsByIDsParams) ([]BillingWalletTransaction, error) {
+func (q *Queries) ListWalletTransactionsByIDs(ctx context.Context, arg ListWalletTransactionsByIDsParams) ([]BillingCreditTransaction, error) {
 	rows, err := q.db.Query(ctx, listWalletTransactionsByIDs, arg.MerchantID, arg.Ids, arg.CustomerID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingWalletTransaction
+	var items []BillingCreditTransaction
 	for rows.Next() {
-		var i BillingWalletTransaction
+		var i BillingCreditTransaction
 		if err := rows.Scan(
 			&i.MerchantID,
 			&i.ID,
@@ -680,7 +680,7 @@ func (q *Queries) ListWalletTransactionsByIDs(ctx context.Context, arg ListWalle
 }
 
 const moveWallet = `-- name: MoveWallet :one
-UPDATE billing.wallets
+UPDATE billing.credit_balances
 SET balance = balance + $1::bigint,
     opened_at = COALESCE(opened_at, now()), updated_at = now()
 WHERE merchant_id = $2::uuid AND customer_id = $3::uuid AND currency = $4::text
@@ -730,7 +730,7 @@ func (q *Queries) OpenUsageAccounts(ctx context.Context, arg OpenUsageAccountsPa
 }
 
 const reduceWalletOverdraft = `-- name: ReduceWalletOverdraft :one
-UPDATE billing.wallets
+UPDATE billing.credit_balances
 SET overdraft = overdraft - LEAST(overdraft, $1::bigint), updated_at = now()
 WHERE merchant_id = $2::uuid AND customer_id = $3::uuid AND currency = $4::text
   AND overdraft > 0

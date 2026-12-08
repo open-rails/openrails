@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/shared/cadence"
+	"github.com/open-rails/openrails/internal/shared/livemoney"
 )
 
 // The registry is the single source of truth for the metrics vocabulary:
@@ -65,7 +66,7 @@ const (
 	FamUsageCharged  Family = "usage_charged"  // flow over usage history, one row per charge (day)
 	FamSubsSnapshot  Family = "subs_snapshot"  // interval reconstruction over subscriptions
 	FamRevenue       Family = "revenue"        // recognised revenue, folded in Go from the billing record (revenue.go)
-	FamCreditsSold   Family = "credits_sold"   // flow over wallet_grants (created_at): what paid grants cost
+	FamCreditsSold   Family = "credits_sold"   // flow over credit_grants (created_at): what paid grants cost
 	FamBalances      Family = "balances"       // deferred revenue, credit money, credit held and owed at t, folded in Go (revenue.go)
 	FamRunoff        Family = "runoff"         // what paid lines will still recognise, folded in Go (revenue.go)
 	FamDepletion     Family = "depletion"      // per-customer balance vs trailing-7d burn
@@ -674,6 +675,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      `billing.payments p`,
 		TimeExpr:  `p.occurred_at`,
+		BaseWhere: `NOT ` + livemoney.Test("p.merchant_id", "p.psp_id"),
 		DimJoins:  paymentJoins(),
 		DimExprs:  paymentDimExprs(),
 		DimValues: map[string][]string{"kind": {"initial", "renewal", "unknown"}, "account": paymentAccounts},
@@ -682,7 +684,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      `billing.disputes d`,
 		TimeExpr:  `COALESCE(d.chargeback_at, d.disputed_at)`,
-		BaseWhere: `d.kind <> 'fraud_warning'`,
+		BaseWhere: `d.kind <> 'fraud_warning' AND NOT ` + livemoney.Test("d.merchant_id", "d.psp_id"),
 		DimJoins: map[string]string{
 			"kind": `LEFT JOIN billing.payments dp ON dp.merchant_id = d.merchant_id AND dp.id = d.payment_id
 				LEFT JOIN billing.invoices di ON di.merchant_id = dp.merchant_id AND di.id = dp.invoice_id`,
@@ -790,9 +792,9 @@ var families = map[Family]familySpec{
 	// made.
 	FamCreditsSold: {
 		Kind:      "flow",
-		From:      `billing.wallet_grants cl`,
+		From:      `billing.credit_grants cl`,
 		TimeExpr:  `cl.created_at`,
-		BaseWhere: `cl.paid_amount > 0`,
+		BaseWhere: `cl.paid_amount > 0 AND NOT ` + livemoney.TestGrant("cl.merchant_id", "cl.payment_id"),
 		DimExprs: map[string]string{
 			"currency":   `cl.paid_currency`,
 			"product_id": `COALESCE('prod_' || cl.product_id::text, '')`,
@@ -815,7 +817,7 @@ var families = map[Family]familySpec{
 		Kind: "snapshot",
 		From: `billing.psp_sync_state wh
 		LEFT JOIN billing.psps whp ON whp.merchant_id = wh.merchant_id AND whp.id = wh.psp_id
-		LEFT JOIN billing.custodians whc ON whc.merchant_id = wh.merchant_id AND whc.id = wh.custodian_id`,
+		LEFT JOIN billing.card_vaults whc ON whc.merchant_id = wh.merchant_id AND whc.id = wh.card_vault_id`,
 		DimExprs: map[string]string{
 			"rail": `COALESCE(whp.rail, whc.kind)`,
 			"psp":  `COALESCE('psp_' || wh.psp_id::text, '')`,
@@ -827,7 +829,7 @@ var families = map[Family]familySpec{
 		Kind: "flow",
 		From: `billing.signal_counts sg
 		LEFT JOIN billing.psps sgp ON sgp.merchant_id = sg.merchant_id AND 'psp_' || sgp.id::text = sg.subject
-		LEFT JOIN billing.custodians sgc ON sgc.merchant_id = sg.merchant_id AND 'custodian:' || sgc.id::text = sg.subject`,
+		LEFT JOIN billing.card_vaults sgc ON sgc.merchant_id = sg.merchant_id AND 'custodian:' || sgc.id::text = sg.subject`,
 		TimeExpr:  `sg.hour_at`,
 		BaseWhere: `sg.signal IN ('webhook.rejected', 'webhook.drift')`,
 		DimExprs: map[string]string{
@@ -1137,7 +1139,8 @@ const monthSeconds = "2629800.0"
 
 // renewalsWhere admits a subscription adding MRR whose period ends after the
 // query's instant and whose MRR has not ended by it.
-const renewalsWhere = `s.deleted_at IS NULL AND sm.mrr > 0 AND s.current_period_ends_at > @as_of AND (sm.ends_at IS NULL OR sm.ends_at > @as_of)`
+var renewalsWhere = `s.deleted_at IS NULL AND sm.mrr > 0 AND s.current_period_ends_at > @as_of AND (sm.ends_at IS NULL OR sm.ends_at > @as_of)
+		AND NOT ` + livemoney.Test("s.merchant_id", "s.psp_id")
 
 // renewalNet is what a renewal item will charge as scheduled: none at or after
 // a scheduled subscription end or item removal, else a scheduled change's or

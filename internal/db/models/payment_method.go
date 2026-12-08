@@ -46,8 +46,10 @@ type PaymentMethod struct {
 
 	// Status is active, closed, replaced or removed; only active is charged
 	// and the others are final.
-	Status       string     `json:"status"`
-	ReplacedByID *uuid.UUID `json:"-"`
+	Status        string     `json:"status"`
+	SyncStatus    SyncStatus `json:"sync_status"`
+	SyncCheckedAt *time.Time `json:"-"`
+	ReplacedByID  *uuid.UUID `json:"-"`
 	// SetupRef is the provider's setup awaiting the customer while Status is
 	// requires_action.
 	SetupRef string `json:"-"`

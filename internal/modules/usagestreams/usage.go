@@ -48,9 +48,10 @@ type storeUsage struct {
 	caps       map[viewKey]ledger.AdmissionCapacity
 	failed     map[viewKey]error
 	// admission is the admission store, nil once it did not answer; reads
-	// are what it answered of each viewed customer.
+	// are what it answered of each viewed customer and levels its throttle levels.
 	admission *admissionstate.Store
 	reads     map[uuid.UUID]admissionstate.Read
+	levels    map[uuid.UUID]map[allowances.LevelKey]admissionstate.Level
 	balances  map[uuid.UUID]map[string]allowances.Stored
 	uses      map[uuid.UUID]map[string][]allowances.Use
 	// charges are where viewed customers' allowances with overage charge
@@ -110,9 +111,9 @@ func (u *storeUsage) Capacity(_ context.Context, customer uuid.UUID, currency st
 	return u.caps[k], u.failed[k]
 }
 
-// readHolds reads, in one call to the admission store, what other live
-// streams hold of every viewed customer. A store out of reach leaves the
-// views without them.
+// readHolds reads, in one batched call to the admission store, what other live
+// streams hold of every viewed customer and the levels of all their throttle
+// allowances. A store out of reach leaves the views without them.
 func (u *storeUsage) readHolds(ctx context.Context) {
 	if u.admission == nil {
 		return
@@ -121,7 +122,14 @@ func (u *storeUsage) readHolds(ctx context.Context) {
 	customers := v.customers
 	reqs := make([]admissionstate.ReadRequest, len(customers))
 	for i, c := range customers {
-		reqs[i] = admissionstate.ReadRequest{Merchant: v.run.merchant, Customer: c, Except: v.run.stream.ID}
+		throttles, caps := allowances.ResolveThrottles(v.defs, c, v.entitled[c], v.ownLimits[c])
+		reqs[i] = admissionstate.ReadRequest{
+			Merchant:   v.run.merchant,
+			Customer:   c,
+			Except:     v.run.stream.ID,
+			Throttles:  throttles,
+			Capacities: caps,
+		}
 	}
 	reads, err := u.admission.Read(ctx, v.run.now, reqs)
 	if err != nil {
@@ -130,8 +138,16 @@ func (u *storeUsage) readHolds(ctx context.Context) {
 		return
 	}
 	u.reads = make(map[uuid.UUID]admissionstate.Read, len(customers))
+	u.levels = make(map[uuid.UUID]map[allowances.LevelKey]admissionstate.Level, len(customers))
 	for i, c := range customers {
 		u.reads[c] = reads[i]
+		if len(reqs[i].Throttles) > 0 {
+			m := make(map[allowances.LevelKey]admissionstate.Level, len(reqs[i].Throttles))
+			for j, th := range reqs[i].Throttles {
+				m[allowances.LevelKey{Throttle: th, Capacity: reqs[i].Capacities[j]}] = reads[i].Levels[j]
+			}
+			u.levels[c] = m
+		}
 	}
 }
 
@@ -143,6 +159,12 @@ func (u *storeUsage) BalanceHeld(customer uuid.UUID, currency string) int64 {
 // allowances; none when the admission store did not answer.
 func (u *storeUsage) holds(customer uuid.UUID) map[string]int64 {
 	return allowances.HoldsByAllowance(u.reads[customer])
+}
+
+// throttleLevels are the pre-read throttle levels of customer; nil when none
+// were read or the admission store did not answer.
+func (u *storeUsage) throttleLevels(customer uuid.UUID) map[allowances.LevelKey]admissionstate.Level {
+	return u.levels[customer]
 }
 
 // allowances are a viewed customer's stored allowance grants (preloaded in the

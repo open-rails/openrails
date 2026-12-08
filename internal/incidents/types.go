@@ -187,7 +187,7 @@ var registry = []Type{
 		Fix: operator + "stop the other deployment, or give each its own Stripe account; once only this database uses the account (a restore whose source is gone for good), delete the other database's webhook endpoint or clear its openrails_database metadata at Stripe. The next endpoint pass resolves it."},
 	{Name: ConfigPSPKeyMoved, Label: "A PSP key names another account", Severity: Medium, Audience: AudienceMerchant, Resolver: ByPerson,
 		Fix: operator + "check that each key the incident names now names the account meant, then resolve it; where several processes load the configuration and declare different accounts, each load moves the key again until they agree."},
-	{Name: OrphanUnplaced, Label: "Provider facts OpenRails cannot place", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition, Kept: true, Grouped: true, Exclusive: true,
+	{Name: OrphanUnplaced, Label: "Provider facts OpenRails cannot place", Severity: Low, Audience: AudienceMerchant, Resolver: ByCondition, Kept: true, Grouped: true, Exclusive: true,
 		Fix: operator + "map the provider price or link the provider customer; an unknown charge or subscription is placed when it appears. Discard one fact by dismissing its item with why."},
 	{Name: OrphanUnattributed, Label: "Provider subscription naming no plan or customer", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition, Exclusive: true,
 		Fix: operator + "give the provider's subscription its plan and customer at the provider, or end it there; it is placed when read again."},

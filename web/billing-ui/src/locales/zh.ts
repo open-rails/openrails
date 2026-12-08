@@ -294,6 +294,12 @@ export const zh: BillingUiMessageBundle = {
     checkout: "去结账",
     emptyCart: "清空购物车",
   },
+  discount: {
+    label: "折扣",
+    freeShipping: "免运费",
+    percentOff: "减 {percent}",
+    free: "免费",
+  },
   embeddedPayment: {
     title: "付款",
     loading: "正在加载安全付款页面…",

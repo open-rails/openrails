@@ -786,7 +786,7 @@ func recordProrationAttempt(ctx context.Context, d *db.DB, in gen.BillingAction,
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, customer, *in.PspID, in.Rail
 	a.Kind, a.Owner, a.At, a.Target, a.Step = payments.AttemptKindUpgrade, payments.OwnerNMISchedule, at, p.PriceID.String(), "proration"
 	a.Amount, a.Currency, a.TokenType = p.ProrationAmount, p.Currency, charge.TokenTypePSPToken
-	a.SubscriptionID, a.PaymentMethodID, a.ProviderIntentID = &p.OldSubscriptionID, &p.PaymentMethodID, &in.ID
+	a.SubscriptionID, a.PaymentMethodID, a.ActionID = &p.OldSubscriptionID, &p.PaymentMethodID, &in.ID
 	a.Sent = p.Instrument.Mandate
 	return payments.RecordAttempt(ctx, d.Gen(ctx), a)
 }

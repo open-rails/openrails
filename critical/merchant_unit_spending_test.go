@@ -161,8 +161,8 @@ type unitMove struct {
 // with the funding of the grant each names.
 func unitMoves(t *testing.T, a *authorityWorld, unit catalog.Currency) []unitMove {
 	t.Helper()
-	rows, err := a.pool.Query(t.Context(), "SELECT x.type, COALESCE(l.funding_source, ''), x.source, x.source_id, x.amount, x.grant_id, x.invoice_id FROM "+booksTable(a.world, "wallet_transactions")+" x"+
-		" LEFT JOIN "+booksTable(a.world, "wallet_grants")+" l ON l.merchant_id = x.merchant_id AND l.id = x.grant_id"+
+	rows, err := a.pool.Query(t.Context(), "SELECT x.type, COALESCE(l.funding_source, ''), x.source, x.source_id, x.amount, x.grant_id, x.invoice_id FROM "+booksTable(a.world, "credit_transactions")+" x"+
+		" LEFT JOIN "+booksTable(a.world, "credit_grants")+" l ON l.merchant_id = x.merchant_id AND l.id = x.grant_id"+
 		" WHERE x.merchant_id = $1 AND x.currency = $2 ORDER BY x.created_at, x.id", a.alpha.MerchantID().UUID(), string(unit))
 	require.NoError(t, err)
 	defer rows.Close()
@@ -972,7 +972,7 @@ func unitFirstBalance(t *testing.T) {
 		t.Fatal("the gift did not finish once the lock was free")
 	}
 	var scale int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+pgx.Identifier{a.schema, "wallet_grants"}.Sanitize()+" WHERE merchant_id = $1 AND currency = 'GOLD'",
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+pgx.Identifier{a.schema, "credit_grants"}.Sanitize()+" WHERE merchant_id = $1 AND currency = 'GOLD'",
 		a.alpha.MerchantID().UUID()).Scan(&scale))
 	require.Zero(t, scale, "the grant records GOLD at the scale it was declared")
 

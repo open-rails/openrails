@@ -26,8 +26,8 @@ const (
 // until an operator changes them.
 type MerchantControls struct {
 	Writes ProviderWrites `json:"writes"`
-	// DestructiveArmed: cancellations, revocations, provider deletes and pull
-	// overwrites run.
+	// DestructiveArmed: irreversible external provider deletes and cancels
+	// (schedule deletes, provider cancels, vault deletes) run.
 	DestructiveArmed bool `json:"destructive_armed"`
 	// CatalogSource is the catalog's one writer: a file the operator applies,
 	// or the dashboard. Switching keeps the catalog as it is.

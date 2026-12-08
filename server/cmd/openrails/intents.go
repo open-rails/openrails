@@ -374,7 +374,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 		var total int64
 		var rows []gen.BillingAction
 		for _, statusFilter := range statusFilters {
-			n, err := q.CountProviderIntents(ctx, gen.CountProviderIntentsParams{
+			n, err := q.CountActions(ctx, gen.CountActionsParams{
 				MerchantID: merchantID.UUID(),
 				Status:     statusFilter, Rail: providerFilter, IntentType: typeFilter,
 			})
@@ -382,7 +382,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 				return fmt.Errorf("count provider intents: %w", err)
 			}
 			total += n
-			part, err := q.ListProviderIntents(ctx, gen.ListProviderIntentsParams{
+			part, err := q.ListActions(ctx, gen.ListActionsParams{
 				MerchantID: merchantID.UUID(),
 				Status:     statusFilter, Rail: providerFilter, IntentType: typeFilter,
 				PageLimit: int64(limit), PageOffset: 0,
@@ -427,7 +427,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 					"executed_at":     row.ExecutedAt,
 					"created_at":      row.CreatedAt,
 					"psp_id":          row.PspID,
-					"custodian_id":    row.CustodianID,
+					"card_vault_id":   row.CardVaultID,
 				}
 				if len(row.Payload) > 0 {
 					item["payload"] = json.RawMessage(row.Payload)
@@ -456,7 +456,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 				reason = *row.LastFailureReason
 			}
 			// An intent is addressed to a PSP or to a custodian.
-			account := intentAddress(row.PspID, row.CustodianID)
+			account := intentAddress(row.PspID, row.CardVaultID)
 			if row.Status == intents.StatusPending {
 				byMode[executesUnder(row)]++
 			}

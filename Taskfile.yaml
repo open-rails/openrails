@@ -55,6 +55,13 @@ tasks:
       - task: dev:check
       - task: dev:run
 
+  dev:tunnel:
+    desc: "Hot reload behind an ngrok HTTPS tunnel to :3054 (sets PUBLIC_URL to the tunnel URL so browser, AuthKit, and inbound PSP webhooks share one origin; optional NGROK_URL=https://... for a reserved domain); needs `task dev:services` and `ngrok`"
+    cmds:
+      - ./scripts/dev-tunnel.sh --preflight
+      - task: dev:check
+      - TASK_EXE="{{.TASK_EXE}}" ./scripts/dev-tunnel.sh
+
   dev:check:
     internal: true
     silent: true
@@ -83,7 +90,8 @@ tasks:
       # The browser's origin is Vite's, which proxies the API: it is the public URL sign-in checks.
       - task: dev:api
         vars: { PUBLIC_URL: "http://localhost:3054" }
-      - dev:console
+      - task: dev:console
+        vars: { PUBLIC_URL: "http://localhost:3054" }
       - task: dev:seed
         vars: { PUBLIC_URL: "http://localhost:3054" }
 
@@ -114,7 +122,7 @@ tasks:
       - air -c .air.toml 2>&1 | tee -i tmp/dev.log
 
   dev:seed:
-    desc: "Once the local API is ready: the local operator (operator@localhost.test, password openrails, root:owner) and the sandbox merchant; refuses anything but localhost"
+    desc: "Once the local API is ready: the local operator (operator@localhost.test, password openrails, root:owner) and the sandbox merchant; refuses anything but localhost (or explicit DEV_TUNNEL=1 against local loopback API/Vault/DB)"
     silent: true
     env: *dev-env
     cmds:
@@ -122,11 +130,44 @@ tasks:
           bash <<'BASH'
           set -euo pipefail
           loopback() { [[ "$1" =~ ^[a-z+]*://([^@/]*@)?(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/|$) ]]; }
-          loopback "$PUBLIC_URL" || { echo "dev:seed: PUBLIC_URL is not localhost; refusing to seed the local operator" >&2; exit 1; }
+          loopback_host() { [[ "$1" == "localhost" || "$1" == "127.0.0.1" || "$1" == "::1" || "$1" == "[::1]" ]]; }
+          api_url="http://127.0.0.1:3053"
+          if ! loopback "$PUBLIC_URL"; then
+            if [[ "${DEV_TUNNEL:-}" != "1" ]]; then
+              echo "dev:seed: PUBLIC_URL is not localhost; refusing to seed the local operator" >&2; exit 1
+            fi
+            if [[ ! "$PUBLIC_URL" =~ ^https://[^[:space:]]+$ ]]; then
+              echo "dev:seed: DEV_TUNNEL=1 requires an https:// PUBLIC_URL; refusing to seed the local operator" >&2; exit 1
+            fi
+          fi
+          if ! loopback "$api_url"; then
+            echo "dev:seed: API endpoint is not localhost; refusing to seed the local operator" >&2; exit 1
+          fi
+          if ! loopback "${VAULT_ADDR:-}"; then
+            echo "dev:seed: VAULT_ADDR is not localhost; refusing to seed the local operator" >&2; exit 1
+          fi
+          if [[ -n "${HOST:-}" ]] && ! loopback_host "$HOST"; then
+            echo "dev:seed: HOST is not localhost; refusing to seed the local operator" >&2; exit 1
+          fi
+          if [[ -n "${OPENRAILS_CONFIG:-}" ]]; then
+            echo "dev:seed: OPENRAILS_CONFIG is set; refusing to seed the local operator" >&2; exit 1
+          fi
           if [[ -n "${DATABASE_URL:-}" ]] && ! loopback "$DATABASE_URL"; then
             echo "dev:seed: DATABASE_URL is not localhost; refusing to seed the local operator" >&2; exit 1
           fi
-          for _ in $(seq 180); do curl -fsS -o /dev/null http://127.0.0.1:3053/health/ready 2>/dev/null && break; sleep 1; done
+          if [[ -n "${DATABASE_SESSION_URL:-}" ]] && ! loopback "$DATABASE_SESSION_URL"; then
+            echo "dev:seed: DATABASE_SESSION_URL is not localhost; refusing to seed the local operator" >&2; exit 1
+          fi
+          if [[ -n "${PGHOST:-}" ]] && ! loopback_host "$PGHOST"; then
+            echo "dev:seed: PGHOST is not localhost; refusing to seed the local operator" >&2; exit 1
+          fi
+          if [[ -n "${PGHOSTADDR:-}" ]] && ! loopback_host "$PGHOSTADDR"; then
+            echo "dev:seed: PGHOSTADDR is not localhost; refusing to seed the local operator" >&2; exit 1
+          fi
+          if [[ -n "${PGSERVICE:-}" ]]; then
+            echo "dev:seed: PGSERVICE is set; refusing to seed the local operator" >&2; exit 1
+          fi
+          for _ in $(seq 180); do curl -fsS -o /dev/null "$api_url/health/ready" 2>/dev/null && break; sleep 1; done
           # enforce resets a password an earlier checkout chose at random.
           LOGGER_LEVEL="${LOGGER_LEVEL:-warn}" ./tmp/openrails push-auth-bootstrap --file /dev/stdin >/dev/null <<EOF
           users:
@@ -139,7 +180,7 @@ tasks:
           if ! out="$(./tmp/openrails merchants create sandbox --display-name Sandbox 2>&1 >/dev/null)"; then
             echo "dev:seed: the sandbox merchant: $out" >&2; exit 1
           fi
-          "{{.TASK_EXE}}" dev:login
+          "{{.TASK_EXE}}" dev:login PUBLIC_URL="$PUBLIC_URL"
           BASH
         # A failed seed leaves the API and console running.
         ignore_error: true
@@ -153,27 +194,21 @@ tasks:
       - printf '\n========================================\n OpenRails dashboard  %s/admin/\n email     %s\n password  %s\n merchant  sandbox\n The first sign-in enrolls an authenticator app.\n========================================\n(task dev:login prints this again)\n\n' "{{.PUBLIC_URL}}" "{{.DEV_OPERATOR_EMAIL}}" "{{.DEV_OPERATOR_PASSWORD}}"
 
   dev:console:
-    desc: The merchant console's Vite dev server on :3054, proxying the API on :3053 (builds billing-ui and billing-admin first; `task dev:billing-admin` rebuilds admin live)
+    desc: The merchant console's Vite dev server on :3054, proxying the API on :3053 (builds billing-ui first; `task dev:billing-ui` rebuilds billing-ui live)
     dir: web/console
+    env:
+      PUBLIC_URL: '{{.PUBLIC_URL | default "http://localhost:3054"}}'
     cmds:
       - pnpm --dir ../billing-ui install --frozen-lockfile --prefer-offline
       - pnpm --dir ../billing-ui --config.verify-deps-before-run=false run build
-      - pnpm --dir ../billing-admin install --frozen-lockfile --prefer-offline
-      - pnpm --dir ../billing-admin --config.verify-deps-before-run=false run build
       - pnpm install --frozen-lockfile --prefer-offline
       - pnpm --config.verify-deps-before-run=false dev
 
   dev:billing-ui:
-    desc: Rebuild billing-ui on every change
+    desc: Rebuild billing-ui (buyer and ./admin entries) on every change, so the running console picks up edits
     dir: web/billing-ui
     cmds:
-      - pnpm --config.verify-deps-before-run=false exec vite build --watch --no-emptyOutDir
-
-  dev:billing-admin:
-    desc: Rebuild billing-admin on every change, so the running console picks up edits to its admin components
-    dir: web/billing-admin
-    cmds:
-      - pnpm --config.verify-deps-before-run=false exec vite build --watch --no-emptyOutDir
+      - bash -c 'trap "kill \$(jobs -p) 2>/dev/null || true" EXIT; pnpm --config.verify-deps-before-run=false exec vite build --watch --no-emptyOutDir & pnpm --config.verify-deps-before-run=false exec vite build --config vite.admin.config.ts --watch & wait -n'
 
   sqlc:
     desc: Generate SQL bindings and prepare every query against a disposable migrated database
@@ -291,12 +326,10 @@ tasks:
           BASH
 
   check:browser-build:
-    desc: Build billing-ui and billing-admin once, then the console and payment page from them; E2E behaviour runs only in critical/public_sdk_test.go
+    desc: Build billing-ui (buyer + ./admin) once, then the console and payment page from it; E2E behaviour runs only in critical/public_sdk_test.go
     cmds:
       - pnpm --dir web/billing-ui install --frozen-lockfile --ignore-scripts
       - pnpm --dir web/billing-ui critical:build
-      - pnpm --dir web/billing-admin install --frozen-lockfile --ignore-scripts
-      - pnpm --dir web/billing-admin critical:build
       - pnpm --dir web/console install --frozen-lockfile --ignore-scripts
       - pnpm --dir web/console build
       - test -f web/console/dist/index.html
@@ -305,11 +338,10 @@ tasks:
       - test -f web/pay/dist/index.html
 
   check:browser:
-    desc: The browser build, billing-ui and billing-admin static checks and wire contract, the console's lint and unit tests, and the example frontends' typecheck against the built billing-ui
+    desc: The browser build, billing-ui static checks, unit tests and wire contract, the console's lint and unit tests, and the example frontends' typecheck against the built billing-ui
     cmds:
       - task: check:browser-build
       - pnpm --dir web/billing-ui critical:static
-      - pnpm --dir web/billing-admin critical:static
       - pnpm --dir web/billing-ui contract:check
       - git diff --exit-code -- web/console/dist/.gitkeep web/pay/dist/.gitkeep
       - pnpm --dir web/console lint

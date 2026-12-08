@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
@@ -70,20 +72,36 @@ func intFromSetting(v any) (int, bool) {
 	case int:
 		return n, true
 	case int64:
-		return int(n), true
-	case uint64:
-		return int(n), true
-	case float64:
-		if n != float64(int(n)) {
+		i, err := safecast.Convert[int](n)
+		if err != nil {
 			return 0, false
 		}
-		return int(n), true
+		return i, true
+	case uint64:
+		i, err := safecast.Convert[int](n)
+		if err != nil {
+			return 0, false
+		}
+		return i, true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n {
+			return 0, false
+		}
+		i, err := safecast.Convert[int](n)
+		if err != nil {
+			return 0, false
+		}
+		return i, true
 	case json.Number:
 		i, err := n.Int64()
 		if err != nil {
 			return 0, false
 		}
-		return int(i), true
+		v, err := safecast.Convert[int](i)
+		if err != nil {
+			return 0, false
+		}
+		return v, true
 	default:
 		return 0, false
 	}

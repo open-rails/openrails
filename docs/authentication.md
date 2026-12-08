@@ -143,7 +143,7 @@ staff browser                your app (Routes.Auth)                  engine
 
 ### Standalone, in your own site
 
-Staff signed in to your app use the admin screens in your own pages: they render `@openrails/billing-admin`'s `BillingAdmin` and call the server's staff routes cross-origin, which answer any origin without credentials. There is no second sign-in, no redirect and no exchange at the server. Your app, the merchant's trusted issuer, gives the person an RFC 9068 access token (`typ: at+jwt`) for the server:
+Staff signed in to your app use the admin screens in your own pages: they render `@openrails/billing-ui/admin`'s `BillingAdmin` and call the server's staff routes cross-origin, which answer any origin without credentials. There is no second sign-in, no redirect and no exchange at the server. Your app, the merchant's trusted issuer, gives the person an RFC 9068 access token (`typ: at+jwt`) for the server:
 
 - `iss` your issuer, signed with a key it registered; `aud` the server's `public_url`; `sub` the person; `exp`;
 - `scope` including `openrails:merchant`;

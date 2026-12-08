@@ -86,6 +86,19 @@ const (
 	// so recently expired tokens still answer credential_expired before storage
 	// is reclaimed.
 	CustomerSessions = Day
+	// UsageRatingFailures keeps resolved or expired raw-usage rating failures
+	// 90 days past resolved_at.
+	UsageRatingFailures = 90 * Day
+	// UsageBackfillJobs keeps terminal completed or failed usage backfill jobs
+	// 90 days past completed_at.
+	UsageBackfillJobs = 90 * Day
+	// CustomerDiscounts keeps terminal expired or revoked customer discount
+	// attachments 90 days past updated_at.
+	CustomerDiscounts = 90 * Day
+	// ImportRecordPayloads keeps raw JSONB facts and data payloads on settled
+	// non-subscription import records 180 days past updated_at before scrubbing
+	// them while retaining provenance columns.
+	ImportRecordPayloads = 180 * Day
 )
 
 // Days is a period as the whole days the sweep statements take.
@@ -108,19 +121,22 @@ func Days(period time.Duration) int32 {
 // same types.
 var AbandonedCollectionTypes = []string{"stripe_checkout", "solana_pay"}
 
-// OutboxIntentTypes are the provider intents that only carried an instruction
-// to a provider: once finished, nothing reads them back, and they are deleted
-// after ProviderWrites. Every other intent type is the record of money moved
-// or refused, a membership enrolled, a card erased or a checkout origin
-// registered, and is permanent. The cleanup queries name exactly these types
-// and the partial index actions_updated_at_idx covers them
-// (TestOutboxIntentTypesAreOneList); a handler runs each
+// OutboxIntentTypes are the operational actions that did not move or refuse
+// money, enroll a membership, confirm a recurring mandate, erase a saved card,
+// register a checkout origin, or act as a durable migration/suppression guard:
+// once finished, nothing reads them back, and they are deleted after
+// ProviderWrites. Every other intent type is permanent. The cleanup queries
+// name exactly these types and the partial index actions_updated_at_idx covers
+// them (TestOutboxIntentTypesAreOneList); a handler runs each
 // (TestOutboxIntentTypesHaveHandlers in internal/app).
 var OutboxIntentTypes = []string{
-	"provider_cancel",
-	"stripe_resume_subscription",
+	"account_updater",
+	"nmi_card_vault",
 	"nmi_payment_source_update",
 	"nmi_schedule_pause",
-	"nmi_card_vault",
-	"account_updater",
+	"nmi_vault_discard",
+	"price_migration_release",
+	"provider_cancel",
+	"reconcile_apply",
+	"stripe_resume_subscription",
 }

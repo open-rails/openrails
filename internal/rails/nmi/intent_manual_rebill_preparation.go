@@ -92,7 +92,7 @@ func (h *ManualRebillHandler) prepareProvider(ctx context.Context, in gen.Billin
 		}
 		writeCtx, cancel := intents.LedgerWriteContext(ctx)
 		defer cancel()
-		n, err := h.DB.Gen(writeCtx).RetainProviderIntentRebillPreparation(writeCtx, gen.RetainProviderIntentRebillPreparationParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, Payload: in.Payload, ClaimToken: token, Preparation: raw})
+		n, err := h.DB.Gen(writeCtx).RetainActionRebillPreparation(writeCtx, gen.RetainActionRebillPreparationParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, Payload: in.Payload, ClaimToken: token, Preparation: raw})
 		if err != nil {
 			return err
 		}

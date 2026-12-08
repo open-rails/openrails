@@ -208,7 +208,7 @@ type InsertPaymentAttemptParams struct {
 	SubscriptionID           *uuid.UUID
 	PaymentMethodID          *uuid.UUID
 	PaymentID                *uuid.UUID
-	ProviderIntentID         *uuid.UUID
+	ActionID                 *uuid.UUID
 	Step                     string
 	RenewalDueAt             *time.Time
 	CardBin                  *string
@@ -256,7 +256,7 @@ func (q *Queries) InsertPaymentAttempt(ctx context.Context, arg InsertPaymentAtt
 		arg.SubscriptionID,
 		arg.PaymentMethodID,
 		arg.PaymentID,
-		arg.ProviderIntentID,
+		arg.ActionID,
 		arg.Step,
 		arg.RenewalDueAt,
 		arg.CardBin,

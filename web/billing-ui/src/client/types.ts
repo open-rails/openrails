@@ -313,6 +313,8 @@ export const paymentMethodSchema = z.object({
   id: z.string(),
   /** `requires_action` while vendor card entry or bank authentication waits. */
   status: z.string().nullish(),
+  /** Orthogonal provider verification standing: `verified`, `unverified`, or `unconfirmed`. */
+  sync_status: z.enum(["verified", "unverified", "unconfirmed"]).nullish(),
   /** Vendor card capture or the bank's authentication of a card being saved. */
   next_action: z
     .object({
@@ -475,6 +477,80 @@ export const customerAddressListSchema = z.object({
 })
 export type CustomerAddressList = z.infer<typeof customerAddressListSchema>
 
+export const discountKindSchema = z.enum(["percent", "fixed", "free_shipping"])
+export type DiscountKind = z.infer<typeof discountKindSchema>
+
+export const discountDurationSchema = z.enum(["once", "repeating", "forever"])
+export type DiscountDuration = z.infer<typeof discountDurationSchema>
+
+export const discountSnapshotSchema = z.object({
+  discount_id: z.string(),
+  discount_code_id: z.string().nullish(),
+  code: z.string().nullish(),
+  name: z.string(),
+  kind: discountKindSchema,
+  percent_bps: z.number().int().nullish(),
+  amount: amount.nullish(),
+  currency: z.string().nullish(),
+  duration: discountDurationSchema,
+  duration_cycles: z.number().int().nullish(),
+})
+export type DiscountSnapshot = z.infer<typeof discountSnapshotSchema>
+
+export const discountSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: discountKindSchema,
+  percent_bps: z.number().int().nullish(),
+  amount: amount.nullish(),
+  currency: z.string().nullish(),
+  duration: discountDurationSchema,
+  duration_cycles: z.number().int().nullish(),
+  applies_to_product_ids: z.array(z.string()).nullish(),
+  applies_to_price_ids: z.array(z.string()).nullish(),
+  min_subtotal: amount.nullish(),
+  min_subtotal_currency: z.string().nullish(),
+  first_time_only: z.boolean(),
+  max_redemptions: z.number().int().nullish(),
+  max_redemptions_per_customer: z.number().int().nullish(),
+  times_redeemed: z.number().int(),
+  redeem_by: time.nullish(),
+  status: z.enum(["active", "archived"]),
+  created_at: time,
+  updated_at: time,
+  archived_at: time.nullish(),
+})
+export type Discount = z.infer<typeof discountSchema>
+
+export const customerDiscountStatusSchema = z.enum([
+  "active",
+  "redeemed",
+  "expired",
+  "revoked",
+])
+export type CustomerDiscountStatus = z.infer<
+  typeof customerDiscountStatusSchema
+>
+
+export const customerDiscountSchema = z.object({
+  id: z.string(),
+  customer_id: z.string(),
+  discount_id: z.string(),
+  discount_code_id: z.string().nullish(),
+  discount: discountSchema.nullish(),
+  status: customerDiscountStatusSchema,
+  source: z.enum(["staff", "claim_link"]),
+  claimed_via: z.string().nullish(),
+  expires_at: time.nullish(),
+  checkout_session_id: z.string().nullish(),
+  invoice_id: z.string().nullish(),
+  redeemed_at: time.nullish(),
+  revoked_at: time.nullish(),
+  created_at: time,
+  updated_at: time,
+})
+export type CustomerDiscount = z.infer<typeof customerDiscountSchema>
+
 export const invoiceSchema = z.object({
   id: z.string(),
   checkout_session_id: z.string().nullish(),
@@ -492,6 +568,7 @@ export const invoiceSchema = z.object({
   currency: z.string(),
   subtotal: amount.optional(),
   discount_amount: amount.optional(),
+  discount: discountSnapshotSchema.nullish(),
   shipping_address: shippingAddressSchema.nullish(),
   billing_address: shippingAddressSchema.nullish(),
   shipping_option: shippingSnapshotSchema.nullish(),
@@ -604,6 +681,7 @@ export const checkoutSessionSchema = invoiceSchema.pick({
   currency: true,
   subtotal: true,
   discount_amount: true,
+  discount: true,
   shipping_address: true,
   billing_address: true,
   shipping_option: true,
@@ -684,6 +762,11 @@ export type PreviewLine = z.infer<typeof previewLineSchema>
 
 export const checkoutPreviewSchema = z.object({
   currency: z.string(),
+  subtotal: amount.optional(),
+  discount_amount: amount.optional(),
+  discount: discountSnapshotSchema.nullish(),
+  shipping_amount: amount.optional(),
+  tax_amount: amount.optional(),
   total: amount,
   lines: z.array(previewLineSchema),
   payment_options: invoiceSchema.shape.payment_options,

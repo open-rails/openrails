@@ -640,9 +640,6 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		switch {
 		case correction && !params.Mutations.allows(f):
 			rep.WithheldChanges++
-			if stageErr := e.stagePullOverwrite(ctx, f, now); stageErr != nil {
-				return rep, records, planned, appliedChanges, stageErr
-			}
 		case correction && capExceeded:
 			rep.ApplySkipped++
 		case correction && params.Mode == ModeEnforce:

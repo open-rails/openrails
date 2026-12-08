@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +26,9 @@ type FailureLedger struct {
 	state *abusestate.Store
 	clock clockwork.Clock
 	cfg   CardAbuseConfig
+
+	netKeysMu sync.Mutex
+	netKeys   map[uuid.UUID]networkKeyCacheEntry
 }
 
 // MerchantSubject is the merchant-wide subject that detects attack mode.
@@ -84,17 +88,17 @@ func (l *FailureLedger) Record(ctx context.Context, merchantID uuid.UUID, subjec
 	marks := make([]abusestate.Mark, 0, 2*len(subjects))
 	for _, subject := range subjects {
 		if subject == MerchantSubject {
-			marks = append(marks, abusestate.Mark{Set: attackKey(merchantID, "failures"), Member: failure, TTL: l.cfg.GlobalWindow})
+			marks = append(marks, abusestate.Mark{Set: attackKey(merchantID, "failures"), Member: failure, TTL: l.cfg.GlobalWindow, MaxMembers: l.cfg.GlobalAttackAfter})
 			continue
 		}
 		marks = append(marks,
-			abusestate.Mark{Set: subjectKey(merchantID, subject, "burst"), Member: failure, TTL: l.cfg.FailWindow},
-			abusestate.Mark{Set: subjectKey(merchantID, subject, "day"), Member: failure, TTL: l.cfg.DailyWindow})
+			abusestate.Mark{Set: subjectKey(merchantID, subject, "burst"), Member: failure, TTL: l.cfg.FailWindow, MaxMembers: l.cfg.BlockAfter},
+			abusestate.Mark{Set: subjectKey(merchantID, subject, "day"), Member: failure, TTL: l.cfg.DailyWindow, MaxMembers: l.cfg.DailyBlockAfter})
 		switch {
 		case strings.HasPrefix(subject, customerPrefix):
-			marks = append(marks, abusestate.Mark{Set: attackKey(merchantID, "customers"), Member: subject, TTL: l.cfg.GlobalWindow})
+			marks = append(marks, abusestate.Mark{Set: attackKey(merchantID, "customers"), Member: subject, TTL: l.cfg.GlobalWindow, MaxMembers: l.cfg.GlobalAttackSubjects})
 		case strings.HasPrefix(subject, addressPrefix):
-			marks = append(marks, abusestate.Mark{Set: attackKey(merchantID, "addresses"), Member: subject, TTL: l.cfg.GlobalWindow})
+			marks = append(marks, abusestate.Mark{Set: attackKey(merchantID, "addresses"), Member: subject, TTL: l.cfg.GlobalWindow, MaxMembers: l.cfg.GlobalAttackSubjects})
 		}
 	}
 	l.state.Mark(ctx, l.clock.Now(), marks...)

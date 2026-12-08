@@ -135,3 +135,109 @@ func discountCodeIDParam(r *httprequest.Request) (billing.DiscountCodeID, bool) 
 	}
 	return id, true
 }
+
+func customerDiscountIDParam(r *httprequest.Request, name string) (billing.CustomerDiscountID, bool) {
+	id, err := billing.ParseCustomerDiscountID(r.Param(name))
+	if err != nil || id.IsZero() {
+		r.APIError(api.Coded(billing.CodeResourceNotFound, "Customer discount not found.").WithParam(name))
+		return billing.CustomerDiscountID{}, false
+	}
+	return id, true
+}
+
+// CreateCustomerDiscount handles POST /v1/customers/{customer_id}/discounts.
+func CreateCustomerDiscount(r *httprequest.Request) {
+	customer, ok := customerParam(r)
+	if !ok {
+		return
+	}
+	var req billing.CreateCustomerDiscountParams
+	if !r.BindJSON(&req) {
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	out, created, err := svc.AttachCustomerDiscount(r.Request.Context(), customer, req)
+	if err != nil {
+		writeRefusal(r, err, "customer discount operation failed")
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	r.JSON(status, out)
+}
+
+// ListCustomerDiscounts handles GET /v1/customers/{customer_id}/discounts.
+func ListCustomerDiscounts(r *httprequest.Request) {
+	customer, ok := customerParam(r)
+	if !ok {
+		return
+	}
+	var params billing.CustomerDiscountListParams
+	if !bindList(r, &params, &params.PageRequest) {
+		return
+	}
+	answerDiscount(r, http.StatusOK, func(svc *billingservice.Service) (billing.ListPage[billing.CustomerDiscount], error) {
+		return svc.ListCustomerDiscounts(r.Request.Context(), customer, params)
+	})
+}
+
+// RevokeCustomerDiscount handles DELETE /v1/customers/{customer_id}/discounts/{attachment_id}.
+func RevokeCustomerDiscount(r *httprequest.Request) {
+	customer, ok := customerParam(r)
+	if !ok {
+		return
+	}
+	id, ok := customerDiscountIDParam(r, "attachment_id")
+	if !ok {
+		return
+	}
+	answerDiscount(r, http.StatusOK, func(svc *billingservice.Service) (*billing.DeleteResult, error) {
+		return svc.RevokeCustomerDiscount(r.Request.Context(), customer, id)
+	})
+}
+
+// ClaimMyDiscount handles POST /v1/me/discounts/claim.
+func ClaimMyDiscount(r *httprequest.Request) {
+	customer, ok := selfAccountCustomer(r)
+	if !ok {
+		return
+	}
+	var req billing.ClaimDiscountParams
+	if !r.BindJSON(&req) {
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	out, created, err := svc.ClaimCustomerDiscount(r.Request.Context(), customer, req)
+	if err != nil {
+		writeRefusal(r, err, "discount claim failed")
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	r.JSON(status, out)
+}
+
+// ListMyDiscounts handles GET /v1/me/discounts.
+func ListMyDiscounts(r *httprequest.Request) {
+	customer, ok := selfAccountCustomer(r)
+	if !ok {
+		return
+	}
+	var params billing.CustomerDiscountListParams
+	if !bindList(r, &params, &params.PageRequest) {
+		return
+	}
+	answerDiscount(r, http.StatusOK, func(svc *billingservice.Service) (billing.ListPage[billing.CustomerDiscount], error) {
+		return svc.ListCustomerDiscounts(r.Request.Context(), customer, params)
+	})
+}

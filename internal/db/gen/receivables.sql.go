@@ -89,7 +89,7 @@ SELECT
     COALESCE(r.credit_limit, 0)::bigint AS credit_limit,
     COALESCE(r.amount_due, 0)::bigint AS amount_due
 FROM billing.customers c
-LEFT JOIN billing.wallets w ON w.merchant_id = c.merchant_id AND w.customer_id = c.id AND w.currency = $1::text
+LEFT JOIN billing.credit_balances w ON w.merchant_id = c.merchant_id AND w.customer_id = c.id AND w.currency = $1::text
 LEFT JOIN billing.usage_accounts u ON u.merchant_id = c.merchant_id AND u.customer_id = c.id AND u.currency = $1::text
 LEFT JOIN billing.receivables r ON r.merchant_id = c.merchant_id AND r.customer_id = c.id AND r.currency = $1::text
 WHERE c.merchant_id = $2::uuid AND c.id = $3::uuid
@@ -145,7 +145,7 @@ type GetReceivableParams struct {
 
 // billing.receivables: per (merchant, customer, registry currency) what is
 // owed (amount_due), the terms it is billed on and the
-// arrears schedule; billing.wallets: what a unit holds; billing.usage_accounts:
+// arrears schedule; billing.credit_balances: what a unit holds; billing.usage_accounts:
 // whether usage awaits posting. Admission reads them in one row. Any writer opens a receivable; a NULL billing_mode is one no
 // settings write has chosen a mode for, read as prepaid.
 func (q *Queries) GetReceivable(ctx context.Context, arg GetReceivableParams) (BillingReceivable, error) {
@@ -202,7 +202,7 @@ func (q *Queries) GetReceivableDueAlert(ctx context.Context, arg GetReceivableDu
 
 const listAccruingRunningCharges = `-- name: ListAccruingRunningCharges :many
 SELECT customer_id, rate_per_hour, started_at, stopped_at, posted_amount
-FROM billing.running_charges
+FROM billing.usage_sessions
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
   AND currency = $3::text AND stopped_at IS DISTINCT FROM posted_through_at
 ORDER BY customer_id, id
@@ -251,7 +251,7 @@ func (q *Queries) ListAccruingRunningCharges(ctx context.Context, arg ListAccrui
 }
 
 const listCustomerMoneyCurrencies = `-- name: ListCustomerMoneyCurrencies :many
-SELECT currency FROM billing.wallets
+SELECT currency FROM billing.credit_balances
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
 UNION
 SELECT currency FROM billing.receivables
@@ -336,7 +336,7 @@ func (q *Queries) ListCustomerSettingsReceivables(ctx context.Context, arg ListC
 const listCustomersBalanceCurrencies = `-- name: ListCustomersBalanceCurrencies :many
 SELECT DISTINCT customer_id::uuid AS customer_id, currency::text AS currency
 FROM (
-    SELECT customer_id, currency FROM billing.wallets
+    SELECT customer_id, currency FROM billing.credit_balances
     WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
       AND opened_at IS NOT NULL
     UNION ALL
@@ -592,7 +592,7 @@ SELECT
     COALESCE(r.credit_limit, 0)::bigint AS credit_limit,
     COALESCE(r.amount_due, 0)::bigint AS amount_due
 FROM unnest($1::uuid[]) AS c(id)
-LEFT JOIN billing.wallets w
+LEFT JOIN billing.credit_balances w
   ON w.merchant_id = $2::uuid AND w.customer_id = c.id AND w.currency = $3::text
 LEFT JOIN billing.usage_accounts u
   ON u.merchant_id = $2::uuid AND u.customer_id = c.id AND u.currency = $3::text

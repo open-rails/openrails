@@ -27,7 +27,7 @@ SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_
     (EXISTS (SELECT 1 FROM billing.usage_accounts WHERE usage_accounts.merchant_id = sqlc.arg(merchant_id)::uuid AND usage_accounts.post_due_at IS NOT NULL)
      OR EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = sqlc.arg(merchant_id)::uuid AND invoices.origin = 'usage' AND invoices.reopens_payment_id IS NULL)
      OR EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = sqlc.arg(merchant_id)::uuid AND invoices.origin = 'usage' AND invoices.reopens_payment_id IS NOT NULL))::boolean AS has_usage,
-    EXISTS (SELECT 1 FROM billing.wallet_grants WHERE wallet_grants.merchant_id = sqlc.arg(merchant_id)::uuid AND funding_source IN ('purchase', 'recurring'))::boolean AS has_credits,
+    EXISTS (SELECT 1 FROM billing.credit_grants WHERE credit_grants.merchant_id = sqlc.arg(merchant_id)::uuid AND funding_source IN ('purchase', 'recurring'))::boolean AS has_credits,
     EXISTS (SELECT 1 FROM billing.checkout_sessions WHERE checkout_sessions.merchant_id = sqlc.arg(merchant_id)::uuid AND status <> 'draft')::boolean AS has_checkouts,
     ((SELECT count(DISTINCT (p.product_id, r.key)) FROM billing.prices p
         CROSS JOIN LATERAL (SELECT o.key FROM billing.prices o

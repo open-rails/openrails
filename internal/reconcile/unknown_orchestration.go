@@ -107,7 +107,7 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			if t.NextBillingAt != nil {
 				next = *t.NextBillingAt
 			}
-			receipt := observed.ScheduleReceipt{TransactionID: t.TransactionID, Amount: amount, Currency: currency, OccurredAt: t.OccurredAt, NextBillingAt: next, Approved: t.Success}
+			receipt := observed.ScheduleReceipt{TransactionID: t.TransactionID, Amount: amount, Currency: currency, OccurredAt: t.OccurredAt, NextBillingAt: next, Approved: t.Success, HistoryOnly: t.HistoryOnly}
 			history, err := observed.HistoricalBill(ctx, d, current, receipt)
 			if err != nil {
 				return err

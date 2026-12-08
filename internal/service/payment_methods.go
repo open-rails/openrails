@@ -196,6 +196,7 @@ func paymentMethodView(pm *models.PaymentMethod, latest *models.PaymentMethodCha
 		CustomerID:          billing.CustomerID(pm.CustomerID),
 		Rail:                billing.Rail(pm.Rail),
 		Status:              billing.PaymentMethodStatus(pm.Status),
+		SyncStatus:          models.NormalizeSyncStatus(string(pm.SyncStatus)),
 		Card:                pm.Card.Details(),
 		BillingDetails:      pm.BillingDetails,
 		Health:              paymentMethodHealth(pm.Card, latest, now),

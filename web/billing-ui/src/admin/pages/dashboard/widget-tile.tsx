@@ -1,0 +1,825 @@
+import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminServices } from "#orba/context"
+// One dashboard tile: runs its saved query (POST /v1/metrics/query) under
+// the page's view, renders the viz, and offers edit / delete. A kpi
+// also runs its sparkline; a heading is a section title. Count widgets
+// deep-link to the matching admin list.
+import * as React from "react"
+import { HugeiconsIcon } from "@hugeicons/react"
+import {
+  ArrowUpRight01Icon,
+  Delete02Icon,
+  DragDropVerticalIcon,
+  InformationCircleIcon,
+  MoreVerticalIcon,
+  PencilIcon,
+} from "@hugeicons/core-free-icons"
+import { Link } from "#orba/router"
+import { useQuery } from "@tanstack/react-query"
+import { Button } from "#orba/components/ui/button"
+import { Card, CardContent } from "#orba/components/ui/card"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "#orba/components/ui/dropdown-menu"
+import { Skeleton } from "#orba/components/ui/skeleton"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "#orba/components/ui/popover"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "#orba/components/ui/dialog"
+import { ApiError } from "#orba/lib/api/client"
+import { errorText } from "#orba/lib/error-text"
+import {
+  type MetricsPage,
+  type MetricsResult,
+  type QueryMetricsParams,
+  type Widget,
+} from "#orba/lib/api/metrics"
+
+import { cn } from "#orba/lib/utils"
+
+import {
+  GROUP_DIM,
+  churnSplitQuery,
+  deepLinkFor,
+  filteredCurrency,
+  formatMeasure,
+  otherChurn,
+  pspNarrowable,
+} from "./lib"
+import {
+  awaitsProducts,
+  productName,
+  productNarrowed,
+  productsInView,
+  type ShownProduct,
+} from "./products"
+import { ProgramsView } from "./programs"
+import {
+  chartQuery,
+  oneSeries,
+  collectedQuery,
+  inCurrency,
+  rangeLabel,
+  rangeWords,
+  resolvedDates,
+  sparkQuery,
+  widgetQuery,
+  type DashboardView,
+  type RangeWords,
+} from "./range"
+import { productNotes, tileInfo, type TileInfo } from "./info"
+import type { Registry } from "./registry"
+import { WidgetVizView } from "./widget-viz"
+
+interface TileProps {
+  widget: Widget
+  view: DashboardView
+  registry: Registry
+  // psp is the toolbar PSP filter (?psp=<id>), applied to narrowable widgets.
+  psp?: string
+  // empty: the merchant has no activity yet; tiles read "—" and run nothing.
+  empty?: boolean
+  // page is what the dashboard's reads are batched under: the server applies
+  // its currency and narrows to its products, so a widget reads once,
+  // before the page settles them.
+  page?: MetricsPage
+  // editable shows the drag handle and the edit and remove menu.
+  editable?: boolean
+  onEdit: () => void
+  onDelete: () => void
+}
+
+export function WidgetTile(props: TileProps) {
+  if (props.widget.viz === "heading") return <HeadingTile {...props} />
+  if (props.widget.viz === "programs") return <ProgramsTile {...props} />
+  return <QueryTile {...props} />
+}
+
+// ProgramsTile is the dispute program standings for the month the page's
+// range ends in.
+function ProgramsTile({
+  widget,
+  view,
+  empty = false,
+  editable = true,
+  onEdit,
+  onDelete,
+}: TileProps) {
+  const { text: adminText } = useAdminUI()
+  const dates = "from" in view.range ? view.range : view.dates
+  return (
+    <Card
+      className="group/tile @container/tile relative h-full gap-2"
+      data-widget={widget.id}
+    >
+      <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 items-start gap-1">
+            <span
+              className="line-clamp-2 text-sm font-medium"
+              title={widget.title}
+            >
+              {widget.title}
+            </span>
+            {empty ? null : (
+              <Popover>
+                <PopoverTrigger
+                  openOnHover
+                  delay={150}
+                  aria-label={`${adminText("About")} ${widget.title}`}
+                  className="-m-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  data-tile-info
+                >
+                  <HugeiconsIcon
+                    icon={InformationCircleIcon}
+                    className="size-3.5"
+                  />
+                </PopoverTrigger>
+                <PopoverContent data-tile-info-content>
+                  <p>
+                    <AdminMessage
+                      id={
+                        "Each card PSP's ratio in each monitoring program for the month the range ends in, projected over the month against the program's levels."
+                      }
+                    />
+                  </p>
+                </PopoverContent>
+              </Popover>
+            )}
+          </div>
+          <Toolbar editable={editable} onEdit={onEdit} onDelete={onDelete} />
+        </div>
+        <div className="min-h-0 flex-1">
+          {empty ? (
+            <div className="text-2xl font-semibold tabular-nums">—</div>
+          ) : dates ? (
+            <ProgramsView at={`${dates.to}T00:00:00Z`} />
+          ) : (
+            <Skeleton className="h-6 w-2/3" />
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+// CHURN_WORDS name the churn types a churn tile's row counts: a short label
+// and its definition.
+const CHURN_WORDS: Record<string, [string, string]> = {
+  unknown: ["Unknown cause", "Customers lost with no recorded reason."],
+  chargeback: ["Chargebacks", "Customers lost to a chargeback."],
+}
+
+const formatAsOfDate = (iso: string, timeZone?: string) =>
+  new Date(iso).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    ...(timeZone ? { timeZone } : {}),
+  })
+
+const queryErrorText = (err: unknown) =>
+  err instanceof ApiError && err.isPermissionDenied
+    ? "Your role can't see metrics."
+    : errorText(err).text
+
+// isTile: a widget drawn as one figure (a kpi, forecast, or stat).
+export const isTile = (widget: Widget) =>
+  widget.viz === "kpi" || widget.viz === "forecast" || widget.viz === "stat"
+
+function HeadingTile({ widget, editable = true, onEdit, onDelete }: TileProps) {
+  return (
+    <div
+      className="group/tile relative flex h-full items-end justify-between gap-2 border-b pb-1"
+      data-widget={widget.id}
+    >
+      <h2 className="truncate text-base font-semibold tracking-tight">
+        {widget.title}
+      </h2>
+      {editable ? (
+        <Toolbar editable onEdit={onEdit} onDelete={onDelete} />
+      ) : null}
+    </div>
+  )
+}
+
+function QueryTile({
+  widget,
+  view,
+  registry,
+  psp: toolbarPSP,
+  empty = false,
+  page,
+  editable = true,
+  onEdit,
+  onDelete,
+}: TileProps) {
+  const { adminQueries } = useAdminServices()
+  const { text: adminText } = useAdminUI()
+
+  // Apply the toolbar PSP filter to widgets whose measures accept psp and
+  // neither filter nor group by it.
+  const psp = toolbarPSP ?? view.psp
+  const narrowable = pspNarrowable(widget.query, registry.dims)
+  const narrowed = (q: QueryMetricsParams) =>
+    narrowable && psp && pspNarrowable(q, registry.dims)
+      ? { ...q, filters: { ...q.filters, psp: [psp] } }
+      : q
+  // What it reads: on a page, the page applies the currency and products;
+  // and what it shows: in the page's currency, once settled, its products
+  // as its result is split.
+  const onPage = !!page
+  const read = narrowed(widgetQuery(widget, view, registry, onPage))
+  const query = onPage ? inCurrency(read, view.currency, registry) : read
+  const products = useShownProducts(query, view)
+  // Its query is final once the schema says what it takes; off a page, once
+  // it knows what a picked tier group holds.
+  const ready =
+    registry.loaded &&
+    (onPage || !awaitsProducts(widget.query.measures, view, registry))
+  // A measure read from a rollup kept per UTC date says so on its title.
+  const utcDays = widget.query.measures.some(
+    (m) => registry.measure(m)?.utc_days
+  )
+  const title = utcDays
+    ? `${widget.title} (${adminText("Days are UTC dates.")})`
+    : widget.title
+  const {
+    data,
+    isPending: loading,
+    error,
+  } = useQuery({
+    ...adminQueries.widgetMetrics(read, page),
+    enabled: !empty && ready,
+  })
+  // A rate or a median draws each week's; a level and a flow each day's.
+  const rate = widget.query.measures.some(
+    (m) =>
+      registry.measure(m)?.unit === "ratio" ||
+      registry.measure(m)?.class === "median"
+  )
+  // A tile with a chart of its own draws it opened large, and in its
+  // sparkline when it is one line; any other draws its figure by day.
+  const chart = widget.viz === "kpi" ? widget.chart : null
+  const charted = (q: QueryMetricsParams, paged: boolean) =>
+    productNarrowed(
+      chartQuery(
+        chart!,
+        q,
+        registry.dims(chart!.measures),
+        chart!.measures.some((m) => registry.measure(m)?.unit === "ratio")
+      ),
+      view,
+      registry,
+      paged
+    )
+  const drawn = (q: QueryMetricsParams, paged: boolean) =>
+    chart && oneSeries(chart) ? charted(q, paged) : sparkQuery(q, rate)
+  const spark = useQuery({
+    ...adminQueries.widgetMetrics(drawn(read, onPage), page),
+    enabled: !empty && ready && widget.viz === "kpi",
+  })
+  const [expanded, setExpanded] = React.useState(false)
+  const apart = !!chart && !oneSeries(chart)
+  const bigQ = apart ? charted(query, onPage) : drawn(query, onPage)
+  const big = useQuery({
+    ...adminQueries.widgetMetrics(
+      apart ? charted(read, onPage) : drawn(read, onPage),
+      page
+    ),
+    enabled: !empty && ready && apart && expanded,
+  })
+  const words = rangeWords(view.range, view.compare)
+  // A forecast compares with what renewals brought over the page's range.
+  const forecast = widget.viz === "forecast" && !widget.fixed_range
+  const collected = useQuery({
+    ...adminQueries.widgetMetrics(
+      narrowed(
+        productNarrowed(
+          collectedQuery(view, filteredCurrency(read)),
+          view,
+          registry,
+          onPage
+        )
+      ),
+      page
+    ),
+    enabled: !empty && ready && forecast,
+  })
+  // A churn tile counts the churn of the types it and its twin leave out.
+  const split = churnSplitQuery(widget.viz, read)
+  const others = useQuery({
+    ...adminQueries.widgetMetrics(split ?? read, page),
+    enabled: !empty && ready && split !== null,
+  })
+  const churn = otherChurn(split ? others.data : undefined).map((c) => {
+    const [label, tip] = CHURN_WORDS[c.type] ?? [
+      c.type.replaceAll("_", " "),
+      "",
+    ]
+    return {
+      key: c.product === undefined ? c.type : `${c.product}:${c.type}`,
+      label:
+        c.product === undefined
+          ? adminText(label)
+          : `${productName(products, c.product)}: ${adminText(label)}`,
+      value: formatMeasure(c.rate, "ratio"),
+      tip: tip ? adminText(tip) : undefined,
+    }
+  })
+  const link = deepLinkFor(widget.query, widget.viz)
+
+  return (
+    <Card
+      className="group/tile @container/tile relative h-full gap-2"
+      data-widget={widget.id}
+    >
+      <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 items-start gap-1">
+            <span
+              className={cn(
+                "line-clamp-2",
+                isTile(widget) || widget.viz === "breakdown"
+                  ? "text-xs font-medium tracking-wider text-muted-foreground uppercase"
+                  : "text-sm font-medium"
+              )}
+              title={title}
+            >
+              {widget.title}
+            </span>
+            {empty ? null : (
+              <InfoButton
+                widget={widget}
+                data={data}
+                view={view}
+                products={products}
+                collected={forecast ? collected.data : undefined}
+                registry={registry}
+                currency={filteredCurrency(query)}
+                extra={churn}
+                asOf={data ? staleAsOf(data) : null}
+              />
+            )}
+          </div>
+          <Toolbar
+            editable={editable}
+            link={link}
+            onEdit={onEdit}
+            onDelete={onDelete}
+          />
+        </div>
+        <div className="min-h-0 flex-1">
+          {empty ? (
+            <div className="text-2xl font-semibold tabular-nums">—</div>
+          ) : (
+            <TileBody
+              loading={loading && !data}
+              error={error}
+              widget={widget}
+              data={data ?? null}
+              spark={spark.data}
+              collected={forecast ? collected.data : undefined}
+              words={words}
+              registry={registry}
+              query={query}
+              products={products}
+              onExpand={
+                widget.viz === "kpi" && data
+                  ? () => setExpanded(true)
+                  : undefined
+              }
+            />
+          )}
+        </div>
+      </CardContent>
+      {expanded && data ? (
+        <ExpandedTile
+          widget={widget}
+          data={data}
+          spark={apart ? big.data : spark.data}
+          sparkError={apart ? big.error : spark.error}
+          sparkQuery={bigQ}
+          query={query}
+          words={words}
+          products={products}
+          registry={registry}
+          onClose={() => setExpanded(false)}
+        />
+      ) : null}
+    </Card>
+  )
+}
+
+// ExpandedTile is a tile opened large: its figure and change, then its
+// measure each day (each week for a rate) over the range with axes, and a
+// tooltip giving each point's date and value. A flow draws bars, a level
+// or a rate a line.
+function ExpandedTile({
+  widget,
+  data,
+  spark,
+  sparkError,
+  sparkQuery: sq,
+  query,
+  words,
+  products,
+  registry,
+  onClose,
+}: {
+  widget: Widget
+  data: MetricsResult
+  spark?: MetricsResult
+  sparkError?: unknown
+  sparkQuery: QueryMetricsParams
+  query: QueryMetricsParams
+  words: RangeWords
+  products: ShownProduct[]
+  registry: Registry
+  onClose: () => void
+}) {
+  const { text: adminText } = useAdminUI()
+  // Counts by day are bars (a chart of its own, or a flow's figure); a
+  // level's or a rate's are lines.
+  const counted = (name?: string) => {
+    const c = registry.measure(name ?? "")?.class
+    return c === "additive" || c === "distinct"
+  }
+  const flow = widget.chart
+    ? widget.chart.measures.every(
+        (m) => counted(m) && registry.measure(m)?.unit !== "money"
+      )
+    : counted(widget.query.measures[0])
+  const dates = resolvedDates(data)
+  const per = widget.chart
+    ? widget.chart.label
+    : sq.grain === "day"
+      ? "each day"
+      : `each ${sq.grain}`
+  return (
+    <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
+      <DialogContent className="sm:max-w-3xl" data-expanded-widget={widget.id}>
+        <DialogHeader>
+          <DialogTitle>{widget.title}</DialogTitle>
+          <DialogDescription data-expanded-label>
+            {dates ? `${rangeLabel(dates)}: ` : ""}
+            {adminText(per)}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="max-h-40 min-h-20 overflow-y-auto">
+          <WidgetVizView
+            viz="kpi"
+            result={data}
+            query={query}
+            words={words}
+            products={products}
+            registry={registry}
+          />
+        </div>
+        <div className="h-72" data-expanded-chart>
+          {spark ? (
+            <WidgetVizView
+              viz={flow ? "bar" : "line"}
+              result={spark}
+              query={sq}
+              label={
+                widget.chart && oneSeries(widget.chart)
+                  ? adminText(widget.chart.label)
+                  : undefined
+              }
+              products={products}
+              registry={registry}
+            />
+          ) : sparkError ? (
+            <div
+              className="flex h-full items-center justify-center text-center text-xs text-destructive"
+              role="alert"
+            >
+              {queryErrorText(sparkError)}
+            </div>
+          ) : (
+            <Skeleton className="h-full w-full" />
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// InfoButton says what a tile's number is, its window, what it assumes and
+// why a value it cannot know reads "—": on hover, focus or a tap.
+function InfoButton({
+  widget,
+  data,
+  view,
+  products,
+  collected,
+  registry,
+  currency,
+  extra = [],
+  asOf,
+}: {
+  widget: Widget
+  data?: MetricsResult
+  view: DashboardView
+  products: ShownProduct[]
+  collected?: MetricsResult
+  registry: Registry
+  currency?: string
+  // extra are figures the tile reads beside its query (a churn tile's other
+  // causes).
+  extra?: TileInfo["figures"]
+  asOf: string | null
+}) {
+  const { text: adminText } = useAdminUI()
+  const info = tileInfo(widget, data, registry, adminText, {
+    currency,
+    collected,
+    products,
+  })
+  const notes = [
+    ...info.notes,
+    ...productNotes(widget.query, data, view, products, registry, adminText),
+  ]
+  const figures = [...info.figures, ...extra]
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={150}
+        aria-label={`${adminText("About")} ${widget.title}`}
+        className="-m-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        data-tile-info
+      >
+        <HugeiconsIcon icon={InformationCircleIcon} className="size-3.5" />
+      </PopoverTrigger>
+      <PopoverContent data-tile-info-content>
+        <p>{info.what}</p>
+        {info.window ? (
+          <p className="mt-1.5 text-muted-foreground">{info.window}</p>
+        ) : null}
+        {figures.length > 0 ? (
+          <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 tabular-nums">
+            {figures.map((f) => (
+              <div key={f.key} className="contents" data-figure={f.key}>
+                <dt className="text-muted-foreground">
+                  {f.label}
+                  {f.tip ? (
+                    <span className="block text-[0.6875rem] opacity-80">
+                      {f.tip}
+                    </span>
+                  ) : null}
+                </dt>
+                <dd className="text-right font-medium">{f.value}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+        {asOf ? (
+          <p className="mt-1.5 text-muted-foreground">
+            <AdminMessage id={"Its provider's record runs to "} />
+            {formatAsOfDate(asOf, data?.timezone)}
+            <AdminMessage
+              id={
+                data?.columns.some((c) => c.kind === "time")
+                  ? ": values after that are shaded and unverified."
+                  : data && isProjectedMemberFigure(data)
+                    ? ": this count is projected forward from then after known scheduled ends."
+                    : ": this is the figure as of then."
+              }
+            />
+          </p>
+        ) : null}
+        {notes.map((note) => (
+          <p key={note} className="mt-1.5">
+            {note}
+          </p>
+        ))}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function Toolbar({
+  editable,
+  link,
+  onEdit,
+  onDelete,
+}: {
+  editable: boolean
+  link?: string | null
+  onEdit: () => void
+  onDelete: () => void
+}) {
+  const { text: adminText } = useAdminUI()
+  if (!editable && !link) return null
+  return (
+    <div className="-my-1 -mr-1 flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/tile:opacity-100 focus-within:opacity-100 has-aria-expanded:opacity-100">
+      {editable && (
+        <HugeiconsIcon
+          icon={DragDropVerticalIcon}
+          aria-hidden
+          className="widget-drag-handle size-6 shrink-0 cursor-grab p-1.5 text-muted-foreground active:cursor-grabbing"
+        />
+      )}
+      {link ? (
+        <Link
+          to={link}
+          className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+          title={adminText("Open matching list")}
+          aria-label={adminText("Open matching list")}
+        >
+          <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3.5" />
+        </Link>
+      ) : null}
+      {editable && (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6"
+                aria-label={adminText("Widget menu")}
+              >
+                <HugeiconsIcon icon={MoreVerticalIcon} className="size-3.5" />
+              </Button>
+            }
+          />
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={onEdit}>
+              <HugeiconsIcon icon={PencilIcon} className="size-3.5" />
+              <AdminMessage id={"Edit widget"} />
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={onDelete} variant="destructive">
+              <HugeiconsIcon icon={Delete02Icon} className="size-3.5" />{" "}
+              <AdminMessage id={"Remove"} />
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </div>
+  )
+}
+
+function TileBody({
+  loading,
+  error,
+  widget,
+  data,
+  spark,
+  collected,
+  words,
+  registry,
+  query,
+  products,
+  onExpand,
+}: {
+  loading: boolean
+  error: unknown
+  widget: Widget
+  data: MetricsResult | null
+  spark?: MetricsResult
+  collected?: MetricsResult
+  words: RangeWords
+  registry: Registry
+  query: QueryMetricsParams
+  products: ShownProduct[]
+  // onExpand opens the tile large; a tile without it draws in place.
+  onExpand?: () => void
+}) {
+  const { text: adminText } = useAdminUI()
+  if (loading) {
+    return (
+      <div className="flex h-full flex-col justify-center gap-2">
+        <Skeleton className="h-6 w-2/3" />
+        <Skeleton className="h-3 w-1/3" />
+      </div>
+    )
+  }
+  if (error) {
+    return (
+      <div
+        className="flex h-full items-center justify-center text-center text-xs text-destructive"
+        role="alert"
+      >
+        {queryErrorText(error)}
+      </div>
+    )
+  }
+  if (!data) return null
+  const asOf = staleAsOf(data)
+  const drawn = (
+    <WidgetVizView
+      viz={widget.viz}
+      result={data}
+      query={query}
+      spark={spark}
+      collected={collected}
+      words={words}
+      products={products}
+      registry={registry}
+    />
+  )
+  // A kpi opens large on a click, Enter or Space.
+  const view = onExpand ? (
+    <button
+      type="button"
+      onClick={onExpand}
+      className="block h-full w-full cursor-zoom-in rounded-md text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      aria-label={`${adminText("Open")} ${widget.title} ${adminText("by day")}`}
+      data-expand
+    >
+      {drawn}
+    </button>
+  ) : (
+    drawn
+  )
+  if (!asOf) return view
+  const isSeries = data.columns.some((c) => c.kind === "time")
+  const projectedFigure = !isSeries && isProjectedMemberFigure(data)
+  // A figure or series past its PSPs' known-through marks the staleness date;
+  // projected member KPIs say "Projected from <date>" rather than implying a
+  // rewound snapshot, and series charts pair it with the shaded band swatch.
+  return (
+    <div className="flex h-full flex-col gap-1">
+      <div className="min-h-0 flex-1">{view}</div>
+      <span
+        className="flex items-center gap-1.5 text-xs text-muted-foreground"
+        data-as-of={asOf}
+      >
+        {isSeries ? (
+          <span
+            aria-hidden
+            className="inline-block size-2.5 shrink-0 rounded-[2px] border border-dashed border-muted-foreground/50 bg-muted-foreground/15"
+          />
+        ) : null}
+        <span>
+          <AdminMessage
+            id={projectedFigure ? "Projected from " : "Stale as of "}
+          />
+          {formatAsOfDate(asOf, data.timezone)}
+        </span>
+      </span>
+    </div>
+  )
+}
+
+const PROJECTED_KPI_MEASURES = new Set(["members", "net_new_members"])
+
+// isProjectedMemberFigure reports a non-time-series member tile whose headline
+// projects forward across the stale window rather than rewinding to known_through.
+export function isProjectedMemberFigure(data: MetricsResult): boolean {
+  if (data.columns.some((c) => c.kind === "time")) return false
+  const measures = data.columns.filter((c) => c.kind === "measure")
+  return (
+    measures.length > 0 &&
+    measures.every((c) => PROJECTED_KPI_MEASURES.has(c.name))
+  )
+}
+
+// staleAsOf is when a figure or series was last confirmed once 24 hours or
+// more behind now (clamping range.to to now when known_through <= now so
+// future range endpoints never inflate lag on transient <24h blips).
+export function staleAsOf(data: MetricsResult): string | null {
+  if (!data.known_through) return null
+  const kt = Date.parse(data.known_through)
+  if (!Number.isFinite(kt)) return null
+  const now = Date.now()
+  const rangeEnd = Date.parse(data.range.to)
+  const ref =
+    kt <= now
+      ? Number.isFinite(rangeEnd)
+        ? Math.min(rangeEnd, now)
+        : now
+      : Number.isFinite(rangeEnd)
+        ? rangeEnd
+        : now
+  return Math.max(now - kt, ref - kt) >= 86_400_000 ? data.known_through : null
+}
+
+// useShownProducts are the products a tile covers, the same array while
+// its products and the page's hold, so its charts are not drawn again.
+function useShownProducts(
+  query: QueryMetricsParams,
+  view: DashboardView
+): ShownProduct[] {
+  const own = query.filters?.[GROUP_DIM]?.join(",") ?? ""
+  const { products, offered } = view
+  return React.useMemo(
+    () =>
+      productsInView(own ? own.split(",") : undefined, { products, offered }),
+    [own, products, offered]
+  )
+}

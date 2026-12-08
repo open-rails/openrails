@@ -62,7 +62,13 @@ func (s *Service) RecordConfigWrite(ctx context.Context, id billing.MerchantID, 
 			}
 		}
 		written := map[string]merchantdocs.Document{name: merchantdocs.DocumentOf(name, next, revision)}
-		return s.recordDocuments(ctx, tx, id, recorded, prior, written, []string{name}, history.ProvenanceAt(ctx, s.now()))
+		if err := s.recordDocuments(ctx, tx, id, recorded, prior, written, []string{name}, history.ProvenanceAt(ctx, s.now())); err != nil {
+			return err
+		}
+		if nextPSP, ok := next.(merchantdocs.PSP); ok && !isManagedWebhookPublication(ctx) {
+			return unbindRotatedWebhookEndpoint(ctx, q, id, before, nextPSP)
+		}
+		return nil
 	})
 	if putErr != nil {
 		return putErr
@@ -332,6 +338,9 @@ func configObject(id billing.MerchantID, name string) (billing.LogObjectType, st
 	if tpKey, ok := merchantdocs.ParseTaxProviderDoc(name); ok {
 		return billing.LogObjectTaxProvider, tpKey
 	}
+	if spKey, ok := merchantdocs.ParseShippingProviderDoc(name); ok {
+		return billing.LogObjectShippingProvider, spKey
+	}
 	psp, custodian := merchantdocs.ParseDoc(name)
 	if psp != "" {
 		return billing.LogObjectPSP, psp
@@ -352,6 +361,8 @@ func configDocumentName(objectType billing.LogObjectType, objectID string) (stri
 		return merchantdocs.CustodianDoc(objectID), nil
 	case billing.LogObjectTaxProvider:
 		return merchantdocs.TaxProviderDoc(objectID), nil
+	case billing.LogObjectShippingProvider:
+		return merchantdocs.ShippingProviderDoc(objectID), nil
 	}
 	return "", fmt.Errorf("merchants: %s is not a configuration document", objectType)
 }

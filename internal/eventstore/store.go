@@ -463,15 +463,6 @@ func (s *Store) migrate(ctx context.Context, logger *slog.Logger, chain fs.FS) e
 			if err := s.exec(ctx, stmt); err != nil {
 				return fmt.Errorf("eventstore: migration %s: %w", m.Name, err)
 			}
-			// Raise usage_events_by_id's TTL to EventsKeptDays right after
-			// CREATE TABLE and before the MV/backfill so ClickHouse cannot drop
-			// freshly backfilled parts older than 7 days before keepEvents runs.
-			if s.eventsKept > DefaultEventsKeptDays &&
-				strings.HasPrefix(stmt, "CREATE TABLE IF NOT EXISTS "+databaseToken+".usage_events_by_id") {
-				if err := s.conn.Exec(ctx, s.resolve(fmt.Sprintf("ALTER TABLE {database}.usage_events_by_id MODIFY TTL toDateTime(ingested_at) + INTERVAL %d DAY", s.eventsKept))); err != nil {
-					return fmt.Errorf("eventstore: migration %s: keep usage_events_by_id %d days: %w", m.Name, s.eventsKept, err)
-				}
-			}
 		}
 		if err := s.conn.Exec(ctx, s.resolve(`INSERT INTO {database}.schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)`),
 			m.Version, m.Name, m.Checksum, time.Now().UTC()); err != nil {

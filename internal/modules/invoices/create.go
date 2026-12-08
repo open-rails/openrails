@@ -237,6 +237,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 				}
 				return s.event(ctx, q, &created, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{})
 			}
+			if in.Attach != nil && unit {
+				return apperr.Invalidf("an invoice in a merchant's unit is paid from the customer's balance as it is created: it has no pay URL").WithParam("pay_url")
+			}
 			number, err := q.NextInvoiceNumber(ctx, mid.UUID())
 			if err != nil {
 				return err
@@ -267,9 +270,6 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 				}
 			}
 			if in.Attach != nil {
-				if unit {
-					return apperr.Invalidf("an invoice in a merchant's unit is paid from the customer's balance as it is created: it has no pay URL").WithParam("pay_url")
-				}
 				if err := in.Attach(ctx, q, id); err != nil {
 					return err
 				}

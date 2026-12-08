@@ -257,7 +257,7 @@ func (tx *fakeMigrationTx) Query(_ context.Context, sql string, args ...any) (pg
 
 func (tx *fakeMigrationTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	switch {
-	case strings.Contains(sql, "RecordProviderIntentProgressIfAbsent"):
+	case strings.Contains(sql, "RecordActionProgressIfAbsent"):
 		if tx.state.progressWrites == nil {
 			tx.state.progressWrites = map[string]string{}
 		}
@@ -328,7 +328,7 @@ func (tx *fakeMigrationTx) QueryRow(_ context.Context, sql string, args ...any) 
 		return &fakeRow{values: priceScanValues(tx.state.toPrice)}
 	case strings.Contains(sql, "CountAppliedMigrationMoves"):
 		return &fakeRow{values: []any{int64(0)}}
-	case strings.Contains(sql, "GetProviderIntentByIdempotencyKey"):
+	case strings.Contains(sql, "GetActionByIdempotencyKey"):
 		key, _ := args[1].(string)
 		if tx.state.pushIntent == nil || tx.state.pushIntent.IdempotencyKey != key {
 			return &fakeRow{err: pgx.ErrNoRows}
@@ -376,7 +376,7 @@ func providerIntentScanValues(i gen.BillingAction) []any {
 		i.PaymentMethodID, i.CustomerID, i.InvoiceID, i.Amount, i.Currency,
 		i.Payload, i.IdempotencyKey, i.Status, i.Attempts, i.NextAttemptAt, i.LeaseExpiresAt,
 		i.Origin, i.OriginReason, i.Actor, i.LastFailureReason, i.ExpiresAt, i.ResultEvidence,
-		i.CreatedAt, i.ExecutedAt, i.UpdatedAt, i.PspID, i.CustodianID, i.Subject, i.Credential,
+		i.CreatedAt, i.ExecutedAt, i.UpdatedAt, i.PspID, i.CardVaultID, i.Subject, i.Credential,
 		i.DestructiveActionID, i.SentAttempt, i.ApprovedAt, i.ApprovedBy, i.ApprovalReason,
 		i.CanceledAt, i.CanceledBy, i.CancelReason, i.AdmittedAt, i.BlockedBy,
 		i.ClaimToken, i.Irreversible, i.Category,

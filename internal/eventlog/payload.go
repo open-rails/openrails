@@ -21,7 +21,7 @@ var moneyKeys = []string{"amount", "total", "subtotal", "tax_amount", "refund_am
 var idPrefixes = map[string]string{
 	"payment_id": "pay_", "refunded_payment_id": "pay_", "refund_payment_id": "pay_", "refund_action_id": "pin_", "payment_attempt_id": "att_",
 	"payment_method_id": "pm_", "product_id": "prod_", "subscription_id": "sub_", "invoice_id": "in_",
-	"mandate_id": "mdt_", "dispute_id": "dsp_", "credit_grant_id": "wgr_", "wallet_grant_id": "wgr_", "credit_note_id": "cn_",
+	"mandate_id": "mdt_", "dispute_id": "dsp_", "credit_grant_id": "wgr_", "credit_note_id": "cn_",
 	"price_migration_id": "pmig_", "from_product_id": "prod_", "to_product_id": "prod_",
 }
 

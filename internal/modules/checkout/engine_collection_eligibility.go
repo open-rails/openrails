@@ -64,7 +64,7 @@ func (s *Collector) engineCollectionMethod(ctx context.Context, d *db.DB, sub *m
 		return readFailure(err)
 	}
 	if observed.PspID == nil {
-		handle := payments.CustodianHandle{Custodian: observed.CustodianID, Method: models.DerefStr(observed.RailMethodRef)}
+		handle := payments.CustodianHandle{Custodian: observed.CardVaultID, Method: models.DerefStr(observed.RailMethodRef)}
 		if err := payments.LockCustodianHandles(ctx, q, sub.MerchantID, handle); err != nil {
 			return readFailure(err)
 		}
@@ -129,7 +129,7 @@ func (s *Collector) engineCollectionMethod(ctx context.Context, d *db.DB, sub *m
 		return unusable(errors.New("archived account cannot admit a new engine renewal"))
 	}
 	if method.PspID == nil {
-		custodian, ok, err := configuration.CustodianScopeByID(ctx, billing.MerchantID(sub.MerchantID), method.CustodianID)
+		custodian, ok, err := configuration.CustodianScopeByID(ctx, billing.MerchantID(sub.MerchantID), method.CardVaultID)
 		if err != nil {
 			return readFailure(err)
 		}

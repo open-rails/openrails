@@ -62,7 +62,7 @@ var collectionKinds = map[string]string{
 	"payment-attempts": "PaymentAttemptID", "disputes": "DisputeID", "renewals": "RenewalID",
 	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "incidents": "IncidentID",
 	"mandates": "MandateID", "meters": "meter", "allowances": "allowance", "card-vaults": "card_vault", "usage-sessions": "reference",
-	"tax-providers": "tax_provider", "shipping-rates": "ShippingRateID", "discounts": "DiscountID", "discount-codes": "DiscountCodeID",
+	"tax-providers": "tax_provider", "shipping-providers": "shipping_provider", "shipping-rates": "ShippingRateID", "discounts": "DiscountID", "discount-codes": "DiscountCodeID",
 	"customer-sessions": "CustomerSessionID", "backfills": "UsageBackfillID", "events": "usage-event", "addresses": "AddressID",
 }
 
@@ -660,7 +660,7 @@ func TestIsolationSweeps(t *testing.T) {
 		before := stableSnapshot(t, read)
 		// Customers, streams and the names a merchant gives its objects are
 		// the host's: beta may know them too.
-		s := newIsolationSweep(a, alpha, intruder, "CustomerID", "GateSessionID", "meter", "allowance", "card_vault", "tax_provider", "reference", "transaction", "grant-source", "product-key", "price-key", "currency")
+		s := newIsolationSweep(a, alpha, intruder, "CustomerID", "GateSessionID", "meter", "allowance", "card_vault", "tax_provider", "shipping_provider", "reference", "transaction", "grant-source", "product-key", "price-key", "currency")
 		s.run(t)
 		s.unchanged(before, read())
 		s.report(t)

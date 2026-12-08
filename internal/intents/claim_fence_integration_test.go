@@ -144,7 +144,7 @@ func TestClaimFenceProgressIfAbsent_ActiveIdempotentAndLapsedRejection(t *testin
 
 	// 1. Active claim writes once (written=true, err=nil); second write under the
 	//    SAME active claim is idempotent (written=false, err=nil).
-	saleID := f.seedAction(t, "nmi", f.pspNMI, "nmi_sale", []byte(`{"order":"1"}`))
+	saleID := f.seedAction(t, "nmi", f.pspNMI, "card_sale", []byte(`{"order":"1"}`))
 	claim1, ok, err := f.store.ClaimNowByID(f.ctx, saleID, now, DefaultLease)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -164,7 +164,7 @@ func TestClaimFenceProgressIfAbsent_ActiveIdempotentAndLapsedRejection(t *testin
 
 	// 2. Expired lease BEFORE recovery even runs: Postgres physically rejects
 	//    RecordProgressIfAbsent with ErrClaimLost and leaves result_evidence untouched.
-	sale2ID := f.seedAction(t, "nmi", f.pspNMI, "nmi_sale", []byte(`{"order":"2"}`))
+	sale2ID := f.seedAction(t, "nmi", f.pspNMI, "card_sale", []byte(`{"order":"2"}`))
 	staleClaim, ok, err := f.store.ClaimNowByID(f.ctx, sale2ID, now, DefaultLease)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -179,7 +179,7 @@ func TestClaimFenceProgressIfAbsent_ActiveIdempotentAndLapsedRejection(t *testin
 	// 3. Recovery + Claim 2 takeover: stale Claim 1 is physically rejected by
 	//    Postgres on BOTH RecordProgressIfAbsent and RecordProgress, leaving
 	//    result_evidence untouched.
-	recovered, err := f.db.Gen(f.ctx).RecoverAbandonedProviderIntentByID(f.ctx, gen.RecoverAbandonedProviderIntentByIDParams{
+	recovered, err := f.db.Gen(f.ctx).RecoverAbandonedActionByID(f.ctx, gen.RecoverAbandonedActionByIDParams{
 		MerchantID: f.mid, ID: sale2ID, Now: now,
 	})
 	require.NoError(t, err)
@@ -223,7 +223,7 @@ func TestClaimFenceProgressIfAbsent_RefusalGuard(t *testing.T) {
 	f := newClaimFencePG(t)
 	now := time.Now().UTC()
 
-	saleID := f.seedAction(t, "nmi", f.pspNMI, "nmi_sale", []byte(`{"order":"refused"}`))
+	saleID := f.seedAction(t, "nmi", f.pspNMI, "card_sale", []byte(`{"order":"refused"}`))
 	claim1, ok, err := f.store.ClaimNowByID(f.ctx, saleID, now, DefaultLease)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -246,7 +246,7 @@ func TestClaimFenceSecondaryAndCompletionQueries_LapsedWorkerRejectedByPostgres(
 	f := newClaimFencePG(t)
 	now := time.Now().UTC()
 
-	// Seed a Stripe subscription_collection with a valid payload for BeginCollectedPayment / ArmLostSubmissionResend / RetainCollectionCandidate / RetainRecurringDecline / CompleteProviderIntentCollection.
+	// Seed a Stripe subscription_collection with a valid payload for BeginCollectedPayment / ArmLostSubmissionResend / RetainCollectionCandidate / RetainRecurringDecline / CompleteActionCollection.
 	subCollID := f.seedAction(t, "stripe", f.pspStr, subscriptions.TypeSubscriptionCollection, []byte(`{"attempt":0}`))
 	claim1, ok, err := f.store.ClaimNowByID(f.ctx, subCollID, now, DefaultLease)
 	require.NoError(t, err)
@@ -260,7 +260,7 @@ func TestClaimFenceSecondaryAndCompletionQueries_LapsedWorkerRejectedByPostgres(
 
 	// Claim 1 lapses; recovery + Claim 2 takes over.
 	f.expireLease(t, subCollID)
-	_, err = f.db.Gen(f.ctx).RecoverAbandonedProviderIntentByID(f.ctx, gen.RecoverAbandonedProviderIntentByIDParams{
+	_, err = f.db.Gen(f.ctx).RecoverAbandonedActionByID(f.ctx, gen.RecoverAbandonedActionByIDParams{
 		MerchantID: f.mid, ID: subCollID, Now: now,
 	})
 	require.NoError(t, err)
@@ -276,7 +276,7 @@ func TestClaimFenceSecondaryAndCompletionQueries_LapsedWorkerRejectedByPostgres(
 	require.False(t, hasArmed)
 
 	// Stale Claim 1 cannot write collection_candidate in Postgres; live Claim 2 can.
-	rows, err := f.db.Gen(f.ctx).RetainProviderIntentCollectionCandidate(f.ctx, gen.RetainProviderIntentCollectionCandidateParams{
+	rows, err := f.db.Gen(f.ctx).RetainActionCollectionCandidate(f.ctx, gen.RetainActionCollectionCandidateParams{
 		ID: subCollID, MerchantID: f.mid, PspID: f.pspStr, IntentType: subscriptions.TypeSubscriptionCollection,
 		Payload: claim1.Payload, ClaimToken: claim1.ClaimToken, Candidate: []byte(`{"transaction_id":"pi_stale"}`),
 	})
@@ -285,7 +285,7 @@ func TestClaimFenceSecondaryAndCompletionQueries_LapsedWorkerRejectedByPostgres(
 	_, hasCandidate := f.evidenceMap(t, subCollID)["collection_candidate"]
 	require.False(t, hasCandidate)
 
-	rows, err = f.db.Gen(f.ctx).RetainProviderIntentCollectionCandidate(f.ctx, gen.RetainProviderIntentCollectionCandidateParams{
+	rows, err = f.db.Gen(f.ctx).RetainActionCollectionCandidate(f.ctx, gen.RetainActionCollectionCandidateParams{
 		ID: subCollID, MerchantID: f.mid, PspID: f.pspStr, IntentType: subscriptions.TypeSubscriptionCollection,
 		Payload: claim2.Payload, ClaimToken: claim2.ClaimToken, Candidate: []byte(`{"transaction_id":"pi_live"}`),
 	})
@@ -293,7 +293,7 @@ func TestClaimFenceSecondaryAndCompletionQueries_LapsedWorkerRejectedByPostgres(
 	require.Equal(t, int64(1), rows)
 
 	// Stale Claim 1 cannot write rebill_decline in Postgres; live Claim 2 can.
-	rows, err = f.db.Gen(f.ctx).RetainProviderIntentRebillDecline(f.ctx, gen.RetainProviderIntentRebillDeclineParams{
+	rows, err = f.db.Gen(f.ctx).RetainActionRebillDecline(f.ctx, gen.RetainActionRebillDeclineParams{
 		ID: subCollID, MerchantID: f.mid, PspID: f.pspStr, Payload: claim1.Payload,
 		ClaimToken: claim1.ClaimToken, Decline: []byte(`{"response_code":200}`),
 	})
@@ -302,8 +302,8 @@ func TestClaimFenceSecondaryAndCompletionQueries_LapsedWorkerRejectedByPostgres(
 	_, hasDecline := f.evidenceMap(t, subCollID)["rebill_decline"]
 	require.False(t, hasDecline)
 
-	// Stale Claim 1 cannot commit CompleteProviderIntentCollection underneath Claim 2.
-	rows, err = f.db.Gen(f.ctx).CompleteProviderIntentCollection(f.ctx, gen.CompleteProviderIntentCollectionParams{
+	// Stale Claim 1 cannot commit CompleteActionCollection underneath Claim 2.
+	rows, err = f.db.Gen(f.ctx).CompleteActionCollection(f.ctx, gen.CompleteActionCollectionParams{
 		ID: subCollID, MerchantID: f.mid, ClaimToken: claim1.ClaimToken,
 		Status: StatusFailedTerminal, Evidence: []byte(`{"stale":true}`), Reason: "stale failure", Now: now,
 	})
@@ -315,14 +315,14 @@ func TestClaimFenceSecondaryAndCompletionQueries_LapsedWorkerRejectedByPostgres(
 	require.NoError(t, f.store.ArmLostSubmissionResend(claim2Ctx, claim2, 1))
 	require.Equal(t, float64(1), f.evidenceMap(t, subCollID)["resend_armed"])
 
-	rows, err = f.db.Gen(f.ctx).RetainProviderIntentRebillDecline(f.ctx, gen.RetainProviderIntentRebillDeclineParams{
+	rows, err = f.db.Gen(f.ctx).RetainActionRebillDecline(f.ctx, gen.RetainActionRebillDeclineParams{
 		ID: subCollID, MerchantID: f.mid, PspID: f.pspStr, Payload: claim2.Payload,
 		ClaimToken: claim2.ClaimToken, Decline: []byte(`{"response_code":200}`),
 	})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), rows)
 
-	rows, err = f.db.Gen(f.ctx).CompleteProviderIntentCollection(f.ctx, gen.CompleteProviderIntentCollectionParams{
+	rows, err = f.db.Gen(f.ctx).CompleteActionCollection(f.ctx, gen.CompleteActionCollectionParams{
 		ID: subCollID, MerchantID: f.mid, ClaimToken: claim2.ClaimToken,
 		Status: StatusFailedTerminal, Evidence: []byte(`{"declined":true}`), Reason: "declined", Now: now,
 	})
@@ -330,9 +330,9 @@ func TestClaimFenceSecondaryAndCompletionQueries_LapsedWorkerRejectedByPostgres(
 	require.Equal(t, int64(1), rows)
 
 	// Verify CompleteSaleOutcome, CompleteTierChangeOutcome, CompleteInitialEnrollmentOutcome,
-	// CompleteCustodianMethodDelete, RetainProviderIntentRebillPreparation, FenceSolanaPullSubmission,
+	// CompleteCustodianMethodDelete, RetainActionRebillPreparation, FenceSolanaPullSubmission,
 	// and FreezeSolanaPullAgreement all reject a stale claim_token in Postgres.
-	saleID := f.seedAction(t, "nmi", f.pspNMI, "nmi_sale", []byte(`{}`))
+	saleID := f.seedAction(t, "nmi", f.pspNMI, "card_sale", []byte(`{}`))
 	saleClaim, ok, err := f.store.ClaimNowByID(f.ctx, saleID, now, DefaultLease)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -381,7 +381,7 @@ func TestClaimFenceSecondaryAndCompletionQueries_LapsedWorkerRejectedByPostgres(
 	rebillClaim, ok, err := f.store.ClaimNowByID(f.ctx, rebillID, now, DefaultLease)
 	require.NoError(t, err)
 	require.True(t, ok)
-	rows, err = f.db.Gen(f.ctx).RetainProviderIntentRebillPreparation(f.ctx, gen.RetainProviderIntentRebillPreparationParams{
+	rows, err = f.db.Gen(f.ctx).RetainActionRebillPreparation(f.ctx, gen.RetainActionRebillPreparationParams{
 		ID: rebillID, MerchantID: f.mid, PspID: f.pspNMI, Payload: rebillClaim.Payload,
 		ClaimToken: rebillClaim.ClaimToken + 99, Preparation: []byte(`{"plan":"p1"}`),
 	})
@@ -405,7 +405,7 @@ func TestClaimFenceSecondaryAndCompletionQueries_LapsedWorkerRejectedByPostgres(
 	require.NoError(t, err)
 	require.Zero(t, rows)
 
-	// MarkProviderIntentSent (breaker) rejects stale claim_token and expired lease.
+	// MarkActionSent (breaker) rejects stale claim_token and expired lease.
 	sentID := f.seedAction(t, "nmi", f.pspNMI, TypeRefund, []byte(`{}`))
 	sentClaim, ok, err := f.store.ClaimNowByID(f.ctx, sentID, now, DefaultLease)
 	require.NoError(t, err)
@@ -452,8 +452,8 @@ func TestClaimFenceUnclaimedLifecycleAnnotations(t *testing.T) {
 	require.Zero(t, n, "cancel_revoked_access_at must be write-once")
 	require.Equal(t, now.Format(time.RFC3339Nano), f.evidenceMap(t, subCollID)["cancel_revoked_access_at"])
 
-	// 2. Store.MarkInvoiceClosed works without a claim on an unresolved nmi_sale.
-	saleID := f.seedAction(t, "stripe", f.pspStr, "nmi_sale", []byte(`{}`))
+	// 2. Store.MarkInvoiceClosed works without a claim on an unresolved card_sale.
+	saleID := f.seedAction(t, "stripe", f.pspStr, "card_sale", []byte(`{}`))
 	require.NoError(t, f.store.MarkInvoiceClosed(f.ctx, saleID))
 	require.Equal(t, "true", f.evidenceMap(t, saleID)["invoice_closed"])
 }

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -61,6 +62,14 @@ func DrainQueue(ctx context.Context, pool TxPool, merchantID uuid.UUID, batchSiz
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	q := gen.New(tx)
+	// Take a single exclusive per-merchant lock before claiming queue rows so
+	// concurrent drains and AdvanceCheckpoints serialize cleanly without
+	// contending or deadlocking on shared Layer-3 sentinel rollup rows or
+	// mrr_checkpoint_watermark.
+	if err := q.LockMRRMerchantCheckpoint(ctx, merchantID.String()); err != nil {
+		return 0, fmt.Errorf("mrr projector: lock merchant: %w", err)
+	}
+
 	scanLimit := batchSize * 8
 	if scanLimit < 200 {
 		scanLimit = 200
@@ -93,21 +102,6 @@ func DrainQueue(ctx context.Context, pool TxPool, merchantID uuid.UUID, batchSiz
 	}
 	slices.SortFunc(customerIDs, compareUUID)
 
-	// Shared checkpoint lock allows concurrent drains on disjoint customers while
-	// strictly excluding AdvanceCheckpoints so dirty_from can never be cleared
-	// while a DrainQueue transaction's bump is in flight.
-	if err := q.LockMRRMerchantCheckpointShared(ctx, merchantID.String()); err != nil {
-		return 0, fmt.Errorf("mrr projector: lock checkpoint shared: %w", err)
-	}
-
-	// Serialize concurrent projectors per (merchant, customer) in deterministic UUID order.
-	if err := q.LockMRRCustomers(ctx, gen.LockMRRCustomersParams{
-		MerchantID:  merchantID.String(),
-		CustomerIds: customerIDs,
-	}); err != nil {
-		return 0, fmt.Errorf("mrr projector: lock customers: %w", err)
-	}
-
 	// Load old persisted Layer-2 rows to compute exact (-old, +new) rollup deltas.
 	oldMovRows, err := q.ListPersistedMRRMovementsByCustomers(ctx, gen.ListPersistedMRRMovementsByCustomersParams{
 		MerchantID:  merchantID,
@@ -137,7 +131,6 @@ func DrainQueue(ctx context.Context, pool TxPool, merchantID uuid.UUID, batchSiz
 			LogoDelta:         r.LogoDelta,
 			CustomerLogoDelta: r.CustomerLogoDelta,
 			CohortAt:          r.CohortAt.UTC(),
-			RunStartedAt:      r.RunStartedAt,
 			Cause:             r.Cause,
 			Kind:              r.Kind,
 			Voluntary:         r.Voluntary,
@@ -155,15 +148,12 @@ func DrainQueue(ctx context.Context, pool TxPool, merchantID uuid.UUID, batchSiz
 			PSPID:              r.PspID,
 			Currency:           r.Currency,
 			ProductID:          r.ProductID,
-			ProductGroup:       r.ProductGroup,
 			PriceID:            r.PriceID,
-			PlanKey:            r.PlanKey,
 			OccurredAt:         r.OccurredAt.UTC(),
 			MRRBefore:          r.MrrBefore,
 			MRRAfter:           r.MrrAfter,
 			Delta:              r.Delta,
 			SubscriberDelta:    r.SubscriberDelta,
-			SubRunStartedAt:    r.SubRunStartedAt,
 			Cause:              r.Cause,
 			Imported:           r.Imported,
 			Returned:           r.Returned,
@@ -181,7 +171,7 @@ func DrainQueue(ctx context.Context, pool TxPool, merchantID uuid.UUID, batchSiz
 	}
 
 	logsByCust := map[uuid.UUID][]MRRLogRow{}
-	var subIDs, prodIDs, priceIDs []uuid.UUID
+	var subIDs []uuid.UUID
 	var maxLogAt *time.Time
 	for _, r := range rawLogs {
 		occ := r.OccurredAt.UTC()
@@ -190,12 +180,6 @@ func DrainQueue(ctx context.Context, pool TxPool, merchantID uuid.UUID, batchSiz
 			maxLogAt = &t
 		}
 		subIDs = append(subIDs, r.SubscriptionID)
-		if r.ProductID != nil {
-			prodIDs = append(prodIDs, *r.ProductID)
-		}
-		if r.PriceID != nil {
-			priceIDs = append(priceIDs, *r.PriceID)
-		}
 		logsByCust[r.CustomerID] = append(logsByCust[r.CustomerID], MRRLogRow{
 			MerchantID:         r.MerchantID,
 			ID:                 r.ID,
@@ -221,26 +205,22 @@ func DrainQueue(ctx context.Context, pool TxPool, merchantID uuid.UUID, batchSiz
 		})
 	}
 
-	meta, err := loadCustomerMeta(ctx, q, merchantID, subIDs, prodIDs, priceIDs)
+	meta, err := loadCustomerMeta(ctx, q, merchantID, subIDs)
 	if err != nil {
 		return 0, err
 	}
 
 	var (
-		allIntervals []ItemInterval
 		allMovements []Movement
 		allLines     []MovementLine
 		allEpisodes  []CancelEpisode
-		allRiskCases []RiskCase
 		batchDiff    = newCustomerRollups()
 	)
 	for _, cid := range customerIDs {
 		proj := ProjectCustomer(logsByCust[cid], meta)
-		allIntervals = append(allIntervals, proj.Intervals...)
 		allMovements = append(allMovements, proj.Movements...)
 		allLines = append(allLines, proj.MovementLines...)
 		allEpisodes = append(allEpisodes, proj.CancelEpisodes...)
-		allRiskCases = append(allRiskCases, proj.RiskCases...)
 
 		oldR := BuildCustomerRollups(oldMovsByCust[cid], oldLinesByCust[cid])
 		newR := BuildCustomerRollups(proj.Movements, proj.MovementLines)
@@ -248,7 +228,7 @@ func DrainQueue(ctx context.Context, pool TxPool, merchantID uuid.UUID, batchSiz
 	}
 
 	// Replace Layer-2 rows for the locked customers.
-	if err := replaceCustomerLayer2(ctx, q, merchantID, customerIDs, allIntervals, allMovements, allLines, allEpisodes, allRiskCases); err != nil {
+	if err := replaceCustomerLayer2(ctx, q, merchantID, customerIDs, allMovements, allLines, allEpisodes); err != nil {
 		return 0, err
 	}
 
@@ -281,11 +261,9 @@ func DrainQueue(ctx context.Context, pool TxPool, merchantID uuid.UUID, batchSiz
 	return len(customerIDs), nil
 }
 
-func loadCustomerMeta(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, subIDs, prodIDs, priceIDs []uuid.UUID) (CustomerMeta, error) {
+func loadCustomerMeta(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, subIDs []uuid.UUID) (CustomerMeta, error) {
 	meta := CustomerMeta{
-		SubPSP:       map[uuid.UUID]uuid.UUID{},
-		ProductGroup: map[uuid.UUID]string{},
-		PricePlan:    map[uuid.UUID]string{},
+		SubPSP: map[uuid.UUID]uuid.UUID{},
 	}
 	if subs := sortedUnique(subIDs); len(subs) > 0 {
 		rows, err := q.ListCustomerMRRSubPSPs(ctx, gen.ListCustomerMRRSubPSPsParams{
@@ -299,30 +277,6 @@ func loadCustomerMeta(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 			meta.SubPSP[r.ID] = r.PspID
 		}
 	}
-	if prods := sortedUnique(prodIDs); len(prods) > 0 {
-		rows, err := q.ListMRRProductGroups(ctx, gen.ListMRRProductGroupsParams{
-			MerchantID: merchantID,
-			ProductIds: prods,
-		})
-		if err != nil {
-			return CustomerMeta{}, fmt.Errorf("mrr projector: load product groups: %w", err)
-		}
-		for _, r := range rows {
-			meta.ProductGroup[r.ID] = r.ProductGroup
-		}
-	}
-	if prices := sortedUnique(priceIDs); len(prices) > 0 {
-		rows, err := q.ListMRRPricePlans(ctx, gen.ListMRRPricePlansParams{
-			MerchantID: merchantID,
-			PriceIds:   prices,
-		})
-		if err != nil {
-			return CustomerMeta{}, fmt.Errorf("mrr projector: load price plans: %w", err)
-		}
-		for _, r := range rows {
-			meta.PricePlan[r.ID] = r.PlanKey
-		}
-	}
 	return meta, nil
 }
 
@@ -331,17 +285,10 @@ func replaceCustomerLayer2(
 	q *gen.Queries,
 	merchantID uuid.UUID,
 	customerIDs []uuid.UUID,
-	intervals []ItemInterval,
 	movements []Movement,
 	lines []MovementLine,
 	episodes []CancelEpisode,
-	riskCases []RiskCase,
 ) error {
-	if err := q.DeletePersistedMRRItemIntervalsByCustomers(ctx, gen.DeletePersistedMRRItemIntervalsByCustomersParams{
-		MerchantID: merchantID, CustomerIds: customerIDs,
-	}); err != nil {
-		return fmt.Errorf("mrr projector: delete intervals: %w", err)
-	}
 	if err := q.DeletePersistedMRRMovementsByCustomers(ctx, gen.DeletePersistedMRRMovementsByCustomersParams{
 		MerchantID: merchantID, CustomerIds: customerIDs,
 	}); err != nil {
@@ -357,21 +304,7 @@ func replaceCustomerLayer2(
 	}); err != nil {
 		return fmt.Errorf("mrr projector: delete cancel episodes: %w", err)
 	}
-	if err := q.DeletePersistedMRRRiskCasesByCustomers(ctx, gen.DeletePersistedMRRRiskCasesByCustomersParams{
-		MerchantID: merchantID, CustomerIds: customerIDs,
-	}); err != nil {
-		return fmt.Errorf("mrr projector: delete risk cases: %w", err)
-	}
 
-	if len(intervals) > 0 {
-		body, err := json.Marshal(intervals)
-		if err != nil {
-			return err
-		}
-		if err := q.InsertMRRItemIntervals(ctx, gen.InsertMRRItemIntervalsParams{MerchantID: merchantID, Rows: body}); err != nil {
-			return fmt.Errorf("mrr projector: insert intervals: %w", err)
-		}
-	}
 	if len(movements) > 0 {
 		body, err := json.Marshal(movements)
 		if err != nil {
@@ -399,16 +332,37 @@ func replaceCustomerLayer2(
 			return fmt.Errorf("mrr projector: insert cancel episodes: %w", err)
 		}
 	}
-	if len(riskCases) > 0 {
-		body, err := json.Marshal(riskCases)
-		if err != nil {
-			return err
-		}
-		if err := q.InsertMRRRiskCases(ctx, gen.InsertMRRRiskCasesParams{MerchantID: merchantID, Rows: body}); err != nil {
-			return fmt.Errorf("mrr projector: insert risk cases: %w", err)
-		}
-	}
 	return nil
+}
+
+// couldZeroHourly reports whether applying delta v to a billing.mrr_rollup_hourly
+// row could leave every additive counter at zero. Positive deltas on non-negative
+// counters or negative deltas on non-positive counters guarantee a non-zero row.
+func couldZeroHourly(v HourlyVals) bool {
+	if v.NewMRR > 0 || v.ExpansionMRR > 0 || v.ReactivationMRR > 0 ||
+		v.NewLogos > 0 || v.ReactivationLogos > 0 ||
+		v.ContractionMRR < 0 || v.ChurnMRR < 0 || v.ChurnLogos < 0 {
+		return false
+	}
+	return true
+}
+
+// couldZeroCohort reports whether applying delta v to a billing.mrr_cohort_monthly
+// row could leave every additive counter at zero.
+func couldZeroCohort(v CohortVals) bool {
+	return v.CohortMembers <= 0
+}
+
+// couldZeroRetention reports whether applying delta v to a billing.mrr_retention_monthly
+// row could leave every additive counter at zero. BaseMRRDrop and BaseMRRCorrected
+// are signed and omitted here so deltas that can cancel them back to zero still prune.
+func couldZeroRetention(v RetentionVals) bool {
+	if v.BaseMRRLost > 0 || v.BasePruned > 0 ||
+		v.ChurnedVoluntary > 0 || v.ChurnedInvoluntary > 0 ||
+		v.ChurnedChargeback > 0 || v.ChurnedUnknown > 0 {
+		return false
+	}
+	return true
 }
 
 func applyRollupDeltas(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, diff CustomerRollups) (pgtype.Date, error) {
@@ -416,28 +370,23 @@ func applyRollupDeltas(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 
 	if len(diff.Hourly) > 0 {
 		type hourlyRow struct {
-			Currency              string    `json:"currency"`
-			ProductID             uuid.UUID `json:"product_id"`
-			PSPID                 uuid.UUID `json:"psp_id"`
-			BucketAt              time.Time `json:"bucket_at"`
-			MRRDelta              int64     `json:"mrr_delta"`
-			LogoDelta             int64     `json:"logo_delta"`
-			CustomerLogoDelta     int64     `json:"customer_logo_delta"`
-			NewMRR                int64     `json:"new_mrr"`
-			ExpansionMRR          int64     `json:"expansion_mrr"`
-			ContractionMRR        int64     `json:"contraction_mrr"`
-			ChurnMRR              int64     `json:"churn_mrr"`
-			ReactivationMRR       int64     `json:"reactivation_mrr"`
-			CorrectionMRR         int64     `json:"correction_mrr"`
-			NewLogos              int64     `json:"new_logos"`
-			ReactivationLogos     int64     `json:"reactivation_logos"`
-			ChurnLogos            int64     `json:"churn_logos"`
-			CorrectionLogos       int64     `json:"correction_logos"`
-			VoluntaryChurnLogos   int64     `json:"voluntary_churn_logos"`
-			InvoluntaryChurnLogos int64     `json:"involuntary_churn_logos"`
-			ChargebackChurnLogos  int64     `json:"chargeback_churn_logos"`
-			UnknownChurnLogos     int64     `json:"unknown_churn_logos"`
-			ScheduledChurnMRR     int64     `json:"scheduled_churn_mrr"`
+			Currency          string    `json:"currency"`
+			ProductID         uuid.UUID `json:"product_id"`
+			PSPID             uuid.UUID `json:"psp_id"`
+			BucketAt          time.Time `json:"bucket_at"`
+			MRRDelta          int64     `json:"mrr_delta"`
+			LogoDelta         int64     `json:"logo_delta"`
+			CustomerLogoDelta int64     `json:"customer_logo_delta"`
+			NewMRR            int64     `json:"new_mrr"`
+			ExpansionMRR      int64     `json:"expansion_mrr"`
+			ContractionMRR    int64     `json:"contraction_mrr"`
+			ChurnMRR          int64     `json:"churn_mrr"`
+			ReactivationMRR   int64     `json:"reactivation_mrr"`
+			CorrectionMRR     int64     `json:"correction_mrr"`
+			NewLogos          int64     `json:"new_logos"`
+			ReactivationLogos int64     `json:"reactivation_logos"`
+			ChurnLogos        int64     `json:"churn_logos"`
+			CorrectionLogos   int64     `json:"correction_logos"`
 		}
 		type hourlyKeyJSON struct {
 			Currency  string    `json:"currency"`
@@ -446,7 +395,7 @@ func applyRollupDeltas(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 			BucketAt  time.Time `json:"bucket_at"`
 		}
 		rows := make([]hourlyRow, 0, len(diff.Hourly))
-		keys := make([]hourlyKeyJSON, 0, len(diff.Hourly))
+		var keys []hourlyKeyJSON
 		var minDay time.Time
 		for k, v := range diff.Hourly {
 			b := k.BucketAt.UTC()
@@ -455,32 +404,29 @@ func applyRollupDeltas(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 				minDay = day
 			}
 			rows = append(rows, hourlyRow{
-				Currency:              k.Currency,
-				ProductID:             k.ProductID,
-				PSPID:                 k.PSPID,
-				BucketAt:              b,
-				MRRDelta:              v.MRRDelta,
-				LogoDelta:             v.LogoDelta,
-				CustomerLogoDelta:     v.CustomerLogoDelta,
-				NewMRR:                v.NewMRR,
-				ExpansionMRR:          v.ExpansionMRR,
-				ContractionMRR:        v.ContractionMRR,
-				ChurnMRR:              v.ChurnMRR,
-				ReactivationMRR:       v.ReactivationMRR,
-				CorrectionMRR:         v.CorrectionMRR,
-				NewLogos:              v.NewLogos,
-				ReactivationLogos:     v.ReactivationLogos,
-				ChurnLogos:            v.ChurnLogos,
-				CorrectionLogos:       v.CorrectionLogos,
-				VoluntaryChurnLogos:   v.VoluntaryChurnLogos,
-				InvoluntaryChurnLogos: v.InvoluntaryChurnLogos,
-				ChargebackChurnLogos:  v.ChargebackChurnLogos,
-				UnknownChurnLogos:     v.UnknownChurnLogos,
-				ScheduledChurnMRR:     v.ScheduledChurnMRR,
+				Currency:          k.Currency,
+				ProductID:         k.ProductID,
+				PSPID:             k.PSPID,
+				BucketAt:          b,
+				MRRDelta:          v.MRRDelta,
+				LogoDelta:         v.LogoDelta,
+				CustomerLogoDelta: v.CustomerLogoDelta,
+				NewMRR:            v.NewMRR,
+				ExpansionMRR:      v.ExpansionMRR,
+				ContractionMRR:    v.ContractionMRR,
+				ChurnMRR:          v.ChurnMRR,
+				ReactivationMRR:   v.ReactivationMRR,
+				CorrectionMRR:     v.CorrectionMRR,
+				NewLogos:          v.NewLogos,
+				ReactivationLogos: v.ReactivationLogos,
+				ChurnLogos:        v.ChurnLogos,
+				CorrectionLogos:   v.CorrectionLogos,
 			})
-			keys = append(keys, hourlyKeyJSON{
-				Currency: k.Currency, ProductID: k.ProductID, PSPID: k.PSPID, BucketAt: b,
-			})
+			if couldZeroHourly(v) {
+				keys = append(keys, hourlyKeyJSON{
+					Currency: k.Currency, ProductID: k.ProductID, PSPID: k.PSPID, BucketAt: b,
+				})
+			}
 		}
 		slices.SortFunc(rows, func(a, b hourlyRow) int {
 			return cmp.Or(cmp.Compare(a.Currency, b.Currency), compareUUID(a.ProductID, b.ProductID), compareUUID(a.PSPID, b.PSPID), compareTime(a.BucketAt, b.BucketAt))
@@ -492,12 +438,17 @@ func applyRollupDeltas(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 		if err := q.ApplyMRRRollupHourlyDeltas(ctx, gen.ApplyMRRRollupHourlyDeltasParams{MerchantID: merchantID, Rows: body}); err != nil {
 			return dirtyFrom, fmt.Errorf("mrr projector: apply hourly deltas: %w", err)
 		}
-		keyBody, err := json.Marshal(keys)
-		if err != nil {
-			return dirtyFrom, err
-		}
-		if err := q.PruneZeroMRRRollupHourly(ctx, gen.PruneZeroMRRRollupHourlyParams{MerchantID: merchantID, Keys: keyBody}); err != nil {
-			return dirtyFrom, fmt.Errorf("mrr projector: prune zero hourly rows: %w", err)
+		if len(keys) > 0 {
+			slices.SortFunc(keys, func(a, b hourlyKeyJSON) int {
+				return cmp.Or(cmp.Compare(a.Currency, b.Currency), compareUUID(a.ProductID, b.ProductID), compareUUID(a.PSPID, b.PSPID), compareTime(a.BucketAt, b.BucketAt))
+			})
+			keyBody, err := json.Marshal(keys)
+			if err != nil {
+				return dirtyFrom, err
+			}
+			if err := q.PruneZeroMRRRollupHourly(ctx, gen.PruneZeroMRRRollupHourlyParams{MerchantID: merchantID, Keys: keyBody}); err != nil {
+				return dirtyFrom, fmt.Errorf("mrr projector: prune zero hourly rows: %w", err)
+			}
 		}
 		dirtyFrom = pgtype.Date{Time: minDay, Valid: true}
 	}
@@ -519,7 +470,7 @@ func applyRollupDeltas(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 			ActivityMonth string    `json:"activity_month"`
 		}
 		rows := make([]cohortRow, 0, len(diff.Cohort))
-		keys := make([]cohortKeyJSON, 0, len(diff.Cohort))
+		var keys []cohortKeyJSON
 		for k, v := range diff.Cohort {
 			rows = append(rows, cohortRow{
 				Currency:      k.Currency,
@@ -530,9 +481,11 @@ func applyRollupDeltas(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 				MRRDelta:      v.MRRDelta,
 				LogoDelta:     v.LogoDelta,
 			})
-			keys = append(keys, cohortKeyJSON{
-				Currency: k.Currency, ProductID: k.ProductID, CohortMonth: k.CohortMonth, ActivityMonth: k.ActivityMonth,
-			})
+			if couldZeroCohort(v) {
+				keys = append(keys, cohortKeyJSON{
+					Currency: k.Currency, ProductID: k.ProductID, CohortMonth: k.CohortMonth, ActivityMonth: k.ActivityMonth,
+				})
+			}
 		}
 		slices.SortFunc(rows, func(a, b cohortRow) int {
 			return cmp.Or(cmp.Compare(a.Currency, b.Currency), compareUUID(a.ProductID, b.ProductID), cmp.Compare(a.CohortMonth, b.CohortMonth), cmp.Compare(a.ActivityMonth, b.ActivityMonth))
@@ -544,12 +497,17 @@ func applyRollupDeltas(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 		if err := q.ApplyMRRCohortMonthlyDeltas(ctx, gen.ApplyMRRCohortMonthlyDeltasParams{MerchantID: merchantID, Rows: body}); err != nil {
 			return dirtyFrom, fmt.Errorf("mrr projector: apply cohort deltas: %w", err)
 		}
-		keyBody, err := json.Marshal(keys)
-		if err != nil {
-			return dirtyFrom, err
-		}
-		if err := q.PruneZeroMRRCohortMonthly(ctx, gen.PruneZeroMRRCohortMonthlyParams{MerchantID: merchantID, Keys: keyBody}); err != nil {
-			return dirtyFrom, fmt.Errorf("mrr projector: prune zero cohort rows: %w", err)
+		if len(keys) > 0 {
+			slices.SortFunc(keys, func(a, b cohortKeyJSON) int {
+				return cmp.Or(cmp.Compare(a.Currency, b.Currency), compareUUID(a.ProductID, b.ProductID), cmp.Compare(a.CohortMonth, b.CohortMonth), cmp.Compare(a.ActivityMonth, b.ActivityMonth))
+			})
+			keyBody, err := json.Marshal(keys)
+			if err != nil {
+				return dirtyFrom, err
+			}
+			if err := q.PruneZeroMRRCohortMonthly(ctx, gen.PruneZeroMRRCohortMonthlyParams{MerchantID: merchantID, Keys: keyBody}); err != nil {
+				return dirtyFrom, fmt.Errorf("mrr projector: prune zero cohort rows: %w", err)
+			}
 		}
 	}
 
@@ -573,7 +531,7 @@ func applyRollupDeltas(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 			MonthUTC  string    `json:"month_utc"`
 		}
 		rows := make([]retRow, 0, len(diff.Retention))
-		keys := make([]retKeyJSON, 0, len(diff.Retention))
+		var keys []retKeyJSON
 		for k, v := range diff.Retention {
 			rows = append(rows, retRow{
 				Currency:           k.Currency,
@@ -588,9 +546,11 @@ func applyRollupDeltas(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 				ChurnedChargeback:  v.ChurnedChargeback,
 				ChurnedUnknown:     v.ChurnedUnknown,
 			})
-			keys = append(keys, retKeyJSON{
-				Currency: k.Currency, ProductID: k.ProductID, MonthUTC: k.MonthUTC,
-			})
+			if couldZeroRetention(v) {
+				keys = append(keys, retKeyJSON{
+					Currency: k.Currency, ProductID: k.ProductID, MonthUTC: k.MonthUTC,
+				})
+			}
 		}
 		slices.SortFunc(rows, func(a, b retRow) int {
 			return cmp.Or(cmp.Compare(a.Currency, b.Currency), compareUUID(a.ProductID, b.ProductID), cmp.Compare(a.MonthUTC, b.MonthUTC))
@@ -602,12 +562,17 @@ func applyRollupDeltas(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 		if err := q.ApplyMRRRetentionMonthlyDeltas(ctx, gen.ApplyMRRRetentionMonthlyDeltasParams{MerchantID: merchantID, Rows: body}); err != nil {
 			return dirtyFrom, fmt.Errorf("mrr projector: apply retention deltas: %w", err)
 		}
-		keyBody, err := json.Marshal(keys)
-		if err != nil {
-			return dirtyFrom, err
-		}
-		if err := q.PruneZeroMRRRetentionMonthly(ctx, gen.PruneZeroMRRRetentionMonthlyParams{MerchantID: merchantID, Keys: keyBody}); err != nil {
-			return dirtyFrom, fmt.Errorf("mrr projector: prune zero retention rows: %w", err)
+		if len(keys) > 0 {
+			slices.SortFunc(keys, func(a, b retKeyJSON) int {
+				return cmp.Or(cmp.Compare(a.Currency, b.Currency), compareUUID(a.ProductID, b.ProductID), cmp.Compare(a.MonthUTC, b.MonthUTC))
+			})
+			keyBody, err := json.Marshal(keys)
+			if err != nil {
+				return dirtyFrom, err
+			}
+			if err := q.PruneZeroMRRRetentionMonthly(ctx, gen.PruneZeroMRRRetentionMonthlyParams{MerchantID: merchantID, Keys: keyBody}); err != nil {
+				return dirtyFrom, fmt.Errorf("mrr projector: prune zero retention rows: %w", err)
+			}
 		}
 	}
 
@@ -826,9 +791,13 @@ func readWatermarkStatus(ctx context.Context, pool TxPool, merchantID uuid.UUID,
 	if wm.BackfilledAt == nil {
 		return ProjectionStatus{}, nil
 	}
+	cap32, err := safecast.Convert[int32](capLimit)
+	if err != nil {
+		return ProjectionStatus{}, fmt.Errorf("mrr status: cap limit out of range: %w", err)
+	}
 	pending, err := q.CountMRRRecomputeQueueCustomers(ctx, gen.CountMRRRecomputeQueueCustomersParams{
 		MerchantID: merchantID,
-		Cap:        int32(capLimit),
+		Cap:        cap32,
 	})
 	if err != nil {
 		return ProjectionStatus{}, fmt.Errorf("mrr status: count queue: %w", err)
@@ -1062,7 +1031,7 @@ func IsProjectedSnapshotConsistent(ctx context.Context, tx pgx.Tx, merchantID uu
 
 // CanServeLayer2 reports whether every MRR derived relation referenced by sql
 // is backed directly by a persisted Layer-2 table (mrr_mv, mrr_ln, mrr_ep,
-// mrr_ep_items, mrr_rc).
+// mrr_ep_items).
 func CanServeLayer2(sql string) bool {
 	refs := ReferencedTables(sql)
 	if len(refs) == 0 {
@@ -1070,7 +1039,7 @@ func CanServeLayer2(sql string) bool {
 	}
 	for _, name := range refs {
 		switch name {
-		case "mrr_mv", "mrr_ln", "mrr_ep", "mrr_ep_items", "mrr_rc":
+		case "mrr_mv", "mrr_ln", "mrr_ep", "mrr_ep_items":
 		default:
 			return false
 		}
@@ -1098,8 +1067,6 @@ func WithLayer2(sql, merchantArg string) string {
 			parts = append(parts, "mrr_ep AS NOT MATERIALIZED (SELECT merchant_id, subscription_id, customer_id, id, cancel_type, decided_at, ends_at, stated_at, reversed_at FROM billing.mrr_cancel_episodes WHERE merchant_id = "+merchantArg+")")
 		case "mrr_ep_items":
 			parts = append(parts, "mrr_ep_items AS NOT MATERIALIZED (SELECT merchant_id, subscription_id, customer_id, id, cancel_type, decided_at, ends_at, stated_at, reversed_at FROM billing.mrr_cancel_episodes WHERE merchant_id = "+merchantArg+" AND has_items)")
-		case "mrr_rc":
-			parts = append(parts, "mrr_rc AS NOT MATERIALIZED (SELECT merchant_id, subscription_id, currency, opened_at, entry_reason, closed_at, outcome, mrr_at_exit, voluntary, product_id FROM billing.mrr_risk_cases WHERE merchant_id = "+merchantArg+" AND closed_at IS NOT NULL)")
 		}
 	}
 	if len(parts) == 0 {

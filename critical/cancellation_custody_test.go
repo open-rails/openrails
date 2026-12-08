@@ -11,14 +11,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/models"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -103,7 +106,7 @@ func TestCancellationCustody(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return reconcile.RaiseRefundAfterCancel(ctx, rt.DB, current, payment.TransactionID)
+				return reconcile.RaiseRefundAfterCancel(ctx, rt.DB, current, payment.TransactionID, a.clock.Now())
 			}))
 			require.Len(t, afterCancel(t, a), 1)
 
@@ -661,6 +664,96 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				p.money(t, 1, 1000)
 			})
 		}
+	})
+
+	t.Run("OR-J06-S187/charge-after-cancel-enriches-evidence-and-guards-legacy-timestamps-and-180d-window", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		priceRef := ccbillMemberPrice(t, a.alpha)
+		priceObj, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", priceRef)
+		require.NoError(t, err)
+		psp := railPSP(t, a.world, "ccbill")
+		productID := priceObj.ProductID.UUID()
+		priceID := priceUUID(t, a.world, productID)
+		customer := uuid.MustParse(a.alice.ID)
+
+		// 1. Dirty legacy canceled_at < started_at: normal charge before ended_at
+		// raises nothing; recent charge after ended_at raises enriched incident
+		// without leaking the bogus pre-start canceled_at.
+		started := now.Add(-60 * 24 * time.Hour)
+		dirtyCanceled := now.Add(-400 * 24 * time.Hour)
+		ended := now.Add(-10 * 24 * time.Hour)
+		subID := fixtureSubscription(t, a.world, customer, productID, priceID, psp, "ccbill", "provider", started, ended, &ended)
+		_, err = a.pool.Exec(t.Context(),
+			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET canceled_at = $3, ended_at = $4, rail_subscription_id = 'ccbill-dirty-1' WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), subID, dirtyCanceled, ended)
+		require.NoError(t, err)
+
+		normalAt := now.Add(-20 * 24 * time.Hour)
+		recordBill(t, a.world, observed.Bill{
+			PSPID: psp, CustomerID: customer, SubscriptionID: &subID, Owner: observed.OwnerProvider, Kind: "renewal",
+			SourceKind: "ccbill_rebill", SourceKey: "dirty-before-end", Currency: "USD", Total: 23_000_000,
+			PeriodStart: normalAt, PeriodEnd: normalAt.Add(30 * 24 * time.Hour), DueAt: normalAt,
+			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 23_000_000, Amount: 23_000_000, BillingIntervalHours: ptr(720)}},
+			Payment: &models.Payment{CustomerID: customer, SubscriptionID: &subID, Rail: models.RailCCBill, TransactionID: "ccbill-normal-before-end",
+				Amount: 23_000_000, Currency: "USD", OccurredAt: normalAt},
+			Settled: true, SettlementSource: "cash",
+		}, now)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.PullChargeAfterCancel, "", ""),
+			"dirty canceled_at < started_at must not flag normal charges before ended_at")
+
+		lateAt := now.Add(-2 * time.Hour)
+		late := recordBill(t, a.world, observed.Bill{
+			PSPID: psp, CustomerID: customer, SubscriptionID: &subID, Owner: observed.OwnerProvider, Kind: "renewal",
+			SourceKind: "ccbill_rebill", SourceKey: "dirty-after-end", Currency: "USD", Total: 23_000_000,
+			PeriodStart: lateAt, PeriodEnd: lateAt.Add(30 * 24 * time.Hour), DueAt: lateAt,
+			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 23_000_000, Amount: 23_000_000, BillingIntervalHours: ptr(720)}},
+			Payment: &models.Payment{CustomerID: customer, SubscriptionID: &subID, Rail: models.RailCCBill, TransactionID: "ccbill-late-after-end",
+				Amount: 23_000_000, Currency: "USD", OccurredAt: lateAt},
+			Settled: true, SettlementSource: "cash",
+		}, now)
+		found := incidentsOf(t, a.alpha, incidents.PullChargeAfterCancel, "", "")
+		require.Len(t, found, 1)
+		ev := found[0].Evidence
+		require.Equal(t, billing.CustomerID(customer).String(), ev["customer_id"])
+		require.Equal(t, billing.SubscriptionID(subID).String(), ev["subscription_id"])
+		require.Equal(t, billing.PaymentID(late.Payment.ID).String(), ev["payment_id"])
+		require.Equal(t, billing.InvoiceID(late.Invoice.ID).String(), ev["invoice_id"])
+		require.Equal(t, "23000000", ev["amount"])
+		require.Equal(t, "USD", ev["currency"])
+		require.Equal(t, lateAt.Format(time.RFC3339), ev["charged_at"])
+		require.Equal(t, ended.Format(time.RFC3339), ev["ended_at"])
+		require.NotContains(t, ev, "canceled_at", "dirty pre-start canceled_at must not be surfaced")
+		require.Equal(t, "user", ev["cancel_type"])
+		require.NotNil(t, found[0].Action)
+		require.Contains(t, *found[0].Action, "23.00 USD")
+		require.Contains(t, *found[0].Action, "Refund this charge")
+
+		// 2. Historical charge older than 180 days raises nothing on either path.
+		oldStart := now.Add(-260 * 24 * time.Hour)
+		oldCancel := now.Add(-220 * 24 * time.Hour)
+		oldChargeAt := now.Add(-200 * 24 * time.Hour)
+		oldSubID := fixtureSubscription(t, a.world, customer, productID, priceID, psp, "ccbill", "provider", oldStart, oldCancel, &oldCancel)
+		recordBill(t, a.world, observed.Bill{
+			PSPID: psp, CustomerID: customer, SubscriptionID: &oldSubID, Owner: observed.OwnerProvider, Kind: "renewal",
+			SourceKind: "ccbill_rebill", SourceKey: "ancient-after-cancel", Currency: "USD", Total: 23_000_000,
+			PeriodStart: oldChargeAt, PeriodEnd: oldChargeAt.Add(30 * 24 * time.Hour), DueAt: oldChargeAt,
+			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 23_000_000, Amount: 23_000_000, BillingIntervalHours: ptr(720)}},
+			Payment: &models.Payment{CustomerID: customer, SubscriptionID: &oldSubID, Rail: models.RailCCBill, TransactionID: "ccbill-ancient-after-cancel",
+				Amount: 23_000_000, Currency: "USD", OccurredAt: oldChargeAt},
+			Settled: true, SettlementSource: "cash",
+		}, now)
+		rt := internalengine.Graph(a.engine).Runtime
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			oldSub, err := subscriptions.NewSubscriptionRepo(rt.DB).GetByID(ctx, oldSubID)
+			if err != nil {
+				return err
+			}
+			return reconcile.RaiseRefundAfterCancel(ctx, rt.DB, oldSub, "ccbill-ancient-after-cancel", now)
+		}))
+		require.Len(t, incidentsOf(t, a.alpha, incidents.PullChargeAfterCancel, "", ""), 1,
+			"charges older than 180 days must not raise pull.charge.after_cancel")
 	})
 }
 

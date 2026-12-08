@@ -16,7 +16,7 @@ const getCustomerPeriodAnchor = `-- name: GetCustomerPeriodAnchor :one
 SELECT COALESCE((SELECT LEAST(
       (SELECT u.opened_at FROM billing.usage_accounts u WHERE u.merchant_id = $1::uuid AND u.customer_id = $2::uuid
         AND u.currency = $3::text),
-      (SELECT b.opened_at FROM billing.wallets b WHERE b.merchant_id = $1::uuid AND b.customer_id = $2::uuid
+      (SELECT b.opened_at FROM billing.credit_balances b WHERE b.merchant_id = $1::uuid AND b.customer_id = $2::uuid
         AND b.currency = $3::text))),
     (SELECT c.created_at FROM billing.customers c
     WHERE c.merchant_id = $1::uuid AND c.id = $2::uuid))::timestamptz AS period_anchor
@@ -43,7 +43,7 @@ SELECT c.customer_id::uuid AS customer_id, COALESCE(LEAST(u.opened_at, b.opened_
 FROM unnest($1::uuid[]) AS c(customer_id)
 LEFT JOIN billing.usage_accounts u
   ON u.merchant_id = $2::uuid AND u.customer_id = c.customer_id AND u.currency = $3::text
-LEFT JOIN billing.wallets b
+LEFT JOIN billing.credit_balances b
   ON b.merchant_id = $2::uuid AND b.customer_id = c.customer_id AND b.currency = $3::text
 LEFT JOIN billing.customers k ON k.merchant_id = $2::uuid AND k.id = c.customer_id
 `

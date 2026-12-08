@@ -8,6 +8,7 @@ import (
 
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 )
 
 // limitPrefix leads a merchant limit's allowance key: limit:<key>.
@@ -37,7 +38,13 @@ func LoadOwnLimits(ctx context.Context, q *gen.Queries, merchant uuid.UUID, cust
 		return nil, err
 	}
 	for _, r := range rows {
-		out[r.CustomerID][r.LimitKey] = r.Amount
+		var amounts map[string]int64
+		if err := models.FromJSONB(r.Limits, &amounts, "limits"); err != nil {
+			return nil, err
+		}
+		for k, v := range amounts {
+			out[r.CustomerID][k] = v
+		}
 	}
 	return out, nil
 }

@@ -56,7 +56,7 @@ func (q *Queries) CountMerchantRowsAllowanceLog(ctx context.Context, merchantID 
 }
 
 const countMerchantRowsChargeCheckpoints = `-- name: CountMerchantRowsChargeCheckpoints :one
-SELECT count(*) FROM billing.charge_checkpoints WHERE merchant_id = $1
+SELECT count(*) FROM billing.allowance_charge_checkpoints WHERE merchant_id = $1
 `
 
 func (q *Queries) CountMerchantRowsChargeCheckpoints(ctx context.Context, merchantID uuid.UUID) (int64, error) {
@@ -128,6 +128,17 @@ func (q *Queries) CountMerchantRowsCustomerBillingContacts(ctx context.Context, 
 	return count, err
 }
 
+const countMerchantRowsCustomerDiscounts = `-- name: CountMerchantRowsCustomerDiscounts :one
+SELECT count(*) FROM billing.customer_discounts WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsCustomerDiscounts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCustomerDiscounts, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsCustomerKeys = `-- name: CountMerchantRowsCustomerKeys :one
 SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND key IS NOT NULL
 `
@@ -140,7 +151,7 @@ func (q *Queries) CountMerchantRowsCustomerKeys(ctx context.Context, merchantID 
 }
 
 const countMerchantRowsCustomerLimits = `-- name: CountMerchantRowsCustomerLimits :one
-SELECT count(*) FROM billing.customer_limits WHERE merchant_id = $1
+SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND limits <> '{}'::jsonb
 `
 
 func (q *Queries) CountMerchantRowsCustomerLimits(ctx context.Context, merchantID uuid.UUID) (int64, error) {
@@ -248,7 +259,7 @@ func (q *Queries) CountMerchantRowsNoticeCircuits(ctx context.Context, merchantI
 }
 
 const countMerchantRowsNotifierContacts = `-- name: CountMerchantRowsNotifierContacts :one
-SELECT count(*) FROM billing.notifier_contacts WHERE merchant_id = $1
+SELECT count(*) FROM billing.customer_contacts WHERE merchant_id = $1
 `
 
 func (q *Queries) CountMerchantRowsNotifierContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
@@ -444,7 +455,7 @@ func (q *Queries) PurgeMerchantRowsAllowanceLog(ctx context.Context, merchantID 
 }
 
 const purgeMerchantRowsChargeCheckpoints = `-- name: PurgeMerchantRowsChargeCheckpoints :exec
-DELETE FROM billing.charge_checkpoints WHERE merchant_id = $1
+DELETE FROM billing.allowance_charge_checkpoints WHERE merchant_id = $1
 `
 
 func (q *Queries) PurgeMerchantRowsChargeCheckpoints(ctx context.Context, merchantID uuid.UUID) error {
@@ -522,6 +533,15 @@ func (q *Queries) PurgeMerchantRowsCustomerBillingContacts(ctx context.Context, 
 	return err
 }
 
+const purgeMerchantRowsCustomerDiscounts = `-- name: PurgeMerchantRowsCustomerDiscounts :exec
+DELETE FROM billing.customer_discounts WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsCustomerDiscounts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerDiscounts, merchantID)
+	return err
+}
+
 const purgeMerchantRowsCustomerKeys = `-- name: PurgeMerchantRowsCustomerKeys :exec
 UPDATE billing.customers SET key = NULL WHERE merchant_id = $1 AND key IS NOT NULL
 `
@@ -534,7 +554,7 @@ func (q *Queries) PurgeMerchantRowsCustomerKeys(ctx context.Context, merchantID 
 }
 
 const purgeMerchantRowsCustomerLimits = `-- name: PurgeMerchantRowsCustomerLimits :exec
-DELETE FROM billing.customer_limits WHERE merchant_id = $1
+UPDATE billing.customers SET limits = '{}'::jsonb WHERE merchant_id = $1 AND limits <> '{}'::jsonb
 `
 
 func (q *Queries) PurgeMerchantRowsCustomerLimits(ctx context.Context, merchantID uuid.UUID) error {
@@ -635,7 +655,7 @@ func (q *Queries) PurgeMerchantRowsNoticeCircuits(ctx context.Context, merchantI
 }
 
 const purgeMerchantRowsNotifierContacts = `-- name: PurgeMerchantRowsNotifierContacts :exec
-DELETE FROM billing.notifier_contacts WHERE merchant_id = $1
+DELETE FROM billing.customer_contacts WHERE merchant_id = $1
 `
 
 func (q *Queries) PurgeMerchantRowsNotifierContacts(ctx context.Context, merchantID uuid.UUID) error {

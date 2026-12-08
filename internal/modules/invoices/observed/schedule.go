@@ -172,6 +172,11 @@ type ScheduleReceipt struct {
 	// ChargeDay is the provider's date of the charge, when it states one.
 	Announced bool
 	ChargeDay time.Time
+	// HistoryOnly reports that the caller's live read already confirmed the
+	// provider holds no active billing schedule (ended at the provider or
+	// paused), so a receipt with no accepted terms lands as settled history
+	// without inferring a cycle obligation.
+	HistoryOnly bool
 }
 
 // SourceCycle is the bill identity of a provider schedule's cycle: one bill
@@ -270,7 +275,7 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 		return Bill{}, out
 	}
 	if matches != 1 {
-		return Bill{}, errors.New("provider receipt cannot prove exactly one accepted schedule version")
+		return Bill{}, errors.New(ReasonScheduleVersionUnproven)
 	}
 	return cycleBill(ctx, q, sub, terms, due, false)
 }

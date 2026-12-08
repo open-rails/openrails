@@ -79,6 +79,11 @@ func (o Overrun) Validate() error {
 // MaxUsagePeriodSeconds bounds a fixed-length usage period: 366 days.
 const MaxUsagePeriodSeconds = 366 * 24 * 60 * 60
 
+// MaxRateUsagePeriodSeconds bounds a named-meter rolling or rate usage period:
+// 7 days. Fixed-window billing allowances and rated-spend caps keep the full
+// MaxUsagePeriodSeconds bound.
+const MaxRateUsagePeriodSeconds = 7 * 24 * 60 * 60
+
 // MaxUsagePeriodMonths bounds a calendar usage period: a year.
 const MaxUsagePeriodMonths = 12
 
@@ -417,7 +422,8 @@ func (l ApplyAllowance) validate() error {
 			return err
 		}
 	}
-	if _, err := AllowanceSpends(l.Meter.Value, code); err != nil {
+	spends, err := AllowanceSpends(l.Meter.Value, code)
+	if err != nil {
 		return err
 	}
 	same := func(field string, a AllowanceAmount) error {
@@ -444,8 +450,12 @@ func (l ApplyAllowance) validate() error {
 		return err
 	}
 	if l.UsagePeriod.Set && !l.UsagePeriod.Null {
-		if _, err := l.UsagePeriod.Value.Normalized(); err != nil {
+		period, err := l.UsagePeriod.Value.Normalized()
+		if err != nil {
 			return err
+		}
+		if spends == SpendsMeter && (period.Rolling() || period.Rate()) && period.Seconds() > MaxRateUsagePeriodSeconds {
+			return fmt.Errorf("usage_period.interval for a %s allowance on a meter must be at most 7 days", period.Kind)
 		}
 	}
 	if l.Overage.Set {

@@ -194,7 +194,12 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 		kAll, err := svc.knownAt(mctx, planAllTime)
 		require.NoError(t, err)
 		require.Len(t, kAll.held, 1)
-		require.Empty(t, kAll.bookThrough, "2020..2026 window overlaps ancient 2020 unread row and must block bookThrough")
+		// Owner decision (2026-12-07): overlapping incomplete 2020 row prevents
+		// window_verified (never unlocks plan.To) and marks bookIncomplete, but
+		// displays stale imported MRR capped at bookAsOf instead of blanking to null.
+		require.True(t, kAll.bookIncomplete[billing.PSPID(pspNMI)], "2020..2026 window overlaps ancient 2020 unread row and must stay bookIncomplete")
+		require.Contains(t, kAll.bookThrough, billing.PSPID(pspNMI))
+		require.True(t, kAll.bookThrough[billing.PSPID(pspNMI)].Equal(bookAsOf), "incomplete window must stay capped at bookAsOf, never plan.To")
 	})
 
 	t.Run("multi-PSP cohort_retention stays nulled while stale PSP has unread incomplete 12m canceled row", func(t *testing.T) {
@@ -213,7 +218,8 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 		k12, err := svc.knownAt(mctx, planCohort12m)
 		require.NoError(t, err)
 		require.Len(t, k12.held, 1)
-		require.Empty(t, k12.bookThrough, "incomplete canceled row in 12m must block bookThrough")
+		require.True(t, k12.bookIncomplete[billing.PSPID(pspNMI)], "incomplete canceled row in 12m must mark bookIncomplete")
+		require.Nil(t, k12.knownThrough(planCohort12m), "incomplete canceled row in 12m must block cohort_retention knownThrough")
 
 		// Even though stripe-fresh is current with cohort rows, nmi-main is undated/held -> cohort_retention must be nulled.
 		res, err := svc.Execute(mctx, planCohort12m)
@@ -231,7 +237,7 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 		require.False(t, k30.bookThrough[billing.PSPID(pspNMI)].Before(planMRR30d.To))
 	})
 
-	t.Run("canceled row with ended_at IS NULL and old canceled_at blocks bookThrough consistently", func(t *testing.T) {
+	t.Run("canceled row with ended_at IS NULL and old canceled_at caps MRR at bookAsOf and blocks cohort_retention", func(t *testing.T) {
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
@@ -245,7 +251,18 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 		k30, err := svc.knownAt(mctx, planMRR30d)
 		require.NoError(t, err)
 		require.Len(t, k30.held, 1)
-		require.Empty(t, k30.bookThrough, "canceled row with ended_at IS NULL must block bookThrough even with old canceled_at")
+		// Owner decision (2026-12-07): canceled row with ended_at IS NULL prevents
+		// window_verified (never unlocks plan.To) and blocks cohort_retention, while
+		// still displaying stale MRR through bookAsOf instead of blanking to null.
+		require.True(t, k30.bookIncomplete[billing.PSPID(pspNMI)], "canceled row with ended_at IS NULL must mark bookIncomplete")
+		require.Contains(t, k30.bookThrough, billing.PSPID(pspNMI))
+		require.True(t, k30.bookThrough[billing.PSPID(pspNMI)].Equal(bookAsOf), "canceled row with ended_at IS NULL must cap MRR at bookAsOf, never plan.To")
+		mrrRes, err := svc.Execute(mctx, planMRR30d)
+		require.NoError(t, err)
+		require.NotNil(t, mrrRes.KnownThrough)
+		require.True(t, mrrRes.KnownThrough.Equal(bookAsOf))
+		require.Len(t, mrrRes.Rows, 1)
+		require.Equal(t, MoneyCell{Amount: 4000, Scale: 6}, mrrRes.Rows[0][1])
 
 		// Clean up row for subsequent subtests.
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -270,7 +287,8 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 		k12, err := svc.knownAt(mctx, planCohort12m)
 		require.NoError(t, err)
 		require.Len(t, k12.held, 1)
-		require.Empty(t, k12.bookThrough, "incomplete 12m window on disconnected PSP must NOT get bookThrough")
+		require.True(t, k12.bookIncomplete[billing.PSPID(pspNMI)])
+		require.Nil(t, k12.knownThrough(planCohort12m), "incomplete 12m window on disconnected PSP must NOT unlock cohort_retention")
 	})
 
 	t.Run("past_due, overdue renewal, or empty psp_reads prevents window_verified from advancing past bookAsOf", func(t *testing.T) {
@@ -332,5 +350,186 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 			require.GreaterOrEqual(t, cohortLabel, "2026-09", "must never emit out-of-range cohorts before plan.From")
 			require.Nil(t, row[len(row)-1], "in-range cohort cells must be nulled when knownThrough <= plan.From")
 		}
+	})
+
+	t.Run("unpriced second PSP does not blank stale MRR and members projects cleanly with knownThrough", func(t *testing.T) {
+		pspCCBill := uuid.New()
+		custCCBill := uuid.New()
+		subCCBill := uuid.New()
+		custCancelGap := uuid.New()
+		subCancelGap := uuid.New()
+		twoDaysAgo := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+		oneDayAgo := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			// Reset nmi-main to undated not_configured and update latest book import to twoDaysAgo.
+			_, err := tx.Exec(ctx, `UPDATE `+schema+`.psp_sync_state SET read_at = NULL, stale_since = $3, failure = 'not_configured', failing_since = $3, failed_at = $3
+				WHERE merchant_id = $1 AND psp_id = $2`, mid.UUID(), pspNMI, twoDaysAgo)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `DELETE FROM `+schema+`.imports WHERE merchant_id = $1`, mid.UUID())
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.imports (merchant_id, id, kind, status, as_of, imported, updated, skipped, blocked)
+				VALUES ($1, $2, 'book', 'landed', $3, 3, 0, 0, 0)`, mid.UUID(), uuid.New(), twoDaysAgo)
+			require.NoError(t, err)
+			// Ensure product grants an entitlement so compileMembers counts access rows.
+			_, err = tx.Exec(ctx, `UPDATE `+schema+`.products SET entitlements = ARRAY['premium'] WHERE merchant_id = $1 AND id = $2`, mid.UUID(), prodID)
+			require.NoError(t, err)
+			// Add unpriced CCBill PSP with unpriced unverified subscription and 0 MRR rows.
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psps (merchant_id, id, key, rail, environment, account_id)
+				VALUES ($1, $2, 'ccbill-legacy', 'ccbill', 'test', 'acct_ccbill')`, mid.UUID(), pspCCBill)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, stale_since, failing_since, failed_at, failure)
+				VALUES ($1, $2, $3, $3, $3, 'not_configured')`, mid.UUID(), pspCCBill, twoDaysAgo)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2), ($1, $3)`, mid.UUID(), custCCBill, custCancelGap)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
+				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
+				status, unverified_reason, started_at, provider_read_at)
+				VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'unverified', 'awaiting_provider', $6, NULL)`,
+				mid.UUID(), subCCBill, custCCBill, prodID, pspCCBill, twoDaysAgo.AddDate(0, -1, 0))
+			require.NoError(t, err)
+			// Seamless access history + provisional grace anchored at twoDaysAgo (active) and one canceling at oneDayAgo.
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
+				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
+				status, started_at, ended_at, canceled_at, cancel_type, provider_read_at)
+				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'canceled', $7, $8, $9, 'user', NULL)`,
+				mid.UUID(), subCancelGap, custCancelGap, prodID, priceID, pspNMI,
+				twoDaysAgo.AddDate(0, -1, 0), oneDayAgo, twoDaysAgo.Add(-24*time.Hour))
+			require.NoError(t, err)
+			// Live member: history [twoDaysAgo-10d, twoDaysAgo) + provisional [twoDaysAgo, NULL).
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.product_access (
+				merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at, provisional)
+				VALUES ($1, $2, $3, 'grace', $4, $5, $6, $6, false),
+				       ($1, $2, $3, 'grace', $4, $6, NULL, NULL, true),
+				       ($1, $7, $3, 'grace', $8, $5, $6, $6, false),
+				       ($1, $7, $3, 'grace', $8, $6, $9, $9, true)`,
+				mid.UUID(), custCCBill, prodID, subCCBill.String(), twoDaysAgo.AddDate(0, 0, -10), twoDaysAgo,
+				custCancelGap, subCancelGap.String(), oneDayAgo)
+			return err
+		}))
+
+		// All-PSP MRR displays stale MRR through twoDaysAgo instead of blanking because of unpriced ccbill-legacy.
+		mrrRes, err := svc.Execute(mctx, planMRR30d)
+		require.NoError(t, err)
+		require.NotNil(t, mrrRes.KnownThrough)
+		require.True(t, mrrRes.KnownThrough.Equal(twoDaysAgo))
+		require.Len(t, mrrRes.Rows, 1)
+		require.Equal(t, MoneyCell{Amount: 4000, Scale: 6}, mrrRes.Rows[0][1])
+
+		// Filtering to unpriced ccbill-legacy alone still returns nil (no fabricated zeros).
+		planCCBillCancels, verr := ValidateAt(&Query{
+			Measures: []string{"cancellations"},
+			Filters:  map[string][]string{"psp": {billing.PSPID(pspCCBill).String()}},
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		ccRes, err := svc.Execute(mctx, planCCBillCancels)
+		require.NoError(t, err)
+		require.Nil(t, ccRes.KnownThrough)
+		for _, row := range ccRes.Rows {
+			require.Nil(t, row[len(row)-1], "unpriced PSP queried alone must remain nil")
+		}
+
+		// Cash stays null (no fabricated cash).
+		cashRes, err := svc.Execute(mctx, planCash30d)
+		require.NoError(t, err)
+		require.Nil(t, cashRes.KnownThrough)
+		for _, row := range cashRes.Rows {
+			require.Nil(t, row[1])
+		}
+
+		// Members projects cleanly across [twoDaysAgo, now] without a cliff, drops custCancelGap at oneDayAgo,
+		// and exposes KnownThrough = twoDaysAgo so charts paint the grey band.
+		planMembers, verr := ValidateAt(&Query{
+			Measures: []string{"members"},
+			By:       []string{"time"},
+			Grain:    "day",
+			Range:    &QueryRange{From: "2026-12-02", To: "2026-12-06"},
+		}, now)
+		require.Nil(t, verr)
+		memRes, err := svc.Execute(mctx, planMembers)
+		require.NoError(t, err)
+		require.NotNil(t, memRes.KnownThrough)
+		require.True(t, memRes.KnownThrough.Equal(twoDaysAgo), "members must expose bookAsOf as known_through for grey band")
+		countsByDay := map[string]int64{}
+		for _, row := range memRes.Rows {
+			countsByDay[row[0].(string)] = row[1].(int64)
+		}
+		// Day bucket evaluates at end-of-day (next midnight):
+		// Dec 2 -> edge Dec 3 00:00 -> 2 members
+		// Dec 3 -> edge Dec 4 00:00 (twoDaysAgo) -> 2 members (seamless handoff, zero cliff!)
+		// Dec 4 -> edge Dec 5 00:00 (oneDayAgo) -> 1 member (custCancelGap ended at Dec 5 00:00!)
+		// Dec 5 -> edge Dec 6 00:00 -> 1 member (custCCBill still active in projected window!)
+		require.Equal(t, int64(2), countsByDay["2026-12-02T00:00:00Z"])
+		require.Equal(t, int64(2), countsByDay["2026-12-03T00:00:00Z"])
+		require.Equal(t, int64(1), countsByDay["2026-12-04T00:00:00Z"])
+		require.Equal(t, int64(1), countsByDay["2026-12-05T00:00:00Z"])
+	})
+
+	t.Run("per-PSP book_as_of comes from each PSP's own import_records and never inherits another PSP's newer book", func(t *testing.T) {
+		pspA := uuid.New()
+		pspB := uuid.New()
+		custA := uuid.New()
+		custB := uuid.New()
+		subA := uuid.New()
+		subB := uuid.New()
+		itemA := uuid.New()
+		itemB := uuid.New()
+		dec1 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		dec5 := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+		impID := uuid.New()
+
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			// Replace merchant's single landed book import with as_of = dec5,
+			// with import_records giving pspA applied_as_of = dec1 and pspB applied_as_of = dec5.
+			_, err := tx.Exec(ctx, `DELETE FROM `+schema+`.imports WHERE merchant_id = $1`, mid.UUID())
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.imports (merchant_id, id, kind, status, as_of, imported, updated, skipped, blocked)
+				VALUES ($1, $2, 'book', 'landed', $3, 2, 0, 0, 0)`, mid.UUID(), impID, dec5)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psps (merchant_id, id, key, rail, environment, account_id)
+				VALUES ($1, $2, 'nmi-dec1', 'nmi', 'test', 'acct_dec1'),
+				       ($1, $3, 'nmi-dec5', 'nmi', 'test', 'acct_dec5')`, mid.UUID(), pspA, pspB)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, stale_since, failing_since, failed_at, failure)
+				VALUES ($1, $2, $4, $4, $4, 'not_configured'),
+				       ($1, $3, $5, $5, $5, 'not_configured')`, mid.UUID(), pspA, pspB, dec1, dec5)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2), ($1, $3)`, mid.UUID(), custA, custB)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
+				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
+				status, unverified_reason, started_at)
+				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'unverified', 'awaiting_provider', $8),
+				       ($1, $7, $9, $4, $5, $10, 'nmi', 'nmi_schedule', true, 'unverified', 'awaiting_provider', $8)`,
+				mid.UUID(), subA, custA, prodID, priceID, pspA, subB, dec1.AddDate(0, -1, 0), custB, pspB)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
+				VALUES ($1, $2, $3, $4, $5, $6, NULL, true), ($1, $7, $8, $9, $5, $6, NULL, true)`,
+				mid.UUID(), itemA, subA, custA, prodID, priceID, itemB, subB, custB)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.mrr_log (
+				merchant_id, subscription_id, subscription_item_id, customer_id, product_id, price_id,
+				change_id, currency, kind, cause, mrr_before, mrr, occurred_at, imported, returned)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', 'level', 'subscribed', 0, 2000, $8, true, false),
+				       ($1, $9, $10, $11, $5, $6, $12, 'USD', 'level', 'subscribed', 0, 2000, $8, true, false)`,
+				mid.UUID(), subA, itemA, custA, prodID, priceID, uuid.New(), dec1.AddDate(0, -1, 0), subB, itemB, custB, uuid.New())
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.import_records (
+				merchant_id, id, import_id, kind, source_id, psp_id, customer_id, object_id, state, applied_as_of)
+				VALUES ($1, $2, $3, 'subscription', 'src-a', $4, $5, $6, 'awaiting_read', $7),
+				       ($1, $8, $3, 'subscription', 'src-b', $9, $10, $11, 'awaiting_read', $12)`,
+				mid.UUID(), uuid.New(), impID, pspA, custA, subA, dec1,
+				uuid.New(), pspB, custB, subB, dec5)
+			return err
+		}))
+
+		k, err := svc.knownAt(mctx, planMRR30d)
+		require.NoError(t, err)
+		require.Contains(t, k.bookThrough, billing.PSPID(pspA))
+		require.True(t, k.bookThrough[billing.PSPID(pspA)].Equal(dec1), "PSP A must keep its own Dec 1 book_as_of, never inherit PSP B's Dec 5")
+		require.Contains(t, k.bookThrough, billing.PSPID(pspB))
+		require.True(t, k.bookThrough[billing.PSPID(pspB)].Equal(dec5), "PSP B must get its own Dec 5 book_as_of")
 	})
 }

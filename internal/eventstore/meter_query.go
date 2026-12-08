@@ -169,8 +169,9 @@ func (s *Store) QueryMeter(ctx context.Context, spec MeterQuerySpec) ([]MeterQue
 }
 
 // buildMeterQuerySQL builds a ClickHouse query over deduplicated
-// {database}.usage_events FINAL using positional column aliases (w, c_id, d_0,
-// d_1, ...) and strict quoting so no caller identifier ever enters SQL text.
+// {database}.usage_events FINAL and unrated {database}.raw_usage_events FINAL
+// using positional column aliases (w, c_id, d_0, d_1, ...) and strict quoting
+// so no caller identifier ever enters SQL text.
 func buildMeterQuerySQL(mid string, spec MeterQuerySpec) (string, error) {
 	if spec.EventType == "" {
 		return "", fmt.Errorf("eventstore: meter query requires event_type")
@@ -278,7 +279,7 @@ func buildMeterQuerySQL(mid string, spec MeterQuerySpec) (string, error) {
 		"occurred_at < " + timeLiteral(spec.To),
 	}
 	usageWhere := append(append([]string{}, baseWhere...), "outcome != 'refused'")
-	rawWhere := append([]string{}, baseWhere...)
+	rawWhere := append(append([]string{}, baseWhere...), "erased = 0")
 	if spec.CustomerID != nil && !spec.CustomerID.IsZero() {
 		cidLit := uuidLiteral(uuid.UUID(*spec.CustomerID))
 		usageWhere = append(usageWhere, "customer_id = "+cidLit)
@@ -341,14 +342,11 @@ func buildMeterQuerySQL(mid string, spec MeterQuerySpec) (string, error) {
 	// Exclude any raw_usage_events row whose event_id has already been rated
 	// into usage_events (indexed by primary key in usage_events_by_id) so every
 	// event_id is counted exactly once across unrated and rated storage.
-	// Scope the usage_events_by_id anti-join to event_ids actually present in
-	// raw_tail (and customer_id when filtered) so high-volume merchants never
-	// materialize an unbounded IN set.
-	antiJoinWhere := "merchant_id = " + mid
-	if spec.CustomerID != nil && !spec.CustomerID.IsZero() {
-		antiJoinWhere += " AND customer_id = " + uuidLiteral(uuid.UUID(*spec.CustomerID))
-	}
-	antiJoinWhere += " AND event_id IN (SELECT event_id FROM raw_tail)"
+	// Scope the usage_events_by_id anti-join by its (merchant_id, event_id)
+	// primary key to event_ids actually present in raw_tail so high-volume
+	// merchants never materialize an unbounded IN set and customer-filtered
+	// queries agree with merchant-wide queries.
+	antiJoinWhere := "merchant_id = " + mid + " AND event_id IN (SELECT event_id FROM raw_tail)"
 
 	// When filtering by a single CustomerID, project that CustomerID for
 	// unrated key-attributed rows (where raw_usage_events.customer_id IS NULL)

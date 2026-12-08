@@ -13,11 +13,52 @@ import (
 )
 
 const listCustomerPSPSubscriptions = `-- name: ListCustomerPSPSubscriptions :many
-SELECT id, customer_id, rail_subscription_id, started_at, ended_at
-FROM billing.subscriptions
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND customer_id = ANY($3::uuid[])
-  AND deleted_at IS NULL
-ORDER BY id
+SELECT s.id,
+       s.customer_id,
+       s.rail_subscription_id,
+       s.status,
+       s.cancel_type,
+       s.started_at,
+       s.ended_at,
+       s.terms_amount,
+       s.terms_currency,
+       s.terms_cadence_hours,
+       s.terms_cadence_months,
+       pr.amount AS price_amount,
+       pr.currency AS price_currency,
+       CASE
+           WHEN pr.provider_snapshot ? 'provider_billing_interval_hours' THEN
+               CASE WHEN pr.provider_snapshot ->> 'provider_billing_interval_hours' ~ '^[1-9][0-9]*$'
+                    THEN (pr.provider_snapshot ->> 'provider_billing_interval_hours')::integer END
+           ELSE pr.billing_interval_hours
+       END AS price_cadence_hours,
+       CASE
+           WHEN pr.provider_snapshot ? 'provider_billing_interval_months' THEN
+               CASE WHEN pr.provider_snapshot ->> 'provider_billing_interval_months' ~ '^[1-9][0-9]*$'
+                    THEN (pr.provider_snapshot ->> 'provider_billing_interval_months')::integer END
+           ELSE pr.billing_interval_months
+       END AS price_cadence_months,
+       COALESCE(pm.earliest_payment_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS earliest_payment_at,
+       COALESCE(pm.has_day0_sale, false)::boolean AS has_day0_sale
+FROM billing.subscriptions s
+LEFT JOIN billing.prices pr
+  ON pr.merchant_id = s.merchant_id
+ AND pr.id = s.price_id
+LEFT JOIN LATERAL (
+    SELECT min(pay.occurred_at) AS earliest_payment_at,
+           bool_or(pay.metadata ->> 'nmi_attribution' = 'day0_standalone_sale')::boolean AS has_day0_sale
+    FROM billing.payments pay
+    WHERE pay.merchant_id = s.merchant_id
+      AND pay.subscription_id = s.id
+      AND pay.deleted_at IS NULL
+      AND pay.reversal_kind IS NULL
+      AND pay.amount > 0
+) pm ON true
+WHERE s.merchant_id = $1::uuid
+  AND s.psp_id = $2::uuid
+  AND s.customer_id = ANY($3::uuid[])
+  AND s.deleted_at IS NULL
+ORDER BY s.id
 `
 
 type ListCustomerPSPSubscriptionsParams struct {
@@ -30,11 +71,25 @@ type ListCustomerPSPSubscriptionsRow struct {
 	ID                 uuid.UUID
 	CustomerID         uuid.UUID
 	RailSubscriptionID *string
+	Status             string
+	CancelType         *string
 	StartedAt          *time.Time
 	EndedAt            *time.Time
+	TermsAmount        *int64
+	TermsCurrency      *string
+	TermsCadenceHours  *int32
+	TermsCadenceMonths *int32
+	PriceAmount        *int64
+	PriceCurrency      *string
+	PriceCadenceHours  *int32
+	PriceCadenceMonths *int32
+	EarliestPaymentAt  time.Time
+	HasDay0Sale        bool
 }
 
-// The named customers' subscriptions at the PSP, ended ones included.
+// The named customers' subscriptions at the PSP, ended ones included, with
+// recurring terms/price metadata and earliest recorded charge evidence for
+// Day-0 standalone sale attribution.
 func (q *Queries) ListCustomerPSPSubscriptions(ctx context.Context, arg ListCustomerPSPSubscriptionsParams) ([]ListCustomerPSPSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listCustomerPSPSubscriptions, arg.MerchantID, arg.PspID, arg.CustomerIds)
 	if err != nil {
@@ -48,8 +103,20 @@ func (q *Queries) ListCustomerPSPSubscriptions(ctx context.Context, arg ListCust
 			&i.ID,
 			&i.CustomerID,
 			&i.RailSubscriptionID,
+			&i.Status,
+			&i.CancelType,
 			&i.StartedAt,
 			&i.EndedAt,
+			&i.TermsAmount,
+			&i.TermsCurrency,
+			&i.TermsCadenceHours,
+			&i.TermsCadenceMonths,
+			&i.PriceAmount,
+			&i.PriceCurrency,
+			&i.PriceCadenceHours,
+			&i.PriceCadenceMonths,
+			&i.EarliestPaymentAt,
+			&i.HasDay0Sale,
 		); err != nil {
 			return nil, err
 		}

@@ -22,6 +22,7 @@ import {
   mandateSchema,
   customerConfigSchema,
   customerAddressListSchema,
+  customerDiscountSchema,
   customerEntitlementSchema,
   customerAllowanceSchema,
   lowBalanceLineSchema,
@@ -49,6 +50,8 @@ import {
   type MandateRevocation,
   type CustomerAddressList,
   type CustomerConfig,
+  type CustomerDiscount,
+  type CustomerDiscountStatus,
   type CustomerEntitlement,
   type CustomerAllowance,
   type LowBalanceLine,
@@ -582,6 +585,28 @@ function buildBillingClient(
     /** Lists the signed-in customer's saved postal/shipping addresses. */
     listAddresses(signal?: AbortSignal): Promise<CustomerAddressList> {
       return json(customerAddressListSchema, "/me/addresses", { signal })
+    },
+
+    /**
+     * Claims a campaign offer code onto the signed-in customer's account so
+     * OpenRails automatically applies it on their next eligible checkout.
+     */
+    claimDiscount(code: string, signal?: AbortSignal): Promise<CustomerDiscount> {
+      return json(customerDiscountSchema, "/me/discounts/claim", {
+        method: "POST",
+        body: { code },
+        signal,
+      })
+    },
+
+    /** Lists the signed-in customer's attached discounts, newest first. */
+    listDiscounts(
+      opts: CursorOptions & { status?: CustomerDiscountStatus } = {}
+    ): Promise<ListPage<CustomerDiscount>> {
+      return json(listPageSchema(customerDiscountSchema), "/me/discounts", {
+        query: { ...cursorQuery(opts, 20), status: opts.status },
+        signal: opts.signal,
+      })
     },
 
     previewCheckoutSession(input: {

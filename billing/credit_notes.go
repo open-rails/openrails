@@ -127,7 +127,7 @@ type CreditNote struct {
 	// RefundStatus reports the linked refund payment's current status (pending,
 	// succeeded, or failed) when RefundPaymentID is set; nil otherwise.
 	RefundStatus  *PaymentStatus   `json:"refund_status"`
-	WalletGrantID *CreditGrantID   `json:"wallet_grant_id"`
+	CreditGrantID *CreditGrantID   `json:"credit_grant_id"`
 	Reason        CreditNoteReason `json:"reason"`
 	Memo          *string          `json:"memo"`
 	Lines         []CreditNoteLine `json:"lines"`

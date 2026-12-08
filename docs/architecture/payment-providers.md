@@ -41,7 +41,7 @@ Each write type is a `Handler` (`Execute`, `Verify`, `CheckRelevance`,
    lease becomes unknown, never a re-execution (`Store.PrepareDispatch`).
    Unknown work runs `Verify`, reads only.
    The row is the record of the write: what (`intent_type`, the subscription,
-   payment or price), where (`rail`, `psp_id`, `custodian_id`), who asked
+   payment or price), where (`rail`, `psp_id`, `card_vault_id`), who asked
    (`origin`, `actor`, `subject`, `credential`), who approved it and why
    (`approved_by`, `approval_reason`), who canceled it and why (`canceled_by`,
    `cancel_reason`), when it executed (`executed_at`) and the outcome (`status`,
@@ -106,7 +106,7 @@ Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full
   purchases read references at finalized too.
 - **Solana RPC.** A PSP's `rpc_url` is tried before the network's public endpoint. Each chain is built once per process and shared (`RPCClientFor`), so every read reuses its connections and sees its cooldowns. A not-found answer, such as a transaction the node has not finalized, is the node answering: it cools nothing, and the next endpoint is asked. Any other failed read cools its endpoint for 30 seconds (a 429 for two minutes) and goes to the next.
 
-Money-moving types include `nmi_sale`, `subscription_collection`,
+Money-moving types include `card_sale`, `subscription_collection`,
 `manual_rebill`, `invoice_collection`, `tier_change`, `refund` and
 `solana_pull`. Provider-run renewals are invoices with `collection_owner`
 `nmi_schedule` or `provider`, matched to the subscription's terms and

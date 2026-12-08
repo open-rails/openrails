@@ -133,8 +133,8 @@ INSERT INTO billing.payment_methods (
     id, merchant_id, customer_id, rail, rail_customer_ref, rail_method_ref,
     card_brand, card_last4, card_exp_month, card_exp_year,
     billing_details, created_at, updated_at, psp_id,
-    custodian, custodian_id, fingerprint, network_token_id, network_token_status,
-    network_token_par, charge_via, status, setup_ref
+    custodian, card_vault_id, fingerprint, network_token_id, network_token_status,
+    network_token_par, charge_via, status, setup_ref, sync_status
 )
 SELECT
     $1::uuid, c.merchant_id, $2::uuid, $3::text, NULLIF($4::text, ''), NULLIF($5::text, ''),
@@ -146,12 +146,13 @@ SELECT
     NULLIF($13::text, ''), NULLIF($14::text, ''),
     NULLIF($15::text, ''), NULLIF($16::text, ''),
     COALESCE(NULLIF($17::text, ''), 'pan_proxy'),
-    CASE WHEN $18::text IS NULL THEN 'active' ELSE 'requires_action' END, $18::text
-FROM billing.custodians c
-WHERE c.merchant_id = $19::uuid
-  AND (c.id = $20::uuid
-       OR ($20::uuid IS NULL AND c.psp_id = $21::uuid))
-RETURNING custodian, custodian_id, created_at
+    CASE WHEN $18::text IS NULL THEN 'active' ELSE 'requires_action' END, $18::text,
+    COALESCE(NULLIF($19::text, ''), 'verified')
+FROM billing.card_vaults c
+WHERE c.merchant_id = $20::uuid
+  AND (c.id = $21::uuid
+       OR ($21::uuid IS NULL AND c.psp_id = $22::uuid))
+RETURNING custodian, card_vault_id, created_at
 `
 
 type CreatePaymentMethodParams struct {
@@ -173,19 +174,20 @@ type CreatePaymentMethodParams struct {
 	NetworkTokenPar    string
 	ChargeVia          string
 	SetupRef           *string
+	SyncStatus         string
 	MerchantID         uuid.UUID
-	CustodianID        *uuid.UUID
+	CardVaultID        *uuid.UUID
 	PspID              *uuid.UUID
 }
 
 type CreatePaymentMethodRow struct {
 	Custodian   string
-	CustodianID uuid.UUID
+	CardVaultID uuid.UUID
 	CreatedAt   time.Time
 }
 
 // billing.payment_methods.
-// A card is saved into one vault: custodian_id names a neutral vault, else
+// A card is saved into one vault: card_vault_id names a neutral vault, else
 // psp_id the PSP whose own vault holds it. Its custodian and psp_id are that
 // vault's kind and PSP; no row is written when the merchant has no such vault.
 // A new method is active, or requires_action while setup_ref awaits the
@@ -210,12 +212,13 @@ func (q *Queries) CreatePaymentMethod(ctx context.Context, arg CreatePaymentMeth
 		arg.NetworkTokenPar,
 		arg.ChargeVia,
 		arg.SetupRef,
+		arg.SyncStatus,
 		arg.MerchantID,
-		arg.CustodianID,
+		arg.CardVaultID,
 		arg.PspID,
 	)
 	var i CreatePaymentMethodRow
-	err := row.Scan(&i.Custodian, &i.CustodianID, &i.CreatedAt)
+	err := row.Scan(&i.Custodian, &i.CardVaultID, &i.CreatedAt)
 	return i, err
 }
 
@@ -241,7 +244,7 @@ func (q *Queries) CustomerHasVaultedPaymentMethod(ctx context.Context, arg Custo
 const getCollectionCustodianAccountsForShare = `-- name: GetCollectionCustodianAccountsForShare :one
 SELECT p.id, p.merchant_id, p.key, p.rail, p.environment, p.account_id, p.credentials_validated_at, p.webhook_endpoint_id, p.created_at, p.updated_at, p.credential_fingerprint, p.credential_duplicate_at, p.superseded_at, p.live, p.webhook_digest, c.id, c.merchant_id, c.psp_id, c.key, c.kind, c.environment, c.account_id, c.created_at, c.updated_at
 FROM billing.psps p
-JOIN billing.custodians c ON c.merchant_id = p.merchant_id
+JOIN billing.card_vaults c ON c.merchant_id = p.merchant_id
 WHERE p.merchant_id = $1::uuid
   AND p.id = $2::uuid
   AND c.id = $3::uuid
@@ -251,18 +254,18 @@ FOR SHARE OF p, c
 type GetCollectionCustodianAccountsForShareParams struct {
 	MerchantID  uuid.UUID
 	PspID       uuid.UUID
-	CustodianID uuid.UUID
+	CardVaultID uuid.UUID
 }
 
 type GetCollectionCustodianAccountsForShareRow struct {
 	BillingPsp       BillingPsp
-	BillingCustodian BillingCustodian
+	BillingCardVault BillingCardVault
 }
 
 // Existing obligations retain the saved card's explicit custody/account, even
-// after an archive or a new default custodian. Do not re-route to p.custodian_id.
+// after an archive or a new default custodian. Do not re-route to p.card_vault_id.
 func (q *Queries) GetCollectionCustodianAccountsForShare(ctx context.Context, arg GetCollectionCustodianAccountsForShareParams) (GetCollectionCustodianAccountsForShareRow, error) {
-	row := q.db.QueryRow(ctx, getCollectionCustodianAccountsForShare, arg.MerchantID, arg.PspID, arg.CustodianID)
+	row := q.db.QueryRow(ctx, getCollectionCustodianAccountsForShare, arg.MerchantID, arg.PspID, arg.CardVaultID)
 	var i GetCollectionCustodianAccountsForShareRow
 	err := row.Scan(
 		&i.BillingPsp.ID,
@@ -280,21 +283,21 @@ func (q *Queries) GetCollectionCustodianAccountsForShare(ctx context.Context, ar
 		&i.BillingPsp.SupersededAt,
 		&i.BillingPsp.Live,
 		&i.BillingPsp.WebhookDigest,
-		&i.BillingCustodian.ID,
-		&i.BillingCustodian.MerchantID,
-		&i.BillingCustodian.PspID,
-		&i.BillingCustodian.Key,
-		&i.BillingCustodian.Kind,
-		&i.BillingCustodian.Environment,
-		&i.BillingCustodian.AccountID,
-		&i.BillingCustodian.CreatedAt,
-		&i.BillingCustodian.UpdatedAt,
+		&i.BillingCardVault.ID,
+		&i.BillingCardVault.MerchantID,
+		&i.BillingCardVault.PspID,
+		&i.BillingCardVault.Key,
+		&i.BillingCardVault.Kind,
+		&i.BillingCardVault.Environment,
+		&i.BillingCardVault.AccountID,
+		&i.BillingCardVault.CreatedAt,
+		&i.BillingCardVault.UpdatedAt,
 	)
 	return i, err
 }
 
 const getPSPVault = `-- name: GetPSPVault :one
-SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.custodians
+SELECT id, merchant_id, psp_id, key, kind, environment, account_id, created_at, updated_at FROM billing.card_vaults
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
 `
 
@@ -304,9 +307,9 @@ type GetPSPVaultParams struct {
 }
 
 // The custodian a PSP's own vault is.
-func (q *Queries) GetPSPVault(ctx context.Context, arg GetPSPVaultParams) (BillingCustodian, error) {
+func (q *Queries) GetPSPVault(ctx context.Context, arg GetPSPVaultParams) (BillingCardVault, error) {
 	row := q.db.QueryRow(ctx, getPSPVault, arg.MerchantID, arg.PspID)
-	var i BillingCustodian
+	var i BillingCardVault
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
@@ -322,10 +325,10 @@ func (q *Queries) GetPSPVault(ctx context.Context, arg GetPSPVaultParams) (Billi
 }
 
 const getPaymentMethodByFingerprint = `-- name: GetPaymentMethodByFingerprint :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods pm
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods pm
 WHERE pm.merchant_id = $1
   AND pm.customer_id = $2::uuid
-  AND pm.custodian_id = $3::uuid
+  AND pm.card_vault_id = $3::uuid
   AND pm.status = 'active'
   AND pm.fingerprint = $4::text
 ORDER BY pm.created_at
@@ -335,7 +338,7 @@ LIMIT 1
 type GetPaymentMethodByFingerprintParams struct {
 	MerchantID  uuid.UUID
 	CustomerID  uuid.UUID
-	CustodianID uuid.UUID
+	CardVaultID uuid.UUID
 	Fingerprint string
 }
 
@@ -347,7 +350,7 @@ func (q *Queries) GetPaymentMethodByFingerprint(ctx context.Context, arg GetPaym
 	row := q.db.QueryRow(ctx, getPaymentMethodByFingerprint,
 		arg.MerchantID,
 		arg.CustomerID,
-		arg.CustodianID,
+		arg.CardVaultID,
 		arg.Fingerprint,
 	)
 	var i BillingPaymentMethod
@@ -358,7 +361,7 @@ func (q *Queries) GetPaymentMethodByFingerprint(ctx context.Context, arg GetPaym
 		&i.Rail,
 		&i.PspID,
 		&i.Custodian,
-		&i.CustodianID,
+		&i.CardVaultID,
 		&i.RailCustomerRef,
 		&i.RailMethodRef,
 		&i.CardBrand,
@@ -382,12 +385,14 @@ func (q *Queries) GetPaymentMethodByFingerprint(ctx context.Context, arg GetPaym
 		&i.CardChangedAt,
 		&i.CardChangeSource,
 		&i.Version,
+		&i.SyncStatus,
+		&i.SyncCheckedAt,
 	)
 	return i, err
 }
 
 const getPaymentMethodByID = `-- name: GetPaymentMethodByID :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods WHERE payment_methods.merchant_id = $2::uuid AND id = $1
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods WHERE payment_methods.merchant_id = $2::uuid AND id = $1
 `
 
 type GetPaymentMethodByIDParams struct {
@@ -405,7 +410,7 @@ func (q *Queries) GetPaymentMethodByID(ctx context.Context, arg GetPaymentMethod
 		&i.Rail,
 		&i.PspID,
 		&i.Custodian,
-		&i.CustodianID,
+		&i.CardVaultID,
 		&i.RailCustomerRef,
 		&i.RailMethodRef,
 		&i.CardBrand,
@@ -429,6 +434,8 @@ func (q *Queries) GetPaymentMethodByID(ctx context.Context, arg GetPaymentMethod
 		&i.CardChangedAt,
 		&i.CardChangeSource,
 		&i.Version,
+		&i.SyncStatus,
+		&i.SyncCheckedAt,
 	)
 	return i, err
 }
@@ -453,7 +460,7 @@ type GetPaymentMethodByPSPRefsRow struct {
 	Rail       string
 }
 
-// A card in the PSP's own vault by the payment_methods_custodian_instrument_key
+// A card in the PSP's own vault by the payment_methods_card_vault_instrument_key
 // identity: an empty ref is the stored NULL, which the key treats as a value.
 // OR, unlike IS NOT DISTINCT FROM, keeps each ref an index condition.
 func (q *Queries) GetPaymentMethodByPSPRefs(ctx context.Context, arg GetPaymentMethodByPSPRefsParams) (GetPaymentMethodByPSPRefsRow, error) {
@@ -469,7 +476,7 @@ func (q *Queries) GetPaymentMethodByPSPRefs(ctx context.Context, arg GetPaymentM
 }
 
 const getPaymentMethodByRailMethodRefForPSP = `-- name: GetPaymentMethodByRailMethodRefForPSP :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods pm
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods pm
 WHERE pm.merchant_id = $1::uuid
   AND pm.rail = $2
   AND pm.psp_id = $3::uuid
@@ -503,7 +510,7 @@ func (q *Queries) GetPaymentMethodByRailMethodRefForPSP(ctx context.Context, arg
 		&i.Rail,
 		&i.PspID,
 		&i.Custodian,
-		&i.CustodianID,
+		&i.CardVaultID,
 		&i.RailCustomerRef,
 		&i.RailMethodRef,
 		&i.CardBrand,
@@ -527,12 +534,14 @@ func (q *Queries) GetPaymentMethodByRailMethodRefForPSP(ctx context.Context, arg
 		&i.CardChangedAt,
 		&i.CardChangeSource,
 		&i.Version,
+		&i.SyncStatus,
+		&i.SyncCheckedAt,
 	)
 	return i, err
 }
 
 const getPaymentMethodForShare = `-- name: GetPaymentMethodForShare :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods
 WHERE merchant_id = $1::uuid
   AND id = $2::uuid
 FOR SHARE
@@ -557,7 +566,7 @@ func (q *Queries) GetPaymentMethodForShare(ctx context.Context, arg GetPaymentMe
 		&i.Rail,
 		&i.PspID,
 		&i.Custodian,
-		&i.CustodianID,
+		&i.CardVaultID,
 		&i.RailCustomerRef,
 		&i.RailMethodRef,
 		&i.CardBrand,
@@ -581,12 +590,14 @@ func (q *Queries) GetPaymentMethodForShare(ctx context.Context, arg GetPaymentMe
 		&i.CardChangedAt,
 		&i.CardChangeSource,
 		&i.Version,
+		&i.SyncStatus,
+		&i.SyncCheckedAt,
 	)
 	return i, err
 }
 
 const getPaymentMethodForUpdate = `-- name: GetPaymentMethodForUpdate :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -606,7 +617,7 @@ func (q *Queries) GetPaymentMethodForUpdate(ctx context.Context, arg GetPaymentM
 		&i.Rail,
 		&i.PspID,
 		&i.Custodian,
-		&i.CustodianID,
+		&i.CardVaultID,
 		&i.RailCustomerRef,
 		&i.RailMethodRef,
 		&i.CardBrand,
@@ -630,6 +641,8 @@ func (q *Queries) GetPaymentMethodForUpdate(ctx context.Context, arg GetPaymentM
 		&i.CardChangedAt,
 		&i.CardChangeSource,
 		&i.Version,
+		&i.SyncStatus,
+		&i.SyncCheckedAt,
 	)
 	return i, err
 }
@@ -693,7 +706,7 @@ func (q *Queries) ListCustomerPSPVaults(ctx context.Context, arg ListCustomerPSP
 }
 
 const listCustomerPaymentMethodsByIDs = `-- name: ListCustomerPaymentMethodsByIDs :many
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
   AND customer_id = $3::uuid
 ORDER BY created_at DESC, id DESC
@@ -721,7 +734,7 @@ func (q *Queries) ListCustomerPaymentMethodsByIDs(ctx context.Context, arg ListC
 			&i.Rail,
 			&i.PspID,
 			&i.Custodian,
-			&i.CustodianID,
+			&i.CardVaultID,
 			&i.RailCustomerRef,
 			&i.RailMethodRef,
 			&i.CardBrand,
@@ -745,6 +758,8 @@ func (q *Queries) ListCustomerPaymentMethodsByIDs(ctx context.Context, arg ListC
 			&i.CardChangedAt,
 			&i.CardChangeSource,
 			&i.Version,
+			&i.SyncStatus,
+			&i.SyncCheckedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -799,20 +814,20 @@ func (q *Queries) ListLatestChargeByPaymentMethodIDs(ctx context.Context, arg Li
 
 const listPaymentMethodsByCustodianRef = `-- name: ListPaymentMethodsByCustodianRef :many
 SELECT id FROM billing.payment_methods
-WHERE merchant_id = $1::uuid AND custodian_id = $2::uuid
+WHERE merchant_id = $1::uuid AND card_vault_id = $2::uuid
   AND rail_method_ref = $3::text
 ORDER BY created_at, id
 `
 
 type ListPaymentMethodsByCustodianRefParams struct {
 	MerchantID    uuid.UUID
-	CustodianID   uuid.UUID
+	CardVaultID   uuid.UUID
 	RailMethodRef string
 }
 
 // The methods a custodian token names, live or not.
 func (q *Queries) ListPaymentMethodsByCustodianRef(ctx context.Context, arg ListPaymentMethodsByCustodianRefParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listPaymentMethodsByCustodianRef, arg.MerchantID, arg.CustodianID, arg.RailMethodRef)
+	rows, err := q.db.Query(ctx, listPaymentMethodsByCustodianRef, arg.MerchantID, arg.CardVaultID, arg.RailMethodRef)
 	if err != nil {
 		return nil, err
 	}
@@ -832,7 +847,7 @@ func (q *Queries) ListPaymentMethodsByCustodianRef(ctx context.Context, arg List
 }
 
 const listPaymentMethodsByCustomer = `-- name: ListPaymentMethodsByCustomer :many
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods pm
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods pm
 WHERE pm.merchant_id = $1::uuid
   AND pm.customer_id = $2::uuid
   AND NOT EXISTS (
@@ -865,7 +880,7 @@ func (q *Queries) ListPaymentMethodsByCustomer(ctx context.Context, arg ListPaym
 			&i.Rail,
 			&i.PspID,
 			&i.Custodian,
-			&i.CustodianID,
+			&i.CardVaultID,
 			&i.RailCustomerRef,
 			&i.RailMethodRef,
 			&i.CardBrand,
@@ -889,6 +904,8 @@ func (q *Queries) ListPaymentMethodsByCustomer(ctx context.Context, arg ListPaym
 			&i.CardChangedAt,
 			&i.CardChangeSource,
 			&i.Version,
+			&i.SyncStatus,
+			&i.SyncCheckedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -901,7 +918,7 @@ func (q *Queries) ListPaymentMethodsByCustomer(ctx context.Context, arg ListPaym
 }
 
 const listPaymentMethodsByCustomerPage = `-- name: ListPaymentMethodsByCustomerPage :many
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods pm
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods pm
 WHERE pm.merchant_id = $1::uuid
   AND pm.customer_id = $2::uuid
   AND ($3::timestamptz IS NULL
@@ -947,7 +964,7 @@ func (q *Queries) ListPaymentMethodsByCustomerPage(ctx context.Context, arg List
 			&i.Rail,
 			&i.PspID,
 			&i.Custodian,
-			&i.CustodianID,
+			&i.CardVaultID,
 			&i.RailCustomerRef,
 			&i.RailMethodRef,
 			&i.CardBrand,
@@ -971,6 +988,8 @@ func (q *Queries) ListPaymentMethodsByCustomerPage(ctx context.Context, arg List
 			&i.CardChangedAt,
 			&i.CardChangeSource,
 			&i.Version,
+			&i.SyncStatus,
+			&i.SyncCheckedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -983,7 +1002,7 @@ func (q *Queries) ListPaymentMethodsByCustomerPage(ctx context.Context, arg List
 }
 
 const listPaymentMethodsByCustomerRails = `-- name: ListPaymentMethodsByCustomerRails :many
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods pm
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods pm
 WHERE pm.merchant_id = $2::uuid AND pm.customer_id = $1
   AND pm.rail = ANY($3::text[])
   AND NOT EXISTS (
@@ -1016,7 +1035,7 @@ func (q *Queries) ListPaymentMethodsByCustomerRails(ctx context.Context, arg Lis
 			&i.Rail,
 			&i.PspID,
 			&i.Custodian,
-			&i.CustodianID,
+			&i.CardVaultID,
 			&i.RailCustomerRef,
 			&i.RailMethodRef,
 			&i.CardBrand,
@@ -1040,6 +1059,8 @@ func (q *Queries) ListPaymentMethodsByCustomerRails(ctx context.Context, arg Lis
 			&i.CardChangedAt,
 			&i.CardChangeSource,
 			&i.Version,
+			&i.SyncStatus,
+			&i.SyncCheckedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1052,7 +1073,7 @@ func (q *Queries) ListPaymentMethodsByCustomerRails(ctx context.Context, arg Lis
 }
 
 const listPaymentMethodsByIDs = `-- name: ListPaymentMethodsByIDs :many
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods WHERE payment_methods.merchant_id = $1::uuid AND id = ANY($2::uuid[])
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods WHERE payment_methods.merchant_id = $1::uuid AND id = ANY($2::uuid[])
 `
 
 type ListPaymentMethodsByIDsParams struct {
@@ -1076,7 +1097,7 @@ func (q *Queries) ListPaymentMethodsByIDs(ctx context.Context, arg ListPaymentMe
 			&i.Rail,
 			&i.PspID,
 			&i.Custodian,
-			&i.CustodianID,
+			&i.CardVaultID,
 			&i.RailCustomerRef,
 			&i.RailMethodRef,
 			&i.CardBrand,
@@ -1100,6 +1121,8 @@ func (q *Queries) ListPaymentMethodsByIDs(ctx context.Context, arg ListPaymentMe
 			&i.CardChangedAt,
 			&i.CardChangeSource,
 			&i.Version,
+			&i.SyncStatus,
+			&i.SyncCheckedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1113,20 +1136,20 @@ func (q *Queries) ListPaymentMethodsByIDs(ctx context.Context, arg ListPaymentMe
 
 const listPaymentMethodsByNetworkToken = `-- name: ListPaymentMethodsByNetworkToken :many
 SELECT id FROM billing.payment_methods
-WHERE merchant_id = $1::uuid AND custodian_id = $2::uuid
+WHERE merchant_id = $1::uuid AND card_vault_id = $2::uuid
   AND network_token_id = $3::text
 ORDER BY created_at, id
 `
 
 type ListPaymentMethodsByNetworkTokenParams struct {
 	MerchantID     uuid.UUID
-	CustodianID    uuid.UUID
+	CardVaultID    uuid.UUID
 	NetworkTokenID string
 }
 
 // The methods a custodian's network token stands in for.
 func (q *Queries) ListPaymentMethodsByNetworkToken(ctx context.Context, arg ListPaymentMethodsByNetworkTokenParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listPaymentMethodsByNetworkToken, arg.MerchantID, arg.CustodianID, arg.NetworkTokenID)
+	rows, err := q.db.Query(ctx, listPaymentMethodsByNetworkToken, arg.MerchantID, arg.CardVaultID, arg.NetworkTokenID)
 	if err != nil {
 		return nil, err
 	}
@@ -1187,6 +1210,77 @@ func (q *Queries) ListStaleSetupMerchants(ctx context.Context, arg ListStaleSetu
 	return items, nil
 }
 
+const listUnverifiedPaymentMethods = `-- name: ListUnverifiedPaymentMethods :many
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+  AND sync_status <> 'verified'
+  AND status <> 'removed'
+ORDER BY updated_at ASC, id ASC
+LIMIT $3::int
+`
+
+type ListUnverifiedPaymentMethodsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	RowLimit   int32
+}
+
+// Dirty payment methods (unverified or unconfirmed) for a merchant's PSP,
+// oldest-updated first, backed by payment_methods_unverified_idx.
+func (q *Queries) ListUnverifiedPaymentMethods(ctx context.Context, arg ListUnverifiedPaymentMethodsParams) ([]BillingPaymentMethod, error) {
+	rows, err := q.db.Query(ctx, listUnverifiedPaymentMethods, arg.MerchantID, arg.PspID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingPaymentMethod
+	for rows.Next() {
+		var i BillingPaymentMethod
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.Rail,
+			&i.PspID,
+			&i.Custodian,
+			&i.CardVaultID,
+			&i.RailCustomerRef,
+			&i.RailMethodRef,
+			&i.CardBrand,
+			&i.CardLast4,
+			&i.CardExpMonth,
+			&i.CardExpYear,
+			&i.BillingDetails,
+			&i.Fingerprint,
+			&i.NetworkTokenID,
+			&i.NetworkTokenStatus,
+			&i.NetworkTokenPar,
+			&i.ChargeVia,
+			&i.AccountUpdaterCheckedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Status,
+			&i.ReplacedByID,
+			&i.ContactCardholderAt,
+			&i.SetupRef,
+			&i.Capture,
+			&i.CardChangedAt,
+			&i.CardChangeSource,
+			&i.Version,
+			&i.SyncStatus,
+			&i.SyncCheckedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVaultOwners = `-- name: ListVaultOwners :many
 SELECT DISTINCT customer_id FROM billing.payment_methods
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
@@ -1224,7 +1318,7 @@ func (q *Queries) ListVaultOwners(ctx context.Context, arg ListVaultOwnersParams
 }
 
 const listVaultPaymentMethods = `-- name: ListVaultPaymentMethods :many
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods pm
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods pm
 WHERE pm.merchant_id = $1::uuid AND pm.psp_id = $2::uuid AND pm.rail = 'nmi'
   AND pm.rail_customer_ref = $3::text
   AND NOT EXISTS (
@@ -1259,7 +1353,7 @@ func (q *Queries) ListVaultPaymentMethods(ctx context.Context, arg ListVaultPaym
 			&i.Rail,
 			&i.PspID,
 			&i.Custodian,
-			&i.CustodianID,
+			&i.CardVaultID,
 			&i.RailCustomerRef,
 			&i.RailMethodRef,
 			&i.CardBrand,
@@ -1283,6 +1377,8 @@ func (q *Queries) ListVaultPaymentMethods(ctx context.Context, arg ListVaultPaym
 			&i.CardChangedAt,
 			&i.CardChangeSource,
 			&i.Version,
+			&i.SyncStatus,
+			&i.SyncCheckedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1295,7 +1391,7 @@ func (q *Queries) ListVaultPaymentMethods(ctx context.Context, arg ListVaultPaym
 }
 
 const listVaultPaymentMethodsByRefs = `-- name: ListVaultPaymentMethodsByRefs :many
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods pm
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at FROM billing.payment_methods pm
 WHERE pm.merchant_id = $1::uuid
   AND pm.psp_id = $2::uuid
   AND pm.rail = 'nmi'
@@ -1332,7 +1428,7 @@ func (q *Queries) ListVaultPaymentMethodsByRefs(ctx context.Context, arg ListVau
 			&i.Rail,
 			&i.PspID,
 			&i.Custodian,
-			&i.CustodianID,
+			&i.CardVaultID,
 			&i.RailCustomerRef,
 			&i.RailMethodRef,
 			&i.CardBrand,
@@ -1356,6 +1452,8 @@ func (q *Queries) ListVaultPaymentMethodsByRefs(ctx context.Context, arg ListVau
 			&i.CardChangedAt,
 			&i.CardChangeSource,
 			&i.Version,
+			&i.SyncStatus,
+			&i.SyncCheckedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1376,6 +1474,80 @@ SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 func (q *Queries) LockStripePaymentState(ctx context.Context, lockKey string) error {
 	_, err := q.db.Exec(ctx, lockStripePaymentState, lockKey)
 	return err
+}
+
+const markPaymentMethodUnconfirmed = `-- name: MarkPaymentMethodUnconfirmed :execrows
+UPDATE billing.payment_methods
+SET sync_status = 'unconfirmed',
+    sync_checked_at = $1::timestamptz,
+    updated_at = $1::timestamptz
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+`
+
+type MarkPaymentMethodUnconfirmedParams struct {
+	CheckedAt  time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Records that a provider read ran for this payment method but the vault was
+// missing, ambiguous, or failed to confirm.
+func (q *Queries) MarkPaymentMethodUnconfirmed(ctx context.Context, arg MarkPaymentMethodUnconfirmedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markPaymentMethodUnconfirmed, arg.CheckedAt, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markPaymentMethodUnverified = `-- name: MarkPaymentMethodUnverified :execrows
+UPDATE billing.payment_methods
+SET sync_status = 'unverified',
+    updated_at = $1::timestamptz
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND sync_status <> 'unverified'
+`
+
+type MarkPaymentMethodUnverifiedParams struct {
+	UpdatedAt  time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Flags a stored payment method as dirty so the next provider read re-pulls
+// its vault state from the PSP.
+func (q *Queries) MarkPaymentMethodUnverified(ctx context.Context, arg MarkPaymentMethodUnverifiedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markPaymentMethodUnverified, arg.UpdatedAt, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markPaymentMethodVerified = `-- name: MarkPaymentMethodVerified :execrows
+UPDATE billing.payment_methods
+SET sync_status = 'verified',
+    sync_checked_at = $1::timestamptz,
+    updated_at = $1::timestamptz
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+`
+
+type MarkPaymentMethodVerifiedParams struct {
+	CheckedAt  time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Records that a provider read confirmed this payment method at its PSP.
+func (q *Queries) MarkPaymentMethodVerified(ctx context.Context, arg MarkPaymentMethodVerifiedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markPaymentMethodVerified, arg.CheckedAt, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const removeStripePaymentMethodByRef = `-- name: RemoveStripePaymentMethodByRef :one

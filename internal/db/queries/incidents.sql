@@ -412,3 +412,57 @@ SELECT id, status FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY id
 FOR SHARE;
+
+-- name: DowngradeBackgroundOrphans :many
+-- Reclassifies locked open customer.unlinked orphan.unplaced incidents that
+-- hold only kept transaction items (no live subscription, price, event, or
+-- placement_error) to low severity and needs_person = false. Returns each
+-- row with its prior severity and needs_person so callers can update notices.
+UPDATE billing.incidents n
+SET severity = 'low', needs_person = false, updated_at = now()
+FROM (
+    SELECT f.id, f.severity, f.needs_person
+    FROM billing.incidents f
+    WHERE f.id = ANY(sqlc.arg(ids)::uuid[])
+      AND f.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND f.type = 'orphan.unplaced'
+      AND f.state = 'open'
+      AND left(f.subject, 18) = 'customer.unlinked:'
+      AND (f.severity <> 'low' OR f.needs_person)
+      AND EXISTS (
+          SELECT 1 FROM billing.incident_items r
+          WHERE r.incident_id = f.id AND r.cleared_at IS NULL
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.incident_items r
+          WHERE r.incident_id = f.id AND r.cleared_at IS NULL
+            AND (COALESCE(r.body->>'orphan', '') <> 'transaction' OR r.body ? 'placement_error')
+      )
+) o
+WHERE n.id = o.id
+RETURNING sqlc.embed(n), o.severity AS previous_severity, o.needs_person AS previous_needs_person;
+
+-- name: ListOpenChargeAfterCancelIncidents :many
+-- CROSS-MERCHANT: open merchant pull.charge.after_cancel incidents,
+-- keyset-paged by id.
+SELECT *
+FROM billing.incidents
+WHERE type = 'pull.charge.after_cancel'
+  AND state = 'open'
+  AND merchant_id IS NOT NULL
+  AND id > sqlc.arg(after_id)::uuid
+ORDER BY id
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: ListOpenUnprovenBillIncidents :many
+-- CROSS-MERCHANT: open merchant pull.bill.unresolved incidents whose error
+-- reports an unproven schedule version, keyset-paged by id.
+SELECT id, merchant_id::uuid AS merchant_id, evidence
+FROM billing.incidents
+WHERE type = 'pull.bill.unresolved'
+  AND state = 'open'
+  AND merchant_id IS NOT NULL
+  AND evidence->>'error' = sqlc.arg(error_text)::text
+  AND id > sqlc.arg(after_id)::uuid
+ORDER BY id
+LIMIT sqlc.arg(row_limit)::int;

@@ -192,7 +192,7 @@ func TestBackgroundJobs(t *testing.T) {
 			require.NoError(t, err)
 			ids[client] = grants[0].ID
 		}
-		restore := storageFault(t, w, w.schema, "wallet_transactions", fmt.Sprintf("NEW.merchant_id = '%s'::uuid", w.alpha.MerchantID().UUID()))
+		restore := storageFault(t, w, w.schema, "credit_transactions", fmt.Sprintf("NEW.merchant_id = '%s'::uuid", w.alpha.MerchantID().UUID()))
 		w.clock.Advance(time.Hour)
 		fleet := startFleet(t, w)
 		runRegisteredFails(t, fleet, "openrails.billing_pass")

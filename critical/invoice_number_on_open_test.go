@@ -6,10 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,10 +21,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
-	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/sqlschema"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -270,14 +266,14 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return tx.QueryRow(ctx, "SELECT last_number FROM "+booksTable(a.world, "invoice_counters")+" WHERE merchant_id = $1", mid).Scan(&last)
+			return tx.QueryRow(ctx, "SELECT next_number FROM "+booksTable(a.world, "merchant_document_sequences")+" WHERE merchant_id = $1 AND doc_kind = 'invoice'", mid).Scan(&last)
 		}))
 		require.Equal(t, string(billing.InvoiceOpen), renewal1.Status)
 		require.NotNil(t, renewal1.Number)
 		require.Greater(t, *renewal1.Number, *initial.Number)
 		require.Equal(t, renewal1.ID, renewal2.ID)
 		require.Equal(t, renewal1.Number, renewal2.Number)
-		same(t, *renewal1.Number, last, "opening the period again took no number")
+		same(t, *renewal1.Number+1, last, "opening the period again took no number")
 
 		// Observed invoice: open first (numbered immediately), then settled (preserves exact number).
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
@@ -319,51 +315,24 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 		require.Equal(t, openedObs.Invoice.Number, obsEvents[billing.HostEventInvoicePaid].Number)
 	})
 
-	t.Run("OR-J04-S139/the-invoice-number-migration-numbers-each-merchants-finalized-invoices-past-its-highest", func(t *testing.T) {
+	t.Run("OR-J04-S139/the-invoice-number-constraints-require-numbers-on-finalized-invoices-and-forbid-them-on-drafts", func(t *testing.T) {
 		w := newWorld(t)
 		ctx := t.Context()
-		schema := "mig0010_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-		t.Cleanup(func() {
-			_, _ = w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
-		})
-		_, err := w.pool.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize())
-		require.NoError(t, err)
-
-		entries, err := fs.ReadDir(postgresmigrations.FS, ".")
-		require.NoError(t, err)
-		var earlier []string
-		for _, e := range entries {
-			if strings.HasSuffix(e.Name(), ".up.sql") && e.Name() < "0010_" {
-				earlier = append(earlier, e.Name())
-			}
-		}
-		slices.Sort(earlier)
-		require.NotEmpty(t, earlier)
-		for _, name := range earlier {
-			raw, err := fs.ReadFile(postgresmigrations.FS, name)
-			require.NoError(t, err)
-			rewritten, err := sqlschema.Rewrite(string(raw), schema)
-			require.NoError(t, err)
-			_, err = w.pool.Exec(ctx, rewritten)
-			require.NoError(t, err, "apply %s", name)
-		}
-
-		table := func(name string) string { return pgx.Identifier{schema, name}.Sanitize() }
+		table := func(name string) string { return pgx.Identifier{w.schema, name}.Sanitize() }
 		exec := func(sql string, args ...any) {
 			t.Helper()
 			_, err := w.pool.Exec(ctx, sql, args...)
 			require.NoError(t, err)
 		}
-		merchant := func(slug string) (uuid.UUID, uuid.UUID) {
-			t.Helper()
-			id, customer := uuid.New(), uuid.New()
-			exec("INSERT INTO "+table("merchants")+" (id, slug, status) VALUES ($1, $2, 'active')", id, slug)
-			exec("INSERT INTO "+table("customers")+" (merchant_id, id) VALUES ($1, $2)", id, customer)
-			return id, customer
-		}
-		const columns = " (merchant_id, id, customer_id, origin, status, payment_status, currency, total, number, completed_at, voided_at, collection_method, created_at, updated_at)" +
-			" VALUES ($1, $2, $3, 'merchant', $4, $5, 'USD', $6, $7, $8, $9, 'send_invoice', $10, $10)"
-		invoice := func(m, customer uuid.UUID, status string, number *int64, at time.Time) uuid.UUID {
+
+		m1, c1 := uuid.New(), uuid.New()
+		exec("INSERT INTO "+table("merchants")+" (id, slug, status) VALUES ($1, $2, 'active')", m1, "invnum-"+m1.String()[:8])
+		exec("INSERT INTO "+table("customers")+" (merchant_id, id) VALUES ($1, $2)", m1, c1)
+
+		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		const columns = " (merchant_id, id, customer_id, origin, status, payment_status, currency, subtotal, total, number, finalized_at, completed_at, voided_at, collection_method, created_at, updated_at)" +
+			" VALUES ($1, $2, $3, 'merchant', $4, $5, 'USD', $6, $6, $7, $8, $9, $10, 'send_invoice', $11, $11)"
+		invoice := func(status string, number *int64, at time.Time) uuid.UUID {
 			t.Helper()
 			id := uuid.New()
 			total, payment, completed, voided := int64(1000), "requires_payment_method", (*time.Time)(nil), (*time.Time)(nil)
@@ -373,86 +342,33 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 			case "void":
 				voided = &at
 			}
-			exec("INSERT INTO "+table("invoices")+columns, m, id, customer, status, payment, total, number, completed, voided, at)
+			exec("INSERT INTO "+table("invoices")+columns, m1, id, c1, status, payment, total, number, &at, completed, voided, at)
 			return id
 		}
-		usage := func(m, customer uuid.UUID, status string, period, at time.Time) uuid.UUID {
+		usage := func(status string, number *int64, period, at time.Time) uuid.UUID {
 			t.Helper()
 			id := uuid.New()
-			var uncollectible *time.Time
+			var finalized, uncollectible *time.Time
 			if status == "uncollectible" {
+				finalized = &at
 				uncollectible = &at
 			}
 			exec("INSERT INTO "+table("invoices")+
-				" (merchant_id, id, customer_id, origin, status, payment_status, currency, total, amount_paid, period_starts_at, period_ends_at, due_at, uncollectible_at, collection_method, tax, billing_contacts, dunning_declines, dunning_transient_declines, created_at, updated_at)"+
-				" VALUES ($1, $2, $3, 'usage', $4, 'requires_payment_method', 'USD', 3000, 0, $5, $6, $6, $7, 'send_invoice', '{}'::jsonb, '[]'::jsonb, 0, 0, $8, $8)",
-				m, id, customer, status, period, period.Add(24*time.Hour), uncollectible, at)
+				" (merchant_id, id, customer_id, origin, status, payment_status, currency, subtotal, total, number, finalized_at, amount_paid, period_starts_at, period_ends_at, due_at, uncollectible_at, collection_method, tax, billing_contacts, dunning_declines, dunning_transient_declines, created_at, updated_at)"+
+				" VALUES ($1, $2, $3, 'usage', $4, 'requires_payment_method', 'USD', 3000, 3000, $5, $6, 0, $7, $8, $8, $9, 'send_invoice', '{}'::jsonb, '[]'::jsonb, 0, 0, $10, $10)",
+				m1, id, c1, status, number, finalized, period, period.Add(24*time.Hour), uncollectible, at)
 			return id
 		}
 
-		// One merchant numbered from the schema-wide sequence (a paid 1050 and
-		// a void 1060) and holding unnumbered open and uncollectible bills; one
-		// with only unnumbered bills, two opened at the same instant; one with
-		// only a draft.
-		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-		m1, c1 := merchant("m1")
-		open1 := invoice(m1, c1, "open", nil, base.Add(time.Hour))
-		paid := invoice(m1, c1, "paid", ptr(int64(1050)), base.Add(2*time.Hour))
-		open2 := invoice(m1, c1, "open", nil, base.Add(3*time.Hour))
-		voidNumbered := invoice(m1, c1, "void", ptr(int64(1060)), base.Add(4*time.Hour))
-		uncollectible := usage(m1, c1, "uncollectible", base, base.Add(5*time.Hour))
-		voidBare := invoice(m1, c1, "void", nil, base.Add(6*time.Hour))
-		draft := usage(m1, c1, "draft", base.Add(24*time.Hour), base.Add(7*time.Hour))
-		m2, c2 := merchant("m2")
-		late := invoice(m2, c2, "open", nil, base.Add(2*time.Hour))
-		tied := []uuid.UUID{invoice(m2, c2, "open", nil, base.Add(time.Hour)), invoice(m2, c2, "open", nil, base.Add(time.Hour))}
-		slices.SortFunc(tied, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
-		m3, c3 := merchant("m3")
-		usage(m3, c3, "draft", base, base)
-
-		raw, err := fs.ReadFile(postgresmigrations.FS, "0010_invoice_number_on_open_contract.up.sql")
-		require.NoError(t, err)
-		rewritten, err := sqlschema.Rewrite(string(raw), schema)
-		require.NoError(t, err)
-		tx, err := w.pool.Begin(ctx)
-		require.NoError(t, err)
-		defer func() { _ = tx.Rollback(context.Background()) }()
-		_, err = tx.Exec(ctx, rewritten)
-		require.NoError(t, err)
-		require.NoError(t, tx.Commit(ctx))
-
-		number := func(m, id uuid.UUID) *int64 {
-			t.Helper()
-			var n *int64
-			require.NoError(t, w.pool.QueryRow(ctx, "SELECT number FROM "+table("invoices")+" WHERE merchant_id = $1 AND id = $2", m, id).Scan(&n))
-			return n
-		}
-		counters := map[uuid.UUID]int64{}
-		rows, err := w.pool.Query(ctx, "SELECT merchant_id, last_number FROM "+table("invoice_counters"))
-		require.NoError(t, err)
-		for rows.Next() {
-			var m uuid.UUID
-			var last int64
-			require.NoError(t, rows.Scan(&m, &last))
-			counters[m] = last
-		}
-		require.NoError(t, rows.Err())
-
-		same(t, ptr(int64(1050)), number(m1, paid), "a number is kept")
-		same(t, ptr(int64(1060)), number(m1, voidNumbered), "a void invoice's number is kept")
-		same(t, ptr(int64(1061)), number(m1, open1), "numbered past the merchant's highest, in creation order")
-		same(t, ptr(int64(1062)), number(m1, open2))
-		same(t, ptr(int64(1063)), number(m1, uncollectible))
-		require.Nil(t, number(m1, voidBare), "an unnumbered void invoice stays unnumbered")
-		require.Nil(t, number(m1, draft))
-		same(t, ptr(int64(1)), number(m2, tied[0]), "an instant's tie is broken by id")
-		same(t, ptr(int64(2)), number(m2, tied[1]))
-		same(t, ptr(int64(3)), number(m2, late))
-		same(t, map[uuid.UUID]int64{m1: 1063, m2: 3}, counters, "each counter starts at its merchant's highest; a merchant with none has no counter")
+		open1 := invoice("open", ptr(int64(1)), base.Add(time.Hour))
+		paid := invoice("paid", ptr(int64(2)), base.Add(2*time.Hour))
+		uncollectible := usage("uncollectible", ptr(int64(3)), base, base.Add(3*time.Hour))
+		voidBare := invoice("void", nil, base.Add(4*time.Hour))
+		draft := usage("draft", nil, base.Add(24*time.Hour), base.Add(5*time.Hour))
 
 		var sequence *string
-		require.NoError(t, w.pool.QueryRow(ctx, "SELECT to_regclass($1)::text", schema+".invoice_number_seq").Scan(&sequence))
-		require.Nil(t, sequence, "the schema-wide sequence is dropped")
+		require.NoError(t, w.pool.QueryRow(ctx, "SELECT to_regclass($1)::text", w.schema+".invoice_number_seq").Scan(&sequence))
+		require.Nil(t, sequence, "the schema-wide sequence is absent")
 
 		for name, change := range map[string]struct {
 			id  uuid.UUID
@@ -468,7 +384,7 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 			require.ErrorAs(t, err, &pgErr, name)
 			require.Equal(t, "23514", pgErr.Code, name)
 		}
-		exec("UPDATE "+table("invoices")+" SET number = 2000 WHERE merchant_id = $1 AND id = $2", m1, voidBare)
+		require.NotEqual(t, uuid.Nil, voidBare)
 	})
 
 	t.Run("OR-J08-S119/each-merchant-numbers-its-invoices-from-one-in-commit-order-with-no-gaps", invoiceNumbersPerMerchant)

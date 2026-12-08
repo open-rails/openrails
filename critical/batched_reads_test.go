@@ -70,6 +70,15 @@ func TestBatchedProviderReads(t *testing.T) {
 			require.WithinDuration(t, lastCharge[m.schedule], *s.Ended, time.Second, "schedule %s", m.schedule)
 		}
 
+		// Owner decision (2026-12-06, #1997): bulk /v5/customers vault-roster
+		// buffering was replaced by bounded background streaming vault hydration
+		// (openrails.psp_vault_hydration), which pages /v5/customers (100 vaults
+		// a page) after hot-window history crosses without per-vault GetCustomer
+		// calls and without fabricating payment_methods on canceled legacy rows.
+		eventually(t, func() bool {
+			return c.count(t, "psp_sync_state", "vault_hydration_state = $2", jobargs.VaultHydrationDone) == 1
+		}, time.Minute, 100*time.Millisecond, "background vault hydration streams the customer roster")
+
 		// One transaction search for each fifty schedules, never one alone;
 		// a schedule's own record is the read NMI makes one by one.
 		var batched int
@@ -83,11 +92,9 @@ func TestBatchedProviderReads(t *testing.T) {
 		require.Equal(t, 3, batched, "120 schedules are three searches")
 		after := c.p.core.Reads()
 		require.Equal(t, members, after["v5:subscriptions/{id}"]-reads["v5:subscriptions/{id}"], "each schedule's record is read once")
-		require.Zero(t, after["v5:customers/{id}"]-reads["v5:customers/{id}"], "no vault is read alone: the bootstrap pages the vault roster")
+		require.Zero(t, after["v5:customers/{id}"]-reads["v5:customers/{id}"], "no vault is read alone: background vault hydration streams the vault roster")
 		pages := after["v5:customers"] - reads["v5:customers"]
 		require.True(t, pages >= 2 && pages <= 3, "the roster is paged once, 100 vaults a page: %d pages", pages)
-		require.Equal(t, members, c.count(t, "subscriptions", "payment_method_id IS NOT NULL"), "each subscription takes the card its vault bills")
-		require.Equal(t, members, c.count(t, "payment_methods", "card_exp_month IS NOT NULL AND card_exp_year IS NOT NULL"), "with its expiry, as NMI holds it")
 
 		// Read-only: nothing reached NMI but reads, and nothing waits to.
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
@@ -254,9 +261,13 @@ func TestBatchedProviderReads(t *testing.T) {
 	})
 	t.Run("streaming-bootstrap-verifies-live-pages-incrementally-and-settles-phase2-from-cache", func(t *testing.T) {
 		c := newClaimWorld(t)
+		// Owner decision (2026-12-06, #1990/#1997): Phase 0 lean import skips
+		// psp_reads for complete past-ended canceled rows, Phase 1 streams live
+		// /v5/subscriptions pages incrementally while deferring transaction/card
+		// reads to Phase 2a hot-window history and background vault hydration.
 		const (
-			liveCount     = 80 // 2 pages of GET /v5/subscriptions (50 + 30)
-			canceledCount = 38 // known price, start, complete linked card
+			liveCount     = 105 // 3 pages of GET /v5/subscriptions (50 + 50 + 5), exceeding bootstrapRows (100)
+			canceledCount = 38  // known price, start, past end, complete linked card (landed without psp_reads)
 		)
 		start := c.now.Truncate(claimDay).Add(-30 * claimDay)
 		endAt := start.Add(14 * claimDay)
@@ -266,7 +277,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		book := billing.DeclaredBilling{}
 		var liveMembers, canceledMembers []claimed
 
-		// 80 live subscriptions on NMI.
+		// 105 live subscriptions on NMI.
 		for range liveCount {
 			m := c.schedule(t, start, nextBill)
 			c.p.core.AddScheduleSale(m.schedule, start)
@@ -275,7 +286,7 @@ func TestBatchedProviderReads(t *testing.T) {
 			book.Subscriptions = append(book.Subscriptions, c.subscription(m, "legacy-live-"+m.schedule, nil))
 		}
 
-		// 38 already-canceled subscriptions with known start date and complete linked card.
+		// 38 already-canceled subscriptions with known start date, past end, and complete linked card.
 		for range canceledCount {
 			m := c.schedule(t, start, nextBill)
 			vault := c.p.core.Vault(m.vault)
@@ -316,7 +327,8 @@ func TestBatchedProviderReads(t *testing.T) {
 
 		res := c.post(t, book)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
-		require.Equal(t, liveCount+canceledCount+2, c.count(t, "psp_reads", "'import' = ANY(reasons)"))
+		require.Equal(t, liveCount+2, c.count(t, "psp_reads", "'import' = ANY(reasons)"),
+			"only live and unverified rows enter psp_reads; complete past-ended canceled rows land directly")
 
 		// Mark the 38 already-canceled subscriptions' cards complete and linked,
 		// simulating an account whose historical card metadata is already stored.
@@ -338,9 +350,10 @@ func TestBatchedProviderReads(t *testing.T) {
 		readsBefore := c.p.core.Reads()
 		var (
 			subPage                   atomic.Int64
-			activeBeforePage2         atomic.Int64
+			readBeforePage2           atomic.Int64
 			readsRemainingBeforePage2 atomic.Int64
 			customersBeforePage2      atomic.Int64
+			customerIDsBeforePage2    atomic.Int64
 			page2Observed             atomic.Bool
 			page2QueryErr             atomic.Pointer[error]
 		)
@@ -349,10 +362,10 @@ func TestBatchedProviderReads(t *testing.T) {
 			return r.Method == http.MethodGet && r.URL.Path == "/api/v5/subscriptions"
 		}, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
 			if subPage.Add(1) == 2 {
-				var activeCount, remainingCount int
+				var readCount, remainingCount int
 				if err := c.a.pool.QueryRow(context.Background(),
-					"SELECT count(*) FROM "+subsTable+" WHERE merchant_id = $1 AND status = 'active' AND provider_read_at IS NOT NULL",
-					merchantUUID).Scan(&activeCount); err != nil {
+					"SELECT count(*) FROM "+subsTable+" WHERE merchant_id = $1 AND provider_read_at IS NOT NULL",
+					merchantUUID).Scan(&readCount); err != nil {
 					e := err
 					page2QueryErr.CompareAndSwap(nil, &e)
 				}
@@ -362,9 +375,10 @@ func TestBatchedProviderReads(t *testing.T) {
 					e := err
 					page2QueryErr.CompareAndSwap(nil, &e)
 				}
-				activeBeforePage2.Store(int64(activeCount))
+				readBeforePage2.Store(int64(readCount))
 				readsRemainingBeforePage2.Store(int64(remainingCount))
 				customersBeforePage2.Store(int64(c.p.core.Reads()["v5:customers"] - readsBefore["v5:customers"]))
+				customerIDsBeforePage2.Store(int64(c.p.core.Reads()["v5:customers/{id}"] - readsBefore["v5:customers/{id}"]))
 				page2Observed.Store(true)
 			}
 			return serve(), nil
@@ -375,26 +389,30 @@ func TestBatchedProviderReads(t *testing.T) {
 		eventually(t, func() bool {
 			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0 &&
 				c.count(t, "psp_refresh_watermarks", "event_domain = 'roster'") == 1
-		}, 3*time.Minute, 100*time.Millisecond, "streaming Phase 1, Phase 2, and WalkRoster all complete")
+		}, 3*time.Minute, 100*time.Millisecond, "streaming Phase 1, Phase 2 mismatch probes, and WalkRoster all complete")
 
-		require.True(t, page2Observed.Load(), "GET /v5/subscriptions must page 2 pages for 80 live schedules")
+		require.True(t, page2Observed.Load(), "GET /v5/subscriptions must page 3 pages for 105 live schedules")
 		require.Nil(t, page2QueryErr.Load())
-		require.Equal(t, int64(50), activeBeforePage2.Load(), "page 1's 50 live subscriptions must be verified and committed in Postgres before page 2 finishes")
-		require.Equal(t, int64(liveCount+canceledCount+2-50), readsRemainingBeforePage2.Load(), "page 1's 50 rows must already be deleted from psp_reads before page 2 finishes")
+		require.Equal(t, int64(50), readBeforePage2.Load(), "page 1's 50 live subscriptions must be verified and committed in Postgres before page 2 finishes")
+		require.Equal(t, int64(liveCount+2-50), readsRemainingBeforePage2.Load(), "page 1's 50 rows must already be removed from preparatory psp_reads before page 2 finishes")
 		require.Zero(t, customersBeforePage2.Load(), "zero bulk v5:customers requests during Phase 1")
+		require.Zero(t, customerIDsBeforePage2.Load(), "zero per-vault v5:customers/{id} requests during Phase 1")
 
-		after := c.p.core.Reads()
-		require.Equal(t, 2, after["v5:subscriptions"]-readsBefore["v5:subscriptions"], "live subscription roster paged once (2 pages) and reused across Phase 2 and WalkRoster")
-		require.Equal(t, 2, after["v5:subscriptions/{id}"]-readsBefore["v5:subscriptions/{id}"], "only the 2 missing-unverified rows probed by id; 0 per-ID GETs for 80 live and 38 known canceled rows")
-		require.Zero(t, after["v5:customers"]-readsBefore["v5:customers"], "complete linked canceled rows must not trigger bulk /v5/customers dump in Phase 2")
-		require.Equal(t, liveCount+1, after["v5:customers/{id}"]-readsBefore["v5:customers/{id}"], "only the 80 live rows and 1 unlinked tombstone row fetch their vault; 0 vault reads for 38 complete linked canceled rows")
+		afterPhase2 := c.p.core.Reads()
+		require.Equal(t, 3, afterPhase2["v5:subscriptions"]-readsBefore["v5:subscriptions"], "live subscription roster paged once (3 pages) and reused across Phase 2 and WalkRoster")
+		require.Equal(t, 2, afterPhase2["v5:subscriptions/{id}"]-readsBefore["v5:subscriptions/{id}"], "only the 2 missing-unverified rows probed by id; 0 per-ID GETs for 105 live and 38 complete canceled rows")
+		require.Zero(t, afterPhase2["v5:customers/{id}"]-readsBefore["v5:customers/{id}"], "Phase 1 streaming and Phase 2 mismatch probing do not fire per-vault GET /v5/customers/{id}")
+
+		// Phase 2a hot-window history settles all 105 live subscriptions to active.
+		eventually(t, func() bool {
+			return c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NOT NULL") == liveCount
+		}, 3*time.Minute, 100*time.Millisecond, "Phase 2a hot-window history settles all live subscriptions")
 
 		// Verify final database state across all cohorts.
 		require.Equal(t, liveCount, c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NOT NULL"))
 		for _, m := range canceledMembers {
 			s := c.stored(t, m)
 			require.Equal(t, "canceled", s.Status)
-			require.NotNil(t, s.Read)
 		}
 		tombStored := c.stored(t, tombstone)
 		require.Equal(t, "canceled", tombStored.Status)
@@ -472,6 +490,138 @@ func TestPSPHistoryRead(t *testing.T) {
 		}
 		require.Positive(t, windows, "the history is read by date window")
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
+	})
+
+	t.Run("OR-J60-S49/historical-unlinked-vault-transactions-stay-low-and-quiet-while-live-roster-orphans-stay-high", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-60 * claimDay)
+		m := c.schedule(t, start, c.now.Add(claimDay))
+		vault := c.p.core.Vault(m.vault)
+		c.p.core.AddScheduleSale(m.schedule, start)
+		c.p.core.DeleteSchedule(m.schedule)
+
+		// Unlinked vault A: only a declined historical sale (no money moved).
+		declinedVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "2222"})
+		declinedSale := c.p.core.AddSale(nmimock.Sale{Vault: declinedVault, Amount: "23.00", Currency: "USD", OrderID: "other-brand-declined", At: start.Add(-15 * claimDay), Declined: "202"})
+
+		// Unlinked vault B: a settled historical sale plus a declined attempt,
+		// with no live recurring schedule.
+		settledVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "3333"})
+		settledSale := c.p.core.AddSale(nmimock.Sale{Vault: settledVault, Amount: "23.00", Currency: "USD", OrderID: "other-brand-settled", At: start.Add(-12 * claimDay)})
+		settledDecline := c.p.core.AddSale(nmimock.Sale{Vault: settledVault, Amount: "23.00", Currency: "USD", OrderID: "other-brand-retry", At: start.Add(-11 * claimDay), Declined: "202"})
+
+		// Unlinked vault C: an active recurring schedule on the live NMI roster
+		// plus a settled historical sale.
+		liveVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4444"})
+		liveSchedule := c.p.core.AddSchedule(nmimock.Schedule{Vault: liveVault, Plan: "weekly", Amount: "10.00", Days: 7,
+			Created: c.now.Add(-9 * claimDay), NextBilling: c.now.Add(5 * claimDay), Order: "live-orphan"})
+		c.p.core.AddScheduleSale(liveSchedule, c.now.Add(-9*claimDay))
+
+		require.NoError(t, c.p.persist(t.Context()))
+		res, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + m.vault, Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
+				RailSubscriptionID: m.schedule, End: &billing.DeclaredEnd{}}},
+		})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
+		fleet := quietFleet(t, c.a.world)
+		psp := pspIDOf(t, c.a.alpha, "nmi").UUID()
+		settledSubj := "customer.unlinked:" + psp.String() + ":" + settledVault
+		declinedSubj := "customer.unlinked:" + psp.String() + ":" + declinedVault
+		liveSubj := "customer.unlinked:" + psp.String() + ":" + liveVault
+
+		eventually(t, func() bool {
+			return c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.OrphanUnplaced, "transaction:"+settledSale.TransactionID) == 1 &&
+				c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.OrphanUnplaced, "subscription:"+liveSchedule) == 1
+		}, 2*time.Minute, 100*time.Millisecond, "history and roster walk both settle their unlinked-vault facts")
+
+		// Declined-only unlinked vault creates no orphan incident or item;
+		// vault B keeps only its settled sale and drops its decline.
+		require.Zero(t, c.count(t, "incidents", "type = $2 AND subject = $3", incidents.OrphanUnplaced, declinedSubj), "declined-only unlinked vault opens no incident")
+		require.Zero(t, c.count(t, "incident_items", "type = $2 AND key = $3", incidents.OrphanUnplaced, "transaction:"+declinedSale.TransactionID))
+		require.Zero(t, c.count(t, "incident_items", "type = $2 AND key = $3", incidents.OrphanUnplaced, "transaction:"+settledDecline.TransactionID), "declined attempt on unlinked vault is not kept")
+
+		// Historical transaction-only vault B is low severity and needs no person;
+		// live roster schedule vault C is high severity and needs a person.
+		var settledSev, liveSev string
+		var settledNeeds, liveNeeds bool
+		incTable := booksTable(c.a.world, "incidents")
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT severity, needs_person FROM "+incTable+" WHERE merchant_id=$1 AND type=$2 AND subject=$3 AND state='open'",
+			c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, settledSubj).Scan(&settledSev, &settledNeeds))
+		require.Equal(t, "low", settledSev)
+		require.False(t, settledNeeds)
+
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT severity, needs_person FROM "+incTable+" WHERE merchant_id=$1 AND type=$2 AND subject=$3 AND state='open'",
+			c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, liveSubj).Scan(&liveSev, &liveNeeds))
+		require.Equal(t, "high", liveSev)
+		require.True(t, liveNeeds)
+
+		// Actionable list (needs_person=true) includes the live roster orphan
+		// and excludes the historical transaction-only vault; full list orders
+		// high before low.
+		needing, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), c.a.alpha, "ListIncidents", billing.IncidentListParams{
+			Type: incidents.OrphanUnplaced, NeedsPerson: true, PageRequest: billing.PageRequest{Limit: 50},
+		})
+		require.NoError(t, err)
+		require.Len(t, needing.Items, 1)
+		require.Equal(t, liveSubj, needing.Items[0].Subject)
+		require.Equal(t, "high", needing.Items[0].Severity)
+
+		all, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), c.a.alpha, "ListIncidents", billing.IncidentListParams{
+			Type: incidents.OrphanUnplaced, PageRequest: billing.PageRequest{Limit: 50},
+		})
+		require.NoError(t, err)
+		require.Len(t, all.Items, 2)
+		require.Equal(t, liveSubj, all.Items[0].Subject, "live roster orphan ranks ahead of historical transaction backfill")
+		require.Equal(t, settledSubj, all.Items[1].Subject)
+
+		// Simulate pre-upgrade rows: vault B stuck at high/needs_person with an
+		// extra legacy failed transaction item, plus a failed-only legacy vault.
+		legacyFailedVault := "legacy-failed-vault-999"
+		legacyFailedSubj := "customer.unlinked:" + psp.String() + ":" + legacyFailedVault
+		legacyFailedBody := `{"orphan":"transaction","rail":"nmi","ref":"tx_legacy_fail","cause":"` + legacyFailedSubj + `","vault":"` + legacyFailedVault + `","transaction":{"TransactionID":"tx_legacy_fail","Condition":"failed","Actions":[{"ActionType":"sale","Success":"0","Amount":"23.00","Date":"20261001120000"}]}}`
+		var settledID uuid.UUID
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"UPDATE "+incTable+" SET severity='high', needs_person=true WHERE merchant_id=$1 AND type=$2 AND subject=$3 RETURNING id",
+			c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, settledSubj).Scan(&settledID))
+		itemTable := booksTable(c.a.world, "incident_items")
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+itemTable+" (incident_id, merchant_id, type, key, body, last_seen_at) VALUES ($1, $2, $3, $4, $5::jsonb, now())",
+			settledID, c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, "transaction:tx_legacy_fail_on_b", legacyFailedBody)
+		require.NoError(t, err)
+
+		var legacyID uuid.UUID
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"INSERT INTO "+incTable+" (merchant_id, type, rail, psp_id, subject, severity, state, needs_person) VALUES ($1, $2, 'nmi', $3, $4, 'high', 'open', true) RETURNING id",
+			c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, psp, legacyFailedSubj).Scan(&legacyID))
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+itemTable+" (incident_id, merchant_id, type, key, body, last_seen_at) VALUES ($1, $2, $3, $4, $5::jsonb, now())",
+			legacyID, c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, "transaction:tx_legacy_fail", legacyFailedBody)
+		require.NoError(t, err)
+
+		// hold_recheck prunes legacy failed unlinked-vault transactions and
+		// downgrades transaction-only unlinked-vault incidents without touching
+		// the live roster schedule orphan.
+		runRegistered(t, fleet, "openrails.hold_recheck", 1)
+
+		require.Equal(t, 1, c.count(t, "incidents", "id = $2 AND state = 'resolved'", legacyID), "failed-only legacy vault resolves once its failed item prunes")
+		require.Equal(t, 1, c.count(t, "incident_items", "incident_id = $2 AND key = 'transaction:tx_legacy_fail_on_b' AND cleared_at IS NOT NULL", settledID), "legacy failed item on vault B clears")
+		require.Equal(t, 1, c.count(t, "incident_items", "incident_id = $2 AND key = $3 AND cleared_at IS NULL", settledID, "transaction:"+settledSale.TransactionID), "settled sale on vault B stays kept")
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT severity, needs_person FROM "+incTable+" WHERE id = $1", settledID).Scan(&settledSev, &settledNeeds))
+		require.Equal(t, "low", settledSev, "vault B downgrades back to low")
+		require.False(t, settledNeeds, "vault B no longer asks a person")
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT severity, needs_person FROM "+incTable+" WHERE merchant_id=$1 AND type=$2 AND subject=$3 AND state='open'",
+			c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, liveSubj).Scan(&liveSev, &liveNeeds))
+		require.Equal(t, "high", liveSev, "live roster schedule stays high")
+		require.True(t, liveNeeds, "live roster schedule still needs a person")
 	})
 }
 
@@ -863,5 +1013,132 @@ func TestOneReadsRun(t *testing.T) {
 
 		held.Release()
 		eventually(t, func() bool { return c.stored(t, m).Read != nil }, time.Minute, 50*time.Millisecond, "the book's run reads the schedule")
+	})
+}
+
+func TestUnacceptedImportedNMISchedules(t *testing.T) {
+	t.Run("OR-J60-S50/imported-paused-and-readonly-ended-nmi-schedules-record-history-without-unresolved-bills", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-90 * claimDay).Truncate(time.Second)
+		midSale := start.Add(7 * claimDay)
+		futureNext := c.now.Add(14 * claimDay).Truncate(time.Second)
+
+		// 1. Deleted schedule imported as live under readonly posture (cancel held).
+		ended := c.schedule(t, start, futureNext)
+		c.p.core.AddScheduleSale(ended.schedule, start)
+		c.p.core.AddScheduleSale(ended.schedule, midSale)
+		c.p.core.DeleteSchedule(ended.schedule)
+
+		// 2. Paused schedule with two historical approved sales.
+		pausedPaid := c.schedule(t, start, futureNext)
+		c.p.core.AddScheduleSale(pausedPaid.schedule, start)
+		c.p.core.AddScheduleSale(pausedPaid.schedule, midSale)
+		c.p.core.EditSchedule(pausedPaid.schedule, func(s *nmimock.Schedule) { s.Paused = true })
+
+		// 3. Paused schedule whose last attempt was a decline.
+		pausedDeclined := c.schedule(t, start, futureNext)
+		c.p.core.AddScheduleSale(pausedDeclined.schedule, start)
+		c.p.core.AddSale(nmimock.Sale{
+			Vault: pausedDeclined.vault, ScheduleID: pausedDeclined.schedule, Amount: "10.00",
+			Declined: "202", DeclineText: "Insufficient funds", At: midSale,
+		})
+		c.p.core.EditSchedule(pausedDeclined.schedule, func(s *nmimock.Schedule) { s.Paused = true })
+
+		// 4. Normal active schedule read in a second pass to prove partial
+		// batches never wipe out unproven paused findings.
+		other := c.schedule(t, start, futureNext)
+		c.p.core.AddScheduleSale(other.schedule, start)
+
+		book := billing.DeclaredBilling{
+			Customers: []billing.DeclaredCustomer{
+				{Customer: ended.customer},
+				{Customer: pausedPaid.customer},
+				{Customer: pausedDeclined.customer},
+				{Customer: other.customer},
+			},
+			Subscriptions: []billing.DeclaredSubscription{
+				c.subscription(ended, "legacy-"+ended.schedule, nil),
+				c.subscription(pausedPaid, "legacy-"+pausedPaid.schedule, nil),
+				c.subscription(pausedDeclined, "legacy-"+pausedDeclined.schedule, nil),
+				c.subscription(other, "legacy-"+other.schedule, nil),
+			},
+		}
+		res := c.post(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
+		require.NoError(t, c.p.persist(t.Context()))
+
+		mid := c.a.alpha.MerchantID()
+		psp := pspIDOf(t, c.a.alpha, "nmi").UUID()
+		verifier := worldVerifier(c.a.world)
+		drainReads(t, verifier, mid, psp)
+
+		endedSub := onlySubscription(t, c.a.alpha, ended.customer)
+		pausedPaidSub := onlySubscription(t, c.a.alpha, pausedPaid.customer)
+		pausedDeclinedSub := onlySubscription(t, c.a.alpha, pausedDeclined.customer)
+		otherSub := onlySubscription(t, c.a.alpha, other.customer)
+
+		// Under readonly posture and destructive_armed=false, the verified
+		// deleted schedule ends locally immediately (zero pending
+		// reconcile_apply or external provider_cancel actions), its two
+		// historical sales are recorded, and zero pull.bill.unresolved open.
+		require.Equal(t, billing.SubscriptionCanceled, endedSub.Status)
+		require.Zero(t, c.count(t, "actions", "subscription_id = $2 AND intent_type = 'reconcile_apply' AND status = 'pending'", endedSub.ID.UUID()))
+		require.Zero(t, c.count(t, "actions", "subscription_id = $2 AND intent_type = 'provider_cancel'", endedSub.ID.UUID()))
+		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", endedSub.ID.UUID()))
+
+		// Both paused schedules stay unverified, record their pre-pause sales
+		// as history, and raise unproven:paused in subscription.terms.
+		require.Equal(t, billing.SubscriptionUnverified, pausedPaidSub.Status)
+		require.Equal(t, billing.SubscriptionUnverified, pausedDeclinedSub.Status)
+		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", pausedPaidSub.ID.UUID()))
+		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", pausedDeclinedSub.ID.UUID()))
+		require.Equal(t, 2, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL AND body->>'reason' = 'the provider''s schedule is paused'", incidents.SubscriptionTerms))
+		require.Zero(t, c.count(t, "incidents", "type = $2 AND state = 'open'", incidents.PullBillUnresolved), "no pull.bill.unresolved during full read")
+
+		// One hour later, Verify runs on the unverified rows: paused schedules
+		// must NOT be promoted to active or abandoned as psp_read_unreadable.
+		c.a.clock.Advance(2 * time.Hour)
+		drainReads(t, verifier, mid, psp)
+		require.Equal(t, billing.SubscriptionUnverified, onlySubscription(t, c.a.alpha, pausedPaid.customer).Status, "Verify must never promote a paused schedule to active")
+		require.Equal(t, billing.SubscriptionUnverified, onlySubscription(t, c.a.alpha, pausedDeclined.customer).Status, "Verify must never resume/abandon a paused declined schedule")
+		require.Zero(t, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL", incidents.ProviderUnapplied), "paused declined schedule must not become psp_read_unreadable")
+		require.Zero(t, c.count(t, "incidents", "type = $2 AND state = 'open'", incidents.PullBillUnresolved), "no pull.bill.unresolved after Verify")
+
+		// A partial manual read of another subscription must NOT clear the
+		// paused schedules' unproven findings.
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{
+			PSP:           pspIDOf(t, c.a.alpha, "nmi"),
+			Subscriptions: []billing.SubscriptionID{otherSub.ID},
+		})
+		require.NoError(t, err)
+		drainReads(t, verifier, mid, psp)
+		require.Equal(t, 2, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL AND body->>'reason' = 'the provider''s schedule is paused'", incidents.SubscriptionTerms),
+			"partial batch must preserve unproven paused findings for untouched schedules")
+
+		// Deeper psp_history backfill seeing another historical sale on the
+		// readonly-ended and paused schedules must record them cleanly with
+		// zero unresolved bills.
+		laterHistory := midSale.Add(7 * claimDay)
+		c.p.core.AddScheduleSale(ended.schedule, laterHistory)
+		c.p.core.AddScheduleSale(pausedPaid.schedule, laterHistory)
+		require.NoError(t, c.p.persist(t.Context()))
+		readHistory(t, verifier, mid, psp)
+		require.Equal(t, 3, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", endedSub.ID.UUID()), "psp_history places historical sale on readonly-ended schedule")
+		require.Equal(t, 3, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", pausedPaidSub.ID.UUID()), "psp_history places historical sale on paused schedule")
+		require.Zero(t, c.count(t, "incidents", "type = $2 AND state = 'open'", incidents.PullBillUnresolved), "no pull.bill.unresolved during psp_history")
+
+		// Unpausing pausedPaid lets Verify read v5 terms, accept them, clear
+		// its unproven finding, and transition cleanly to active.
+		c.p.core.EditSchedule(pausedPaid.schedule, func(s *nmimock.Schedule) { s.Paused = false })
+		require.NoError(t, c.p.persist(t.Context()))
+		c.a.clock.Advance(2 * time.Hour)
+		drainReads(t, verifier, mid, psp)
+		resumed := onlySubscription(t, c.a.alpha, pausedPaid.customer)
+		require.Equal(t, billing.SubscriptionActive, resumed.Status, "unpaused schedule transitions cleanly to active")
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND terms_source IS NOT NULL", pausedPaidSub.ID.UUID()), "Verify accepts v5 terms once unpaused")
+		require.Equal(t, 1, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL AND body->>'reason' = 'the provider''s schedule is paused'", incidents.SubscriptionTerms),
+			"unpaused schedule clears its unproven finding while the still-paused one remains")
 	})
 }

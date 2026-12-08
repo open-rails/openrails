@@ -33,7 +33,7 @@ func (d *WebhookDispatcher) Now() time.Time {
 func (d *WebhookDispatcher) MarkCustodianCardsGone(ctx context.Context, merchantID, custodianID uuid.UUID, methodRef, eventType string, at time.Time) error {
 	methods, err := d.DB.Gen(ctx).ListPaymentMethodsByCustodianRef(ctx, gen.ListPaymentMethodsByCustodianRefParams{
 		MerchantID:    merchantID,
-		CustodianID:   custodianID,
+		CardVaultID:   custodianID,
 		RailMethodRef: methodRef,
 	})
 	if err != nil {
@@ -79,7 +79,7 @@ func (d *WebhookDispatcher) MarkCustodianCardsGone(ctx context.Context, merchant
 func (d *WebhookDispatcher) RefreshCustodianCardMethods(ctx context.Context, merchantID, custodianID uuid.UUID, methodRef string, card payments.Card, at time.Time) error {
 	methods, err := d.DB.Gen(ctx).ListPaymentMethodsByCustodianRef(ctx, gen.ListPaymentMethodsByCustodianRefParams{
 		MerchantID:    merchantID,
-		CustodianID:   custodianID,
+		CardVaultID:   custodianID,
 		RailMethodRef: methodRef,
 	})
 	if err != nil {
@@ -104,7 +104,7 @@ func (d *WebhookDispatcher) RefreshCustodianCardMethods(ctx context.Context, mer
 func (d *WebhookDispatcher) FoldCustodianNetworkTokenStatus(ctx context.Context, merchantID, custodianID uuid.UUID, networkTokenID, status string, at time.Time) error {
 	methods, err := d.DB.Gen(ctx).ListPaymentMethodsByNetworkToken(ctx, gen.ListPaymentMethodsByNetworkTokenParams{
 		MerchantID:     merchantID,
-		CustodianID:    custodianID,
+		CardVaultID:    custodianID,
 		NetworkTokenID: networkTokenID,
 	})
 	if err != nil {
@@ -129,7 +129,7 @@ func (d *WebhookDispatcher) FoldCustodianNetworkTokenStatus(ctx context.Context,
 func (d *WebhookDispatcher) HasCustodianMethod(ctx context.Context, merchantID, custodianID uuid.UUID, methodRef string) (bool, error) {
 	_, err := d.DB.Gen(ctx).GetPaymentMethodForCustodianToken(ctx, gen.GetPaymentMethodForCustodianTokenParams{
 		MerchantID:    merchantID,
-		CustodianID:   custodianID,
+		CardVaultID:   custodianID,
 		RailMethodRef: methodRef,
 	})
 	if err == nil {

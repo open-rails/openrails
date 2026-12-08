@@ -1,13 +1,13 @@
--- The built-in notifier's contacts (billing.notifier_contacts): what imports
+-- The built-in notifier's contacts (billing.customer_contacts): what imports
 -- and verified sign-in claims report of the merchant's customers.
 
 -- name: ListCustomerContacts :many
-SELECT * FROM billing.notifier_contacts
+SELECT * FROM billing.customer_contacts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]);
 
 -- name: SearchCustomerContacts :many
 -- pattern is the query escaped for LIKE and wrapped in %.
-SELECT * FROM billing.notifier_contacts c
+SELECT * FROM billing.customer_contacts c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (c.email ILIKE sqlc.arg(pattern)::text OR c.user_name ILIKE sqlc.arg(pattern)::text OR c.display_name ILIKE sqlc.arg(pattern)::text)
 ORDER BY (lower(c.user_name) = lower(sqlc.arg(query)::text)) DESC NULLS LAST,
@@ -16,7 +16,7 @@ LIMIT sqlc.arg(row_limit)::int;
 
 -- name: SearchCustomerContactsOfCustomers :many
 -- Rank an exact username or email first, then the newest customers.
-SELECT n.* FROM billing.notifier_contacts n
+SELECT n.* FROM billing.customer_contacts n
 JOIN billing.customers c ON c.merchant_id = n.merchant_id AND c.id = n.customer_id
 WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (n.email ILIKE sqlc.arg(pattern)::text OR n.user_name ILIKE sqlc.arg(pattern)::text OR n.display_name ILIKE sqlc.arg(pattern)::text)
@@ -29,7 +29,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- report cannot restore it, its invoice billing contacts and the merchant's
 -- key for it.
 WITH erased AS (
-  INSERT INTO billing.notifier_contacts AS n (merchant_id, customer_id, reported_at)
+  INSERT INTO billing.customer_contacts AS n (merchant_id, customer_id, reported_at)
   SELECT c.merchant_id, c.id, sqlc.arg(erased_at)::timestamptz FROM billing.customers c
   WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_id)::uuid
   ON CONFLICT (merchant_id, customer_id) DO UPDATE SET email = NULL, display_name = NULL, user_name = NULL,
@@ -71,7 +71,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 -- or one of emails, the host directory's: what its erasure, admitted now,
 -- scrubs when it runs, whatever the directory holds by then.
 WITH emails AS (
-  SELECT lower(n.email) AS email FROM billing.notifier_contacts n
+  SELECT lower(n.email) AS email FROM billing.customer_contacts n
   WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid AND n.customer_id = sqlc.arg(customer_id)::uuid AND n.email IS NOT NULL
   UNION
   SELECT lower(e) FROM unnest(sqlc.arg(emails)::text[]) AS e
@@ -94,7 +94,7 @@ WITH erased AS (
   SELECT c.id FROM billing.customers c
   WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_id)::uuid
 ), emails AS (
-  SELECT lower(n.email) AS email FROM billing.notifier_contacts n
+  SELECT lower(n.email) AS email FROM billing.customer_contacts n
   WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid AND n.customer_id = sqlc.arg(customer_id)::uuid AND n.email IS NOT NULL
   UNION
   SELECT lower(e) FROM unnest(sqlc.arg(emails)::text[]) AS e
@@ -121,7 +121,7 @@ WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = s.id AND (r.facts, 
 -- name: RecordCustomerContactClaims :exec
 -- Apply the first claims once. Later claims must be as recent as the kept
 -- report and change its values. An absent claim leaves the value alone.
-INSERT INTO billing.notifier_contacts AS n (merchant_id, customer_id, email, display_name, user_name, reported_at)
+INSERT INTO billing.customer_contacts AS n (merchant_id, customer_id, email, display_name, user_name, reported_at)
 SELECT c.merchant_id, c.id, sqlc.narg(email)::text, sqlc.narg(display_name)::text, sqlc.narg(user_name)::text, sqlc.narg(claims_updated_at)::timestamptz
 FROM billing.customers c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_id)::uuid
@@ -138,8 +138,8 @@ WHERE (n.reported_at IS NULL OR n.reported_at <= EXCLUDED.reported_at)
 -- name: ListEmailSharers :many
 -- The other customers whose email is the customer's, lowercased.
 SELECT DISTINCT o.customer_id
-FROM billing.notifier_contacts me
-JOIN billing.notifier_contacts o ON o.merchant_id = me.merchant_id AND lower(o.email) = lower(me.email) AND o.customer_id <> me.customer_id
+FROM billing.customer_contacts me
+JOIN billing.customer_contacts o ON o.merchant_id = me.merchant_id AND lower(o.email) = lower(me.email) AND o.customer_id <> me.customer_id
 WHERE me.merchant_id = sqlc.arg(merchant_id)::uuid AND me.customer_id = sqlc.arg(customer_id)::uuid AND me.email IS NOT NULL
 ORDER BY o.customer_id
 LIMIT sqlc.arg(row_limit)::int;
@@ -148,14 +148,14 @@ LIMIT sqlc.arg(row_limit)::int;
 -- The issuers (empty for the host's own) of the merchant's customers whose
 -- contact the notifier keeps.
 SELECT DISTINCT COALESCE(c.issuer, '')::text AS issuer
-FROM billing.notifier_contacts n
+FROM billing.customer_contacts n
 JOIN billing.customers c ON c.merchant_id = n.merchant_id AND c.id = n.customer_id
 WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid AND num_nonnulls(n.email, n.display_name, n.user_name) > 0;
 
 -- name: ForgetKeptContacts :execrows
 -- Delete the kept contacts of the merchant's customers of issuers (empty for
 -- the host's own). An erasure's mark holds no contact and stays.
-DELETE FROM billing.notifier_contacts n
+DELETE FROM billing.customer_contacts n
 USING billing.customers c
 WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid AND c.merchant_id = n.merchant_id AND c.id = n.customer_id
   AND COALESCE(c.issuer, '') = ANY(sqlc.arg(issuers)::text[])

@@ -82,7 +82,6 @@ var preflightChecks = []rowCheck{
 	{"actions", "status IN ('pending','in_flight','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
 	{"payment_collections", "status IN ('requires_action','processing')"},
 	{"payments", "status='pending'"},
-	{"webhook_events", "completed_at IS NULL"},
 	{"usage_backfill_jobs", "status IN ('queued','running')"},
 	// A provider fact kept for its cause (an orphan) is no read's to restore:
 	// the archive refuses until its cause is fixed or a person discards it.
@@ -102,7 +101,6 @@ var orphanTypes = func() string {
 // to carry into a destination.
 var restoredStateChecks = []rowCheck{
 	{"payments", "status='pending'"},
-	{"webhook_events", "completed_at IS NULL"},
 	{"actions", "status IN ('pending','in_flight','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
 	{"payment_collections", "status IN ('requires_action','processing')"},
 	{"usage_backfill_jobs", "status IN ('queued','running')"},
@@ -194,13 +192,13 @@ var referenceChecks = []rowCheck{
 
 	// A bought grant keeps its invoice line's promise: the frozen benefit per
 	// unit, and the line's amount as what was paid for it.
-	{"wallet_grants", `payment_id IS NOT NULL AND funding_source IN ('purchase', 'recurring') AND NOT EXISTS (
-  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=wallet_grants.payment_id
-    AND p.reversal_kind IS NULL AND p.customer_id=wallet_grants.customer_id AND p.currency=wallet_grants.paid_currency
+	{"credit_grants", `payment_id IS NOT NULL AND funding_source IN ('purchase', 'recurring') AND NOT EXISTS (
+  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=credit_grants.payment_id
+    AND p.reversal_kind IS NULL AND p.customer_id=credit_grants.customer_id AND p.currency=credit_grants.paid_currency
     AND EXISTS (SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.invoice_id=p.invoice_id
-        AND l.product_id=wallet_grants.product_id AND l.credit_grant IS NOT NULL
-        AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=wallet_grants.amount
-        AND (l.amount - l.discount_amount - l.tax_inclusive_amount)=wallet_grants.paid_amount))`},
+        AND l.product_id=credit_grants.product_id AND l.credit_grant IS NOT NULL
+        AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=credit_grants.amount
+        AND (l.amount - l.discount_amount - l.tax_inclusive_amount)=credit_grants.paid_amount))`},
 
 	{"actions", `intent_type='method_delete' AND rail='nmi' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
           (m.id::text=(CASE WHEN actions.intent_type='initial_membership' THEN actions.payload->'terms'->>'payment_method_id' ELSE actions.payload->>'payment_method_id' END) OR
@@ -220,7 +218,7 @@ var referenceChecks = []rowCheck{
  SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1
  AND m.id::text=actions.payload->>'payment_method_id'
  AND m.customer_id::text=actions.payload->>'customer_id'
- AND m.custodian=actions.rail AND m.custodian_id=actions.custodian_id
+ AND m.custodian=actions.rail AND m.card_vault_id=actions.card_vault_id
  AND m.rail_method_ref=actions.payload->'instrument'->>'rail_method_ref'
  AND actions.idempotency_key = 'payment_method_delete:' || m.id::text
  AND m.status IN ('removed','closed','replaced'))`, sqlKindList(custodians.KindsByCaptureMode(custodians.CaptureTokenIntent)))},
@@ -228,10 +226,10 @@ var referenceChecks = []rowCheck{
           (NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id::text=actions.payload->>'customer_id') OR
            EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
              (m.id::text=(CASE WHEN actions.intent_type='initial_membership' THEN actions.payload->'terms'->>'payment_method_id' ELSE actions.payload->>'payment_method_id' END) OR
-              (actions.payload->>'detach_only'='false' AND m.custodian_id=actions.custodian_id AND m.rail_method_ref=actions.payload->'instrument'->>'rail_method_ref'))
+              (actions.payload->>'detach_only'='false' AND m.card_vault_id=actions.card_vault_id AND m.rail_method_ref=actions.payload->'instrument'->>'rail_method_ref'))
              AND NOT (m.id::text=actions.payload->>'payment_method_id'
                AND m.customer_id::text=actions.payload->>'customer_id'
-               AND m.custodian=actions.rail AND m.custodian_id=actions.custodian_id
+               AND m.custodian=actions.rail AND m.card_vault_id=actions.card_vault_id
                AND m.rail_method_ref=actions.payload->'instrument'->>'rail_method_ref'
                AND m.rail_customer_ref=actions.payload->'instrument'->>'rail_customer_ref'
                AND m.status IN ('removed','closed','replaced')

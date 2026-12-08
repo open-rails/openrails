@@ -1,6 +1,7 @@
 package nmi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,7 +26,10 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 const (
@@ -55,6 +59,15 @@ const (
 	// nmiHistoryMaxSplitsPerRun bounds total bisection splits in a single run
 	// so persistently failing windows cannot spin indefinitely.
 	nmiHistoryMaxSplitsPerRun = 32
+	// nmiDay0SaleSlack is the maximum tolerance past one billing cadence before
+	// started_at when matching a Day-0 standalone initial sale to a delayed NMI
+	// schedule.
+	nmiDay0SaleSlack = 5 * 24 * time.Hour
+	// nmiAttributionMetaKey and nmiAttributionDay0Sale mark a payment placed by
+	// unique Day-0 standalone initial-sale matching so older chunks never chain
+	// onto unrelated prior standalone charges.
+	nmiAttributionMetaKey  = "nmi_attribution"
+	nmiAttributionDay0Sale = "day0_standalone_sale"
 )
 
 type nmiWindowStats struct {
@@ -267,8 +280,12 @@ type nmiCharge struct {
 	txns     []reconcile.RemoteTransaction
 	customer uuid.UUID
 	sub      uuid.UUID
-	// candidates are the customer's subscriptions whose lives span it.
+	// candidates are the customer's subscriptions checked for placement.
 	candidates []gen.ListCustomerPSPSubscriptionsRow
+	// preStart are the customer's NMI schedules starting after the charge,
+	// eligible for unique Day-0 standalone sale fallback if no filtered report
+	// ties the charge.
+	preStart []gen.ListCustomerPSPSubscriptionsRow
 }
 
 // recordNMIHistory places each transaction NMI holds (skipRecorded leaves
@@ -337,6 +354,11 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 				return err
 			}
 		case c.raw.Vault() != "":
+			if !hasMoneyMovement(c.txns) {
+				// Declined/failed attempts and authorizations on an unlinked
+				// vault moved no money and have no subscription to record on.
+				continue
+			}
 			// No customer holds its vault: it is placed once one does.
 			if err := keepCharge(ctx, d, merchantID, blocks.CustomerUnlinked(psp, c.raw.Vault()), c.raw); err != nil {
 				return err
@@ -389,8 +411,12 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 			continue // its charges wait for its price, as its finding says
 		}
 		var unresolved *reconcile.UnresolvedReceiptError
-		if _, err := reconcile.BackfillSubscriptionPayments(ctx, d, current, txns, now, reconcile.HistoryLookback); err != nil && !errors.As(err, &unresolved) {
-			return fmt.Errorf("record history of %s: %w", billing.SubscriptionID(sub), err)
+		_, backfillErr := reconcile.BackfillSubscriptionPayments(ctx, d, current, txns, now, reconcile.HistoryLookback)
+		if backfillErr != nil && !errors.As(backfillErr, &unresolved) {
+			return fmt.Errorf("record history of %s: %w", billing.SubscriptionID(sub), backfillErr)
+		}
+		if err := pullSubscriptionStartBack(ctx, d, current, txns, unresolved, now); err != nil {
+			return fmt.Errorf("pull start back for %s: %w", billing.SubscriptionID(sub), err)
 		}
 		if err := reconcile.RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), d.Gen(ctx), current, txns); err != nil {
 			return err
@@ -497,6 +523,7 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 	unknown := map[string][]string{} // schedule -> its charges, on a known customer's vault
 	unknownCustomer := map[string]uuid.UUID{}
 	var ambiguous []*nmiCharge
+	var preStartCharges []*nmiCharge
 	for _, id := range order {
 		c := byID[id]
 		if c == nil {
@@ -511,16 +538,41 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 			unknown[schedule], unknownCustomer[schedule] = append(unknown[schedule], id), c.customer
 		case c.customer != uuid.Nil:
 			action, _ := c.raw.Authorization()
-			chargedAt, _ := action.At()
+			chargedAt, hasChargedAt := action.At()
+			var postEndNonTerminal []gen.ListCustomerPSPSubscriptionsRow
+			var preStart []gen.ListCustomerPSPSubscriptionsRow
 			for _, s := range subsOf[c.customer] {
 				if spans(s, chargedAt) {
 					c.candidates = append(c.candidates, s)
+				} else if mayStillBillAfterEnd(s, chargedAt) {
+					postEndNonTerminal = append(postEndNonTerminal, s)
+				} else if hasChargedAt && isPreStart(s, chargedAt) {
+					preStart = append(preStart, s)
 				}
 			}
-			switch len(c.candidates) {
-			case 1:
+			switch {
+			case len(postEndNonTerminal) > 0:
+				// A non-terminal canceled schedule may still be billing at NMI
+				// past ended_at: verify the exact schedule via NMI's filtered
+				// transaction report rather than mis-attaching to a live peer
+				// or dropping the charge as unplaced.
+				spanning := len(c.candidates)
+				c.candidates = append(c.candidates, postEndNonTerminal...)
+				if spanning == 0 && len(preStart) > 0 {
+					c.candidates = append(c.candidates, preStart...)
+					c.preStart = preStart
+					preStartCharges = append(preStartCharges, c)
+				}
+				ambiguous = append(ambiguous, c)
+			case len(c.candidates) == 1:
 				c.sub = c.candidates[0].ID
-			case 0:
+			case len(c.candidates) == 0:
+				if len(preStart) > 0 {
+					c.candidates = append(c.candidates, preStart...)
+					c.preStart = preStart
+					ambiguous = append(ambiguous, c)
+					preStartCharges = append(preStartCharges, c)
+				}
 			default:
 				ambiguous = append(ambiguous, c)
 			}
@@ -529,6 +581,7 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 	if err := tieByFilteredReport(ctx, client, ambiguous); err != nil {
 		return nil, nil, err
 	}
+	placeDay0StandaloneSales(byID, order, preStartCharges)
 	return unknown, unknownCustomer, nil
 }
 
@@ -550,15 +603,45 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmiint.NMIClient, me
 	return sub, why, "", err
 }
 
+// hasMoneyMovement reports whether any normalized action of a transaction
+// moved or reversed money (a succeeded sale, settlement, refund, void, or
+// chargeback). Pure declines and authorizations moved no money.
+func hasMoneyMovement(txns []reconcile.RemoteTransaction) bool {
+	for _, t := range txns {
+		if !t.Success {
+			continue
+		}
+		switch t.Type {
+		case reconcile.TransactionTypeSale, reconcile.TransactionTypeSettlement,
+			reconcile.TransactionTypeRefund, reconcile.TransactionTypeVoid, reconcile.TransactionTypeChargeback:
+			return true
+		}
+	}
+	return false
+}
+
 // keepCharge keeps an NMI charge the history cannot place as an orphan of
 // cause, whose release places it again (PlaceTransactions). A cause fixed
 // meanwhile leaves it to the next read.
 func keepCharge(ctx context.Context, d *db.DB, merchantID uuid.UUID, cause blocks.Cause, raw nmiint.QueryTransaction) error {
 	// Kept as its ids, amounts and actions: no cardholder's email.
 	raw.Email = ""
+	o := blocks.Orphan{
+		Cause: cause,
+		Kind:  blocks.OrphanTransaction,
+		Ref:   strings.TrimSpace(raw.TransactionID),
+		Rail:  string(models.RailNMI),
+		Facts: map[string]any{"transaction": raw, "vault": raw.Vault()},
+	}
+	if cause.Kind() == blocks.KindCustomerUnlinked {
+		// Historical transactions on an unlinked vault stay parked at low
+		// severity without paging operators; a live recurring schedule on the
+		// same vault escalates the incident to high/needs_person automatically.
+		o.Passive = true
+		o.Severity = string(incidents.Low)
+	}
 	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return blocks.Keep(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, blocks.Orphan{Cause: cause, Kind: blocks.OrphanTransaction,
-			Ref: strings.TrimSpace(raw.TransactionID), Rail: string(models.RailNMI), Facts: map[string]any{"transaction": raw, "vault": raw.Vault()}})
+		return blocks.Keep(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, o)
 	})
 	if errors.Is(err, blocks.ErrCauseFixed) {
 		d.Log.InfoContext(ctx, "psp history: a charge's cause was fixed as it was read; the next read places it", "transaction_id", raw.TransactionID, "cause", cause)
@@ -658,6 +741,262 @@ func spans(s gen.ListCustomerPSPSubscriptionsRow, at time.Time) bool {
 		return false
 	}
 	return s.EndedAt == nil || !at.After(s.EndedAt.Add(reconcile.BoundarySlack))
+}
+
+// mayStillBillAfterEnd reports whether s is a non-terminal canceled schedule
+// that began before at (with boundary slack) and ended before at: NMI may still
+// be billing it past ended_at, so it must be checked via a filtered report.
+func mayStillBillAfterEnd(s gen.ListCustomerPSPSubscriptionsRow, at time.Time) bool {
+	if s.Status != string(models.StatusCanceled) || s.RailSubscriptionID == nil || strings.TrimSpace(*s.RailSubscriptionID) == "" {
+		return false
+	}
+	if s.EndedAt == nil || !at.After(s.EndedAt.Add(reconcile.BoundarySlack)) {
+		return false
+	}
+	if begin := s.StartedAt; begin != nil && at.Before(begin.Add(-reconcile.BoundarySlack)) {
+		return false
+	}
+	if s.CancelType == nil {
+		return true
+	}
+	switch models.CancelType(*s.CancelType) {
+	case models.CancelTypeUnknown, models.CancelTypeExpired, models.CancelType("failed_payment"):
+		return true
+	}
+	return false
+}
+
+// isPreStart reports whether s is an NMI schedule subscription whose recorded
+// start is later than at beyond boundary slack: an earlier recurring bill or a
+// Day-0 standalone initial sale before add_subscription may belong to s.
+func isPreStart(s gen.ListCustomerPSPSubscriptionsRow, at time.Time) bool {
+	if at.IsZero() || s.StartedAt == nil || s.RailSubscriptionID == nil || strings.TrimSpace(*s.RailSubscriptionID) == "" {
+		return false
+	}
+	return at.Before(s.StartedAt.Add(-reconcile.BoundarySlack))
+}
+
+// approvedSaleOf returns the native amount, currency, and timestamp of the
+// approved sale in txns, if any.
+func approvedSaleOf(txns []reconcile.RemoteTransaction) (amount int64, currency string, at time.Time, ok bool) {
+	for i := range txns {
+		t := &txns[i]
+		if !t.Success || t.Type != reconcile.TransactionTypeSale || t.OccurredAt.IsZero() {
+			continue
+		}
+		cur := moneyutil.NormalizeCurrency(t.Currency)
+		if cur == "" {
+			continue
+		}
+		minor, err := t.MinorIn(cur)
+		if err != nil {
+			continue
+		}
+		native, err := moneyutil.RailMinorToNative(cur, minor)
+		if err != nil || native <= 0 {
+			continue
+		}
+		return native, cur, t.OccurredAt.UTC(), true
+	}
+	return 0, "", time.Time{}, false
+}
+
+func subscriptionRecurringAmount(s gen.ListCustomerPSPSubscriptionsRow) (int64, string, bool) {
+	if s.TermsAmount != nil && *s.TermsAmount > 0 && s.TermsCurrency != nil {
+		if cur := moneyutil.NormalizeCurrency(*s.TermsCurrency); cur != "" {
+			return *s.TermsAmount, cur, true
+		}
+	}
+	if s.PriceAmount != nil && *s.PriceAmount > 0 && s.PriceCurrency != nil {
+		if cur := moneyutil.NormalizeCurrency(*s.PriceCurrency); cur != "" {
+			return *s.PriceAmount, cur, true
+		}
+	}
+	return 0, "", false
+}
+
+func subscriptionRecurringCadence(s gen.ListCustomerPSPSubscriptionsRow) (hours, months int, ok bool) {
+	switch {
+	case s.TermsCadenceMonths != nil && *s.TermsCadenceMonths > 0:
+		return 0, int(*s.TermsCadenceMonths), true
+	case s.TermsCadenceHours != nil && *s.TermsCadenceHours > 0:
+		return int(*s.TermsCadenceHours), 0, true
+	case s.PriceCadenceMonths != nil && *s.PriceCadenceMonths > 0:
+		return 0, int(*s.PriceCadenceMonths), true
+	case s.PriceCadenceHours != nil && *s.PriceCadenceHours > 0:
+		return int(*s.PriceCadenceHours), 0, true
+	default:
+		return 0, 0, false
+	}
+}
+
+// matchesDay0Sale reports whether an untied approved standalone sale fits as
+// the Day-0 initial sale immediately preceding s's delayed NMI schedule start.
+func matchesDay0Sale(s gen.ListCustomerPSPSubscriptionsRow, amount int64, currency string, at time.Time) bool {
+	if at.IsZero() || s.StartedAt == nil || s.RailSubscriptionID == nil || strings.TrimSpace(*s.RailSubscriptionID) == "" {
+		return false
+	}
+	if s.HasDay0Sale {
+		return false
+	}
+	start := s.StartedAt.UTC()
+	if !at.Before(start.Add(-reconcile.BoundarySlack)) {
+		return false
+	}
+	if !s.EarliestPaymentAt.IsZero() && !s.EarliestPaymentAt.UTC().After(start.Add(-reconcile.BoundarySlack)) {
+		return false
+	}
+	subAmount, subCurrency, ok := subscriptionRecurringAmount(s)
+	if !ok || amount != subAmount || !strings.EqualFold(currency, subCurrency) {
+		return false
+	}
+	hours, months, ok := subscriptionRecurringCadence(s)
+	if !ok {
+		return false
+	}
+	var oneCycleBefore time.Time
+	if months > 0 {
+		oneCycleBefore = calendarutil.AddMonths(start, -months)
+	} else {
+		oneCycleBefore = start.Add(-time.Duration(hours) * time.Hour)
+	}
+	slack := min(nmiDay0SaleSlack, max(reconcile.BoundarySlack, start.Sub(oneCycleBefore)/2))
+	return !at.Before(oneCycleBefore.Add(-slack))
+}
+
+// placeDay0StandaloneSales attributes still-unplaced pre-start approved sales
+// when a unique NMI schedule on the customer starts within one billing cadence
+// at the exact recurring amount and currency, and no other unplaced standalone
+// sale in the batch competes for that subscription's Day-0 slot.
+func placeDay0StandaloneSales(byID map[string]*nmiCharge, order []string, preStartCharges []*nmiCharge) {
+	if len(preStartCharges) == 0 {
+		return
+	}
+	batchEarliestSale := map[uuid.UUID]time.Time{}
+	for _, id := range order {
+		c := byID[id]
+		if c == nil || c.sub == uuid.Nil {
+			continue
+		}
+		if _, _, at, ok := approvedSaleOf(c.txns); ok {
+			if prev, seen := batchEarliestSale[c.sub]; !seen || at.Before(prev) {
+				batchEarliestSale[c.sub] = at
+			}
+		}
+	}
+	day0Claim := map[uuid.UUID][]*nmiCharge{}
+	for _, c := range preStartCharges {
+		if c.sub != uuid.Nil {
+			continue
+		}
+		amount, currency, saleAt, ok := approvedSaleOf(c.txns)
+		if !ok {
+			continue
+		}
+		var matched uuid.UUID
+		matches := 0
+		for _, s := range c.preStart {
+			eff := s
+			if earlier, seen := batchEarliestSale[s.ID]; seen && (eff.StartedAt == nil || earlier.Before(*eff.StartedAt)) {
+				t := earlier
+				eff.StartedAt = &t
+			}
+			if matchesDay0Sale(eff, amount, currency, saleAt) {
+				matched = s.ID
+				matches++
+			}
+		}
+		if matches == 1 {
+			day0Claim[matched] = append(day0Claim[matched], c)
+		}
+	}
+	for subID, claimed := range day0Claim {
+		if len(claimed) != 1 {
+			continue
+		}
+		claimed[0].sub = subID
+		markDay0Attribution(claimed[0].txns)
+	}
+}
+
+func markDay0Attribution(txns []reconcile.RemoteTransaction) {
+	for i := range txns {
+		if txns[i].Success && txns[i].Type == reconcile.TransactionTypeSale {
+			if txns[i].PaymentMetadata == nil {
+				txns[i].PaymentMetadata = map[string]any{}
+			}
+			txns[i].PaymentMetadata[nmiAttributionMetaKey] = nmiAttributionDay0Sale
+		}
+	}
+}
+
+// earliestRecordedApprovedSaleAt returns the earliest approved sale in txns
+// that BackfillSubscriptionPayments processed (stopping before unresolved if
+// one failed), matching its oldest-first sort order and lookback bound.
+func earliestRecordedApprovedSaleAt(txns []reconcile.RemoteTransaction, unresolved *reconcile.UnresolvedReceiptError, now time.Time, lookbackCap time.Duration) (time.Time, bool) {
+	if len(txns) == 0 {
+		return time.Time{}, false
+	}
+	order := make([]int, len(txns))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		x, y := txns[a], txns[b]
+		if !x.OccurredAt.Equal(y.OccurredAt) {
+			if x.OccurredAt.Before(y.OccurredAt) {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(x.TransactionID, y.TransactionID)
+	})
+	cutoff := now.Add(-lookbackCap)
+	for _, i := range order {
+		t := txns[i]
+		if unresolved != nil && t.TransactionID == unresolved.TransactionID {
+			break
+		}
+		if t.TransactionID == "" || t.OccurredAt.IsZero() || t.OccurredAt.Before(cutoff) {
+			continue
+		}
+		if t.Success && t.Type == reconcile.TransactionTypeSale {
+			return t.OccurredAt.UTC().Truncate(time.Microsecond), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// pullSubscriptionStartBack monotonically pulls sub.StartedAt earlier to the
+// earliest approved sale recorded in txns so subsequent older history chunks
+// see the updated start and unwind prior cycles cleanly.
+func pullSubscriptionStartBack(ctx context.Context, d *db.DB, sub *models.Subscription, txns []reconcile.RemoteTransaction, unresolved *reconcile.UnresolvedReceiptError, now time.Time) error {
+	earliest, ok := earliestRecordedApprovedSaleAt(txns, unresolved, now, reconcile.HistoryLookback)
+	if !ok {
+		return nil
+	}
+	if sub.StartedAt != nil && !earliest.Before(*sub.StartedAt) {
+		return nil
+	}
+	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := d.NewWithPgxTx(tx)
+		locked, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, sub.ID)
+		if err != nil {
+			return err
+		}
+		if locked.StartedAt != nil && !earliest.Before(*locked.StartedAt) {
+			return nil
+		}
+		_, err = subscriptionlog.Write(mrrhistory.ForRestate(ctx), txdb.Gen(ctx), locked.MerchantID, []uuid.UUID{locked.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.RecoverSubscriptionStart(ctx, gen.RecoverSubscriptionStartParams{
+				MerchantID: locked.MerchantID,
+				ID:         locked.ID,
+				StartedAt:  earliest,
+				Now:        now,
+			})
+		})
+		return err
+	})
 }
 
 // tieByFilteredReport places each ambiguous charge on the candidate whose

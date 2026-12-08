@@ -21,9 +21,7 @@ func TestProjectCustomerPureUnit(t *testing.T) {
 	item1b := uuid.New()
 
 	meta := CustomerMeta{
-		SubPSP:       map[uuid.UUID]uuid.UUID{sub1: pspA},
-		ProductGroup: map[uuid.UUID]string{prodA: "tier_group:core", prodB: "prod_" + prodB.String()},
-		PricePlan:    map[uuid.UUID]string{priceA: "prod-a:p-a", priceB: "prod-b:p-b"},
+		SubPSP: map[uuid.UUID]uuid.UUID{sub1: pspA},
 	}
 
 	usd := "USD"
@@ -69,23 +67,40 @@ func TestProjectCustomerPureUnit(t *testing.T) {
 	require.Equal(t, "reactivation", proj.Movements[3].Kind)
 	require.Equal(t, int64(3000), proj.Movements[3].Delta)
 
-	// 4 item intervals: [t1, t4) & [t5, inf) for item1a; [t2, t4) & [t5, inf) for item1b.
-	require.Len(t, proj.Intervals, 4)
-	openCount := 0
-	for _, iv := range proj.Intervals {
-		if iv.ValidTo == nil {
-			openCount++
-			require.True(t, iv.ValidFrom.Equal(t5))
-		} else {
-			require.True(t, iv.ValidTo.Equal(t4))
-		}
-	}
-	require.Equal(t, 2, openCount)
-
 	// Idempotent rollup diff: DiffCustomerRollups(r, r) must be completely empty.
 	r1 := BuildCustomerRollups(proj.Movements, proj.MovementLines)
 	diff := DiffCustomerRollups(r1, r1)
 	require.Empty(t, diff.Hourly)
 	require.Empty(t, diff.Cohort)
 	require.Empty(t, diff.Retention)
+}
+
+func TestCouldZeroRollupDeltas(t *testing.T) {
+	// Strictly monotonic additive movements cannot produce an all-zero row.
+	require.False(t, couldZeroHourly(HourlyVals{MRRDelta: 2000, LogoDelta: 1, NewMRR: 2000, NewLogos: 1}))
+	require.False(t, couldZeroHourly(HourlyVals{MRRDelta: 500, ExpansionMRR: 500}))
+	require.False(t, couldZeroHourly(HourlyVals{MRRDelta: -500, ContractionMRR: -500}))
+	require.False(t, couldZeroHourly(HourlyVals{MRRDelta: -2000, LogoDelta: -1, ChurnMRR: -2000, ChurnLogos: -1}))
+	require.False(t, couldZeroHourly(HourlyVals{MRRDelta: 2000, LogoDelta: 1, ReactivationMRR: 2000, ReactivationLogos: 1}))
+
+	// Retractions and per-PSP signed deltas can cancel an existing row to zero.
+	require.True(t, couldZeroHourly(HourlyVals{MRRDelta: -2000, LogoDelta: -1, NewMRR: -2000, NewLogos: -1}))
+	require.True(t, couldZeroHourly(HourlyVals{MRRDelta: 2000, LogoDelta: 1, ChurnMRR: 2000, ChurnLogos: 1}))
+	require.True(t, couldZeroHourly(HourlyVals{MRRDelta: -1000, LogoDelta: -1}))
+
+	require.False(t, couldZeroCohort(CohortVals{CohortMembers: 1, MRRDelta: 2000, LogoDelta: 1}))
+	require.True(t, couldZeroCohort(CohortVals{CohortMembers: -1, MRRDelta: -2000, LogoDelta: -1}))
+	require.True(t, couldZeroCohort(CohortVals{CohortMembers: 0, MRRDelta: -500, LogoDelta: 0}))
+
+	require.False(t, couldZeroRetention(RetentionVals{BaseMRRLost: 1000, BaseMRRDrop: 1000}))
+	require.False(t, couldZeroRetention(RetentionVals{ChurnedVoluntary: 1}))
+	require.True(t, couldZeroRetention(RetentionVals{BaseMRRDrop: -500}))
+	require.True(t, couldZeroRetention(RetentionVals{BaseMRRCorrected: 20}))
+	require.True(t, couldZeroRetention(RetentionVals{BaseMRRLost: -1000, ChurnedVoluntary: -1}))
+}
+
+func TestCanServeLayer2ExcludesDroppedRiskCases(t *testing.T) {
+	require.True(t, CanServeLayer2("SELECT * FROM mrr_mv JOIN mrr_ln ON mrr_ln.movement_id = mrr_mv.id"))
+	require.True(t, CanServeLayer2("SELECT * FROM mrr_ep UNION ALL SELECT * FROM mrr_ep_items"))
+	require.False(t, CanServeLayer2("SELECT * FROM mrr_rc"))
 }

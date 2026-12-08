@@ -86,6 +86,8 @@ const (
 	LogObjectCustomer LogObjectType = "customer"
 	// LogObjectTaxProvider is one external tax provider document: its object id is the provider key.
 	LogObjectTaxProvider LogObjectType = "tax_provider"
+	// LogObjectShippingProvider is one external shipping provider document: its object id is the provider key.
+	LogObjectShippingProvider LogObjectType = "shipping_provider"
 	// LogObjectShippingRate is one manual shipping rate: its object id is the rate's id (shr_<uuid>).
 	LogObjectShippingRate LogObjectType = "shipping_rate"
 )

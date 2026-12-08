@@ -66,7 +66,7 @@ func TestDiscardableSemantics(t *testing.T) {
 	// Interactive checkout direct charge types are refused; unsubmitted staged
 	// charges (subscription_collection, invoice_collection, manual_rebill) ARE
 	// discardable while held (no active payment_collections lock).
-	for _, typ := range []string{"nmi_sale", "initial_membership"} {
+	for _, typ := range []string{"card_sale", "initial_membership"} {
 		row := pending
 		row.IntentType = typ
 		require.False(t, Discardable(row), "interactive charge type %s must not be discardable", typ)
@@ -149,7 +149,7 @@ func actionScanValues(a gen.BillingAction) []any {
 		a.PaymentMethodID, a.CustomerID, a.InvoiceID, a.Amount, a.Currency,
 		a.Payload, a.IdempotencyKey, a.Status, a.Attempts, a.NextAttemptAt, a.LeaseExpiresAt,
 		a.Origin, a.OriginReason, a.Actor, a.LastFailureReason, a.ExpiresAt, a.ResultEvidence,
-		a.CreatedAt, a.ExecutedAt, a.UpdatedAt, a.PspID, a.CustodianID, a.Subject, a.Credential,
+		a.CreatedAt, a.ExecutedAt, a.UpdatedAt, a.PspID, a.CardVaultID, a.Subject, a.Credential,
 		a.DestructiveActionID, a.SentAttempt, a.ApprovedAt, a.ApprovedBy, a.ApprovalReason,
 		a.CanceledAt, a.CanceledBy, a.CancelReason, a.AdmittedAt, a.BlockedBy,
 		a.ClaimToken, a.Irreversible, a.Category,
@@ -293,7 +293,7 @@ func (t *fakeActionTx) Query(_ context.Context, sql string, args ...any) (pgx.Ro
 			}
 		}
 		return &sliceRows{rows: out}, nil
-	case strings.Contains(sql, "-- name: ListProviderIntentsForCancel"):
+	case strings.Contains(sql, "-- name: ListActionsForCancel"):
 		ids, _ := args[1].([]uuid.UUID)
 		var out [][]any
 		for _, id := range ids {
@@ -388,7 +388,7 @@ func (t *fakeActionTx) QueryRow(_ context.Context, sql string, args ...any) pgx.
 			LastFailureReason: args[18].(*string),
 			ExpiresAt:         args[21].(*time.Time),
 			PspID:             args[22].(*uuid.UUID),
-			CustodianID:       args[23].(*uuid.UUID),
+			CardVaultID:       args[23].(*uuid.UUID),
 			BlockedBy:         args[25].(*uuid.UUID),
 			CreatedAt:         now,
 			UpdatedAt:         now,
@@ -521,20 +521,35 @@ func TestStageTimeBlockedByControlMatchingAndLocalRail(t *testing.T) {
 		{ID: disarmedID, MerchantID: &mid, Type: incidents.HoldControls, Subject: incidents.ControlDisarmed, State: incidents.StateOpen},
 	}
 
-	// System action matches limited hold -> blocked at stage time, zero River jobs.
-	sysRow, err := store.Enqueue(ctx, EnqueueParams{
+	// Local convergence action (rail=local) requires no PSP and is NOT blocked by
+	// writes=limited or destructive_armed=false -> unblocked + immediate River job.
+	localRow, err := store.Enqueue(ctx, EnqueueParams{
 		MerchantID:     mid,
 		Provider:       RailLocal,
-		IntentType:     "subscription_end",
+		IntentType:     TypeSubscriptionEnd,
 		IdempotencyKey: "local-end-1",
 		NextAttemptAt:  time.Now().UTC(),
 		Origin:         OriginSystem,
 	})
 	require.NoError(t, err)
-	require.Nil(t, sysRow.PspID, "rail=local requires no PSP")
+	require.Nil(t, localRow.PspID, "rail=local requires no PSP")
+	require.Nil(t, localRow.BlockedBy, "local subscription_end must not wait on limited or disarmed")
+	require.Len(t, st.riverJobs, 1)
+
+	// External system-origin PSP write matches limited hold -> blocked at stage time, zero new River jobs.
+	sysRow, err := store.Enqueue(ctx, EnqueueParams{
+		MerchantID:     mid,
+		Provider:       "nmi",
+		IntentType:     TypeProviderCancel,
+		PspID:          psp,
+		IdempotencyKey: "nmi-cancel-1",
+		NextAttemptAt:  time.Now().UTC(),
+		Origin:         OriginSystem,
+	})
+	require.NoError(t, err)
 	require.NotNil(t, sysRow.BlockedBy)
 	require.Equal(t, limitedID, *sysRow.BlockedBy)
-	require.Empty(t, st.riverJobs)
+	require.Len(t, st.riverJobs, 1)
 
 	// User-origin non-destructive action does NOT match limited or disarmed -> unblocked + River job queued.
 	userRow, err := store.Enqueue(ctx, EnqueueParams{
@@ -548,23 +563,42 @@ func TestStageTimeBlockedByControlMatchingAndLocalRail(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Nil(t, userRow.BlockedBy)
-	require.Len(t, st.riverJobs, 1)
+	require.Len(t, st.riverJobs, 2)
 
-	// Bounded expiry action held at stage time schedules ONLY an expiry wake at ExpiresAt (not immediate).
+	// Bounded expiry external action held at stage time schedules ONLY an expiry wake at ExpiresAt (not immediate).
 	exp := time.Now().UTC().Add(6 * time.Hour)
 	expRow, err := store.Enqueue(ctx, EnqueueParams{
 		MerchantID:     mid,
-		Provider:       RailLocal,
-		IntentType:     "reconcile_apply",
-		IdempotencyKey: "local-reconcile-1",
+		Provider:       "nmi",
+		IntentType:     TypeProviderCancel,
+		PspID:          psp,
+		IdempotencyKey: "nmi-cancel-exp-1",
 		NextAttemptAt:  time.Now().UTC(),
 		ExpiresAt:      &exp,
 		Origin:         OriginSystem,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, expRow.BlockedBy)
-	require.Len(t, st.riverJobs, 2)
-	require.True(t, st.riverJobs[1].InsertOpts.ScheduledAt.Equal(exp))
+	require.Len(t, st.riverJobs, 3)
+	require.True(t, st.riverJobs[2].InsertOpts.ScheduledAt.Equal(exp))
+
+	// Local convergence actions remain unblocked even when ControlReadonly is open.
+	readonlyID := uuid.New()
+	st.openHolds = append(st.openHolds, gen.BillingIncident{
+		ID: readonlyID, MerchantID: &mid, Type: incidents.HoldControls, Subject: incidents.ControlReadonly, State: incidents.StateOpen,
+	})
+	for _, intentType := range []string{TypeSubscriptionEnd, TypePeriodEndCancel, TypeReconcileApply} {
+		row, err := store.Enqueue(ctx, EnqueueParams{
+			MerchantID:     mid,
+			Provider:       RailLocal,
+			IntentType:     intentType,
+			IdempotencyKey: "local-readonly-" + intentType,
+			NextAttemptAt:  time.Now().UTC(),
+			Origin:         OriginSystem,
+		})
+		require.NoError(t, err)
+		require.Nil(t, row.BlockedBy, "rail=local %s must not be blocked by readonly/limited/disarmed", intentType)
+	}
 }
 
 func TestStageTimeDisarmedDoesNotParkCustomerCancelOrChargebackStop(t *testing.T) {

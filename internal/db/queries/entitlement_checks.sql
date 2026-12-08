@@ -128,6 +128,7 @@ SELECT k.key::text AS entitlement
 FROM billing.catalog_grants g
 CROSS JOIN LATERAL unnest(g.entitlements) AS k(key)
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND g.superseded_at IS NULL
   AND (cardinality(sqlc.arg(keys)::text[]) = 0 OR k.key = ANY(sqlc.arg(keys)::text[]))
   AND k.key COLLATE "C" >= sqlc.arg(low_key)::text
   AND (sqlc.arg(before_key)::text = '' OR k.key COLLATE "C" < sqlc.arg(before_key)::text)

@@ -17,6 +17,16 @@ import (
 // schedule cycle holds: one bill per provider transaction.
 const SourceHistory = "provider_pre_schedule"
 
+// ReasonSchedulePaused is the unproven-schedule finding reason recorded when a
+// provider holds a live subscription's schedule paused (no future cycle can be
+// anchored while paused, while pre-pause receipts land as settled history).
+const ReasonSchedulePaused = "the provider's schedule is paused"
+
+// ReasonScheduleVersionUnproven is the error text recorded on a
+// pull.bill.unresolved incident when no accepted schedule version matches the
+// provider receipt.
+const ReasonScheduleVersionUnproven = "provider receipt cannot prove exactly one accepted schedule version"
+
 // History is where a provider receipt outside every accepted cycle belongs.
 // A zero History leaves the receipt to ScheduleBill.
 type History struct {
@@ -28,13 +38,15 @@ type History struct {
 }
 
 // HistoricalBill places an NMI or CCBill receipt made before the
-// subscription's first accepted terms, or on a terminal subscription that has
-// none. A recurring charge pays the cycle it starts,
-// so the bill covers one accepted cadence from the charge (the price's,
-// without a schedule) on the subscription's price, at the provider's amount.
-// It binds no cycle, so it renews nothing, grants nothing and infers no
-// schedule. A live subscription without an accepted schedule stays with
-// ScheduleBill. Call it on a locked subscription in the caller's transaction.
+// subscription's first accepted terms, on a terminal subscription that has
+// none, or on an unaccepted subscription whose provider record is already
+// confirmed ended (e.g. a cancel held under readonly posture) or paused. A
+// recurring charge pays the cycle it starts, so the bill covers one accepted
+// cadence from the charge (the price's, without a schedule) on the
+// subscription's price, at the provider's amount. It binds no cycle, so it
+// renews nothing, grants nothing and infers no schedule. A live unpaused
+// subscription without an accepted schedule stays with ScheduleBill. Call it
+// on a locked subscription in the caller's transaction.
 func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, receipt ScheduleReceipt) (History, error) {
 	// Stripe's history is its finalized invoices; only schedule rails' charges
 	// stand on their own.
@@ -74,14 +86,25 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		return History{}, err
 	}
 	var hours, months int
-	switch {
-	case len(versions) > 0:
+	if len(versions) > 0 {
 		first := versions[0]
 		if !at.Truncate(24 * time.Hour).Before(first.FromDueAt.UTC().Truncate(24 * time.Hour)) {
 			return History{}, nil
 		}
 		hours, months = int(first.CadenceHours), int(first.CadenceMonths)
-	case sub.Status == models.StatusCanceled:
+	} else {
+		noLiveSchedule := sub.Status == models.StatusCanceled || receipt.HistoryOnly
+		if !noLiveSchedule {
+			noLiveSchedule, err = q.HasNoLiveProviderSchedule(ctx, gen.HasNoLiveProviderScheduleParams{
+				MerchantID: sub.MerchantID, SubscriptionID: sub.ID, PausedReason: ReasonSchedulePaused,
+			})
+			if err != nil {
+				return History{}, err
+			}
+		}
+		if !noLiveSchedule {
+			return History{}, nil
+		}
 		accepted, err := models.PriceFromGen(price)
 		if err != nil {
 			return History{}, err
@@ -95,8 +118,6 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		if !validCadence(hours, months) {
 			return History{}, nil
 		}
-	default:
-		return History{}, nil
 	}
 	if !receipt.Approved {
 		return History{Skip: true}, nil

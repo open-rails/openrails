@@ -57,7 +57,7 @@ func TestBalanceGuards(t *testing.T) {
 		// No SQL function keeps a balance, a grant, a paid total or a rollup:
 		// none of the old writers exists, and none writes the balance tables.
 		rows, err := w.pool.Query(t.Context(), "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1"+
-			" AND (p.proname = ANY($2) OR p.prosrc ~* '(update|insert into)\\s+billing\\.(wallets|receivables|wallet_transactions|wallet_grants)\\M') ORDER BY 1",
+			" AND (p.proname = ANY($2) OR p.prosrc ~* '(update|insert into)\\s+billing\\.(credit_balances|receivables|credit_transactions|credit_grants)\\M') ORDER BY 1",
 			w.schema, []string{"ledger_transfers_apply_counters", "ledger_transfers_apply_lot_counters", "ledger_transfers_apply_lot_deferred",
 				"ledger_transfers_queue_rollups", "settle_ledger_rollups", "record_sign_breach", "guard_ledger_rollups", "guard_ledger_account_facts",
 				"credit_lots_require_books", "payment_paid_totals", "running_charge_total", "end_revenue_schedules", "add_network_activity",
@@ -71,14 +71,14 @@ func TestBalanceGuards(t *testing.T) {
 		// append-only facts, grants whose remaining amounts only fall.
 		rows, err = w.pool.Query(t.Context(), "SELECT c.relname || '.' || t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace"+
 			" WHERE n.nspname = $1 AND NOT t.tgisinternal AND c.relname = ANY($2)", w.schema,
-			[]string{"wallet_grants", "wallet_transactions", "wallets", "receivables", "usage_accounts"})
+			[]string{"credit_grants", "credit_transactions", "credit_balances", "receivables", "usage_accounts"})
 		require.NoError(t, err)
 		triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
 		require.ElementsMatch(t, []string{
-			"wallet_grants.guard_wallet_grant_facts", "wallet_grants.immutable_wallet_grants_truncate",
-			"wallet_transactions.immutable_wallet_transactions", "wallet_transactions.immutable_wallet_transactions_truncate",
-			"wallets.guard_wallet", "wallets.immutable_wallets_truncate",
+			"credit_grants.guard_credit_grant_facts", "credit_grants.immutable_credit_grants_truncate",
+			"credit_transactions.immutable_credit_transactions", "credit_transactions.immutable_credit_transactions_truncate",
+			"credit_balances.guard_credit_balance", "credit_balances.immutable_credit_balances_truncate",
 			"receivables.guard_receivable", "receivables.immutable_receivables_truncate",
 			"usage_accounts.guard_usage_account", "usage_accounts.immutable_usage_accounts_truncate",
 		}, triggers)
@@ -91,15 +91,15 @@ func TestBalanceGuards(t *testing.T) {
 			_, err := w.pool.Exec(t.Context(), statement, mid, customer.UUID())
 			return err
 		}
-		grants, transactions, balances := booksTable(w, "wallet_grants"), booksTable(w, "wallet_transactions"), booksTable(w, "wallets")
+		grants, transactions, balances := booksTable(w, "credit_grants"), booksTable(w, "credit_transactions"), booksTable(w, "credit_balances")
 		where := " WHERE merchant_id = $1 AND customer_id = $2"
 		require.ErrorContains(t, exec("UPDATE "+grants+" SET remaining = remaining + 1"+where), "remaining amount only falls")
 		require.ErrorContains(t, exec("UPDATE "+grants+" SET amount = amount + 1"+where), "remaining amount only falls")
 		require.ErrorContains(t, exec("DELETE FROM "+grants+where), "remaining amount only falls")
-		require.ErrorContains(t, exec("UPDATE "+grants+" SET emptied_at = now()"+where), "wallet_grants_emptied_check")
+		require.ErrorContains(t, exec("UPDATE "+grants+" SET emptied_at = now()"+where), "credit_grants_emptied_check")
 		require.ErrorContains(t, exec("UPDATE "+transactions+" SET amount = amount + 1"+where), "immutable billing facts")
 		require.ErrorContains(t, exec("DELETE FROM "+transactions+where), "immutable billing facts")
-		require.ErrorContains(t, exec("UPDATE "+balances+" SET balance = -1"+where), "wallets_balance_check")
+		require.ErrorContains(t, exec("UPDATE "+balances+" SET balance = -1"+where), "credit_balances_balance_check")
 		require.ErrorContains(t, exec("UPDATE "+balances+" SET opened_at = opened_at - interval '1 day'"+where), "cannot be rewritten")
 		require.ErrorContains(t, exec("UPDATE "+balances+" SET currency = 'EUR'"+where), "cannot be rewritten")
 		require.ErrorContains(t, exec("DELETE FROM "+balances+where), "cannot be rewritten")

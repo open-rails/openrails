@@ -7,32 +7,35 @@ package gen
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
 
 const deleteCustomerLimit = `-- name: DeleteCustomerLimit :exec
-DELETE FROM billing.customer_limits
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND limit_key = $3::text
+UPDATE billing.customers
+SET limits = limits - $1::text
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND limits ? $1::text
 `
 
 type DeleteCustomerLimitParams struct {
+	LimitKey   string
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
-	LimitKey   string
 }
 
 func (q *Queries) DeleteCustomerLimit(ctx context.Context, arg DeleteCustomerLimitParams) error {
-	_, err := q.db.Exec(ctx, deleteCustomerLimit, arg.MerchantID, arg.CustomerID, arg.LimitKey)
+	_, err := q.db.Exec(ctx, deleteCustomerLimit, arg.LimitKey, arg.MerchantID, arg.CustomerID)
 	return err
 }
 
 const listCustomerLimits = `-- name: ListCustomerLimits :many
-SELECT customer_id, limit_key, amount
-FROM billing.customer_limits
-WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
-ORDER BY customer_id, limit_key
+SELECT id AS customer_id, limits
+FROM billing.customers
+WHERE merchant_id = $1::uuid
+  AND id = ANY($2::uuid[])
+  AND limits <> '{}'::jsonb
 `
 
 type ListCustomerLimitsParams struct {
@@ -42,8 +45,7 @@ type ListCustomerLimitsParams struct {
 
 type ListCustomerLimitsRow struct {
 	CustomerID uuid.UUID
-	LimitKey   string
-	Amount     int64
+	Limits     []byte
 }
 
 // The named customers' own amounts on the merchant's limits.
@@ -56,7 +58,7 @@ func (q *Queries) ListCustomerLimits(ctx context.Context, arg ListCustomerLimits
 	var items []ListCustomerLimitsRow
 	for rows.Next() {
 		var i ListCustomerLimitsRow
-		if err := rows.Scan(&i.CustomerID, &i.LimitKey, &i.Amount); err != nil {
+		if err := rows.Scan(&i.CustomerID, &i.Limits); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -68,27 +70,26 @@ func (q *Queries) ListCustomerLimits(ctx context.Context, arg ListCustomerLimits
 }
 
 const putCustomerLimit = `-- name: PutCustomerLimit :exec
-INSERT INTO billing.customer_limits (merchant_id, customer_id, limit_key, amount, created_at, updated_at)
-VALUES ($1::uuid, $2::uuid, $3::text, $4::bigint,
-    $5::timestamptz, $5::timestamptz)
-ON CONFLICT (merchant_id, customer_id, limit_key) DO UPDATE SET amount = EXCLUDED.amount, updated_at = EXCLUDED.updated_at
+UPDATE billing.customers
+SET limits = limits || jsonb_build_object($1::text, $2::bigint)
+WHERE merchant_id = $3::uuid
+  AND id = $4::uuid
+  AND (limits -> $1::text) IS DISTINCT FROM to_jsonb($2::bigint)
 `
 
 type PutCustomerLimitParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
 	LimitKey   string
 	Amount     int64
-	Now        time.Time
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
 }
 
 func (q *Queries) PutCustomerLimit(ctx context.Context, arg PutCustomerLimitParams) error {
 	_, err := q.db.Exec(ctx, putCustomerLimit,
-		arg.MerchantID,
-		arg.CustomerID,
 		arg.LimitKey,
 		arg.Amount,
-		arg.Now,
+		arg.MerchantID,
+		arg.CustomerID,
 	)
 	return err
 }
