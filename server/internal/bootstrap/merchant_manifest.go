@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
@@ -428,22 +429,25 @@ func manifestRemoteApplication(app *RemoteApplicationConfig) (iam.RemoteApplicat
 	}, nil
 }
 
-// PostgreSQL session locks belong to a physical connection, not a pool. Own
-// this session until reconciliation returns. Hijack frees its pool slot so a
-// one-connection host pool can still perform the reconciliation itself. Always
-// close the owned connection instead of returning a possibly locked session.
+// PostgreSQL session locks belong to a physical connection, not a pool. Dial a
+// direct session (from the session configuration when behind a transaction
+// pooler) so a pooled connection is never hijacked and the lock holds until
+// reconciliation returns. Always close the session to release the lock.
 func lockMerchantManifestBootstrap(ctx context.Context, cp *controlplane.ControlPlane) (func(), error) {
-	pooled, err := cp.Pool().Raw().Acquire(ctx)
+	acquire, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	conn, err := cp.ConnectSession(acquire)
 	if err != nil {
-		return nil, fmt.Errorf("merchant bootstrap: acquire lock connection: %w", err)
+		return nil, fmt.Errorf("merchant bootstrap: connect lock session: %w", err)
 	}
-	conn := pooled.Hijack()
 	release := func() {
-		if err := conn.Close(context.WithoutCancel(ctx)); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := conn.Close(cleanup); err != nil {
 			cp.Log.WarnContext(ctx, "merchant bootstrap: close advisory-lock session failed", logx.Err(err))
 		}
 	}
-	if err := gen.New(conn).LockMerchantManifestBootstrap(ctx, merchantManifestAdvisoryLock); err != nil { //openrails:session conn is hijacked from the pool for the lock
+	if err := gen.New(conn).LockMerchantManifestBootstrap(acquire, merchantManifestAdvisoryLock); err != nil { //openrails:session conn is a session dialed for the lock
 		release()
 		return nil, fmt.Errorf("merchant bootstrap: acquire advisory lock: %w", err)
 	}

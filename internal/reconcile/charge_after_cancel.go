@@ -55,6 +55,15 @@ func raiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 	if err != nil || refunded >= payment.Amount {
 		return err
 	}
+	// Never propose a refund for a charge a chargeback already decides or reversed.
+	if decides, err := q.PaymentDisputeDecides(ctx, gen.PaymentDisputeDecidesParams{MerchantID: sub.MerchantID, PaymentID: payment.ID}); err != nil || decides {
+		return err
+	}
+	if disp, err := q.GetDisputeForUpdate(ctx, gen.GetDisputeForUpdateParams{MerchantID: sub.MerchantID, PspID: sub.PspID, ProviderRef: transactionID}); err == nil && disp.Kind == string(billing.DisputeChargeback) {
+		return nil
+	} else if err != nil && !db.IsNotFound(err) {
+		return err
+	}
 	cancelType := ""
 	if sub.CancelType != nil {
 		cancelType = string(*sub.CancelType)

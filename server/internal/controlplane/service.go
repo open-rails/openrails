@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/merchants"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/iam"
@@ -20,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/pgsession"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/server/internal/adminconsole"
 )
@@ -49,6 +51,9 @@ type ControlPlane struct {
 	naming config.NamingPolicy
 	// pool is the schema-aware wrapper for OpenRails' own tables.
 	pool *db.Pool
+	// direct is the session-capable Postgres config dialed for session advisory
+	// locks when the query pool sits behind a transaction pooler; nil otherwise.
+	direct *pgxpool.Config
 	// authPrefix is the path prefix AuthKit's JSON API is served beneath.
 	authPrefix string
 	// merchants is the runtime's merchants service (BindMerchants).
@@ -70,6 +75,9 @@ type Options struct {
 	// Configure adjusts the derived configuration before the product's
 	// invariants are applied: a hosted product's account policy.
 	Configure func(*authkit.Config)
+	// SessionConfig is the direct Postgres configuration dialed for session
+	// advisory locks when the control-plane pool is a transaction pooler.
+	SessionConfig *pgxpool.Config
 }
 
 // ConsoleClientID is the admin console's public OAuth client at the server's
@@ -271,11 +279,15 @@ func New(logger *slog.Logger, client *authkit.Client, cfg *billing.Config, auth 
 		}
 	}
 	naming := config.NormalizeNaming(opts.Naming)
+	var direct *pgxpool.Config
+	if opts.SessionConfig != nil {
+		direct = pgsession.InUTC(opts.SessionConfig.Copy())
+	}
 	return &ControlPlane{
 		client: client, issuer: strings.TrimSpace(auth.Issuer), registration: auth.Registration,
 		console: opts.Console, secondFactor: auth.TwoFactor != iam.TwoFactorDisabled,
 		merchantCreation: opts.MerchantCreation, merchantCreationPattern: pattern, naming: naming,
-		pool: db.WrapPool(pool, config.SchemaName(cfg)), authPrefix: authPrefix(auth.Issuer),
+		pool: db.WrapPool(pool, config.SchemaName(cfg)), direct: direct, authPrefix: authPrefix(auth.Issuer),
 		Log: logger,
 	}, nil
 }
@@ -303,6 +315,33 @@ func (c *ControlPlane) Pool() *db.Pool {
 		return nil
 	}
 	return c.pool
+}
+
+// SessionDialConfig is the direct configuration ConnectSession dials: the
+// explicit session configuration when behind a transaction pooler, else the
+// control-plane pool's.
+func (c *ControlPlane) SessionDialConfig() *pgxpool.Config {
+	if c == nil {
+		return nil
+	}
+	if c.direct != nil {
+		return pgsession.InUTC(c.direct.Copy())
+	}
+	if c.pool == nil {
+		return nil
+	}
+	return pgsession.InUTC(c.pool.Raw().Config())
+}
+
+// ConnectSession dials a dedicated connection for a session-scoped operation
+// (such as a session advisory lock) from SessionDialConfig. The caller closes
+// it when the operation ends.
+func (c *ControlPlane) ConnectSession(ctx context.Context) (*pgx.Conn, error) {
+	cfg := c.SessionDialConfig()
+	if cfg == nil {
+		return nil, errors.New("controlplane: opening a session requires a pool")
+	}
+	return pgsession.Dial(ctx, cfg)
 }
 
 // Issuer is AuthKit's issuer: the authority of the server's own accounts.

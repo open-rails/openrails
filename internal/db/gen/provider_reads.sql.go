@@ -299,7 +299,14 @@ const upsertPSPTransactionsMark = `-- name: UpsertPSPTransactionsMark :exec
 INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at, rows_read)
 VALUES ($1::uuid, $2::uuid, 'transactions', $3::timestamptz, $4::int)
 ON CONFLICT (merchant_id, psp_id, event_domain)
-DO UPDATE SET watermark_at = EXCLUDED.watermark_at, rows_read = EXCLUDED.rows_read, updated_at = now()
+DO UPDATE SET
+    watermark_at = GREATEST(billing.psp_refresh_watermarks.watermark_at, EXCLUDED.watermark_at),
+    rows_read = CASE
+        WHEN EXCLUDED.watermark_at > billing.psp_refresh_watermarks.watermark_at THEN EXCLUDED.rows_read
+        WHEN EXCLUDED.watermark_at = billing.psp_refresh_watermarks.watermark_at THEN COALESCE(EXCLUDED.rows_read, billing.psp_refresh_watermarks.rows_read)
+        ELSE billing.psp_refresh_watermarks.rows_read
+    END,
+    updated_at = now()
 `
 
 type UpsertPSPTransactionsMarkParams struct {
@@ -311,6 +318,7 @@ type UpsertPSPTransactionsMarkParams struct {
 
 // The daily read has read the PSP's new transactions through watermark_at,
 // rows_read of them in its latest window (null: it read none, only began).
+// Monotonic: concurrent or slower reads never move the watermark backwards.
 func (q *Queries) UpsertPSPTransactionsMark(ctx context.Context, arg UpsertPSPTransactionsMarkParams) error {
 	_, err := q.db.Exec(ctx, upsertPSPTransactionsMark,
 		arg.MerchantID,

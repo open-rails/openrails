@@ -54,7 +54,7 @@ func openCLIControlPlane(ctx context.Context) (_ *commandControlPlane, err error
 	if err != nil {
 		return nil, err
 	}
-	opts := controlplane.Options{Naming: h.Server.Naming, Console: !h.Server.AdminConsole.Disabled}
+	opts := controlplane.Options{Naming: h.Server.Naming, Console: !h.Server.AdminConsole.Disabled, SessionConfig: c.db.SessionConfig()}
 	akCfg, err := controlplane.AuthKit(&h.Server.Engine, opts)
 	if err != nil {
 		return nil, err
