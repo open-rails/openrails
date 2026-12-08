@@ -563,9 +563,12 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.False(t, customerEntitled(t, c, soloCust), "readonly provider read must not grant access locally")
 
 		// CustomerConverge returns early under readonly, so zero still-billing
-		// incidents exist yet before hold_recheck runs.
+		// incidents exist yet before hold_recheck runs. Also settle staged
+		// provider_operation jobs so held reconcile_apply actions are proved
+		// to remain pending (never self-superseded by MarkSubscriptionsUnconfirmed).
 		fleet := quietFleet(t, c.a.world)
 		settle(t, fleet, "openrails.customer_converge")
+		settle(t, fleet, "openrails.provider_operation")
 		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix, ""))
 		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.AccessMissing, stillBillingSubjectPrefix, ""))
 
