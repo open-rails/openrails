@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 )
 
 func TestFromBookMRRClassification(t *testing.T) {
@@ -521,5 +522,328 @@ func TestUnpricedSecondPSPAndMembersKnownThrough(t *testing.T) {
 			require.Nil(t, verr)
 			require.Nil(t, kDated.knownThrough(plan), "non-PSP/forward-looking measure %v must never get stale knownThrough", q.Measures)
 		}
+	})
+}
+
+func TestFromLiveMoneyClassification(t *testing.T) {
+	for _, name := range []string{
+		"mrr",
+		"subscribers",
+		"net_new_mrr",
+		"cancellations",
+		"cohort_retention",
+		"mrr_at_risk",
+		"net_new_mrr_at_risk",
+		"cash",
+		"payments",
+		"refund_rate",
+		"chargeback_rate",
+		"disputes",
+		"recognized_revenue",
+		"balance",
+		"credits_sold",
+	} {
+		m := measureByName[name]
+		require.NotNil(t, m, "measure %s must exist", name)
+		require.True(t, fromLiveMoney(m), "measure %s excludes livemoney.Test and must be classified as live-money", name)
+	}
+
+	for _, name := range []string{
+		"attempts",
+		"authorization_rate",
+		"rebills",
+		"rebill_rate",
+		"vamp_ratio",
+		"ecm_ratio",
+		"fraud_warnings",
+		"sales",
+		"verification_pressure",
+		"members",
+		"net_new_members",
+		"unconfirmed_mrr",
+		"scheduled_mrr",
+		"expected_renewal_revenue",
+	} {
+		m := measureByName[name]
+		require.NotNil(t, m, "measure %s must exist", name)
+		require.False(t, fromLiveMoney(m), "measure %s must NOT be classified as live-money", name)
+	}
+}
+
+func TestExcludedTestPSPs(t *testing.T) {
+	liveID := uuid.New()
+	testID := uuid.New()
+	archivedAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("sandbox merchant with only non-live PSPs excludes none", func(t *testing.T) {
+		excluded := excludedTestPSPs([]gen.ListPSPFreshnessRow{
+			{PspID: testID, Key: "nmi-test", Rail: "nmi", Live: false},
+		})
+		require.Empty(t, excluded)
+	})
+
+	t.Run("merchant with live PSP excludes non-live PSP", func(t *testing.T) {
+		excluded := excludedTestPSPs([]gen.ListPSPFreshnessRow{
+			{PspID: liveID, Key: "mobius", Rail: "nmi", Live: true},
+			{PspID: testID, Key: "ccbill", Rail: "ccbill", Live: false},
+		})
+		require.True(t, excluded[billing.PSPID(testID)])
+		require.False(t, excluded[billing.PSPID(liveID)])
+	})
+
+	t.Run("merchant with superseded empty live PSP still excludes non-live PSP", func(t *testing.T) {
+		excluded := excludedTestPSPs([]gen.ListPSPFreshnessRow{
+			{PspID: liveID, Key: "ccbill-live", Rail: "ccbill", Live: true, SupersededAt: &archivedAt, HasData: false},
+			{PspID: testID, Key: "stripe-test", Rail: "stripe", Live: false, HasData: true},
+		})
+		require.True(t, excluded[billing.PSPID(testID)])
+		require.False(t, excluded[billing.PSPID(liveID)])
+	})
+}
+
+func TestTestPSPFreshnessGating(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	bookAsOf := time.Date(2026, 12, 5, 20, 34, 33, 0, time.UTC)
+	mobiusID := billing.PSPID(uuid.New())
+	ccbillID := billing.PSPID(uuid.New())
+
+	mobius := billing.PSPKnownThrough{
+		PSPID: mobiusID,
+		Key:   "mobius",
+		Rail:  billing.RailNMI,
+		PSPFreshness: billing.PSPFreshness{
+			Current:      true,
+			KnownThrough: &now,
+			Source:       billing.KnownThroughNow,
+			HasData:      true,
+		},
+	}
+	ccbill := billing.PSPKnownThrough{
+		PSPID: ccbillID,
+		Key:   "ccbill",
+		Rail:  billing.RailCCBill,
+		PSPFreshness: billing.PSPFreshness{
+			Current:      false,
+			KnownThrough: nil,
+			Source:       billing.KnownThroughNone,
+			Cause:        billing.PSPNotConfigured,
+			HasData:      true,
+		},
+	}
+
+	k := &known{
+		list:           []billing.PSPKnownThrough{mobius, ccbill},
+		held:           []billing.PSPKnownThrough{ccbill},
+		bookUnpriced:   map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+		bookAsOf:       map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+		bookIncomplete: map[billing.PSPID]bool{ccbillID: true},
+		testExcluded:   map[billing.PSPID]bool{ccbillID: true},
+	}
+
+	d4 := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	d6 := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	d8 := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+
+	var svc Service
+
+	t.Run("unconfigured non-live PSP does not drag live MRR known_through back or null trailing buckets", func(t *testing.T) {
+		seriesPlan, verr := ValidateAt(&Query{
+			Measures: []string{"mrr"},
+			By:       []string{"time", "currency"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "7d"},
+		}, now)
+		require.Nil(t, verr)
+		require.False(t, needsFreshnessCut(seriesPlan, k))
+		require.Empty(t, plannedCutPlans(seriesPlan, k))
+
+		rows := [][]any{
+			{d4, "USD", MoneyCell{Amount: 7000000}},
+			{d6, "USD", MoneyCell{Amount: 7100000}},
+			{d8, "USD", MoneyCell{Amount: 7200000}},
+		}
+		k.markSeries(seriesPlan, rows)
+		require.Equal(t, MoneyCell{Amount: 7000000}, rows[0][2])
+		require.Equal(t, MoneyCell{Amount: 7100000}, rows[1][2])
+		require.Equal(t, MoneyCell{Amount: 7200000}, rows[2][2])
+		require.Nil(t, k.knownThrough(seriesPlan))
+
+		figPlan, verr := ValidateAt(&Query{
+			Measures: []string{"mrr"},
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		res := &Result{
+			Columns: columns(figPlan),
+			Rows:    [][]any{{"USD", MoneyCell{Amount: 7200000}}},
+		}
+		out, err := svc.lastKnownWith(t.Context(), figPlan, k, res, func(context.Context, *Plan) (*Result, error) {
+			t.Fatal("excluded test PSP must not trigger cutAt query for live MRR")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, MoneyCell{Amount: 7200000}, out.Rows[0][1])
+		require.Nil(t, k.knownThrough(figPlan))
+	})
+
+	t.Run("unconfigured non-live PSP does not null live cash, payments, revenue, or cohort retention", func(t *testing.T) {
+		cashPlan, verr := ValidateAt(&Query{
+			Measures: []string{"cash", "payments"},
+			By:       []string{"time", "currency"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "7d"},
+		}, now)
+		require.Nil(t, verr)
+		require.False(t, needsFreshnessCut(cashPlan, k))
+
+		cashRows := [][]any{
+			{d4, "USD", MoneyCell{Amount: 500000}, int64(5)},
+			{d8, "USD", MoneyCell{Amount: 600000}, int64(6)},
+		}
+		k.markSeries(cashPlan, cashRows)
+		require.Equal(t, MoneyCell{Amount: 500000}, cashRows[0][2])
+		require.Equal(t, int64(5), cashRows[0][3])
+		require.Equal(t, MoneyCell{Amount: 600000}, cashRows[1][2])
+		require.Equal(t, int64(6), cashRows[1][3])
+		require.Nil(t, k.knownThrough(cashPlan))
+
+		cohortPlan, verr := ValidateAt(&Query{
+			Measures: []string{"cohort_retention"},
+			By:       []string{"cohort", "months_since_start", "basis"},
+			Range:    &QueryRange{Last: "12m"},
+		}, now)
+		require.Nil(t, verr)
+		cohortRes := &Result{
+			Columns: columns(cohortPlan),
+			Rows: [][]any{
+				{"2026-10", "0", "subscribers", "USD", 1.0},
+				{"2026-10", "1", "subscribers", "USD", 0.85},
+			},
+		}
+		out, err := svc.lastKnownWith(t.Context(), cohortPlan, k, cohortRes, func(context.Context, *Plan) (*Result, error) {
+			t.Fatal("excluded test PSP must not trigger cutAt query for cohort_retention")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, 0.85, out.Rows[1][4])
+		require.Nil(t, k.knownThrough(cohortPlan))
+	})
+
+	t.Run("members still exposes bookAsOf and operational PSP measures remain gated by stale non-live PSP", func(t *testing.T) {
+		memPlan, verr := ValidateAt(&Query{
+			Measures: []string{"members"},
+			By:       []string{"time"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "7d"},
+		}, now)
+		require.Nil(t, verr)
+		kt := k.knownThrough(memPlan)
+		require.NotNil(t, kt)
+		require.True(t, kt.Equal(bookAsOf), "members includes product_access from non-live PSPs and keeps bookAsOf projection cutoff")
+
+		attemptsPlan, verr := ValidateAt(&Query{
+			Measures: []string{"attempts", "authorization_rate"},
+			By:       []string{"time"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "7d"},
+		}, now)
+		require.Nil(t, verr)
+		attemptRows := [][]any{
+			{d4, int64(10), 0.9},
+			{d8, int64(12), 0.92},
+		}
+		k.markSeries(attemptsPlan, attemptRows)
+		require.Nil(t, attemptRows[0][1])
+		require.Nil(t, attemptRows[0][2])
+		require.Nil(t, attemptRows[1][1])
+		require.Nil(t, attemptRows[1][2])
+	})
+
+	t.Run("stale second live PSP still gates live MRR and cash while excluded test PSP does not blank them", func(t *testing.T) {
+		stripeID := billing.PSPID(uuid.New())
+		stripeKT := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+		stripeLive := billing.PSPKnownThrough{
+			PSPID: stripeID,
+			Key:   "stripe-live",
+			Rail:  billing.RailStripe,
+			PSPFreshness: billing.PSPFreshness{
+				Current:      false,
+				KnownThrough: &stripeKT,
+				Source:       billing.KnownThroughRead,
+				Cause:        billing.PSPUnreachable,
+				HasData:      true,
+			},
+		}
+		kMulti := &known{
+			list:           []billing.PSPKnownThrough{mobius, stripeLive, ccbill},
+			held:           []billing.PSPKnownThrough{stripeLive, ccbill},
+			bookUnpriced:   map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+			bookIncomplete: map[billing.PSPID]bool{ccbillID: true},
+			testExcluded:   map[billing.PSPID]bool{ccbillID: true},
+		}
+		cashPlan, verr := ValidateAt(&Query{
+			Measures: []string{"cash"},
+			By:       []string{"time", "currency"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "7d"},
+		}, now)
+		require.Nil(t, verr)
+		cashRows := [][]any{
+			{d4, "USD", MoneyCell{Amount: 500000}},
+			{d6, "USD", MoneyCell{Amount: 600000}},
+			{d8, "USD", MoneyCell{Amount: 700000}},
+		}
+		kMulti.markSeries(cashPlan, cashRows)
+		require.Equal(t, MoneyCell{Amount: 500000}, cashRows[0][2], "before stale live PSP cutoff kept")
+		require.Nil(t, cashRows[1][2], "at stale live PSP cutoff nulled")
+		require.Nil(t, cashRows[2][2], "after stale live PSP cutoff nulled")
+		kt := kMulti.knownThrough(cashPlan)
+		require.NotNil(t, kt)
+		require.True(t, kt.Equal(stripeKT))
+	})
+
+	t.Run("current non-live PSP does not satisfy hasOtherMRR for an unpriced stale live PSP", func(t *testing.T) {
+		liveCCBillID := billing.PSPID(uuid.New())
+		testStripeID := billing.PSPID(uuid.New())
+		liveCCBill := billing.PSPKnownThrough{
+			PSPID: liveCCBillID,
+			Key:   "ccbill-live",
+			Rail:  billing.RailCCBill,
+			PSPFreshness: billing.PSPFreshness{
+				Current:      false,
+				KnownThrough: nil,
+				Source:       billing.KnownThroughNone,
+				Cause:        billing.PSPNotConfigured,
+				HasData:      true,
+			},
+		}
+		testStripe := billing.PSPKnownThrough{
+			PSPID: testStripeID,
+			Key:   "stripe-test",
+			Rail:  billing.RailStripe,
+			PSPFreshness: billing.PSPFreshness{
+				Current:      true,
+				KnownThrough: &now,
+				Source:       billing.KnownThroughNow,
+				HasData:      true,
+			},
+		}
+		kOnlyLiveUnpriced := &known{
+			list:         []billing.PSPKnownThrough{liveCCBill, testStripe},
+			held:         []billing.PSPKnownThrough{liveCCBill},
+			bookUnpriced: map[billing.PSPID]time.Time{liveCCBillID: bookAsOf},
+			testExcluded: map[billing.PSPID]bool{testStripeID: true},
+		}
+		mrrPlan, verr := ValidateAt(&Query{
+			Measures: []string{"mrr"},
+			By:       []string{"time", "currency"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "7d"},
+		}, now)
+		require.Nil(t, verr)
+		rows := [][]any{{d4, "USD", MoneyCell{Amount: 0}}}
+		kOnlyLiveUnpriced.markSeries(mrrPlan, rows)
+		require.Nil(t, rows[0][2], "unpriced live PSP must stay nil rather than counting test PSP as another live MRR source")
+		require.Nil(t, kOnlyLiveUnpriced.knownThrough(mrrPlan))
 	})
 }

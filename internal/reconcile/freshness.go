@@ -210,11 +210,11 @@ func PSPFreshness(ctx context.Context, q *gen.Queries, mid uuid.UUID, psp *uuid.
 }
 
 // KnownThroughs is every PSP's known-through at now, in the merchant's PSP
-// order, superseded PSPs without data aside.
-func KnownThroughs(ctx context.Context, q *gen.Queries, mid uuid.UUID, now time.Time) ([]billing.PSPKnownThrough, error) {
+// order, superseded PSPs without data aside, together with all PSP rows.
+func KnownThroughs(ctx context.Context, q *gen.Queries, mid uuid.UUID, now time.Time) ([]billing.PSPKnownThrough, []gen.ListPSPFreshnessRow, error) {
 	fresh, rows, err := PSPFreshness(ctx, q, mid, nil, now)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	list := []billing.PSPKnownThrough{}
 	for _, row := range rows {
@@ -224,7 +224,7 @@ func KnownThroughs(ctx context.Context, q *gen.Queries, mid uuid.UUID, now time.
 		}
 		list = append(list, billing.PSPKnownThrough{PSPID: billing.PSPID(row.PspID), Key: row.Key, Rail: billing.Rail(row.Rail), PSPFreshness: f})
 	}
-	return list, nil
+	return list, rows, nil
 }
 
 // quietPSPStaleAfter is how long an active PSP with live subscriptions may go
