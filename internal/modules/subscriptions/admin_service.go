@@ -8,6 +8,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/lifecycle"
@@ -323,7 +324,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 		if err != nil {
 			return err
 		}
-		return destructive.RunLocal(ctx, s.SubscriptionRepo.Database(), s.destructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txDB *db.DB) (bool, error) {
+		if err := destructive.RunLocal(ctx, s.SubscriptionRepo.Database(), s.destructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txDB *db.DB) (bool, error) {
 			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: string(destructive.CancelSubscription), Subscription: subscription.ID}); err != nil {
 				return false, err
 			}
@@ -347,9 +348,15 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 			if err != nil {
 				return false, err
 			}
+			if err := incidents.Applied(ctx, txDB.Gen(ctx), subscription.MerchantID); err != nil {
+				return false, fmt.Errorf("record cancel approval: %w", err)
+			}
 			after, err := s.requireLockedSubscription(ctx, txDB, subscriptionID)
 			return err == nil && after.Lifecycle() != current.Lifecycle(), err
-		})
+		}); err != nil {
+			return err
+		}
+		return failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: string(destructive.CancelSubscription), Subscription: subscription.ID})
 	}
 
 	now := s.now()
@@ -405,6 +412,8 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 				if err := s.providerCancel.WithTx(tx).ScheduleProviderCancel(ctx, subscription, now); err != nil {
 					return fmt.Errorf("queue provider cancel: %w", err)
 				}
+			} else if err := incidents.Applied(ctx, txdb.Gen(ctx), subscription.MerchantID); err != nil {
+				return fmt.Errorf("record cancel approval: %w", err)
 			}
 			if err := dropPendingChange(ctx, txdb, subscription, now); err != nil {
 				return fmt.Errorf("failed to clear pending change: %w", err)
@@ -453,7 +462,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 	}); err != nil {
 		return err
 	}
-	return nil
+	return failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: string(destructive.CancelSubscription), Subscription: subscription.ID})
 }
 
 // CancellationCommand is the command shared by ordinary and finding-driven

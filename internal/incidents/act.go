@@ -51,22 +51,26 @@ func Acted(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID, key stri
 // approval is a person's approval of an action on one open item, carried by
 // the context its work runs in, with the operations that work queued.
 type approval struct {
-	incident uuid.UUID
-	key      string
-	action   Action
-	actor    string
-	mu       sync.Mutex
-	queued   []uuid.UUID
+	incident  uuid.UUID
+	key       string
+	action    Action
+	actor     string
+	reason    string
+	immediate bool
+	mu        sync.Mutex
+	queued    []uuid.UUID
 }
 
 type approvalKey struct{}
 
 // Approving binds actor's approval of action on the open item key of
 // incident id to the context its work runs in. What the work commits can
-// end the item's condition before Acted records the approval; each
-// operation it queues records it first (Queued).
-func Approving(ctx context.Context, id uuid.UUID, key string, action Action, actor string) context.Context {
-	return context.WithValue(ctx, approvalKey{}, &approval{incident: id, key: key, action: action, actor: actor})
+// end the item's condition before Acted runs: each operation it queues
+// records the approval first (Queued), and a local effect that queues no
+// operation records it in its own transaction (Applied). With immediate,
+// Applied also clears the item as actor's in that transaction.
+func Approving(ctx context.Context, id uuid.UUID, key string, action Action, actor, reason string, immediate bool) context.Context {
+	return context.WithValue(ctx, approvalKey{}, &approval{incident: id, key: key, action: action, actor: actor, reason: reason, immediate: immediate})
 }
 
 // Queued records, in the transaction that queues intent, the approval ctx
@@ -75,24 +79,48 @@ func Approving(ctx context.Context, id uuid.UUID, key string, action Action, act
 // transaction then rolled back is gone, which counts as done. Without an
 // approval, or once the item is no longer open, it does nothing.
 func Queued(ctx context.Context, q *gen.Queries, merchant, intent uuid.UUID) error {
+	return recordApproval(ctx, q, merchant, intent, false)
+}
+
+// Applied records, in the transaction of a local effect that queues no
+// provider operation, the approval ctx carries on its open item. When the
+// approval completes with that effect (immediate), the item clears as the
+// approver's in the same transaction; otherwise it stays open until Acted
+// finishes or the operations later steps queue succeed. Without an approval,
+// or once the item is no longer open, it does nothing.
+func Applied(ctx context.Context, q *gen.Queries, merchant uuid.UUID) error {
+	return recordApproval(ctx, q, merchant, uuid.Nil, true)
+}
+
+func recordApproval(ctx context.Context, q *gen.Queries, merchant, intent uuid.UUID, allowClear bool) error {
 	a, ok := ctx.Value(approvalKey{}).(*approval)
 	if !ok {
 		return nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !slices.Contains(a.queued, intent) {
+	if intent != uuid.Nil && !slices.Contains(a.queued, intent) {
 		a.queued = append(a.queued, intent)
 	}
 	if err := q.LockIncidents(ctx, gen.LockIncidentsParams{Ids: []uuid.UUID{a.incident}, MerchantID: &merchant}); err != nil {
 		return err
 	}
-	_, err := q.ActOnIncidentItem(ctx, gen.ActOnIncidentItemParams{IncidentID: a.incident, Key: a.key, MerchantID: merchant,
-		Action: string(a.action), Actor: a.actor, IntentIds: slices.Clone(a.queued)})
+	var ids []uuid.UUID
+	if len(a.queued) > 0 {
+		ids = slices.Clone(a.queued)
+	}
+	item, err := q.ActOnIncidentItem(ctx, gen.ActOnIncidentItemParams{IncidentID: a.incident, Key: a.key, MerchantID: merchant,
+		Action: string(a.action), Actor: a.actor, IntentIds: ids})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if allowClear && a.immediate && len(ids) == 0 {
+		return clearActed(ctx, q, merchant, []gen.BillingIncidentItem{item}, a.actor, a.reason)
+	}
+	return nil
 }
 
 // WorkDone clears the open items whose approved action queued intent and

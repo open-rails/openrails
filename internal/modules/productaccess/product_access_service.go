@@ -22,6 +22,8 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -83,7 +85,15 @@ func (s *Service) GrantProduct(ctx context.Context, g Grant) (*models.ProductAcc
 			window, created, err = NewService(s.db.NewWithPgxTx(tx), s.clock).GrantProduct(ctx, g)
 			return err
 		})
-		return window, created, err
+		if err != nil {
+			return nil, false, err
+		}
+		if created {
+			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: "grant_access", Operation: window.ID}); err != nil {
+				return nil, false, err
+			}
+		}
+		return window, created, nil
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -132,6 +142,9 @@ func (s *Service) GrantProduct(ctx context.Context, g Grant) (*models.ProductAcc
 	}
 	if window == nil || window.SourceID != g.IdempotencyKey || window.CustomerID != g.CustomerID || window.ProductID != g.ProductID {
 		return nil, false, ErrIdempotencyKeyReused
+	}
+	if err := incidents.Applied(ctx, s.db.Gen(ctx), mid.UUID()); err != nil {
+		return nil, false, fmt.Errorf("record grant approval: %w", err)
 	}
 	return window, true, jobargs.QueueCustomerConverge(ctx, s.db, mid, g.CustomerID)
 }
@@ -215,9 +228,18 @@ func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUI
 		if err := tellAccessEnded(ctx, txDB, local, command.MerchantID, accessID, s.now()); err != nil {
 			return true, err
 		}
+		if err := incidents.Applied(ctx, txDB.Gen(ctx), command.MerchantID); err != nil {
+			return true, fmt.Errorf("record revoke approval: %w", err)
+		}
 		return true, jobargs.QueueCustomerConverge(ctx, txDB, billing.MerchantID(command.MerchantID), window.CustomerID)
 	})
-	return true, err
+	if err != nil {
+		return true, err
+	}
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: string(destructive.RevokeAccess), Operation: accessID}); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 // subscriptionAccessRefusal refuses to revoke a window of a subscription that

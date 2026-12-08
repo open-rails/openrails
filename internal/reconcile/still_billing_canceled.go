@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -117,6 +118,9 @@ func ReviveStillBillingSubscription(
 			if err := QueuePSPReads(ctx, txdb, cur.MerchantID, PSPReadRequested, []uuid.UUID{cur.ID}, now); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
 				return fmt.Errorf("queue provider read for reinstated subscription %s: %w", cur.ID, err)
 			}
+		}
+		if err := incidents.Applied(ctx, q, cur.MerchantID); err != nil {
+			return fmt.Errorf("record revive approval: %w", err)
 		}
 		revived = true
 		return nil

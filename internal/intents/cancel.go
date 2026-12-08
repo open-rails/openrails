@@ -15,7 +15,9 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -211,9 +213,19 @@ func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, 
 				return err
 			}
 		}
+		if len(rows) > 0 {
+			if err := incidents.Applied(ctx, q, mid); err != nil {
+				return fmt.Errorf("intents: record cancel approval: %w", err)
+			}
+		}
 		canceled = rows
 		return nil
 	})
+	if err == nil && len(canceled) > 0 {
+		if ferr := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: "cancel_operation", Operation: canceled[0].ID}); ferr != nil {
+			return canceled, ferr
+		}
+	}
 	return canceled, err
 }
 
