@@ -15,7 +15,7 @@ require (
 	github.com/open-rails/authkit v1.66.0
 	github.com/open-rails/helpers v1.28.0
 	github.com/open-rails/migratekit v1.13.0
-	github.com/open-rails/openrails v0.294.0
+	github.com/open-rails/openrails v0.295.0
 	github.com/open-rails/user-intelligence v0.5.0
 	github.com/redis/go-redis/v9 v9.23.0
 	github.com/riverqueue/river v0.49.0
