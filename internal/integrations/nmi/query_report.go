@@ -234,6 +234,9 @@ func lastPage(read func(int) (int, error)) (int, error) {
 
 // TransactionReport reads one page of the transaction report.
 func (c *NMIClient) TransactionReport(ctx context.Context, filter QueryFilter) (TransactionReport, error) {
+	if report, ok, err := c.batchOrderReport(ctx, filter); ok {
+		return report, err
+	}
 	raw, err := c.SearchTransactions(ctx, filter)
 	if err != nil {
 		return TransactionReport{}, err

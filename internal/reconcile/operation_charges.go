@@ -2,11 +2,17 @@ package reconcile
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchant"
 )
 
 // OperationReader names the OpenRails provider operation that made a remote
@@ -87,4 +93,90 @@ func (e *Engine) deferOperationCharges(ctx context.Context, provider Provider, p
 		e.Log.InfoContext(ctx, "reconcile: charge left to the operation executing it", "provider", provider, "charges", len(deferred), "transaction_id", first, "operation_id", operations[first])
 	}
 	return out, deferred
+}
+
+// wakeObservedUnknownOperations checks whether a batch refresh snapshot
+// observed a provider object (Stripe charge metadata openrails_engine_operation
+// or Stripe refund metadata openrails_idempotency_key) belonging to an open
+// unknown_needs_verify operation on pspID and wakes those operations so they
+// converge in a single batched pass instead of waiting out their backoff.
+func (e *Engine) wakeObservedUnknownOperations(ctx context.Context, provider Provider, pspID uuid.UUID, snap *RemoteSnapshot, now time.Time) {
+	if provider != ProviderStripe || pspID == uuid.Nil || snap == nil || e.Local == nil || e.Local.DB == nil {
+		return
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return
+	}
+	var opRefs []uuid.UUID
+	var opTexts []string
+	var refundKeys []string
+	seenOp := map[uuid.UUID]bool{}
+	seenKey := map[string]bool{}
+	for i := range snap.Transactions {
+		t := &snap.Transactions[i]
+		if len(t.Raw) == 0 {
+			continue
+		}
+		var env struct {
+			Metadata map[string]string `json:"metadata"`
+		}
+		if json.Unmarshal(t.Raw, &env) != nil || len(env.Metadata) == 0 {
+			continue
+		}
+		if rawOp := strings.TrimSpace(env.Metadata["openrails_engine_operation"]); rawOp != "" {
+			if id, perr := uuid.Parse(rawOp); perr == nil && id != uuid.Nil && !seenOp[id] {
+				seenOp[id] = true
+				opRefs = append(opRefs, id)
+				opTexts = append(opTexts, id.String())
+			}
+		}
+		if key := strings.TrimSpace(env.Metadata["openrails_idempotency_key"]); key != "" && !seenKey[key] {
+			seenKey[key] = true
+			refundKeys = append(refundKeys, key)
+		}
+	}
+	if len(opRefs) == 0 && len(refundKeys) == 0 {
+		return
+	}
+	q := e.Local.DB.Gen(ctx)
+	var unknownIDs []uuid.UUID
+	seenUnknown := map[uuid.UUID]bool{}
+	addIDs := func(ids []uuid.UUID) {
+		for _, id := range ids {
+			if !seenUnknown[id] {
+				seenUnknown[id] = true
+				unknownIDs = append(unknownIDs, id)
+			}
+		}
+	}
+	if len(opRefs) > 0 {
+		ids, lerr := q.ListUnknownActionsByOrderRefs(ctx, gen.ListUnknownActionsByOrderRefsParams{
+			MerchantID: mid.UUID(), PspID: pspID, Refs: opRefs, RefTexts: opTexts,
+		})
+		if lerr != nil {
+			e.Log.WarnContext(ctx, "reconcile: list unknown operations for observed Stripe charges failed", "psp_id", pspID, logx.Err(lerr))
+		} else {
+			addIDs(ids)
+		}
+	}
+	if len(refundKeys) > 0 {
+		ids, lerr := q.ListUnknownActionsByIdempotencyKeys(ctx, gen.ListUnknownActionsByIdempotencyKeysParams{
+			MerchantID: mid.UUID(), PspID: pspID, Keys: refundKeys,
+		})
+		if lerr != nil {
+			e.Log.WarnContext(ctx, "reconcile: list unknown operations for observed Stripe refunds failed", "psp_id", pspID, logx.Err(lerr))
+		} else {
+			addIDs(ids)
+		}
+	}
+	if len(unknownIDs) == 0 {
+		return
+	}
+	store := intents.NewStore(e.Local.DB)
+	for _, id := range unknownIDs {
+		if werr := store.WakeOperation(ctx, id, now); werr != nil {
+			e.Log.WarnContext(ctx, "reconcile: wake observed unknown Stripe operation failed", "psp_id", pspID, "intent_id", id, logx.Err(werr))
+		}
+	}
 }

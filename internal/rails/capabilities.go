@@ -495,3 +495,30 @@ type WebhookRegistrationManager interface {
 	// the desired configuration and retires superseded endpoints when allowed.
 	ReconcileManagedWebhook(ctx context.Context, params ManagedWebhookParams) (ManagedWebhookResult, error)
 }
+
+// UnknownBatchItem describes one claimed unknown_needs_verify action needing
+// provider readback inside a PSP batch verification pass.
+type UnknownBatchItem struct {
+	ID             uuid.UUID
+	IntentType     string
+	IdempotencyKey string
+	// OrderReference is the gateway order correlation handle (NMI order_id), when applicable.
+	OrderReference string
+	// ScheduleID is the rail subscription id (for provider_cancel), when applicable.
+	ScheduleID string
+	// Submitted reports whether the action crossed its provider submission fence.
+	Submitted bool
+	// AllowEmptyFromBatch reports whether a missing match in an untruncated
+	// batch window read may be served as an empty lookup without violating
+	// absence-proof money-safety rules.
+	AllowEmptyFromBatch bool
+	// Since is when the action was submitted (or created if unsubmitted).
+	Since time.Time
+}
+
+// UnknownBatchReader prefetches provider state for a batch of unknown actions
+// on one PSP in bounded batch reads, returning a context carrying the
+// prefetched read evidence for individual Verify calls.
+type UnknownBatchReader interface {
+	PrefetchUnknownBatch(ctx context.Context, target PSPTarget, items []UnknownBatchItem, now time.Time) context.Context
+}

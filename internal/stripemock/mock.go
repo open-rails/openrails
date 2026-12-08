@@ -429,13 +429,27 @@ func (m *Mock) route(r *http.Request, form url.Values) (int, any) {
 	case r.Method == http.MethodPost && p == "/v1/payment_intents":
 		return m.createIntent(form)
 	case r.Method == http.MethodGet && p == "/v1/payment_intents":
-		data := []any{}
+		expandCharge := slices.Contains(q["expand[]"], "data.latest_charge")
+		customer := q.Get("customer")
+		matching := map[string]Object{}
 		for _, id := range m.order {
-			if pi := m.intents[id]; pi["customer"] == q.Get("customer") && !m.now().Before(m.visibleAt[id]) {
-				data = append(data, pi)
+			pi := m.intents[id]
+			if (customer != "" && pi["customer"] != customer) || m.now().Before(m.visibleAt[id]) {
+				continue
 			}
+			if expandCharge {
+				if ch, ok := m.charges[fmt.Sprint(pi["latest_charge"])]; ok {
+					expanded := Object{}
+					for k, v := range pi {
+						expanded[k] = v
+					}
+					expanded["latest_charge"] = ch
+					pi = expanded
+				}
+			}
+			matching[id] = pi
 		}
-		return 200, Object{"object": "list", "data": data, "has_more": false}
+		return 200, stripeList(matching, q)
 	case r.Method == http.MethodPost && seg[0] == "payment_intents" && len(seg) == 3 && seg[2] == "cancel":
 		pi, ok := m.intents[seg[1]]
 		if !ok {
@@ -609,7 +623,13 @@ func stripeList(objects map[string]Object, q url.Values) Object {
 			continue
 		}
 		object := objects[id]
-		created, _ := object["created"].(int64)
+		var created int64
+		switch v := object["created"].(type) {
+		case int64:
+			created = v
+		case float64:
+			created = int64(v)
+		}
 		if lower, err := strconv.ParseInt(q.Get("created[gte]"), 10, 64); err == nil && created < lower {
 			continue
 		}

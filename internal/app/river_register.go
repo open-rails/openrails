@@ -10,6 +10,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	btcust "github.com/open-rails/openrails/internal/custodians/basistheory"
 	hscust "github.com/open-rails/openrails/internal/custodians/hyperswitch"
@@ -58,7 +59,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 			DB: r.DB, Clock: clock, DeferDelete: r.DeferredDeletes,
 			Builder:  r.PullClients(),
 			Disputes: r.Disputes,
-			Log:      r.Log,
+			VerifyObservedUnknowns: func(ctx context.Context, mid billing.MerchantID, ids []uuid.UUID) error {
+				return r.IntentRunner().VerifyUnknownByIDs(merchant.WithID(ctx, mid), ids)
+			},
+			Log: r.Log,
 		}
 		r.Verifier.Start()
 	}
@@ -488,6 +492,7 @@ func (r *Runtime) intentRunner(registry *intents.Registry, clock clockwork.Clock
 		CardFailureLedger: r.CardFailureLedger,
 		Store:             intents.NewStore(r.DB),
 		Registry:          registry,
+		Rails:             r.Rails,
 		Admissions:        r.DestructiveAdmissions,
 		Clock:             clock,
 		// Its writes, rebills and destructive arming: a change of them

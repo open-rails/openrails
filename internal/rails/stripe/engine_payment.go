@@ -1,6 +1,7 @@
 package stripe
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -271,6 +272,33 @@ func (s *StripeService) ReadEnginePayment(ctx context.Context, p StripeEnginePay
 }
 func (s *StripeService) readEngineIntent(ctx context.Context, p StripeEnginePaymentParams, reference string) (stripeEngineIntent, bool, error) {
 	var pi stripeEngineIntent
+	if batch := verifyBatchFrom(ctx, s.accountMerchantID, s.accountPSPID); batch != nil {
+		opID := p.OperationID.String()
+		if reference != "" {
+			if cached, ok := batch.PIByID[reference]; ok {
+				if cached.ID != reference {
+					return pi, true, errors.New("Stripe engine payment identity mismatch")
+				}
+				return cached, true, cached.matches(p)
+			}
+			if batch.PIErr != nil && batch.PIOps[opID] {
+				return pi, false, batch.PIErr
+			}
+		} else {
+			if pis := batch.PIsByOperation[opID]; len(pis) > 0 {
+				if len(pis) > 1 {
+					return pi, false, errors.New("multiple Stripe payments claim accepted operation")
+				}
+				return pis[0], true, pis[0].matches(p)
+			}
+			if batch.PIErr != nil && batch.PIOps[opID] {
+				return pi, false, batch.PIErr
+			}
+			if batch.AllowEmptyPI[opID] {
+				return pi, false, nil
+			}
+		}
+	}
 	if reference == "" {
 		count := 0
 		err := s.stripeListAll(ctx, "/v1/payment_intents", url.Values{"customer": {p.Instrument.RailCustomerRef}}, func(raw json.RawMessage) error {
@@ -403,9 +431,16 @@ func (s *StripeService) engineReceipt(ctx context.Context, p StripeEnginePayment
 	if !stripeEngineID(ref, "ch_") {
 		return StripeEngineReceipt{}, errors.New("Stripe engine payment has no captured charge")
 	}
-	body, status, err := s.stripeGet(ctx, "/v1/charges/"+url.PathEscape(ref), nil)
-	if err != nil || status >= 400 {
-		return StripeEngineReceipt{}, errors.New("Stripe engine captured charge unreadable")
+	var body []byte
+	if raw := bytes.TrimSpace(pi.LatestCharge); len(raw) > 0 && raw[0] == '{' {
+		body = raw
+	} else {
+		var status int
+		var err error
+		body, status, err = s.stripeGet(ctx, "/v1/charges/"+url.PathEscape(ref), nil)
+		if err != nil || status >= 400 {
+			return StripeEngineReceipt{}, errors.New("Stripe engine captured charge unreadable")
+		}
 	}
 	var ch struct {
 		ID             string          `json:"id"`

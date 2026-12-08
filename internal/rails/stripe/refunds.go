@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -175,6 +177,25 @@ func (s *StripeRefundService) FindRefundByIdempotencyKey(ctx context.Context, ch
 	idempotencyKey = strings.TrimSpace(idempotencyKey)
 	if idempotencyKey == "" {
 		return nil, false, errors.New("charge_id and idempotency key are required")
+	}
+	if mid, err := merchant.Require(ctx); err == nil {
+		if psp, err := db.RequirePSPID(ctx); err == nil {
+			if batch := verifyBatchFrom(ctx, mid.UUID(), psp); batch != nil {
+				if re, ok := batch.RefundByKey[idempotencyKey]; ok {
+					target := strings.TrimSpace(chargeID)
+					if target == "" || re.ChargeID == target || re.PaymentIntent == target {
+						copy := *re
+						return &copy, true, nil
+					}
+				}
+				if batch.RefundErr != nil && batch.RefundKeys[idempotencyKey] {
+					return nil, false, batch.RefundErr
+				}
+				if batch.AllowEmptyRefund[idempotencyKey] {
+					return nil, false, nil
+				}
+			}
+		}
 	}
 	var found *RefundResult
 	err := s.eachRefund(ctx, chargeID, func(re RefundResult) bool {
