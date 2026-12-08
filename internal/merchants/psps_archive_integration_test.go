@@ -804,3 +804,139 @@ func TestUpdatePSPUnarchiveResumesIncompleteVaultHydration(t *testing.T) {
 	require.True(t, resumedResidualQueued, "unarchiving NMI PSP with incomplete residual sweep must enqueue PSPResidualSweepArgs")
 	require.False(t, resumedResidualDone, "unarchiving NMI PSP with completed residual sweep must NOT re-enqueue PSPResidualSweepArgs")
 }
+
+func TestUpdatePSPUnarchiveMissingVaultDocument(t *testing.T) {
+	svc, database, src, alpha, _ := testSolanaPostgres(t)
+	spyJobs := &spyRiverInserter{}
+	database.SetRiverJobInserter(spyJobs)
+	svc.jobs = database
+	ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")
+
+	// Seed a test NMI PSP in Vault and Postgres, then wipe Vault (simulating an
+	// ephemeral dev Vault restart or an imported DB row without a Vault doc).
+	_, err := src.PutPSP(ctx, alpha, "nmi-wiped", merchantdocs.PSP{
+		Rail:        "nmi",
+		Environment: "test",
+		AccountID:   "gw_wiped_1",
+		Secrets:     map[string]string{"security_key": "nmi_sec_before_wipe"},
+	}, 0)
+	require.NoError(t, err)
+	_, err = svc.config.Reload(ctx, alpha)
+	require.NoError(t, err)
+
+	original, err := svc.pspByKey(ctx, alpha, "nmi-wiped")
+	require.NoError(t, err)
+
+	// Record a pre-wipe credentials_validated_at so we verify missing-doc
+	// unarchive clears stale validation state in Postgres.
+	_, err = database.DataPool().Exec(ctx,
+		`UPDATE billing.psps SET credentials_validated_at = now() WHERE merchant_id = $1 AND id = $2`,
+		alpha.UUID(), original.ID.UUID())
+	require.NoError(t, err)
+
+	src.mu.Lock()
+	delete(src.sets, alpha)
+	src.mu.Unlock()
+	_, err = svc.config.Reload(ctx, alpha)
+	require.NoError(t, err)
+
+	missing, err := svc.GetPSP(ctx, alpha, original.ID)
+	require.NoError(t, err)
+	require.True(t, missing.Archived)
+	require.Equal(t, int64(0), missing.Revision)
+
+	// Non-unarchive edits and stale revisions are still refused.
+	_, err = svc.UpdatePSP(ctx, alpha, missing.ID, billing.UpdatePSPParams{
+		TakesNewPayments: boolPtr(true),
+	})
+	require.ErrorIs(t, err, ErrPSPNotFound)
+
+	_, err = svc.UpdatePSP(ctx, alpha, missing.ID, billing.UpdatePSPParams{
+		Archived: boolPtr(true),
+	})
+	require.ErrorIs(t, err, ErrPSPNotFound)
+
+	staleRev := int64(3)
+	_, err = svc.UpdatePSP(ctx, alpha, missing.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &staleRev,
+		Archived:         boolPtr(false),
+	})
+	require.ErrorIs(t, err, ErrRevisionMismatch)
+
+	// Restore invariants are enforced before recreating the Vault doc: flipping
+	// alpha to live refuses restoring a test PSP without writing to Vault.
+	_, err = database.DataPool().Exec(ctx, `UPDATE billing.merchants SET environment = 'live' WHERE id = $1`, alpha.UUID())
+	require.NoError(t, err)
+	zeroRev := int64(0)
+	_, err = svc.UpdatePSP(ctx, alpha, missing.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &zeroRev,
+		Archived:         boolPtr(false),
+	})
+	require.ErrorIs(t, err, ErrPSPEnvironmentRefused)
+	loadedAfterRefusal, err := src.Load(ctx, alpha)
+	require.NoError(t, err)
+	require.Empty(t, loadedAfterRefusal.PSPs, "refused missing-doc unarchive must not write a Vault doc")
+
+	// Flip alpha back to test and unarchive at expected_revision=0.
+	_, err = database.DataPool().Exec(ctx, `UPDATE billing.merchants SET environment = 'test' WHERE id = $1`, alpha.UUID())
+	require.NoError(t, err)
+	restored, err := svc.UpdatePSP(ctx, alpha, missing.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &zeroRev,
+		Archived:         boolPtr(false),
+	})
+	require.NoError(t, err)
+	require.Equal(t, original.ID, restored.ID)
+	require.False(t, restored.Archived)
+	require.False(t, restored.TakesNewPayments)
+	require.Equal(t, int64(1), restored.Revision)
+	require.False(t, restored.Credentials["security_key"].Configured)
+
+	// Pre-wipe credentials_validated_at must be cleared since no secrets were restored.
+	var validatedAt *time.Time
+	require.NoError(t, database.RunInMerchantConn(merchant.WithID(ctx, alpha), func(ctx context.Context) error {
+		row, err := database.Gen(ctx).GetPSP(ctx, gen.GetPSPParams{MerchantID: alpha.UUID(), ID: original.ID.UUID()})
+		if err != nil {
+			return err
+		}
+		validatedAt = row.CredentialsValidatedAt
+		return nil
+	}))
+	require.Nil(t, validatedAt, "unarchiving a missing-doc PSP must clear stale credentials_validated_at")
+
+	// Verify Vault now holds revision 1 and catch-up was enqueued.
+	loadedAfterRestore, err := src.Load(ctx, alpha)
+	require.NoError(t, err)
+	doc, ok := loadedAfterRestore.PSPs["nmi-wiped"]
+	require.True(t, ok)
+	require.Equal(t, int64(1), doc.Revision)
+	require.False(t, doc.Value.Archived)
+	require.False(t, doc.Value.TakesNewPayments)
+	require.Equal(t, "gw_wiped_1", doc.Value.AccountID)
+
+	var sawCatchUp bool
+	for _, j := range spyJobs.snapshot() {
+		if a, ok := j.(jobargs.PSPCatchUpArgs); ok && a.PSPID == original.ID.UUID() {
+			sawCatchUp = true
+		}
+	}
+	require.True(t, sawCatchUp, "unarchiving a missing-doc PSP must enqueue catch-up")
+
+	// A superseded row with revision 0 still cannot be unarchived.
+	require.NoError(t, database.RunInMerchantConn(merchant.WithID(ctx, alpha), func(ctx context.Context) error {
+		n, err := database.Gen(ctx).SupersedePSP(ctx, gen.SupersedePSPParams{MerchantID: alpha.UUID(), ID: original.ID.UUID()})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), n)
+		return nil
+	}))
+	src.mu.Lock()
+	delete(src.sets, alpha)
+	src.mu.Unlock()
+	_, err = svc.config.Reload(ctx, alpha)
+	require.NoError(t, err)
+
+	_, err = svc.UpdatePSP(ctx, alpha, original.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &zeroRev,
+		Archived:         boolPtr(false),
+	})
+	require.ErrorIs(t, err, ErrPSPNotFound)
+}

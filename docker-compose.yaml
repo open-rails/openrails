@@ -92,29 +92,85 @@ services:
     networks:
       - local-openrails
 
-  # Vault holds merchant configuration (vault.kv_mount): a dev server, in
-  # memory, unsealed, on loopback, the image and token CI's critical suite runs.
-  # A development server in memory. Each start mounts what OpenRails reads:
-  # KV v2 at kv (VAULT_KV_MOUNT=kv) and Transit at transit, the default
-  # vault.transit_mount; it is healthy once both are there. A restart keeps
-  # the mounts but not what was stored in them.
+  # Vault holds merchant configuration (vault.kv_mount): a local dev server
+  # backed by file storage in vault_data, auto-initialized and unsealed on
+  # loopback with the dev root token (Taskfile.yaml's DEV_VAULT_TOKEN). It
+  # mounts KV v2 at kv (VAULT_KV_MOUNT=kv) and Transit at transit, the default
+  # vault.transit_mount, and is healthy once both are mounted. Restarts keep
+  # every stored document and key; `docker compose down -v` discards them.
   vault:
     image: hashicorp/vault@sha256:47f14a6acb98f48d798a07df7c83f23a6e636e1cf724c5f8ff165cb32667a1e2 # 2.1.1
     restart: unless-stopped
     cpus: 0.5
     mem_limit: 512m
     environment:
-      VAULT_DEV_ROOT_TOKEN_ID: openrails-dev-root # development only (Taskfile.yaml's DEV_VAULT_TOKEN)
       VAULT_ADDR: http://127.0.0.1:8200 # the CLI below and the healthcheck's
-      VAULT_TOKEN: openrails-dev-root
+      VAULT_TOKEN: openrails-dev-root # development only (Taskfile.yaml's DEV_VAULT_TOKEN)
+    volumes:
+      - vault_data:/vault/file
     entrypoint: ["sh", "-ec"]
     command:
       - |
-        docker-entrypoint.sh server -dev & server=$$!
+        mkdir -p /vault/file/data
+        cat > /tmp/vault-dev.hcl <<'EOF'
+        storage "file" {
+          path = "/vault/file/data"
+        }
+        listener "tcp" {
+          address     = "0.0.0.0:8200"
+          tls_disable = 1
+        }
+        disable_mlock = true
+        ui = false
+        EOF
+        vault server -config=/tmp/vault-dev.hcl &
+        server=$$!
         trap 'kill -TERM $$server; wait $$server' TERM INT
-        until vault status >/dev/null 2>&1; do sleep 0.2; done
-        vault secrets enable -path=kv kv-v2
-        vault secrets enable transit
+        while true; do
+          rc=0
+          status=$$(vault status 2>/dev/null) || rc=$$?
+          if [ "$$rc" -eq 0 ] || [ "$$rc" -eq 2 ]; then
+            break
+          fi
+          kill -0 "$$server" 2>/dev/null || exit 1
+          sleep 0.2
+        done
+        dev_token="$$VAULT_TOKEN"
+        key_file=/vault/file/.dev-unseal-key
+        init_token_file=/vault/file/.dev-init-token
+        if printf '%s\n' "$$status" | grep -Eq '^Initialized[[:space:]]+false$$'; then
+          init_out=$$(vault operator init -key-shares=1 -key-threshold=1)
+          unseal_key=$$(printf '%s\n' "$$init_out" | awk -F': ' '/^Unseal Key 1:/ {print $$2; exit}')
+          init_token=$$(printf '%s\n' "$$init_out" | awk -F': ' '/^Initial Root Token:/ {print $$2; exit}')
+          if [ -z "$$unseal_key" ] || [ -z "$$init_token" ]; then
+            echo "vault: failed to parse operator init output" >&2
+            kill -TERM "$$server"
+            wait "$$server"
+            exit 1
+          fi
+          (umask 077 && printf '%s\n' "$$unseal_key" > "$$key_file.tmp" && mv "$$key_file.tmp" "$$key_file")
+          (umask 077 && printf '%s\n' "$$init_token" > "$$init_token_file.tmp" && mv "$$init_token_file.tmp" "$$init_token_file")
+          vault operator unseal "$$unseal_key" >/dev/null
+        elif printf '%s\n' "$$status" | grep -Eq '^Sealed[[:space:]]+true$$'; then
+          if [ ! -r "$$key_file" ] || [ ! -s "$$key_file" ]; then
+            echo "vault: already initialized but missing $$key_file; remove the vault_data volume to reset" >&2
+            kill -TERM "$$server"
+            wait "$$server"
+            exit 1
+          fi
+          vault operator unseal "$$(cat "$$key_file")" >/dev/null
+        fi
+        if [ -r "$$init_token_file" ] && [ -s "$$init_token_file" ]; then
+          init_token=$$(cat "$$init_token_file")
+          if ! VAULT_TOKEN="$$dev_token" vault token lookup >/dev/null 2>&1; then
+            VAULT_TOKEN="$$init_token" vault token create -id="$$dev_token" -policy=root -orphan >/dev/null
+          fi
+          VAULT_TOKEN="$$init_token" vault token revoke -self >/dev/null 2>&1 || true
+          rm -f "$$init_token_file"
+        fi
+        mounts=$$(vault secrets list)
+        printf '%s\n' "$$mounts" | grep -q '^kv/' || vault secrets enable -path=kv kv-v2
+        printf '%s\n' "$$mounts" | grep -q '^transit/' || vault secrets enable transit
         wait $$server
     ports:
       - "127.0.0.1:${VAULT_HOST_PORT:-8200}:8200"
@@ -174,6 +230,7 @@ volumes:
   postgres_data:
   redis_data:
   clickhouse_data:
+  vault_data:
   openrails_auth_keys:
 
 networks:

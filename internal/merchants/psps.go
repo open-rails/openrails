@@ -368,17 +368,11 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		if !ok {
 			return billing.PSP{}, ErrPSPNotFound
 		}
-		held, ok := j.set.PSPs[strings.ToLower(scope.Key)]
-		if !ok || scope.Revision == 0 || held.Revision != scope.Revision {
-			// No document names this identity: it is superseded or was
-			// removed, and drains.
-			return billing.PSP{}, ErrPSPNotFound
+		key := strings.ToLower(scope.Key)
+		next, held, cas, hasHeldDoc, err := resolvePSPUpdateDoc(scope, j.set.PSPs, req)
+		if err != nil {
+			return billing.PSP{}, err
 		}
-		cas := held.Revision
-		if req.ExpectedRevision != nil {
-			cas = *req.ExpectedRevision
-		}
-		next := clonePSP(held.Value)
 		rotated := false
 		clearedValidation := false
 		restored := false
@@ -407,6 +401,9 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 				next.TakesNewPayments = false
 				if err := s.checkRestorePSP(ctx, id, j, scope, next); err != nil {
 					return billing.PSP{}, err
+				}
+				if !hasHeldDoc {
+					clearedValidation = true
 				}
 				restored = true
 			}
@@ -483,7 +480,7 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 				probedOnce = true
 			}
 		}
-		set, err := s.config.PutPSP(ctx, id, scope.Key, next, cas)
+		set, err := s.config.PutPSP(ctx, id, key, next, cas)
 		if errors.Is(err, merchantdocs.ErrRevisionMismatch) {
 			if req.ExpectedRevision != nil || attempt >= 2 {
 				return billing.PSP{}, ErrRevisionMismatch
@@ -493,10 +490,12 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		if err != nil {
 			return billing.PSP{}, err
 		}
-		docName := merchantdocs.PSPDoc(strings.ToLower(scope.Key))
+		docName := merchantdocs.PSPDoc(key)
 		if why, rejected := set.Rejected[docName]; rejected {
-			if refusedRev := set.RefusedRevisions[docName]; refusedRev > 0 {
-				s.rollbackRejectedPSP(ctx, id, pspID, scope.Key, held.Value, refusedRev)
+			if hasHeldDoc {
+				if refusedRev := set.RefusedRevisions[docName]; refusedRev > 0 {
+					s.rollbackRejectedPSP(ctx, id, pspID, key, held.Value, refusedRev)
+				}
 			}
 			switch {
 			case isPSPOwnershipRejection(why):
@@ -508,8 +507,43 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 			}
 			return billing.PSP{}, apperr.Invalidf("the PSP was written but is not served: %s", why)
 		}
-		return s.afterWrite(ctx, id, scope.Key, probed, rotated, clearedValidation, restored)
+		return s.afterWrite(ctx, id, key, probed, rotated, clearedValidation, restored)
 	}
+}
+
+// resolvePSPUpdateDoc picks the Vault document and CAS revision for UpdatePSP.
+// When a non-superseded PSP row has no Vault document yet (e.g. imported
+// history or after a secret-store reset), unarchiving synthesizes its document
+// at CAS 0 so restore can recreate it in Vault for credential entry.
+func resolvePSPUpdateDoc(scope PSPScope, psps map[string]merchantdocs.Doc[merchantdocs.PSP], req billing.UpdatePSPParams) (next merchantdocs.PSP, held merchantdocs.Doc[merchantdocs.PSP], cas int64, hasHeldDoc bool, err error) {
+	key := strings.ToLower(scope.Key)
+	doc, hasDoc := psps[key]
+	if hasDoc && scope.Revision > 0 && doc.Revision == scope.Revision {
+		cas = doc.Revision
+		if req.ExpectedRevision != nil {
+			cas = *req.ExpectedRevision
+		}
+		return clonePSP(doc.Value), doc, cas, true, nil
+	}
+	if scope.Superseded || req.Archived == nil || *req.Archived {
+		return merchantdocs.PSP{}, merchantdocs.Doc[merchantdocs.PSP]{}, 0, false, ErrPSPNotFound
+	}
+	if hasDoc {
+		return merchantdocs.PSP{}, merchantdocs.Doc[merchantdocs.PSP]{}, 0, false, ErrPSPKeyTaken
+	}
+	if !merchantdocs.KeyShape.MatchString(key) {
+		return merchantdocs.PSP{}, merchantdocs.Doc[merchantdocs.PSP]{}, 0, false, ErrPSPNotFound
+	}
+	if req.ExpectedRevision != nil && *req.ExpectedRevision != 0 {
+		return merchantdocs.PSP{}, merchantdocs.Doc[merchantdocs.PSP]{}, 0, false, ErrRevisionMismatch
+	}
+	return merchantdocs.PSP{
+		Rail:             scope.Rail,
+		Environment:      scope.Environment,
+		AccountID:        scope.AccountID,
+		Archived:         true,
+		TakesNewPayments: false,
+	}, merchantdocs.Doc[merchantdocs.PSP]{}, 0, false, nil
 }
 
 // checkRestorePSP verifies every active-PSP uniqueness and safety invariant

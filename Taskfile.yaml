@@ -101,7 +101,7 @@ tasks:
       - docker compose up -d --wait postgres redis clickhouse vault
 
   dev:services:stop:
-    desc: Stop the Compose dependencies, keeping their data but Vault's, which is in memory
+    desc: Stop the Compose dependencies, keeping their data
     cmds:
       - docker compose stop
 

@@ -2151,6 +2151,34 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         psp: { archived: false, expected_revision: 7 },
       })
 
+      const missingDocPSP = {
+        ...basePSP,
+        revision: 0,
+        credentials: {
+          secret_key: { configured: false, required: true, validated_at: null },
+        },
+      }
+      const missingDocHtml = renderRow(missingDocPSP, true)
+      assert.ok(
+        missingDocHtml.includes(">Unarchive</button>"),
+        "archived PSP without Vault doc (revision 0) must still render Unarchive button"
+      )
+      assert.ok(
+        missingDocHtml.includes(
+          "Not configured in Vault. Unarchive to restore and configure credentials."
+        ),
+        "archived PSP without Vault doc (revision 0) must explain it is not configured in Vault"
+      )
+      const missingReq = buildUnarchivePSPRequest(missingDocPSP)
+      assert.equal(
+        missingReq.confirm.description,
+        "Creates this PSP's configuration in Vault so you can enter credentials and resume reads and writes. New payments stay off until you turn them on."
+      )
+      assert.deepEqual(missingReq.mutation, {
+        id: "psp_arch_1",
+        psp: { archived: false, expected_revision: 0 },
+      })
+
       const mutation = services.adminMutations.updatePSP(queryClient)
       await mutation.mutationFn(req.mutation)
       assert.equal(requests.length, 1)

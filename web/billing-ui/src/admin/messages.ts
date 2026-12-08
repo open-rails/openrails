@@ -1999,10 +1999,14 @@ export const billingAdminMessages = {
     "Removes the stored Vault credentials for this PSP. Reads, writes, and new payments pause until new credentials are saved, and the PSP stays unarchived.",
   "Historical only: reads and writes are paused.":
     "Historical only: reads and writes are paused.",
+  "Not configured in Vault. Unarchive to restore and configure credentials.":
+    "Not configured in Vault. Unarchive to restore and configure credentials.",
   "Stops all reads and writes to this PSP immediately while keeping historical records. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.":
     "Stops all reads and writes to this PSP immediately while keeping historical records. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.",
   "All reads and writes on this provider stop immediately and new payments are refused until another account is active. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.":
     "All reads and writes on this provider stop immediately and new payments are refused until another account is active. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.",
+  "Creates this PSP's configuration in Vault so you can enter credentials and resume reads and writes. New payments stay off until you turn them on.":
+    "Creates this PSP's configuration in Vault so you can enter credentials and resume reads and writes. New payments stay off until you turn them on.",
   "Resumes reads and writes to this PSP and automatically catches up from its last known state. New payments stay off until you turn them on.":
     "Resumes reads and writes to this PSP and automatically catches up from its last known state. New payments stay off until you turn them on.",
   "External card vaults (Basis Theory or HyperSwitch) and each card PSP's built-in self-scoped vault. Choose where new cards are stored in the PSP dialog; existing cards and subscriptions stay where they are.":
