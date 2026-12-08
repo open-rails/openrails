@@ -595,13 +595,13 @@ func ValidateNetwork(n billing.NetworkConfig, d billing.DatabaseConfig) error {
 }
 
 // ValidateClickHouse refuses a database name that is not a plain identifier,
-// and raw usage events kept less than eventstore.MinEventsKeptDays.
+// and raw usage events kept outside [eventstore.MinEventsKeptDays, eventstore.MaxEventsKeptDays].
 func ValidateClickHouse(c billing.ClickHouseConfig) error {
 	if d := ClickHouseDatabase(&billing.Config{ClickHouse: c}); !schemaIdentRe.MatchString(d) {
 		return fmt.Errorf("clickhouse database %q is not a valid identifier (letters, digits, underscore only; must start with a letter or underscore)", d)
 	}
-	if c.EventsKeptDays < 0 || c.EventsKeptDays > 0 && c.EventsKeptDays < eventstore.MinEventsKeptDays {
-		return fmt.Errorf("clickhouse events kept %d days: raw usage events are kept at least %d days", c.EventsKeptDays, eventstore.MinEventsKeptDays)
+	if c.EventsKeptDays < 0 || c.EventsKeptDays > 0 && (c.EventsKeptDays < eventstore.MinEventsKeptDays || c.EventsKeptDays > eventstore.MaxEventsKeptDays) {
+		return fmt.Errorf("clickhouse events kept %d days: raw usage events must be kept %d to %d days", c.EventsKeptDays, eventstore.MinEventsKeptDays, eventstore.MaxEventsKeptDays)
 	}
 	return nil
 }

@@ -178,6 +178,10 @@ const (
 // only while every copy of its events is still kept.
 const MinEventsKeptDays = 3
 
+// MaxEventsKeptDays bounds raw usage event retention: ten years, far inside
+// what time.Duration holds.
+const MaxEventsKeptDays = 3650
+
 // Options is how Open prepares the database.
 type Options struct {
 	// Validate checks that every migration is applied and applies none: a
@@ -200,8 +204,8 @@ func Open(ctx context.Context, conn driver.Conn, database string, opts Options) 
 	if conn == nil {
 		return nil, errors.New("eventstore: a ClickHouse connection is required")
 	}
-	if opts.EventsKeptDays != 0 && opts.EventsKeptDays < MinEventsKeptDays {
-		return nil, fmt.Errorf("eventstore: raw usage events must be kept at least %d days, not %d", MinEventsKeptDays, opts.EventsKeptDays)
+	if opts.EventsKeptDays != 0 && (opts.EventsKeptDays < MinEventsKeptDays || opts.EventsKeptDays > MaxEventsKeptDays) {
+		return nil, fmt.Errorf("eventstore: raw usage events must be kept %d to %d days, not %d", MinEventsKeptDays, MaxEventsKeptDays, opts.EventsKeptDays)
 	}
 	s := &Store{conn: conn, database: database, eventsKept: cmp.Or(opts.EventsKeptDays, DefaultEventsKeptDays), downCh: make(chan struct{}, 1)}
 	logger := opts.Logger

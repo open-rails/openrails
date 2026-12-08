@@ -3,11 +3,13 @@ package invoices
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 )
@@ -31,6 +33,44 @@ func TestLineQuantity(t *testing.T) {
 	got, refused := lineQuantity(price, catalog.OwnershipConsumable, &quantity)
 	require.Nil(t, refused)
 	require.Equal(t, quantity, *got)
+
+	oneYear := 365 * 24
+	pass := &models.Price{AccessDurationHours: &oneYear}
+	okQty := syntax.MaxDurationHours / oneYear // 292
+	got, refused = lineQuantity(pass, catalog.OwnershipConsumable, &okQty)
+	require.Nil(t, refused)
+	require.Equal(t, okQty, *got)
+
+	overflowQty := okQty + 1 // 293
+	_, refused = lineQuantity(pass, catalog.OwnershipConsumable, &overflowQty)
+	require.NotNil(t, refused)
+	require.Equal(t, RefusalQuantityInvalid, refused.Code)
+	require.Equal(t, "The maximum quantity for this pass is 292.", refused.Message)
+}
+
+func TestAccessDuration(t *testing.T) {
+	got, ok := accessDuration(365*24, 292)
+	require.True(t, ok)
+	require.Equal(t, time.Duration(365*24*292)*time.Hour, got)
+
+	_, ok = accessDuration(365*24, 293)
+	require.False(t, ok)
+
+	got, ok = accessDuration(syntax.MaxDurationHours, 1)
+	require.True(t, ok)
+	require.Positive(t, got)
+
+	_, ok = accessDuration(syntax.MaxDurationHours, 2)
+	require.False(t, ok)
+
+	_, ok = accessDuration(0, 1)
+	require.False(t, ok)
+
+	_, ok = accessDuration(24, 0)
+	require.False(t, ok)
+
+	_, ok = accessDuration(-24, 1)
+	require.False(t, ok)
 }
 
 func TestCheckAttribution(t *testing.T) {

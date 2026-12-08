@@ -534,7 +534,10 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 			params.PaymentID = &charge.PaymentID
 		}
 		if line.AccessDurationHours != nil {
-			duration := time.Duration(*line.AccessDurationHours) * time.Hour * time.Duration(seats(line.Quantity))
+			duration, ok := accessDuration(int(*line.AccessDurationHours), seats(line.Quantity))
+			if !ok {
+				return fmt.Errorf("access duration %dh x %d exceeds maximum duration", *line.AccessDurationHours, seats(line.Quantity))
+			}
 			params.Duration = &duration
 		} else {
 			params.Indefinite = true

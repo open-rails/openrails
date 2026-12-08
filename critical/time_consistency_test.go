@@ -18,9 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/stripemock"
 )
 
 // TestTimeConsistency: one clock, read in UTC at the microsecond PostgreSQL
@@ -150,5 +152,62 @@ func TestTimeConsistency(t *testing.T) {
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT occurred_at FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
 			" WHERE merchant_id = $1 AND reversal_kind IS NOT NULL", a.alpha.MerchantID().UUID()).Scan(&occurred))
 		require.True(t, occurred.Equal(a.clock.Now().Truncate(time.Microsecond)), "the void's reversal is dated %s, not by the business clock", occurred)
+	})
+
+	t.Run("OR-J64-S08/a-pass-whose-stacked-duration-overflows-is-refused-before-charging", func(t *testing.T) {
+		a, p := newPaymentWorld(t)
+		const yearHours = 365 * 24
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "year-pass", DisplayName: "Year pass", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"pass:active"},
+		})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: product.ID, Key: "year-pass-usd", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(1_000_000), AccessDurationHours: ptr(yearHours)},
+		})
+		require.NoError(t, err)
+		customer := customerOf(a.alice)
+
+		preview, err := invoke[*billing.Preview](t.Context(), a.alphaRemote, "PreviewInvoice", billing.PreviewParams{
+			CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(293)}},
+		})
+		require.NoError(t, err)
+		require.Len(t, preview.Lines, 1)
+		require.NotNil(t, preview.Lines[0].Refusal)
+		require.Equal(t, "quantity_invalid", preview.Lines[0].Refusal.Code)
+		require.Equal(t, "The maximum quantity for this pass is 292.", preview.Lines[0].Refusal.Message)
+
+		badToken := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+		badInput := billing.CreateMyCheckoutSessionParams{
+			Lines:         []billing.LineParams{{PriceID: price.ID, Quantity: ptr(293)}},
+			ExpectedTotal: ptr(decUSD(293_000_000)),
+			Payment:       &billing.PaymentParams{Token: badToken},
+		}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, badInput, map[string]string{"Idempotency-Key": "pass-overflow-293"})
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		require.Contains(t, string(raw), `"code":"line_unavailable"`)
+		require.Empty(t, p.effects(t), "overflowing pass quantity must be refused before any provider charge")
+		listed, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alphaRemote, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Empty(t, listed.Items)
+
+		okToken := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+		okInput := billing.CreateMyCheckoutSessionParams{
+			Lines:         []billing.LineParams{{PriceID: price.ID, Quantity: ptr(292)}},
+			ExpectedTotal: ptr(decUSD(292_000_000)),
+			Payment:       &billing.PaymentParams{Token: okToken},
+		}
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, okInput, map[string]string{"Idempotency-Key": "pass-max-292"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		invoice := paidCheckoutInvoice(t, a, raw)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
+		require.Len(t, p.effects(t), 1)
+		windows, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alphaRemote, "ListEntitlementGrants", billing.EntitlementGrantListParams{
+			CustomerIDs: []billing.CustomerID{customer}, ProductIDs: []billing.ProductID{product.ID},
+		})
+		require.NoError(t, err)
+		require.Len(t, windows.Items, 1)
+		require.NotNil(t, windows.Items[0].EndsAt)
+		sameInstant(t, windows.Items[0].StartsAt.Add(time.Duration(292*yearHours)*time.Hour), *windows.Items[0].EndsAt, "292 stacked 1-year passes grant exact positive access")
 	})
 }

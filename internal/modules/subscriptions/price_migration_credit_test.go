@@ -2,6 +2,7 @@ package subscriptions
 
 import (
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -87,4 +88,26 @@ func TestMoveOfRefusesNonEngineCreditProductMigrations(t *testing.T) {
 	class, blocked = moveOf(source, target, models.RailStripe, models.CollectionPolicyProvider, true, "")
 	require.Equal(t, moveBlocked, class)
 	require.Equal(t, migrationBlockedRailUserAction, blocked)
+}
+
+func TestNoticeEndsBoundsNoticeWindowDays(t *testing.T) {
+	hours := 720
+	srcID := uuid.New()
+	src := &models.Price{ID: srcID, Currency: "USD", Amount: 10_000_000, BillingIntervalHours: &hours}
+	dst := &models.Price{ID: uuid.New(), Currency: "USD", Amount: 20_000_000, BillingIntervalHours: &hours}
+	plan := &migrationPlan{
+		sources: map[uuid.UUID]*models.Price{srcID: src},
+		target:  dst,
+	}
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	end, err := plan.noticeEnds(t.Context(), nil, uuid.New(), at, MaxPriceIncreaseNoticeDays)
+	require.NoError(t, err)
+	require.NotNil(t, end)
+	require.True(t, end.Equal(at.Add(time.Duration(MaxPriceIncreaseNoticeDays)*24*time.Hour)))
+
+	for _, bad := range []int{-1, MaxPriceIncreaseNoticeDays + 1, 106752} {
+		_, err := plan.noticeEnds(t.Context(), nil, uuid.New(), at, bad)
+		require.Error(t, err, "days=%d", bad)
+	}
 }
