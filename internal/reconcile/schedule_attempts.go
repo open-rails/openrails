@@ -18,17 +18,84 @@ import (
 // recordScheduleAttempts records a provider schedule's own charges as rebill
 // attempts: NMI's for an NMI-owned subscription, Stripe's or CCBill's for a
 // provider-owned one. A charge a backfill placed on a cycle's invoice
-// attempted that cycle and names its invoice. Otherwise the first charge at
-// or after the paid period's end is that renewal's rebill, later ones its
-// retries; a renewal's cycle is its price's, never the period's width, and
-// without one only the first renewal is placed. An attempt's amount and
-// currency are the provider's (an accounting amount in its own currency),
-// unknown when it states none, its renewal then billing the price.
-// OpenRails' own retries share these transaction ids and are recorded when
-// they complete.
+// attempted that cycle and names its invoice; an approved pre-schedule renewal
+// (or renewal decline) anchors onto its billing cycle so historical rebills
+// match declines on the same renewal_due_at without turning initial charges
+// into synthetic rebill attempts. Otherwise the first charge at or after the
+// paid period's end is that renewal's rebill, later ones its retries; a
+// renewal's cycle is its price's, never the period's width, and without one
+// only the first renewal is placed. An attempt's amount and currency are the
+// provider's (an accounting amount in its own currency), unknown when it
+// states none, its renewal then billing the price. OpenRails' own retries
+// share these transaction ids and are recorded when they complete.
 // RecordScheduleAttempts records provider-observed charge attempts on sub.
 func RecordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction) error {
 	return recordScheduleAttempts(ctx, q, sub, txns)
+}
+
+func isPlacedRenewal(t RemoteTransaction) bool {
+	if t.PlacedInvoice == nil || t.ObservedBill == nil {
+		return false
+	}
+	return t.ObservedBill.Kind == "" || t.ObservedBill.Kind == "renewal"
+}
+
+func isHistoricalRenewal(t RemoteTransaction) bool {
+	return t.Success && t.HistoricalRenewalInvoice != nil
+}
+
+func selectScheduleAttempts(txns []RemoteTransaction, hasPeriodEnd bool, cutoff time.Time) (charges []RemoteTransaction, needCycleAnchor bool) {
+	needCycleAnchor = !hasPeriodEnd
+	for _, t := range txns {
+		if t.TransactionID == "" || t.OccurredAt.IsZero() || !chargeAttempt(t.Type) {
+			continue
+		}
+		placed := isPlacedRenewal(t)
+		historical := !placed && (isHistoricalRenewal(t) || t.HistoricalRenewalDecline)
+		switch {
+		case placed:
+			charges = append(charges, t)
+		case historical:
+			charges = append(charges, t)
+			needCycleAnchor = true
+		case hasPeriodEnd:
+			if !t.OccurredAt.Before(cutoff) {
+				charges = append(charges, t)
+			}
+		case !t.Success:
+			// For unverified subscriptions with no known period end yet (Phase 1
+			// deferred bootstrap), record declined attempts so Phase 2a hot-window
+			// settlement can detect unpaid renewals without turning unplaced
+			// initial charges into synthetic rebill attempts.
+			charges = append(charges, t)
+		}
+	}
+	return charges, needCycleAnchor
+}
+
+func resolveAttemptRenewal(t RemoteTransaction, hasPeriodEnd bool, due, cycleAnchor time.Time, termHours, termMonths int) (renewal time.Time, invoiceID, paymentID *uuid.UUID, placed, historical bool) {
+	placed = isPlacedRenewal(t)
+	historical = !placed && (isHistoricalRenewal(t) || t.HistoricalRenewalDecline)
+	switch {
+	case placed:
+		return t.ObservedBill.PeriodStart.UTC(), t.PlacedInvoice, nil, true, false
+	case historical:
+		if !cycleAnchor.IsZero() && (termHours > 0 || termMonths > 0) {
+			renewal = cycleDueForAttempt(cycleAnchor, t.OccurredAt.UTC(), termHours, termMonths)
+		} else {
+			renewal = t.OccurredAt.UTC()
+		}
+		return renewal, t.HistoricalRenewalInvoice, t.HistoricalRenewalPayment, false, true
+	case !hasPeriodEnd:
+		if !cycleAnchor.IsZero() && (termHours > 0 || termMonths > 0) {
+			renewal = cycleDueForAttempt(cycleAnchor, t.OccurredAt.UTC(), termHours, termMonths)
+		} else {
+			renewal = t.OccurredAt.UTC()
+		}
+		return renewal, nil, nil, false, false
+	default:
+		return due, nil, nil, false, false
+	}
 }
 
 func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction) error {
@@ -56,33 +123,19 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 			hours = *p.BillingIntervalHours
 		}
 	}
-	var charges []RemoteTransaction
-	for _, t := range txns {
-		if t.TransactionID == "" || t.OccurredAt.IsZero() || !chargeAttempt(t.Type) {
-			continue
-		}
-		if hasPeriodEnd {
-			if !t.OccurredAt.Before(cutoff) {
-				charges = append(charges, t)
-			}
-		} else if !t.Success {
-			// For unverified subscriptions with no known period end yet (Phase 1
-			// deferred bootstrap), only record declined attempts so Phase 2a
-			// hot-window settlement can detect unpaid renewals without turning
-			// initial or historical approved charges into synthetic rebill attempts.
-			charges = append(charges, t)
-		}
-	}
+	charges, needCycleAnchor := selectScheduleAttempts(txns, hasPeriodEnd, cutoff)
 	if len(charges) == 0 {
 		return nil
 	}
-	var termAnchor time.Time
+	var cycleAnchor time.Time
 	termHours, termMonths := hours, months
-	if !hasPeriodEnd {
+	if needCycleAnchor {
 		if sub.ProviderTerms != nil && (sub.ProviderTerms.Hours > 0 || sub.ProviderTerms.Months > 0) {
 			termHours, termMonths = sub.ProviderTerms.Hours, sub.ProviderTerms.Months
 		}
-		if termHours > 0 || termMonths > 0 {
+		if hasPeriodEnd {
+			cycleAnchor = due
+		} else if termHours > 0 || termMonths > 0 {
 			termsRows, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{
 				MerchantID:      sub.MerchantID,
 				SubscriptionIds: []uuid.UUID{sub.ID},
@@ -91,9 +144,13 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 				return err
 			}
 			if len(termsRows) > 0 && !termsRows[0].FromDueAt.IsZero() {
-				termAnchor = termsRows[0].FromDueAt.UTC()
+				cycleAnchor = termsRows[0].FromDueAt.UTC()
 			}
 		}
+	}
+	charged, err := subscriptions.PaymentMethodOf(ctx, q, sub)
+	if err != nil {
+		return err
 	}
 	sort.SliceStable(charges, func(i, j int) bool { return charges[i].OccurredAt.Before(charges[j].OccurredAt) })
 	via := payments.ObservedFrom(ctx, "pull")
@@ -116,26 +173,13 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 			continue // nothing denominates its renewal
 		}
 		answer := t.Evidence("")
-		charged, err := subscriptions.PaymentMethodOf(ctx, q, sub)
-		if err != nil {
-			return err
-		}
-		renewal, placed := due, t.PlacedInvoice != nil && t.ObservedBill != nil
-		if placed {
-			renewal = t.ObservedBill.PeriodStart.UTC()
-		} else if !hasPeriodEnd {
-			if !termAnchor.IsZero() {
-				renewal = cycleDueForAttempt(termAnchor, t.OccurredAt.UTC(), termHours, termMonths)
-			} else {
-				renewal = t.OccurredAt.UTC()
-			}
-		}
+		renewal, invoiceID, paymentID, placed, historical := resolveAttemptRenewal(t, hasPeriodEnd, due, cycleAnchor, termHours, termMonths)
 		a := payments.Attempt{
 			MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(sub.Rail),
 			Kind: payments.AttemptKindRebill, Owner: owner, ProviderSchedule: true, ObservedVia: via,
 			Approved: t.Success, Answer: answer,
 			TransactionID: t.TransactionID, Amount: amount, Currency: currency, At: t.OccurredAt,
-			Renewal: &payments.RenewalAttempt{SubscriptionID: sub.ID, DueAt: renewal}, InvoiceID: t.PlacedInvoice, PaymentMethodID: charged,
+			Renewal: &payments.RenewalAttempt{SubscriptionID: sub.ID, DueAt: renewal}, InvoiceID: invoiceID, PaymentID: paymentID, PaymentMethodID: charged,
 		}
 		if owner == payments.OwnerNMISchedule {
 			a.TokenType = charge.TokenTypePSPToken
@@ -144,10 +188,12 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 			return err
 		}
 		switch {
-		case !t.Success || !hasPeriodEnd:
+		case !t.Success || !hasPeriodEnd || historical:
 		case placed:
-			anchor, steps = t.ObservedBill.PeriodEnd.UTC(), 0
-			due = anchor
+			if !t.OccurredAt.Before(cutoff) {
+				anchor, steps = t.ObservedBill.PeriodEnd.UTC(), 0
+				due = anchor
+			}
 		case hours <= 0 && months <= 0:
 			return nil // the next renewal's due date is unknown
 		default:
@@ -158,6 +204,8 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 	return nil
 }
 
+const maxCycleSteps = 800
+
 // cycleDueForAttempt maps an attempt timestamp onto the billing cycle due date
 // anchored at anchor with step (hours, months) so multiple retries within the
 // same renewal cycle share one renewal_due_at instead of fragmenting.
@@ -166,11 +214,11 @@ func cycleDueForAttempt(anchor, at time.Time, hours, months int) time.Time {
 	slack := AlignmentSlack(&prev, &anchor)
 	step := 0
 	cand := anchor
-	for step > -240 && cand.After(at.Add(slack)) {
+	for step > -maxCycleSteps && cand.After(at.Add(slack)) {
 		step--
 		cand = addCycle(anchor, step, hours, months)
 	}
-	for step < 240 {
+	for step < maxCycleSteps {
 		next := addCycle(anchor, step+1, hours, months)
 		if next.Add(-slack).After(at) {
 			break
