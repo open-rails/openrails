@@ -11,22 +11,20 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
-// Every convergence cancel ends access, so every one passes this brake inside
-// ApplyDecision, whatever the rail or caller. A pull-plane pass (the
-// Verifier's) decides its rows first and declares its planned cancels
-// once: the destructive switch and enforce arming, then the cancel budget
-// against the PSP's live book, all or nothing; a cancel it did not plan (a
-// re-decision after a concurrent write) is held. Any other caller is a pass of
-// one, held by the destructive switch; one cancel is always within budget. The
-// switch is read again for every cancel, so turning it off stops a running
-// pass. A held cancel parks
-// a live row `unverified`, access kept, for the next read once the gate
-// allows it.
+// Every convergence cancel ends access, so every one passes the bulk-anomaly
+// brake inside ApplyDecision, whatever the rail or caller. A pull-plane pass
+// (the Verifier's) decides its rows first and declares its planned cancels
+// once against the cancel budget of the PSP's live book, all or nothing; a
+// cancel it did not plan (a re-decision after a concurrent write) is held.
+// Verified local endings do not wait on writes=readonly or
+// destructive_armed=false; external provider stops are enqueued separately in
+// billing.actions and gated there. A held cancel (cancellation_cap or stale
+// record) parks a live row `unverified`, access kept, for the next read once
+// the guard clears.
 
 type cancelPassKey struct{}
 
@@ -54,9 +52,6 @@ func CancelsHeld(ctx context.Context) bool {
 }
 
 func evaluateCancelPass(ctx context.Context, database *db.DB, mid billing.MerchantID, provider Provider, pspID uuid.UUID, planned int) cancelPass {
-	if v := destructive.New(database).Check(ctx, mid.UUID()); !v.Allowed || !v.EnforceArmed {
-		return cancelPass{held: true, reason: v.Reason}
-	}
 	q := database.Gen(ctx)
 	live, err := q.CountLiveLinkedSubscriptionsForPSP(ctx, gen.CountLiveLinkedSubscriptionsForPSPParams{MerchantID: mid.UUID(), PspID: pspID})
 	if err != nil {
@@ -90,11 +85,6 @@ func cancelHeld(ctx context.Context, database *db.DB, sub *models.Subscription, 
 		return hold.Reason != "", nil
 	}
 	pass, _ := ctx.Value(cancelPassKey{}).(cancelPass)
-	if !pass.held {
-		if v := destructive.New(database).Check(ctx, sub.MerchantID); !v.Allowed {
-			pass = cancelPass{held: true, reason: v.Reason}
-		}
-	}
 	if !pass.held {
 		// A cancel its PSP's record does not reach is read first.
 		hold, err := subscriptions.StaleRecord(ctx, database.Gen(ctx), sub, now)

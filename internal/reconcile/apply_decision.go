@@ -12,12 +12,10 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -167,32 +165,15 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 			return false, err
 		}
 		if held {
-			// Under ReadOnly, leave local subscription status untouched while
-			// the reconcile_apply action waits in billing.actions.
-			if (controls.View{DB: database}).Posture(ctx, sub.MerchantID).ReadOnly() {
-				if stageErr := StageDecisionApply(ctx, database, sub, d, now); stageErr != nil {
-					return false, stageErr
-				}
-				return false, nil
-			}
-			// Outside ReadOnly (e.g. disarmed/capped), park the row unverified
-			// BEFORE staging reconcile_apply so the staged action captures the
-			// post-park status and row_version instead of self-invalidating.
-			parked := false
-			stageSub := sub
+			// Held by bulk cancellation_cap or stale PSP record: park live rows
+			// unverified so access stays intact until the next read clears the guard.
 			if sub.Status == models.StatusActive || sub.Status == models.StatusPastDue {
 				if err := lc.ApplyLocalUnknown(ctx, database, sub); err != nil {
 					return false, err
 				}
-				parked = true
-				if refreshed, gerr := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, sub.ID); gerr == nil {
-					stageSub = refreshed
-				}
+				return true, nil
 			}
-			if stageErr := StageDecisionApply(ctx, database, stageSub, d, now); stageErr != nil {
-				return parked, stageErr
-			}
-			return parked, nil
+			return false, nil
 		}
 		return transition(ctx, database, lc, sub, d, now)
 	}
@@ -291,12 +272,6 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		// The same certainty leg OpenRails' own rebills use.
 		certainty = collection.CertaintyNonRetryableDecline
 	}
-	// Any decline may end the membership: a non-recoverable one, or one that
-	// spends the schedule. Either waits for the destructive switch.
-	blocked := ""
-	if gate := destructive.New(database).Check(ctx, sub.MerchantID); !gate.Allowed {
-		blocked = gate.Reason
-	}
 	applied := false
 	err := lc.FailMembership(ctx, &subscriptions.FailMembershipParams{
 		Rail:              sub.Rail,
@@ -308,7 +283,6 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		Decline:           action,
 		AttemptRecorded:   true,
 		TerminalCertainty: certainty,
-		TerminalBlocked:   blocked,
 		GraceEndsAt:       d.GraceEndsAt,
 		Expect: func(cur *models.Subscription, c collection.Case) bool {
 			applied = (cur.Status == models.StatusActive || cur.Status == models.StatusUnverified) && !d.stale(cur) &&

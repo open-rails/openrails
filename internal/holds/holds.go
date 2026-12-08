@@ -322,5 +322,5 @@ func controlAction(control string) string {
 	case incidents.ControlLimited:
 		return "Operations OpenRails initiates wait for the merchant's limited writes: set them full (`openrails merchant writes full`), or release them (release_held), once it is safe; they then run at once."
 	}
-	return "Destructive provider operations and endings wait while the merchant's destructive actions are disarmed: review them, then arm (`openrails merchant destructive arm`); they then run at once."
+	return "Destructive provider operations wait while the merchant's destructive actions are disarmed: review them, then arm (`openrails merchant destructive arm`); they then run at once."
 }

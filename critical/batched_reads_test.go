@@ -1079,10 +1079,13 @@ func TestUnacceptedImportedNMISchedules(t *testing.T) {
 		pausedDeclinedSub := onlySubscription(t, c.a.alpha, pausedDeclined.customer)
 		otherSub := onlySubscription(t, c.a.alpha, other.customer)
 
-		// Under readonly posture, the deleted schedule's cancel is staged, its
-		// two historical sales are recorded, and zero pull.bill.unresolved open.
-		require.Equal(t, billing.SubscriptionUnverified, endedSub.Status)
-		require.Equal(t, 1, c.count(t, "actions", "subscription_id = $2 AND intent_type = 'reconcile_apply' AND status = 'pending'", endedSub.ID.UUID()))
+		// Under readonly posture and destructive_armed=false, the verified
+		// deleted schedule ends locally immediately (zero pending
+		// reconcile_apply or external provider_cancel actions), its two
+		// historical sales are recorded, and zero pull.bill.unresolved open.
+		require.Equal(t, billing.SubscriptionCanceled, endedSub.Status)
+		require.Zero(t, c.count(t, "actions", "subscription_id = $2 AND intent_type = 'reconcile_apply' AND status = 'pending'", endedSub.ID.UUID()))
+		require.Zero(t, c.count(t, "actions", "subscription_id = $2 AND intent_type = 'provider_cancel'", endedSub.ID.UUID()))
 		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", endedSub.ID.UUID()))
 
 		// Both paused schedules stay unverified, record their pre-pause sales

@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
@@ -638,9 +637,6 @@ func (h *SubscriptionCollectionHandler) completion(ctx context.Context, in gen.B
 		return intents.NewStore(d).CompleteSubscriptionCollection(ctx, in, outcome, h.now())
 	})
 	if err != nil {
-		if errors.Is(err, subscriptions.ErrCancellationWriteDisabled) {
-			return intents.Parked(err.Error())
-		}
 		return intents.Ambiguous("engine local completion resumes from retained custody: " + err.Error())
 	}
 	return outcome
@@ -803,11 +799,7 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 			if action == decline.NonRecoverable {
 				certainty = collection.CertaintyNonRetryableDecline
 			}
-			blocked := ""
-			if gate := destructive.New(d).Check(ctx, in.MerchantID); !gate.Allowed {
-				blocked = gate.Reason
-			}
-			return h.lifecycle(d).FailMembership(ctx, &subscriptions.FailMembershipParams{Prepared: &p.Renewal, DeclinedMethodRef: p.Instrument.RailMethodRef, Rail: models.Rail(in.Rail), SubscriptionID: &p.Renewal.SubscriptionID, FailureID: in.ID, FailureCode: &code, FailureReason: &reason, Classified: &verdict, Decline: action, AttemptRecorded: true, TerminalCertainty: certainty, TerminalBlocked: blocked, RetryAfter: verdict.RetryAfter, DeclinedAt: declined, CustomerAttempt: p.Initiator == charge.InitiatorCustomer})
+			return h.lifecycle(d).FailMembership(ctx, &subscriptions.FailMembershipParams{Prepared: &p.Renewal, DeclinedMethodRef: p.Instrument.RailMethodRef, Rail: models.Rail(in.Rail), SubscriptionID: &p.Renewal.SubscriptionID, FailureID: in.ID, FailureCode: &code, FailureReason: &reason, Classified: &verdict, Decline: action, AttemptRecorded: true, TerminalCertainty: certainty, RetryAfter: verdict.RetryAfter, DeclinedAt: declined, CustomerAttempt: p.Initiator == charge.InitiatorCustomer})
 		}
 		return nil
 	})

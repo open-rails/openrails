@@ -3,14 +3,12 @@ package subscriptions
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -18,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -288,17 +285,10 @@ func (s *SubscriptionLifecycleService) ApplyScheduledTier(ctx context.Context, d
 	return previous, product, nil // The caller grants the newly paid period of the new product.
 }
 
-var ErrCancellationWriteDisabled = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "provider writes are disabled for this merchant")
-
-// CheckEnding refuses ending sub at at under the merchant's readonly write
-// posture, or on a record of its PSP that stops short of at (ErrRecordStale).
-// Unrelated findings never hold an end.
+// CheckEnding refuses ending sub at at on a record of its PSP that stops short
+// of at (ErrRecordStale). Local endings do not wait on writes=readonly; any
+// external provider stop is queued separately in billing.actions and gated there.
 func (s *SubscriptionLifecycleService) CheckEnding(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) error {
-	if sub.Rail == models.RailNMI || sub.Rail == models.RailStripe {
-		if p := (controls.View{DB: d}).Posture(ctx, sub.MerchantID); p.ReadOnly() {
-			return fmt.Errorf("%w: %s holds local cancellation", ErrCancellationWriteDisabled, p.Reason)
-		}
-	}
 	return checkRecordKnown(ctx, d, sub, at)
 }
 

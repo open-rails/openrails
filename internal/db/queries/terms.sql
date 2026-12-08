@@ -58,12 +58,18 @@ ORDER BY id;
 
 -- name: HasNoLiveProviderSchedule :one
 -- Reports whether a subscription without accepted terms has already been
--- confirmed by its provider to hold no live recurring billing schedule: either
--- a held provider-confirmed end (pending reconcile_apply cancel with
--- RemoteGone=true) or an open unproven subscription.terms finding stating the
--- schedule is paused.
+-- confirmed by its provider to hold no live recurring billing schedule: a
+-- canceled subscription, a pending reconcile_apply cancel with RemoteGone=true,
+-- or an open unproven subscription.terms finding stating the schedule is paused.
 SELECT (
     EXISTS (
+        SELECT 1
+        FROM billing.subscriptions s
+        WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+          AND s.id = sqlc.arg(subscription_id)::uuid
+          AND s.status = 'canceled'
+    )
+    OR EXISTS (
         SELECT 1
         FROM billing.actions a
         WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid

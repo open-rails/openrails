@@ -1,7 +1,8 @@
-// Package destructive is the brake on destructive convergence (mass local
-// cancellation, entitlement revocation, the provider deletes they queue): each
-// merchant's destructive_armed control, read before each destructive act,
-// default disarmed.
+// Package destructive is the brake on irreversible external provider writes
+// (provider schedule deletes/cancels, payment-method deletes) and Phase 3
+// residual soft-deletes: each merchant's destructive_armed control, default
+// disarmed. Local subscription endings and entitlement revocations driven by
+// verified provider reads or dunning completion execute independently.
 package destructive
 
 import (
@@ -21,11 +22,11 @@ import (
 
 // Verdict is one gate evaluation.
 type Verdict struct {
-	// Allowed: destructive actions (local cancel + revoke, destructive provider
-	// intents) may execute for this merchant.
+	// Allowed: destructive external provider intents (schedule deletes,
+	// provider cancels, vault deletes) may execute for this merchant.
 	Allowed bool
-	// EnforceArmed: this merchant's provider pull may run in enforce mode.
-	// False means advisory (findings only, no mutations).
+	// EnforceArmed: destructive maintenance passes (such as Phase 3 residual
+	// soft-delete) are armed for this merchant.
 	EnforceArmed bool
 	// Reason explains a false Allowed / EnforceArmed, for the operator log.
 	Reason string
@@ -64,8 +65,8 @@ const NotArmedPrefix = holds.DisarmedPrefix
 func verdict(merchantID uuid.UUID, armed bool, firstPull *time.Time) Verdict {
 	if !armed {
 		return Verdict{
-			Reason: fmt.Sprintf(NotArmedPrefix+"%s: its pulls run ADVISORY (findings are persisted, nothing is mutated) and no cancellation, revocation or provider delete executes. "+
-				"Review its findings, then `openrails merchant destructive arm --merchant <name> --by <you> --reason <why>`", merchantID),
+			Reason: fmt.Sprintf(NotArmedPrefix+"%s: destructive external provider operations (schedule deletes, provider cancels, vault deletes) wait until armed. "+
+				"Review pending actions, then `openrails merchant destructive arm --merchant <name> --by <you> --reason <why>`", merchantID),
 			FirstPullCompletedAt: firstPull,
 		}
 	}
