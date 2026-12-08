@@ -491,6 +491,138 @@ func TestPSPHistoryRead(t *testing.T) {
 		require.Positive(t, windows, "the history is read by date window")
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
 	})
+
+	t.Run("OR-J60-S49/historical-unlinked-vault-transactions-stay-low-and-quiet-while-live-roster-orphans-stay-high", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-60 * claimDay)
+		m := c.schedule(t, start, c.now.Add(claimDay))
+		vault := c.p.core.Vault(m.vault)
+		c.p.core.AddScheduleSale(m.schedule, start)
+		c.p.core.DeleteSchedule(m.schedule)
+
+		// Unlinked vault A: only a declined historical sale (no money moved).
+		declinedVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "2222"})
+		declinedSale := c.p.core.AddSale(nmimock.Sale{Vault: declinedVault, Amount: "23.00", Currency: "USD", OrderID: "other-brand-declined", At: start.Add(-15 * claimDay), Declined: "202"})
+
+		// Unlinked vault B: a settled historical sale plus a declined attempt,
+		// with no live recurring schedule.
+		settledVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "3333"})
+		settledSale := c.p.core.AddSale(nmimock.Sale{Vault: settledVault, Amount: "23.00", Currency: "USD", OrderID: "other-brand-settled", At: start.Add(-12 * claimDay)})
+		settledDecline := c.p.core.AddSale(nmimock.Sale{Vault: settledVault, Amount: "23.00", Currency: "USD", OrderID: "other-brand-retry", At: start.Add(-11 * claimDay), Declined: "202"})
+
+		// Unlinked vault C: an active recurring schedule on the live NMI roster
+		// plus a settled historical sale.
+		liveVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4444"})
+		liveSchedule := c.p.core.AddSchedule(nmimock.Schedule{Vault: liveVault, Plan: "weekly", Amount: "10.00", Days: 7,
+			Created: c.now.Add(-9 * claimDay), NextBilling: c.now.Add(5 * claimDay), Order: "live-orphan"})
+		c.p.core.AddScheduleSale(liveSchedule, c.now.Add(-9*claimDay))
+
+		require.NoError(t, c.p.persist(t.Context()))
+		res, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + m.vault, Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
+				RailSubscriptionID: m.schedule, End: &billing.DeclaredEnd{}}},
+		})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
+		fleet := quietFleet(t, c.a.world)
+		psp := pspIDOf(t, c.a.alpha, "nmi").UUID()
+		settledSubj := "customer.unlinked:" + psp.String() + ":" + settledVault
+		declinedSubj := "customer.unlinked:" + psp.String() + ":" + declinedVault
+		liveSubj := "customer.unlinked:" + psp.String() + ":" + liveVault
+
+		eventually(t, func() bool {
+			return c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.OrphanUnplaced, "transaction:"+settledSale.TransactionID) == 1 &&
+				c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.OrphanUnplaced, "subscription:"+liveSchedule) == 1
+		}, 2*time.Minute, 100*time.Millisecond, "history and roster walk both settle their unlinked-vault facts")
+
+		// Declined-only unlinked vault creates no orphan incident or item;
+		// vault B keeps only its settled sale and drops its decline.
+		require.Zero(t, c.count(t, "incidents", "type = $2 AND subject = $3", incidents.OrphanUnplaced, declinedSubj), "declined-only unlinked vault opens no incident")
+		require.Zero(t, c.count(t, "incident_items", "type = $2 AND key = $3", incidents.OrphanUnplaced, "transaction:"+declinedSale.TransactionID))
+		require.Zero(t, c.count(t, "incident_items", "type = $2 AND key = $3", incidents.OrphanUnplaced, "transaction:"+settledDecline.TransactionID), "declined attempt on unlinked vault is not kept")
+
+		// Historical transaction-only vault B is low severity and needs no person;
+		// live roster schedule vault C is high severity and needs a person.
+		var settledSev, liveSev string
+		var settledNeeds, liveNeeds bool
+		incTable := booksTable(c.a.world, "incidents")
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT severity, needs_person FROM "+incTable+" WHERE merchant_id=$1 AND type=$2 AND subject=$3 AND state='open'",
+			c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, settledSubj).Scan(&settledSev, &settledNeeds))
+		require.Equal(t, "low", settledSev)
+		require.False(t, settledNeeds)
+
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT severity, needs_person FROM "+incTable+" WHERE merchant_id=$1 AND type=$2 AND subject=$3 AND state='open'",
+			c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, liveSubj).Scan(&liveSev, &liveNeeds))
+		require.Equal(t, "high", liveSev)
+		require.True(t, liveNeeds)
+
+		// Actionable list (needs_person=true) includes the live roster orphan
+		// and excludes the historical transaction-only vault; full list orders
+		// high before low.
+		needing, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), c.a.alpha, "ListIncidents", billing.IncidentListParams{
+			Type: incidents.OrphanUnplaced, NeedsPerson: true, PageRequest: billing.PageRequest{Limit: 50},
+		})
+		require.NoError(t, err)
+		require.Len(t, needing.Items, 1)
+		require.Equal(t, liveSubj, needing.Items[0].Subject)
+		require.Equal(t, "high", needing.Items[0].Severity)
+
+		all, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), c.a.alpha, "ListIncidents", billing.IncidentListParams{
+			Type: incidents.OrphanUnplaced, PageRequest: billing.PageRequest{Limit: 50},
+		})
+		require.NoError(t, err)
+		require.Len(t, all.Items, 2)
+		require.Equal(t, liveSubj, all.Items[0].Subject, "live roster orphan ranks ahead of historical transaction backfill")
+		require.Equal(t, settledSubj, all.Items[1].Subject)
+
+		// Simulate pre-upgrade rows: vault B stuck at high/needs_person with an
+		// extra legacy failed transaction item, plus a failed-only legacy vault.
+		legacyFailedVault := "legacy-failed-vault-999"
+		legacyFailedSubj := "customer.unlinked:" + psp.String() + ":" + legacyFailedVault
+		legacyFailedBody := `{"orphan":"transaction","rail":"nmi","ref":"tx_legacy_fail","cause":"` + legacyFailedSubj + `","vault":"` + legacyFailedVault + `","transaction":{"TransactionID":"tx_legacy_fail","Condition":"failed","Actions":[{"ActionType":"sale","Success":"0","Amount":"23.00","Date":"20261001120000"}]}}`
+		var settledID uuid.UUID
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"UPDATE "+incTable+" SET severity='high', needs_person=true WHERE merchant_id=$1 AND type=$2 AND subject=$3 RETURNING id",
+			c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, settledSubj).Scan(&settledID))
+		itemTable := booksTable(c.a.world, "incident_items")
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+itemTable+" (incident_id, merchant_id, type, key, body, last_seen_at) VALUES ($1, $2, $3, $4, $5::jsonb, now())",
+			settledID, c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, "transaction:tx_legacy_fail_on_b", legacyFailedBody)
+		require.NoError(t, err)
+
+		var legacyID uuid.UUID
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"INSERT INTO "+incTable+" (merchant_id, type, rail, psp_id, subject, severity, state, needs_person) VALUES ($1, $2, 'nmi', $3, $4, 'high', 'open', true) RETURNING id",
+			c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, psp, legacyFailedSubj).Scan(&legacyID))
+		_, err = c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+itemTable+" (incident_id, merchant_id, type, key, body, last_seen_at) VALUES ($1, $2, $3, $4, $5::jsonb, now())",
+			legacyID, c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, "transaction:tx_legacy_fail", legacyFailedBody)
+		require.NoError(t, err)
+
+		// hold_recheck prunes legacy failed unlinked-vault transactions and
+		// downgrades transaction-only unlinked-vault incidents without touching
+		// the live roster schedule orphan.
+		runRegistered(t, fleet, "openrails.hold_recheck", 1)
+
+		require.Equal(t, 1, c.count(t, "incidents", "id = $2 AND state = 'resolved'", legacyID), "failed-only legacy vault resolves once its failed item prunes")
+		require.Equal(t, 1, c.count(t, "incident_items", "incident_id = $2 AND key = 'transaction:tx_legacy_fail_on_b' AND cleared_at IS NOT NULL", settledID), "legacy failed item on vault B clears")
+		require.Equal(t, 1, c.count(t, "incident_items", "incident_id = $2 AND key = $3 AND cleared_at IS NULL", settledID, "transaction:"+settledSale.TransactionID), "settled sale on vault B stays kept")
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT severity, needs_person FROM "+incTable+" WHERE id = $1", settledID).Scan(&settledSev, &settledNeeds))
+		require.Equal(t, "low", settledSev, "vault B downgrades back to low")
+		require.False(t, settledNeeds, "vault B no longer asks a person")
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT severity, needs_person FROM "+incTable+" WHERE merchant_id=$1 AND type=$2 AND subject=$3 AND state='open'",
+			c.a.alpha.MerchantID().UUID(), incidents.OrphanUnplaced, liveSubj).Scan(&liveSev, &liveNeeds))
+		require.Equal(t, "high", liveSev, "live roster schedule stays high")
+		require.True(t, liveNeeds, "live roster schedule still needs a person")
+	})
 }
 
 // A schedule NMI's history names on a known customer's vault that the import

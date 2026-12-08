@@ -337,6 +337,11 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 				return err
 			}
 		case c.raw.Vault() != "":
+			if !hasMoneyMovement(c.txns) {
+				// Declined/failed attempts and authorizations on an unlinked
+				// vault moved no money and have no subscription to record on.
+				continue
+			}
 			// No customer holds its vault: it is placed once one does.
 			if err := keepCharge(ctx, d, merchantID, blocks.CustomerUnlinked(psp, c.raw.Vault()), c.raw); err != nil {
 				return err
@@ -560,15 +565,45 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmiint.NMIClient, me
 	return sub, why, "", err
 }
 
+// hasMoneyMovement reports whether any normalized action of a transaction
+// moved or reversed money (a succeeded sale, settlement, refund, void, or
+// chargeback). Pure declines and authorizations moved no money.
+func hasMoneyMovement(txns []reconcile.RemoteTransaction) bool {
+	for _, t := range txns {
+		if !t.Success {
+			continue
+		}
+		switch t.Type {
+		case reconcile.TransactionTypeSale, reconcile.TransactionTypeSettlement,
+			reconcile.TransactionTypeRefund, reconcile.TransactionTypeVoid, reconcile.TransactionTypeChargeback:
+			return true
+		}
+	}
+	return false
+}
+
 // keepCharge keeps an NMI charge the history cannot place as an orphan of
 // cause, whose release places it again (PlaceTransactions). A cause fixed
 // meanwhile leaves it to the next read.
 func keepCharge(ctx context.Context, d *db.DB, merchantID uuid.UUID, cause blocks.Cause, raw nmiint.QueryTransaction) error {
 	// Kept as its ids, amounts and actions: no cardholder's email.
 	raw.Email = ""
+	o := blocks.Orphan{
+		Cause: cause,
+		Kind:  blocks.OrphanTransaction,
+		Ref:   strings.TrimSpace(raw.TransactionID),
+		Rail:  string(models.RailNMI),
+		Facts: map[string]any{"transaction": raw, "vault": raw.Vault()},
+	}
+	if cause.Kind() == blocks.KindCustomerUnlinked {
+		// Historical transactions on an unlinked vault stay parked at low
+		// severity without paging operators; a live recurring schedule on the
+		// same vault escalates the incident to high/needs_person automatically.
+		o.Passive = true
+		o.Severity = string(incidents.Low)
+	}
 	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return blocks.Keep(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, blocks.Orphan{Cause: cause, Kind: blocks.OrphanTransaction,
-			Ref: strings.TrimSpace(raw.TransactionID), Rail: string(models.RailNMI), Facts: map[string]any{"transaction": raw, "vault": raw.Vault()}})
+		return blocks.Keep(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, o)
 	})
 	if errors.Is(err, blocks.ErrCauseFixed) {
 		d.Log.InfoContext(ctx, "psp history: a charge's cause was fixed as it was read; the next read places it", "transaction_id", raw.TransactionID, "cause", cause)
