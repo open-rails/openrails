@@ -56,7 +56,7 @@ export function CustomerCreditSupportSection({
   units: UnitScales
 }) {
   const { activeMerchant } = useAuth()
-  const merchant = activeMerchant?.slug ?? ""
+  const merchant = activeMerchant?.id || activeMerchant?.slug || ""
   return (
     <CreditSupport
       key={`${merchant}:${customerId}`}

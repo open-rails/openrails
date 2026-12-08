@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 )
 
@@ -37,10 +38,12 @@ type Exchange struct {
 
 // Merchant is the merchant a console mount serves.
 type Merchant struct {
-	ID          string `json:"id"`
-	Slug        string `json:"slug"`
-	DisplayName string `json:"display_name,omitempty"`
-	Role        string `json:"role,omitempty"`
+	ID               string                      `json:"id"`
+	Slug             string                      `json:"slug"`
+	Environment      billing.MerchantEnvironment `json:"environment,omitempty"`
+	PairedMerchantID *string                     `json:"paired_merchant_id,omitempty"`
+	DisplayName      string                      `json:"display_name,omitempty"`
+	Role             string                      `json:"role,omitempty"`
 }
 
 // Path is where the standalone server serves the console, apart from /v1.

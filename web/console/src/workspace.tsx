@@ -22,6 +22,7 @@ import {
   BillingAdminPages,
   BillingAdminProvider,
   BillingNotifications,
+  selectDefaultMerchant,
   useBillingAdminAccess,
   useBillingNav,
   type AdminAccess,
@@ -46,7 +47,7 @@ import {
   defaultDeploymentPath,
   deploymentOperatorsGate,
   isDeploymentLandingPending,
-  isDeploymentPath,
+  merchantSwitchRedirect,
   resolveActiveScope,
   type ConsoleScope,
 } from "./lib/scope"
@@ -122,8 +123,7 @@ export function MerchantWorkspace({
   )
 
   const merchants = directory.data?.merchants
-  const merchant =
-    merchants?.find((item) => item.id === selected) ?? merchants?.[0]
+  const merchant = selectDefaultMerchant(merchants, selected)
   const root = directory.data?.root ?? false
   const deploymentConfig = directory.data?.deploymentConfig ?? "none"
   const hasDeploymentScope = canUseDeploymentScope(root, deploymentConfig)
@@ -273,8 +273,9 @@ function Workspace({
   const onMerchantChange = useCallback(
     (item: BillingAdminMerchant) => {
       selectMerchant(item.id)
-      if (isDeploymentPath(location.pathname)) {
-        void navigate("/")
+      const redirect = merchantSwitchRedirect(location.pathname)
+      if (redirect) {
+        void navigate(redirect)
       }
     },
     [location.pathname, navigate, selectMerchant]

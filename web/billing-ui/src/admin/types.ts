@@ -25,11 +25,15 @@ export interface BillingAdminNavigation {
   navigate(to: string, options?: { replace?: boolean }): void
 }
 
+export type MerchantEnvironment = "live" | "test"
+
 export interface BillingAdminMerchant {
   id: string
   slug: string
   display_name?: string
   role?: string
+  environment?: MerchantEnvironment
+  paired_merchant_id?: string | null
 }
 
 export interface BillingAdminSettingsTab {

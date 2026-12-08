@@ -1,6 +1,7 @@
 import { HugeiconsIcon } from "@hugeicons/react"
 import { useAdminContext } from "#orba/context"
 import { useAccess } from "#orba/lib/capabilities"
+import { isTestMerchant } from "#orba/lib/environment"
 import { cn } from "#orba/lib/utils"
 import { useBillingNav } from "#orba/navigation"
 import { Link, useLocation } from "#orba/router"
@@ -111,8 +112,31 @@ export function StandaloneNavBar() {
       ? activeEntry.items
       : undefined
 
+  const testMode = isTestMerchant(activeMerchant)
+
   return (
     <div data-billing-standalone-nav="" className="mb-6">
+      {testMode && (
+        <div
+          role="status"
+          data-test-mode-banner=""
+          className="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-950 dark:border-amber-400/30 dark:bg-amber-500/20 dark:text-amber-100"
+        >
+          <span
+            data-test-mode-badge=""
+            className="inline-flex items-center rounded-full bg-amber-500 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-amber-950 uppercase"
+          >
+            <AdminMessage id={"Test mode"} />
+          </span>
+          <span>
+            <AdminMessage
+              id={
+                "Viewing test data. No real money moves in this environment."
+              }
+            />
+          </span>
+        </div>
+      )}
       <div className="flex items-center justify-between gap-2 border-b border-border">
         <nav
           aria-label={text("Billing navigation")}

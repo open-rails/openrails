@@ -7,5 +7,6 @@ export function useAuth() {
 }
 
 export function useSelectedMerchant() {
-  return useAdminContext().activeMerchant.slug
+  const { activeMerchant } = useAdminContext()
+  return activeMerchant.id || activeMerchant.slug
 }

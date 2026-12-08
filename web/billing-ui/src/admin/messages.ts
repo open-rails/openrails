@@ -5,6 +5,12 @@ export const billingAdminMessages = {
   Accounts: "Accounts",
   "Server-wide": "Server-wide",
   "No merchants yet": "No merchants yet",
+  Live: "Live",
+  Test: "Test",
+  "Test mode": "Test mode",
+  "Viewing test data. No real money moves in this environment.":
+    "Viewing test data. No real money moves in this environment.",
+  "Switch to live": "Switch to live",
   "One-time only · recurring off (no deployment cranker configured)":
     "One-time only · recurring off (no deployment cranker configured)",
   "Dark theme": "Dark theme",

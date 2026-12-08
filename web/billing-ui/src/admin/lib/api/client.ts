@@ -143,7 +143,7 @@ export function createAdminClient(options: AdminClientOptions) {
   const selectedMerchant = () =>
     options.isCurrent && !options.isCurrent()
       ? undefined
-      : options.merchant?.slug
+      : options.merchant?.id || options.merchant?.slug
   async function respond(
     path: string,
     opts: RequestOptions

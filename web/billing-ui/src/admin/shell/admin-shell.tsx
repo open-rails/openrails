@@ -21,6 +21,13 @@ import {
   type BillingAppearance,
 } from "#orck/react"
 import { AdminContext } from "../context"
+import {
+  findPairedMerchant,
+  groupMerchantsByPair,
+  isTestMerchant,
+  merchantEnvironment,
+} from "../lib/environment"
+import { cn } from "../lib/utils"
 import { preloadAdminPage, toAdminRelativePath } from "../routes"
 import { AdminMessage, PortalContext, useAdminUI } from "../ui-context"
 import { useAdminTheme } from "../theme"
@@ -131,12 +138,22 @@ export function AdminShell(props: AdminShellProps) {
   const [portal, setPortal] = useState<HTMLDivElement | null>(null)
   const { navigation, sections } = props
   const active = activeHref(sections, navigation.pathname)
+  const deploymentActive = !!props.deployment?.active
+  const activeEnvironment =
+    !deploymentActive && props.merchant
+      ? merchantEnvironment(props.merchant)
+      : undefined
+  const testMode = activeEnvironment === "test"
+  const pairedMerchant = !deploymentActive
+    ? findPairedMerchant(props.merchant, props.merchants)
+    : undefined
   return (
     <div
       lang={props.language ?? "en"}
       className={["orba", props.className].filter(Boolean).join(" ")}
       data-orba-theme={theme}
       data-admin-shell=""
+      data-environment={activeEnvironment}
       aria-busy={props.loading || undefined}
       style={{ ...appearanceStyle(props.appearance, "orba"), ...props.style }}
     >
@@ -191,6 +208,12 @@ export function AdminShell(props: AdminShellProps) {
               <SidebarRail />
             </Sidebar>
             <SidebarInset className="min-w-0">
+              {testMode && (
+                <TestModeBanner
+                  pairedLive={pairedMerchant}
+                  onSwitch={props.onMerchantChange}
+                />
+              )}
               <header className="flex h-14 shrink-0 items-center gap-2 border-b px-4">
                 <SidebarTrigger className="-ml-1" />
                 <Separator orientation="vertical" className="mr-2 h-4" />
@@ -200,6 +223,13 @@ export function AdminShell(props: AdminShellProps) {
                   navigation={navigation}
                 />
                 <div className="ml-auto flex items-center gap-2">
+                  {!deploymentActive && props.merchant && (
+                    <EnvironmentControl
+                      merchant={props.merchant}
+                      pairedMerchant={pairedMerchant}
+                      onMerchantChange={props.onMerchantChange}
+                    />
+                  )}
                   {props.actions}
                   {props.account && (
                     <ProfileMenu
@@ -413,6 +443,153 @@ function Trail({
   )
 }
 
+function TestModeBanner({
+  pairedLive,
+  onSwitch,
+}: {
+  pairedLive?: BillingAdminMerchant
+  onSwitch?(merchant: BillingAdminMerchant): void
+}) {
+  return (
+    <div
+      role="status"
+      data-test-mode-banner=""
+      className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-500/15 px-4 py-1.5 text-xs font-medium text-amber-950 dark:border-amber-400/30 dark:bg-amber-500/20 dark:text-amber-100"
+    >
+      <div className="flex items-center gap-2">
+        <span
+          data-test-mode-badge=""
+          className="inline-flex items-center gap-1.5 rounded-full bg-amber-500 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-amber-950 uppercase"
+        >
+          <AdminMessage id={"Test mode"} />
+        </span>
+        <span>
+          <AdminMessage
+            id={
+              "Viewing test data. No real money moves in this environment."
+            }
+          />
+        </span>
+      </div>
+      {pairedLive && onSwitch && (
+        <button
+          type="button"
+          data-switch-to-live=""
+          onClick={() => onSwitch(pairedLive)}
+          className="rounded px-2 py-0.5 text-xs font-semibold text-amber-950 underline underline-offset-4 hover:bg-amber-500/20 dark:text-amber-100"
+        >
+          <AdminMessage id={"Switch to live"} />
+        </button>
+      )}
+    </div>
+  )
+}
+
+export function EnvironmentToggle({
+  merchant,
+  pairedMerchant,
+  onMerchantChange,
+}: {
+  merchant: BillingAdminMerchant
+  pairedMerchant: BillingAdminMerchant
+  onMerchantChange(merchant: BillingAdminMerchant): void
+}) {
+  const { text } = useAdminUI()
+  const testMode = isTestMerchant(merchant)
+  const liveMerchant = testMode ? pairedMerchant : merchant
+  const testMerchant = testMode ? merchant : pairedMerchant
+  return (
+    <div
+      role="group"
+      aria-label={text("Environment")}
+      data-environment-toggle=""
+      className="inline-flex items-center rounded-lg border border-border bg-muted p-0.5 text-xs font-medium"
+    >
+      <button
+        type="button"
+        aria-pressed={!testMode}
+        data-environment-option="live"
+        onClick={() => {
+          if (testMode) onMerchantChange(liveMerchant)
+        }}
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors",
+          !testMode
+            ? "bg-card text-foreground shadow-xs"
+            : "text-muted-foreground hover:text-foreground"
+        )}
+      >
+        <span
+          aria-hidden="true"
+          className={cn(
+            "size-1.5 rounded-full",
+            !testMode ? "bg-settled" : "bg-muted-foreground/40"
+          )}
+        />
+        <AdminMessage id={"Live"} />
+      </button>
+      <button
+        type="button"
+        aria-pressed={testMode}
+        data-environment-option="test"
+        onClick={() => {
+          if (!testMode) onMerchantChange(testMerchant)
+        }}
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors",
+          testMode
+            ? "bg-amber-500 text-amber-950 shadow-xs"
+            : "text-muted-foreground hover:text-foreground"
+        )}
+      >
+        <span
+          aria-hidden="true"
+          className={cn(
+            "size-1.5 rounded-full",
+            testMode ? "bg-amber-950" : "bg-amber-500/70"
+          )}
+        />
+        <AdminMessage id={"Test"} />
+      </button>
+    </div>
+  )
+}
+
+function EnvironmentControl({
+  merchant,
+  pairedMerchant,
+  onMerchantChange,
+}: {
+  merchant: BillingAdminMerchant
+  pairedMerchant?: BillingAdminMerchant
+  onMerchantChange?(merchant: BillingAdminMerchant): void
+}) {
+  if (pairedMerchant && onMerchantChange) {
+    return (
+      <EnvironmentToggle
+        merchant={merchant}
+        pairedMerchant={pairedMerchant}
+        onMerchantChange={onMerchantChange}
+      />
+    )
+  }
+  if (isTestMerchant(merchant)) {
+    return (
+      <span
+        data-test-mode-header-badge=""
+        className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-950 dark:border-amber-400/30 dark:bg-amber-500/20 dark:text-amber-100"
+      >
+        <span
+          aria-hidden="true"
+          className="size-1.5 rounded-full bg-amber-500"
+        />
+        <AdminMessage id={"Test mode"} />
+      </span>
+    )
+  }
+  return null
+}
+
 // MerchantSwitcher is the shell's top-left scope picker: either Deployment
 // (when offered to root operators) or a merchant, the others to switch to,
 // and New merchant.
@@ -426,6 +603,7 @@ function MerchantSwitcher({
 }: AdminShellProps) {
   const { text } = useAdminUI()
   const deploymentActive = !!deployment?.active
+  const testMode = !deploymentActive && isTestMerchant(merchant)
   const deploymentLabel = text("Deployment")
   const deploymentDetail = deployment?.detail ?? text("Server-wide")
   const label = deploymentActive
@@ -435,10 +613,21 @@ function MerchantSwitcher({
     ? deploymentDetail
     : merchant?.role || "Merchant console"
   const initials = merchant?.slug.slice(0, 2) || "µ"
+  const groups = groupMerchantsByPair(merchants)
+  const showEnvironmentBadges = merchants.some(
+    (item) => item.environment === "live" || item.environment === "test"
+  )
   const switches = !!deployment || merchants.length > 1 || !!newMerchantHref
   const face = (
     <>
-      <span className="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-xs font-semibold text-primary-foreground uppercase">
+      <span
+        className={cn(
+          "flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg text-xs font-semibold uppercase",
+          testMode
+            ? "bg-amber-500 text-amber-950"
+            : "bg-primary text-primary-foreground"
+        )}
+      >
         {deploymentActive ? (
           <HugeiconsIcon icon={Settings01Icon} className="size-4" />
         ) : (
@@ -446,7 +635,14 @@ function MerchantSwitcher({
         )}
       </span>
       <span className="grid min-w-0 flex-1 text-left leading-tight">
-        <span className="truncate text-sm font-medium">{label}</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate text-sm font-medium">{label}</span>
+          {testMode && (
+            <span className="shrink-0 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-900 uppercase dark:text-amber-200">
+              <AdminMessage id={"Test"} />
+            </span>
+          )}
+        </span>
         <span
           className={
             deploymentActive
@@ -468,6 +664,58 @@ function MerchantSwitcher({
         </SidebarMenuItem>
       </SidebarMenu>
     )
+  const renderMerchantItem = (item: BillingAdminMerchant) => {
+    const itemTest = isTestMerchant(item)
+    const showBadge = showEnvironmentBadges || itemTest
+    return (
+      <DropdownMenuItem
+        key={item.id}
+        data-merchant-id={item.id}
+        data-environment={item.environment}
+        onClick={() => onMerchantChange?.(item)}
+        className="gap-2 py-2"
+      >
+        <span
+          className={cn(
+            "flex size-7 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold uppercase",
+            itemTest
+              ? "bg-amber-500/20 text-amber-900 dark:text-amber-200"
+              : "bg-muted"
+          )}
+        >
+          {item.slug.slice(0, 2)}
+        </span>
+        <span className="grid min-w-0 flex-1 leading-tight">
+          <span className="truncate text-sm">
+            {item.display_name || item.slug}
+          </span>
+          {item.role && (
+            <span className="truncate text-xs text-muted-foreground capitalize">
+              {item.role}
+            </span>
+          )}
+        </span>
+        {showBadge && (
+          <span
+            className={cn(
+              "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase",
+              itemTest
+                ? "bg-amber-500/20 text-amber-900 dark:text-amber-200"
+                : "bg-settled-surface text-settled"
+            )}
+          >
+            <AdminMessage id={itemTest ? "Test" : "Live"} />
+          </span>
+        )}
+        {!deploymentActive && item.id === merchant?.id && (
+          <HugeiconsIcon
+            icon={Tick02Icon}
+            className="size-4 shrink-0 text-primary"
+          />
+        )}
+      </DropdownMenuItem>
+    )
+  }
   return (
     <SidebarMenu>
       <SidebarMenuItem>
@@ -528,33 +776,21 @@ function MerchantSwitcher({
               <DropdownMenuLabel className="text-xs text-muted-foreground">
                 <AdminMessage id={"Merchants"} />
               </DropdownMenuLabel>
-              {merchants.length > 0 ? (
-                merchants.map((item) => (
-                  <DropdownMenuItem
-                    key={item.id}
-                    onClick={() => onMerchantChange?.(item)}
-                    className="gap-2 py-2"
+              {groups.length > 0 ? (
+                groups.map((group, index) => (
+                  <div
+                    key={group.key}
+                    data-merchant-pair={
+                      group.items.length > 1 ? group.slug : undefined
+                    }
+                    className={
+                      index > 0 && groups.some((g) => g.items.length > 1)
+                        ? "mt-1 border-t border-border/60 pt-1"
+                        : undefined
+                    }
                   >
-                    <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-[10px] font-semibold uppercase">
-                      {item.slug.slice(0, 2)}
-                    </span>
-                    <span className="grid min-w-0 flex-1 leading-tight">
-                      <span className="truncate text-sm">
-                        {item.display_name || item.slug}
-                      </span>
-                      {item.role && (
-                        <span className="truncate text-xs text-muted-foreground capitalize">
-                          {item.role}
-                        </span>
-                      )}
-                    </span>
-                    {!deploymentActive && item.id === merchant?.id && (
-                      <HugeiconsIcon
-                        icon={Tick02Icon}
-                        className="ml-auto size-4 shrink-0 text-primary"
-                      />
-                    )}
-                  </DropdownMenuItem>
+                    {group.items.map(renderMerchantItem)}
+                  </div>
                 ))
               ) : (
                 <div className="px-2 py-1.5 text-xs text-muted-foreground">

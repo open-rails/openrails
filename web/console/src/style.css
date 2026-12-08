@@ -428,9 +428,15 @@ select {
   font-weight: 600;
   white-space: nowrap;
 }
-.deploy-badge-ok {
+.deploy-badge-ok,
+.deploy-badge-live {
   background: var(--settled-surface);
   color: var(--settled);
+}
+.deploy-badge-test {
+  background: var(--held-surface);
+  color: var(--held);
+  border: 1px solid color-mix(in srgb, var(--held) 35%, transparent);
 }
 .deploy-badge-locked {
   background: var(--held-surface);

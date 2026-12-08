@@ -11,12 +11,21 @@ export {
 export { billingNav } from "./navigation"
 export {
   AdminShell,
+  EnvironmentToggle,
   type AdminShellProps,
   type AdminShellAccount,
   type AdminShellDeploymentScope,
   type AdminNavItem,
   type AdminNavSection,
 } from "./shell/admin-shell"
+export {
+  findPairedMerchant,
+  groupMerchantsByPair,
+  isTestMerchant,
+  merchantEnvironment,
+  selectDefaultMerchant,
+  type MerchantPairGroup,
+} from "./lib/environment"
 export {
   AdminConsole,
   useHistoryNavigation,
@@ -32,6 +41,7 @@ export type {
   BillingAdminNavigation,
   BillingAdminResource,
   BillingAdminSettingsTab,
+  MerchantEnvironment,
 } from "./types"
 
 export {

@@ -189,3 +189,98 @@ func TestConsoleMerchantsDeploymentConfigViewerDoesNotLeakDirectory(t *testing.T
 		t.Fatalf("dc-viewer-with-alpha must never query ListActiveMerchantIDs")
 	}
 }
+
+func TestConsoleMerchantsExposesEnvironmentAndPairing(t *testing.T) {
+	const issuer = "https://auth.example"
+	rootScope := billingauth.Scope{Authority: issuer, ID: "root"}
+	liveID := billing.MerchantID(uuid.MustParse("33333333-3333-3333-3333-333333333333"))
+	testID := billing.MerchantID(uuid.MustParse("44444444-4444-4444-4444-444444444444"))
+	soloID := billing.MerchantID(uuid.MustParse("55555555-5555-5555-5555-555555555555"))
+	liveScope := billingauth.Scope{Authority: issuer, ID: liveID.String()}
+	testScope := billingauth.Scope{Authority: issuer, ID: testID.String()}
+	soloScope := billingauth.Scope{Authority: issuer, ID: soloID.String()}
+
+	dir := &stubConsoleDirectory{
+		issuer: issuer,
+		userMerchants: map[string][]billing.UserMerchant{
+			"staff-1": {
+				{
+					ID:               liveID,
+					Slug:             "acme",
+					Environment:      billing.MerchantEnvironmentLive,
+					PairedMerchantID: &testID,
+					DisplayName:      "Acme",
+					Role:             "owner",
+				},
+				{
+					ID:               testID,
+					Slug:             "acme",
+					Environment:      billing.MerchantEnvironmentTest,
+					PairedMerchantID: &liveID,
+					DisplayName:      "Acme",
+					Role:             "owner",
+				},
+				{
+					ID:          soloID,
+					Slug:        "solo",
+					Environment: billing.MerchantEnvironmentLive,
+					DisplayName: "Solo",
+					Role:        "support",
+				},
+			},
+		},
+		merchantScopes: map[billing.MerchantID]auth.Scope{
+			liveID: liveScope,
+			testID: testScope,
+			soloID: soloScope,
+		},
+	}
+
+	s := &Server{
+		auth: stubConsoleAuth{
+			root: rootScope,
+			by: map[string]stubConsoleVerified{
+				"staff": {
+					id: billingauth.Identity{
+						Issuer:      issuer,
+						Subject:     "staff-1",
+						SubjectKind: billingauth.SubjectUser,
+						Invoker:     billingauth.Invoker{Issuer: issuer, ID: "staff-1"},
+						Credential:  billingauth.Credential{Kind: billingauth.CredentialSession, ID: "sess-staff"},
+					},
+					perms: map[string]bool{
+						liveID.String() + ":" + string(billing.MerchantMetricsRead):  true,
+						testID.String() + ":" + string(billing.MerchantMetricsRead):  true,
+						soloID.String() + ":" + string(billing.MerchantCustomerRead): true,
+					},
+				},
+			},
+		},
+		consoleDir: dir,
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/merchants", nil)
+	req.Header.Set("Authorization", "Bearer staff")
+	rec := httptest.NewRecorder()
+	s.consoleMerchants(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	var page consoleMerchantPage
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decode page: %v", err)
+	}
+	if len(page.Data) != 3 {
+		t.Fatalf("len(data) = %d, want 3", len(page.Data))
+	}
+	if page.Data[0].Environment != billing.MerchantEnvironmentLive || page.Data[0].PairedMerchantID == nil || *page.Data[0].PairedMerchantID != testID.String() {
+		t.Fatalf("live merchant = %+v, want live paired with %s", page.Data[0], testID)
+	}
+	if page.Data[1].Environment != billing.MerchantEnvironmentTest || page.Data[1].PairedMerchantID == nil || *page.Data[1].PairedMerchantID != liveID.String() {
+		t.Fatalf("test merchant = %+v, want test paired with %s", page.Data[1], liveID)
+	}
+	if page.Data[2].Environment != billing.MerchantEnvironmentLive || page.Data[2].PairedMerchantID != nil {
+		t.Fatalf("solo merchant = %+v, want unpaired live", page.Data[2])
+	}
+}

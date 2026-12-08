@@ -40,6 +40,12 @@ export function isMerchantPath(pathname: string): boolean {
   )
 }
 
+// Preserves the current merchant route when switching merchants (including
+// Live <-> Test), redirecting only when leaving a deployment-scoped route.
+export function merchantSwitchRedirect(pathname: string): string | null {
+  return isDeploymentPath(pathname) ? "/" : null
+}
+
 export function resolveActiveScope(options: {
   pathname: string
   preferred: ConsoleScope
