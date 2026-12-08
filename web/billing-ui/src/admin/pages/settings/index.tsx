@@ -725,7 +725,9 @@ export function buildUnarchivePSPRequest(
     confirm: {
       title: `Unarchive ${psp.key}?`,
       description:
-        "Resumes reads and writes to this PSP and automatically catches up from its last known state. New payments stay off until you turn them on.",
+        psp.revision === 0
+          ? "Creates this PSP's configuration in Vault so you can enter credentials and resume reads and writes. New payments stay off until you turn them on."
+          : "Resumes reads and writes to this PSP and automatically catches up from its last known state. New payments stay off until you turn them on.",
       confirmLabel: "Unarchive PSP",
     },
     mutation: {

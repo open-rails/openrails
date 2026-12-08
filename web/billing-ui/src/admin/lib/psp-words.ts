@@ -72,6 +72,14 @@ export function pspStatus(psp: PSP): {
   tone: Tone
 } {
   if (psp.archived) {
+    if (psp.revision === 0) {
+      return {
+        label: "Archived",
+        reason:
+          "Not configured in Vault. Unarchive to restore and configure credentials.",
+        tone: "muted",
+      }
+    }
     return {
       label: "Archived",
       reason: "Historical only: reads and writes are paused.",
