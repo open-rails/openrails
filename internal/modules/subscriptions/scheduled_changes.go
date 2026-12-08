@@ -57,11 +57,15 @@ func requireTx(d *db.DB) error {
 // ScheduleChange makes c sub's pending change and answers the change that
 // records it. d is the caller's transaction, in which sub was locked
 // (GetByIDForUpdate). It refuses ErrChangeAlreadyScheduled while another is
-// pending and ErrRebillTermsCommitted while an accepted renewal owns the
-// terms.
+// pending, ErrRebillTermsCommitted while an accepted renewal owns the terms
+// and ErrUpgradeRenewalDue once the period has ended: the change would apply
+// to a renewal already due.
 func ScheduleChange(ctx context.Context, d *db.DB, sub *models.Subscription, c NewScheduledChange, now time.Time) (uuid.UUID, error) {
 	if err := requireTx(d); err != nil {
 		return uuid.Nil, err
+	}
+	if sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.After(now) {
+		return uuid.Nil, ErrUpgradeRenewalDue
 	}
 	q := d.Gen(ctx)
 	for _, priceID := range []uuid.UUID{sub.PriceID, c.PriceID} {
