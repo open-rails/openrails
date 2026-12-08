@@ -439,7 +439,7 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 		if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.Terms.CustomerID}); err != nil {
 			return err
 		}
-		current, err := d.Gen(ctx).LockProviderIntentForInitialEnrollmentCompletion(ctx, gen.LockProviderIntentForInitialEnrollmentCompletionParams{MerchantID: in.MerchantID, ID: in.ID})
+		current, err := d.Gen(ctx).LockActionForInitialEnrollmentCompletion(ctx, gen.LockActionForInitialEnrollmentCompletionParams{MerchantID: in.MerchantID, ID: in.ID})
 		if err != nil {
 			return err
 		}
@@ -812,7 +812,7 @@ func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingAction, p
 	}
 	a.Amount, a.Currency = p.Terms.Amount, p.Terms.Currency
 	membership := p.Terms.Membership()
-	a.SubscriptionID, a.PaymentMethodID, a.ProviderIntentID = &membership, &p.Terms.PaymentMethodID, &in.ID
+	a.SubscriptionID, a.PaymentMethodID, a.ActionID = &membership, &p.Terms.PaymentMethodID, &in.ID
 	a.TokenType = charge.TokenTypePSPToken
 	if p.Instrument.Proxied() {
 		a.TokenType = charge.TokenTypePANViaProxy

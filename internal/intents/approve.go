@@ -169,7 +169,7 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 			}
 			preloaded := make([]gen.BillingAction, 0, len(ids))
 			for _, id := range ids {
-				row, err := s.db.Gen(ctx).GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: mid.UUID(), ID: id})
+				row, err := s.db.Gen(ctx).GetAction(ctx, gen.GetActionParams{MerchantID: mid.UUID(), ID: id})
 				if errors.Is(err, pgx.ErrNoRows) {
 					return ApproveResult{}, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "provider operation "+billing.ProviderOperationID(id).String()+" is not the merchant's")
 				}
@@ -209,7 +209,7 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 			var rows []gen.BillingAction
 			var candidates []gen.BillingAction
 			for _, id := range ids {
-				row, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: mid.UUID(), ID: id})
+				row, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: mid.UUID(), ID: id})
 				if errors.Is(err, pgx.ErrNoRows) {
 					return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "provider operation "+billing.ProviderOperationID(id).String()+" is not the merchant's")
 				}

@@ -270,7 +270,7 @@ func platformRenewalAttempt(ctx context.Context, q *gen.Queries, merchantID uuid
 	if in.InvoiceID == nil || *in.InvoiceID != invoice.ID || in.CustomerID != b.CustomerID || in.Amount != b.Total || in.Currency != b.Currency || in.Rail != string(b.Payment.Rail) || in.ActionID == nil {
 		return ErrConflict
 	}
-	act, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: merchantID, ID: *in.ActionID})
+	act, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: merchantID, ID: *in.ActionID})
 	if err != nil {
 		return err
 	}

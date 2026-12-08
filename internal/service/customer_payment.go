@@ -162,7 +162,7 @@ func (s *Service) SubscriptionRecovery(ctx context.Context, customer billing.Cus
 			return nil, err
 		}
 		kind := intents.TypeNMIRecurringConfirmation
-		confirmations, err := s.rt.DB.Gen(ctx).ListProviderIntents(ctx, gen.ListProviderIntentsParams{MerchantID: mid.UUID(), SubscriptionID: &id, IntentType: &kind, PageLimit: 1})
+		confirmations, err := s.rt.DB.Gen(ctx).ListActions(ctx, gen.ListActionsParams{MerchantID: mid.UUID(), SubscriptionID: &id, IntentType: &kind, PageLimit: 1})
 		if err != nil {
 			return nil, err
 		}

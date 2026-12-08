@@ -840,7 +840,7 @@ var _ intents.OperatorResolver = (*SubscriptionCollectionHandler)(nil)
 func recordEngineAttempt(ctx context.Context, d *db.DB, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, a payments.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Renewal.CustomerID, p.Instrument.PSPID, in.Rail
 	a.Kind, a.Owner, a.At, a.Step = payments.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), payments.OwnerEngine, at, "charge"
-	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID
+	a.Amount, a.Currency, a.PaymentMethodID, a.ActionID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID
 	a.Renewal = &payments.RenewalAttempt{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.PreviousPeriodEnd}
 	// Each try names the renewal invoice its case runs on.
 	if invID := resolveRenewalInvoiceID(ctx, d.Gen(ctx), in, p); invID != uuid.Nil {

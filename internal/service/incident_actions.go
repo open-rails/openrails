@@ -465,7 +465,7 @@ func (s *Service) actOnHeld(ctx context.Context, row gen.BillingIncident, mid uu
 		ids = held
 	}
 	for _, op := range req.Operations {
-		in, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: mid, ID: op.UUID()})
+		in, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: mid, ID: op.UUID()})
 		if errors.Is(err, pgx.ErrNoRows) || op.IsZero() {
 			return nil, api.Coded(billing.CodeInvalidParam, "provider operation "+op.String()+" is not the merchant's").WithParam("operations")
 		}

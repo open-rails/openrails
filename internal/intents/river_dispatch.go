@@ -29,12 +29,12 @@ func (s *Store) PrepareDispatch(ctx context.Context, id uuid.UUID, now time.Time
 	if err != nil {
 		return gen.BillingAction{}, err
 	}
-	if _, err := s.db.Gen(ctx).RecoverAbandonedProviderIntentByID(ctx, gen.RecoverAbandonedProviderIntentByIDParams{MerchantID: mid.UUID(), ID: id, Now: now}); err != nil {
+	if _, err := s.db.Gen(ctx).RecoverAbandonedActionByID(ctx, gen.RecoverAbandonedActionByIDParams{MerchantID: mid.UUID(), ID: id, Now: now}); err != nil {
 		return gen.BillingAction{}, err
 	}
 	if err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := s.db.NewWithPgxTx(tx).Gen(ctx)
-		expired, err := q.ExpireProviderIntentByID(ctx, gen.ExpireProviderIntentByIDParams{MerchantID: mid.UUID(), ID: id, Now: now})
+		expired, err := q.ExpireActionByID(ctx, gen.ExpireActionByIDParams{MerchantID: mid.UUID(), ID: id, Now: now})
 		if err != nil || expired == 0 {
 			return err
 		}
@@ -66,7 +66,7 @@ func (s *Store) WakeOperation(ctx context.Context, id uuid.UUID, now time.Time) 
 		if row.Status != StatusUnknownNeedsVerify && row.Status != StatusInFlight {
 			return nil
 		}
-		if _, err := s.db.NewWithPgxTx(tx).Gen(ctx).AdvanceProviderIntentVerification(ctx, gen.AdvanceProviderIntentVerificationParams{MerchantID: row.MerchantID, ID: row.ID, Now: now}); err != nil {
+		if _, err := s.db.NewWithPgxTx(tx).Gen(ctx).AdvanceActionVerification(ctx, gen.AdvanceActionVerificationParams{MerchantID: row.MerchantID, ID: row.ID, Now: now}); err != nil {
 			return err
 		}
 		_, err = s.db.InsertRiverJobTx(ctx, tx, jobargs.ProviderOperationArgs{MerchantID: row.MerchantID, IntentID: row.ID}, jobargs.ProviderOperationOpts(now))

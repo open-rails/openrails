@@ -392,7 +392,7 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 		if !adminRefundMatchesRequest(existing, req) {
 			return nil, refundKeyReused(existing)
 		}
-		intent, err := txDB.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{
+		intent, err := txDB.Gen(ctx).GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{
 			MerchantID: mid.UUID(), IdempotencyKey: intents.RefundIdempotencyKey(paymentID, idempotencyKey),
 		})
 		if err == nil && (intent.PaymentID == nil || *intent.PaymentID != paymentID) {
@@ -825,7 +825,7 @@ func (s *Service) preparedRefundReplay(ctx context.Context, paymentID uuid.UUID,
 	if err != nil {
 		return nil, false, err
 	}
-	operation, err := s.rt.DB.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: intents.RefundIdempotencyKey(paymentID, key)})
+	operation, err := s.rt.DB.Gen(ctx).GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: intents.RefundIdempotencyKey(paymentID, key)})
 	if err != nil {
 		return nil, false, err
 	}

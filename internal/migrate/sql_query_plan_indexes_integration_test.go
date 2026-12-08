@@ -412,7 +412,7 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 			args:        []any{m1, []uuid.UUID{price1}},
 		},
 		{
-			name:        "actions ListProviderIntents",
+			name:        "actions ListActions",
 			wantIndexes: []string{"actions_merchant_created_at_id_idx"},
 			sql:         `SELECT * FROM billing.actions WHERE merchant_id = $1 ORDER BY created_at DESC, id LIMIT 50 OFFSET 0`,
 			args:        []any{m1},

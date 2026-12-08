@@ -12,14 +12,64 @@ import (
 	"github.com/google/uuid"
 )
 
-const advanceProviderIntentVerification = `-- name: AdvanceProviderIntentVerification :execrows
+const actionClaimHeld = `-- name: ActionClaimHeld :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.actions
+    WHERE merchant_id = $1::uuid AND id = $2::uuid
+      AND status = $3::text AND claim_token = $4::int
+      AND lease_expires_at > now() + make_interval(secs => $5::float8)
+)
+`
+
+type ActionClaimHeldParams struct {
+	MerchantID  uuid.UUID
+	ID          uuid.UUID
+	Status      string
+	ClaimToken  int32
+	HoldSeconds float64
+}
+
+func (q *Queries) ActionClaimHeld(ctx context.Context, arg ActionClaimHeldParams) (bool, error) {
+	row := q.db.QueryRow(ctx, actionClaimHeld,
+		arg.MerchantID,
+		arg.ID,
+		arg.Status,
+		arg.ClaimToken,
+		arg.HoldSeconds,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const actionLeaseLeft = `-- name: ActionLeaseLeft :one
+SELECT COALESCE(GREATEST(EXTRACT(EPOCH FROM lease_expires_at - now()), 0), 0)::float8 AS seconds
+FROM billing.actions
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+`
+
+type ActionLeaseLeftParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// How long the operation's lease still holds on the database's clock; zero
+// when it holds none.
+func (q *Queries) ActionLeaseLeft(ctx context.Context, arg ActionLeaseLeftParams) (float64, error) {
+	row := q.db.QueryRow(ctx, actionLeaseLeft, arg.MerchantID, arg.ID)
+	var seconds float64
+	err := row.Scan(&seconds)
+	return seconds, err
+}
+
+const advanceActionVerification = `-- name: AdvanceActionVerification :execrows
 UPDATE billing.actions
 SET next_attempt_at = LEAST(next_attempt_at, $1::timestamptz), updated_at = now()
 WHERE merchant_id = $2::uuid AND id = $3::uuid
   AND status = 'unknown_needs_verify'
 `
 
-type AdvanceProviderIntentVerificationParams struct {
+type AdvanceActionVerificationParams struct {
 	Now        time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -27,15 +77,15 @@ type AdvanceProviderIntentVerificationParams struct {
 
 // A qualified provider notification may advance a readback, never a write or
 // another executor's live lease. Admission and retry authorization are untouched.
-func (q *Queries) AdvanceProviderIntentVerification(ctx context.Context, arg AdvanceProviderIntentVerificationParams) (int64, error) {
-	result, err := q.db.Exec(ctx, advanceProviderIntentVerification, arg.Now, arg.MerchantID, arg.ID)
+func (q *Queries) AdvanceActionVerification(ctx context.Context, arg AdvanceActionVerificationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, advanceActionVerification, arg.Now, arg.MerchantID, arg.ID)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
 }
 
-const armProviderIntentResend = `-- name: ArmProviderIntentResend :execrows
+const armActionResend = `-- name: ArmActionResend :execrows
 UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object('resend_armed', $1::int),
     updated_at = now()
@@ -48,7 +98,7 @@ WHERE id = $2::uuid AND merchant_id = $3::uuid
   AND COALESCE((result_evidence->>'resend_armed')::int, 0) < $1::int
 `
 
-type ArmProviderIntentResendParams struct {
+type ArmActionResendParams struct {
 	Attempt    int32
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -57,8 +107,8 @@ type ArmProviderIntentResendParams struct {
 
 // A submitted engine collection whose provider read shows no transaction
 // after the settle delay is armed for one gated resend of the same operation.
-func (q *Queries) ArmProviderIntentResend(ctx context.Context, arg ArmProviderIntentResendParams) (int64, error) {
-	result, err := q.db.Exec(ctx, armProviderIntentResend,
+func (q *Queries) ArmActionResend(ctx context.Context, arg ArmActionResendParams) (int64, error) {
+	result, err := q.db.Exec(ctx, armActionResend,
 		arg.Attempt,
 		arg.ID,
 		arg.MerchantID,
@@ -70,7 +120,7 @@ func (q *Queries) ArmProviderIntentResend(ctx context.Context, arg ArmProviderIn
 	return result.RowsAffected(), nil
 }
 
-const blockProviderIntent = `-- name: BlockProviderIntent :execrows
+const blockAction = `-- name: BlockAction :execrows
 UPDATE billing.actions
 SET status = 'pending',
     blocked_by = $1::uuid,
@@ -88,7 +138,7 @@ WHERE actions.merchant_id = $5::uuid AND id = $6 AND status IN ('in_flight', 'un
   AND (intent_type <> 'initial_membership' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'initial_submitted'))
 `
 
-type BlockProviderIntentParams struct {
+type BlockActionParams struct {
 	IncidentID       uuid.UUID
 	RecoveryEvidence []byte
 	Attempted        bool
@@ -105,8 +155,8 @@ type BlockProviderIntentParams struct {
 // cause outlasts a retry (its attempt counts); from unknown_needs_verify, a
 // readback that proved nothing was sent. A submitted payment never blocks:
 // it stays where it is.
-func (q *Queries) BlockProviderIntent(ctx context.Context, arg BlockProviderIntentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, blockProviderIntent,
+func (q *Queries) BlockAction(ctx context.Context, arg BlockActionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, blockAction,
 		arg.IncidentID,
 		arg.RecoveryEvidence,
 		arg.Attempted,
@@ -121,7 +171,7 @@ func (q *Queries) BlockProviderIntent(ctx context.Context, arg BlockProviderInte
 	return result.RowsAffected(), nil
 }
 
-const cancelProviderIntents = `-- name: CancelProviderIntents :many
+const cancelActions = `-- name: CancelActions :many
 UPDATE billing.actions
 SET status = 'superseded',
     last_failure_reason = $1::text,
@@ -144,7 +194,7 @@ WHERE actions.merchant_id = $4::uuid AND id = ANY($5::uuid[])
 RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category
 `
 
-type CancelProviderIntentsParams struct {
+type CancelActionsParams struct {
 	Reason       string
 	CanceledBy   string
 	CancelReason string
@@ -159,8 +209,8 @@ type CancelProviderIntentsParams struct {
 // or one bound to an invoice or checkout session. A Solana plan change's
 // transaction is in the wallet from its start: only one proven never to land.
 // canceled_* is the person's cancel, which a revive keeps.
-func (q *Queries) CancelProviderIntents(ctx context.Context, arg CancelProviderIntentsParams) ([]BillingAction, error) {
-	rows, err := q.db.Query(ctx, cancelProviderIntents,
+func (q *Queries) CancelActions(ctx context.Context, arg CancelActionsParams) ([]BillingAction, error) {
+	rows, err := q.db.Query(ctx, cancelActions,
 		arg.Reason,
 		arg.CanceledBy,
 		arg.CancelReason,
@@ -231,7 +281,7 @@ func (q *Queries) CancelProviderIntents(ctx context.Context, arg CancelProviderI
 	return items, nil
 }
 
-const claimProviderIntentByID = `-- name: ClaimProviderIntentByID :one
+const claimActionByID = `-- name: ClaimActionByID :one
 UPDATE billing.actions pi
 SET status = 'in_flight',
     lease_expires_at = now() + make_interval(secs => $1::float8),
@@ -252,7 +302,7 @@ WHERE pi.merchant_id = $2::uuid AND pi.id = $3
 RETURNING pi.id, pi.merchant_id, pi.rail, pi.intent_type, pi.subscription_id, pi.payment_id, pi.price_id, pi.payment_method_id, pi.customer_id, pi.invoice_id, pi.amount, pi.currency, pi.payload, pi.idempotency_key, pi.status, pi.attempts, pi.next_attempt_at, pi.lease_expires_at, pi.origin, pi.origin_reason, pi.actor, pi.last_failure_reason, pi.expires_at, pi.result_evidence, pi.created_at, pi.executed_at, pi.updated_at, pi.psp_id, pi.custodian_id, pi.subject, pi.credential, pi.destructive_action_id, pi.sent_attempt, pi.approved_at, pi.approved_by, pi.approval_reason, pi.canceled_at, pi.canceled_by, pi.cancel_reason, pi.admitted_at, pi.blocked_by, pi.claim_token, pi.irreversible, pi.category
 `
 
-type ClaimProviderIntentByIDParams struct {
+type ClaimActionByIDParams struct {
 	LeaseSeconds float64
 	MerchantID   uuid.UUID
 	ID           uuid.UUID
@@ -270,8 +320,8 @@ type ClaimProviderIntentByIDParams struct {
 // never claimed again: a lapsed claim is recovered to unknown_needs_verify and
 // read back first. A wake never claims an operation blocked on a cause: its
 // release does; an explicit retry clears the block and the gates decide again.
-func (q *Queries) ClaimProviderIntentByID(ctx context.Context, arg ClaimProviderIntentByIDParams) (BillingAction, error) {
-	row := q.db.QueryRow(ctx, claimProviderIntentByID,
+func (q *Queries) ClaimActionByID(ctx context.Context, arg ClaimActionByIDParams) (BillingAction, error) {
+	row := q.db.QueryRow(ctx, claimActionByID,
 		arg.LeaseSeconds,
 		arg.MerchantID,
 		arg.ID,
@@ -328,7 +378,7 @@ func (q *Queries) ClaimProviderIntentByID(ctx context.Context, arg ClaimProvider
 	return i, err
 }
 
-const claimUnknownProviderIntentByID = `-- name: ClaimUnknownProviderIntentByID :one
+const claimUnknownActionByID = `-- name: ClaimUnknownActionByID :one
 UPDATE billing.actions
 SET lease_expires_at = now() + make_interval(secs => $1::float8),
     claim_token = claim_token + 1,
@@ -339,7 +389,7 @@ WHERE actions.merchant_id = $2::uuid AND id = $3
 RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category
 `
 
-type ClaimUnknownProviderIntentByIDParams struct {
+type ClaimUnknownActionByIDParams struct {
 	LeaseSeconds float64
 	MerchantID   uuid.UUID
 	ID           uuid.UUID
@@ -349,8 +399,8 @@ type ClaimUnknownProviderIntentByIDParams struct {
 // resolution. Status and attempts are unchanged; the lease excludes a
 // concurrent verifier or resolver, and the new claim token fences out an
 // earlier one.
-func (q *Queries) ClaimUnknownProviderIntentByID(ctx context.Context, arg ClaimUnknownProviderIntentByIDParams) (BillingAction, error) {
-	row := q.db.QueryRow(ctx, claimUnknownProviderIntentByID, arg.LeaseSeconds, arg.MerchantID, arg.ID)
+func (q *Queries) ClaimUnknownActionByID(ctx context.Context, arg ClaimUnknownActionByIDParams) (BillingAction, error) {
+	row := q.db.QueryRow(ctx, claimUnknownActionByID, arg.LeaseSeconds, arg.MerchantID, arg.ID)
 	var i BillingAction
 	err := row.Scan(
 		&i.ID,
@@ -401,6 +451,47 @@ func (q *Queries) ClaimUnknownProviderIntentByID(ctx context.Context, arg ClaimU
 	return i, err
 }
 
+const completeActionCollection = `-- name: CompleteActionCollection :execrows
+UPDATE billing.actions
+SET status = $1::text,
+    result_evidence = $2::jsonb,
+    last_failure_reason = NULLIF($3::text, ''),
+    executed_at = CASE WHEN $1::text = 'succeeded' THEN $4::timestamptz ELSE executed_at END,
+    lease_expires_at = NULL,
+    updated_at = $4::timestamptz
+WHERE id = $5::uuid AND merchant_id = $6::uuid
+  AND intent_type IN ('invoice_collection', 'manual_rebill', 'subscription_collection')
+  AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = $7::int
+`
+
+type CompleteActionCollectionParams struct {
+	Status     string
+	Evidence   []byte
+	Reason     string
+	Now        time.Time
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+	ClaimToken int32
+}
+
+// The caller owns the row lock and commits this transition with local effects.
+func (q *Queries) CompleteActionCollection(ctx context.Context, arg CompleteActionCollectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, completeActionCollection,
+		arg.Status,
+		arg.Evidence,
+		arg.Reason,
+		arg.Now,
+		arg.ID,
+		arg.MerchantID,
+		arg.ClaimToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const completeInitialEnrollmentOutcome = `-- name: CompleteInitialEnrollmentOutcome :execrows
 UPDATE billing.actions
 SET status=$1::text, result_evidence=$2::jsonb,
@@ -423,47 +514,6 @@ type CompleteInitialEnrollmentOutcomeParams struct {
 
 func (q *Queries) CompleteInitialEnrollmentOutcome(ctx context.Context, arg CompleteInitialEnrollmentOutcomeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, completeInitialEnrollmentOutcome,
-		arg.Status,
-		arg.Evidence,
-		arg.Reason,
-		arg.Now,
-		arg.ID,
-		arg.MerchantID,
-		arg.ClaimToken,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const completeProviderIntentCollection = `-- name: CompleteProviderIntentCollection :execrows
-UPDATE billing.actions
-SET status = $1::text,
-    result_evidence = $2::jsonb,
-    last_failure_reason = NULLIF($3::text, ''),
-    executed_at = CASE WHEN $1::text = 'succeeded' THEN $4::timestamptz ELSE executed_at END,
-    lease_expires_at = NULL,
-    updated_at = $4::timestamptz
-WHERE id = $5::uuid AND merchant_id = $6::uuid
-  AND intent_type IN ('invoice_collection', 'manual_rebill', 'subscription_collection')
-  AND status IN ('in_flight', 'unknown_needs_verify')
-  AND claim_token = $7::int
-`
-
-type CompleteProviderIntentCollectionParams struct {
-	Status     string
-	Evidence   []byte
-	Reason     string
-	Now        time.Time
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-	ClaimToken int32
-}
-
-// The caller owns the row lock and commits this transition with local effects.
-func (q *Queries) CompleteProviderIntentCollection(ctx context.Context, arg CompleteProviderIntentCollectionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, completeProviderIntentCollection,
 		arg.Status,
 		arg.Evidence,
 		arg.Reason,
@@ -553,6 +603,35 @@ func (q *Queries) CompleteTierChangeOutcome(ctx context.Context, arg CompleteTie
 	return result.RowsAffected(), nil
 }
 
+const countActions = `-- name: CountActions :one
+SELECT count(*) FROM billing.actions
+WHERE actions.merchant_id = $1::uuid AND ($2::text IS NULL OR status = $2::text)
+  AND ($3::text IS NULL OR rail = $3::text)
+  AND ($4::text IS NULL OR intent_type = $4::text)
+  AND ($5::uuid IS NULL OR subscription_id = $5::uuid)
+`
+
+type CountActionsParams struct {
+	MerchantID     uuid.UUID
+	Status         *string
+	Rail           *string
+	IntentType     *string
+	SubscriptionID *uuid.UUID
+}
+
+func (q *Queries) CountActions(ctx context.Context, arg CountActionsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countActions,
+		arg.MerchantID,
+		arg.Status,
+		arg.Rail,
+		arg.IntentType,
+		arg.SubscriptionID,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countInFlightActionsByPSP = `-- name: CountInFlightActionsByPSP :one
 SELECT count(*)::bigint FROM billing.actions
 WHERE merchant_id = $1::uuid
@@ -573,35 +652,6 @@ func (q *Queries) CountInFlightActionsByPSP(ctx context.Context, arg CountInFlig
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
-}
-
-const countProviderIntents = `-- name: CountProviderIntents :one
-SELECT count(*) FROM billing.actions
-WHERE actions.merchant_id = $1::uuid AND ($2::text IS NULL OR status = $2::text)
-  AND ($3::text IS NULL OR rail = $3::text)
-  AND ($4::text IS NULL OR intent_type = $4::text)
-  AND ($5::uuid IS NULL OR subscription_id = $5::uuid)
-`
-
-type CountProviderIntentsParams struct {
-	MerchantID     uuid.UUID
-	Status         *string
-	Rail           *string
-	IntentType     *string
-	SubscriptionID *uuid.UUID
-}
-
-func (q *Queries) CountProviderIntents(ctx context.Context, arg CountProviderIntentsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countProviderIntents,
-		arg.MerchantID,
-		arg.Status,
-		arg.Rail,
-		arg.IntentType,
-		arg.SubscriptionID,
-	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
 }
 
 const discardActions = `-- name: DiscardActions :many
@@ -947,7 +997,7 @@ func (q *Queries) EnqueueAction(ctx context.Context, arg EnqueueActionParams) (B
 	return i, err
 }
 
-const expireProviderIntentByID = `-- name: ExpireProviderIntentByID :execrows
+const expireActionByID = `-- name: ExpireActionByID :execrows
 UPDATE billing.actions pi
 SET status = 'expired',
     last_failure_reason = 'relevance window elapsed before execution',
@@ -962,7 +1012,7 @@ WHERE pi.id = $1::uuid AND pi.merchant_id = $2::uuid AND pi.status IN ('pending'
   AND pi.expires_at <= $3::timestamptz
 `
 
-type ExpireProviderIntentByIDParams struct {
+type ExpireActionByIDParams struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 	Now        time.Time
@@ -971,8 +1021,8 @@ type ExpireProviderIntentByIDParams struct {
 // Past its relevance window a pending or retrying operation expires, however
 // often a park, a block or a failure put it back; the submission marks below
 // keep one that may have reached its provider.
-func (q *Queries) ExpireProviderIntentByID(ctx context.Context, arg ExpireProviderIntentByIDParams) (int64, error) {
-	result, err := q.db.Exec(ctx, expireProviderIntentByID, arg.ID, arg.MerchantID, arg.Now)
+func (q *Queries) ExpireActionByID(ctx context.Context, arg ExpireActionByIDParams) (int64, error) {
+	result, err := q.db.Exec(ctx, expireActionByID, arg.ID, arg.MerchantID, arg.Now)
 	if err != nil {
 		return 0, err
 	}
@@ -1086,6 +1136,129 @@ func (q *Queries) FreezeSolanaPullAgreement(ctx context.Context, arg FreezeSolan
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const getAction = `-- name: GetAction :one
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions WHERE actions.merchant_id = $2::uuid AND id = $1
+`
+
+type GetActionParams struct {
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+}
+
+func (q *Queries) GetAction(ctx context.Context, arg GetActionParams) (BillingAction, error) {
+	row := q.db.QueryRow(ctx, getAction, arg.ID, arg.MerchantID)
+	var i BillingAction
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.Rail,
+		&i.IntentType,
+		&i.SubscriptionID,
+		&i.PaymentID,
+		&i.PriceID,
+		&i.PaymentMethodID,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.Amount,
+		&i.Currency,
+		&i.Payload,
+		&i.IdempotencyKey,
+		&i.Status,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LeaseExpiresAt,
+		&i.Origin,
+		&i.OriginReason,
+		&i.Actor,
+		&i.LastFailureReason,
+		&i.ExpiresAt,
+		&i.ResultEvidence,
+		&i.CreatedAt,
+		&i.ExecutedAt,
+		&i.UpdatedAt,
+		&i.PspID,
+		&i.CustodianID,
+		&i.Subject,
+		&i.Credential,
+		&i.DestructiveActionID,
+		&i.SentAttempt,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
+		&i.ApprovalReason,
+		&i.CanceledAt,
+		&i.CanceledBy,
+		&i.CancelReason,
+		&i.AdmittedAt,
+		&i.BlockedBy,
+		&i.ClaimToken,
+		&i.Irreversible,
+		&i.Category,
+	)
+	return i, err
+}
+
+const getActionByIdempotencyKey = `-- name: GetActionByIdempotencyKey :one
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
+WHERE merchant_id = $1::uuid AND idempotency_key = $2::text
+`
+
+type GetActionByIdempotencyKeyParams struct {
+	MerchantID     uuid.UUID
+	IdempotencyKey string
+}
+
+func (q *Queries) GetActionByIdempotencyKey(ctx context.Context, arg GetActionByIdempotencyKeyParams) (BillingAction, error) {
+	row := q.db.QueryRow(ctx, getActionByIdempotencyKey, arg.MerchantID, arg.IdempotencyKey)
+	var i BillingAction
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.Rail,
+		&i.IntentType,
+		&i.SubscriptionID,
+		&i.PaymentID,
+		&i.PriceID,
+		&i.PaymentMethodID,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.Amount,
+		&i.Currency,
+		&i.Payload,
+		&i.IdempotencyKey,
+		&i.Status,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LeaseExpiresAt,
+		&i.Origin,
+		&i.OriginReason,
+		&i.Actor,
+		&i.LastFailureReason,
+		&i.ExpiresAt,
+		&i.ResultEvidence,
+		&i.CreatedAt,
+		&i.ExecutedAt,
+		&i.UpdatedAt,
+		&i.PspID,
+		&i.CustodianID,
+		&i.Subject,
+		&i.Credential,
+		&i.DestructiveActionID,
+		&i.SentAttempt,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
+		&i.ApprovalReason,
+		&i.CanceledAt,
+		&i.CanceledBy,
+		&i.CancelReason,
+		&i.AdmittedAt,
+		&i.BlockedBy,
+		&i.ClaimToken,
+		&i.Irreversible,
+		&i.Category,
+	)
+	return i, err
 }
 
 const getLatestManualRebillForPeriod = `-- name: GetLatestManualRebillForPeriod :one
@@ -1294,7 +1467,7 @@ func (q *Queries) GetLatestSystemInvoiceCollection(ctx context.Context, arg GetL
 	return i, err
 }
 
-const getLiveTierChangeProviderIntent = `-- name: GetLiveTierChangeProviderIntent :one
+const getLiveTierChangeAction = `-- name: GetLiveTierChangeAction :one
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
   AND ((intent_type = 'tier_change' AND rail <> 'solana') OR intent_type IN ('initial_membership', 'stripe_subscription_item'))
@@ -1303,138 +1476,15 @@ ORDER BY created_at DESC, id DESC
 LIMIT 1
 `
 
-type GetLiveTierChangeProviderIntentParams struct {
+type GetLiveTierChangeActionParams struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
 }
 
 // The one unresolved tier change or Stripe subscription item mutation that
 // owns a subscription (actions_subscription_id_tier_change_subscription_key).
-func (q *Queries) GetLiveTierChangeProviderIntent(ctx context.Context, arg GetLiveTierChangeProviderIntentParams) (BillingAction, error) {
-	row := q.db.QueryRow(ctx, getLiveTierChangeProviderIntent, arg.MerchantID, arg.SubscriptionID)
-	var i BillingAction
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.Rail,
-		&i.IntentType,
-		&i.SubscriptionID,
-		&i.PaymentID,
-		&i.PriceID,
-		&i.PaymentMethodID,
-		&i.CustomerID,
-		&i.InvoiceID,
-		&i.Amount,
-		&i.Currency,
-		&i.Payload,
-		&i.IdempotencyKey,
-		&i.Status,
-		&i.Attempts,
-		&i.NextAttemptAt,
-		&i.LeaseExpiresAt,
-		&i.Origin,
-		&i.OriginReason,
-		&i.Actor,
-		&i.LastFailureReason,
-		&i.ExpiresAt,
-		&i.ResultEvidence,
-		&i.CreatedAt,
-		&i.ExecutedAt,
-		&i.UpdatedAt,
-		&i.PspID,
-		&i.CustodianID,
-		&i.Subject,
-		&i.Credential,
-		&i.DestructiveActionID,
-		&i.SentAttempt,
-		&i.ApprovedAt,
-		&i.ApprovedBy,
-		&i.ApprovalReason,
-		&i.CanceledAt,
-		&i.CanceledBy,
-		&i.CancelReason,
-		&i.AdmittedAt,
-		&i.BlockedBy,
-		&i.ClaimToken,
-		&i.Irreversible,
-		&i.Category,
-	)
-	return i, err
-}
-
-const getProviderIntent = `-- name: GetProviderIntent :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions WHERE actions.merchant_id = $2::uuid AND id = $1
-`
-
-type GetProviderIntentParams struct {
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-}
-
-func (q *Queries) GetProviderIntent(ctx context.Context, arg GetProviderIntentParams) (BillingAction, error) {
-	row := q.db.QueryRow(ctx, getProviderIntent, arg.ID, arg.MerchantID)
-	var i BillingAction
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.Rail,
-		&i.IntentType,
-		&i.SubscriptionID,
-		&i.PaymentID,
-		&i.PriceID,
-		&i.PaymentMethodID,
-		&i.CustomerID,
-		&i.InvoiceID,
-		&i.Amount,
-		&i.Currency,
-		&i.Payload,
-		&i.IdempotencyKey,
-		&i.Status,
-		&i.Attempts,
-		&i.NextAttemptAt,
-		&i.LeaseExpiresAt,
-		&i.Origin,
-		&i.OriginReason,
-		&i.Actor,
-		&i.LastFailureReason,
-		&i.ExpiresAt,
-		&i.ResultEvidence,
-		&i.CreatedAt,
-		&i.ExecutedAt,
-		&i.UpdatedAt,
-		&i.PspID,
-		&i.CustodianID,
-		&i.Subject,
-		&i.Credential,
-		&i.DestructiveActionID,
-		&i.SentAttempt,
-		&i.ApprovedAt,
-		&i.ApprovedBy,
-		&i.ApprovalReason,
-		&i.CanceledAt,
-		&i.CanceledBy,
-		&i.CancelReason,
-		&i.AdmittedAt,
-		&i.BlockedBy,
-		&i.ClaimToken,
-		&i.Irreversible,
-		&i.Category,
-	)
-	return i, err
-}
-
-const getProviderIntentByIdempotencyKey = `-- name: GetProviderIntentByIdempotencyKey :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
-WHERE merchant_id = $1::uuid AND idempotency_key = $2::text
-`
-
-type GetProviderIntentByIdempotencyKeyParams struct {
-	MerchantID     uuid.UUID
-	IdempotencyKey string
-}
-
-func (q *Queries) GetProviderIntentByIdempotencyKey(ctx context.Context, arg GetProviderIntentByIdempotencyKeyParams) (BillingAction, error) {
-	row := q.db.QueryRow(ctx, getProviderIntentByIdempotencyKey, arg.MerchantID, arg.IdempotencyKey)
+func (q *Queries) GetLiveTierChangeAction(ctx context.Context, arg GetLiveTierChangeActionParams) (BillingAction, error) {
+	row := q.db.QueryRow(ctx, getLiveTierChangeAction, arg.MerchantID, arg.SubscriptionID)
 	var i BillingAction
 	err := row.Scan(
 		&i.ID,
@@ -1872,6 +1922,197 @@ func (q *Queries) LatestSubscriptionIntent(ctx context.Context, arg LatestSubscr
 	return id, err
 }
 
+const listActions = `-- name: ListActions :many
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
+WHERE actions.merchant_id = $1::uuid AND ($2::text IS NULL OR status = $2::text)
+  AND ($3::text IS NULL OR rail = $3::text)
+  AND ($4::text IS NULL OR intent_type = $4::text)
+  AND ($5::uuid IS NULL OR subscription_id = $5::uuid)
+ORDER BY created_at DESC, id
+LIMIT $7::bigint OFFSET $6::bigint
+`
+
+type ListActionsParams struct {
+	MerchantID     uuid.UUID
+	Status         *string
+	Rail           *string
+	IntentType     *string
+	SubscriptionID *uuid.UUID
+	PageOffset     int64
+	PageLimit      int64
+}
+
+func (q *Queries) ListActions(ctx context.Context, arg ListActionsParams) ([]BillingAction, error) {
+	rows, err := q.db.Query(ctx, listActions,
+		arg.MerchantID,
+		arg.Status,
+		arg.Rail,
+		arg.IntentType,
+		arg.SubscriptionID,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingAction
+	for rows.Next() {
+		var i BillingAction
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.Rail,
+			&i.IntentType,
+			&i.SubscriptionID,
+			&i.PaymentID,
+			&i.PriceID,
+			&i.PaymentMethodID,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.Amount,
+			&i.Currency,
+			&i.Payload,
+			&i.IdempotencyKey,
+			&i.Status,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LeaseExpiresAt,
+			&i.Origin,
+			&i.OriginReason,
+			&i.Actor,
+			&i.LastFailureReason,
+			&i.ExpiresAt,
+			&i.ResultEvidence,
+			&i.CreatedAt,
+			&i.ExecutedAt,
+			&i.UpdatedAt,
+			&i.PspID,
+			&i.CustodianID,
+			&i.Subject,
+			&i.Credential,
+			&i.DestructiveActionID,
+			&i.SentAttempt,
+			&i.ApprovedAt,
+			&i.ApprovedBy,
+			&i.ApprovalReason,
+			&i.CanceledAt,
+			&i.CanceledBy,
+			&i.CancelReason,
+			&i.AdmittedAt,
+			&i.BlockedBy,
+			&i.ClaimToken,
+			&i.Irreversible,
+			&i.Category,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listActionsForCancel = `-- name: ListActionsForCancel :many
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
+WHERE actions.merchant_id = $1::uuid
+  AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
+  AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
+  AND ($3::text IS NULL OR intent_type = $3::text)
+  AND ($4::text IS NULL OR origin_reason = $4::text)
+  AND ($5::text IS NULL OR rail = $5::text)
+  AND id > $6::uuid
+ORDER BY id
+LIMIT $7::int
+`
+
+type ListActionsForCancelParams struct {
+	MerchantID   uuid.UUID
+	Ids          []uuid.UUID
+	IntentType   *string
+	OriginReason *string
+	Rail         *string
+	AfterID      uuid.UUID
+	RowLimit     int32
+}
+
+// An operator's cancel: a page of the merchant's live intents its filter
+// names, after the id cursor. The filters combine; a null one is any.
+func (q *Queries) ListActionsForCancel(ctx context.Context, arg ListActionsForCancelParams) ([]BillingAction, error) {
+	rows, err := q.db.Query(ctx, listActionsForCancel,
+		arg.MerchantID,
+		arg.Ids,
+		arg.IntentType,
+		arg.OriginReason,
+		arg.Rail,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingAction
+	for rows.Next() {
+		var i BillingAction
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.Rail,
+			&i.IntentType,
+			&i.SubscriptionID,
+			&i.PaymentID,
+			&i.PriceID,
+			&i.PaymentMethodID,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.Amount,
+			&i.Currency,
+			&i.Payload,
+			&i.IdempotencyKey,
+			&i.Status,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LeaseExpiresAt,
+			&i.Origin,
+			&i.OriginReason,
+			&i.Actor,
+			&i.LastFailureReason,
+			&i.ExpiresAt,
+			&i.ResultEvidence,
+			&i.CreatedAt,
+			&i.ExecutedAt,
+			&i.UpdatedAt,
+			&i.PspID,
+			&i.CustodianID,
+			&i.Subject,
+			&i.Credential,
+			&i.DestructiveActionID,
+			&i.SentAttempt,
+			&i.ApprovedAt,
+			&i.ApprovedBy,
+			&i.ApprovalReason,
+			&i.CanceledAt,
+			&i.CanceledBy,
+			&i.CancelReason,
+			&i.AdmittedAt,
+			&i.BlockedBy,
+			&i.ClaimToken,
+			&i.Irreversible,
+			&i.Category,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCCBillRefundsOfSubscription = `-- name: ListCCBillRefundsOfSubscription :many
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
 WHERE merchant_id = $1::uuid AND intent_type = 'refund' AND rail = 'ccbill'
@@ -2194,197 +2435,6 @@ func (q *Queries) ListOverdueProviderOperations(ctx context.Context, arg ListOve
 	for rows.Next() {
 		var i ListOverdueProviderOperationsRow
 		if err := rows.Scan(&i.MerchantID, &i.ID, &i.NextAttemptAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listProviderIntents = `-- name: ListProviderIntents :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
-WHERE actions.merchant_id = $1::uuid AND ($2::text IS NULL OR status = $2::text)
-  AND ($3::text IS NULL OR rail = $3::text)
-  AND ($4::text IS NULL OR intent_type = $4::text)
-  AND ($5::uuid IS NULL OR subscription_id = $5::uuid)
-ORDER BY created_at DESC, id
-LIMIT $7::bigint OFFSET $6::bigint
-`
-
-type ListProviderIntentsParams struct {
-	MerchantID     uuid.UUID
-	Status         *string
-	Rail           *string
-	IntentType     *string
-	SubscriptionID *uuid.UUID
-	PageOffset     int64
-	PageLimit      int64
-}
-
-func (q *Queries) ListProviderIntents(ctx context.Context, arg ListProviderIntentsParams) ([]BillingAction, error) {
-	rows, err := q.db.Query(ctx, listProviderIntents,
-		arg.MerchantID,
-		arg.Status,
-		arg.Rail,
-		arg.IntentType,
-		arg.SubscriptionID,
-		arg.PageOffset,
-		arg.PageLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingAction
-	for rows.Next() {
-		var i BillingAction
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.Rail,
-			&i.IntentType,
-			&i.SubscriptionID,
-			&i.PaymentID,
-			&i.PriceID,
-			&i.PaymentMethodID,
-			&i.CustomerID,
-			&i.InvoiceID,
-			&i.Amount,
-			&i.Currency,
-			&i.Payload,
-			&i.IdempotencyKey,
-			&i.Status,
-			&i.Attempts,
-			&i.NextAttemptAt,
-			&i.LeaseExpiresAt,
-			&i.Origin,
-			&i.OriginReason,
-			&i.Actor,
-			&i.LastFailureReason,
-			&i.ExpiresAt,
-			&i.ResultEvidence,
-			&i.CreatedAt,
-			&i.ExecutedAt,
-			&i.UpdatedAt,
-			&i.PspID,
-			&i.CustodianID,
-			&i.Subject,
-			&i.Credential,
-			&i.DestructiveActionID,
-			&i.SentAttempt,
-			&i.ApprovedAt,
-			&i.ApprovedBy,
-			&i.ApprovalReason,
-			&i.CanceledAt,
-			&i.CanceledBy,
-			&i.CancelReason,
-			&i.AdmittedAt,
-			&i.BlockedBy,
-			&i.ClaimToken,
-			&i.Irreversible,
-			&i.Category,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listProviderIntentsForCancel = `-- name: ListProviderIntentsForCancel :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
-WHERE actions.merchant_id = $1::uuid
-  AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
-  AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
-  AND ($3::text IS NULL OR intent_type = $3::text)
-  AND ($4::text IS NULL OR origin_reason = $4::text)
-  AND ($5::text IS NULL OR rail = $5::text)
-  AND id > $6::uuid
-ORDER BY id
-LIMIT $7::int
-`
-
-type ListProviderIntentsForCancelParams struct {
-	MerchantID   uuid.UUID
-	Ids          []uuid.UUID
-	IntentType   *string
-	OriginReason *string
-	Rail         *string
-	AfterID      uuid.UUID
-	RowLimit     int32
-}
-
-// An operator's cancel: a page of the merchant's live intents its filter
-// names, after the id cursor. The filters combine; a null one is any.
-func (q *Queries) ListProviderIntentsForCancel(ctx context.Context, arg ListProviderIntentsForCancelParams) ([]BillingAction, error) {
-	rows, err := q.db.Query(ctx, listProviderIntentsForCancel,
-		arg.MerchantID,
-		arg.Ids,
-		arg.IntentType,
-		arg.OriginReason,
-		arg.Rail,
-		arg.AfterID,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingAction
-	for rows.Next() {
-		var i BillingAction
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.Rail,
-			&i.IntentType,
-			&i.SubscriptionID,
-			&i.PaymentID,
-			&i.PriceID,
-			&i.PaymentMethodID,
-			&i.CustomerID,
-			&i.InvoiceID,
-			&i.Amount,
-			&i.Currency,
-			&i.Payload,
-			&i.IdempotencyKey,
-			&i.Status,
-			&i.Attempts,
-			&i.NextAttemptAt,
-			&i.LeaseExpiresAt,
-			&i.Origin,
-			&i.OriginReason,
-			&i.Actor,
-			&i.LastFailureReason,
-			&i.ExpiresAt,
-			&i.ResultEvidence,
-			&i.CreatedAt,
-			&i.ExecutedAt,
-			&i.UpdatedAt,
-			&i.PspID,
-			&i.CustodianID,
-			&i.Subject,
-			&i.Credential,
-			&i.DestructiveActionID,
-			&i.SentAttempt,
-			&i.ApprovedAt,
-			&i.ApprovedBy,
-			&i.ApprovalReason,
-			&i.CanceledAt,
-			&i.CanceledBy,
-			&i.CancelReason,
-			&i.AdmittedAt,
-			&i.BlockedBy,
-			&i.ClaimToken,
-			&i.Irreversible,
-			&i.Category,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2801,7 +2851,7 @@ func (q *Queries) ListRetainedSubscriptionCollectionsForArchive(ctx context.Cont
 	return items, nil
 }
 
-const listStuckProviderIntents = `-- name: ListStuckProviderIntents :many
+const listStuckActions = `-- name: ListStuckActions :many
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
 WHERE actions.merchant_id = $1::uuid AND blocked_by IS NULL AND ( (status = 'pending' AND last_failure_reason IS NULL AND next_attempt_at <= $2::timestamptz)
    OR ((status = 'failed_retryable' OR status = 'pending' AND last_failure_reason IS NOT NULL) AND created_at <= $2::timestamptz)
@@ -2810,7 +2860,7 @@ WHERE actions.merchant_id = $1::uuid AND blocked_by IS NULL AND ( (status = 'pen
 LIMIT $4::int
 `
 
-type ListStuckProviderIntentsParams struct {
+type ListStuckActionsParams struct {
 	MerchantID   uuid.UUID
 	ActionCutoff time.Time
 	VerifyCutoff time.Time
@@ -2824,8 +2874,8 @@ type ListStuckProviderIntentsParams struct {
 // in_flight/unknown_needs_verify created before verify_cutoff (a healthy
 // verifier resolves unknowns in minutes). One blocked on a cause is that
 // cause's finding, not stuck.
-func (q *Queries) ListStuckProviderIntents(ctx context.Context, arg ListStuckProviderIntentsParams) ([]BillingAction, error) {
-	rows, err := q.db.Query(ctx, listStuckProviderIntents,
+func (q *Queries) ListStuckActions(ctx context.Context, arg ListStuckActionsParams) ([]BillingAction, error) {
+	rows, err := q.db.Query(ctx, listStuckActions,
 		arg.MerchantID,
 		arg.ActionCutoff,
 		arg.VerifyCutoff,
@@ -2940,22 +2990,22 @@ func (q *Queries) ListUnresolvedOperationOrders(ctx context.Context, arg ListUnr
 	return items, nil
 }
 
-const lockProviderIntentForCollectionCompletion = `-- name: LockProviderIntentForCollectionCompletion :one
+const lockActionForCollectionCompletion = `-- name: LockActionForCollectionCompletion :one
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
 WHERE id = $1::uuid AND merchant_id = $2::uuid
   AND intent_type IN ('invoice_collection', 'manual_rebill', 'subscription_collection')
 FOR UPDATE
 `
 
-type LockProviderIntentForCollectionCompletionParams struct {
+type LockActionForCollectionCompletionParams struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 }
 
 // Call after acquiring the domain's customer/invoice locks, matching admission's
 // invoice-before-operation order.
-func (q *Queries) LockProviderIntentForCollectionCompletion(ctx context.Context, arg LockProviderIntentForCollectionCompletionParams) (BillingAction, error) {
-	row := q.db.QueryRow(ctx, lockProviderIntentForCollectionCompletion, arg.ID, arg.MerchantID)
+func (q *Queries) LockActionForCollectionCompletion(ctx context.Context, arg LockActionForCollectionCompletionParams) (BillingAction, error) {
+	row := q.db.QueryRow(ctx, lockActionForCollectionCompletion, arg.ID, arg.MerchantID)
 	var i BillingAction
 	err := row.Scan(
 		&i.ID,
@@ -3006,19 +3056,19 @@ func (q *Queries) LockProviderIntentForCollectionCompletion(ctx context.Context,
 	return i, err
 }
 
-const lockProviderIntentForInitialEnrollmentCompletion = `-- name: LockProviderIntentForInitialEnrollmentCompletion :one
+const lockActionForInitialEnrollmentCompletion = `-- name: LockActionForInitialEnrollmentCompletion :one
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
 WHERE id=$1::uuid AND merchant_id=$2::uuid AND intent_type='initial_membership'
 FOR UPDATE
 `
 
-type LockProviderIntentForInitialEnrollmentCompletionParams struct {
+type LockActionForInitialEnrollmentCompletionParams struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 }
 
-func (q *Queries) LockProviderIntentForInitialEnrollmentCompletion(ctx context.Context, arg LockProviderIntentForInitialEnrollmentCompletionParams) (BillingAction, error) {
-	row := q.db.QueryRow(ctx, lockProviderIntentForInitialEnrollmentCompletion, arg.ID, arg.MerchantID)
+func (q *Queries) LockActionForInitialEnrollmentCompletion(ctx context.Context, arg LockActionForInitialEnrollmentCompletionParams) (BillingAction, error) {
+	row := q.db.QueryRow(ctx, lockActionForInitialEnrollmentCompletion, arg.ID, arg.MerchantID)
 	var i BillingAction
 	err := row.Scan(
 		&i.ID,
@@ -3069,19 +3119,19 @@ func (q *Queries) LockProviderIntentForInitialEnrollmentCompletion(ctx context.C
 	return i, err
 }
 
-const lockProviderIntentForSaleCompletion = `-- name: LockProviderIntentForSaleCompletion :one
+const lockActionForSaleCompletion = `-- name: LockActionForSaleCompletion :one
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
 WHERE id=$1::uuid AND merchant_id=$2::uuid AND intent_type='nmi_sale'
 FOR UPDATE
 `
 
-type LockProviderIntentForSaleCompletionParams struct {
+type LockActionForSaleCompletionParams struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 }
 
-func (q *Queries) LockProviderIntentForSaleCompletion(ctx context.Context, arg LockProviderIntentForSaleCompletionParams) (BillingAction, error) {
-	row := q.db.QueryRow(ctx, lockProviderIntentForSaleCompletion, arg.ID, arg.MerchantID)
+func (q *Queries) LockActionForSaleCompletion(ctx context.Context, arg LockActionForSaleCompletionParams) (BillingAction, error) {
+	row := q.db.QueryRow(ctx, lockActionForSaleCompletion, arg.ID, arg.MerchantID)
 	var i BillingAction
 	err := row.Scan(
 		&i.ID,
@@ -3132,21 +3182,21 @@ func (q *Queries) LockProviderIntentForSaleCompletion(ctx context.Context, arg L
 	return i, err
 }
 
-const lockProviderIntentForTierCompletion = `-- name: LockProviderIntentForTierCompletion :one
+const lockActionForTierCompletion = `-- name: LockActionForTierCompletion :one
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
 WHERE id=$1::uuid AND merchant_id=$2::uuid
   AND intent_type = 'tier_change' AND rail <> 'solana'
 FOR UPDATE
 `
 
-type LockProviderIntentForTierCompletionParams struct {
+type LockActionForTierCompletionParams struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 }
 
 // The subscription/domain lock precedes the operation lock, as at admission.
-func (q *Queries) LockProviderIntentForTierCompletion(ctx context.Context, arg LockProviderIntentForTierCompletionParams) (BillingAction, error) {
-	row := q.db.QueryRow(ctx, lockProviderIntentForTierCompletion, arg.ID, arg.MerchantID)
+func (q *Queries) LockActionForTierCompletion(ctx context.Context, arg LockActionForTierCompletionParams) (BillingAction, error) {
+	row := q.db.QueryRow(ctx, lockActionForTierCompletion, arg.ID, arg.MerchantID)
 	var i BillingAction
 	err := row.Scan(
 		&i.ID,
@@ -3195,6 +3245,88 @@ func (q *Queries) LockProviderIntentForTierCompletion(ctx context.Context, arg L
 		&i.Category,
 	)
 	return i, err
+}
+
+const markActionFailedRetryable = `-- name: MarkActionFailedRetryable :execrows
+UPDATE billing.actions
+SET status = 'failed_retryable',
+    next_attempt_at = $1::timestamptz,
+    last_failure_reason = $2,
+    lease_expires_at = NULL,
+    updated_at = now()
+WHERE actions.merchant_id = $3::uuid AND id = $4 AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = $5::int
+  AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at'
+           AND NOT (intent_type = 'subscription_collection' AND coalesce(result_evidence, '{}'::jsonb) ? 'resend_armed'))
+  AND NOT (intent_type = 'nmi_sale' AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'sale_submitted')
+  AND NOT (intent_type = 'initial_membership' AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'initial_submitted')
+`
+
+type MarkActionFailedRetryableParams struct {
+	NextAttemptAt time.Time
+	Reason        *string
+	MerchantID    uuid.UUID
+	ID            uuid.UUID
+	ClaimToken    int32
+}
+
+func (q *Queries) MarkActionFailedRetryable(ctx context.Context, arg MarkActionFailedRetryableParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markActionFailedRetryable,
+		arg.NextAttemptAt,
+		arg.Reason,
+		arg.MerchantID,
+		arg.ID,
+		arg.ClaimToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markActionFailedTerminal = `-- name: MarkActionFailedTerminal :execrows
+UPDATE billing.actions
+SET status = 'failed_terminal',
+    last_failure_reason = $1,
+    result_evidence = CASE
+        WHEN result_evidence ?| ARRAY['qualified_receipt', 'qualified_enrollment', 'account_requalifications']
+        THEN COALESCE($2::jsonb, '{}'::jsonb)
+          || CASE WHEN result_evidence ? 'qualified_receipt'
+                  THEN jsonb_build_object('qualified_receipt', result_evidence->'qualified_receipt') ELSE '{}'::jsonb END
+          || CASE WHEN result_evidence ? 'qualified_enrollment'
+                  THEN jsonb_build_object('qualified_enrollment', result_evidence->'qualified_enrollment') ELSE '{}'::jsonb END
+          || CASE WHEN result_evidence ? 'account_requalifications'
+                  THEN jsonb_build_object('account_requalifications', result_evidence->'account_requalifications') ELSE '{}'::jsonb END
+        ELSE $2::jsonb
+    END,
+    lease_expires_at = NULL,
+    updated_at = now()
+WHERE actions.merchant_id = $3::uuid AND id = $4 AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = $5::int
+  AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_sale','initial_membership','method_delete','subscription_collection')
+  AND NOT (intent_type = 'tier_change' AND rail <> 'solana')
+`
+
+type MarkActionFailedTerminalParams struct {
+	Reason         *string
+	ResultEvidence []byte
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	ClaimToken     int32
+}
+
+func (q *Queries) MarkActionFailedTerminal(ctx context.Context, arg MarkActionFailedTerminalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markActionFailedTerminal,
+		arg.Reason,
+		arg.ResultEvidence,
+		arg.MerchantID,
+		arg.ID,
+		arg.ClaimToken,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const markActionInvoiceClosed = `-- name: MarkActionInvoiceClosed :exec
@@ -3218,96 +3350,14 @@ func (q *Queries) MarkActionInvoiceClosed(ctx context.Context, arg MarkActionInv
 	return err
 }
 
-const markProviderIntentFailedRetryable = `-- name: MarkProviderIntentFailedRetryable :execrows
-UPDATE billing.actions
-SET status = 'failed_retryable',
-    next_attempt_at = $1::timestamptz,
-    last_failure_reason = $2,
-    lease_expires_at = NULL,
-    updated_at = now()
-WHERE actions.merchant_id = $3::uuid AND id = $4 AND status IN ('in_flight', 'unknown_needs_verify')
-  AND claim_token = $5::int
-  AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at'
-           AND NOT (intent_type = 'subscription_collection' AND coalesce(result_evidence, '{}'::jsonb) ? 'resend_armed'))
-  AND NOT (intent_type = 'nmi_sale' AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'sale_submitted')
-  AND NOT (intent_type = 'initial_membership' AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'initial_submitted')
-`
-
-type MarkProviderIntentFailedRetryableParams struct {
-	NextAttemptAt time.Time
-	Reason        *string
-	MerchantID    uuid.UUID
-	ID            uuid.UUID
-	ClaimToken    int32
-}
-
-func (q *Queries) MarkProviderIntentFailedRetryable(ctx context.Context, arg MarkProviderIntentFailedRetryableParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markProviderIntentFailedRetryable,
-		arg.NextAttemptAt,
-		arg.Reason,
-		arg.MerchantID,
-		arg.ID,
-		arg.ClaimToken,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const markProviderIntentFailedTerminal = `-- name: MarkProviderIntentFailedTerminal :execrows
-UPDATE billing.actions
-SET status = 'failed_terminal',
-    last_failure_reason = $1,
-    result_evidence = CASE
-        WHEN result_evidence ?| ARRAY['qualified_receipt', 'qualified_enrollment', 'account_requalifications']
-        THEN COALESCE($2::jsonb, '{}'::jsonb)
-          || CASE WHEN result_evidence ? 'qualified_receipt'
-                  THEN jsonb_build_object('qualified_receipt', result_evidence->'qualified_receipt') ELSE '{}'::jsonb END
-          || CASE WHEN result_evidence ? 'qualified_enrollment'
-                  THEN jsonb_build_object('qualified_enrollment', result_evidence->'qualified_enrollment') ELSE '{}'::jsonb END
-          || CASE WHEN result_evidence ? 'account_requalifications'
-                  THEN jsonb_build_object('account_requalifications', result_evidence->'account_requalifications') ELSE '{}'::jsonb END
-        ELSE $2::jsonb
-    END,
-    lease_expires_at = NULL,
-    updated_at = now()
-WHERE actions.merchant_id = $3::uuid AND id = $4 AND status IN ('in_flight', 'unknown_needs_verify')
-  AND claim_token = $5::int
-  AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_sale','initial_membership','method_delete','subscription_collection')
-  AND NOT (intent_type = 'tier_change' AND rail <> 'solana')
-`
-
-type MarkProviderIntentFailedTerminalParams struct {
-	Reason         *string
-	ResultEvidence []byte
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	ClaimToken     int32
-}
-
-func (q *Queries) MarkProviderIntentFailedTerminal(ctx context.Context, arg MarkProviderIntentFailedTerminalParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markProviderIntentFailedTerminal,
-		arg.Reason,
-		arg.ResultEvidence,
-		arg.MerchantID,
-		arg.ID,
-		arg.ClaimToken,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const markProviderIntentSent = `-- name: MarkProviderIntentSent :execrows
+const markActionSent = `-- name: MarkActionSent :execrows
 UPDATE billing.actions SET sent_attempt = attempts
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND status = 'in_flight'
   AND attempts = $3::int AND claim_token = $4::int
   AND lease_expires_at > now() AND sent_attempt IS DISTINCT FROM attempts
 `
 
-type MarkProviderIntentSentParams struct {
+type MarkActionSentParams struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	Attempt    int32
@@ -3317,8 +3367,8 @@ type MarkProviderIntentSentParams struct {
 // The breaker admits the in-flight intent's current attempt to the provider
 // once: only the claim that holds it, never a stale executor's, and never a
 // second executor holding the same attempt.
-func (q *Queries) MarkProviderIntentSent(ctx context.Context, arg MarkProviderIntentSentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markProviderIntentSent,
+func (q *Queries) MarkActionSent(ctx context.Context, arg MarkActionSentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markActionSent,
 		arg.MerchantID,
 		arg.ID,
 		arg.Attempt,
@@ -3330,7 +3380,7 @@ func (q *Queries) MarkProviderIntentSent(ctx context.Context, arg MarkProviderIn
 	return result.RowsAffected(), nil
 }
 
-const markProviderIntentSucceeded = `-- name: MarkProviderIntentSucceeded :execrows
+const markActionSucceeded = `-- name: MarkActionSucceeded :execrows
 UPDATE billing.actions
 SET status = 'succeeded',
     executed_at = $1::timestamptz,
@@ -3354,7 +3404,7 @@ WHERE actions.merchant_id = $3::uuid AND id = $4 AND status IN ('in_flight', 'un
   AND NOT (intent_type = 'tier_change' AND rail <> 'solana')
 `
 
-type MarkProviderIntentSucceededParams struct {
+type MarkActionSucceededParams struct {
 	Now            time.Time
 	ResultEvidence []byte
 	MerchantID     uuid.UUID
@@ -3364,9 +3414,9 @@ type MarkProviderIntentSucceededParams struct {
 
 // Outcome transitions; each releases the lease. Only the claim whose token
 // the row still carries writes one: a lapsed claim's answer is kept beside
-// the row instead (RecordProviderIntentFencedOutcome).
-func (q *Queries) MarkProviderIntentSucceeded(ctx context.Context, arg MarkProviderIntentSucceededParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markProviderIntentSucceeded,
+// the row instead (RecordActionFencedOutcome).
+func (q *Queries) MarkActionSucceeded(ctx context.Context, arg MarkActionSucceededParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markActionSucceeded,
 		arg.Now,
 		arg.ResultEvidence,
 		arg.MerchantID,
@@ -3379,7 +3429,7 @@ func (q *Queries) MarkProviderIntentSucceeded(ctx context.Context, arg MarkProvi
 	return result.RowsAffected(), nil
 }
 
-const markProviderIntentSuperseded = `-- name: MarkProviderIntentSuperseded :execrows
+const markActionSuperseded = `-- name: MarkActionSuperseded :execrows
 UPDATE billing.actions
 SET status = 'superseded',
     last_failure_reason = $1,
@@ -3402,15 +3452,15 @@ WHERE billing.actions.merchant_id = $2::uuid
   )
 `
 
-type MarkProviderIntentSupersededParams struct {
+type MarkActionSupersededParams struct {
 	Reason     *string
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	ClaimToken int32
 }
 
-func (q *Queries) MarkProviderIntentSuperseded(ctx context.Context, arg MarkProviderIntentSupersededParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markProviderIntentSuperseded,
+func (q *Queries) MarkActionSuperseded(ctx context.Context, arg MarkActionSupersededParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markActionSuperseded,
 		arg.Reason,
 		arg.MerchantID,
 		arg.ID,
@@ -3422,7 +3472,7 @@ func (q *Queries) MarkProviderIntentSuperseded(ctx context.Context, arg MarkProv
 	return result.RowsAffected(), nil
 }
 
-const markProviderIntentUnknown = `-- name: MarkProviderIntentUnknown :execrows
+const markActionUnknown = `-- name: MarkActionUnknown :execrows
 UPDATE billing.actions
 SET status = 'unknown_needs_verify',
     result_evidence = COALESCE(result_evidence, '{}'::jsonb) || COALESCE($1::jsonb, '{}'::jsonb)
@@ -3435,7 +3485,7 @@ WHERE actions.merchant_id = $4::uuid AND id = $5 AND status IN ('in_flight', 'un
   AND claim_token = $6::int
 `
 
-type MarkProviderIntentUnknownParams struct {
+type MarkActionUnknownParams struct {
 	ResultEvidence []byte
 	NextAttemptAt  time.Time
 	Reason         *string
@@ -3446,8 +3496,8 @@ type MarkProviderIntentUnknownParams struct {
 
 // Ambiguous outcome (or a verify that stayed inconclusive): park for the
 // verifier, scheduled at next_attempt_at.
-func (q *Queries) MarkProviderIntentUnknown(ctx context.Context, arg MarkProviderIntentUnknownParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markProviderIntentUnknown,
+func (q *Queries) MarkActionUnknown(ctx context.Context, arg MarkActionUnknownParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markActionUnknown,
 		arg.ResultEvidence,
 		arg.NextAttemptAt,
 		arg.Reason,
@@ -3487,7 +3537,7 @@ func (q *Queries) MarkSubscriptionCollectionCancelRevoked(ctx context.Context, a
 	return result.RowsAffected(), nil
 }
 
-const parkProviderIntent = `-- name: ParkProviderIntent :execrows
+const parkAction = `-- name: ParkAction :execrows
 UPDATE billing.actions
 SET status = 'pending',
     sent_attempt = NULL,
@@ -3506,7 +3556,7 @@ WHERE actions.merchant_id = $4::uuid AND id = $5 AND status = 'in_flight'
   AND (intent_type <> 'initial_membership' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'initial_submitted'))
 `
 
-type ParkProviderIntentParams struct {
+type ParkActionParams struct {
 	RecoveryEvidence []byte
 	NextAttemptAt    time.Time
 	Reason           *string
@@ -3520,8 +3570,8 @@ type ParkProviderIntentParams struct {
 // recorded and the claim's attempts bump undone — a park is not a failure and
 // must not escalate backoff — and the breaker's sent mark cleared, or the
 // next claim of the same attempt would count as sent.
-func (q *Queries) ParkProviderIntent(ctx context.Context, arg ParkProviderIntentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, parkProviderIntent,
+func (q *Queries) ParkAction(ctx context.Context, arg ParkActionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, parkAction,
 		arg.RecoveryEvidence,
 		arg.NextAttemptAt,
 		arg.Reason,
@@ -3557,57 +3607,7 @@ func (q *Queries) PendingProviderStop(ctx context.Context, arg PendingProviderSt
 	return id, err
 }
 
-const providerIntentClaimHeld = `-- name: ProviderIntentClaimHeld :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.actions
-    WHERE merchant_id = $1::uuid AND id = $2::uuid
-      AND status = $3::text AND claim_token = $4::int
-      AND lease_expires_at > now() + make_interval(secs => $5::float8)
-)
-`
-
-type ProviderIntentClaimHeldParams struct {
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
-	Status      string
-	ClaimToken  int32
-	HoldSeconds float64
-}
-
-func (q *Queries) ProviderIntentClaimHeld(ctx context.Context, arg ProviderIntentClaimHeldParams) (bool, error) {
-	row := q.db.QueryRow(ctx, providerIntentClaimHeld,
-		arg.MerchantID,
-		arg.ID,
-		arg.Status,
-		arg.ClaimToken,
-		arg.HoldSeconds,
-	)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
-const providerIntentLeaseLeft = `-- name: ProviderIntentLeaseLeft :one
-SELECT COALESCE(GREATEST(EXTRACT(EPOCH FROM lease_expires_at - now()), 0), 0)::float8 AS seconds
-FROM billing.actions
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-`
-
-type ProviderIntentLeaseLeftParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// How long the operation's lease still holds on the database's clock; zero
-// when it holds none.
-func (q *Queries) ProviderIntentLeaseLeft(ctx context.Context, arg ProviderIntentLeaseLeftParams) (float64, error) {
-	row := q.db.QueryRow(ctx, providerIntentLeaseLeft, arg.MerchantID, arg.ID)
-	var seconds float64
-	err := row.Scan(&seconds)
-	return seconds, err
-}
-
-const pruneSucceededProviderIntent = `-- name: PruneSucceededProviderIntent :exec
+const pruneSucceededAction = `-- name: PruneSucceededAction :exec
 UPDATE billing.actions
 SET payload = CASE WHEN result_evidence ? 'qualified_receipt' THEN payload ELSE NULL END,
     result_evidence = CASE WHEN result_evidence ? 'qualified_receipt'
@@ -3619,18 +3619,18 @@ WHERE id = $2::uuid AND merchant_id = $3::uuid AND status = 'succeeded'
   AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment')
 `
 
-type PruneSucceededProviderIntentParams struct {
+type PruneSucceededActionParams struct {
 	Evidence   []byte
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 }
 
-func (q *Queries) PruneSucceededProviderIntent(ctx context.Context, arg PruneSucceededProviderIntentParams) error {
-	_, err := q.db.Exec(ctx, pruneSucceededProviderIntent, arg.Evidence, arg.ID, arg.MerchantID)
+func (q *Queries) PruneSucceededAction(ctx context.Context, arg PruneSucceededActionParams) error {
+	_, err := q.db.Exec(ctx, pruneSucceededAction, arg.Evidence, arg.ID, arg.MerchantID)
 	return err
 }
 
-const pruneSucceededProviderIntentEvidence = `-- name: PruneSucceededProviderIntentEvidence :exec
+const pruneSucceededActionEvidence = `-- name: PruneSucceededActionEvidence :exec
 UPDATE billing.actions
 SET result_evidence = CASE WHEN result_evidence ? 'qualified_receipt'
         THEN COALESCE($1::jsonb, '{}'::jsonb) || jsonb_build_object('qualified_receipt', result_evidence -> 'qualified_receipt')
@@ -3641,18 +3641,18 @@ WHERE id = $2::uuid AND merchant_id = $3::uuid AND status = 'succeeded'
   AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment')
 `
 
-type PruneSucceededProviderIntentEvidenceParams struct {
+type PruneSucceededActionEvidenceParams struct {
 	Evidence   []byte
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 }
 
-func (q *Queries) PruneSucceededProviderIntentEvidence(ctx context.Context, arg PruneSucceededProviderIntentEvidenceParams) error {
-	_, err := q.db.Exec(ctx, pruneSucceededProviderIntentEvidence, arg.Evidence, arg.ID, arg.MerchantID)
+func (q *Queries) PruneSucceededActionEvidence(ctx context.Context, arg PruneSucceededActionEvidenceParams) error {
+	_, err := q.db.Exec(ctx, pruneSucceededActionEvidence, arg.Evidence, arg.ID, arg.MerchantID)
 	return err
 }
 
-const pruneSucceededProviderIntentPayload = `-- name: PruneSucceededProviderIntentPayload :exec
+const pruneSucceededActionPayload = `-- name: PruneSucceededActionPayload :exec
 UPDATE billing.actions
 SET payload = CASE WHEN result_evidence ? 'qualified_receipt' THEN payload ELSE NULL END, updated_at = now()
 WHERE id = $1::uuid AND merchant_id = $2::uuid AND status = 'succeeded'
@@ -3660,19 +3660,19 @@ WHERE id = $1::uuid AND merchant_id = $2::uuid AND status = 'succeeded'
   AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment')
 `
 
-type PruneSucceededProviderIntentPayloadParams struct {
+type PruneSucceededActionPayloadParams struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 }
 
 // Succeeded-intent slimming (PruneSucceeded). Qualified receipts/enrollments
 // and collections keep their payload and evidence.
-func (q *Queries) PruneSucceededProviderIntentPayload(ctx context.Context, arg PruneSucceededProviderIntentPayloadParams) error {
-	_, err := q.db.Exec(ctx, pruneSucceededProviderIntentPayload, arg.ID, arg.MerchantID)
+func (q *Queries) PruneSucceededActionPayload(ctx context.Context, arg PruneSucceededActionPayloadParams) error {
+	_, err := q.db.Exec(ctx, pruneSucceededActionPayload, arg.ID, arg.MerchantID)
 	return err
 }
 
-const pruneTerminalProviderIntentPayload = `-- name: PruneTerminalProviderIntentPayload :exec
+const pruneTerminalActionPayload = `-- name: PruneTerminalActionPayload :exec
 UPDATE billing.actions
 SET payload = CASE WHEN result_evidence ? 'qualified_receipt' THEN payload ELSE NULL END, updated_at = now()
 WHERE id = $1::uuid AND merchant_id = $2::uuid AND status = 'failed_terminal'
@@ -3680,17 +3680,17 @@ WHERE id = $1::uuid AND merchant_id = $2::uuid AND status = 'failed_terminal'
   AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment')
 `
 
-type PruneTerminalProviderIntentPayloadParams struct {
+type PruneTerminalActionPayloadParams struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 }
 
-func (q *Queries) PruneTerminalProviderIntentPayload(ctx context.Context, arg PruneTerminalProviderIntentPayloadParams) error {
-	_, err := q.db.Exec(ctx, pruneTerminalProviderIntentPayload, arg.ID, arg.MerchantID)
+func (q *Queries) PruneTerminalActionPayload(ctx context.Context, arg PruneTerminalActionPayloadParams) error {
+	_, err := q.db.Exec(ctx, pruneTerminalActionPayload, arg.ID, arg.MerchantID)
 	return err
 }
 
-const recordProviderIntentFencedOutcome = `-- name: RecordProviderIntentFencedOutcome :one
+const recordActionFencedOutcome = `-- name: RecordActionFencedOutcome :one
 UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object('fenced_outcomes',
         COALESCE(result_evidence->'fenced_outcomes', '[]'::jsonb) || jsonb_build_array($1::jsonb)),
@@ -3700,7 +3700,7 @@ WHERE merchant_id = $2::uuid AND id = $3::uuid
 RETURNING status
 `
 
-type RecordProviderIntentFencedOutcomeParams struct {
+type RecordActionFencedOutcomeParams struct {
 	Outcome    []byte
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -3709,8 +3709,8 @@ type RecordProviderIntentFencedOutcomeParams struct {
 
 // Keeps the answer of a claim the row no longer carries beside the row's own
 // outcome, never in place of it. No row: the claim still holds.
-func (q *Queries) RecordProviderIntentFencedOutcome(ctx context.Context, arg RecordProviderIntentFencedOutcomeParams) (string, error) {
-	row := q.db.QueryRow(ctx, recordProviderIntentFencedOutcome,
+func (q *Queries) RecordActionFencedOutcome(ctx context.Context, arg RecordActionFencedOutcomeParams) (string, error) {
+	row := q.db.QueryRow(ctx, recordActionFencedOutcome,
 		arg.Outcome,
 		arg.MerchantID,
 		arg.ID,
@@ -3721,7 +3721,7 @@ func (q *Queries) RecordProviderIntentFencedOutcome(ctx context.Context, arg Rec
 	return status, err
 }
 
-const recordProviderIntentProgress = `-- name: RecordProviderIntentProgress :execrows
+const recordActionProgress = `-- name: RecordActionProgress :execrows
 UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || $1::jsonb, updated_at = now()
 WHERE id = $2::uuid AND merchant_id = $3::uuid
@@ -3730,7 +3730,7 @@ WHERE id = $2::uuid AND merchant_id = $3::uuid
   AND claim_token = $5::int
 `
 
-type RecordProviderIntentProgressParams struct {
+type RecordActionProgressParams struct {
 	Progress   []byte
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -3739,8 +3739,8 @@ type RecordProviderIntentProgressParams struct {
 }
 
 // Only the claim holding the operation writes progress; 0 rows = claim lost.
-func (q *Queries) RecordProviderIntentProgress(ctx context.Context, arg RecordProviderIntentProgressParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recordProviderIntentProgress,
+func (q *Queries) RecordActionProgress(ctx context.Context, arg RecordActionProgressParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordActionProgress,
 		arg.Progress,
 		arg.ID,
 		arg.MerchantID,
@@ -3753,7 +3753,7 @@ func (q *Queries) RecordProviderIntentProgress(ctx context.Context, arg RecordPr
 	return result.RowsAffected(), nil
 }
 
-const recordProviderIntentProgressIfAbsent = `-- name: RecordProviderIntentProgressIfAbsent :one
+const recordActionProgressIfAbsent = `-- name: RecordActionProgressIfAbsent :one
 WITH target AS (
     SELECT id, status, claim_token, lease_expires_at, result_evidence
     FROM billing.actions
@@ -3790,7 +3790,7 @@ SELECT
     )::boolean AS claim_matches
 `
 
-type RecordProviderIntentProgressIfAbsentParams struct {
+type RecordActionProgressIfAbsentParams struct {
 	Status     string
 	ClaimToken int32
 	ID         uuid.UUID
@@ -3799,7 +3799,7 @@ type RecordProviderIntentProgressIfAbsentParams struct {
 	Value      []byte
 }
 
-type RecordProviderIntentProgressIfAbsentRow struct {
+type RecordActionProgressIfAbsentRow struct {
 	Written      bool
 	ClaimMatches bool
 }
@@ -3809,8 +3809,8 @@ type RecordProviderIntentProgressIfAbsentRow struct {
 // (written, claim_matches) atomically in one statement so callers distinguish
 // idempotent key presence (false, true) from a lost claim (false, false)
 // without an extra round-trip race.
-func (q *Queries) RecordProviderIntentProgressIfAbsent(ctx context.Context, arg RecordProviderIntentProgressIfAbsentParams) (RecordProviderIntentProgressIfAbsentRow, error) {
-	row := q.db.QueryRow(ctx, recordProviderIntentProgressIfAbsent,
+func (q *Queries) RecordActionProgressIfAbsent(ctx context.Context, arg RecordActionProgressIfAbsentParams) (RecordActionProgressIfAbsentRow, error) {
+	row := q.db.QueryRow(ctx, recordActionProgressIfAbsent,
 		arg.Status,
 		arg.ClaimToken,
 		arg.ID,
@@ -3818,12 +3818,12 @@ func (q *Queries) RecordProviderIntentProgressIfAbsent(ctx context.Context, arg 
 		arg.Key,
 		arg.Value,
 	)
-	var i RecordProviderIntentProgressIfAbsentRow
+	var i RecordActionProgressIfAbsentRow
 	err := row.Scan(&i.Written, &i.ClaimMatches)
 	return i, err
 }
 
-const recoverAbandonedProviderIntentByID = `-- name: RecoverAbandonedProviderIntentByID :execrows
+const recoverAbandonedActionByID = `-- name: RecoverAbandonedActionByID :execrows
 UPDATE billing.actions
 SET status = 'unknown_needs_verify', lease_expires_at = NULL, next_attempt_at = $1::timestamptz,
     claim_token = claim_token + 1,
@@ -3832,15 +3832,15 @@ WHERE merchant_id = $2::uuid AND id = $3::uuid
   AND status = 'in_flight' AND (lease_expires_at IS NULL OR lease_expires_at <= now())
 `
 
-type RecoverAbandonedProviderIntentByIDParams struct {
+type RecoverAbandonedActionByIDParams struct {
 	Now        time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
 // A lapsed claim's token retires with it: its executor writes nothing more.
-func (q *Queries) RecoverAbandonedProviderIntentByID(ctx context.Context, arg RecoverAbandonedProviderIntentByIDParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recoverAbandonedProviderIntentByID, arg.Now, arg.MerchantID, arg.ID)
+func (q *Queries) RecoverAbandonedActionByID(ctx context.Context, arg RecoverAbandonedActionByIDParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recoverAbandonedActionByID, arg.Now, arg.MerchantID, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -3871,7 +3871,7 @@ func (q *Queries) ReleaseCanceledRefundReservations(ctx context.Context, arg Rel
 	return result.RowsAffected(), nil
 }
 
-const releaseUnknownProviderIntentClaim = `-- name: ReleaseUnknownProviderIntentClaim :one
+const releaseUnknownActionClaim = `-- name: ReleaseUnknownActionClaim :one
 UPDATE billing.actions
 SET lease_expires_at = NULL,
     updated_at = now()
@@ -3881,7 +3881,7 @@ WHERE actions.merchant_id = $1::uuid AND id = $2 AND status = 'unknown_needs_ver
 RETURNING next_attempt_at
 `
 
-type ReleaseUnknownProviderIntentClaimParams struct {
+type ReleaseUnknownActionClaimParams struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	ClaimToken int32
@@ -3889,14 +3889,14 @@ type ReleaseUnknownProviderIntentClaimParams struct {
 
 // Releases a resolver lease after rejected evidence, leaving the operation
 // exactly as it was.
-func (q *Queries) ReleaseUnknownProviderIntentClaim(ctx context.Context, arg ReleaseUnknownProviderIntentClaimParams) (time.Time, error) {
-	row := q.db.QueryRow(ctx, releaseUnknownProviderIntentClaim, arg.MerchantID, arg.ID, arg.ClaimToken)
+func (q *Queries) ReleaseUnknownActionClaim(ctx context.Context, arg ReleaseUnknownActionClaimParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, releaseUnknownActionClaim, arg.MerchantID, arg.ID, arg.ClaimToken)
 	var next_attempt_at time.Time
 	err := row.Scan(&next_attempt_at)
 	return next_attempt_at, err
 }
 
-const renewProviderIntentClaim = `-- name: RenewProviderIntentClaim :execrows
+const renewActionClaim = `-- name: RenewActionClaim :execrows
 UPDATE billing.actions
 SET lease_expires_at = now() + make_interval(secs => $1::float8),
     updated_at = now()
@@ -3907,7 +3907,7 @@ WHERE actions.merchant_id = $2::uuid AND id = $3
   AND lease_expires_at > now()
 `
 
-type RenewProviderIntentClaimParams struct {
+type RenewActionClaimParams struct {
 	LeaseSeconds float64
 	MerchantID   uuid.UUID
 	ID           uuid.UUID
@@ -3919,8 +3919,8 @@ type RenewProviderIntentClaimParams struct {
 // so lease_expires_at measures silence from a dead executor, not provider
 // latency. A lapsed lease is never renewed (another executor may hold the row);
 // only the claim's own token renews. 0 rows = lost.
-func (q *Queries) RenewProviderIntentClaim(ctx context.Context, arg RenewProviderIntentClaimParams) (int64, error) {
-	result, err := q.db.Exec(ctx, renewProviderIntentClaim,
+func (q *Queries) RenewActionClaim(ctx context.Context, arg RenewActionClaimParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renewActionClaim,
 		arg.LeaseSeconds,
 		arg.MerchantID,
 		arg.ID,
@@ -3933,7 +3933,7 @@ func (q *Queries) RenewProviderIntentClaim(ctx context.Context, arg RenewProvide
 	return result.RowsAffected(), nil
 }
 
-const retainProviderIntentCollectionCandidate = `-- name: RetainProviderIntentCollectionCandidate :execrows
+const retainActionCollectionCandidate = `-- name: RetainActionCollectionCandidate :execrows
 UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb)
         || jsonb_build_object('collection_candidate', $1::jsonb),
@@ -3949,7 +3949,7 @@ WHERE id = $2::uuid
        OR result_evidence->'collection_candidate' = $1::jsonb)
 `
 
-type RetainProviderIntentCollectionCandidateParams struct {
+type RetainActionCollectionCandidateParams struct {
 	Candidate  []byte
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -3960,8 +3960,8 @@ type RetainProviderIntentCollectionCandidateParams struct {
 }
 
 // A possible provider reference is a candidate only; it never proves payment.
-func (q *Queries) RetainProviderIntentCollectionCandidate(ctx context.Context, arg RetainProviderIntentCollectionCandidateParams) (int64, error) {
-	result, err := q.db.Exec(ctx, retainProviderIntentCollectionCandidate,
+func (q *Queries) RetainActionCollectionCandidate(ctx context.Context, arg RetainActionCollectionCandidateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retainActionCollectionCandidate,
 		arg.Candidate,
 		arg.ID,
 		arg.MerchantID,
@@ -3976,7 +3976,7 @@ func (q *Queries) RetainProviderIntentCollectionCandidate(ctx context.Context, a
 	return result.RowsAffected(), nil
 }
 
-const retainProviderIntentQualifiedEvidence = `-- name: RetainProviderIntentQualifiedEvidence :execrows
+const retainActionQualifiedEvidence = `-- name: RetainActionQualifiedEvidence :execrows
 UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb)
         || jsonb_build_object($1::text, $2::jsonb),
@@ -4008,7 +4008,7 @@ WHERE id = $3::uuid
        OR result_evidence->$1::text = $2::jsonb)
 `
 
-type RetainProviderIntentQualifiedEvidenceParams struct {
+type RetainActionQualifiedEvidenceParams struct {
 	EvidenceKey string
 	Receipt     []byte
 	ID          uuid.UUID
@@ -4021,8 +4021,8 @@ type RetainProviderIntentQualifiedEvidenceParams struct {
 
 // Custody binds immutable provider facts to the accepted operation. A repeated
 // identical receipt succeeds; a conflicting receipt or terminal row never changes.
-func (q *Queries) RetainProviderIntentQualifiedEvidence(ctx context.Context, arg RetainProviderIntentQualifiedEvidenceParams) (int64, error) {
-	result, err := q.db.Exec(ctx, retainProviderIntentQualifiedEvidence,
+func (q *Queries) RetainActionQualifiedEvidence(ctx context.Context, arg RetainActionQualifiedEvidenceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retainActionQualifiedEvidence,
 		arg.EvidenceKey,
 		arg.Receipt,
 		arg.ID,
@@ -4038,7 +4038,7 @@ func (q *Queries) RetainProviderIntentQualifiedEvidence(ctx context.Context, arg
 	return result.RowsAffected(), nil
 }
 
-const retainProviderIntentRebillDecline = `-- name: RetainProviderIntentRebillDecline :execrows
+const retainActionRebillDecline = `-- name: RetainActionRebillDecline :execrows
 UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object('rebill_decline', $1::jsonb),
     updated_at = now()
@@ -4052,7 +4052,7 @@ WHERE id = $2::uuid AND merchant_id = $3::uuid
        OR result_evidence->'rebill_decline' = $1::jsonb)
 `
 
-type RetainProviderIntentRebillDeclineParams struct {
+type RetainActionRebillDeclineParams struct {
 	Decline    []byte
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -4061,8 +4061,8 @@ type RetainProviderIntentRebillDeclineParams struct {
 	ClaimToken int32
 }
 
-func (q *Queries) RetainProviderIntentRebillDecline(ctx context.Context, arg RetainProviderIntentRebillDeclineParams) (int64, error) {
-	result, err := q.db.Exec(ctx, retainProviderIntentRebillDecline,
+func (q *Queries) RetainActionRebillDecline(ctx context.Context, arg RetainActionRebillDeclineParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retainActionRebillDecline,
 		arg.Decline,
 		arg.ID,
 		arg.MerchantID,
@@ -4076,7 +4076,7 @@ func (q *Queries) RetainProviderIntentRebillDecline(ctx context.Context, arg Ret
 	return result.RowsAffected(), nil
 }
 
-const retainProviderIntentRebillPreparation = `-- name: RetainProviderIntentRebillPreparation :execrows
+const retainActionRebillPreparation = `-- name: RetainActionRebillPreparation :execrows
 UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object('rebill_preparation', $1::jsonb),
     updated_at = now()
@@ -4089,7 +4089,7 @@ WHERE id = $2::uuid AND merchant_id = $3::uuid
        OR result_evidence->'rebill_preparation' = $1::jsonb)
 `
 
-type RetainProviderIntentRebillPreparationParams struct {
+type RetainActionRebillPreparationParams struct {
 	Preparation []byte
 	ID          uuid.UUID
 	MerchantID  uuid.UUID
@@ -4098,8 +4098,8 @@ type RetainProviderIntentRebillPreparationParams struct {
 	ClaimToken  int32
 }
 
-func (q *Queries) RetainProviderIntentRebillPreparation(ctx context.Context, arg RetainProviderIntentRebillPreparationParams) (int64, error) {
-	result, err := q.db.Exec(ctx, retainProviderIntentRebillPreparation,
+func (q *Queries) RetainActionRebillPreparation(ctx context.Context, arg RetainActionRebillPreparationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retainActionRebillPreparation,
 		arg.Preparation,
 		arg.ID,
 		arg.MerchantID,
@@ -4209,6 +4209,43 @@ func (q *Queries) SubscriptionSchedulePushInFlight(ctx context.Context, arg Subs
 	return column_1, err
 }
 
+const supersedeActionsBySubject = `-- name: SupersedeActionsBySubject :execrows
+UPDATE billing.actions
+SET status = 'superseded',
+    last_failure_reason = $1,
+    blocked_by = NULL,
+    updated_at = now()
+WHERE actions.merchant_id = $2::uuid AND intent_type = $3
+  AND subscription_id = $4
+  AND (status = 'failed_retryable' OR (status = 'pending' AND attempts = 0))
+  AND NOT (intent_type='initial_membership' AND coalesce(result_evidence,'{}'::jsonb) ? 'initial_submitted')
+  AND intent_type <> 'subscription_collection'
+`
+
+type SupersedeActionsBySubjectParams struct {
+	Reason         *string
+	MerchantID     uuid.UUID
+	IntentType     string
+	SubscriptionID *uuid.UUID
+}
+
+// Supersedes every live intent of one type for one subscription (e.g. a
+// resume superseding the pending deferred delete). in_flight rows are left to
+// their executor: its per-type relevance check re-verifies before acting, so
+// a racing supersede is advisory there.
+func (q *Queries) SupersedeActionsBySubject(ctx context.Context, arg SupersedeActionsBySubjectParams) (int64, error) {
+	result, err := q.db.Exec(ctx, supersedeActionsBySubject,
+		arg.Reason,
+		arg.MerchantID,
+		arg.IntentType,
+		arg.SubscriptionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const supersedePendingNMIDelete = `-- name: SupersedePendingNMIDelete :execrows
 UPDATE billing.actions
 SET status='superseded', last_failure_reason=$1, blocked_by=NULL, updated_at=now()
@@ -4229,43 +4266,6 @@ type SupersedePendingNMIDeleteParams struct {
 // previous binding may retain an independent historical deletion obligation.
 func (q *Queries) SupersedePendingNMIDelete(ctx context.Context, arg SupersedePendingNMIDeleteParams) (int64, error) {
 	result, err := q.db.Exec(ctx, supersedePendingNMIDelete, arg.Reason, arg.MerchantID, arg.IdempotencyKey)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const supersedeProviderIntentsBySubject = `-- name: SupersedeProviderIntentsBySubject :execrows
-UPDATE billing.actions
-SET status = 'superseded',
-    last_failure_reason = $1,
-    blocked_by = NULL,
-    updated_at = now()
-WHERE actions.merchant_id = $2::uuid AND intent_type = $3
-  AND subscription_id = $4
-  AND (status = 'failed_retryable' OR (status = 'pending' AND attempts = 0))
-  AND NOT (intent_type='initial_membership' AND coalesce(result_evidence,'{}'::jsonb) ? 'initial_submitted')
-  AND intent_type <> 'subscription_collection'
-`
-
-type SupersedeProviderIntentsBySubjectParams struct {
-	Reason         *string
-	MerchantID     uuid.UUID
-	IntentType     string
-	SubscriptionID *uuid.UUID
-}
-
-// Supersedes every live intent of one type for one subscription (e.g. a
-// resume superseding the pending deferred delete). in_flight rows are left to
-// their executor: its per-type relevance check re-verifies before acting, so
-// a racing supersede is advisory there.
-func (q *Queries) SupersedeProviderIntentsBySubject(ctx context.Context, arg SupersedeProviderIntentsBySubjectParams) (int64, error) {
-	result, err := q.db.Exec(ctx, supersedeProviderIntentsBySubject,
-		arg.Reason,
-		arg.MerchantID,
-		arg.IntentType,
-		arg.SubscriptionID,
-	)
 	if err != nil {
 		return 0, err
 	}
@@ -4309,14 +4309,14 @@ func (q *Queries) SupersedeUnsubmittedSystemAction(ctx context.Context, arg Supe
 	return result.RowsAffected(), nil
 }
 
-const takeBackProviderIntentProgress = `-- name: TakeBackProviderIntentProgress :execrows
+const takeBackActionProgress = `-- name: TakeBackActionProgress :execrows
 UPDATE billing.actions
 SET result_evidence = result_evidence - $1::text, updated_at = now()
 WHERE id = $2::uuid AND merchant_id = $3::uuid
   AND status = 'in_flight' AND claim_token = $4::int
 `
 
-type TakeBackProviderIntentProgressParams struct {
+type TakeBackActionProgressParams struct {
 	Key        string
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -4325,8 +4325,8 @@ type TakeBackProviderIntentProgressParams struct {
 
 // Takes back a progress marker the claim holding the operation wrote: its
 // send was refused before the wire.
-func (q *Queries) TakeBackProviderIntentProgress(ctx context.Context, arg TakeBackProviderIntentProgressParams) (int64, error) {
-	result, err := q.db.Exec(ctx, takeBackProviderIntentProgress,
+func (q *Queries) TakeBackActionProgress(ctx context.Context, arg TakeBackActionProgressParams) (int64, error) {
+	result, err := q.db.Exec(ctx, takeBackActionProgress,
 		arg.Key,
 		arg.ID,
 		arg.MerchantID,

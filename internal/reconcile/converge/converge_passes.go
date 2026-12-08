@@ -295,7 +295,7 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	// A decline is not one: a customer leaving a declined card is ordinary, and
 	// the new-card decline rule watches the rate.
 	// Surface-only; it closes once its operation is no longer abandoned.
-	abandoned, err := q.ListAbandonedProviderIntents(ctx, gen.ListAbandonedProviderIntentsParams{
+	abandoned, err := q.ListAbandonedActions(ctx, gen.ListAbandonedActionsParams{
 		MerchantID: mid, Since: now.Add(-abandonedLookback), Now: now, RowLimit: convergeScanCap,
 	})
 	if err != nil {
@@ -328,7 +328,7 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	// anything else means provider failures or a lost job. Never repaired
 	// here: the intent's job owns it.
 	actionCutoff, verifyCutoff := now.Add(-stuckActionableAge), now.Add(-stuckVerifyAge)
-	stuck, err := q.ListStuckProviderIntents(ctx, gen.ListStuckProviderIntentsParams{
+	stuck, err := q.ListStuckActions(ctx, gen.ListStuckActionsParams{
 		MerchantID: mid, ActionCutoff: actionCutoff, VerifyCutoff: verifyCutoff, RowLimit: convergeScanCap,
 	})
 	if err != nil {

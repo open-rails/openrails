@@ -53,7 +53,7 @@ func (s *Store) completeCollectedPayment(ctx context.Context, in gen.BillingActi
 	if err := refuseCustodyKeys(outcome.Evidence); err != nil {
 		return err
 	}
-	current, err := s.db.Gen(ctx).LockProviderIntentForCollectionCompletion(ctx, gen.LockProviderIntentForCollectionCompletionParams{ID: in.ID, MerchantID: in.MerchantID})
+	current, err := s.db.Gen(ctx).LockActionForCollectionCompletion(ctx, gen.LockActionForCollectionCompletionParams{ID: in.ID, MerchantID: in.MerchantID})
 	if err != nil {
 		return err
 	}
@@ -219,7 +219,7 @@ func (s *Store) completeCollectedPayment(ctx context.Context, in gen.BillingActi
 	if current.ClaimToken != token {
 		return ErrClaimLost
 	}
-	result, err := s.db.Gen(ctx).CompleteProviderIntentCollection(ctx, gen.CompleteProviderIntentCollectionParams{ID: in.ID, MerchantID: in.MerchantID, ClaimToken: token, Status: status, Evidence: raw, Reason: reason, Now: now})
+	result, err := s.db.Gen(ctx).CompleteActionCollection(ctx, gen.CompleteActionCollectionParams{ID: in.ID, MerchantID: in.MerchantID, ClaimToken: token, Status: status, Evidence: raw, Reason: reason, Now: now})
 	if err != nil {
 		return err
 	}

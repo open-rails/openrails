@@ -374,7 +374,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 		var total int64
 		var rows []gen.BillingAction
 		for _, statusFilter := range statusFilters {
-			n, err := q.CountProviderIntents(ctx, gen.CountProviderIntentsParams{
+			n, err := q.CountActions(ctx, gen.CountActionsParams{
 				MerchantID: merchantID.UUID(),
 				Status:     statusFilter, Rail: providerFilter, IntentType: typeFilter,
 			})
@@ -382,7 +382,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 				return fmt.Errorf("count provider intents: %w", err)
 			}
 			total += n
-			part, err := q.ListProviderIntents(ctx, gen.ListProviderIntentsParams{
+			part, err := q.ListActions(ctx, gen.ListActionsParams{
 				MerchantID: merchantID.UUID(),
 				Status:     statusFilter, Rail: providerFilter, IntentType: typeFilter,
 				PageLimit: int64(limit), PageOffset: 0,

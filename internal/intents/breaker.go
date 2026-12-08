@@ -151,7 +151,7 @@ func (s *Store) MarkSent(ctx context.Context, in gen.BillingAction) error {
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.Gen(ctx).MarkProviderIntentSent(ctx, gen.MarkProviderIntentSentParams{MerchantID: in.MerchantID, ID: in.ID, Attempt: in.Attempts, ClaimToken: token})
+	rows, err := s.db.Gen(ctx).MarkActionSent(ctx, gen.MarkActionSentParams{MerchantID: in.MerchantID, ID: in.ID, Attempt: in.Attempts, ClaimToken: token})
 	if err != nil {
 		return err
 	}
