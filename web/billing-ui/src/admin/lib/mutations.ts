@@ -6,6 +6,7 @@ import { ApiError, collectCursorPages } from "#orba/lib/api/client"
 import type {
   ApprovePendingActionsParams,
   CreateCreditNoteParams,
+  CreateCustomerDiscountParams,
   CreateDiscountCodeParams,
   CreateDiscountParams,
   CreatePSPParams,
@@ -137,6 +138,8 @@ export function createMutations(
     updateDiscount,
     createDiscountCode,
     updateDiscountCode,
+    createCustomerDiscount,
+    revokeCustomerDiscount,
     createCreditNote,
     setTaxProvider,
   } = api
@@ -842,6 +845,40 @@ export function createMutations(
           body: UpdateDiscountCodeParams
         }) => updateDiscountCode(id, body),
         onSuccess: invalidateTreeOnSuccess(queryClient, keys.discountCodes()),
+      })
+    },
+    createCustomerDiscount: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.customers(), "discounts", "create"],
+        mutationFn: ({
+          customerId,
+          body,
+        }: {
+          customerId: string
+          body: CreateCustomerDiscountParams
+        }) => createCustomerDiscount(customerId, body),
+        onSuccess: (_data, { customerId }) =>
+          queryClient.invalidateQueries({
+            queryKey: [...keys.customer(customerId), "discounts"],
+          }),
+      })
+    },
+    revokeCustomerDiscount: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.customers(), "discounts", "revoke"],
+        mutationFn: ({
+          customerId,
+          attachmentId,
+        }: {
+          customerId: string
+          attachmentId: string
+        }) => revokeCustomerDiscount(customerId, attachmentId),
+        onSuccess: (_data, { customerId }) =>
+          queryClient.invalidateQueries({
+            queryKey: [...keys.customer(customerId), "discounts"],
+          }),
       })
     },
     createCreditNote: (queryClient: QueryClient) => {

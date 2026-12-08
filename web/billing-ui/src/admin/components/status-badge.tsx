@@ -19,6 +19,7 @@ const tones: Record<string, string> = {
   landed: settled,
   collected: settled,
   current: settled,
+  redeemed: settled,
   held,
   past_due: held,
   grace: held,
@@ -44,6 +45,8 @@ const tones: Record<string, string> = {
   superseded: inactive,
   already_resolved: inactive,
   canceled: inactive,
+  expired: inactive,
+  revoked: inactive,
 }
 
 // statusLabel is a wire status in plain words: partially_refunded reads

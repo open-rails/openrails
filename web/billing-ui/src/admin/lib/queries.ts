@@ -14,6 +14,7 @@ import {
   type SubscriptionFilters,
 } from "#orba/lib/api/endpoints"
 import type {
+  CustomerDiscountFilters,
   DiscountCodeFilters,
   DiscountFilters,
 } from "#orba/lib/api/discount-endpoints"
@@ -136,6 +137,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listDiscounts,
     getDiscount,
     listDiscountCodes,
+    listCustomerDiscounts,
     listCreditNotes,
     getCreditNote,
     listTaxProviders,
@@ -790,6 +792,31 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
           ),
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load promo codes" },
+      }),
+    customerDiscounts: (
+      customerId: string,
+      filters: CustomerDiscountFilters,
+      limit: number,
+      cursor?: string
+    ) =>
+      queryOptions({
+        queryKey: [
+          ...queryKeys.customer(customerId),
+          "discounts",
+          filters,
+          limit,
+          cursor,
+        ],
+        queryFn: ({ signal }) =>
+          listCustomerDiscounts(
+            customerId,
+            filters,
+            { limit, cursor: cursor || undefined },
+            signal
+          ),
+        enabled: Boolean(customerId),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load customer discounts" },
       }),
     creditNotes: (
       filters: CreditNoteFilters,

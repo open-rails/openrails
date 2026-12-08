@@ -514,6 +514,17 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Customers().UpdateDefaultAddress(ctx, customer, address)
 			return err
 		}},
+		{"POST /v1/customers/{customer_id}/discounts", "/v1/customers/" + customer.String() + "/discounts", "", billing.CreateCustomerDiscountParams{DiscountID: discount}, func(c *Client) error {
+			_, err := c.Customers().CreateDiscount(ctx, customer, billing.CreateCustomerDiscountParams{DiscountID: discount})
+			return err
+		}},
+		{"GET /v1/customers/{customer_id}/discounts", "/v1/customers/" + customer.String() + "/discounts", "", billing.CustomerDiscountListParams{Status: billing.CustomerDiscountStatusActive}, func(c *Client) error {
+			return drain(c.Customers().ListDiscounts(ctx, customer, billing.CustomerDiscountListParams{Status: billing.CustomerDiscountStatusActive}))
+		}},
+		{"DELETE /v1/customers/{customer_id}/discounts/{attachment_id}", "/v1/customers/" + customer.String() + "/discounts/" + billing.CustomerDiscountID(uuid.MustParse("01900000-0000-7000-8000-000000000099")).String(), "", nil, func(c *Client) error {
+			_, err := c.Customers().RevokeDiscount(ctx, customer, billing.CustomerDiscountID(uuid.MustParse("01900000-0000-7000-8000-000000000099")))
+			return err
+		}},
 	} {
 		t.Run(c.route, func(t *testing.T) {
 			w := &wire{}

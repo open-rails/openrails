@@ -239,7 +239,8 @@ func CalculateQuoteShipping(ctx context.Context, d *db.DB, q *gen.Queries, merch
 	if now.IsZero() {
 		now = time.Now().UTC() //openrails:clock default when no clock is supplied
 	}
-	if dest != nil && len(opts.CachedOptions) > 0 && (opts.CachedExpiresAt == nil || now.Before(*opts.CachedExpiresAt)) {
+	wantFreeShipping := quote.Discount != nil && quote.Discount.Kind == string(billing.DiscountKindFreeShipping)
+	if dest != nil && len(opts.CachedOptions) > 0 && (opts.CachedExpiresAt == nil || now.Before(*opts.CachedExpiresAt)) && shipping.CachedOptionsMatchFreeShipping(opts.CachedOptions, wantFreeShipping) {
 		selected, err := shipping.SelectFromCachedOptions(cfg.Shipping, opts.CachedOptions, opts.SelectedOptionID, opts.SelectedCode, opts.AllowMissingSelection)
 		if err != nil {
 			return err
@@ -342,6 +343,7 @@ func buildQuoteShippingInput(merchantID, customerID uuid.UUID, quote *Quote, des
 		Destination:           dest,
 		Subtotal:              quote.Subtotal,
 		DiscountAmount:        quote.DiscountAmount,
+		FreeShippingCoupon:    quote.Discount != nil && quote.Discount.Kind == string(billing.DiscountKindFreeShipping),
 		SelectedOptionID:      opts.SelectedOptionID,
 		SelectedCode:          opts.SelectedCode,
 		Lines:                 lines,

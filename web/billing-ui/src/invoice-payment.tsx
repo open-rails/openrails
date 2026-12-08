@@ -31,6 +31,7 @@ import { Button } from "./components/ui/button"
 import { cardText } from "./account/format"
 import { SolanaBody } from "./components/qr"
 import { SavedMethods, NEW_CARD_VALUE } from "./components/saved-methods"
+import { AppliedDiscountRow } from "./components/applied-discount-row"
 import { ShippingPicker } from "./components/shipping-picker"
 import { LoadingSkeleton } from "./components/states"
 import {
@@ -701,6 +702,11 @@ function CollectionPayment<T extends Payable>({
             </span>
           </div>
         ))}
+        <AppliedDiscountRow
+          discount={payable.discount}
+          discountAmount={payable.discount_amount}
+          formatMoney={money}
+        />
         {hasShippingSummary ? (
           <div className="flex items-start justify-between gap-4 py-1.5 text-[13.5px] text-muted-foreground">
             <span>

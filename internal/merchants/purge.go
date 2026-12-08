@@ -43,7 +43,7 @@ var merchantOwnedTables = []string{
 	"payment_attempts", "mandates",
 	"payment_collections", "actions",
 	"product_access", "allowance_log", "allowance_balances", "customer_limits", "charge_checkpoints", "usage_rating_failures", "usage_rating_watermarks", "disputes", "payments", "subscription_discounts", "subscription_items", "subscriptions",
-	"checkout_session_tax_lines", "checkout_session_lines", "checkout_sessions",
+	"customer_discounts", "checkout_session_tax_lines", "checkout_session_lines", "checkout_sessions",
 	// receivables: their settings; what is owed stays.
 	"receivables", "payment_methods", "psp_customers",
 	// The notifier's contacts of the merchant's customers and its notice
@@ -85,6 +85,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsSubscriptionItems(ctx, id)
 	case "subscriptions":
 		return q.CountMerchantRowsSubscriptions(ctx, id)
+	case "customer_discounts":
+		return q.CountMerchantRowsCustomerDiscounts(ctx, id)
 	case "checkout_session_tax_lines":
 		return q.CountMerchantRowsCheckoutSessionTaxLines(ctx, id)
 	case "checkout_session_lines":
@@ -160,6 +162,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsSubscriptionItems(ctx, id)
 	case "subscriptions":
 		return q.PurgeMerchantRowsSubscriptions(ctx, id)
+	case "customer_discounts":
+		return q.PurgeMerchantRowsCustomerDiscounts(ctx, id)
 	case "checkout_session_tax_lines":
 		if err := q.LockMerchantCheckoutSessionsForPurge(ctx, id); err != nil {
 			return err

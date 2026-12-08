@@ -1863,6 +1863,24 @@ export const billingAdminMessages = {
   Discounts: "Discounts",
   "Create discount": "Create discount",
   "Edit discount": "Edit discount",
+  "Free shipping": "Free shipping",
+  "Waives shipping charges on eligible shippable checkouts.":
+    "Waives shipping charges on eligible shippable checkouts.",
+  "Reusable percentage, fixed-amount, and free-shipping discounts and campaign offer codes.":
+    "Reusable percentage, fixed-amount, and free-shipping discounts and campaign offer codes.",
+  "Attached discounts": "Attached discounts",
+  "Attach discount": "Attach discount",
+  "No attached discounts.": "No attached discounts.",
+  "Automatically applies on this customer's next eligible checkout.":
+    "Automatically applies on this customer's next eligible checkout.",
+  "Claim link": "Claim link",
+  Staff: "Staff",
+  "Expires at (optional)": "Expires at (optional)",
+  "Load customer discounts": "Load customer discounts",
+  "Discount attached to customer": "Discount attached to customer",
+  "Attached discount revoked": "Attached discount revoked",
+  "Revoke attached discount": "Revoke attached discount",
+  "Revoke discount": "Revoke discount",
   "Promo codes": "Promo codes",
   "Create promo code": "Create promo code",
   "Edit promo code": "Edit promo code",
@@ -1995,4 +2013,8 @@ export const billingAdminMessages = {
   "Webhook secret saved": "Webhook secret saved",
   "Save webhook token": "Save webhook token",
   "Webhook token saved": "Webhook token saved",
+  Redeemed: "Redeemed",
+  "Select a discount…": "Select a discount…",
+  "Enter discount ID manually": "Enter discount ID manually",
+  "Choose from list": "Choose from list",
 } as const

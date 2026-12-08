@@ -330,6 +330,12 @@ export const ja: BillingUiMessageBundle = {
     checkout: "購入手続きへ",
     emptyCart: "カートを空にする",
   },
+  discount: {
+    label: "割引",
+    freeShipping: "送料無料",
+    percentOff: "{percent}オフ",
+    free: "無料",
+  },
   embeddedPayment: {
     title: "お支払い",
     loading: "安全な支払いページを読み込んでいます…",

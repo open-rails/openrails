@@ -252,6 +252,12 @@ export const en = {
     checkout: "Check out",
     emptyCart: "Empty cart",
   },
+  discount: {
+    label: "Discount",
+    freeShipping: "Free shipping",
+    percentOff: "{percent} off",
+    free: "Free",
+  },
   embeddedPayment: {
     title: "Payment",
     loading: "Loading secure payment page…",

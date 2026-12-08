@@ -104,6 +104,9 @@ function formatDiscountTerms(d: Discount): string {
   if (d.kind === "fixed" && d.amount !== null && d.currency) {
     return `${formatNativeAmount(d.amount, d.currency)} off`
   }
+  if (d.kind === "free_shipping") {
+    return "Free shipping"
+  }
   return d.kind
 }
 
@@ -303,7 +306,7 @@ function DiscountsView() {
             <AdminMessage id="Discounts" />
           </h1>
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id="Reusable percentage and fixed-amount discounts and customer-facing promo codes." />
+            <AdminMessage id="Reusable percentage, fixed-amount, and free-shipping discounts and campaign offer codes." />
           </p>
         </div>
         {canUpdate && (
@@ -680,7 +683,9 @@ function CreateDiscountDialog({
   const mutation = useMutation(adminMutations.createDiscount(queryClient))
 
   const [name, setName] = React.useState("")
-  const [kind, setKind] = React.useState<"percent" | "fixed">("percent")
+  const [kind, setKind] = React.useState<"percent" | "fixed" | "free_shipping">(
+    "percent"
+  )
   const [percent, setPercent] = React.useState("20")
   const [amount, setAmount] = React.useState("")
   const [currency, setCurrency] = React.useState("USD")
@@ -730,10 +735,11 @@ function CreateDiscountDialog({
       return
     }
 
+    const effectiveDuration = kind === "free_shipping" ? "once" : duration
     const body: CreateDiscountParams = {
       name: trimmedName,
       kind,
-      duration,
+      duration: effectiveDuration,
       ...(firstTimeOnly ? { first_time_only: true } : {}),
     }
 
@@ -744,7 +750,7 @@ function CreateDiscountDialog({
         return
       }
       body.percent_bps = bps
-    } else {
+    } else if (kind === "fixed") {
       const parsedAmount = nativeAmountFromInput(amount, currency)
       if (!parsedAmount || !isPositiveDecimal(parsedAmount)) {
         setError(`Enter a positive ${currency} amount.`)
@@ -754,7 +760,7 @@ function CreateDiscountDialog({
       body.currency = currency
     }
 
-    if (duration === "repeating") {
+    if (effectiveDuration === "repeating") {
       const cycles = parseOptionalPositiveInt(durationCycles)
       if (!cycles.ok || !cycles.value) {
         setError("Enter a positive whole number of cycles.")
@@ -867,12 +873,20 @@ function CreateDiscountDialog({
                 id={adminId("create-discount-kind")}
                 className="h-9 rounded-md border bg-background px-2 text-sm"
                 value={kind}
-                onChange={(e) =>
-                  setKind(e.target.value as "percent" | "fixed")
-                }
+                onChange={(e) => {
+                  const nextKind = e.target.value as
+                    | "percent"
+                    | "fixed"
+                    | "free_shipping"
+                  setKind(nextKind)
+                  if (nextKind === "free_shipping") {
+                    setDuration("once")
+                  }
+                }}
               >
                 <option value="percent">{text("Percentage")}</option>
                 <option value="fixed">{text("Fixed amount")}</option>
+                <option value="free_shipping">{text("Free shipping")}</option>
               </select>
             </div>
 
@@ -890,7 +904,7 @@ function CreateDiscountDialog({
                   required
                 />
               </div>
-            ) : (
+            ) : kind === "fixed" ? (
               <div className="grid grid-cols-[1fr_6rem] gap-2">
                 <div className="grid gap-1.5">
                   <Label htmlFor={adminId("create-discount-amount")}>
@@ -923,6 +937,10 @@ function CreateDiscountDialog({
                   </select>
                 </div>
               </div>
+            ) : (
+              <div className="flex items-end pb-1.5 text-xs text-muted-foreground">
+                <AdminMessage id="Waives shipping charges on eligible shippable checkouts." />
+              </div>
             )}
           </div>
 
@@ -934,7 +952,8 @@ function CreateDiscountDialog({
               <select
                 id={adminId("create-discount-duration")}
                 className="h-9 rounded-md border bg-background px-2 text-sm"
-                value={duration}
+                value={kind === "free_shipping" ? "once" : duration}
+                disabled={kind === "free_shipping"}
                 onChange={(e) =>
                   setDuration(
                     e.target.value as "once" | "repeating" | "forever"
@@ -942,8 +961,12 @@ function CreateDiscountDialog({
                 }
               >
                 <option value="once">{text("Once")}</option>
-                <option value="repeating">{text("Repeating")}</option>
-                <option value="forever">{text("Forever")}</option>
+                {kind !== "free_shipping" && (
+                  <>
+                    <option value="repeating">{text("Repeating")}</option>
+                    <option value="forever">{text("Forever")}</option>
+                  </>
+                )}
               </select>
             </div>
             {duration === "repeating" && (

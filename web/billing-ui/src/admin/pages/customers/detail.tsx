@@ -80,6 +80,7 @@ import { CustomerInvoiceProfileSection } from "./invoice-profile"
 import { DefaultCardBadge } from "./default-card-badge"
 import { SharedCardNote } from "./shared-cards"
 import { CustomerCreditSupportSection } from "./credits"
+import { CustomerDiscounts } from "./customer-discounts"
 import { SpendingLimits } from "./spending-limits"
 import { CursorPager } from "#orba/components/cursor-pager"
 import { useUrlCursor } from "#orba/lib/cursor-pages"
@@ -257,6 +258,7 @@ export function CustomerDetailPage() {
           <CustomerPaymentMethods customerId={customerId} />
         </div>
         <div className="grid gap-4">
+          <CustomerDiscounts customerId={customerId} />
           <CustomerEntitlements customerId={customerId} />
           <CustomerProductAccess customerId={customerId} />
         </div>

@@ -128,6 +128,17 @@ func (q *Queries) CountMerchantRowsCustomerBillingContacts(ctx context.Context, 
 	return count, err
 }
 
+const countMerchantRowsCustomerDiscounts = `-- name: CountMerchantRowsCustomerDiscounts :one
+SELECT count(*) FROM billing.customer_discounts WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsCustomerDiscounts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCustomerDiscounts, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsCustomerKeys = `-- name: CountMerchantRowsCustomerKeys :one
 SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND key IS NOT NULL
 `
@@ -519,6 +530,15 @@ UPDATE billing.customers SET invoice_billing_contacts = NULL WHERE merchant_id =
 
 func (q *Queries) PurgeMerchantRowsCustomerBillingContacts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerBillingContacts, merchantID)
+	return err
+}
+
+const purgeMerchantRowsCustomerDiscounts = `-- name: PurgeMerchantRowsCustomerDiscounts :exec
+DELETE FROM billing.customer_discounts WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsCustomerDiscounts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerDiscounts, merchantID)
 	return err
 }
 

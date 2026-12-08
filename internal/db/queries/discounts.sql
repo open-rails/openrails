@@ -247,6 +247,190 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 SELECT * FROM billing.discounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]);
 
+-- name: LockDiscountsByIDs :many
+SELECT * FROM billing.discounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
+ORDER BY id ASC
+FOR UPDATE;
+
 -- name: ListDiscountCodesByIDs :many
 SELECT * FROM billing.discount_codes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: LockDiscountCodesByIDs :many
+SELECT * FROM billing.discount_codes
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
+ORDER BY id ASC
+FOR UPDATE;
+
+-- name: CreateCustomerDiscount :one
+INSERT INTO billing.customer_discounts (
+    merchant_id, id, customer_id, discount_id, discount_code_id,
+    status, source, claimed_via, expires_at, created_at, updated_at
+) VALUES (
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid,
+    sqlc.arg(discount_id)::uuid, sqlc.narg(discount_code_id)::uuid,
+    'active', sqlc.arg(source)::text, sqlc.narg(claimed_via)::text,
+    sqlc.narg(expires_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+)
+RETURNING *;
+
+-- name: GetCustomerDiscount :one
+SELECT * FROM billing.customer_discounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND id = sqlc.arg(id)::uuid;
+
+-- name: LockCustomerDiscount :one
+SELECT * FROM billing.customer_discounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+FOR UPDATE;
+
+-- name: GetActiveCustomerDiscountByDiscount :one
+SELECT * FROM billing.customer_discounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND discount_id = sqlc.arg(discount_id)::uuid
+  AND status = 'active';
+
+-- name: ExpireLapsedCustomerDiscountsForDiscount :exec
+UPDATE billing.customer_discounts cd
+SET status = 'expired',
+    updated_at = sqlc.arg(now)::timestamptz
+FROM billing.discounts d
+WHERE cd.merchant_id = d.merchant_id
+  AND cd.discount_id = d.id
+  AND cd.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND cd.customer_id = sqlc.arg(customer_id)::uuid
+  AND cd.discount_id = sqlc.arg(discount_id)::uuid
+  AND cd.status = 'active'
+  AND cd.checkout_session_id IS NULL
+  AND (
+      (cd.expires_at IS NOT NULL AND cd.expires_at <= sqlc.arg(now)::timestamptz)
+      OR (d.redeem_by IS NOT NULL AND d.redeem_by <= sqlc.arg(now)::timestamptz)
+  );
+
+-- name: ExpireCustomerDiscountByID :execrows
+UPDATE billing.customer_discounts
+SET status = 'expired',
+    checkout_session_id = NULL,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND status = 'active';
+
+-- name: ListCustomerDiscounts :many
+SELECT cd.* FROM billing.customer_discounts cd
+JOIN billing.discounts d ON d.merchant_id = cd.merchant_id AND d.id = cd.discount_id
+WHERE cd.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND cd.customer_id = sqlc.arg(customer_id)::uuid
+  AND (sqlc.narg(status)::text IS NULL OR sqlc.narg(status)::text = CASE
+       WHEN cd.status = 'active' AND (
+           (cd.expires_at IS NOT NULL AND cd.expires_at <= sqlc.arg(now)::timestamptz)
+           OR (d.redeem_by IS NOT NULL AND d.redeem_by <= sqlc.arg(now)::timestamptz)
+       ) THEN 'expired'
+       ELSE cd.status END)
+  AND (sqlc.narg(after_created_at)::timestamptz IS NULL
+       OR (cd.created_at, cd.id) < (sqlc.narg(after_created_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY cd.created_at DESC, cd.id DESC
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: CustomerHasActiveDiscounts :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.customer_discounts
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+      AND customer_id = sqlc.arg(customer_id)::uuid
+      AND status = 'active'
+      AND checkout_session_id IS NULL
+      AND (expires_at IS NULL OR expires_at > sqlc.arg(now)::timestamptz)
+)::boolean AS has_active;
+
+-- name: ListEligibleActiveCustomerDiscounts :many
+SELECT * FROM billing.customer_discounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND status = 'active'
+  AND checkout_session_id IS NULL
+  AND (expires_at IS NULL OR expires_at > sqlc.arg(now)::timestamptz)
+ORDER BY created_at ASC, id ASC;
+
+-- name: LockEligibleActiveCustomerDiscounts :many
+SELECT * FROM billing.customer_discounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND status = 'active'
+  AND checkout_session_id IS NULL
+  AND (expires_at IS NULL OR expires_at > sqlc.arg(now)::timestamptz)
+ORDER BY id ASC
+FOR UPDATE;
+
+-- name: ReserveCustomerDiscountForCheckout :execrows
+UPDATE billing.customer_discounts
+SET checkout_session_id = sqlc.arg(checkout_session_id)::uuid,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND status = 'active'
+  AND checkout_session_id IS NULL
+  AND (expires_at IS NULL OR expires_at > sqlc.arg(now)::timestamptz);
+
+-- name: RedeemCheckoutCustomerDiscount :execrows
+UPDATE billing.customer_discounts
+SET status = 'redeemed',
+    invoice_id = sqlc.arg(invoice_id)::uuid,
+    redeemed_at = sqlc.arg(now)::timestamptz,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
+  AND status = 'active';
+
+-- name: RedeemUnpinnedCheckoutCustomerDiscount :execrows
+UPDATE billing.customer_discounts cd
+SET status = 'redeemed',
+    checkout_session_id = sqlc.arg(checkout_session_id)::uuid,
+    invoice_id = sqlc.arg(invoice_id)::uuid,
+    redeemed_at = sqlc.arg(now)::timestamptz,
+    updated_at = sqlc.arg(now)::timestamptz
+FROM (
+    SELECT id
+    FROM billing.customer_discounts
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+      AND customer_id = sqlc.arg(customer_id)::uuid
+      AND discount_id = sqlc.arg(discount_id)::uuid
+      AND status = 'active'
+      AND checkout_session_id IS NULL
+      AND discount_code_id IS NOT DISTINCT FROM sqlc.narg(discount_code_id)::uuid
+    ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
+    LIMIT 1
+    FOR UPDATE
+) target
+WHERE cd.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND cd.id = target.id;
+
+-- name: ReleaseCheckoutCustomerDiscount :execrows
+UPDATE billing.customer_discounts
+SET checkout_session_id = NULL,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
+  AND status = 'active';
+
+-- name: RevokeCustomerDiscount :execrows
+UPDATE billing.customer_discounts
+SET status = 'revoked',
+    checkout_session_id = NULL,
+    revoked_at = sqlc.arg(now)::timestamptz,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND status = 'active';
+
+-- name: DeleteCustomerDiscountsForCustomer :exec
+DELETE FROM billing.customer_discounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid;

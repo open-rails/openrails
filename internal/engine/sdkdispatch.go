@@ -439,6 +439,40 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.SetDefaultCustomerAddress(ctx, cid, aid)
 	},
+	"POST /v1/customers/{customer_id}/discounts": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.CreateCustomerDiscountParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		out, _, err := s.AttachCustomerDiscount(ctx, cid, p)
+		return out, err
+	},
+	"GET /v1/customers/{customer_id}/discounts": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.CustomerDiscountListParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.ListCustomerDiscounts(ctx, cid, p)
+	},
+	"DELETE /v1/customers/{customer_id}/discounts/{attachment_id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		cid, err := billing.ParseCustomerID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		aid, err := billing.ParseCustomerDiscountID(req.Args[1])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.RevokeCustomerDiscount(ctx, cid, aid)
+	},
 	"POST /v1/credit-grants": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateCreditGrantParams](req.In)
 		if err != nil {
