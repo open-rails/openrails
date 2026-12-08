@@ -17,6 +17,8 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -435,7 +437,8 @@ func (s *EntitlementService) RevokeSourcesForSubscriptionAsOf(ctx context.Contex
 	}
 	at := asOf.UTC()
 	sid := subscriptionID.String()
-	return s.withTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	nested := s.db.Tx() != nil
+	if err := s.withTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if err := lockOwner(ctx, q, mid.UUID(), customer); err != nil {
 			return err
@@ -454,8 +457,17 @@ func (s *EntitlementService) RevokeSourcesForSubscriptionAsOf(ctx context.Contex
 				}
 			}
 		}
+		if err := incidents.Applied(ctx, q, mid.UUID()); err != nil {
+			return fmt.Errorf("record revoke approval: %w", err)
+		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	if !nested {
+		return failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: "revoke_subscription_access", Subscription: subscriptionID})
+	}
+	return nil
 }
 
 type RevokeAccessParams struct {

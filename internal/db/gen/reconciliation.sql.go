@@ -1922,8 +1922,10 @@ FROM (
       AND f.type = ANY ($4::text[])
       AND NOT EXISTS (
           SELECT 1 FROM billing.incident_items i
-          JOIN billing.actions p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
-          WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded')
+          WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL
+            AND (i.intent_ids IS NULL OR EXISTS (
+                SELECT 1 FROM billing.actions p
+                WHERE p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids) AND p.status <> 'succeeded')))
     ORDER BY f.id
     LIMIT $5::int
     FOR UPDATE

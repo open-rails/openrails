@@ -248,9 +248,9 @@ SET cleared_at = now(), updated_at = now()
 FROM jsonb_to_recordset($2::jsonb) AS selected (incident_id uuid, key text, last_seen_at timestamptz)
 WHERE s.incident_id = selected.incident_id AND s.key = selected.key AND s.last_seen_at = selected.last_seen_at
   AND s.cleared_at IS NULL
-  AND (NOT $1::boolean OR s.acted_by IS NULL OR NOT EXISTS (
+  AND (NOT $1::boolean OR s.acted_by IS NULL OR (s.intent_ids IS NOT NULL AND NOT EXISTS (
       SELECT 1 FROM billing.actions p
-      WHERE p.merchant_id = s.merchant_id AND p.id = ANY(s.intent_ids) AND p.status <> 'succeeded'))
+      WHERE p.merchant_id = s.merchant_id AND p.id = ANY(s.intent_ids) AND p.status <> 'succeeded')))
 RETURNING s.incident_id, s.merchant_id, s.type, s.key, s.body, s.last_seen_at, s.cleared_at, s.dismissed_at, s.dismissed_by, s.action, s.acted_by, s.acted_at, s.intent_ids, s.created_at, s.updated_at
 `
 
@@ -261,9 +261,9 @@ type ClearSelectedItemsParams struct {
 
 // Clears only items still open and unchanged after their incidents were
 // locked: selected is each item's incident, key and last sighting. With
-// approved_wait, an item a person approved stays open until every operation
-// its action queued succeeded (one gone counts as done): its work clears it,
-// or a person does.
+// approved_wait, an item a person approved stays open until its work
+// finishes and every operation it queued succeeded (one gone counts as
+// done): its work clears it, or a person does.
 func (q *Queries) ClearSelectedItems(ctx context.Context, arg ClearSelectedItemsParams) ([]BillingIncidentItem, error) {
 	rows, err := q.db.Query(ctx, clearSelectedItems, arg.ApprovedWait, arg.Selected)
 	if err != nil {
@@ -310,8 +310,10 @@ WHERE n.id = $5::uuid AND n.merchant_id IS NOT DISTINCT FROM $6::uuid
   AND (n.state = 'open' OR ($1::text = 'resolved' AND n.state = 'dismissed'))
   AND ($3::text IS NOT NULL OR $1::text <> 'resolved' OR NOT EXISTS (
       SELECT 1 FROM billing.incident_items i
-      JOIN billing.actions p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
-      WHERE i.incident_id = n.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded'))
+      WHERE i.incident_id = n.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL
+        AND (i.intent_ids IS NULL OR EXISTS (
+            SELECT 1 FROM billing.actions p
+            WHERE p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids) AND p.status <> 'succeeded'))))
 RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, import_id, created_at, updated_at
 `
 
@@ -1742,8 +1744,10 @@ FROM (SELECT f.id, f.state FROM billing.incidents f
         AND f.merchant_id IS NOT DISTINCT FROM $3::uuid AND f.psp_id IS NOT DISTINCT FROM $4::uuid
         AND NOT EXISTS (
             SELECT 1 FROM billing.incident_items i
-            JOIN billing.actions p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
-            WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded')
+            WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL
+              AND (i.intent_ids IS NULL OR EXISTS (
+                  SELECT 1 FROM billing.actions p
+                  WHERE p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids) AND p.status <> 'succeeded')))
       FOR UPDATE) o
 WHERE n.id = o.id AND n.state <> 'resolved'
 RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.expires_at, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.import_id, n.created_at, n.updated_at, o.state AS previous_state

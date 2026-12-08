@@ -145,17 +145,17 @@ WHERE i.type = sqlc.arg(type)::text AND i.key = ANY(sqlc.arg(keys)::text[]) AND 
 -- name: ClearSelectedItems :many
 -- Clears only items still open and unchanged after their incidents were
 -- locked: selected is each item's incident, key and last sighting. With
--- approved_wait, an item a person approved stays open until every operation
--- its action queued succeeded (one gone counts as done): its work clears it,
--- or a person does.
+-- approved_wait, an item a person approved stays open until its work
+-- finishes and every operation it queued succeeded (one gone counts as
+-- done): its work clears it, or a person does.
 UPDATE billing.incident_items s
 SET cleared_at = now(), updated_at = now()
 FROM jsonb_to_recordset(sqlc.arg(selected)::jsonb) AS selected (incident_id uuid, key text, last_seen_at timestamptz)
 WHERE s.incident_id = selected.incident_id AND s.key = selected.key AND s.last_seen_at = selected.last_seen_at
   AND s.cleared_at IS NULL
-  AND (NOT sqlc.arg(approved_wait)::boolean OR s.acted_by IS NULL OR NOT EXISTS (
+  AND (NOT sqlc.arg(approved_wait)::boolean OR s.acted_by IS NULL OR (s.intent_ids IS NOT NULL AND NOT EXISTS (
       SELECT 1 FROM billing.actions p
-      WHERE p.merchant_id = s.merchant_id AND p.id = ANY(s.intent_ids) AND p.status <> 'succeeded'))
+      WHERE p.merchant_id = s.merchant_id AND p.id = ANY(s.intent_ids) AND p.status <> 'succeeded')))
 RETURNING s.*;
 
 -- name: ClearIncidentItems :many
@@ -186,8 +186,10 @@ FROM (SELECT f.id, f.state FROM billing.incidents f
         AND f.merchant_id IS NOT DISTINCT FROM sqlc.narg(merchant_id)::uuid AND f.psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid
         AND NOT EXISTS (
             SELECT 1 FROM billing.incident_items i
-            JOIN billing.actions p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
-            WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded')
+            WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL
+              AND (i.intent_ids IS NULL OR EXISTS (
+                  SELECT 1 FROM billing.actions p
+                  WHERE p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids) AND p.status <> 'succeeded')))
       FOR UPDATE) o
 WHERE n.id = o.id AND n.state <> 'resolved'
 RETURNING sqlc.embed(n), o.state AS previous_state;
@@ -206,8 +208,10 @@ WHERE n.id = sqlc.arg(id)::uuid AND n.merchant_id IS NOT DISTINCT FROM sqlc.narg
   AND (n.state = 'open' OR (sqlc.arg(state)::text = 'resolved' AND n.state = 'dismissed'))
   AND (sqlc.narg(resolved_by)::text IS NOT NULL OR sqlc.arg(state)::text <> 'resolved' OR NOT EXISTS (
       SELECT 1 FROM billing.incident_items i
-      JOIN billing.actions p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
-      WHERE i.incident_id = n.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded'))
+      WHERE i.incident_id = n.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL
+        AND (i.intent_ids IS NULL OR EXISTS (
+            SELECT 1 FROM billing.actions p
+            WHERE p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids) AND p.status <> 'succeeded'))))
 RETURNING *;
 
 -- name: AttributeIncidentClose :exec

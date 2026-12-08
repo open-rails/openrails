@@ -123,6 +123,23 @@ func TestEndOfAndFailedWork(t *testing.T) {
 	require.False(t, retained.Retry)
 }
 
+func TestRecordedInProgressApprovalNotReplayed(t *testing.T) {
+	act := string(incidents.ActionCancelAndRefund)
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
+	// An open item whose local step recorded action/acted_by without queuing
+	// intents yet is still in progress and must not replay as completed.
+	_, replayed, err := recorded(t.Context(), nil, uuid.New(), gen.BillingIncidentItem{Key: "k", Action: &act}, incidents.ActionCancelAndRefund)
+	require.NoError(t, err)
+	require.False(t, replayed)
+
+	// Once cleared, the same approval replays as completed.
+	done, replayed, err := recorded(t.Context(), nil, uuid.New(), gen.BillingIncidentItem{Key: "k", Action: &act, ClearedAt: &now}, incidents.ActionCancelAndRefund)
+	require.NoError(t, err)
+	require.True(t, replayed)
+	require.Equal(t, billing.IncidentActionCompleted, done.Outcome)
+}
+
 func TestItemOffersAndItemParams(t *testing.T) {
 	mid := uuid.New()
 	payID := billing.PaymentID(uuid.New()).String()

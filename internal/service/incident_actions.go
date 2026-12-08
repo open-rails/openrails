@@ -107,15 +107,18 @@ type itemAction struct {
 	// recommended: it acts on what the item's own recommendation names, and
 	// is refused on an item that recommends no such action.
 	recommended bool
+	// immediate: the action queues no provider operation; its effect's own
+	// transaction records and clears the item atomically.
+	immediate bool
 }
 
 var itemActions = map[incidents.Action]itemAction{
-	incidents.ActionRefundCharge:           {(*Service).refundCharge, true},
-	incidents.ActionCancelAndRefund:        {(*Service).cancelAndRefund, true},
-	incidents.ActionCancelProviderSchedule: {(*Service).cancelProviderSchedule, false},
-	incidents.ActionRevokeAccess:           {(*Service).revokeAccess, true},
-	incidents.ActionGrantAccess:            {(*Service).grantAccess, true},
-	incidents.ActionCancelOperation:        {(*Service).cancelOperation, false},
+	incidents.ActionRefundCharge:           {(*Service).refundCharge, true, false},
+	incidents.ActionCancelAndRefund:        {(*Service).cancelAndRefund, true, false},
+	incidents.ActionCancelProviderSchedule: {(*Service).cancelProviderSchedule, false, false},
+	incidents.ActionRevokeAccess:           {(*Service).revokeAccess, true, true},
+	incidents.ActionGrantAccess:            {(*Service).grantAccess, true, true},
+	incidents.ActionCancelOperation:        {(*Service).cancelOperation, false, true},
 }
 
 // actOnItems re-checks every named item's facts, else the incident's one
@@ -164,9 +167,10 @@ func (s *Service) actOnItems(ctx context.Context, row gen.BillingIncident, mid u
 			continue
 		}
 		// What the work commits can end the item's condition, and a converge
-		// it sets off can run before Acted: each operation it queues records
-		// the approval on the item first (incidents.Queued).
-		workCtx := incidents.Approving(ctx, row.ID, items[i].Key, action, actor)
+		// or health pass can run before Acted: each operation it queues
+		// records the approval first (incidents.Queued), and a local effect
+		// with no operation records it in its own transaction (incidents.Applied).
+		workCtx := incidents.Approving(ctx, row.ID, items[i].Key, action, actor, reason, act.immediate)
 		out, err := work(workCtx)
 		if err != nil {
 			return nil, s.refuseAction(ctx, row, mid, action, actor, items[i].Key, err, ran, done[:i])
@@ -269,8 +273,11 @@ func recorded(ctx context.Context, q *gen.Queries, mid uuid.UUID, item gen.Billi
 	if item.Action == nil || *item.Action != string(action) {
 		return d, false, nil
 	}
-	if item.ClearedAt != nil || len(item.IntentIds) == 0 {
+	if item.ClearedAt != nil {
 		return d, true, nil
+	}
+	if len(item.IntentIds) == 0 {
+		return d, false, nil
 	}
 	status, err := operationStatuses(ctx, q, mid, item.IntentIds)
 	if err != nil {
