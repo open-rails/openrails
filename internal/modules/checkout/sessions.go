@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ccoveille/go-safecast/v2"
@@ -114,10 +115,18 @@ func (s *Service) previewWithOptions(ctx context.Context, customer uuid.UUID, li
 	if err != nil {
 		return nil, err
 	}
-	if discountCode != "" && quote.Refused() < 0 && quote.Currency != "" {
-		applied, err := discounts.ValidateAndPrice(ctx, q, mid.UUID(), customer, discountCode, quote.Currency, discountCandidates(quote), now, false)
-		if err != nil {
-			return nil, err
+	if quote.Refused() < 0 && quote.Currency != "" {
+		var (
+			applied *discounts.Applied
+			derr    error
+		)
+		if discountCode != "" {
+			applied, derr = discounts.ValidateAndPrice(ctx, q, mid.UUID(), customer, discountCode, quote.Currency, discountCandidates(quote), now, false)
+		} else if customer != uuid.Nil {
+			applied, derr = discounts.SelectCustomerDiscount(ctx, q, mid.UUID(), customer, quote.Currency, discountCandidates(quote), now, false)
+		}
+		if derr != nil {
+			return nil, derr
 		}
 		quote.ApplyDiscount(applied)
 	}
@@ -146,6 +155,7 @@ func discountCandidates(quote *invoices.Quote) []discounts.PriceCandidate {
 			Recurring:     l.Price.IsRecurring(),
 			ProviderOwned: l.Price.ProviderOwned,
 			Credit:        l.Credit != nil,
+			Shippable:     l.Product.ShippingProfile != nil && strings.TrimSpace(*l.Product.ShippingProfile) != "",
 		}
 	}
 	return out
@@ -195,8 +205,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 			attemptCtx = tax.WithPrecomputed(attemptCtx, taxPre)
 		}
 		id, found, expiredAttempt, err = s.create(attemptCtx, mid.UUID(), in)
-		if errors.Is(err, errRaced) || errors.Is(err, tax.ErrExternalRecalcNeeded) || errors.Is(err, shipping.ErrExternalRecalcNeeded) {
-			if attempt == 1 && (errors.Is(err, tax.ErrExternalRecalcNeeded) || errors.Is(err, shipping.ErrExternalRecalcNeeded)) {
+		if errors.Is(err, errRaced) || errors.Is(err, discounts.ErrCustomerDiscountRaced) || errors.Is(err, tax.ErrExternalRecalcNeeded) || errors.Is(err, shipping.ErrExternalRecalcNeeded) {
+			if attempt == 1 && (errors.Is(err, tax.ErrExternalRecalcNeeded) || errors.Is(err, shipping.ErrExternalRecalcNeeded) || errors.Is(err, discounts.ErrCustomerDiscountRaced)) {
 				return nil, false, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "Checkout pricing inputs changed concurrently; retry the request.")
 			}
 			continue
@@ -276,6 +286,12 @@ func (s *Service) precomputeExternalPricing(ctx context.Context, merchantID uuid
 		applied, err := discounts.ValidateAndPrice(ctx, q, merchantID, in.CustomerID, discountCode, quote.Currency, discountCandidates(quote), now, false)
 		if err != nil {
 			return nil, nil, nil
+		}
+		quote.ApplyDiscount(applied)
+	} else if in.CustomerID != uuid.Nil {
+		applied, err := discounts.SelectCustomerDiscount(ctx, q, merchantID, in.CustomerID, quote.Currency, discountCandidates(quote), now, false)
+		if err != nil {
+			return nil, nil, err
 		}
 		quote.ApplyDiscount(applied)
 	}
@@ -416,8 +432,20 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			return &invoices.LineError{Index: i, Refusal: *quote.Lines[i].Refusal}
 		}
 		customerLocked := false
-		if in.CustomerID != uuid.Nil && (lapsed != nil || discountCode != "") {
-			// Strict lock hierarchy: customer -> lapsed session -> discount -> discount_code.
+		needCustomerDiscountCheck := in.CustomerID != uuid.Nil && discountCode == ""
+		hasActiveCustomerDiscounts := false
+		if needCustomerDiscountCheck {
+			hasActiveCustomerDiscounts, err = q.CustomerHasActiveDiscounts(ctx, gen.CustomerHasActiveDiscountsParams{
+				MerchantID: merchantID,
+				CustomerID: in.CustomerID,
+				Now:        now,
+			})
+			if err != nil {
+				return err
+			}
+		}
+		if in.CustomerID != uuid.Nil && (lapsed != nil || discountCode != "" || hasActiveCustomerDiscounts) {
+			// Strict lock hierarchy: customer -> lapsed session -> customer_discounts -> discount -> discount_code.
 			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: in.CustomerID}); err != nil {
 				return err
 			}
@@ -437,6 +465,12 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		var applied *discounts.Applied
 		if discountCode != "" {
 			applied, err = discounts.ValidateAndPrice(ctx, q, merchantID, in.CustomerID, discountCode, quote.Currency, discountCandidates(quote), now, true)
+			if err != nil {
+				return err
+			}
+			quote.ApplyDiscount(applied)
+		} else if needCustomerDiscountCheck && customerLocked {
+			applied, err = discounts.SelectCustomerDiscount(ctx, q, merchantID, in.CustomerID, quote.Currency, discountCandidates(quote), now, true)
 			if err != nil {
 				return err
 			}
@@ -568,8 +602,12 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			RequestDigest: in.Digest, LinesDigest: in.LinesDigest, Now: now, ExpiresAt: now.Add(lifetime),
 		}
 		if applied != nil {
-			dID, cID := applied.Discount.ID, applied.Code.ID
-			params.DiscountID, params.DiscountCodeID = &dID, &cID
+			dID := applied.Discount.ID
+			params.DiscountID = &dID
+			if applied.Code != nil {
+				cID := applied.Code.ID
+				params.DiscountCodeID = &cID
+			}
 		}
 		if !unit {
 			if in.CustomerID != uuid.Nil {

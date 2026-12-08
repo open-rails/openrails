@@ -160,3 +160,32 @@ func TestComputeRenewalDiscount(t *testing.T) {
 	require.False(t, ok)
 	require.Equal(t, int64(0), amt)
 }
+
+func TestAllocateFreeShipping(t *testing.T) {
+	p1, p2 := uuid.New(), uuid.New()
+	pr1, pr2 := uuid.New(), uuid.New()
+	lines := []LineTarget{
+		{ProductID: p1, PriceID: pr1, Amount: 25_000_000},
+		{ProductID: p2, PriceID: pr2, Amount: 15_000_000},
+	}
+
+	alloc, err := Allocate("USD", lines, Terms{Kind: billing.DiscountKindFreeShipping})
+	require.NoError(t, err)
+	require.Equal(t, int64(40_000_000), alloc.Subtotal)
+	require.Equal(t, int64(40_000_000), alloc.EligibleSubtotal)
+	require.Equal(t, 2, alloc.EligibleCount)
+	require.Equal(t, int64(0), alloc.DiscountAmount)
+	require.Equal(t, int64(40_000_000), alloc.Total)
+	require.Equal(t, []int64{0, 0}, alloc.LineDiscounts)
+	require.Equal(t, []bool{true, true}, alloc.Eligible)
+
+	// Scoped free_shipping refuses purchases with no matching product.
+	_, err = Allocate("USD", lines, Terms{
+		Kind:                billing.DiscountKindFreeShipping,
+		AppliesToProductIDs: []uuid.UUID{uuid.New()},
+	})
+	require.Error(t, err)
+	code, ok := billing.ErrorCodeFrom(err)
+	require.True(t, ok)
+	require.Equal(t, billing.CodeDiscountNotApplicable, code)
+}

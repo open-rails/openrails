@@ -87,6 +87,7 @@ var Tables = map[string]Table{
 	"discounts":                   {Permanent, permanent},
 	"discount_codes":              {Permanent, permanent},
 	"discount_redemptions":        {Permanent, permanent},
+	"customer_discounts":          {Class: State},
 	"subscription_discounts":      {Class: State},
 	"merchant_document_sequences": {Class: State},
 	"credit_notes":                {Permanent, permanent},

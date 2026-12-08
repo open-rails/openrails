@@ -317,6 +317,12 @@ export const ko: BillingUiMessageBundle = {
     checkout: "결제하기",
     emptyCart: "장바구니 비우기",
   },
+  discount: {
+    label: "할인",
+    freeShipping: "무료 배송",
+    percentOff: "{percent} 할인",
+    free: "무료",
+  },
   embeddedPayment: {
     title: "결제",
     loading: "보안 결제 페이지를 불러오는 중…",

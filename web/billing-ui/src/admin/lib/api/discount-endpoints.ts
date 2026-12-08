@@ -1,7 +1,10 @@
 import type { AdminClient, PageRequest } from "./client"
 import type {
+  CreateCustomerDiscountParams,
   CreateDiscountCodeParams,
   CreateDiscountParams,
+  CustomerDiscount,
+  DeleteResult,
   Discount,
   DiscountCode,
   ListPage,
@@ -17,6 +20,10 @@ export interface DiscountCodeFilters {
   discount_id?: string
   status?: "active" | "inactive"
   code?: string
+}
+
+export interface CustomerDiscountFilters {
+  status?: "active" | "redeemed" | "expired" | "revoked"
 }
 
 export function createDiscountEndpoints(client: AdminClient) {
@@ -84,6 +91,38 @@ export function createDiscountEndpoints(client: AdminClient) {
       body,
     })
 
+  const listCustomerDiscounts = (
+    customerId: string,
+    filters: CustomerDiscountFilters,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<CustomerDiscount>>(
+      `/customers/${encodeURIComponent(customerId)}/discounts`,
+      {
+        query: { ...filters, ...page },
+        signal,
+      }
+    )
+
+  const createCustomerDiscount = (
+    customerId: string,
+    body: CreateCustomerDiscountParams
+  ) =>
+    api<CustomerDiscount>(
+      `/customers/${encodeURIComponent(customerId)}/discounts`,
+      {
+        method: "POST",
+        body,
+      }
+    )
+
+  const revokeCustomerDiscount = (customerId: string, attachmentId: string) =>
+    api<DeleteResult>(
+      `/customers/${encodeURIComponent(customerId)}/discounts/${encodeURIComponent(attachmentId)}`,
+      { method: "DELETE" }
+    )
+
   return {
     listDiscounts,
     getDiscount,
@@ -93,5 +132,8 @@ export function createDiscountEndpoints(client: AdminClient) {
     getDiscountCode,
     createDiscountCode,
     updateDiscountCode,
+    listCustomerDiscounts,
+    createCustomerDiscount,
+    revokeCustomerDiscount,
   }
 }

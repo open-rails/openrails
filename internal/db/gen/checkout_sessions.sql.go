@@ -117,6 +117,31 @@ func (q *Queries) BindCheckoutSessionCustomer(ctx context.Context, arg BindCheck
 	return i, err
 }
 
+const clearCheckoutDraftShippingCache = `-- name: ClearCheckoutDraftShippingCache :exec
+UPDATE billing.checkout_sessions
+SET shipping_options = NULL,
+    shipping_option = NULL,
+    shipping_quote_id = NULL,
+    shipping_quote_expires_at = NULL,
+    revision = revision + 1,
+    updated_at = $1::timestamptz
+WHERE merchant_id = $2::uuid
+  AND customer_id = $3::uuid
+  AND status = 'draft'
+  AND (shipping_options IS NOT NULL OR shipping_option IS NOT NULL OR shipping_quote_id IS NOT NULL OR shipping_quote_expires_at IS NOT NULL)
+`
+
+type ClearCheckoutDraftShippingCacheParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+func (q *Queries) ClearCheckoutDraftShippingCache(ctx context.Context, arg ClearCheckoutDraftShippingCacheParams) error {
+	_, err := q.db.Exec(ctx, clearCheckoutDraftShippingCache, arg.Now, arg.MerchantID, arg.CustomerID)
+	return err
+}
+
 const completeCheckoutSession = `-- name: CompleteCheckoutSession :execrows
 UPDATE billing.checkout_sessions
 SET status = 'complete', payment_status = 'succeeded', invoice_id = $1::uuid,
@@ -2077,6 +2102,31 @@ func (q *Queries) StartCheckoutCollection(ctx context.Context, arg StartCheckout
 	return result.RowsAffected(), nil
 }
 
+const updateCheckoutSessionLineDiscount = `-- name: UpdateCheckoutSessionLineDiscount :exec
+UPDATE billing.checkout_session_lines
+SET discount_amount = $1::bigint
+WHERE merchant_id = $2::uuid
+  AND checkout_session_id = $3::uuid
+  AND "position" = $4::integer
+`
+
+type UpdateCheckoutSessionLineDiscountParams struct {
+	DiscountAmount    int64
+	MerchantID        uuid.UUID
+	CheckoutSessionID uuid.UUID
+	Position          int32
+}
+
+func (q *Queries) UpdateCheckoutSessionLineDiscount(ctx context.Context, arg UpdateCheckoutSessionLineDiscountParams) error {
+	_, err := q.db.Exec(ctx, updateCheckoutSessionLineDiscount,
+		arg.DiscountAmount,
+		arg.MerchantID,
+		arg.CheckoutSessionID,
+		arg.Position,
+	)
+	return err
+}
+
 const updateCheckoutSessionLineTax = `-- name: UpdateCheckoutSessionLineTax :exec
 UPDATE billing.checkout_session_lines
 SET tax_amount = $1::bigint,
@@ -2107,33 +2157,39 @@ func (q *Queries) UpdateCheckoutSessionLineTax(ctx context.Context, arg UpdateCh
 
 const updateOpenCheckoutSessionShipping = `-- name: UpdateOpenCheckoutSessionShipping :one
 UPDATE billing.checkout_sessions
-SET shipping_address = $1::jsonb,
-    billing_address = $2::jsonb,
-    shipping_options = $3::jsonb,
-    shipping_option = $4::jsonb,
-    shipping_amount = $5::bigint,
-    shipping_provider = $6::text,
-    shipping_quote_id = $7::text,
-    shipping_quote_expires_at = $8::timestamptz,
-    tax_amount = $9::bigint,
-    tax_inclusive_amount = $10::bigint,
-    tax_provider = $11::text,
-    tax_provider_key = $12::text,
-    tax_behavior = $13::text,
-    tax_valuation = $14::jsonb,
-    tax_calculation_id = $15::text,
-    tax_address = $16::jsonb,
-    tax_exempt = $17::text,
-    customer_tax_id = $18::jsonb,
-    total = $19::bigint,
+SET discount_id = $1::uuid,
+    discount_code_id = $2::uuid,
+    discount_amount = $3::bigint,
+    shipping_address = $4::jsonb,
+    billing_address = $5::jsonb,
+    shipping_options = $6::jsonb,
+    shipping_option = $7::jsonb,
+    shipping_amount = $8::bigint,
+    shipping_provider = $9::text,
+    shipping_quote_id = $10::text,
+    shipping_quote_expires_at = $11::timestamptz,
+    tax_amount = $12::bigint,
+    tax_inclusive_amount = $13::bigint,
+    tax_provider = $14::text,
+    tax_provider_key = $15::text,
+    tax_behavior = $16::text,
+    tax_valuation = $17::jsonb,
+    tax_calculation_id = $18::text,
+    tax_address = $19::jsonb,
+    tax_exempt = $20::text,
+    customer_tax_id = $21::jsonb,
+    total = $22::bigint,
     revision = revision + 1,
-    updated_at = $20::timestamptz
-WHERE merchant_id = $21::uuid AND id = $22::uuid
+    updated_at = $23::timestamptz
+WHERE merchant_id = $24::uuid AND id = $25::uuid
   AND status = 'open' AND payment_status = 'requires_payment_method'
 RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, collect_shipping, shipping_address, billing_address, shipping_options, shipping_option, shipping_amount, shipping_provider, shipping_quote_id, shipping_quote_expires_at, tax_provider_key, tax_behavior, tax_valuation
 `
 
 type UpdateOpenCheckoutSessionShippingParams struct {
+	DiscountID             *uuid.UUID
+	DiscountCodeID         *uuid.UUID
+	DiscountAmount         int64
 	ShippingAddress        []byte
 	BillingAddress         []byte
 	ShippingOptions        []byte
@@ -2160,6 +2216,9 @@ type UpdateOpenCheckoutSessionShippingParams struct {
 
 func (q *Queries) UpdateOpenCheckoutSessionShipping(ctx context.Context, arg UpdateOpenCheckoutSessionShippingParams) (BillingCheckoutSession, error) {
 	row := q.db.QueryRow(ctx, updateOpenCheckoutSessionShipping,
+		arg.DiscountID,
+		arg.DiscountCodeID,
+		arg.DiscountAmount,
 		arg.ShippingAddress,
 		arg.BillingAddress,
 		arg.ShippingOptions,

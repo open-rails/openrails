@@ -11,6 +11,7 @@ import {
 } from "./appearance"
 import type { BillingClient } from "./client/client"
 import type { CheckoutSession, Attribution } from "./client/types"
+import { AppliedDiscountRow } from "./components/applied-discount-row"
 import { PayButton } from "./components/pay-button"
 import { LoadingSkeleton } from "./components/states"
 import { useMessages } from "./i18n/context"
@@ -177,6 +178,11 @@ export function Cart({
               ) : null}
             </div>
           ))}
+          <AppliedDiscountRow
+            discount={draft?.discount}
+            discountAmount={draft?.discount_amount}
+            formatMoney={money}
+          />
           <div className="flex items-start justify-between gap-4 pt-3 text-[13.5px] font-semibold">
             <span>{m.t("cart.total")}</span>
             <span className="whitespace-nowrap tabular-nums">

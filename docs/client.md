@@ -228,6 +228,7 @@ Never infer access from subscription status. `subscription_canceled` means renew
 | `CreateToken` | a remote handle's customer token for billing-ui ([credentials](#credentials)) |
 | `CreateSession`, `RevokeSession` | mint or immediately revoke a short-lived opaque browser session (`csess_`) scoped to `/v1/me/*` |
 | `ListAddresses`, `GetAddress`, `CreateAddress`, `UpdateAddress`, `DeleteAddress`, `UpdateDefaultAddress` | manage a customer's saved shipping and billing addresses and default shipping address |
+| `CreateDiscount`, `ApplyDiscount`, `ListDiscounts`, `RevokeDiscount` | attach a discount or claim an offer code onto a customer for automatic checkout application, list attachments, and revoke active attachments |
 
 A credit limit of `"0"` allows no arrears and `Inherit: true` restores the merchant's default.
 

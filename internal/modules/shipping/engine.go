@@ -931,6 +931,31 @@ func WireSnapshot(money *moneyutil.Wire, cur string, calc *Calculation) *billing
 	return WireStoredSnapshot(money, cur, snap)
 }
 
+// CachedOptionsMatchFreeShipping reports whether cached shipping options are
+// consistent with the current free_shipping discount state. When
+// wantFreeShipping is true, every cached option must already reflect zero-cost
+// free shipping; when false, any cached option carrying a waived amount is
+// invalidated so rates are recalculated without the revoked coupon.
+func CachedOptionsMatchFreeShipping(opts []QuotedOption, wantFreeShipping bool) bool {
+	if len(opts) == 0 {
+		return false
+	}
+	if wantFreeShipping {
+		for _, o := range opts {
+			if !o.FreeShipping || o.Amount != 0 {
+				return false
+			}
+		}
+		return true
+	}
+	for _, o := range opts {
+		if o.FreeShipping && o.Amount == 0 && o.OriginalAmount > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // StoredSnapshot is the native-unit JSONB representation persisted in
 // checkout_sessions.shipping_option and invoices.shipping_option.
 type StoredSnapshot struct {

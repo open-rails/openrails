@@ -499,6 +499,25 @@ type BillingCustomerAddress struct {
 	UpdatedAt time.Time
 }
 
+// Discounts attached directly to a customer (by staff or via a claim-on-click campaign link) for automatic application on their next eligible checkout.
+type BillingCustomerDiscount struct {
+	MerchantID        uuid.UUID
+	ID                uuid.UUID
+	CustomerID        uuid.UUID
+	DiscountID        uuid.UUID
+	DiscountCodeID    *uuid.UUID
+	Status            string
+	Source            string
+	ClaimedVia        *string
+	ExpiresAt         *time.Time
+	CheckoutSessionID *uuid.UUID
+	InvoiceID         *uuid.UUID
+	RedeemedAt        *time.Time
+	RevokedAt         *time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
 // A customer's own amount on one of the merchant's limits (merchant configuration limits), in native units of the limit's form: micro-units of its meter's unit, or its currency's. A limit the merchant no longer declares holds nothing back.
 type BillingCustomerLimit struct {
 	MerchantID uuid.UUID
@@ -557,15 +576,15 @@ type BillingDestructiveAction struct {
 	ImportRecordIds []uuid.UUID
 }
 
-// Reusable merchant discount definitions (percent in basis points or fixed amount in one currency) with immutable financial terms. Retention: permanent, never pruned.
+// Reusable merchant discount definitions (percent in basis points, fixed amount in one currency, or free shipping) with immutable financial terms. Retention: permanent, never pruned.
 type BillingDiscount struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	Name       string
 	Kind       string
-	// Percentage off in basis points (1..10000, where 10000 is 100%); NULL on a fixed discount.
+	// Percentage off in basis points (1..10000, where 10000 is 100%); NULL on fixed and free_shipping discounts.
 	PercentBps *int32
-	// Fixed discount amount in native currency units; NULL on a percent discount.
+	// Fixed discount amount in native currency units; NULL on percent and free_shipping discounts.
 	Amount   *int64
 	Currency *string
 	// How long the discount applies: once (first invoice only), repeating (duration_cycles billing cycles on engine-owned subscriptions), or forever.

@@ -481,6 +481,10 @@ export type CheckoutSessionLine = {
   refusal: LineRefusal | null
 }
 
+export type ClaimDiscountParams = {
+  code?: string
+}
+
 export type ConfirmParams = {
   signature?: string
 }
@@ -563,6 +567,12 @@ export type CreateCustomerAddressParams = {
   set_default?: boolean
 }
 
+export type CreateCustomerDiscountParams = {
+  discount_id?: string
+  code?: string
+  expires_at?: string
+}
+
 export type CreateCustomerParams = {
   customer_id?: string
 }
@@ -584,7 +594,7 @@ export type CreateDiscountCodeParams = {
 
 export type CreateDiscountParams = {
   name?: string
-  kind?: "fixed" | "percent"
+  kind?: "fixed" | "free_shipping" | "percent"
   percent_bps?: number
   amount?: string
   currency?: string
@@ -1027,6 +1037,24 @@ export type CustomerContact = {
   synced_at: string | null
 }
 
+export type CustomerDiscount = {
+  id: string
+  customer_id: string
+  discount_id: string
+  discount_code_id: string | null
+  discount: Discount | null
+  status: "active" | "expired" | "redeemed" | "revoked"
+  source: "claim_link" | "staff"
+  claimed_via: string | null
+  expires_at: string | null
+  checkout_session_id: string | null
+  invoice_id: string | null
+  redeemed_at: string | null
+  revoked_at: string | null
+  created_at: string
+  updated_at: string
+}
+
 export type CustomerEntitlement = {
   customer_id: string
   entitlement: string
@@ -1337,7 +1365,7 @@ export type DiscardPendingActionsResult = {
 export type Discount = {
   id: string
   name: string
-  kind: "fixed" | "percent"
+  kind: "fixed" | "free_shipping" | "percent"
   percent_bps: number | null
   amount: string | null
   currency: string | null
@@ -1377,7 +1405,7 @@ export type DiscountSnapshot = {
   discount_code_id: string | null
   code: string | null
   name: string
-  kind: "fixed" | "percent"
+  kind: "fixed" | "free_shipping" | "percent"
   percent_bps: number | null
   amount: string | null
   currency: string | null

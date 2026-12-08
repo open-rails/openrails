@@ -7,12 +7,13 @@ import (
 )
 
 // DiscountKind determines whether a discount subtracts a percentage in basis
-// points or a fixed amount in one currency.
+// points, subtracts a fixed amount in one currency, or waives shipping.
 type DiscountKind string
 
 const (
-	DiscountKindPercent DiscountKind = "percent"
-	DiscountKindFixed   DiscountKind = "fixed"
+	DiscountKindPercent      DiscountKind = "percent"
+	DiscountKindFixed        DiscountKind = "fixed"
+	DiscountKindFreeShipping DiscountKind = "free_shipping"
 )
 
 // DiscountDuration controls how many billing cycles a discount applies to.
@@ -191,4 +192,63 @@ type SubscriptionDiscount struct {
 // SetDraftDiscountParams applies a promo code to the customer's draft checkout.
 type SetDraftDiscountParams struct {
 	DiscountCode string `json:"discount_code"`
+}
+
+// CustomerDiscountStatus is a customer-attached discount's lifecycle state.
+type CustomerDiscountStatus string
+
+const (
+	CustomerDiscountStatusActive   CustomerDiscountStatus = "active"
+	CustomerDiscountStatusRedeemed CustomerDiscountStatus = "redeemed"
+	CustomerDiscountStatusExpired  CustomerDiscountStatus = "expired"
+	CustomerDiscountStatusRevoked  CustomerDiscountStatus = "revoked"
+)
+
+// CustomerDiscountSource records how a discount was attached to a customer.
+type CustomerDiscountSource string
+
+const (
+	CustomerDiscountSourceStaff     CustomerDiscountSource = "staff"
+	CustomerDiscountSourceClaimLink CustomerDiscountSource = "claim_link"
+)
+
+// CustomerDiscount is a discount attached directly to a customer for automatic
+// application on their next eligible checkout.
+type CustomerDiscount struct {
+	ID                CustomerDiscountID     `json:"id"`
+	CustomerID        CustomerID             `json:"customer_id"`
+	DiscountID        DiscountID             `json:"discount_id"`
+	DiscountCodeID    *DiscountCodeID        `json:"discount_code_id"`
+	Discount          *Discount              `json:"discount"`
+	Status            CustomerDiscountStatus `json:"status"`
+	Source            CustomerDiscountSource `json:"source"`
+	ClaimedVia        *string                `json:"claimed_via"`
+	ExpiresAt         *time.Time             `json:"expires_at"`
+	CheckoutSessionID *CheckoutSessionID     `json:"checkout_session_id"`
+	InvoiceID         *InvoiceID             `json:"invoice_id"`
+	RedeemedAt        *time.Time             `json:"redeemed_at"`
+	RevokedAt         *time.Time             `json:"revoked_at"`
+	CreatedAt         time.Time              `json:"created_at"`
+	UpdatedAt         time.Time              `json:"updated_at"`
+}
+
+// CreateCustomerDiscountParams attaches an active discount (or claims an offer
+// code) onto a customer for automatic application on their next eligible
+// checkout. Provide either DiscountID or Code, not both.
+type CreateCustomerDiscountParams struct {
+	DiscountID DiscountID `json:"discount_id,omitzero"`
+	Code       string     `json:"code,omitempty"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+}
+
+// CustomerDiscountListParams lists a customer's attached discounts newest first.
+type CustomerDiscountListParams struct {
+	Status CustomerDiscountStatus `form:"status"`
+	PageRequest
+}
+
+// ClaimDiscountParams claims a campaign offer code onto the customer's account
+// for automatic application on their next eligible checkout.
+type ClaimDiscountParams struct {
+	Code string `json:"code"`
 }
