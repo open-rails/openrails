@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 )
 
@@ -80,6 +81,41 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 				return err
 			}); err != nil {
 				failed.Add(mid.String(), fmt.Errorf("merchant health: %w", err))
+			}
+		}
+		if len(page) < healthMerchantPage {
+			break
+		}
+		after = page[len(page)-1]
+	}
+	return errors.Join(failed.Err(), observeStillBilling(ctx, w.DB, w.Clock))
+}
+
+// observeStillBilling runs read-only still-billing canceled schedule
+// observation for active merchants that hold an open still-billing incident or
+// have a non-terminal canceled subscription with a recent confirmed rail
+// charge, including merchants whose write posture is readonly.
+func observeStillBilling(ctx context.Context, database *db.DB, clock clockwork.Clock) error {
+	engine := converge.NewConvergeEngine(database, clock)
+	now := engine.Now()
+	failed := failures.New("still_billing_merchants")
+	after := uuid.Nil
+	for {
+		page, err := database.GenDirectory().ListStillBillingObserveMerchants(ctx, gen.ListStillBillingObserveMerchantsParams{
+			AfterMerchantID: after,
+			ActiveSince:     now.Add(-reconcile.StillBillingActiveWindow),
+			MerchantLimit:   healthMerchantPage,
+		})
+		if err != nil {
+			return errors.Join(failed.Err(), fmt.Errorf("still-billing observe: list merchants: %w", err))
+		}
+		for _, mid := range page {
+			id := billing.MerchantID(mid)
+			if err := database.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
+				_, err := engine.ObserveStillBilling(ctx, id)
+				return err
+			}); err != nil {
+				failed.Add(mid.String(), fmt.Errorf("still-billing observe: %w", err))
 			}
 		}
 		if len(page) < healthMerchantPage {

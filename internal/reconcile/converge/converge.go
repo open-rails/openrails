@@ -225,6 +225,19 @@ func (e *ConvergeEngine) Health(ctx context.Context, merchantID billing.Merchant
 	}, &notifyPass{e: e, lookback: accessLapseLookback}, e.health.Standing())
 }
 
+// ObserveStillBilling runs only the read-only still-billing canceled schedule
+// detector for the merchant (duplicate schedules and solo still-billing
+// schedules missing access), persisting new findings and closing those that
+// cleared. Safe under writes = readonly: performs no subscription mutations,
+// no access revocations, no customer notices and no provider writes.
+func (e *ConvergeEngine) ObserveStillBilling(ctx context.Context, merchantID billing.MerchantID) (ConvergeResult, error) {
+	scope := Scope{Merchant: merchantID}
+	cp := &conPass{e: e}
+	return e.run(ctx, scope, func(ctx context.Context) ([]ConvergeFinding, error) {
+		return cp.stillBillingCanceledFindings(ctx, scope, e.Now())
+	}, nil, []Kind{KindStillBillingDuplicate, KindStillBillingAccessMissing})
+}
+
 // run persists and remediates what collect reports, then what notify finds
 // on the converged state, and closes the open standing findings of the scope
 // it no longer reports.
@@ -296,12 +309,16 @@ func (e *ConvergeEngine) run(ctx context.Context, scope Scope, collect func(cont
 
 	// NOTIFY detects on the state the repairs above just converged, so a
 	// window DERIVE re-projected in this very run never emails "access ended".
-	notifyFindings, err := notify.Run(ctx, scope)
-	if err != nil {
-		return res, fmt.Errorf("converge %s pass: %w", notify.Plane(), err)
-	}
-	if err := apply(notifyFindings); err != nil {
-		return res, err
+	var notifyFindings []ConvergeFinding
+	if notify != nil {
+		var err error
+		notifyFindings, err = notify.Run(ctx, scope)
+		if err != nil {
+			return res, fmt.Errorf("converge %s pass: %w", notify.Plane(), err)
+		}
+		if err := apply(notifyFindings); err != nil {
+			return res, err
+		}
 	}
 	if err := e.resolveCleared(ctx, q, scope, scans, observedFrom, standing, append(collected, notifyFindings...)); err != nil {
 		return res, err

@@ -441,3 +441,28 @@ FROM (
 ) o
 WHERE n.id = o.id
 RETURNING sqlc.embed(n), o.severity AS previous_severity, o.needs_person AS previous_needs_person;
+
+-- name: ListOpenChargeAfterCancelIncidents :many
+-- CROSS-MERCHANT: open merchant pull.charge.after_cancel incidents,
+-- keyset-paged by id.
+SELECT *
+FROM billing.incidents
+WHERE type = 'pull.charge.after_cancel'
+  AND state = 'open'
+  AND merchant_id IS NOT NULL
+  AND id > sqlc.arg(after_id)::uuid
+ORDER BY id
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: ListOpenUnprovenBillIncidents :many
+-- CROSS-MERCHANT: open merchant pull.bill.unresolved incidents whose error
+-- reports an unproven schedule version, keyset-paged by id.
+SELECT id, merchant_id::uuid AS merchant_id, evidence
+FROM billing.incidents
+WHERE type = 'pull.bill.unresolved'
+  AND state = 'open'
+  AND merchant_id IS NOT NULL
+  AND evidence->>'error' = sqlc.arg(error_text)::text
+  AND id > sqlc.arg(after_id)::uuid
+ORDER BY id
+LIMIT sqlc.arg(row_limit)::int;

@@ -281,3 +281,46 @@ SELECT EXISTS (
       AND a.status = 'succeeded'
       AND COALESCE(a.executed_at, a.updated_at) >= sqlc.arg(since)::timestamptz
 )::boolean AS stopped;
+
+-- name: ListStillBillingObserveMerchants :many
+-- CROSS-MERCHANT: active merchants that hold an open still-billing canceled
+-- incident or have a non-terminal canceled subscription with a recent positive
+-- unreversed rail payment after COALESCE(ended_at, canceled_at). Keyset-paged
+-- by merchant id.
+SELECT m.id
+FROM billing.merchants m
+WHERE m.status = 'active'
+  AND m.deleted_at IS NULL
+  AND m.id > sqlc.arg(after_merchant_id)::uuid
+  AND (
+      EXISTS (
+          SELECT 1
+          FROM billing.incidents f
+          WHERE f.merchant_id = m.id
+            AND f.type IN ('billing.duplicate', 'access.missing')
+            AND f.state = 'open'
+            AND left(f.subject, 23) = 'still_billing_canceled:'
+      )
+      OR EXISTS (
+          SELECT 1
+          FROM billing.payments p
+          JOIN billing.subscriptions s
+            ON s.merchant_id = p.merchant_id
+           AND s.id = p.subscription_id
+          WHERE p.merchant_id = m.id
+            AND p.deleted_at IS NULL
+            AND p.subscription_id IS NOT NULL
+            AND p.channel = 'rail'
+            AND p.amount > 0
+            AND p.reversal_kind IS NULL
+            AND p.refunded_payment_id IS NULL
+            AND p.occurred_at >= sqlc.arg(active_since)::timestamptz
+            AND s.deleted_at IS NULL
+            AND s.status = 'canceled'
+            AND (s.cancel_type IS NULL OR s.cancel_type IN ('unknown', 'expired', 'failed_payment'))
+            AND COALESCE(s.ended_at, s.canceled_at) IS NOT NULL
+            AND p.occurred_at > COALESCE(s.ended_at, s.canceled_at)
+      )
+  )
+ORDER BY m.id
+LIMIT sqlc.arg(merchant_limit)::int;

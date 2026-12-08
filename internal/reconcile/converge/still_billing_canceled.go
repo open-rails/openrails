@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -284,6 +285,8 @@ func (p *conPass) stillBillingCanceledFindings(ctx context.Context, scope Scope,
 		byCustomer[r.CustomerID] = append(byCustomer[r.CustomerID], stillBillingCandidateFromLive(r))
 	}
 
+	readOnly := (controls.View{DB: p.e.DB}).Posture(ctx, mid).ReadOnly()
+
 	var out []ConvergeFinding
 	for _, custID := range customerOrder {
 		components := stillBillingComponents(byCustomer[custID])
@@ -293,7 +296,7 @@ func (p *conPass) stillBillingCanceledFindings(ctx context.Context, scope Scope,
 				continue
 			}
 			if len(comp) == 1 {
-				f, err := p.handleSoloStillBilling(ctx, scope, comp[0], now)
+				f, err := p.handleSoloStillBilling(ctx, scope, comp[0], now, readOnly)
 				if err != nil {
 					return nil, err
 				}
@@ -332,9 +335,10 @@ func (p *conPass) stillBillingCanceledFindings(ctx context.Context, scope Scope,
 	return out, nil
 }
 
-func (p *conPass) handleSoloStillBilling(ctx context.Context, scope Scope, solo stillBillingCandidate, now time.Time) (*ConvergeFinding, error) {
+func (p *conPass) handleSoloStillBilling(ctx context.Context, scope Scope, solo stillBillingCandidate, now time.Time, readOnly bool) (*ConvergeFinding, error) {
 	verificationQueued := solo.ReadQueued
-	needsRead := solo.RailSubscriptionID != "" &&
+	needsRead := !readOnly &&
+		solo.RailSubscriptionID != "" &&
 		!solo.ReadQueued &&
 		(solo.ProviderReadAt == nil || solo.ProviderReadAt.Before(solo.LatestChargedAt))
 	if needsRead {
@@ -381,9 +385,16 @@ func (p *conPass) handleSoloStillBilling(ctx context.Context, scope Scope, solo 
 	if solo.EndedAt != nil {
 		ev["ended_at"] = solo.EndedAt.UTC().Format(time.RFC3339)
 	}
-	action := fmt.Sprintf("Canceled (%s) %s schedule %s (%s) charged %s on %s with no active access for %q; provider verification was queued to revive it, or approve grant_access to restore access now.",
+	tail := "approve grant_access to restore access now."
+	switch {
+	case verificationQueued:
+		tail = "provider verification was queued to revive it, or approve grant_access to restore access now."
+	case readOnly:
+		tail = "writes are read-only so automatic revival is paused; approve grant_access to restore access now, or enable writes to verify and revive it."
+	}
+	action := fmt.Sprintf("Canceled (%s) %s schedule %s (%s) charged %s on %s with no active access for %q; %s",
 		nonEmptyOr(solo.CancelType, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID,
-		moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.LatestChargedAt.UTC().Format(time.DateOnly), solo.ProductKey)
+		moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.LatestChargedAt.UTC().Format(time.DateOnly), solo.ProductKey, tail)
 	return &ConvergeFinding{
 		Kind:              KindStillBillingAccessMissing,
 		Detail:            ":" + solo.ID.String(),

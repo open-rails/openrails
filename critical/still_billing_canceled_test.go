@@ -3,6 +3,8 @@
 package critical_test
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -11,9 +13,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/models"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
 
 const stillBillingSubjectPrefix = "still_billing_canceled:"
@@ -411,5 +418,369 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.True(t, customerEntitled(t, c, custB))
 		settle(t, fleet, "openrails.customer_converge")
 		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.AccessMissing, stillBillingSubjectPrefix+subB.UUID().String(), ""))
+	})
+
+	t.Run("OR-J15-S313/readonly-hold-recheck-surfaces-still-billing-duplicates-and-self-heals-stale-incidents", func(t *testing.T) {
+		c := newClaimWorld(t)
+		price19, price23 := newMonthlyNMIPrices(t, c)
+		psp := nmiPSPID(t, c)
+		mid := c.a.alpha.MerchantID()
+		pspUUID := psp.UUID()
+
+		// 1. Duplicate-billing customer under writes = readonly: active $23/mo
+		// plus still-billing $19/mo canceled/unknown schedule.
+		dupCust := billing.CustomerID(uuid.New())
+		dupVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		oldStart := c.now.Add(-120 * claimDay)
+		oldEnded := c.now.Add(-90 * claimDay)
+		oldSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: dupVault, Plan: "monthly-19", Amount: "19.00", Months: 1,
+			Created: oldStart, NextBilling: c.now.Add(15 * claimDay), Order: "ro-old19-" + dupVault,
+		})
+		c.p.core.AddScheduleSale(oldSched, c.now.Add(-15*claimDay))
+
+		newStart := c.now.Add(-80 * claimDay)
+		newSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: dupVault, Plan: "monthly-23", Amount: "23.00", Months: 1,
+			Created: newStart, NextBilling: c.now.Add(10 * claimDay), Order: "ro-new23-" + dupVault,
+		})
+		c.p.core.AddScheduleSale(newSched, c.now.Add(-20*claimDay))
+
+		// 2. Solo still-billing canceled/unknown schedule that is live at NMI:
+		// under writes = readonly, provider reads must NOT revive it locally
+		// and hold_recheck must surface access.missing without mutating it.
+		soloCust := billing.CustomerID(uuid.New())
+		soloVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "1881"})
+		soloStart := c.now.Add(-90 * claimDay)
+		soloEnded := c.now.Add(-60 * claimDay)
+		soloSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: soloVault, Plan: "monthly-19", Amount: "19.00", Months: 1,
+			Created: soloStart, NextBilling: c.now.Add(20 * claimDay), Order: "ro-solo19-" + soloVault,
+		})
+		c.p.core.AddScheduleSale(soloSched, c.now.Add(-10*claimDay))
+
+		// 3. Three imported unaccepted live NMI schedules to test
+		// pull.bill.unresolved self-heal: paused, deleted-under-readonly
+		// (held RemoteGone cancel), and genuinely live unpaused without terms.
+		pausedCust := billing.CustomerID(uuid.New())
+		pausedVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "3001"})
+		pausedSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: pausedVault, Plan: "monthly-23", Amount: "23.00", Months: 1,
+			Created: oldStart, NextBilling: c.now.Add(12 * claimDay), Paused: true, Order: "ro-paused-" + pausedVault,
+		})
+
+		goneCust := billing.CustomerID(uuid.New())
+		goneVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "3002"})
+		goneSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: goneVault, Plan: "monthly-23", Amount: "23.00", Months: 1,
+			Created: oldStart, NextBilling: c.now.Add(12 * claimDay), Order: "ro-gone-" + goneVault,
+		})
+		c.p.core.DeleteSchedule(goneSched)
+
+		liveUnprovenCust := billing.CustomerID(uuid.New())
+		liveUnprovenVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "3003"})
+		liveUnprovenSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: liveUnprovenVault, Plan: "monthly-23", Amount: "23.00", Months: 1,
+			Created: oldStart, NextBilling: c.now.Add(12 * claimDay), Order: "ro-unproven-" + liveUnprovenVault,
+		})
+
+		res := c.post(t, billing.DeclaredBilling{
+			Customers: []billing.DeclaredCustomer{
+				{Customer: dupCust},
+				{Customer: soloCust},
+				{Customer: pausedCust},
+				{Customer: goneCust},
+				{Customer: liveUnprovenCust},
+			},
+			PaymentMethods: []billing.DeclaredPaymentMethod{
+				{SourceID: "pm-ro-solo", Customer: soloCust, Rail: "nmi", RailCustomerRef: soloVault},
+			},
+			Subscriptions: []billing.DeclaredSubscription{
+				{
+					SourceID: "ro-old-19", Customer: dupCust, Price: price19,
+					Rail: "nmi", RailSubscriptionID: oldSched, StartedAt: &oldStart,
+					End: &billing.DeclaredEnd{At: oldEnded},
+				},
+				{
+					SourceID: "ro-new-23", Customer: dupCust, Price: price23,
+					Rail: "nmi", RailSubscriptionID: newSched, StartedAt: &newStart,
+				},
+				{
+					SourceID: "ro-solo-19", Customer: soloCust, Price: price19,
+					Rail: "nmi", RailSubscriptionID: soloSched, StartedAt: &soloStart,
+					End: &billing.DeclaredEnd{At: soloEnded},
+				},
+				{
+					SourceID: "ro-paused-23", Customer: pausedCust, Price: price23,
+					Rail: "nmi", RailSubscriptionID: pausedSched, StartedAt: &oldStart,
+				},
+				{
+					SourceID: "ro-gone-23", Customer: goneCust, Price: price23,
+					Rail: "nmi", RailSubscriptionID: goneSched, StartedAt: &oldStart,
+				},
+				{
+					SourceID: "ro-unproven-23", Customer: liveUnprovenCust, Price: price23,
+					Rail: "nmi", RailSubscriptionID: liveUnprovenSched, StartedAt: &oldStart,
+				},
+			},
+		})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		// Put the merchant in writes = readonly BEFORE provider reads & history.
+		setWritePosture(t, c.a.world, "readonly", mid)
+		require.NoError(t, c.p.persist(t.Context()))
+
+		verifier := worldVerifier(c.a.world)
+		drainReads(t, verifier, mid, pspUUID)
+		readHistory(t, verifier, mid, pspUUID)
+
+		oldSub := subIDBySchedule(t, c, oldSched)
+		newSub := subIDBySchedule(t, c, newSched)
+		soloSub := subIDBySchedule(t, c, soloSched)
+		pausedSub := subIDBySchedule(t, c, pausedSched)
+		goneSub := subIDBySchedule(t, c, goneSched)
+		liveUnprovenSub := subIDBySchedule(t, c, liveUnprovenSched)
+
+		// Clear terms_source on liveUnprovenSub to simulate an unaccepted live
+		// unpaused schedule whose receipt still genuinely cannot prove a version.
+		_, err := c.a.pool.Exec(t.Context(),
+			"UPDATE "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+
+				" SET terms_source = NULL, terms_price_id = NULL, terms_amount = NULL, terms_currency = NULL, terms_cadence_hours = NULL, terms_cadence_months = NULL, terms_anchor_at = NULL, terms_due_at = NULL WHERE merchant_id = $1 AND id = $2",
+			mid.UUID(), liveUnprovenSub.UUID())
+		require.NoError(t, err)
+
+		// Explicitly read soloSub against NMI while writes = readonly:
+		// maybeReviveSoloCanceledOnRead must NOT revive it locally.
+		_, err = invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{
+			PSP:           psp,
+			Subscriptions: []billing.SubscriptionID{soloSub},
+		})
+		require.NoError(t, err)
+		drainReads(t, verifier, mid, pspUUID)
+		soloRow := c.stored(t, claimed{schedule: soloSched})
+		require.Equal(t, string(billing.SubscriptionCanceled), soloRow.Status, "readonly provider read must never revive solo canceled/unknown schedule")
+		require.Equal(t, "unknown", soloRow.CancelType)
+		require.False(t, customerEntitled(t, c, soloCust), "readonly provider read must not grant access locally")
+
+		// CustomerConverge returns early under readonly, so zero still-billing
+		// incidents exist yet before hold_recheck runs.
+		fleet := quietFleet(t, c.a.world)
+		settle(t, fleet, "openrails.customer_converge")
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix, ""))
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.AccessMissing, stillBillingSubjectPrefix, ""))
+
+		// Seed pre-upgrade stale pull.charge.after_cancel incidents (dirty
+		// canceled_at < started_at, >180d ancient charge, and sparse genuine
+		// <180d charge) plus pre-upgrade pull.bill.unresolved rows on paused,
+		// held-RemoteGone, and live-unpaused subscriptions.
+		p23Obj, err := invoke[*billing.Price](t.Context(), c.a.alpha, "GetPrice", price23)
+		require.NoError(t, err)
+		productID := p23Obj.ProductID.UUID()
+		var priceID uuid.UUID
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT id FROM "+pgx.Identifier{c.a.schema, "prices"}.Sanitize()+" WHERE merchant_id = $1 AND key = $2",
+			mid.UUID(), p23Obj.Key).Scan(&priceID))
+		now := c.a.clock.Now().UTC().Truncate(time.Second)
+
+		// (a) Dirty canceled_at < started_at where charge preceded ended_at.
+		// (b) Ancient >180d charge after cancel.
+		// (c) Genuine <180d charge after cancel, seeded with sparse legacy evidence.
+		dirtyCust := uuid.New()
+		dirtyStart := now.Add(-60 * claimDay)
+		dirtyCanceled := now.Add(-400 * claimDay)
+		dirtyEnded := now.Add(-10 * claimDay)
+		dirtyChargeAt := now.Add(-20 * claimDay)
+
+		ancientCust := uuid.New()
+		ancientStart := now.Add(-260 * claimDay)
+		ancientCancel := now.Add(-220 * claimDay)
+		ancientChargeAt := now.Add(-200 * claimDay)
+
+		genuineCust := uuid.New()
+		genuineStart := now.Add(-60 * claimDay)
+		genuineCancel := now.Add(-15 * claimDay)
+		genuineChargeAt := now.Add(-5 * claimDay)
+
+		afterCancelRes := c.post(t, billing.DeclaredBilling{
+			Customers: []billing.DeclaredCustomer{
+				{Customer: billing.CustomerID(dirtyCust)},
+				{Customer: billing.CustomerID(ancientCust)},
+				{Customer: billing.CustomerID(genuineCust)},
+			},
+			Subscriptions: []billing.DeclaredSubscription{
+				{
+					SourceID: "pre-dirty", Customer: billing.CustomerID(dirtyCust), Price: price23,
+					Rail: "nmi", RailSubscriptionID: "nmi-dirty-1", StartedAt: &dirtyStart,
+					End: &billing.DeclaredEnd{At: dirtyEnded, CancelType: billing.CancelTypeUser},
+				},
+				{
+					SourceID: "pre-ancient", Customer: billing.CustomerID(ancientCust), Price: price23,
+					Rail: "nmi", RailSubscriptionID: "nmi-ancient-1", StartedAt: &ancientStart,
+					End: &billing.DeclaredEnd{At: ancientCancel, CanceledAt: &ancientCancel, CancelType: billing.CancelTypeUser},
+				},
+				{
+					SourceID: "pre-genuine", Customer: billing.CustomerID(genuineCust), Price: price23,
+					Rail: "nmi", RailSubscriptionID: "nmi-genuine-1", StartedAt: &genuineStart,
+					End: &billing.DeclaredEnd{At: genuineCancel, CanceledAt: &genuineCancel, CancelType: billing.CancelTypeUser},
+				},
+			},
+		})
+		require.Empty(t, afterCancelRes.Blocked, "%v", afterCancelRes.Reasons)
+		dirtySub := subIDBySchedule(t, c, "nmi-dirty-1").UUID()
+		ancientSub := subIDBySchedule(t, c, "nmi-ancient-1").UUID()
+		genuineSub := subIDBySchedule(t, c, "nmi-genuine-1").UUID()
+		_, err = c.a.pool.Exec(t.Context(),
+			"UPDATE "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" SET canceled_at = $3, ended_at = $4 WHERE merchant_id = $1 AND id = $2",
+			mid.UUID(), dirtySub, dirtyCanceled, dirtyEnded)
+		require.NoError(t, err)
+		dirtyBill := recordBill(t, c.a.world, observed.Bill{
+			PSPID: pspUUID, CustomerID: dirtyCust, SubscriptionID: &dirtySub, Owner: observed.OwnerNMISchedule, Kind: "renewal",
+			SourceKind: observed.SourceHistory, SourceKey: "txn-dirty-pre-end", ProviderReference: "nmi-dirty-1", Currency: "USD", Total: 23_000_000,
+			PeriodStart: dirtyChargeAt, PeriodEnd: dirtyChargeAt.Add(30 * claimDay), DueAt: dirtyChargeAt,
+			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 23_000_000, Amount: 23_000_000, BillingIntervalHours: ptr(720)}},
+			Payment: &models.Payment{CustomerID: dirtyCust, SubscriptionID: &dirtySub, Rail: models.RailNMI, TransactionID: "txn-dirty-pre-end",
+				Amount: 23_000_000, Currency: "USD", OccurredAt: dirtyChargeAt},
+			Settled: true, SettlementSource: "cash",
+		}, now)
+
+		ancientBill := recordBill(t, c.a.world, observed.Bill{
+			PSPID: pspUUID, CustomerID: ancientCust, SubscriptionID: &ancientSub, Owner: observed.OwnerNMISchedule, Kind: "renewal",
+			SourceKind: observed.SourceHistory, SourceKey: "txn-ancient-200d", ProviderReference: "nmi-ancient-1", Currency: "USD", Total: 23_000_000,
+			PeriodStart: ancientChargeAt, PeriodEnd: ancientChargeAt.Add(30 * claimDay), DueAt: ancientChargeAt,
+			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 23_000_000, Amount: 23_000_000, BillingIntervalHours: ptr(720)}},
+			Payment: &models.Payment{CustomerID: ancientCust, SubscriptionID: &ancientSub, Rail: models.RailNMI, TransactionID: "txn-ancient-200d",
+				Amount: 23_000_000, Currency: "USD", OccurredAt: ancientChargeAt},
+			Settled: true, SettlementSource: "cash",
+		}, now)
+
+		genuineBill := recordBill(t, c.a.world, observed.Bill{
+			PSPID: pspUUID, CustomerID: genuineCust, SubscriptionID: &genuineSub, Owner: observed.OwnerNMISchedule, Kind: "renewal",
+			SourceKind: observed.SourceHistory, SourceKey: "txn-genuine-5d", ProviderReference: "nmi-genuine-1", Currency: "USD", Total: 23_000_000,
+			PeriodStart: genuineChargeAt, PeriodEnd: genuineChargeAt.Add(30 * claimDay), DueAt: genuineChargeAt,
+			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 23_000_000, Amount: 23_000_000, BillingIntervalHours: ptr(720)}},
+			Payment: &models.Payment{CustomerID: genuineCust, SubscriptionID: &genuineSub, Rail: models.RailNMI, TransactionID: "txn-genuine-5d",
+				Amount: 23_000_000, Currency: "USD", OccurredAt: genuineChargeAt},
+			Settled: true, SettlementSource: "cash",
+		}, now)
+
+		rt := internalengine.Graph(c.a.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+			q := rt.DB.Gen(ctx)
+			raiseSparseAfterCancel := func(subID, payID uuid.UUID) error {
+				ev, err := json.Marshal(map[string]any{
+					"subscription_id":     billing.SubscriptionID(subID).String(),
+					"payment_id":          billing.PaymentID(payID).String(),
+					recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(payID), 0, billing.RefundChargedAfterCancel).Map(),
+				})
+				if err != nil {
+					return err
+				}
+				_, err = incidents.Raise(ctx, q, incidents.Incident{
+					Merchant: mid.UUID(), PSP: &pspUUID, Type: incidents.PullChargeAfterCancel,
+					Subject: "payment:" + payID.String(), Action: "Provider charged canceled subscription.", Evidence: ev,
+				})
+				return err
+			}
+			if err := raiseSparseAfterCancel(dirtySub, dirtyBill.Payment.ID); err != nil {
+				return err
+			}
+			if err := raiseSparseAfterCancel(ancientSub, ancientBill.Payment.ID); err != nil {
+				return err
+			}
+			if err := raiseSparseAfterCancel(genuineSub, genuineBill.Payment.ID); err != nil {
+				return err
+			}
+			raiseUnresolved := func(txnID string, subID billing.SubscriptionID) error {
+				ev, err := json.Marshal(map[string]any{
+					"transaction_id":  txnID,
+					"subscription_id": subID.String(),
+					"error":           observed.ReasonScheduleVersionUnproven,
+				})
+				if err != nil {
+					return err
+				}
+				_, err = incidents.Raise(ctx, q, incidents.Incident{
+					Merchant: mid.UUID(), PSP: &pspUUID, Type: incidents.PullBillUnresolved,
+					Subject: "receipt:" + txnID, Action: "Resolve the accepted provider bill or cycle evidence, then replay this observation.", Evidence: ev,
+				})
+				return err
+			}
+			if err := raiseUnresolved("pre-unresolved-paused", pausedSub); err != nil {
+				return err
+			}
+			if err := raiseUnresolved("pre-unresolved-gone", goneSub); err != nil {
+				return err
+			}
+			return raiseUnresolved("pre-unresolved-live", liveUnprovenSub)
+		}))
+
+		require.Len(t, incidentsOf(t, c.a.alpha, incidents.PullChargeAfterCancel, "", ""), 3)
+		require.Len(t, incidentsOf(t, c.a.alpha, incidents.PullBillUnresolved, "", ""), 3)
+
+		// Run openrails.hold_recheck under writes = readonly.
+		runRegistered(t, fleet, "openrails.hold_recheck", 1)
+
+		// Verify Part 1: still-billing duplicate and solo access.missing surfaced
+		// immediately under readonly with ZERO local subscription mutations.
+		dups := incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix, "")
+		require.Len(t, dups, 1, "hold_recheck surfaces still-billing duplicate under writes = readonly")
+		require.Equal(t, string(incidents.Critical), dups[0].Severity)
+		require.Equal(t, stillBillingSubjectPrefix+newSub.UUID().String(), dups[0].Subject)
+		dupItems, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), c.a.alpha, "ListIncidentItems", dups[0].ID, billing.IncidentItemListParams{IncludeCleared: true})
+		require.NoError(t, err)
+		require.Len(t, dupItems.Items, 1)
+		dupLocal := dupItems.Items[0].Body["local"].(map[string]any)
+		require.Equal(t, newSub.String(), dupLocal["subscription_id"])
+		require.Equal(t, oldSub.String(), dupLocal["kept_subscription_id"])
+
+		missing := incidentsOf(t, c.a.alpha, incidents.AccessMissing, stillBillingSubjectPrefix+soloSub.UUID().String(), "")
+		require.Len(t, missing, 1, "hold_recheck surfaces solo access.missing under writes = readonly")
+		require.Equal(t, string(incidents.Critical), missing[0].Severity)
+		missingItems, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), c.a.alpha, "ListIncidentItems", missing[0].ID, billing.IncidentItemListParams{IncludeCleared: true})
+		require.NoError(t, err)
+		require.Len(t, missingItems.Items, 1)
+		soloLocal := missingItems.Items[0].Body["local"].(map[string]any)
+		require.Equal(t, false, soloLocal["verification_queued"], "readonly observation must not queue psp_reads writes")
+
+		// Zero local subscription mutations under writes = readonly.
+		require.Equal(t, string(billing.SubscriptionCanceled), c.stored(t, claimed{schedule: oldSched}).Status)
+		require.Equal(t, string(billing.SubscriptionActive), c.stored(t, claimed{schedule: newSched}).Status)
+		require.Equal(t, string(billing.SubscriptionCanceled), c.stored(t, claimed{schedule: soloSched}).Status)
+		require.False(t, customerEntitled(t, c, soloCust))
+		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", soloSub.UUID()))
+
+		// Verify Part 2: false-alarm pull.charge.after_cancel incidents resolved,
+		// genuine <180d incident stays open and enriched in place.
+		afterCancel := incidentsOf(t, c.a.alpha, incidents.PullChargeAfterCancel, "", "")
+		require.Len(t, afterCancel, 1, "dirty and >180d pull.charge.after_cancel false alarms resolve cleanly")
+		require.Equal(t, "payment:"+genuineBill.Payment.ID.String(), afterCancel[0].Subject)
+		ev := afterCancel[0].Evidence
+		require.Equal(t, billing.CustomerID(genuineCust).String(), ev["customer_id"])
+		require.Equal(t, "23000000", ev["amount"])
+		require.Equal(t, "USD", ev["currency"])
+		require.Equal(t, genuineChargeAt.Format(time.RFC3339), ev["charged_at"])
+		require.Equal(t, genuineCancel.Format(time.RFC3339), ev["canceled_at"])
+		require.Equal(t, "user", ev["cancel_type"])
+		require.Equal(t, "txn-genuine-5d", ev["transaction_id"])
+		rec, ok := recommend.FromEvidence(ev)
+		require.True(t, ok)
+		require.Equal(t, recommend.ActionRefundCharge, rec.Action)
+		require.Equal(t, billing.PaymentID(genuineBill.Payment.ID).String(), rec.Params["refund_payment_id"])
+		require.NotNil(t, afterCancel[0].Action)
+		require.Contains(t, *afterCancel[0].Action, "23.00 USD")
+		require.Contains(t, *afterCancel[0].Action, "Refund this charge")
+
+		// Verify Part 3: stale pull.bill.unresolved on paused and held-RemoteGone
+		// subscriptions resolved, while genuinely unproven live unpaused stays open.
+		unresolved := incidentsOf(t, c.a.alpha, incidents.PullBillUnresolved, "", "")
+		require.Len(t, unresolved, 1, "paused and held-RemoteGone pull.bill.unresolved resolve while live unproven stays open")
+		require.Equal(t, "receipt:pre-unresolved-live", unresolved[0].Subject)
+
+		// Second hold_recheck pass is a complete idempotent no-op.
+		runRegistered(t, fleet, "openrails.hold_recheck", 1)
+		require.Len(t, incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix, ""), 1)
+		require.Len(t, incidentsOf(t, c.a.alpha, incidents.AccessMissing, stillBillingSubjectPrefix+soloSub.UUID().String(), ""), 1)
+		require.Len(t, incidentsOf(t, c.a.alpha, incidents.PullChargeAfterCancel, "", ""), 1)
+		require.Len(t, incidentsOf(t, c.a.alpha, incidents.PullBillUnresolved, "", ""), 1)
 	})
 }
