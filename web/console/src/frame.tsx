@@ -42,7 +42,10 @@ export function ConsoleFrame({
   children: ReactNode
 }) {
   return (
-    <div className="console-shell" data-theme={theme}>
+    <div
+      className={theme === "dark" ? "console-shell dark" : "console-shell"}
+      data-theme={theme}
+    >
       {children}
     </div>
   )

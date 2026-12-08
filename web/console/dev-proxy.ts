@@ -187,7 +187,7 @@ export function createDevProxyConfig(
         },
       }
       // `/admin/merchants` is an exact backend API route (GET/POST), whereas
-      // subpaths such as `/admin/merchants/new` are Vite SPA routes.
+      // subpaths such as `/admin/merchants/:id/billing` are Vite SPA routes.
       if (p === "/admin/merchants") {
         options.bypass = (req) => {
           const pathname = (req.url ?? "").split("?", 1)[0]

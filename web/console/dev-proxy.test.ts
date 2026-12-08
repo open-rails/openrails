@@ -273,7 +273,11 @@ describe("createDevProxyConfig", () => {
 
     // Exact API routes proxy to the backend (return undefined).
     assert.equal(
-      bypass({ url: "/admin/merchants" } as http.IncomingMessage, res, merchants),
+      bypass(
+        { url: "/admin/merchants" } as http.IncomingMessage,
+        res,
+        merchants
+      ),
       undefined
     )
     assert.equal(
@@ -288,19 +292,21 @@ describe("createDevProxyConfig", () => {
     // SPA routes bypass the proxy so Vite serves the React app.
     assert.equal(
       bypass(
-        { url: "/admin/merchants/new" } as http.IncomingMessage,
+        { url: "/admin/merchants/m_1/billing" } as http.IncomingMessage,
         res,
         merchants
       ),
-      "/admin/merchants/new"
+      "/admin/merchants/m_1/billing"
     )
     assert.equal(
       bypass(
-        { url: "/admin/merchants/new?from=nav" } as http.IncomingMessage,
+        {
+          url: "/admin/merchants/m_1/billing?last=24h",
+        } as http.IncomingMessage,
         res,
         merchants
       ),
-      "/admin/merchants/new?from=nav"
+      "/admin/merchants/m_1/billing?last=24h"
     )
   })
 })

@@ -37,7 +37,9 @@ function OwnAccountsOnly({
     return (
       <div role="alert" className="console-empty">
         The sign-in settings could not be loaded.{" "}
-        <button onClick={own.retry}>Try again</button>
+        <button type="button" onClick={own.retry}>
+          Try again
+        </button>
       </div>
     )
   if (!own[serves])

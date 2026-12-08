@@ -31,12 +31,18 @@ export function AccessPage(props: AccessPageProps) {
 function Access({ auth, baseUrl, navigation, group, access }: AccessPageProps) {
   const guard = useStepUpGuard()
   if (access.status === "loading")
-    return <p role="status">Loading access permissions…</p>
+    return (
+      <p role="status" className="console-empty">
+        Loading access permissions…
+      </p>
+    )
   if (access.status === "error")
     return (
-      <div role="alert">
+      <div role="alert" className="console-empty">
         Access permissions could not be loaded.{" "}
-        <button onClick={access.reload}>Try again</button>
+        <button type="button" onClick={access.reload}>
+          Try again
+        </button>
       </div>
     )
   const sections = [
@@ -54,7 +60,7 @@ function Access({ auth, baseUrl, navigation, group, access }: AccessPageProps) {
   ].filter((section) => section.visible)
   if (!sections.length)
     return (
-      <p>
+      <p className="console-empty">
         You do not have access to this merchant's people or keys.
       </p>
     )

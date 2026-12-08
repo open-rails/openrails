@@ -28,20 +28,17 @@ function useConfigurationEdits(apiBaseURL: string): boolean | undefined {
   return edits
 }
 
-// NewMerchantPage creates a merchant the signed-in operator owns: the
-// console's New merchant, and the first run's second step after the owner
-// account. Only a root operator holding root:merchants:create may.
-export function NewMerchantPage({
+// SetupMerchantPage is the first run's second step after the owner account
+// is created while the merchant directory is empty.
+export function SetupMerchantPage({
   auth,
   apiBaseURL,
   root,
-  firstRun,
   onCreated,
 }: {
   auth: AuthClient
   apiBaseURL: string
   root: boolean
-  firstRun?: boolean
   onCreated(merchant: BillingAdminMerchant): void
 }) {
   const navigate = useNavigate()
@@ -88,14 +85,12 @@ export function NewMerchantPage({
   }
   return (
     <section className="console-section console-form">
-      {firstRun && (
-        <ol className="console-steps" aria-label="Setup">
-          <li data-done="true">Owner account</li>
-          <li aria-current="step">First merchant</li>
-          <li>Payment provider</li>
-        </ol>
-      )}
-      <h1>{firstRun ? "Name your first merchant" : "New merchant"}</h1>
+      <ol className="console-steps" aria-label="Setup">
+        <li data-done="true">Owner account</li>
+        <li aria-current="step">First merchant</li>
+        <li>Payment provider</li>
+      </ol>
+      <h1>Name your first merchant</h1>
       <p className="console-description">
         A merchant is a business that takes payments here: its customers,
         catalog and payment providers. You own the merchant you create.
@@ -135,13 +130,9 @@ export function NewMerchantPage({
           <button type="submit" disabled={busy || !name.trim()}>
             {busy ? "Creating…" : "Create merchant"}
           </button>
-          {firstRun ? (
-            <button type="button" onClick={() => void navigate("/")}>
-              Skip for now
-            </button>
-          ) : (
-            <Link to="/">Cancel</Link>
-          )}
+          <button type="button" onClick={() => void navigate("/")}>
+            Skip for now
+          </button>
         </div>
       </form>
     </section>

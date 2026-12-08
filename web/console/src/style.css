@@ -12,6 +12,32 @@ input {
 #root > [role="alert"] {
   padding: 2rem;
 }
+.console-shell .orba .console-empty {
+  padding: 0.5rem 0;
+}
+.console-empty button,
+.console-shell .console-empty button {
+  margin-left: 0.5rem;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--border, #d7d8db);
+  border-radius: 0.5rem;
+  background: var(--card, #ffffff);
+  color: var(--foreground, #202124);
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.console-empty button:hover:not(:disabled),
+.console-shell .console-empty button:hover:not(:disabled) {
+  background: var(--accent, #e7e7ea);
+}
+.console-empty a,
+.console-shell .console-empty a {
+  color: var(--primary, #303134);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 500;
+}
 .console-boot-error {
   max-width: 44rem;
   margin: 8vh auto;
@@ -91,6 +117,7 @@ input {
   --input: #d7d8db;
   --ring: #62646a;
   --destructive: #b42318;
+  --destructive-foreground: #ffffff;
   --radius: 0.625rem;
   --chart-1: #4373bd;
   --chart-2: #358579;
@@ -129,6 +156,7 @@ input {
   --input: #444951;
   --ring: #ced1d7;
   --destructive: #f58d84;
+  --destructive-foreground: #16181c;
   --settled: #79d4a8;
   --settled-surface: #153d2d;
   --held: #e5c479;
@@ -140,9 +168,17 @@ input {
   color-scheme: dark;
 }
 .console-section {
-  margin: 0 auto;
-  max-width: 80rem;
-  padding: 1.5rem;
+  margin: 0;
+  padding: 0;
+}
+.console-shell .console-section > h1 {
+  margin: 0 0 0.5rem;
+  font-size: 1.5rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.console-shell .console-section > .console-description {
+  margin: 0 0 1.25rem;
 }
 .console-sign-in {
   display: grid;
@@ -156,7 +192,7 @@ input {
   margin: 1rem auto;
 }
 .console-description {
-  color: #62646a;
+  color: var(--muted-foreground, #62646a);
   line-height: 1.5;
 }
 .console-sign-in-action {
@@ -176,33 +212,74 @@ select {
   gap: 0.25rem;
   font-weight: 600;
 }
+.console-shell .console-form input {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--input);
+  border-radius: 0.5rem;
+  background: var(--background);
+  color: var(--foreground);
+  font-weight: 400;
+}
 .console-form small {
-  color: #62646a;
+  color: var(--muted-foreground, #62646a);
+}
+.console-shell .console-form [role="alert"] {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--destructive);
+  border-radius: var(--radius);
+  background: var(--failed-surface);
+  color: var(--destructive);
+  font-size: 0.875rem;
 }
 .console-actions {
   display: flex;
   align-items: center;
-  gap: 1rem;
+  gap: 0.75rem;
+}
+.console-shell .console-form button[type="submit"] {
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--primary);
+  border-radius: 0.5rem;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.console-shell .console-form button[type="submit"]:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.console-shell .console-form button[type="button"] {
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.console-shell .console-form button[type="button"]:hover:not(:disabled) {
+  background: var(--accent);
 }
 .console-steps {
   display: flex;
   gap: 1.5rem;
+  margin: 0 0 1rem;
   padding: 0;
   list-style: none;
-  color: #62646a;
+  color: var(--muted-foreground, #62646a);
 }
 .console-steps [aria-current="step"] {
-  color: inherit;
+  color: var(--foreground);
   font-weight: 600;
 }
 .console-steps [data-done="true"]::before {
   content: "✓ ";
 }
 
-.telemetry-page {
-  display: grid;
-  gap: 1.25rem;
-}
 .telemetry-tabs {
   display: inline-flex;
   justify-self: start;
@@ -212,7 +289,7 @@ select {
   border: 1px solid var(--border);
   gap: 0.125rem;
 }
-.telemetry-tab {
+.console-shell .telemetry-tab {
   padding: 0.375rem 0.75rem;
   border: 0;
   border-radius: 0.375rem;
@@ -222,18 +299,10 @@ select {
   font-weight: 500;
   cursor: pointer;
 }
-.telemetry-tab[aria-selected="true"] {
+.console-shell .telemetry-tab[aria-selected="true"] {
   background: var(--card);
   color: var(--foreground);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-.telemetry-link {
-  color: var(--primary);
-  text-decoration: none;
-  font-weight: 500;
-}
-.telemetry-link:hover {
-  text-decoration: underline;
 }
 .telemetry-header {
   display: flex;
@@ -242,7 +311,7 @@ select {
   justify-content: space-between;
   gap: 1rem;
 }
-.telemetry-header h1 {
+.console-shell .telemetry-header h1 {
   margin: 0 0 0.25rem;
   font-size: 1.5rem;
   font-weight: 600;
@@ -257,29 +326,7 @@ select {
   align-items: center;
   gap: 0.5rem;
 }
-.telemetry-range {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 0.5rem;
-  background: var(--muted);
-  border: 1px solid var(--border);
-}
-.telemetry-range-btn {
-  padding: 0.3125rem 0.625rem;
-  border: 0;
-  border-radius: 0.375rem;
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: 0.875rem;
-  font-weight: 500;
-  cursor: pointer;
-}
-.telemetry-range-btn[aria-pressed="true"] {
-  background: var(--card);
-  color: var(--foreground);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-.telemetry-btn {
+.console-shell .telemetry-btn {
   padding: 0.375rem 0.75rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
@@ -289,10 +336,10 @@ select {
   font-weight: 500;
   cursor: pointer;
 }
-.telemetry-btn:hover:not(:disabled) {
+.console-shell .telemetry-btn:hover:not(:disabled) {
   background: var(--accent);
 }
-.telemetry-btn:disabled {
+.console-shell .telemetry-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -312,43 +359,13 @@ select {
 .telemetry-alert p {
   margin: 0;
 }
-.telemetry-grid {
-  display: grid;
-  gap: 0.875rem;
-  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-}
-.telemetry-card {
-  display: grid;
-  gap: 0.375rem;
-  align-content: start;
-  padding: 1rem 1.125rem;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-.telemetry-card-label {
-  font-size: 0.8125rem;
-  font-weight: 500;
-  color: var(--muted-foreground);
-}
-.telemetry-card-value {
-  font-size: 1.5rem;
-  font-weight: 600;
-  line-height: 1.25;
-  font-variant-numeric: tabular-nums;
-}
-.telemetry-card-hint {
-  font-size: 0.75rem;
-  color: var(--muted-foreground);
-  line-height: 1.4;
-}
 .telemetry-panel {
   padding: 1rem 1.25rem;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
-.telemetry-panel h2 {
+.console-shell .telemetry-panel h2 {
   margin: 0 0 0.75rem;
   font-size: 1rem;
   font-weight: 600;
@@ -527,7 +544,7 @@ select {
   align-items: center;
   gap: 0.625rem;
 }
-.deploy-btn-primary {
+.console-shell .deploy-btn-primary {
   padding: 0.4375rem 0.875rem;
   border: 1px solid var(--primary);
   border-radius: 0.5rem;
@@ -538,21 +555,21 @@ select {
   cursor: pointer;
   text-decoration: none;
 }
-.deploy-btn-primary:disabled {
+.console-shell .deploy-btn-primary:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
-.deploy-btn-danger {
+.console-shell .deploy-btn-danger {
   padding: 0.4375rem 0.875rem;
   border: 1px solid var(--destructive);
   border-radius: 0.5rem;
   background: var(--destructive);
-  color: #ffffff;
+  color: var(--destructive-foreground, #ffffff);
   font-size: 0.875rem;
   font-weight: 500;
   cursor: pointer;
 }
-.deploy-btn-danger:disabled {
+.console-shell .deploy-btn-danger:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -649,7 +666,7 @@ select {
   margin: 0;
   font-size: 0.875rem;
 }
-.deploy-yaml-preview {
+.console-shell .deploy-yaml-preview {
   margin: 0;
   padding: 1rem;
   overflow: auto;
@@ -661,9 +678,10 @@ select {
   font-size: 0.8125rem;
   line-height: 1.5;
 }
-.deploy-list {
+.console-shell .deploy-list {
   margin: 0.375rem 0 0;
   padding-left: 1.25rem;
+  list-style: disc;
 }
 .deploy-modal-backdrop {
   position: fixed;
@@ -685,7 +703,8 @@ select {
   gap: 0.875rem;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
 }
-.deploy-modal h2 {
+.console-shell .deploy-modal h2 {
   margin: 0;
   font-size: 1.125rem;
+  font-weight: 600;
 }
