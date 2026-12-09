@@ -14,16 +14,6 @@ import { FormFieldErrors } from "#orba/components/form-field-errors"
 import { useConfirm } from "#orba/lib/confirm"
 import { Button } from "#orba/components/ui/button"
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "#orba/components/ui/alert-dialog"
-import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -1201,6 +1191,8 @@ const ROTATED_WEBHOOK_SLOTS = new Set([
   "webhook_token",
 ])
 
+const UNMASKED_CREDENTIAL_FIELDS = new Set(["datalink_username"])
+
 export function CCBillWebhookTokenControl({
   configured,
   ring,
@@ -1367,20 +1359,46 @@ export function PSPCredentialInputs({
                   disabled={disableWebhookActions}
                 />
               )}
-              <SecretInput
-                id={adminId(`${idPrefix}-${name}`)}
-                name={name}
-                placeholder={
-                  existing ? text(set ? "Leave blank to keep" : "") : undefined
-                }
-                value={values[name] ?? ""}
-                onChange={(event) =>
-                  onChange({
-                    ...values,
-                    [name]: event.target.value,
-                  })
-                }
-              />
+              {UNMASKED_CREDENTIAL_FIELDS.has(name) ? (
+                <Input
+                  id={adminId(`${idPrefix}-${name}`)}
+                  name={name}
+                  type="text"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  placeholder={
+                    existing
+                      ? text(set ? "Leave blank to keep" : "")
+                      : undefined
+                  }
+                  value={values[name] ?? ""}
+                  onChange={(event) =>
+                    onChange({
+                      ...values,
+                      [name]: event.target.value,
+                    })
+                  }
+                />
+              ) : (
+                <SecretInput
+                  id={adminId(`${idPrefix}-${name}`)}
+                  name={name}
+                  placeholder={
+                    existing
+                      ? text(set ? "Leave blank to keep" : "")
+                      : undefined
+                  }
+                  value={values[name] ?? ""}
+                  onChange={(event) =>
+                    onChange({
+                      ...values,
+                      [name]: event.target.value,
+                    })
+                  }
+                />
+              )}
               {existing && isRotatedWebhookSlot && set && (
                 <p className="text-xs text-muted-foreground">
                   <AdminMessage
@@ -1527,105 +1545,18 @@ function addCardVaultOptions(
   return options
 }
 
-export function configuredClearableCredentialKeys(
-  psp: Pick<PSP, "credentials"> & { archived?: boolean },
-  credentialKeys?: string[]
-): string[] {
-  if (psp.archived) return []
-  const credentials = psp.credentials ?? {}
-  const keys = credentialKeys ?? Object.keys(credentials)
-  return keys.filter((name) => Boolean(credentials[name]?.configured))
-}
-
-export interface ClearPSPCredentialsRequest {
-  confirm: {
-    title: string
-    description: string
-    credentialLabels: string[]
-    confirmLabel: string
-    tone: "destructive"
-  }
-  mutation: { id: string; psp: UpdatePSPParams }
-}
-
-export function buildClearPSPCredentialsRequest(
-  psp: Pick<PSP, "id" | "key" | "revision" | "credentials"> & {
-    archived?: boolean
-  },
-  credentialKeys?: string[]
-): ClearPSPCredentialsRequest | null {
-  const clearCredentials = configuredClearableCredentialKeys(
-    psp,
-    credentialKeys
-  )
-  if (clearCredentials.length === 0) return null
-  return {
-    confirm: {
-      title: `Clear credentials for ${psp.key}?`,
-      description:
-        "Removes the stored Vault credentials for this PSP. Reads, writes, and new payments pause until new credentials are saved, and the PSP stays unarchived.",
-      credentialLabels: clearCredentials.map((name) => credentialLabel(name)),
-      confirmLabel: "Clear credentials",
-      tone: "destructive",
-    },
-    mutation: {
-      id: psp.id,
-      psp: {
-        expected_revision: psp.revision,
-        clear_credentials: clearCredentials,
-      },
-    },
-  }
-}
-
-export function ClearPSPCredentialsDescription({
-  confirm,
-}: {
-  confirm: ClearPSPCredentialsRequest["confirm"]
-}) {
-  const { text } = useAdminUI()
-  return (
-    <>
-      {text(confirm.description)}{" "}
-      <span data-testid="psp-clear-credentials-list">
-        {text("Credentials to clear: ")}
-        {confirm.credentialLabels.map((label) => text(label)).join(", ")}.
-      </span>
-    </>
-  )
-}
-
 export function EditPSPDialogFooter({
-  showClearCredentials,
-  clearDisabled,
-  onClearCredentials,
   saveDisabled,
   saving,
   hasEditableCredentials,
 }: {
-  showClearCredentials: boolean
-  clearDisabled: boolean
-  onClearCredentials: () => void
   saveDisabled: boolean
   saving: boolean
   hasEditableCredentials: boolean
 }) {
   const { text } = useAdminUI()
   return (
-    <DialogFooter
-      className={showClearCredentials ? "sm:justify-between" : undefined}
-    >
-      {showClearCredentials && (
-        <Button
-          type="button"
-          variant="destructive"
-          data-testid="psp-clear-credentials"
-          disabled={clearDisabled}
-          onClick={onClearCredentials}
-        >
-          {text("Clear credentials")}
-        </Button>
-      )}
+    <DialogFooter>
       <Button type="submit" disabled={saveDisabled}>
         {saving
           ? text(hasEditableCredentials ? "Checking…" : "Saving…")
@@ -1677,9 +1608,6 @@ export function EditPSPDialog({
   const [revokingSecretId, setRevokingSecretId] = React.useState<string | null>(
     null
   )
-  const [confirmClearOpen, setConfirmClearOpen] = React.useState(false)
-  const [clearingCredentials, setClearingCredentials] = React.useState(false)
-  const clearingRef = React.useRef(false)
   const rotatingRef = React.useRef(false)
   const revokingRef = React.useRef(false)
   const [merchant] = React.useState(() => selectedMerchant() ?? "")
@@ -1701,10 +1629,6 @@ export function EditPSPDialog({
       credentials.webhook_token?.configured ||
       livePsp.webhook_secret_ring?.current
     )
-  const clearRequest = buildClearPSPCredentialsRequest(
-    livePsp,
-    editableCredentialKeys
-  )
   const currentTreasury = livePsp.treasury ?? ""
   const settingKeys = pspSettingFieldKeys(
     livePsp.rail,
@@ -1768,7 +1692,6 @@ export function EditPSPDialog({
 
   const close = (next: boolean) => {
     if (!next) {
-      setConfirmClearOpen(false)
       setRevealedCCBillToken(null)
     }
     setMutatedPsp(null)
@@ -1781,8 +1704,6 @@ export function EditPSPDialog({
     if (
       rotatingRef.current ||
       revokingRef.current ||
-      clearingRef.current ||
-      clearingCredentials ||
       rotatingToken ||
       updatePSP.isPending
     )
@@ -1832,8 +1753,6 @@ export function EditPSPDialog({
     if (
       revokingRef.current ||
       rotatingRef.current ||
-      clearingRef.current ||
-      clearingCredentials ||
       rotatingToken ||
       updatePSP.isPending
     )
@@ -1870,37 +1789,6 @@ export function EditPSPDialog({
       updatePSP.reset()
     }
   }
-
-  const handleConfirmClearCredentials = async () => {
-    if (clearingRef.current) return
-    const req = buildClearPSPCredentialsRequest(
-      { ...livePsp, revision: revision.current },
-      editableCredentialKeys
-    )
-    if (!req) return
-    clearingRef.current = true
-    setClearingCredentials(true)
-    try {
-      if ((selectedMerchant() ?? "") !== merchant)
-        throw new Error("Merchant changed; reopen this form")
-      await updatePSP.mutateAsync(req.mutation)
-      toast.success(text("PSP credentials cleared"))
-      setConfirmClearOpen(false)
-      close(false)
-    } catch (err) {
-      setConfirmClearOpen(false)
-      if (err instanceof ApiError && err.revisionMismatch) {
-        toastStaleEdit(`PSP ${psp.key}`)
-        close(false)
-        return
-      }
-      toastApiError(err, text("Clear credentials"))
-    } finally {
-      clearingRef.current = false
-      setClearingCredentials(false)
-      updatePSP.reset()
-    }
-  }
   const identity: [string, string][] = [
     ["Provider", railName(psp.rail)],
     ["Environment", environmentLabel(psp.environment)],
@@ -1920,7 +1808,7 @@ export function EditPSPDialog({
       onOpenChange={(next) => {
         if (
           !next &&
-          (clearingRef.current || rotatingRef.current || revokingRef.current)
+          (rotatingRef.current || revokingRef.current)
         )
           return
         close(next)
@@ -2076,7 +1964,7 @@ export function EditPSPDialog({
             <CCBillWebhookTokenControl
               configured={ccbillTokenConfigured}
               ring={livePsp.webhook_secret_ring}
-              busy={clearingCredentials || rotatingToken || updatePSP.isPending}
+              busy={rotatingToken || updatePSP.isPending}
               revokingId={revokingSecretId}
               onGenerateOrRotate={() =>
                 void handleGenerateOrRotateCCBillToken()
@@ -2097,9 +1985,7 @@ export function EditPSPDialog({
                     void handleRevokeWebhookSecret(secretId)
                   }
                   revokingWebhookSecretId={revokingSecretId}
-                  disableWebhookActions={
-                    clearingCredentials || rotatingToken || updatePSP.isPending
-                  }
+                  disableWebhookActions={rotatingToken || updatePSP.isPending}
                   outboundIPs={outboundIPs}
                   values={field.state.value}
                   onChange={field.handleChange}
@@ -2142,18 +2028,8 @@ export function EditPSPDialog({
                 (!isCCBill && storageValue !== storage)
               return (
                 <EditPSPDialogFooter
-                  showClearCredentials={clearRequest !== null}
-                  clearDisabled={
-                    isSubmitting ||
-                    clearingCredentials ||
-                    rotatingToken ||
-                    revokingSecretId !== null ||
-                    updatePSP.isPending
-                  }
-                  onClearCredentials={() => setConfirmClearOpen(true)}
                   saveDisabled={
                     isSubmitting ||
-                    clearingCredentials ||
                     rotatingToken ||
                     revokingSecretId !== null ||
                     treasuryInvalid ||
@@ -2166,42 +2042,6 @@ export function EditPSPDialog({
             }}
           </form.Subscribe>
         </form>
-        {clearRequest && (
-          <AlertDialog
-            open={confirmClearOpen}
-            onOpenChange={(next) => {
-              if (!clearingRef.current && !clearingCredentials)
-                setConfirmClearOpen(next)
-            }}
-          >
-            <AlertDialogContent data-testid="psp-clear-credentials-dialog">
-              <AlertDialogHeader>
-                <AlertDialogTitle>
-                  {clearRequest.confirm.title}
-                </AlertDialogTitle>
-                <AlertDialogDescription>
-                  <ClearPSPCredentialsDescription
-                    confirm={clearRequest.confirm}
-                  />
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel disabled={clearingCredentials}>
-                  {text("Cancel")}
-                </AlertDialogCancel>
-                <AlertDialogAction
-                  variant="destructive"
-                  disabled={clearingCredentials}
-                  onClick={() => void handleConfirmClearCredentials()}
-                >
-                  {clearingCredentials
-                    ? text("Clearing…")
-                    : text(clearRequest.confirm.confirmLabel)}
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        )}
       </DialogContent>
     </Dialog>
   )

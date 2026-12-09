@@ -288,7 +288,7 @@ select:not(:disabled),
 }
 
 /* Secret inputs render as type="text" so browsers and password managers do not
-   treat API keys as login passwords; mask characters visually instead. */
-[data-secret-input] {
+   treat API keys as login passwords; mask characters visually while masked. */
+[data-secret-input="masked"] {
   -webkit-text-security: disc;
 }

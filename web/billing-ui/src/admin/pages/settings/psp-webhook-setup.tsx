@@ -508,7 +508,7 @@ export function CCBillDataLinkSetup({
           id={
             ips.length > 0
               ? "CCBill DataLink only accepts requests from allowlisted IPs. Add these outbound IP addresses in CCBill's DataLink Services Suite."
-              : "CCBill DataLink only accepts requests from allowlisted IPs. Allowlist this server's outbound IP address in CCBill's DataLink Services Suite."
+              : "CCBill DataLink only accepts requests from allowlisted IPs. Allowlist this server's outbound IP address in CCBill's DataLink Services Suite (or configure outbound_ips in Deployment Settings to display it here)."
           }
         />
       </p>

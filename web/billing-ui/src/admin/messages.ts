@@ -174,8 +174,8 @@ export const billingAdminMessages = {
     "DataLink users and IP allowlists are managed in CCBill DataLink Services Suite.",
   "CCBill DataLink only accepts requests from allowlisted IPs. Add these outbound IP addresses in CCBill's DataLink Services Suite.":
     "CCBill DataLink only accepts requests from allowlisted IPs. Add these outbound IP addresses in CCBill's DataLink Services Suite.",
-  "CCBill DataLink only accepts requests from allowlisted IPs. Allowlist this server's outbound IP address in CCBill's DataLink Services Suite.":
-    "CCBill DataLink only accepts requests from allowlisted IPs. Allowlist this server's outbound IP address in CCBill's DataLink Services Suite.",
+  "CCBill DataLink only accepts requests from allowlisted IPs. Allowlist this server's outbound IP address in CCBill's DataLink Services Suite (or configure outbound_ips in Deployment Settings to display it here).":
+    "CCBill DataLink only accepts requests from allowlisted IPs. Allowlist this server's outbound IP address in CCBill's DataLink Services Suite (or configure outbound_ips in Deployment Settings to display it here).",
   "Could not copy automatically. Select the IP above and copy it manually.":
     "Could not copy automatically. Select the IP above and copy it manually.",
   "Username for CCBill's DataLink reporting service, used by OpenRails to reconcile transactions and subscription status.":
@@ -2001,12 +2001,8 @@ export const billingAdminMessages = {
   "Unarchive PSP": "Unarchive PSP",
   "PSP archived": "PSP archived",
   "PSP unarchived": "PSP unarchived",
-  "Clear credentials": "Clear credentials",
-  "Clearing…": "Clearing…",
-  "PSP credentials cleared": "PSP credentials cleared",
-  "Credentials to clear: ": "Credentials to clear: ",
-  "Removes the stored Vault credentials for this PSP. Reads, writes, and new payments pause until new credentials are saved, and the PSP stays unarchived.":
-    "Removes the stored Vault credentials for this PSP. Reads, writes, and new payments pause until new credentials are saved, and the PSP stays unarchived.",
+  "Show value": "Show value",
+  "Hide value": "Hide value",
   "Historical only: reads and writes are paused.":
     "Historical only: reads and writes are paused.",
   "Not configured in Vault. Unarchive to restore and configure credentials.":
