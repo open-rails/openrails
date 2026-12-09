@@ -39,7 +39,8 @@ func TestDataLinkForMerchantWiresPacing(t *testing.T) {
 			Rail:        "ccbill",
 			Environment: config.EnvironmentLive,
 			AccountID:   "945280",
-			CCBill: &config.CCBillRailConfig{
+			CCBill: &config.CCBillConfig{
+				ClientAccNum:      "945280",
 				Subaccounts:       []string{"0001"},
 				DefaultSubaccount: "0001",
 				DataLinkUsername:  "dl-user",

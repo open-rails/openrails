@@ -97,9 +97,10 @@ func (s *Collector) railSkipReason(price *models.Price, product *models.Product,
 		}
 		subacc := strings.TrimSpace(link[models.RailKeyCCBillClientSubacc])
 		if subacc == "" {
-			subacc = providerConfig.CCBill.DefaultSubaccount
-		}
-		if providerConfig.ToCCBillConfig().SaltFor(subacc) == "" {
+			if providerConfig.CCBill.DefaultSalt() == "" {
+				return models.PSPRoutingSkipCredentialsMissing
+			}
+		} else if providerConfig.CCBill.SaltFor(subacc) == "" {
 			return models.PSPRoutingSkipCredentialsMissing
 		}
 		return ""

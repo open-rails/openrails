@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -251,6 +252,29 @@ func (t *SchemaTable) ValidateEntry(e Entry) error {
 	for _, slot := range desc.Secrets {
 		if slot.Required && !present[slot.Name] {
 			return fmt.Errorf("secret %q is required for %s %s", slot.Name, desc.Kind, t.domain)
+		}
+	}
+	return nil
+}
+
+// ValidateDocument validates a merchant provider document and its secrets
+// against its registered Descriptor.
+func (t *SchemaTable) ValidateDocument(key string, d ProviderDocument) error {
+	kind := Normalize(d.Kind)
+	if err := t.ValidateEntry(Entry{
+		Key:         key,
+		Kind:        kind,
+		Environment: d.Environment,
+		Settings:    d.Settings,
+		SecretKeys:  slices.Sorted(maps.Keys(d.Secrets)),
+		Active:      d.Active,
+		Archived:    d.Archived,
+	}); err != nil {
+		return err
+	}
+	if desc, ok := t.Get(kind); ok && desc.ValidateSecrets != nil {
+		if err := desc.ValidateSecrets(d.Environment, d.Secrets); err != nil {
+			return err
 		}
 	}
 	return nil

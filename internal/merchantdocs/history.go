@@ -96,7 +96,7 @@ func DocumentOf(name string, value any, revision int64) Document {
 		v.Events = nil
 		fields = objectFields(v)
 	case PSP:
-		fields, secrets = config.PSPDocument(v).Fields(), maps.Clone(v.Secrets)
+		fields, secrets = v.Fields(), maps.Clone(v.Secrets)
 		delete(fields, "webhook_secret_ring")
 		delete(fields, "retiring_webhook_secrets")
 		if v.WebhookSecretRing != nil && !v.WebhookSecretRing.IsEmpty() {
@@ -128,11 +128,11 @@ func DocumentOf(name string, value any, revision int64) Document {
 			}
 		}
 	case Custodian:
-		fields, secrets = config.CustodianDocument(v).Fields(), v.Secrets
+		fields, secrets = v.Fields(), v.Secrets
 	case TaxProvider:
-		fields, secrets = config.TaxProviderDocument(v).Fields(), v.Secrets
+		fields, secrets = v.Fields(), v.Secrets
 	case ShippingProvider:
-		fields, secrets = config.ShippingProviderDocument(v).Fields(), v.Secrets
+		fields, secrets = v.Fields(), v.Secrets
 	default:
 		panic(fmt.Sprintf("merchantdocs: %s is not a document (%T)", name, value))
 	}

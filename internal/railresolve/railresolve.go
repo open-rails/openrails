@@ -87,7 +87,7 @@ func (s *MerchantsSource) Armed(ctx context.Context, rail string) (bool, error) 
 		}
 		return false, err
 	}
-	if cfg.Rail == models.RailCCBill && cfg.ToCCBillConfig().DefaultSalt() == "" {
+	if cfg.Rail == models.RailCCBill && cfg.CCBill.DefaultSalt() == "" {
 		return false, nil
 	}
 	return true, nil
@@ -198,10 +198,16 @@ func (s *MerchantsSource) RailConfig(ctx context.Context, rail, accountID string
 		if (dlUser == "") != (dlPass == "") {
 			return nil, fmt.Errorf("%w: ccbill account %s: datalink_username and datalink_password must be set together", ErrRailNotArmed, scope.AccountID)
 		}
-		out.CCBill = &config.CCBillRailConfig{
+		clientAccNum := ""
+		if acc := out.EffectiveAccountID(); config.ValidateRailAccountID(models.RailCCBill, acc) == nil {
+			clientAccNum = acc
+		}
+		out.CCBill = &config.CCBillConfig{
+			ClientAccNum:      clientAccNum,
 			Subaccounts:       subaccounts,
 			DefaultSubaccount: defaultSubacc,
 			Salts:             salts,
+			Sandbox:           scope.Environment == config.EnvironmentSandbox,
 			DataLinkUsername:  dlUser,
 			DataLinkPassword:  dlPass,
 		}
@@ -210,9 +216,10 @@ func (s *MerchantsSource) RailConfig(ctx context.Context, rail, accountID string
 		if err != nil {
 			return nil, err
 		}
-		out.NMI = &config.NMIRailConfig{
-			SecurityKey:          securityKey,
-			WebhookSigningSecret: scope.Secret("webhook_signing_secret"),
+		out.NMI = &config.NMIProviderSettings{
+			Environment:   scope.Environment,
+			SecurityKey:   securityKey,
+			WebhookSecret: scope.Secret("webhook_signing_secret"),
 		}
 	case models.RailSolana:
 		out.Solana = SolanaRailConfig(scope.Environment, scope.Secret(config.SolanaSecretRPCURL))
@@ -343,7 +350,7 @@ func (f FixedSet) Armed(_ context.Context, rail string) (bool, error) {
 	if proc == nil {
 		return false, nil
 	}
-	if railType == models.RailCCBill && proc.ToCCBillConfig().DefaultSalt() == "" {
+	if railType == models.RailCCBill && proc.CCBill.DefaultSalt() == "" {
 		return false, nil
 	}
 	return true, nil
@@ -400,6 +407,26 @@ func withPSPKey(proc *config.ResolvedPSP, key string) *config.ResolvedPSP {
 		// A fixture PSP still has a stable identity: provider clients are
 		// never built without one.
 		out.ID = uuid.NewSHA1(uuid.NameSpaceURL, []byte("openrails:fixed-psp:"+string(out.EffectiveRail(key))+":"+out.EffectiveAccountID()))
+	}
+	if out.NMI != nil && out.NMI.Environment == "" && out.Environment != "" {
+		nmiCopy := *out.NMI
+		nmiCopy.Environment = out.Environment
+		out.NMI = &nmiCopy
+	}
+	if out.CCBill != nil {
+		ccCopy := *out.CCBill
+		if ccCopy.ClientAccNum == "" {
+			if acc := out.EffectiveAccountID(); config.ValidateRailAccountID(models.RailCCBill, acc) == nil {
+				ccCopy.ClientAccNum = acc
+			}
+		}
+		if !ccCopy.Sandbox && out.Environment == config.EnvironmentSandbox {
+			ccCopy.Sandbox = true
+		}
+		if strings.TrimSpace(ccCopy.DefaultSubaccount) == "" && len(ccCopy.Subaccounts) == 1 {
+			ccCopy.DefaultSubaccount = ccCopy.Subaccounts[0]
+		}
+		out.CCBill = &ccCopy
 	}
 	return &out
 }

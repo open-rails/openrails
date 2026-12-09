@@ -17,7 +17,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/secretset"
 )
 
 // Merchant is the merchant document: what an operator sets on the merchant
@@ -70,149 +69,21 @@ func writtenMerchant(m Merchant) ([]byte, error) {
 	return json.Marshal(tree)
 }
 
-// PSP is one PSP document: the merchant's account on a rail. Its JSON is
-// flat (config.PSPDocument): the rail's fields beside rail, environment and
-// archived, credentials under secrets.
-type PSP struct {
-	Rail        string
-	Environment string
-	// AccountID is the rail's account field: account_id, or a Solana PSP's
-	// treasury.
-	AccountID string
-	// Custodian is the key of the custodian holding this PSP's cards; ""
-	// means the PSP holds its own.
-	Custodian string
-	Archived  bool
-	// TakesNewPayments routes new checkouts to the PSP; off, it still renews,
-	// refunds and takes webhooks.
-	TakesNewPayments bool
-	// Settings are the rail's other fields.
-	Settings               map[string]any
-	Secrets                map[string]string
-	RetiringWebhookSecrets []billing.RetiringSecret
-	WebhookSecretRing      *secretset.Ring
-}
-
-// MarshalJSON writes the flat document.
-func (p PSP) MarshalJSON() ([]byte, error) {
-	return json.Marshal(config.PSPDocument(p).Fields())
-}
-
-// UnmarshalJSON reads the flat document, refusing a field its rail does not
-// take.
-func (p *PSP) UnmarshalJSON(raw []byte) error {
-	var fields map[string]any
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
-	}
-	d, err := config.DecodePSPDocument(fields)
-	if err != nil {
-		return err
-	}
-	*p = PSP(d)
-	return nil
-}
-
-// Custodian is one custodian document: the merchant's account with a card
-// custodian. Its JSON is flat like a PSP's.
-type Custodian struct {
-	Kind string
-	// Environment is the custodian's money class: live or test.
-	Environment string
-	AccountID   string
-	Archived    bool
-	// Settings are the kind's own fields.
-	Settings map[string]any
-	Secrets  map[string]string
-}
-
-// MarshalJSON writes the flat document.
-func (c Custodian) MarshalJSON() ([]byte, error) {
-	return json.Marshal(config.CustodianDocument(c).Fields())
-}
-
-// UnmarshalJSON reads the flat document, refusing a field its kind does not
-// take.
-func (c *Custodian) UnmarshalJSON(raw []byte) error {
-	var fields map[string]any
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
-	}
-	d, err := config.DecodeCustodianDocument(fields)
-	if err != nil {
-		return err
-	}
-	*c = Custodian(d)
-	return nil
-}
-
-// TaxProvider is one external tax provider document: the merchant's account
-// with an external tax calculation and remittance provider. Its JSON is flat
-// like a PSP's or custodian's.
-type TaxProvider struct {
-	Kind string
-	// Environment is the provider's money class: live or test.
-	Environment string
-	Active      bool
-	Archived    bool
-	// Settings are the kind's own non-secret fields.
-	Settings map[string]any
-	Secrets  map[string]string
-}
-
-// MarshalJSON writes the flat document.
-func (t TaxProvider) MarshalJSON() ([]byte, error) {
-	return json.Marshal(config.TaxProviderDocument(t).Fields())
-}
-
-// UnmarshalJSON reads the flat document, refusing a field its kind does not
-// take.
-func (t *TaxProvider) UnmarshalJSON(raw []byte) error {
-	var fields map[string]any
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
-	}
-	d, err := config.DecodeTaxProviderDocument(fields)
-	if err != nil {
-		return err
-	}
-	*t = TaxProvider(d)
-	return nil
-}
-
-// ShippingProvider is one external shipping provider document: the merchant's
-// account with an external shipping rate quoting provider. Its JSON is flat
-// like a PSP's, custodian's, or tax provider's.
-type ShippingProvider struct {
-	Kind string
-	// Environment is the provider's money class: live or test.
-	Environment string
-	Active      bool
-	Archived    bool
-	// Settings are the kind's own non-secret fields.
-	Settings map[string]any
-	Secrets  map[string]string
-}
-
-// MarshalJSON writes the flat document.
-func (s ShippingProvider) MarshalJSON() ([]byte, error) {
-	return json.Marshal(config.ShippingProviderDocument(s).Fields())
-}
-
-// UnmarshalJSON reads the flat document, refusing a field its kind does not
-// take.
-func (s *ShippingProvider) UnmarshalJSON(raw []byte) error {
-	var fields map[string]any
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
-	}
-	d, err := config.DecodeShippingProviderDocument(fields)
-	if err != nil {
-		return err
-	}
-	*s = ShippingProvider(d)
-	return nil
-}
+// Flat provider document types alias internal/config's canonical definitions so
+// JSON and YAML codecs share one struct per resource.
+type (
+	// PSP is one PSP document: the merchant's account on a rail.
+	PSP = config.PSPDocument
+	// Custodian is one custodian document: the merchant's account with a card
+	// custodian.
+	Custodian = config.CustodianDocument
+	// TaxProvider is one external tax provider document: the merchant's account
+	// with an external tax calculation and remittance provider.
+	TaxProvider = config.TaxProviderDocument
+	// ShippingProvider is one external shipping provider document: the merchant's
+	// account with an external shipping rate quoting provider.
+	ShippingProvider = config.ShippingProviderDocument
+)
 
 // Doc is one document with its revision: its Vault KV version, 0 in a file.
 type Doc[T any] struct {

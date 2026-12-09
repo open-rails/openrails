@@ -20,6 +20,51 @@ import (
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
+// ProviderDocument holds the flat fields common to an external provider
+// document (tax or shipping) as stored in Vault KV v2 or a merchant file.
+type ProviderDocument struct {
+	Kind        string
+	Environment string
+	Active      bool
+	Archived    bool
+	Settings    map[string]any
+	Secrets     map[string]string
+}
+
+// Fields renders d as a flat document field map.
+func (d ProviderDocument) Fields() map[string]any {
+	out := map[string]any{"kind": d.Kind}
+	maps.Copy(out, d.Settings)
+	if d.Environment != "" {
+		out["environment"] = d.Environment
+	}
+	if d.Active {
+		out["active"] = true
+	}
+	if d.Archived {
+		out["archived"] = true
+	}
+	if len(d.Secrets) > 0 {
+		out["secrets"] = d.Secrets
+	}
+	return out
+}
+
+// ToDoc attaches the document key and Vault revision to d, cloning its maps so
+// callers cannot mutate cached document state.
+func (d ProviderDocument) ToDoc(key string, revision int64) ProviderDoc {
+	return ProviderDoc{
+		Key:         key,
+		Kind:        d.Kind,
+		Environment: d.Environment,
+		Settings:    maps.Clone(d.Settings),
+		Secrets:     maps.Clone(d.Secrets),
+		Active:      d.Active,
+		Archived:    d.Archived,
+		Revision:    revision,
+	}
+}
+
 // ProviderDoc is one merchant's external provider document as loaded from
 // Vault KV v2 or a merchant configuration file.
 type ProviderDoc struct {
@@ -31,6 +76,18 @@ type ProviderDoc struct {
 	Active      bool
 	Archived    bool
 	Revision    int64
+}
+
+// Document strips the key and revision metadata from d.
+func (d ProviderDoc) Document() ProviderDocument {
+	return ProviderDocument{
+		Kind:        d.Kind,
+		Environment: d.Environment,
+		Active:      d.Active,
+		Archived:    d.Archived,
+		Settings:    d.Settings,
+		Secrets:     d.Secrets,
+	}
 }
 
 // ConfigSource loads all declared provider documents of one domain for a merchant.
