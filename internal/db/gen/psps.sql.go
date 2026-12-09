@@ -90,6 +90,101 @@ func (q *Queries) CountPSPOpenObligations(ctx context.Context, arg CountPSPOpenO
 	return items, nil
 }
 
+const deletePSP = `-- name: DeletePSP :execrows
+DELETE FROM billing.psps
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+`
+
+type DeletePSPParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) DeletePSP(ctx context.Context, arg DeletePSPParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePSP, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deletePSPCardVaults = `-- name: DeletePSPCardVaults :exec
+DELETE FROM billing.card_vaults
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+`
+
+type DeletePSPCardVaultsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+func (q *Queries) DeletePSPCardVaults(ctx context.Context, arg DeletePSPCardVaultsParams) error {
+	_, err := q.db.Exec(ctx, deletePSPCardVaults, arg.MerchantID, arg.PspID)
+	return err
+}
+
+const deletePSPIncidents = `-- name: DeletePSPIncidents :exec
+DELETE FROM billing.incidents
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+`
+
+type DeletePSPIncidentsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+func (q *Queries) DeletePSPIncidents(ctx context.Context, arg DeletePSPIncidentsParams) error {
+	_, err := q.db.Exec(ctx, deletePSPIncidents, arg.MerchantID, arg.PspID)
+	return err
+}
+
+const deletePSPReadsForPSP = `-- name: DeletePSPReadsForPSP :exec
+DELETE FROM billing.psp_reads
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+`
+
+type DeletePSPReadsForPSPParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+func (q *Queries) DeletePSPReadsForPSP(ctx context.Context, arg DeletePSPReadsForPSPParams) error {
+	_, err := q.db.Exec(ctx, deletePSPReadsForPSP, arg.MerchantID, arg.PspID)
+	return err
+}
+
+const deletePSPRefreshWatermarks = `-- name: DeletePSPRefreshWatermarks :exec
+DELETE FROM billing.psp_refresh_watermarks
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+`
+
+type DeletePSPRefreshWatermarksParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+func (q *Queries) DeletePSPRefreshWatermarks(ctx context.Context, arg DeletePSPRefreshWatermarksParams) error {
+	_, err := q.db.Exec(ctx, deletePSPRefreshWatermarks, arg.MerchantID, arg.PspID)
+	return err
+}
+
+const deletePSPSyncState = `-- name: DeletePSPSyncState :exec
+DELETE FROM billing.psp_sync_state
+WHERE merchant_id = $1::uuid
+  AND (psp_id = $2::uuid
+       OR card_vault_id IN (SELECT cv.id FROM billing.card_vaults cv WHERE cv.merchant_id = $1::uuid AND cv.psp_id = $2::uuid))
+`
+
+type DeletePSPSyncStateParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+func (q *Queries) DeletePSPSyncState(ctx context.Context, arg DeletePSPSyncStateParams) error {
+	_, err := q.db.Exec(ctx, deletePSPSyncState, arg.MerchantID, arg.PspID)
+	return err
+}
+
 const getPSP = `-- name: GetPSP :one
 SELECT id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest FROM billing.psps
 WHERE psps.merchant_id = $2::uuid AND id = $1
@@ -255,6 +350,68 @@ func (q *Queries) ListPSPWebhookDigests(ctx context.Context, arg ListPSPWebhookD
 	return items, nil
 }
 
+const listPSPsDeletable = `-- name: ListPSPsDeletable :many
+SELECT psp.id AS psp_id,
+       (NOT EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = psp.merchant_id AND s.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.payments p WHERE p.merchant_id = psp.merchant_id AND p.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts pa WHERE pa.merchant_id = psp.merchant_id AND pa.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.payment_collections pc WHERE pc.merchant_id = psp.merchant_id AND pc.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.invoices inv WHERE inv.merchant_id = psp.merchant_id AND inv.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.checkout_sessions cs WHERE cs.merchant_id = psp.merchant_id AND cs.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.payment_methods pm WHERE pm.merchant_id = psp.merchant_id AND (pm.psp_id = psp.id OR pm.card_vault_id IN (SELECT cv.id FROM billing.card_vaults cv WHERE cv.merchant_id = psp.merchant_id AND cv.psp_id = psp.id)))
+    AND NOT EXISTS (SELECT 1 FROM billing.mandates m WHERE m.merchant_id = psp.merchant_id AND m.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.disputes d WHERE d.merchant_id = psp.merchant_id AND d.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.actions a WHERE a.merchant_id = psp.merchant_id AND (a.psp_id = psp.id OR a.card_vault_id IN (SELECT cv.id FROM billing.card_vaults cv WHERE cv.merchant_id = psp.merchant_id AND cv.psp_id = psp.id)))
+    AND NOT EXISTS (SELECT 1 FROM billing.webhook_events w WHERE w.merchant_id = psp.merchant_id AND (w.psp_id = psp.id OR w.card_vault_id IN (SELECT cv.id FROM billing.card_vaults cv WHERE cv.merchant_id = psp.merchant_id AND cv.psp_id = psp.id)))
+    AND NOT EXISTS (SELECT 1 FROM billing.imports imp WHERE imp.merchant_id = psp.merchant_id AND imp.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.import_records ir WHERE ir.merchant_id = psp.merchant_id AND ir.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.psp_customers pcust WHERE pcust.merchant_id = psp.merchant_id AND pcust.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.prices pr WHERE pr.merchant_id = psp.merchant_id AND pr.provider_psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.price_psp_bindings pb WHERE pb.merchant_id = psp.merchant_id AND pb.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.solana_plans sp WHERE sp.merchant_id = psp.merchant_id AND sp.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.retired_credentials rc WHERE rc.merchant_id = psp.merchant_id AND (rc.psp_id = psp.id OR rc.card_vault_id IN (SELECT cv.id FROM billing.card_vaults cv WHERE cv.merchant_id = psp.merchant_id AND cv.psp_id = psp.id)))
+    AND NOT EXISTS (SELECT 1 FROM billing.maintenance_runs mr WHERE mr.merchant_id = psp.merchant_id AND mr.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.mrr_movement_lines ml WHERE ml.merchant_id = psp.merchant_id AND ml.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.mrr_checkpoint_daily mc WHERE mc.merchant_id = psp.merchant_id AND mc.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.mrr_rollup_hourly mh WHERE mh.merchant_id = psp.merchant_id AND mh.psp_id = psp.id)
+       )::bool AS deletable
+FROM billing.psps psp
+WHERE psp.merchant_id = $1::uuid AND psp.id = ANY($2::uuid[])
+`
+
+type ListPSPsDeletableParams struct {
+	MerchantID uuid.UUID
+	PspIds     []uuid.UUID
+}
+
+type ListPSPsDeletableRow struct {
+	PspID     uuid.UUID
+	Deletable bool
+}
+
+// Reports whether each named PSP has zero tied billing history across every
+// ledger, catalog binding, import, and audit table referencing billing.psps
+// (or its self-scoped card vault), and can therefore be permanently deleted.
+func (q *Queries) ListPSPsDeletable(ctx context.Context, arg ListPSPsDeletableParams) ([]ListPSPsDeletableRow, error) {
+	rows, err := q.db.Query(ctx, listPSPsDeletable, arg.MerchantID, arg.PspIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPSPsDeletableRow
+	for rows.Next() {
+		var i ListPSPsDeletableRow
+		if err := rows.Scan(&i.PspID, &i.Deletable); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPSPsForMerchant = `-- name: ListPSPsForMerchant :many
 SELECT id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest FROM billing.psps
 WHERE merchant_id = $1::uuid
@@ -339,6 +496,24 @@ func (q *Queries) ListRailArmedMerchants(ctx context.Context, arg ListRailArmedM
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockPSPForDelete = `-- name: LockPSPForDelete :one
+SELECT id FROM billing.psps
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+FOR UPDATE
+`
+
+type LockPSPForDeleteParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) LockPSPForDelete(ctx context.Context, arg LockPSPForDeleteParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockPSPForDelete, arg.MerchantID, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockStripePSPWebhook = `-- name: LockStripePSPWebhook :one

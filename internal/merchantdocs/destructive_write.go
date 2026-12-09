@@ -145,7 +145,11 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 	}
 	edit, _ := ctx.Value(configurationEditKey{}).(*configurationEdit)
 	if edit == nil {
-		ctx, finish, err := c.BeginEdit(ctx, next)
+		terms := next
+		if terms == nil {
+			terms = struct{ Delete string }{name}
+		}
+		ctx, finish, err := c.BeginEdit(ctx, terms)
 		if err != nil {
 			return Set{}, err
 		}
@@ -215,7 +219,11 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 			if err != nil {
 				return Set{}, err
 			}
-			if err = admissions.Finish(ctx, id.UUID(), edit.action.ID, destructive.OutcomeSucceeded, fmt.Sprintf("revision:%d", revision)); err != nil {
+			result := fmt.Sprintf("revision:%d", revision)
+			if next == nil && revision == 0 {
+				result = "deleted"
+			}
+			if err = admissions.Finish(ctx, id.UUID(), edit.action.ID, destructive.OutcomeSucceeded, result); err != nil {
 				return Set{}, err
 			}
 			return set, nil
@@ -269,6 +277,10 @@ func (c *Cache) admittedWrite(ctx context.Context, id billing.MerchantID, name s
 	if putErr != nil {
 		outcome = destructive.OutcomeUncertain
 	}
-	finishErr := admissions.Finish(finish, id.UUID(), edit.action.ID, outcome, fmt.Sprintf("revision:%d", cas+1))
+	result := fmt.Sprintf("revision:%d", cas+1)
+	if next == nil {
+		result = "deleted"
+	}
+	finishErr := admissions.Finish(finish, id.UUID(), edit.action.ID, outcome, result)
 	return set, errors.Join(err, finishErr)
 }

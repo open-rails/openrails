@@ -40,10 +40,7 @@ import {
 } from "#orba/lib/api/endpoints"
 import { type Widget } from "#orba/lib/api/metrics"
 
-import type {
-  ChangeSubscriptionParams,
-  Customer,
-} from "#orck/wire"
+import type { ChangeSubscriptionParams, Customer } from "#orck/wire"
 
 import type { AdminSubscription } from "#orba/lib/api/types"
 
@@ -114,6 +111,7 @@ export function createMutations(
     listPayments,
     listSubscriptions,
     updatePSP,
+    deletePSP,
     putUsageMeter,
     previewPriceMigration,
     previewSubscriptionChange,
@@ -355,13 +353,7 @@ export function createMutations(
           keepAccess: boolean
           idempotencyKey: string
         }) =>
-          refundPayment(
-            paymentId,
-            amount,
-            reason,
-            keepAccess,
-            idempotencyKey
-          ),
+          refundPayment(paymentId, amount, reason, keepAccess, idempotencyKey),
         // Reloaded whatever the answer: one that was lost may have refunded.
         onSettled: () =>
           Promise.all([
@@ -728,6 +720,26 @@ export function createMutations(
           if (selectedMerchant() !== merchant)
             throw new Error("Merchant changed; reopen this form before saving")
           return updatePSP(id, psp)
+        },
+        onSettled: invalidateExactOnSuccess(queryClient, [
+          ...keys.settings(),
+          "psps",
+        ]),
+        onError: readOnlyNow(queryClient),
+      })
+    },
+    // Permanent deletion for PSPs with zero billing history.
+    deletePSP: (queryClient: QueryClient) => {
+      const merchant = selectedMerchant()
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.settings(), "psps", "delete"],
+        retry: false,
+        gcTime: 0,
+        mutationFn: (id: string) => {
+          if (selectedMerchant() !== merchant)
+            throw new Error("Merchant changed; reopen this form before saving")
+          return deletePSP(id)
         },
         onSettled: invalidateExactOnSuccess(queryClient, [
           ...keys.settings(),

@@ -3684,6 +3684,7 @@ pkg openrails/billing, type PSP struct, Armed bool `json:"armed"`
 pkg openrails/billing, type PSP struct, CardStorageOptions []string `json:"card_storage_options"`
 pkg openrails/billing, type PSP struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type PSP struct, Credentials map[string]PSPCredential `json:"credentials"`
+pkg openrails/billing, type PSP struct, Deletable bool `json:"deletable,omitempty"`
 pkg openrails/billing, type PSP struct, Environment Environment `json:"environment"`
 pkg openrails/billing, type PSP struct, Freshness PSPFreshness `json:"freshness"`
 pkg openrails/billing, type PSP struct, ID PSPID `json:"id"`

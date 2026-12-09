@@ -52,6 +52,9 @@ func (f *fakeTaxProviderSource) PutMerchant(context.Context, billing.MerchantID,
 func (f *fakeTaxProviderSource) PutPSP(context.Context, billing.MerchantID, string, merchantdocs.PSP, int64) (merchantdocs.Doc[merchantdocs.PSP], error) {
 	return merchantdocs.Doc[merchantdocs.PSP]{}, nil
 }
+func (f *fakeTaxProviderSource) DeletePSP(context.Context, billing.MerchantID, string) error {
+	return nil
+}
 func (f *fakeTaxProviderSource) PutCustodian(context.Context, billing.MerchantID, string, merchantdocs.Custodian, int64) (merchantdocs.Doc[merchantdocs.Custodian], error) {
 	return merchantdocs.Doc[merchantdocs.Custodian]{}, nil
 }

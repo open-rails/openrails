@@ -68,6 +68,7 @@ let PSPSettingsPage
 let PSPsTab
 let PSPRow
 let buildUnarchivePSPRequest
+let buildDeletePSPRequest
 let EditPSPDialogFooter
 let KpiChange
 let kpiBetter
@@ -170,6 +171,7 @@ before(async () => {
     PSPsTab,
     PSPRow,
     buildUnarchivePSPRequest,
+    buildDeletePSPRequest,
     EditPSPDialogFooter,
     railSupportsCardVaultSelection,
     editPSPCardVaultOptions,
@@ -2876,6 +2878,171 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         archived: false,
         expected_revision: 7,
       })
+    } finally {
+      queryClient.clear()
+    }
+  })
+
+  it("renders Delete instead of Archive for deletable PSPs and calls DELETE /v1/psps/{id}", async () => {
+    const { billingAdminMessages } = await ssr.ssrLoadModule("/src/admin/messages.ts")
+    for (const key of [
+      "Delete",
+      "Delete PSP",
+      "PSP deleted",
+      "This PSP has no subscriptions, payments, or history and will be permanently removed.",
+    ]) {
+      assert.equal(
+        billingAdminMessages[key],
+        key,
+        `expected message key ${key} in messages.ts`
+      )
+    }
+
+    const requests = []
+    const services = createAdminServices({
+      baseUrl: "https://example.test/v1",
+      auth: {
+        authFetch: async (url, init) => {
+          requests.push({
+            url: String(url),
+            method: init?.method ?? "GET",
+            body: init?.body ? JSON.parse(String(init.body)) : undefined,
+          })
+          return new Response(
+            JSON.stringify({ id: "psp_unused_1", deleted: true }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
+        },
+      },
+      merchant: { id: "m_1", slug: "acme", display_name: "Acme" },
+    })
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+
+    const unusedLivePSP = {
+      id: "psp_unused_1",
+      key: "stripe-fresh",
+      rail: "stripe",
+      environment: "test",
+      account_id: "acct_unused_1",
+      archived: false,
+      deletable: true,
+      takes_new_payments: false,
+      open_obligations: 0,
+      armed: true,
+      status: "active",
+      status_reason: null,
+      freshness: { state: "current" },
+      credentials: {
+        secret_key: { configured: true, required: true, validated_at: null },
+      },
+      revision: 1,
+      created_at: "2026-12-08T00:00:00Z",
+      updated_at: "2026-12-08T00:00:00Z",
+    }
+
+    const renderRow = (psp, edits) =>
+      renderToStaticMarkup(
+        React.createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          React.createElement(
+            AdminContext.Provider,
+            {
+              value: {
+                host: {},
+                services,
+                activeMerchant: {
+                  id: "m_1",
+                  slug: "acme",
+                  display_name: "Acme",
+                },
+                basePath: "/admin/billing",
+              },
+            },
+            React.createElement(
+              ConfirmContext.Provider,
+              { value: async () => true },
+              React.createElement(
+                "table",
+                null,
+                React.createElement(
+                  "tbody",
+                  null,
+                  React.createElement(PSPRow, {
+                    psp,
+                    railDefinitions: [],
+                    vaultKinds: {},
+                    edits,
+                  })
+                )
+              )
+            )
+          )
+        )
+      )
+
+    try {
+      const deletableLiveHtml = renderRow(unusedLivePSP, true)
+      assert.ok(
+        deletableLiveHtml.includes(">Delete</button>"),
+        "deletable live PSP with edits enabled must render Delete button"
+      )
+      assert.equal(
+        deletableLiveHtml.includes(">Archive</button>"),
+        false,
+        "deletable live PSP must not render Archive button"
+      )
+
+      const usedLiveHtml = renderRow({ ...unusedLivePSP, deletable: false }, true)
+      assert.ok(
+        usedLiveHtml.includes(">Archive</button>"),
+        "non-deletable live PSP must render Archive button"
+      )
+      assert.equal(
+        usedLiveHtml.includes(">Delete</button>"),
+        false,
+        "non-deletable live PSP must not render Delete button"
+      )
+
+      const deletableArchivedHtml = renderRow(
+        { ...unusedLivePSP, archived: true, status: "archived", deletable: true },
+        true
+      )
+      assert.ok(
+        deletableArchivedHtml.includes(">Unarchive</button>"),
+        "deletable archived PSP must still render Unarchive button"
+      )
+      assert.ok(
+        deletableArchivedHtml.includes(">Delete</button>"),
+        "deletable archived PSP must render Delete button"
+      )
+
+      const readOnlyHtml = renderRow(unusedLivePSP, false)
+      assert.equal(
+        readOnlyHtml.includes(">Delete</button>"),
+        false,
+        "read-only view must not render Delete button"
+      )
+
+      const req = buildDeletePSPRequest(unusedLivePSP)
+      assert.equal(req.confirm.title, "Delete stripe-fresh?")
+      assert.equal(
+        req.confirm.description,
+        "This PSP has no subscriptions, payments, or history and will be permanently removed."
+      )
+      assert.equal(req.confirm.confirmLabel, "Delete PSP")
+      assert.equal(req.id, "psp_unused_1")
+
+      const mutation = services.adminMutations.deletePSP(queryClient)
+      await mutation.mutationFn(req.id)
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].method, "DELETE")
+      assert.equal(requests[0].url, "https://example.test/v1/psps/psp_unused_1")
     } finally {
       queryClient.clear()
     }

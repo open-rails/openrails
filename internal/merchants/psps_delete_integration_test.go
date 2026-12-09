@@ -1,0 +1,187 @@
+//go:build integration
+
+package merchants
+
+import (
+	"context"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/shared/apperr"
+)
+
+func TestDeletePSPUnusedAndHistoryGuard(t *testing.T) {
+	svc, database, src, alpha, _ := testSolanaPostgres(t)
+	ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")
+
+	// Create three unused Solana devnet PSPs to test clean deletion, subscription guard,
+	// payment guard, and webhook guard.
+	unused, err := svc.CreatePSP(ctx, alpha, billing.CreatePSPParams{
+		Key:         "sol-unused",
+		Rail:        billing.RailSolana,
+		Environment: billing.EnvironmentDevnet,
+		PSPAccount:  billing.PSPAccount{Treasury: testSolanaTreasuryA},
+	})
+	require.NoError(t, err)
+	require.True(t, unused.Deletable, "newly created PSP with zero history must report Deletable=true")
+
+	withSub, err := svc.CreatePSP(ctx, alpha, billing.CreatePSPParams{
+		Key:         "sol-with-sub",
+		Rail:        billing.RailSolana,
+		Environment: billing.EnvironmentDevnet,
+		PSPAccount:  billing.PSPAccount{Treasury: testSolanaTreasuryB},
+	})
+	require.NoError(t, err)
+	require.True(t, withSub.Deletable)
+
+	// Seed operational scaffolding (psp_sync_state, psp_refresh_watermarks, incidents) on unused PSP:
+	// these must NOT block deletion and must be cleaned up inside DeletePSP.
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	err = database.RunInMerchantConn(merchant.WithID(ctx, alpha), func(ctx context.Context) error {
+		schema := database.DataPool().Schema()
+		if _, err := database.Pool().Exec(ctx,
+			`INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, stale_since) VALUES ($1, $2, $3)`,
+			alpha.UUID(), unused.ID.UUID(), now); err != nil {
+			return err
+		}
+		if _, err := database.Pool().Exec(ctx,
+			`INSERT INTO `+schema+`.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at) VALUES ($1, $2, 'events', $3)`,
+			alpha.UUID(), unused.ID.UUID(), now); err != nil {
+			return err
+		}
+		if _, err := database.Pool().Exec(ctx,
+			`INSERT INTO `+schema+`.incidents (merchant_id, type, rail, psp_id, subject, severity, state, needs_person)
+			 VALUES ($1, 'config.invalid', 'solana', $2, 'psp:test', 'warning', 'open', false)`,
+			alpha.UUID(), unused.ID.UUID()); err != nil {
+			return err
+		}
+		return nil
+	})
+	require.NoError(t, err)
+
+	// Unused PSP with operational scaffolding still reports Deletable=true in GetPSP and ListPSPs.
+	gotUnused, err := svc.GetPSP(ctx, alpha, unused.ID)
+	require.NoError(t, err)
+	require.True(t, gotUnused.Deletable)
+
+	page, err := svc.ListPSPs(ctx, alpha, billing.PSPListParams{})
+	require.NoError(t, err)
+	byID := make(map[billing.PSPID]billing.PSP, len(page.Items))
+	for _, p := range page.Items {
+		byID[p.ID] = p
+	}
+	require.True(t, byID[unused.ID].Deletable)
+	require.True(t, byID[withSub.ID].Deletable)
+
+	// Delete the unused PSP: removes both Vault doc and Postgres row + scaffolding.
+	require.NoError(t, svc.DeletePSP(ctx, alpha, unused.ID))
+
+	_, err = svc.GetPSP(ctx, alpha, unused.ID)
+	require.ErrorIs(t, err, ErrPSPNotFound)
+
+	loadedSet, err := src.Load(ctx, alpha)
+	require.NoError(t, err)
+	_, stillInVault := loadedSet.PSPs["sol-unused"]
+	require.False(t, stillInVault, "Vault document must be deleted")
+
+	var rowCount int
+	err = database.RunInMerchantConn(merchant.WithID(ctx, alpha), func(ctx context.Context) error {
+		return database.Pool().QueryRow(ctx,
+			`SELECT count(*) FROM `+database.DataPool().Schema()+`.psps WHERE merchant_id = $1 AND id = $2`,
+			alpha.UUID(), unused.ID.UUID()).Scan(&rowCount)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, rowCount, "Postgres billing.psps row must be deleted")
+
+	// Recreating the same PSP key after deletion succeeds cleanly.
+	recreated, err := svc.CreatePSP(ctx, alpha, billing.CreatePSPParams{
+		Key:         "sol-unused",
+		Rail:        billing.RailSolana,
+		Environment: billing.EnvironmentDevnet,
+		PSPAccount:  billing.PSPAccount{Treasury: testSolanaTreasuryA},
+	})
+	require.NoError(t, err)
+	require.True(t, recreated.Deletable)
+
+	// Seed a webhook event on recreated -> becomes non-deletable and refuses DeletePSP with 409 resource_conflict.
+	err = database.RunInMerchantConn(merchant.WithID(ctx, alpha), func(ctx context.Context) error {
+		_, err := database.Pool().Exec(ctx,
+			`INSERT INTO `+database.DataPool().Schema()+`.webhook_events (merchant_id, psp_id, op, event_id)
+			 VALUES ($1, $2, 'test', 'evt_block_delete_1')`,
+			alpha.UUID(), recreated.ID.UUID())
+		return err
+	})
+	require.NoError(t, err)
+
+	gotWithWebhook, err := svc.GetPSP(ctx, alpha, recreated.ID)
+	require.NoError(t, err)
+	require.False(t, gotWithWebhook.Deletable, "PSP with webhook_events row must not be deletable")
+
+	err = svc.DeletePSP(ctx, alpha, recreated.ID)
+	require.ErrorIs(t, err, ErrPSPNotDeletable)
+	var appErr *apperr.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, http.StatusConflict, appErr.Status)
+	require.Equal(t, billing.CodeResourceConflict, appErr.Code)
+
+	// Both Vault doc and Postgres row remain untouched after refusal.
+	loadedSet, err = src.Load(ctx, alpha)
+	require.NoError(t, err)
+	_, inVault := loadedSet.PSPs["sol-unused"]
+	require.True(t, inVault)
+
+	// Seed a subscription and payment on withSub -> becomes non-deletable and refuses DeletePSP.
+	err = database.RunInMerchantConn(merchant.WithID(ctx, alpha), func(ctx context.Context) error {
+		custID := uuid.New()
+		prodID := uuid.New()
+		subID := uuid.New()
+		schema := database.DataPool().Schema()
+		if _, err := database.Pool().Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, alpha.UUID(), custID); err != nil {
+			return err
+		}
+		if _, err := database.Pool().Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'p-del', 'P Del', 0, false)`, alpha.UUID(), prodID); err != nil {
+			return err
+		}
+		if _, err := database.Pool().Exec(ctx,
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
+			 VALUES ($1, $2, $3, 'active', 'solana', 'engine', false, 'sub_del_1', $4, $5)`,
+			alpha.UUID(), subID, prodID, custID, withSub.ID.UUID()); err != nil {
+			return err
+		}
+		_, err := database.Pool().Exec(ctx,
+			`INSERT INTO `+schema+`.payments (merchant_id, customer_id, channel, rail, psp_id, transaction_id, amount, currency, occurred_at)
+			 VALUES ($1, $2, 'rail', 'solana', $3, 'tx_del_1', 1000000, 'USD', $4)`,
+			alpha.UUID(), custID, withSub.ID.UUID(), now)
+		return err
+	})
+	require.NoError(t, err)
+
+	gotWithSub, err := svc.GetPSP(ctx, alpha, withSub.ID)
+	require.NoError(t, err)
+	require.False(t, gotWithSub.Deletable)
+
+	err = svc.DeletePSP(ctx, alpha, withSub.ID)
+	require.ErrorIs(t, err, ErrPSPNotDeletable)
+
+	// Deleting a nonexistent PSP returns ErrPSPNotFound.
+	err = svc.DeletePSP(ctx, alpha, billing.PSPID(uuid.New()))
+	require.ErrorIs(t, err, ErrPSPNotFound)
+
+	// Verify DB row for withSub is still intact.
+	err = database.RunInMerchantConn(merchant.WithID(ctx, alpha), func(ctx context.Context) error {
+		var id uuid.UUID
+		return database.Pool().QueryRow(ctx,
+			`SELECT id FROM `+database.DataPool().Schema()+`.psps WHERE merchant_id = $1 AND id = $2`,
+			alpha.UUID(), withSub.ID.UUID()).Scan(&id)
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, pgx.ErrNoRows, err)
+}

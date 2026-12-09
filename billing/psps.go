@@ -52,6 +52,10 @@ type PSP struct {
 	// stop immediately. To stop only new checkouts while keeping existing
 	// subscriptions running, turn TakesNewPayments off instead.
 	Archived bool `json:"archived"`
+	// Deletable is true when the PSP has no tied subscriptions, payments,
+	// invoices, checkouts, webhooks, or other billing history and can be
+	// permanently deleted via DELETE /v1/psps/{id}.
+	Deletable bool `json:"deletable,omitempty"`
 	// TakesNewPayments: routing sends new checkouts to it. Off, its
 	// subscriptions still renew, and refunds and webhooks still work; a PSP
 	// added with CreatePSP starts off.

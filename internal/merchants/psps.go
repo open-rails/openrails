@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
@@ -53,6 +54,8 @@ var (
 	ErrPSPEnvironmentRefused = apperr.New(http.StatusConflict, billing.CodePSPEnvironmentRefused, "PSP environment is refused for this merchant or deployment")
 	// ErrConfigReadOnly refuses an edit of configuration read from a file.
 	ErrConfigReadOnly = apperr.New(http.StatusConflict, billing.CodeMerchantConfigReadOnly, "the merchant's configuration is read from a file; change the file")
+	// ErrPSPNotDeletable refuses deleting a PSP that has existing billing history.
+	ErrPSPNotDeletable = apperr.New(http.StatusConflict, billing.CodeResourceConflict, "PSP has existing billing history and cannot be deleted; archive it instead.")
 )
 
 // ProbeLimitedError refuses a credential probe the provider's lockout of
@@ -166,13 +169,13 @@ func newestFirst(a, b PSPScope) int {
 	return strings.Compare(b.ID.String(), a.ID.String())
 }
 
-// pspPage answers a page of PSPs with their open obligations.
+// pspPage answers a page of PSPs with their open obligations and deletability.
 func (s *Service) pspPage(ctx context.Context, id billing.MerchantID, j joined, page billing.ListPage[PSPScope]) (billing.ListPage[billing.PSP], error) {
 	ids := make([]uuid.UUID, 0, len(page.Items))
 	for _, p := range page.Items {
 		ids = append(ids, p.ID)
 	}
-	obligations, err := s.pspOpenObligations(ctx, id, ids)
+	obligations, deletable, err := s.pspReadStats(ctx, id, ids)
 	if err != nil {
 		return billing.ListPage[billing.PSP]{}, err
 	}
@@ -180,6 +183,7 @@ func (s *Service) pspPage(ctx context.Context, id billing.MerchantID, j joined, 
 	now := s.now()
 	for _, p := range page.Items {
 		view := pspView(p, obligations[p.ID], now)
+		view.Deletable = deletable[p.ID]
 		view.CardStorageOptions = s.cardStorageOptions(j, p)
 		out.Items = append(out.Items, view)
 	}
@@ -517,6 +521,144 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 			return billing.PSP{}, apperr.Invalidf("the PSP was written but is not served: %s", why)
 		}
 		return s.afterWrite(ctx, id, key, probed, rotated, clearedValidation, restored)
+	}
+}
+
+// DeletePSP permanently deletes a PSP that has no tied billing history,
+// removing both its Vault document (when one belongs to it) and its database
+// row plus operational scaffolding. A PSP with any billing history is refused
+// with ErrPSPNotDeletable (409 resource_conflict) and must be archived instead.
+func (s *Service) DeletePSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID) error {
+	if !s.config.Writable() {
+		return ErrConfigReadOnly
+	}
+	if pspID.IsZero() {
+		return ErrPSPNotFound
+	}
+	ctx, finishEdit, err := s.config.BeginEdit(ctx, struct {
+		Delete billing.PSPID
+	}{pspID})
+	if err != nil {
+		return err
+	}
+	defer finishEdit()
+	for attempt := 0; ; attempt++ {
+		j, err := s.load(ctx, id)
+		if err != nil {
+			return err
+		}
+		scope, ok := j.byID(pspID.UUID())
+		if !ok {
+			return ErrPSPNotFound
+		}
+		deletable, err := s.pspDeletable(ctx, id, pspID.UUID())
+		if err != nil {
+			return err
+		}
+		if !deletable {
+			return ErrPSPNotDeletable
+		}
+		key := strings.ToLower(scope.Key)
+		held, ownsVaultDoc := ownsPSPVaultDoc(scope, j.set.PSPs)
+		if ownsVaultDoc {
+			if _, err := s.config.DeletePSP(ctx, id, key, held.Revision); err != nil {
+				if errors.Is(err, merchantdocs.ErrRevisionMismatch) {
+					if attempt >= 2 {
+						return ErrRevisionMismatch
+					}
+					continue
+				}
+				return err
+			}
+		}
+		if err := s.deletePSPRow(ctx, id, pspID.UUID()); err != nil {
+			if ownsVaultDoc && errors.Is(err, ErrPSPNotDeletable) {
+				s.rollbackDeletedPSP(ctx, id, pspID, key, held.Value)
+			}
+			return err
+		}
+		if !ownsVaultDoc {
+			if _, reloadErr := s.config.Reload(ctx, id); reloadErr != nil && s.Log != nil {
+				s.Log.WarnContext(ctx, "merchants: reload after deleting undeclared PSP row failed", "merchant_id", id.String(), "psp_id", pspID.String(), "err", reloadErr)
+			}
+		}
+		return nil
+	}
+}
+
+func (s *Service) deletePSPRow(ctx context.Context, id billing.MerchantID, pspID uuid.UUID) error {
+	return s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		if _, err := q.LockPSPForDelete(ctx, gen.LockPSPForDeleteParams{MerchantID: id.UUID(), ID: pspID}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrPSPNotFound
+			}
+			return err
+		}
+		rows, err := q.ListPSPsDeletable(ctx, gen.ListPSPsDeletableParams{MerchantID: id.UUID(), PspIds: []uuid.UUID{pspID}})
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 || !rows[0].Deletable {
+			return ErrPSPNotDeletable
+		}
+		if err := q.DeletePSPSyncState(ctx, gen.DeletePSPSyncStateParams{MerchantID: id.UUID(), PspID: pspID}); err != nil {
+			return err
+		}
+		if err := q.DeletePSPRefreshWatermarks(ctx, gen.DeletePSPRefreshWatermarksParams{MerchantID: id.UUID(), PspID: pspID}); err != nil {
+			return err
+		}
+		if err := q.DeletePSPReadsForPSP(ctx, gen.DeletePSPReadsForPSPParams{MerchantID: id.UUID(), PspID: pspID}); err != nil {
+			return err
+		}
+		if err := q.DeletePSPIncidents(ctx, gen.DeletePSPIncidentsParams{MerchantID: id.UUID(), PspID: pspID}); err != nil {
+			return err
+		}
+		if err := q.DeletePSPCardVaults(ctx, gen.DeletePSPCardVaultsParams{MerchantID: id.UUID(), PspID: pspID}); err != nil {
+			return mapDeletePSPFKConflict(err)
+		}
+		if _, err := q.DeletePSP(ctx, gen.DeletePSPParams{MerchantID: id.UUID(), ID: pspID}); err != nil {
+			return mapDeletePSPFKConflict(err)
+		}
+		return nil
+	})
+}
+
+func mapDeletePSPFKConflict(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == "23503" || pgErr.Code == "23001") {
+		return ErrPSPNotDeletable
+	}
+	return err
+}
+
+// ownsPSPVaultDoc reports whether the Vault document at psps/<key> belongs to
+// scope. Superseded rows or rows without a matching Vault revision do not own
+// the key's Vault document and must never delete it.
+func ownsPSPVaultDoc(scope PSPScope, psps map[string]merchantdocs.Doc[merchantdocs.PSP]) (merchantdocs.Doc[merchantdocs.PSP], bool) {
+	if !scope.Declared || scope.Superseded || scope.Revision <= 0 {
+		return merchantdocs.Doc[merchantdocs.PSP]{}, false
+	}
+	held, ok := psps[strings.ToLower(scope.Key)]
+	if !ok || held.Revision != scope.Revision {
+		return merchantdocs.Doc[merchantdocs.PSP]{}, false
+	}
+	return held, true
+}
+
+func (s *Service) rollbackDeletedPSP(ctx context.Context, id billing.MerchantID, pspID billing.PSPID, key string, restore merchantdocs.PSP) {
+	rbCtx, finish, err := s.config.BeginEdit(ctx, struct {
+		RestoreDeleted billing.PSPID
+	}{pspID})
+	if err != nil {
+		if s.Log != nil {
+			s.Log.WarnContext(ctx, "merchants: failed to begin rollback for deleted PSP document", "merchant_id", id.String(), "psp", key, "err", err)
+		}
+		return
+	}
+	defer finish()
+	if _, err := s.config.PutPSP(rbCtx, id, key, restore, 0); err != nil && s.Log != nil {
+		s.Log.WarnContext(ctx, "merchants: failed to restore deleted PSP document after database conflict", "merchant_id", id.String(), "psp", key, "err", err)
 	}
 }
 
@@ -1208,17 +1350,44 @@ func (s *Service) pspWithObligations(ctx context.Context, id billing.MerchantID,
 	return page.Items[0], nil
 }
 
-func (s *Service) pspOpenObligations(ctx context.Context, id billing.MerchantID, pspIDs []uuid.UUID) (map[uuid.UUID]int64, error) {
-	out := make(map[uuid.UUID]int64, len(pspIDs))
+func (s *Service) pspReadStats(ctx context.Context, id billing.MerchantID, pspIDs []uuid.UUID) (map[uuid.UUID]int64, map[uuid.UUID]bool, error) {
+	obligations := make(map[uuid.UUID]int64, len(pspIDs))
+	deletable := make(map[uuid.UUID]bool, len(pspIDs))
 	if len(pspIDs) == 0 {
-		return out, nil
+		return obligations, deletable, nil
 	}
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := gen.New(tx).CountPSPOpenObligations(ctx, gen.CountPSPOpenObligationsParams{MerchantID: id.UUID(), PspIds: pspIDs})
-		for _, row := range rows {
-			out[row.PspID] = row.OpenObligations
+		q := gen.New(tx)
+		obsRows, err := q.CountPSPOpenObligations(ctx, gen.CountPSPOpenObligationsParams{MerchantID: id.UUID(), PspIds: pspIDs})
+		if err != nil {
+			return err
 		}
-		return err
+		for _, row := range obsRows {
+			obligations[row.PspID] = row.OpenObligations
+		}
+		delRows, err := q.ListPSPsDeletable(ctx, gen.ListPSPsDeletableParams{MerchantID: id.UUID(), PspIds: pspIDs})
+		if err != nil {
+			return err
+		}
+		for _, row := range delRows {
+			deletable[row.PspID] = row.Deletable
+		}
+		return nil
+	})
+	return obligations, deletable, err
+}
+
+func (s *Service) pspDeletable(ctx context.Context, id billing.MerchantID, pspID uuid.UUID) (bool, error) {
+	var out bool
+	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := gen.New(tx).ListPSPsDeletable(ctx, gen.ListPSPsDeletableParams{MerchantID: id.UUID(), PspIds: []uuid.UUID{pspID}})
+		if err != nil {
+			return err
+		}
+		if len(rows) > 0 {
+			out = rows[0].Deletable
+		}
+		return nil
 	})
 	return out, err
 }

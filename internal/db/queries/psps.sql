@@ -115,6 +115,68 @@ SELECT psp.id AS psp_id,
 FROM billing.psps psp
 WHERE psp.merchant_id = sqlc.arg(merchant_id)::uuid AND psp.id = ANY(sqlc.arg(psp_ids)::uuid[]);
 
+-- name: ListPSPsDeletable :many
+-- Reports whether each named PSP has zero tied billing history across every
+-- ledger, catalog binding, import, and audit table referencing billing.psps
+-- (or its self-scoped card vault), and can therefore be permanently deleted.
+SELECT psp.id AS psp_id,
+       (NOT EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = psp.merchant_id AND s.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.payments p WHERE p.merchant_id = psp.merchant_id AND p.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts pa WHERE pa.merchant_id = psp.merchant_id AND pa.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.payment_collections pc WHERE pc.merchant_id = psp.merchant_id AND pc.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.invoices inv WHERE inv.merchant_id = psp.merchant_id AND inv.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.checkout_sessions cs WHERE cs.merchant_id = psp.merchant_id AND cs.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.payment_methods pm WHERE pm.merchant_id = psp.merchant_id AND (pm.psp_id = psp.id OR pm.card_vault_id IN (SELECT cv.id FROM billing.card_vaults cv WHERE cv.merchant_id = psp.merchant_id AND cv.psp_id = psp.id)))
+    AND NOT EXISTS (SELECT 1 FROM billing.mandates m WHERE m.merchant_id = psp.merchant_id AND m.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.disputes d WHERE d.merchant_id = psp.merchant_id AND d.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.actions a WHERE a.merchant_id = psp.merchant_id AND (a.psp_id = psp.id OR a.card_vault_id IN (SELECT cv.id FROM billing.card_vaults cv WHERE cv.merchant_id = psp.merchant_id AND cv.psp_id = psp.id)))
+    AND NOT EXISTS (SELECT 1 FROM billing.webhook_events w WHERE w.merchant_id = psp.merchant_id AND (w.psp_id = psp.id OR w.card_vault_id IN (SELECT cv.id FROM billing.card_vaults cv WHERE cv.merchant_id = psp.merchant_id AND cv.psp_id = psp.id)))
+    AND NOT EXISTS (SELECT 1 FROM billing.imports imp WHERE imp.merchant_id = psp.merchant_id AND imp.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.import_records ir WHERE ir.merchant_id = psp.merchant_id AND ir.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.psp_customers pcust WHERE pcust.merchant_id = psp.merchant_id AND pcust.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.prices pr WHERE pr.merchant_id = psp.merchant_id AND pr.provider_psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.price_psp_bindings pb WHERE pb.merchant_id = psp.merchant_id AND pb.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.solana_plans sp WHERE sp.merchant_id = psp.merchant_id AND sp.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.retired_credentials rc WHERE rc.merchant_id = psp.merchant_id AND (rc.psp_id = psp.id OR rc.card_vault_id IN (SELECT cv.id FROM billing.card_vaults cv WHERE cv.merchant_id = psp.merchant_id AND cv.psp_id = psp.id)))
+    AND NOT EXISTS (SELECT 1 FROM billing.maintenance_runs mr WHERE mr.merchant_id = psp.merchant_id AND mr.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.mrr_movement_lines ml WHERE ml.merchant_id = psp.merchant_id AND ml.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.mrr_checkpoint_daily mc WHERE mc.merchant_id = psp.merchant_id AND mc.psp_id = psp.id)
+    AND NOT EXISTS (SELECT 1 FROM billing.mrr_rollup_hourly mh WHERE mh.merchant_id = psp.merchant_id AND mh.psp_id = psp.id)
+       )::bool AS deletable
+FROM billing.psps psp
+WHERE psp.merchant_id = sqlc.arg(merchant_id)::uuid AND psp.id = ANY(sqlc.arg(psp_ids)::uuid[]);
+
+-- name: LockPSPForDelete :one
+SELECT id FROM billing.psps
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+FOR UPDATE;
+
+-- name: DeletePSPSyncState :exec
+DELETE FROM billing.psp_sync_state
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (psp_id = sqlc.arg(psp_id)::uuid
+       OR card_vault_id IN (SELECT cv.id FROM billing.card_vaults cv WHERE cv.merchant_id = sqlc.arg(merchant_id)::uuid AND cv.psp_id = sqlc.arg(psp_id)::uuid));
+
+-- name: DeletePSPRefreshWatermarks :exec
+DELETE FROM billing.psp_refresh_watermarks
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
+
+-- name: DeletePSPReadsForPSP :exec
+DELETE FROM billing.psp_reads
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
+
+-- name: DeletePSPIncidents :exec
+DELETE FROM billing.incidents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
+
+-- name: DeletePSPCardVaults :exec
+DELETE FROM billing.card_vaults
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
+
+-- name: DeletePSP :execrows
+DELETE FROM billing.psps
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+
 -- name: SetPSPCredentialsValidated :exec
 -- When the provider last accepted the PSP's credentials. Validating live
 -- credentials also clears any stale credential-related failure on

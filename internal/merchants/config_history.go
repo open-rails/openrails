@@ -61,7 +61,10 @@ func (s *Service) RecordConfigWrite(ctx context.Context, id billing.MerchantID, 
 				return err
 			}
 		}
-		written := map[string]merchantdocs.Document{name: merchantdocs.DocumentOf(name, next, revision)}
+		written := map[string]merchantdocs.Document{}
+		if next != nil {
+			written[name] = merchantdocs.DocumentOf(name, next, revision)
+		}
 		if err := s.recordDocuments(ctx, tx, id, recorded, prior, written, []string{name}, history.ProvenanceAt(ctx, s.now())); err != nil {
 			return err
 		}

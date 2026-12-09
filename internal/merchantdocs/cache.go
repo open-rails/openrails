@@ -520,6 +520,13 @@ func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, d
 	})
 }
 
+// DeletePSP removes one PSP document at revision cas.
+func (c *Cache) DeletePSP(ctx context.Context, id billing.MerchantID, key string, cas int64) (Set, error) {
+	return c.admittedWrite(ctx, id, PSPDoc(key), nil, cas, func(ctx context.Context) (int64, error) {
+		return 0, c.source.DeletePSP(ctx, id, key)
+	})
+}
+
 // PutCustodian writes one custodian document at revision cas.
 func (c *Cache) PutCustodian(ctx context.Context, id billing.MerchantID, key string, doc Custodian, cas int64) (Set, error) {
 	return c.admittedWrite(ctx, id, CustodianDoc(key), doc, cas, func(ctx context.Context) (int64, error) {

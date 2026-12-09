@@ -220,6 +220,16 @@ func (v *VaultSource) PutPSP(ctx context.Context, id billing.MerchantID, key str
 	return Doc[PSP]{Value: doc, Revision: written.Version, UpdatedAt: written.Updated}, err
 }
 
+func (v *VaultSource) DeletePSP(ctx context.Context, id billing.MerchantID, key string) error {
+	if !KeyShape.MatchString(key) {
+		return fmt.Errorf("merchantdocs: invalid PSP key %q", key)
+	}
+	if err := v.kv.DeleteDocument(ctx, v.MerchantPath(id)+"/"+pspDir+key); err != nil {
+		return unavailable(err)
+	}
+	return nil
+}
+
 func (v *VaultSource) PutCustodian(ctx context.Context, id billing.MerchantID, key string, doc Custodian, cas int64) (Doc[Custodian], error) {
 	if !KeyShape.MatchString(key) {
 		return Doc[Custodian]{}, fmt.Errorf("merchantdocs: invalid custodian key %q", key)
