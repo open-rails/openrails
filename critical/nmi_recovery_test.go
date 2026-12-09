@@ -268,9 +268,7 @@ func settleImport(t *testing.T, w *world) {
 	for _, psp := range psps.Items {
 		// Read until its queue drains (a roster gap it lands is read next);
 		// then Phase 2a hot-window history settles any Phase 1 deferred rows
-		// and CatchUp ends any remaining stale episode. When Phase 1 deferred
-		// transactions, remaining '{unverified}' rows intentionally wait on
-		// Phase 2a history (wait > 0 while preparatory reads are drained).
+		// and CatchUp ends any remaining stale episode.
 		wait := drainReads(t, verifier, mid, psp.ID.UUID())
 		preparatoryPending := false
 		if wait != nil && psp.Armed {
@@ -287,7 +285,7 @@ func settleImport(t *testing.T, w *world) {
 			}))
 		}
 		hasDeferred := false
-		if wait != nil && !preparatoryPending && psp.Armed {
+		if !preparatoryPending && psp.Armed {
 			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
 				var err error
 				hasDeferred, err = rt.DB.Gen(ctx).HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{

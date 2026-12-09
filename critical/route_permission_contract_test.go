@@ -244,6 +244,7 @@ func TestRoutePermissions(t *testing.T) {
 			"PUT /v1/shipping-providers/{key}",
 			"POST /v1/psps",
 			"PATCH /v1/psps/{id}",
+			"DELETE /v1/psps/{id}",
 			"PATCH /v1/configuration",
 		}, unmounted)
 		require.Greater(t, checked, 100, "the catalog's gated routes are mounted and probed")

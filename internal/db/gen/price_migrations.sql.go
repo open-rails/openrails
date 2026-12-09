@@ -69,7 +69,10 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
-  AND s.status IN ('active', 'past_due') AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL) AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
+  AND s.status IN ('active', 'past_due')
+  AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL OR s.current_period_ends_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads pr WHERE pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id AND 'unverified' = ANY(pr.reasons))
+  AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
 LEFT JOIN billing.actions i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid
@@ -358,7 +361,10 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
-  AND s.status IN ('active', 'past_due') AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL) AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
+  AND s.status IN ('active', 'past_due')
+  AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL OR s.current_period_ends_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads pr WHERE pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id AND 'unverified' = ANY(pr.reasons))
+  AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid AND m.canceled_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > $3::uuid
 ORDER BY s.id
@@ -456,7 +462,10 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.collection_policy <> 'engine'
   AND s.current_period_ends_at >= greatest(m.effective_at, m.notice_ends_at)
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid AND m.canceled_at IS NULL
-  AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due') AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL) AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
+  AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due')
+  AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL OR s.current_period_ends_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads pr WHERE pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id AND 'unverified' = ANY(pr.reasons))
+  AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > $3::uuid
   AND s.pending_price_id IS NULL
   AND NOT EXISTS (SELECT 1 FROM billing.actions i
@@ -847,7 +856,10 @@ JOIN billing.price_migrations m ON m.merchant_id = s.merchant_id AND m.canceled_
 LEFT JOIN billing.actions i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
 WHERE s.merchant_id = $1::uuid AND s.id = ANY($2::uuid[])
-  AND s.status IN ('active', 'past_due') AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL) AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
+  AND s.status IN ('active', 'past_due')
+  AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL OR s.current_period_ends_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads pr WHERE pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id AND 'unverified' = ANY(pr.reasons))
+  AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
 `
 
 type ListSubscriptionMigrationsParams struct {
@@ -984,7 +996,10 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
-  AND s.status IN ('active', 'past_due') AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL) AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL AND s.rail IN ('ccbill', 'solana')
+  AND s.status IN ('active', 'past_due')
+  AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL OR s.current_period_ends_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads pr WHERE pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id AND 'unverified' = ANY(pr.reasons))
+  AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL AND s.rail IN ('ccbill', 'solana')
 WHERE m.merchant_id = $5::uuid AND m.id = $6::uuid
 ON CONFLICT (merchant_id, price_migration_id, subscription_id) WHERE kind = 'price_migration_blocked' DO NOTHING
 `
