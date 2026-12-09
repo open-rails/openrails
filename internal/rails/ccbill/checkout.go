@@ -76,35 +76,12 @@ func (r *Rail) flexFormClient(ctx context.Context, target rails.PSPTarget, reque
 	if !slices.Contains(subaccounts, subacc) {
 		return nil, fmt.Errorf("CCBill subaccount %q is not configured on account %s", subacc, scope.AccountID)
 	}
-	readSecret := func(key string) (string, error) {
-		ref, err := scope.SecretRef(key)
-		if err != nil {
-			return "", err
-		}
-		sec, err := merchants.ReadSecretRef(ctx, svc.Secrets(), target.MerchantID, ref)
-		if errors.Is(err, merchants.ErrSecretNotFound) {
-			return "", nil
-		}
-		if err != nil {
-			return "", fmt.Errorf("load merchant CCBill %s: %w", key, err)
-		}
-		return strings.TrimSpace(sec.Value), nil
-	}
-	salt, err := readSecret(rails.CCBillSubaccountSaltKey(subacc))
-	if err != nil {
-		return nil, err
-	}
+	salt := scope.Secret(rails.CCBillSubaccountSaltKey(subacc))
 	if salt == "" {
 		return nil, ccbillint.ErrMissingSalt
 	}
-	dlUser, err := readSecret("datalink_username")
-	if err != nil {
-		return nil, err
-	}
-	dlPass, err := readSecret("datalink_password")
-	if err != nil {
-		return nil, err
-	}
+	dlUser := scope.Secret("datalink_username")
+	dlPass := scope.Secret("datalink_password")
 	if (dlUser == "") != (dlPass == "") {
 		return nil, errors.New("merchant CCBill DataLink requires both datalink_username and datalink_password")
 	}

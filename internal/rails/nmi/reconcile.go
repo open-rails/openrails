@@ -43,18 +43,14 @@ func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope mercha
 	if logger == nil {
 		logger = r.deps.Log
 	}
-	merch := opts.Merchants
-	if merch == nil {
-		merch = r.merchants()
-	}
-	if merch == nil {
+	if opts.Merchants == nil && r.merchants() == nil {
 		return reconcile.ArmedRail{}
 	}
 	factory := &NMIFactory{Postures: controls.View{DB: database}, Log: logger}
 	if clients := r.nmiClients(); clients != nil {
 		factory.Gateway, factory.Transport = clients.Gateway, clients.Transport
 	}
-	client, err := factory.Client(ctx, merch.Secrets(), mid, scope)
+	client, err := factory.Client(ctx, mid, scope)
 	if err != nil {
 		if opts.MarkUnavailable != nil {
 			opts.MarkUnavailable(err)

@@ -117,9 +117,9 @@ func (w StripeWebhookReconcileWorker) Work(ctx context.Context, job *river.Job[S
 	if w.Config == nil {
 		return fmt.Errorf("stripe webhook reconcile: config not configured")
 	}
-	if w.Merchants == nil || w.Merchants.Secrets() == nil {
+	if w.Merchants == nil || w.Merchants.Config() == nil {
 		// Managed webhook registration resolves only from the armed rail state
-		// (psps + secret store): without it there is nothing to reconcile.
+		// (psps + merchant configuration): without it there is nothing to reconcile.
 		w.Log.InfoContext(ctx, "StripeWebhookReconcile: merchants service not armed; skipping")
 		return nil
 	}
@@ -213,7 +213,6 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 			Config:              w.Config,
 			MerchantID:          mid,
 			PSPID:               pspID,
-			ProviderEnvironment: psp.Environment,
 			AccountID:           psp.AccountID,
 			Database:            pass.database,
 			WritesLimited:       posture.Limited(),

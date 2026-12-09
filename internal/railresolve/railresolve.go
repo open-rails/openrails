@@ -54,8 +54,8 @@ type Source interface {
 	CustodianConfig(ctx context.Context, kind string, accountID string) (*config.ResolvedCustodian, error)
 }
 
-// MerchantsSource is the production Source: scope rows via merchants.Service
-// (psps) + scoped secrets via the merchant secret store.
+// MerchantsSource is the production Source: resolved PSP and custodian scopes
+// via merchants.Service.
 type MerchantsSource struct {
 	// MerchantsFn returns the armed merchants service. Late-bound: manifest
 	// hosts arm it at constructor reconciliation, after the graph is built.
@@ -137,45 +137,14 @@ func (s *MerchantsSource) scope(ctx context.Context, rail, accountID string) (bi
 	return mid, scope, ok, err
 }
 
-// secret loads one scoped secret. found=false with nil err means genuinely
-// absent; backend errors surface as err.
-func (s *MerchantsSource) secret(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, key string) (string, bool, error) {
-	svc := s.service()
-	if svc == nil || svc.Secrets() == nil {
-		return "", false, nil
+func requireScopeSecret(scope merchants.PSPScope, key string) (string, error) {
+	if value := scope.Secret(key); value != "" {
+		return value, nil
 	}
-	// The version floor on the PSP row makes a credential rotated on another
-	// node effective here at once, not one cache TTL later.
-	ref, err := scope.SecretRef(key)
-	if err != nil {
-		return "", false, err
-	}
-	sec, err := merchants.ReadSecretRef(ctx, svc.Secrets(), mid, ref)
-	if errors.Is(err, merchants.ErrSecretNotFound) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	value := strings.TrimSpace(sec.Value)
-	if value == "" {
-		return "", false, nil
-	}
-	return value, true, nil
-}
-
-func (s *MerchantsSource) requireSecret(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, key string) (string, error) {
-	value, found, err := s.secret(ctx, mid, scope, key)
-	if err != nil {
-		return "", fmt.Errorf("load %s secret %s: %w", scope.Rail, key, err)
-	}
-	if !found && !scope.Declared {
+	if !scope.Declared {
 		return "", fmt.Errorf("%w: %w", scope.ErrUndeclared(), ErrRailNotArmed)
 	}
-	if !found {
-		return "", fmt.Errorf("%s account %s: required secret %s is missing: %w", scope.Rail, scope.AccountID, key, ErrRailNotArmed)
-	}
-	return value, nil
+	return "", fmt.Errorf("%s account %s: required secret %s is missing: %w", scope.Rail, scope.AccountID, key, ErrRailNotArmed)
 }
 
 func (s *MerchantsSource) RailConfig(ctx context.Context, rail, accountID string) (*config.ResolvedPSP, error) {
@@ -198,22 +167,14 @@ func (s *MerchantsSource) RailConfig(ctx context.Context, rail, accountID string
 	}
 	switch models.Rail(scope.Rail) {
 	case models.RailStripe:
-		secretKey, err := s.requireSecret(ctx, mid, scope, "secret_key")
-		if err != nil {
-			return nil, err
-		}
-		signing, _, err := s.secret(ctx, mid, scope, "webhook_signing_secret")
-		if err != nil {
-			return nil, err
-		}
-		thin, _, err := s.secret(ctx, mid, scope, "webhook_signing_secret_thin")
+		secretKey, err := requireScopeSecret(scope, "secret_key")
 		if err != nil {
 			return nil, err
 		}
 		out.Stripe = &config.StripeRailConfig{
 			SecretKey:                secretKey,
-			WebhookSigningSecret:     signing,
-			WebhookSigningSecretThin: thin,
+			WebhookSigningSecret:     scope.Secret("webhook_signing_secret"),
+			WebhookSigningSecretThin: scope.Secret("webhook_signing_secret_thin"),
 		}
 	case models.RailCCBill:
 		if !scope.Declared {
@@ -225,25 +186,15 @@ func (s *MerchantsSource) RailConfig(ctx context.Context, rail, accountID string
 		}
 		var salts map[string]string
 		for _, subacc := range subaccounts {
-			val, found, err := s.secret(ctx, mid, scope, rails.CCBillSubaccountSaltKey(subacc))
-			if err != nil {
-				return nil, fmt.Errorf("load %s secret %s: %w", scope.Rail, rails.CCBillSubaccountSaltKey(subacc), err)
-			}
-			if found {
+			if val := scope.Secret(rails.CCBillSubaccountSaltKey(subacc)); val != "" {
 				if salts == nil {
 					salts = make(map[string]string, len(subaccounts))
 				}
 				salts[subacc] = val
 			}
 		}
-		dlUser, _, err := s.secret(ctx, mid, scope, "datalink_username")
-		if err != nil {
-			return nil, err
-		}
-		dlPass, _, err := s.secret(ctx, mid, scope, "datalink_password")
-		if err != nil {
-			return nil, err
-		}
+		dlUser := scope.Secret("datalink_username")
+		dlPass := scope.Secret("datalink_password")
 		if (dlUser == "") != (dlPass == "") {
 			return nil, fmt.Errorf("%w: ccbill account %s: datalink_username and datalink_password must be set together", ErrRailNotArmed, scope.AccountID)
 		}
@@ -255,24 +206,16 @@ func (s *MerchantsSource) RailConfig(ctx context.Context, rail, accountID string
 			DataLinkPassword:  dlPass,
 		}
 	case models.RailNMI:
-		securityKey, err := s.requireSecret(ctx, mid, scope, "security_key")
-		if err != nil {
-			return nil, err
-		}
-		signing, _, err := s.secret(ctx, mid, scope, "webhook_signing_secret")
+		securityKey, err := requireScopeSecret(scope, "security_key")
 		if err != nil {
 			return nil, err
 		}
 		out.NMI = &config.NMIRailConfig{
 			SecurityKey:          securityKey,
-			WebhookSigningSecret: signing,
+			WebhookSigningSecret: scope.Secret("webhook_signing_secret"),
 		}
 	case models.RailSolana:
-		rpcURL, _, err := s.secret(ctx, mid, scope, config.SolanaSecretRPCURL)
-		if err != nil {
-			return nil, err
-		}
-		out.Solana = SolanaRailConfig(scope.Environment, rpcURL)
+		out.Solana = SolanaRailConfig(scope.Environment, scope.Secret(config.SolanaSecretRPCURL))
 	default:
 		return nil, fmt.Errorf("rail %s has no typed credential shape", scope.Rail)
 	}
@@ -344,11 +287,8 @@ func (s *MerchantsSource) custodianConfig(ctx context.Context, mid billing.Merch
 		out.APIBaseURL = endpoint
 	}
 	for _, slot := range d.Secrets {
-		value, found, err := s.custodianSecret(ctx, mid, custodian, slot.Name)
-		if err != nil {
-			return nil, fmt.Errorf("custodian %q: %w", custodian.Key, err)
-		}
-		if !found {
+		value := custodian.Secret(slot.Name)
+		if value == "" {
 			if slot.Required {
 				return nil, fmt.Errorf("custodian %q (%s): required secret %s is missing: %w", custodian.Key, d.Kind, slot.Name, ErrRailNotArmed)
 			}
@@ -359,28 +299,6 @@ func (s *MerchantsSource) custodianConfig(ctx context.Context, mid billing.Merch
 		}
 	}
 	return out, nil
-}
-
-func (s *MerchantsSource) custodianSecret(ctx context.Context, mid billing.MerchantID, custodian merchants.CustodianScope, key string) (string, bool, error) {
-	svc := s.service()
-	if svc == nil || svc.Secrets() == nil {
-		return "", false, nil
-	}
-	// Custodial credentials ride the same version floor as every provider
-	// credential: a rotation on another node is effective here at once.
-	ref, err := custodian.SecretRef(key)
-	if err != nil {
-		return "", false, err
-	}
-	sec, err := merchants.ReadSecretRef(ctx, svc.Secrets(), mid, ref)
-	if errors.Is(err, merchants.ErrSecretNotFound) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	value := strings.TrimSpace(sec.Value)
-	return value, value != "", nil
 }
 
 // CustodianConfig resolves a declared custodian by its VENDOR identity — the

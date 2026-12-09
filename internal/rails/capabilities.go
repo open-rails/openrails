@@ -441,7 +441,6 @@ type ManagedWebhookParams struct {
 	Config              *billing.Config
 	MerchantID          billing.MerchantID
 	PSPID               uuid.UUID
-	ProviderEnvironment string
 	AccountID           string
 	Database            string
 	// WritesLimited reports whether the merchant's write posture is below full.
@@ -479,7 +478,6 @@ type ManagedWebhookResult struct {
 	Foreign          []ForeignWebhookEndpoint
 	Skipped          bool
 	SkipReason       string
-	SecretName       string
 	WebhookURL       string
 	Retired          []string
 	RetirePending    []SupersededWebhookEndpoint

@@ -10,7 +10,6 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/merchants"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/rails"
 )
@@ -18,7 +17,6 @@ import (
 // Deps supplies the runtime collaborators used by the Solana rail adapter.
 type Deps struct {
 	DB           *db.DB
-	MerchantsFn  func() *merchants.Service
 	RPCResolver  *solanamodule.MerchantRPCBuilder
 	SolanaRPCURL string
 	Log          *slog.Logger

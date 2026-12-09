@@ -76,8 +76,7 @@ func (r *Rail) CheckWritable(ctx context.Context, target rails.PSPTarget) error 
 // ProxyTarget arms the NMI gateway destination, security key, and verified
 // posture handle for a neutral custodian proxy.
 func (r *Rail) ProxyTarget(ctx context.Context, target rails.PSPTarget) (rails.ProxyGatewayTarget, error) {
-	svc := r.merchants()
-	if svc == nil {
+	if r.merchants() == nil {
 		return rails.ProxyGatewayTarget{}, errors.New("merchant configuration is not wired")
 	}
 	scope, err := r.resolveScope(ctx, target)
@@ -85,7 +84,7 @@ func (r *Rail) ProxyTarget(ctx context.Context, target rails.PSPTarget) (rails.P
 		return rails.ProxyGatewayTarget{}, err
 	}
 	factory := r.armer().factory()
-	settings, err := factory.Settings(ctx, svc.Secrets(), target.MerchantID, scope)
+	settings, err := factory.Settings(target.MerchantID, scope)
 	if err != nil {
 		return rails.ProxyGatewayTarget{}, err
 	}

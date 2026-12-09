@@ -78,11 +78,10 @@ func (a *NMIArmer) ResolveScope(ctx context.Context, mid billing.MerchantID, rai
 
 // NMIClient builds the store-armed client for scope through the one factory.
 func (a *NMIArmer) NMIClient(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope) (*nmiint.NMIClient, error) {
-	svc := a.merchants()
-	if svc == nil {
+	if a.merchants() == nil {
 		return nil, errors.New("merchant credential store is not armed")
 	}
-	return a.factory().Client(ctx, svc.Secrets(), mid, scope)
+	return a.factory().Client(ctx, mid, scope)
 }
 
 func (a *NMIArmer) factory() *NMIFactory {
@@ -90,14 +89,4 @@ func (a *NMIArmer) factory() *NMIFactory {
 		return a.Factory
 	}
 	return &NMIFactory{Log: a.Log}
-}
-
-// Secret loads one scoped secret honouring the PSP row's rotation floor.
-func (a *NMIArmer) Secret(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, key string) (string, bool, error) {
-	return a.scopeResolver().Secret(ctx, mid, scope, key)
-}
-
-// RequireSecret is Secret plus the fail-closed contract.
-func (a *NMIArmer) RequireSecret(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, key string) (string, error) {
-	return a.scopeResolver().RequireSecret(ctx, mid, scope, key)
 }

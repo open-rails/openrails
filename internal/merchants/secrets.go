@@ -6,113 +6,14 @@
 package merchants
 
 import (
-	"fmt"
-	"net/url"
-	"path"
 	"slices"
 	"strings"
 
 	"github.com/open-rails/openrails/internal/config"
-
-	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
-
-// PSPSecretName names one credential slot of a PSP:
-// psps/<rail>/<environment>/<account_id>/<key>. It is an address resolved
-// against the PSP document whose identity it names, never a storage path.
-func PSPSecretName(rail, environment, accountID, key string) (string, error) {
-	rail = normalizeProviderSecretType(rail)
-	environment = normalizePSPEnvironment(rail, environment)
-	accountID = strings.TrimSpace(accountID)
-	key, err := NormalizePSPSecretKey(rail, key)
-	if err != nil {
-		return "", err
-	}
-	if rail == "" {
-		return "", apperr.Invalidf("PSP secret requires rail")
-	}
-	if environment == "" {
-		return "", apperr.Invalidf("PSP secret environment must be one of %s's (%s)", rail, strings.Join(rails.Environments(models.Rail(rail)), ", "))
-	}
-	if accountID == "" {
-		return "", apperr.Invalidf("PSP secret requires account id")
-	}
-	return path.Join("psps", rail, environment, url.PathEscape(accountID), key), nil
-}
-
-// CustodianSecretName is the custody sibling of PSPSecretName:
-// custodians/<kind>/<environment>/<account_id>/<key>.
-func CustodianSecretName(kind, environment, accountID, key string) (string, error) {
-	d, err := custodians.Require(kind)
-	if err != nil {
-		return "", err
-	}
-	environment = normalizeCustodianEnvironment(environment)
-	accountID = strings.TrimSpace(accountID)
-	slotName := strings.ToLower(strings.TrimSpace(key))
-	if _, ok := d.Secret(slotName); !ok {
-		return "", fmt.Errorf("unknown custodian secret %s.%s", d.Kind, key)
-	}
-	if environment == "" {
-		return "", fmt.Errorf("custodian secret environment must be live or test")
-	}
-	if accountID == "" {
-		return "", fmt.Errorf("custodian secret requires account id")
-	}
-	return path.Join("custodians", d.Kind, environment, url.PathEscape(accountID), slotName), nil
-}
-
-// ParseCustodianSecretName parses a custodian-scoped secret name.
-func ParseCustodianSecretName(name string) (kind, environment, accountID, key string, ok bool, err error) {
-	name = cleanSecretName(name)
-	parts := strings.Split(name, "/")
-	if len(parts) != 5 || parts[0] != "custodians" {
-		return "", "", "", "", false, nil
-	}
-	d, derr := custodians.Require(parts[1])
-	if derr != nil {
-		return "", "", "", "", true, derr
-	}
-	environment = normalizeCustodianEnvironment(parts[2])
-	accountID, err = url.PathUnescape(parts[3])
-	if err != nil {
-		return "", "", "", "", true, fmt.Errorf("invalid custodian account id escape: %w", err)
-	}
-	key = strings.ToLower(strings.TrimSpace(parts[4]))
-	if _, known := d.Secret(key); !known {
-		return "", "", "", "", true, fmt.Errorf("unknown custodian secret %s.%s", d.Kind, parts[4])
-	}
-	if environment == "" || strings.TrimSpace(accountID) == "" {
-		return "", "", "", "", true, fmt.Errorf("invalid custodian secret name %q", name)
-	}
-	return d.Kind, environment, accountID, key, true, nil
-}
-
-// ParsePSPSecretName parses a PSP-scoped secret name.
-func ParsePSPSecretName(name string) (rail, environment, accountID, key string, ok bool, err error) {
-	name = cleanSecretName(name)
-	parts := strings.Split(name, "/")
-	if len(parts) != 5 || parts[0] != "psps" {
-		return "", "", "", "", false, nil
-	}
-	rail = normalizeProviderSecretType(parts[1])
-	environment = normalizePSPEnvironment(rail, parts[2])
-	accountID, err = url.PathUnescape(parts[3])
-	if err != nil {
-		return "", "", "", "", true, fmt.Errorf("invalid PSP id escape: %w", err)
-	}
-	key, err = NormalizePSPSecretKey(rail, parts[4])
-	if err != nil {
-		return "", "", "", "", true, err
-	}
-	if rail == "" || environment == "" || strings.TrimSpace(accountID) == "" {
-		return "", "", "", "", true, fmt.Errorf("invalid PSP secret name %q", name)
-	}
-	return rail, environment, accountID, key, true, nil
-}
 
 // NormalizePSPSecretKey canonicalizes manifest/admin secret keys for
 // a PSP against the rail's registry-declared slots. It

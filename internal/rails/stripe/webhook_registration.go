@@ -53,20 +53,17 @@ func (r *Rail) ReconcileManagedWebhook(ctx context.Context, p rails.ManagedWebho
 		posture = controls.Posture{Mode: controls.Limited, Reason: p.WritesLimitedReason}
 	}
 	res, err := ReconcileManagedStripeWebhook(ctx, logx.Or(r.deps.Log), ManagedStripeWebhookParams{
-		Publication:         publication,
-		StripeClients:       r.stripeClients(),
-		Config:              p.Config,
-		SecretStore:         svc.Secrets(),
-		MerchantID:          p.MerchantID,
-		ProviderEnvironment: p.ProviderEnvironment,
-		PspID:               p.AccountID,
-		EnabledEvents:       HandledStripeEventTypes,
-		Database:            p.Database,
-		Posture:             posture,
-		Now:                 p.Now,
-		AllowRetire:         p.AllowRetire,
-		RetireOverlap:       p.RetireOverlap,
-		ReplicaPublicURLs:   p.ReplicaPublicURLs,
+		Publication:       publication,
+		StripeClients:     r.stripeClients(),
+		Config:            p.Config,
+		PspID:             p.AccountID,
+		EnabledEvents:     HandledStripeEventTypes,
+		Database:          p.Database,
+		Posture:           posture,
+		Now:               p.Now,
+		AllowRetire:       p.AllowRetire,
+		RetireOverlap:     p.RetireOverlap,
+		ReplicaPublicURLs: p.ReplicaPublicURLs,
 	})
 	if err != nil {
 		return rails.ManagedWebhookResult{}, err
@@ -86,7 +83,6 @@ func (r *Rail) ReconcileManagedWebhook(ctx context.Context, p rails.ManagedWebho
 		Foreign:          foreign,
 		Skipped:          res.Skipped,
 		SkipReason:       res.SkipReason,
-		SecretName:       res.SecretName,
 		WebhookURL:       res.WebhookURL,
 		Retired:          res.Retired,
 		RetirePending:    pending,
@@ -99,14 +95,11 @@ func (r *Rail) ReconcileManagedWebhook(ctx context.Context, p rails.ManagedWebho
 type ManagedStripeWebhookParams struct {
 	Publication *merchants.StripeWebhookPublication
 
-	StripeClients       *stripeapi.Factory
-	Config              *billing.Config
-	SecretStore         merchants.MerchantSecretReader
-	MerchantID          billing.MerchantID
-	ProviderEnvironment string
-	PspID               string
-	SecretKey           string
-	EnabledEvents       []string
+	StripeClients *stripeapi.Factory
+	Config        *billing.Config
+	PspID         string
+	SecretKey     string
+	EnabledEvents []string
 	// Database is this database's digest (booktag.Database).
 	Database string
 	// Posture is the merchant's write posture: below full the pass writes
@@ -130,7 +123,6 @@ type ManagedStripeWebhookResult struct {
 	Result     WebhookReconcileResult
 	Skipped    bool
 	SkipReason string
-	SecretName string
 	WebhookURL string
 	// Retired are superseded endpoints this pass deleted (AllowRetire only).
 	Retired []string
@@ -202,7 +194,7 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 	}
 
 	secretKey := strings.TrimSpace(p.SecretKey)
-	var secretName, currentSecret, endpointID string
+	var currentSecret, endpointID string
 	haveSecret, hasRetiringSecret, writable := false, false, false
 	if p.Publication != nil {
 		state, err := p.Publication.Load(ctx)
@@ -212,39 +204,10 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 		secretKey, currentSecret, endpointID, writable = state.SecretKey, state.CurrentSecret, state.EndpointID, state.Writable
 		haveSecret = currentSecret != ""
 		hasRetiringSecret = state.HasRetiringSecret
-		secretName, err = merchants.PSPSecretName("stripe", p.ProviderEnvironment, p.PspID, "webhook_signing_secret")
-		if err != nil {
-			return ManagedStripeWebhookResult{}, err
-		}
-	} else if p.SecretStore != nil && !p.MerchantID.IsZero() {
-		// Read-only host snapshots do not publish generated secrets. Every managed
-		// mutation requires account-bound publication, never direct backend writes.
-		var err error
-		secretName, err = merchants.PSPSecretName("stripe", p.ProviderEnvironment, p.PspID, "webhook_signing_secret")
-		if err != nil {
-			return ManagedStripeWebhookResult{}, err
-		}
-		sec, err := p.SecretStore.Get(ctx, p.MerchantID, secretName)
-		if err != nil && !errors.Is(err, merchants.ErrSecretNotFound) {
-			return ManagedStripeWebhookResult{}, err
-		}
-		currentSecret = sec.Value
-		haveSecret = currentSecret != ""
-		if secretKey == "" {
-			name, err := merchants.PSPSecretName("stripe", p.ProviderEnvironment, p.PspID, "secret_key")
-			if err != nil {
-				return ManagedStripeWebhookResult{}, err
-			}
-			sec, err = p.SecretStore.Get(ctx, p.MerchantID, name)
-			if err != nil && !errors.Is(err, merchants.ErrSecretNotFound) {
-				return ManagedStripeWebhookResult{}, err
-			}
-			secretKey = sec.Value
-		}
 	}
 
 	if secretKey == "" {
-		return ManagedStripeWebhookResult{Skipped: true, SkipReason: "stripe secret key not configured", WebhookURL: webhookURL, SecretName: secretName}, nil
+		return ManagedStripeWebhookResult{Skipped: true, SkipReason: "stripe secret key not configured", WebhookURL: webhookURL}, nil
 	}
 
 	// Provider-created signing secrets require durable writable custody. A
@@ -275,13 +238,13 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 		RetireOverlap: p.RetireOverlap,
 	})
 	if err == nil && res.Action == WebhookForeign {
-		return ManagedStripeWebhookResult{Result: res, SecretName: secretName, WebhookURL: webhookURL}, nil
+		return ManagedStripeWebhookResult{Result: res, WebhookURL: webhookURL}, nil
 	}
 	if errors.Is(err, ErrWebhookCreateForbidden) && cannotPersist {
 		// The operator registers the endpoint; until then it is theirs to do,
 		// not a failing pass.
 		return ManagedStripeWebhookResult{
-			SecretName: secretName, WebhookURL: webhookURL,
+			WebhookURL:     webhookURL,
 			OperatorAction: fmt.Sprintf("register the Stripe webhook endpoint %s at api_version %s in the Dashboard and declare its signing secret as webhook_signing_secret: this configuration cannot keep a secret OpenRails creates", webhookURL, stripeapi.APIVersion),
 		}, nil
 	}
@@ -290,7 +253,7 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 	}
 	if errors.Is(err, ErrWebhookEndpointBudgetExhausted) {
 		return ManagedStripeWebhookResult{
-			SecretName: secretName, WebhookURL: webhookURL,
+			WebhookURL:     webhookURL,
 			OperatorAction: fmt.Sprintf("stripe webhook endpoint %s could not roll over: %v — retire the superseded endpoints (they still deliver) before the account reaches Stripe's per-account limit", webhookURL, err),
 		}, nil
 	}
@@ -298,7 +261,7 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 		return ManagedStripeWebhookResult{}, err
 	}
 	out := ManagedStripeWebhookResult{
-		Result: res, SecretName: secretName, WebhookURL: webhookURL,
+		Result: res, WebhookURL: webhookURL,
 	}
 
 	out.RetirePending = res.Legacy

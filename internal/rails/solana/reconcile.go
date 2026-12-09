@@ -20,17 +20,10 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
-func (r *Rail) merchants() *merchants.Service {
-	if r == nil || r.deps.MerchantsFn == nil {
-		return nil
-	}
-	return r.deps.MerchantsFn()
-}
-
 // ArmPull builds the read-only Solana fetcher for scope. Solana pulls read
 // public chain state, so the rail needs no pull credential: its rpc_url first,
 // the network's public endpoint as fallback.
-func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, opts reconcile.ArmOptions) reconcile.ArmedRail {
+func (r *Rail) ArmPull(_ context.Context, _ billing.MerchantID, scope merchants.PSPScope, opts reconcile.ArmOptions) reconcile.ArmedRail {
 	database := opts.DB
 	if database == nil {
 		database = r.deps.DB
@@ -38,20 +31,7 @@ func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope mercha
 	if database == nil {
 		return reconcile.ArmedRail{}
 	}
-	merch := opts.Merchants
-	if merch == nil {
-		merch = r.merchants()
-	}
-	if merch == nil {
-		return reconcile.ArmedRail{}
-	}
-	rpcURL, err := merch.OptionalPSPSecret(ctx, mid, scope, config.SolanaSecretRPCURL)
-	if err != nil {
-		if opts.WarnScopeError != nil {
-			opts.WarnScopeError(ctx, err)
-		}
-		return reconcile.ArmedRail{}
-	}
+	rpcURL := scope.Secret(config.SolanaSecretRPCURL)
 	logger := opts.Log
 	if logger == nil {
 		logger = r.deps.Log

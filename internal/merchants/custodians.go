@@ -40,15 +40,6 @@ type CustodianScope struct {
 	secrets  map[string]string
 }
 
-// SecretRef names the custodian's credential slot key.
-func (c CustodianScope) SecretRef(key string) (SecretRef, error) {
-	name, err := CustodianSecretName(c.Kind, c.Environment, c.AccountID, key)
-	if err != nil {
-		return SecretRef{}, err
-	}
-	return SecretRef{Name: name}, nil
-}
-
 // Secret is the value of credential key, "" when the document holds none.
 func (c CustodianScope) Secret(key string) string {
 	return strings.TrimSpace(c.secrets[NormalizeCredentialVersionKey(key)])
