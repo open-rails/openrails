@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -150,13 +151,21 @@ func (r *Rail) ProbeCredentials(ctx context.Context, req rails.CredentialProbeRe
 		}
 		if errors.Is(err, ccbillint.ErrDataLinkIndeterminate) {
 			return false, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable,
-				"CCBill could not complete the credential check (results=-7); try again")
+				"CCBill could not verify your DataLink credentials (results=-7). Check the username, password, subaccount, and IP allowlist, or try again shortly.")
 		}
 		if errors.Is(err, ccbillint.ErrDataLinkAuth) {
-			return false, rails.CredentialsRejected(fmt.Errorf("merchants: validate ccbill credentials: %w", err))
+			var refusal *ccbillint.DataLinkRefusalError
+			if errors.As(err, &refusal) {
+				return false, rails.CredentialsRejected(refusal)
+			}
+			logx.Or(r.deps.Log).WarnContext(ctx, "ccbill credential probe rejected", logx.Err(err))
+			return false, rails.CredentialsRejected(&ccbillint.DataLinkRefusalError{
+				Reason: "CCBill rejected the DataLink credentials",
+			})
 		}
+		logx.Or(r.deps.Log).WarnContext(ctx, "ccbill credential probe failed", logx.Err(err))
 		return false, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable,
-			fmt.Sprintf("CCBill could not complete the credential check: %v", err))
+			"CCBill could not verify your DataLink credentials right now. Try again shortly.")
 	}
 	return true, nil
 }
