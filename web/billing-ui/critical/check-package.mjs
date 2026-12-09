@@ -810,6 +810,49 @@ try {
     }
   }
 
+  // Verify built-in lazy locale loader exports and runtime loading from packed dist.
+  assert.deepEqual(mainEntry.SUPPORTED_LANGUAGES, [
+    "en",
+    "de",
+    "es",
+    "ja",
+    "ko",
+    "zh",
+  ])
+  assert.equal(typeof mainEntry.loadBillingMessages, "function")
+  assert.equal(typeof mainEntry.useBillingMessages, "function")
+  assert.equal(typeof mainEntry.getLoadedBillingMessages, "function")
+  assert.equal(mainEntry.normalizeLanguage("zh-CN"), "zh")
+  assert.equal(mainEntry.normalizeLanguage("en-US"), "en")
+  assert.equal("_setBillingLocaleLoadersForTest" in mainEntry, false)
+  assert.equal("_setBillingLocaleLoadersForTest" in reactEntry, false)
+  assert.equal(await mainEntry.loadBillingMessages("en-US"), undefined)
+  assert.equal(await mainEntry.loadBillingMessages("fr"), undefined)
+  const packedJa = await mainEntry.loadBillingMessages("ja-JP")
+  assert.ok(
+    packedJa?.subscriptions?.title &&
+      packedJa.subscriptions.title !== enLocale.subscriptions.title,
+    "loadBillingMessages('ja-JP') must lazily load dist/locales/ja.js"
+  )
+  const packedZh = await mainEntry.loadBillingMessages("zh-CN")
+  assert.ok(
+    packedZh?.subscriptions?.title &&
+      packedZh.subscriptions.title !== enLocale.subscriptions.title,
+    "loadBillingMessages('zh-CN') must lazily load dist/locales/zh.js"
+  )
+  assert.equal(mainEntry.getLoadedBillingMessages("ja"), packedJa)
+  // Non-English locales must remain dynamically code-split, never statically imported by entry chunks.
+  for (const entryRel of ["dist/index.js", "dist/react.js"]) {
+    const entryCode = fs.readFileSync(path.join(packed, entryRel), "utf8")
+    for (const code of ["de", "es", "ja", "ko", "zh"]) {
+      assert.equal(
+        new RegExp(`from\\s*["'][^"']*locales/${code}\\.js["']`).test(entryCode),
+        false,
+        `${entryRel} must not statically import locales/${code}.js`
+      )
+    }
+  }
+
   // Verify PCI hardening on the packed root @openrails/billing-ui entry:
   // 1) Gateway internals must not be exported from root entry or its declarations.
   const forbiddenRootExports = [
