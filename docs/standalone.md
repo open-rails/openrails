@@ -644,7 +644,7 @@ Besides the hosts you configure (database, Redis, Vault, SMTP, trusted issuers' 
 | `api.mainnet-beta.solana.com`, `api.devnet.solana.com`, a PSP's `rpc_url` | Solana RPC |
 | `challenges.cloudflare.com`, `www.google.com`, `hcaptcha.com` | captcha, when set |
 
-Providers such as CCBill DataLink accept outbound API requests only from explicitly allowlisted source IP addresses. Configure your deployment's static egress IP addresses or CIDRs in `outbound_ips` (`OUTBOUND_IPS`, or live in Vault Deployment Settings) so `GET /v1/configuration` and the console's CCBill setup flow display the exact addresses operators and merchants must allowlist.
+Providers such as CCBill DataLink accept outbound API requests only from explicitly allowlisted source IPv4 addresses or ranges. Production deployments that support CCBill—including hosted multi-merchant deployments—should route outbound traffic through long-term static IPv4 egress addresses (such as a cloud NAT gateway with static Elastic IPs or a dedicated static egress proxy) so node or pod restarts do not break merchant DataLink allowlists. Declare those static egress IPv4 addresses or CIDRs in `outbound_ips` (`OUTBOUND_IPS`, or live in Vault Deployment Settings) so `GET /v1/configuration` and the console's CCBill setup dialog display the exact Start IP / End IP values operators and merchants must allowlist.
 
 ## Event store
 

@@ -439,6 +439,69 @@ export function PSPWebhookSetup({
   )
 }
 
+export type CCBillDataLinkIPDisplay =
+  | { kind: "single"; raw: string; ip: string }
+  | { kind: "range"; raw: string; start: string; end: string }
+  | { kind: "other"; raw: string }
+
+function parseIPv4ToUint32(raw: string): number | null {
+  const parts = raw.split(".")
+  if (parts.length !== 4) return null
+  let value = 0
+  for (const part of parts) {
+    if (!/^\d+$/.test(part) || (part.length > 1 && part.startsWith("0"))) {
+      return null
+    }
+    const octet = Number(part)
+    if (octet < 0 || octet > 255) return null
+    value = ((value << 8) | octet) >>> 0
+  }
+  return value
+}
+
+function uint32ToIPv4(value: number): string {
+  return [
+    (value >>> 24) & 255,
+    (value >>> 16) & 255,
+    (value >>> 8) & 255,
+    value & 255,
+  ].join(".")
+}
+
+export function formatCCBillDataLinkIP(entry: string): CCBillDataLinkIPDisplay {
+  const raw = entry.trim()
+  const slash = raw.indexOf("/")
+  if (slash === -1) {
+    const num = parseIPv4ToUint32(raw)
+    if (num !== null) {
+      return { kind: "single", raw, ip: uint32ToIPv4(num) }
+    }
+    return { kind: "other", raw }
+  }
+  const addrPart = raw.slice(0, slash)
+  const prefixPart = raw.slice(slash + 1)
+  const num = parseIPv4ToUint32(addrPart)
+  if (num === null || !/^\d+$/.test(prefixPart)) {
+    return { kind: "other", raw }
+  }
+  const bits = Number(prefixPart)
+  if (bits < 1 || bits > 32) {
+    return { kind: "other", raw }
+  }
+  if (bits === 32) {
+    return { kind: "single", raw, ip: uint32ToIPv4(num) }
+  }
+  const mask = (0xffffffff << (32 - bits)) >>> 0
+  const start = (num & mask) >>> 0
+  const end = (start | (~mask >>> 0)) >>> 0
+  return {
+    kind: "range",
+    raw,
+    start: uint32ToIPv4(start),
+    end: uint32ToIPv4(end),
+  }
+}
+
 export function CCBillDataLinkSetup({
   outboundIPs,
 }: {
@@ -448,8 +511,8 @@ export function CCBillDataLinkSetup({
   const ips = Array.from(
     new Set((outboundIPs ?? []).map((ip) => ip.trim()).filter(Boolean))
   )
-  const [copiedIp, setCopiedIp] = React.useState<string | null>(null)
-  const [copyFailedIp, setCopyFailedIp] = React.useState<string | null>(null)
+  const [copiedValue, setCopiedValue] = React.useState<string | null>(null)
+  const [copyFailedKey, setCopyFailedKey] = React.useState<string | null>(null)
   const resetTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
 
   React.useEffect(() => {
@@ -460,22 +523,22 @@ export function CCBillDataLinkSetup({
     }
   }, [])
 
-  const handleCopy = async (ip: string) => {
-    const ok = await copyTextToClipboard(ip)
+  const handleCopy = async (copyKey: string, value: string) => {
+    const ok = await copyTextToClipboard(value)
     if (resetTimer.current !== null) {
       clearTimeout(resetTimer.current)
       resetTimer.current = null
     }
     if (ok) {
-      setCopyFailedIp(null)
-      setCopiedIp(ip)
+      setCopyFailedKey(null)
+      setCopiedValue(copyKey)
       resetTimer.current = setTimeout(() => {
-        setCopiedIp((current) => (current === ip ? null : current))
+        setCopiedValue((current) => (current === copyKey ? null : current))
         resetTimer.current = null
       }, 2000)
     } else {
-      setCopiedIp(null)
-      setCopyFailedIp(ip)
+      setCopiedValue(null)
+      setCopyFailedKey(copyKey)
     }
   }
 
@@ -515,22 +578,121 @@ export function CCBillDataLinkSetup({
       {ips.length > 0 && (
         <ul className="grid gap-1.5" data-testid="ccbill-datalink-outbound-ips">
           {ips.map((ip) => {
-            const copied = copiedIp === ip
-            const copyFailed = copyFailedIp === ip
+            const formatted = formatCCBillDataLinkIP(ip)
+            if (formatted.kind === "range") {
+              const startKey = `${ip}:start`
+              const endKey = `${ip}:end`
+              const failed =
+                copyFailedKey === startKey || copyFailedKey === endKey
+              return (
+                <li
+                  key={ip}
+                  className="grid gap-1.5 rounded-md border bg-background p-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                    <span>
+                      <AdminMessage id={"IPv4 range"} />
+                    </span>
+                    <code
+                      className="font-mono"
+                      data-testid="ccbill-datalink-outbound-ip"
+                    >
+                      {formatted.raw}
+                    </code>
+                  </div>
+                  <div className="grid gap-1.5 sm:grid-cols-2">
+                    <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[10px] text-muted-foreground">
+                          <AdminMessage id={"Start IP"} />
+                        </div>
+                        <code
+                          className="font-mono text-xs break-all select-all"
+                          data-testid="ccbill-datalink-start-ip"
+                        >
+                          {formatted.start}
+                        </code>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          void handleCopy(startKey, formatted.start)
+                        }
+                      >
+                        {copiedValue === startKey
+                          ? text("Copied")
+                          : text("Copy")}
+                      </Button>
+                    </div>
+                    <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[10px] text-muted-foreground">
+                          <AdminMessage id={"End IP"} />
+                        </div>
+                        <code
+                          className="font-mono text-xs break-all select-all"
+                          data-testid="ccbill-datalink-end-ip"
+                        >
+                          {formatted.end}
+                        </code>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleCopy(endKey, formatted.end)}
+                      >
+                        {copiedValue === endKey ? text("Copied") : text("Copy")}
+                      </Button>
+                    </div>
+                  </div>
+                  {failed && (
+                    <p
+                      role="status"
+                      className="text-xs text-destructive"
+                      data-testid="ccbill-datalink-copy-error"
+                    >
+                      <AdminMessage
+                        id={
+                          "Could not copy automatically. Select the IP above and copy it manually."
+                        }
+                      />
+                    </p>
+                  )}
+                </li>
+              )
+            }
+            const copyValue =
+              formatted.kind === "single" ? formatted.ip : formatted.raw
+            const copied = copiedValue === ip
+            const copyFailed = copyFailedKey === ip
             return (
               <li key={ip} className="grid gap-1">
                 <div className="flex items-center gap-2 rounded-md border bg-background px-2.5 py-1.5">
-                  <code
-                    className="min-w-0 flex-1 font-mono text-xs break-all select-all"
-                    data-testid="ccbill-datalink-outbound-ip"
-                  >
-                    {ip}
-                  </code>
+                  <div className="min-w-0 flex-1">
+                    <code
+                      className="font-mono text-xs break-all select-all"
+                      data-testid="ccbill-datalink-outbound-ip"
+                    >
+                      {copyValue}
+                    </code>
+                    <p className="text-[11px] text-muted-foreground">
+                      <AdminMessage
+                        id={
+                          formatted.kind === "single"
+                            ? "Enter for both Start IP and End IP in CCBill."
+                            : "CCBill DataLink requires IPv4 addresses or ranges."
+                        }
+                      />
+                    </p>
+                  </div>
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => void handleCopy(ip)}
+                    onClick={() => void handleCopy(ip, copyValue)}
                   >
                     {copied ? text("Copied") : text("Copy")}
                   </Button>

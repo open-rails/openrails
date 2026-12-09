@@ -2130,6 +2130,13 @@ export const billingAdminMessages = {
     "Replacing this secret automatically keeps the previous one accepted for 24 hours.",
   "CCBill Sub Account Admin": "CCBill Sub Account Admin",
   "Open CCBill Sub Account Admin": "Open CCBill Sub Account Admin",
+  "IPv4 range": "IPv4 range",
+  "Start IP": "Start IP",
+  "End IP": "End IP",
+  "Enter for both Start IP and End IP in CCBill.":
+    "Enter for both Start IP and End IP in CCBill.",
+  "CCBill DataLink requires IPv4 addresses or ranges.":
+    "CCBill DataLink requires IPv4 addresses or ranges.",
   "Webhook token generated": "Webhook token generated",
   "Webhook token rotated": "Webhook token rotated",
   "Retiring webhook token revoked": "Retiring webhook token revoked",
