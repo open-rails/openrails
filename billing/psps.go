@@ -136,8 +136,8 @@ func (a PSPAccount) Fields() map[string]string {
 
 // PSPFields are a PSP's own non-secret fields. A rail takes its own:
 // gateway_id, card_vault, tokenization_key and tokenization_url on nmi;
-// account_id and publishable_key on stripe; client_accnum and client_subacc on
-// ccbill; treasury on solana.
+// account_id and publishable_key on stripe; client_accnum, client_subacc and
+// datalink_account_level on ccbill; treasury on solana.
 type PSPFields struct {
 	PSPAccount
 	// CardVault is where the PSP stores the cards it takes: a declared
@@ -150,6 +150,10 @@ type PSPFields struct {
 	TokenizationURL string `json:"tokenization_url,omitempty"`
 	// PublishableKey is Stripe's public key for embedded Elements.
 	PublishableKey string `json:"publishable_key,omitempty"`
+	// DataLinkAccountLevel reports whether a CCBill PSP authenticates DataLink
+	// with an account-level (All subaccounts) user instead of a subaccount-bound
+	// user.
+	DataLinkAccountLevel bool `json:"datalink_account_level,omitempty"`
 }
 
 // PSPCredential is one credential slot of a PSP: its state, never its value.
@@ -173,8 +177,9 @@ type PSPListParams struct {
 }
 
 // CreatePSPParams arms a new PSP. Its rail decides its fields: its account
-// fields (RailDefinition.AccountFields), and the public keys nmi
-// (tokenization_key) and stripe (publishable_key) take. Environment is the
+// fields (RailDefinition.AccountFields), and the settings nmi
+// (tokenization_key), stripe (publishable_key) and ccbill
+// (datalink_account_level) take. Environment is the
 // rail's own; omitted, its real-money one. Credentials are write-only
 // and are checked with the provider, against the environment, before
 // anything is stored. The new PSP takes no new payments until UpdatePSP turns
@@ -188,9 +193,10 @@ type CreatePSPParams struct {
 	// CardStorageOptions; empty keeps them in its own vault.
 	CardVault string `json:"card_vault,omitempty"`
 	PSPAccount
-	TokenizationKey string            `json:"tokenization_key,omitempty"`
-	PublishableKey  string            `json:"publishable_key,omitempty"`
-	Credentials     map[string]string `json:"credentials"`
+	TokenizationKey      string            `json:"tokenization_key,omitempty"`
+	PublishableKey       string            `json:"publishable_key,omitempty"`
+	DataLinkAccountLevel bool              `json:"datalink_account_level,omitempty"`
+	Credentials          map[string]string `json:"credentials"`
 }
 
 // UpdatePSPParams changes a PSP's public keys, updates a Solana PSP's treasury
@@ -207,10 +213,11 @@ type UpdatePSPParams struct {
 	// One-time payments use the new wallet immediately; existing subscriptions
 	// keep renewing on their published on-chain plans, and existing recurring
 	// Solana prices need new plans published for the new wallet.
-	Treasury        *string           `json:"treasury,omitempty"`
-	TokenizationKey *string           `json:"tokenization_key,omitempty"`
-	PublishableKey  *string           `json:"publishable_key,omitempty"`
-	Credentials     map[string]string `json:"credentials"`
+	Treasury             *string           `json:"treasury,omitempty"`
+	TokenizationKey      *string           `json:"tokenization_key,omitempty"`
+	PublishableKey       *string           `json:"publishable_key,omitempty"`
+	DataLinkAccountLevel *bool             `json:"datalink_account_level,omitempty"`
+	Credentials          map[string]string `json:"credentials"`
 	// ClearCredentials removes stored Vault credential values for the named
 	// merchant-writable slots without archiving the PSP. Omitted slots keep
 	// their values. Clearing a required account credential (security_key,

@@ -90,6 +90,48 @@ func TestRefundTransactionAnswers(t *testing.T) {
 	}
 }
 
+func TestSubscriptionManagementAccountLevelUsesUsingSubacc(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		accountLevel bool
+		wantKey      string
+		omitKey      string
+	}{
+		{name: "subaccount-bound", accountLevel: false, wantKey: "clientSubacc", omitKey: "usingSubacc"},
+		{name: "account-level", accountLevel: true, wantKey: "usingSubacc", omitKey: "clientSubacc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got url.Values
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := r.ParseForm(); err != nil {
+					t.Errorf("parse form: %v", err)
+				}
+				got = r.PostForm
+				_, _ = io.WriteString(w, "<?xml version='1.0'?><results><subscriptionStatus>2</subscriptionStatus></results>")
+			}))
+			t.Cleanup(server.Close)
+
+			c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
+				ClientAccNum:         "945280",
+				ClientSubAcc:         "0001",
+				DataLinkUsername:     "u",
+				DataLinkPassword:     "p",
+				DataLinkAccountLevel: tc.accountLevel,
+			})
+			c.BaseURL = server.URL
+			if _, err := c.ViewSubscriptionStatus(t.Context(), "0778899001122334455"); err != nil {
+				t.Fatalf("ViewSubscriptionStatus: %v", err)
+			}
+			if got.Get(tc.wantKey) != "0001" {
+				t.Fatalf("%s = %q, want 0001 (form=%v)", tc.wantKey, got.Get(tc.wantKey), got)
+			}
+			if got.Has(tc.omitKey) {
+				t.Fatalf("unexpected %s=%q in form %v", tc.omitKey, got.Get(tc.omitKey), got)
+			}
+		})
+	}
+}
+
 // A subscription is one untouched sale only while every count is read and
 // zero; it is refunded once a refund is issued and it bills no more.
 func TestStatusSoleSaleAndRefunded(t *testing.T) {

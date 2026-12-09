@@ -160,6 +160,38 @@ func TestProbeAcceptsMinus2AndSends18DigitSubscriptionID(t *testing.T) {
 	}
 }
 
+func TestProbeAccountLevelSendsUsingSubacc(t *testing.T) {
+	var gotClientSubacc, gotUsingSubacc string
+	var hasClientSubacc bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		_, hasClientSubacc = r.PostForm["clientSubacc"]
+		gotClientSubacc = r.PostForm.Get("clientSubacc")
+		gotUsingSubacc = r.PostForm.Get("usingSubacc")
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = w.Write([]byte("<results>-3</results>"))
+	}))
+	t.Cleanup(server.Close)
+
+	client := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
+		ClientAccNum:         "945280",
+		ClientSubAcc:         "0002",
+		DataLinkUsername:     "all-user",
+		DataLinkPassword:     "secret",
+		DataLinkAccountLevel: true,
+	})
+	client.BaseURL = server.URL
+	if err := client.ProbeCredentials(t.Context()); err != nil {
+		t.Fatalf("account-level probe failed: %v", err)
+	}
+	if hasClientSubacc || gotClientSubacc != "" {
+		t.Fatalf("account-level probe unexpectedly sent clientSubacc=%q", gotClientSubacc)
+	}
+	if gotUsingSubacc != "0002" {
+		t.Fatalf("account-level probe usingSubacc = %q, want 0002", gotUsingSubacc)
+	}
+}
+
 func TestProbeRejectsUnexpectedCodes(t *testing.T) {
 	for _, tc := range []struct {
 		code   string

@@ -685,6 +685,7 @@ export type CreatePSPParams = {
   treasury?: string
   tokenization_key?: string
   publishable_key?: string
+  datalink_account_level?: boolean
   credentials?: Record<string, string> | null
 }
 
@@ -2339,6 +2340,7 @@ export type PSP = {
   tokenization_key?: string
   tokenization_url?: string
   publishable_key?: string
+  datalink_account_level?: boolean
   card_storage_options: string[]
   credentials: Record<string, PSPCredential> | null
   webhook_secret_ring?: SecretRing
@@ -4154,6 +4156,7 @@ export type UpdatePSPParams = {
   treasury?: string
   tokenization_key?: string
   publishable_key?: string
+  datalink_account_level?: boolean
   credentials?: Record<string, string> | null
   clear_credentials?: string[]
   card_vault?: string

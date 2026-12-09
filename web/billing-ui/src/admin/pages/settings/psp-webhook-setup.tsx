@@ -580,7 +580,7 @@ export function CCBillDataLinkSetup({
       <p className="text-xs text-muted-foreground">
         <AdminMessage
           id={
-            "Create a DataLink user and password in CCBill DataLink Services Suite so OpenRails can access your CCBill data via DataLink."
+            "Create a DataLink user and password in CCBill DataLink Services Suite (choose All to reuse one user across subaccounts, or select this specific subaccount) so OpenRails can access your CCBill data via DataLink."
           }
         />{" "}
         <AdminMessage

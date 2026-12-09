@@ -35,6 +35,7 @@ func (s *Service) probePaymentProviderCredentials(ctx context.Context, id billin
 		Environment: p.Environment,
 		AccountID:   p.AccountID,
 		CardVault:   p.Custodian,
+		Settings:    p.Settings,
 		Secrets:     p.Secrets,
 	})
 	if err != nil {

@@ -2413,7 +2413,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
   })
 
-  it("renders CCBill DataLink Services Suite link, Salt Admin path, and copyable outbound IPs (or fallback notice)", () => {
+  it("renders CCBill DataLink Services Suite link, Salt Admin path, and copyable outbound IPs (or fallback notice)", async () => {
     const saltPath =
       "Account Info › Sub Account Admin › select subaccount › Advanced › Upgrade Security Setup Information › Encryption Key"
 
@@ -2424,6 +2424,8 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         rail: "ccbill",
         credentialKeys: ["salt", "datalink_username", "datalink_password"],
         outboundIPs: ["203.0.113.10", "198.51.100.0/24"],
+        datalinkAccountLevel: false,
+        onDataLinkAccountLevelChange: () => {},
         values: {},
         onChange: () => {},
       })
@@ -2478,11 +2480,27 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       ccbillAddWithIPs.includes(
-        "Create a DataLink user and password in CCBill DataLink Services Suite so OpenRails can access your CCBill data via DataLink."
+        "Create a DataLink user and password in CCBill DataLink Services Suite (choose All to reuse one user across subaccounts, or select this specific subaccount) so OpenRails can access your CCBill data via DataLink."
       ) &&
         ccbillAddWithIPs.includes(
           "Add the IP address(es) below under Valid IPs (click Enter IP Range for CIDR ranges)."
         )
+    )
+    assert.ok(
+      ccbillAddWithIPs.includes('data-testid="ccbill-datalink-account-level"') &&
+        ccbillAddWithIPs.includes("Account-level DataLink user (All subaccounts)") &&
+        ccbillAddWithIPs.includes(
+          "Enable if this DataLink user was created under All subaccounts in CCBill DataLink Services Suite so you can reuse one user across subaccounts."
+        ) &&
+        ccbillAddWithIPs.includes('aria-checked="false"'),
+      "CCBill Add PSP must render unchecked Account-level DataLink user toggle"
+    )
+    const addSetupIdx = ccbillAddWithIPs.indexOf('data-testid="ccbill-datalink-setup"')
+    const addToggleIdx = ccbillAddWithIPs.indexOf('data-testid="ccbill-datalink-account-level"')
+    const addUserIdx = ccbillAddWithIPs.indexOf('name="datalink_username"')
+    assert.ok(
+      addSetupIdx >= 0 && addToggleIdx > addSetupIdx && addUserIdx > addToggleIdx,
+      "Account-level DataLink toggle must render directly below CCBillDataLinkSetup and above DataLink username"
     )
     assert.ok(
       ccbillAddWithIPs.includes("Under Subsystem, enable Datalink Extract and SMS - viewSubscriptionStatus.") &&
@@ -2522,6 +2540,8 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
             validated_at: null,
           },
         },
+        datalinkAccountLevel: true,
+        onDataLinkAccountLevelChange: () => {},
         values: {},
         onChange: () => {},
       })
@@ -2537,7 +2557,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       ccbillEditWithoutIPs.includes(
-        "Create a DataLink user and password in CCBill DataLink Services Suite so OpenRails can access your CCBill data via DataLink."
+        "Create a DataLink user and password in CCBill DataLink Services Suite (choose All to reuse one user across subaccounts, or select this specific subaccount) so OpenRails can access your CCBill data via DataLink."
       ) &&
         ccbillEditWithoutIPs.includes(
           "Add this server&#x27;s outbound IP address under Valid IPs (or configure outbound_ips in Deployment Settings to display it here)."
@@ -2546,24 +2566,49 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
           "Under Subsystem, enable Datalink Extract and SMS - viewSubscriptionStatus."
         )
     )
+    assert.ok(
+      ccbillEditWithoutIPs.includes('data-testid="ccbill-datalink-account-level"') &&
+        ccbillEditWithoutIPs.includes("Account-level DataLink user (All subaccounts)") &&
+        ccbillEditWithoutIPs.includes('aria-checked="true"'),
+      "CCBill Edit PSP must render checked Account-level DataLink user toggle when enabled"
+    )
     assert.equal(
       ccbillEditWithoutIPs.includes('data-testid="ccbill-datalink-outbound-ips"'),
       false,
       "must not render IP list when outbound_ips is unset"
     )
 
-    // Non-CCBill rails must never render CCBill DataLink setup
+    // Non-CCBill rails must never render CCBill DataLink setup or account-level toggle
     const nmiHtml = renderToStaticMarkup(
       React.createElement(PSPCredentialInputs, {
         idPrefix: "pv-credential",
         rail: "nmi",
         credentialKeys: ["security_key"],
         outboundIPs: ["203.0.113.10"],
+        datalinkAccountLevel: true,
+        onDataLinkAccountLevelChange: () => {},
         values: {},
         onChange: () => {},
       })
     )
     assert.equal(nmiHtml.includes('data-testid="ccbill-datalink-setup"'), false)
+    assert.equal(
+      nmiHtml.includes('data-testid="ccbill-datalink-account-level"'),
+      false
+    )
+
+    const { billingAdminMessages } = await ssr.ssrLoadModule("/src/admin/messages.ts")
+    for (const key of [
+      "Create a DataLink user and password in CCBill DataLink Services Suite (choose All to reuse one user across subaccounts, or select this specific subaccount) so OpenRails can access your CCBill data via DataLink.",
+      "Account-level DataLink user (All subaccounts)",
+      "Enable if this DataLink user was created under All subaccounts in CCBill DataLink Services Suite so you can reuse one user across subaccounts.",
+    ]) {
+      assert.equal(
+        billingAdminMessages[key],
+        key,
+        `expected message key ${JSON.stringify(key)} in messages.ts`
+      )
+    }
 
     // Direct CCBillDataLinkSetup trims, deduplicates, and skips empty entries
     const directHtml = renderToStaticMarkup(
@@ -4849,6 +4894,10 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.deepEqual(pspSettingFieldKeys("stripe"), ["publishable_key"])
     assert.deepEqual(pspSettingFieldKeys("ccbill", { fields: [] }), [])
+    assert.deepEqual(
+      pspSettingFieldKeys("ccbill", { fields: ["datalink_account_level"] }),
+      []
+    )
     assert.deepEqual(pspSettingFieldKeys("solana", { fields: [] }), [])
 
     const nmiSettingHtml = renderWithServices(
@@ -4974,6 +5023,75 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       environment: "test",
       account_id: "acct_123",
       credentials: { secret_key: "sk_test_abc" },
+    })
+
+    const ccbillDefaultPayload = buildCreatePSPPayload({
+      value: {
+        rail: "ccbill",
+        environment: "live",
+        key: "ccbill-sub1",
+        card_vault: "",
+        account: { client_accnum: "945280", client_subacc: "0001" },
+        settings: {},
+        credentials: { salt: "s", datalink_username: "u", datalink_password: "p" },
+      },
+      definition: {
+        account_fields: ["client_accnum", "client_subacc"],
+        fields: ["datalink_account_level"],
+        credential_keys: [
+          "salt",
+          "datalink_username",
+          "datalink_password",
+          "webhook_token",
+        ],
+      },
+      eligibleVaults: [],
+    })
+    assert.deepEqual(ccbillDefaultPayload, {
+      key: "ccbill-sub1",
+      rail: "ccbill",
+      environment: "live",
+      client_accnum: "945280",
+      client_subacc: "0001",
+      datalink_account_level: false,
+      credentials: { salt: "s", datalink_username: "u", datalink_password: "p" },
+    })
+
+    const ccbillAccountLevelPayload = buildCreatePSPPayload({
+      value: {
+        rail: "ccbill",
+        environment: "live",
+        key: "ccbill-sub2",
+        card_vault: "",
+        account: { client_accnum: "945280", client_subacc: "0002" },
+        settings: {},
+        datalink_account_level: true,
+        credentials: { salt: "s", datalink_username: "all_user", datalink_password: "p" },
+      },
+      definition: {
+        account_fields: ["client_accnum", "client_subacc"],
+        fields: ["datalink_account_level"],
+        credential_keys: [
+          "salt",
+          "datalink_username",
+          "datalink_password",
+          "webhook_token",
+        ],
+      },
+      eligibleVaults: [],
+    })
+    assert.deepEqual(ccbillAccountLevelPayload, {
+      key: "ccbill-sub2",
+      rail: "ccbill",
+      environment: "live",
+      client_accnum: "945280",
+      client_subacc: "0002",
+      datalink_account_level: true,
+      credentials: {
+        salt: "s",
+        datalink_username: "all_user",
+        datalink_password: "p",
+      },
     })
 
     // 4. Webhook onboarding eligibility & concrete account resolution.

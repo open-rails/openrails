@@ -226,7 +226,11 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 	if err != nil {
 		return billing.PSP{}, err
 	}
-	settings := apiSettings(named(req.TokenizationKey), named(req.PublishableKey))
+	var datalinkAccountLevel *bool
+	if req.DataLinkAccountLevel {
+		datalinkAccountLevel = &req.DataLinkAccountLevel
+	}
+	settings := apiSettings(named(req.TokenizationKey), named(req.PublishableKey), datalinkAccountLevel)
 	if err := validatePSPSettings(rail, settings, req.Credentials); err != nil {
 		return billing.PSP{}, err
 	}
@@ -348,7 +352,7 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 	if req.ExpectedRevision != nil && *req.ExpectedRevision < 0 {
 		return billing.PSP{}, apperr.Invalidf("expected_revision must not be negative").WithParam("expected_revision")
 	}
-	settings := apiSettings(req.TokenizationKey, req.PublishableKey)
+	settings := apiSettings(req.TokenizationKey, req.PublishableKey, req.DataLinkAccountLevel)
 	if req.Archived != nil && (req.Treasury != nil || len(settings) > 0 || len(req.Credentials) > 0 || len(req.ClearCredentials) > 0 || strings.TrimSpace(req.RevokeWebhookSecretID) != "" || req.CardVault != nil || req.TakesNewPayments != nil) {
 		return billing.PSP{}, apperr.Invalidf("archived goes alone in its request").WithParam("archived")
 	}
@@ -482,7 +486,8 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 				next.TakesNewPayments = *req.TakesNewPayments
 			}
 			cardVaultAttached := req.CardVault != nil && *req.CardVault != "" && *req.CardVault != held.Value.Custodian
-			if (len(credentials) > 0 || treasuryChanged || cardVaultAttached) && !probedOnce {
+			datalinkAccountLevelChanged := shouldReprobeCCBillDataLink(scope.Rail, req.DataLinkAccountLevel, held.Value.Settings, next.Settings, next.Secrets)
+			if (len(credentials) > 0 || treasuryChanged || cardVaultAttached || datalinkAccountLevelChanged) && !probedOnce {
 				if probed, err = s.probePaymentProviderCredentials(ctx, id, next); err != nil {
 					return billing.PSP{}, err
 				}
@@ -1135,16 +1140,30 @@ func claimNeedsProof(rail string) bool {
 	return ok && d.ClaimNeedsProof
 }
 
-// apiSettings are the public keys an API create or update names; on an
-// update an empty one removes it.
-func apiSettings(tokenizationKey, publishableKey *string) map[string]any {
+// apiSettings are the public settings an API create or update names; on an
+// update an empty string removes a string setting.
+func apiSettings(tokenizationKey, publishableKey *string, datalinkAccountLevel *bool) map[string]any {
 	out := map[string]any{}
 	for key, value := range map[string]*string{"tokenization_key": tokenizationKey, "publishable_key": publishableKey} {
 		if value != nil {
 			out[key] = strings.TrimSpace(*value)
 		}
 	}
+	if datalinkAccountLevel != nil {
+		out[config.DataLinkAccountLevelKey] = *datalinkAccountLevel
+	}
 	return out
+}
+
+func boolSetting(settings map[string]any, key string) bool {
+	v, _ := settings[key].(bool)
+	return v
+}
+
+func shouldReprobeCCBillDataLink(rail string, requested *bool, prevSettings, nextSettings map[string]any, nextSecrets map[string]string) bool {
+	return rail == string(models.RailCCBill) && requested != nil &&
+		boolSetting(prevSettings, config.DataLinkAccountLevelKey) != boolSetting(nextSettings, config.DataLinkAccountLevelKey) &&
+		strings.TrimSpace(nextSecrets["datalink_username"]) != "" && strings.TrimSpace(nextSecrets["datalink_password"]) != ""
 }
 
 // named is a create's field: nil when it is empty.
@@ -1166,6 +1185,12 @@ func validatePSPSettings(rail string, settings map[string]any, credentials map[s
 		if raw == nil {
 			continue
 		}
+		if key == config.DataLinkAccountLevelKey {
+			if _, ok := raw.(bool); !ok {
+				return apperr.Invalidf("%s must be a boolean", key).WithParam(key)
+			}
+			continue
+		}
 		value, ok := raw.(string)
 		if !ok {
 			return apperr.Invalidf("%s must be a string", key).WithParam(key)
@@ -1182,13 +1207,17 @@ func validatePSPSettings(rail string, settings map[string]any, credentials map[s
 	return nil
 }
 
-// mergeSettings overlays a write's settings on the stored ones; a null or
-// empty value removes the key.
+// mergeSettings overlays a write's settings on the stored ones; a null,
+// empty string, or false default-off flag removes the key.
 func mergeSettings(stored map[string]any, write map[string]any) map[string]any {
 	out := make(map[string]any, len(stored)+len(write))
 	maps.Copy(out, stored)
 	for key, value := range write {
 		if text, ok := value.(string); value == nil || (ok && strings.TrimSpace(text) == "") {
+			delete(out, key)
+			continue
+		}
+		if flag, ok := value.(bool); ok && !flag && key == config.DataLinkAccountLevelKey {
 			delete(out, key)
 			continue
 		}
@@ -1303,7 +1332,7 @@ func pspFields(scope PSPScope) billing.PSPFields {
 		PSPAccount: billing.PSPAccount{GatewayID: account["gateway_id"], AccountID: account["account_id"],
 			ClientAccnum: account["client_accnum"], ClientSubacc: account["client_subacc"], Treasury: account["treasury"]},
 		CardVault: scope.Custodian, TokenizationKey: text("tokenization_key"), TokenizationURL: text("tokenization_url"),
-		PublishableKey: text("publishable_key"),
+		PublishableKey: text("publishable_key"), DataLinkAccountLevel: scope.BoolSetting(config.DataLinkAccountLevelKey),
 	}
 }
 

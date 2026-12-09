@@ -149,6 +149,9 @@ type CCBillPSP struct {
 	// while the URL in CCBill is changed; a wrong token is always refused.
 	// Unset is true.
 	RequireWebhookToken *bool `psp:"require_webhook_token"`
+	// DataLinkAccountLevel configures DataLink to authenticate with an
+	// account-level (All subaccounts) user instead of a subaccount-bound user.
+	DataLinkAccountLevel bool `psp:"datalink_account_level"`
 	// DisputeRatioLimit is the acquirer's limit on chargebacks over settled
 	// sales in a month, as a percentage ("0.9%"): monitored like a card
 	// network's program. "" declares none.
@@ -168,8 +171,9 @@ func (p CCBillPSP) PSPConfig() billing.PSPConfig {
 		}),
 		RetiringWebhookSecrets: p.RetiringWebhookSecrets,
 		Settings: settingSlots(map[string]any{
-			"require_webhook_token": optional(p.RequireWebhookToken),
-			"dispute_ratio_limit":   p.DisputeRatioLimit,
+			"require_webhook_token":  optional(p.RequireWebhookToken),
+			"datalink_account_level": optionalFlag(p.DataLinkAccountLevel),
+			"dispute_ratio_limit":    p.DisputeRatioLimit,
 		}),
 	}
 }
@@ -209,6 +213,14 @@ func optional(v *bool) any {
 		return ""
 	}
 	return *v
+}
+
+// optionalFlag is a false default-off flag as an omitted key.
+func optionalFlag(v bool) any {
+	if !v {
+		return ""
+	}
+	return true
 }
 
 func secretSlots(slots map[string]string) map[string]string {

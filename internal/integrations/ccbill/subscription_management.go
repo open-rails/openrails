@@ -429,14 +429,18 @@ func (c *DataLinkClient) noRedirectHTTPClient() *http.Client {
 	return &client
 }
 
-// subscriptionManagementForm authenticates the configured subaccount explicitly.
-// Account-level DataLink credentials instead require a separately qualified
-// clientAccnum/usingSubacc setup; those scopes are not interchangeable.
+// subscriptionManagementForm builds the Subscription Management POST body.
+// Subaccount-bound DataLink users authenticate with clientSubacc; account-level
+// (All subaccounts) users omit clientSubacc and pass usingSubacc.
 func (c *DataLinkClient) subscriptionManagementForm(action, subscriptionID string) url.Values {
 	form := url.Values{}
 	form.Set("clientAccnum", c.ClientAccNum)
 	if c.ClientSubAcc != "" {
-		form.Set("clientSubacc", c.ClientSubAcc)
+		if c.AccountLevel {
+			form.Set("usingSubacc", c.ClientSubAcc)
+		} else {
+			form.Set("clientSubacc", c.ClientSubAcc)
+		}
 	}
 	form.Set("username", c.Username)
 	form.Set("password", c.Password)

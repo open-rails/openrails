@@ -173,8 +173,12 @@ export const billingAdminMessages = {
   "Detected from this server's current egress. For production, pin static egress IPs in Deployment Settings › Outbound IPs.":
     "Detected from this server's current egress. For production, pin static egress IPs in Deployment Settings › Outbound IPs.",
   "CCBill DataLink Services Suite": "CCBill DataLink Services Suite",
-  "Create a DataLink user and password in CCBill DataLink Services Suite so OpenRails can access your CCBill data via DataLink.":
-    "Create a DataLink user and password in CCBill DataLink Services Suite so OpenRails can access your CCBill data via DataLink.",
+  "Create a DataLink user and password in CCBill DataLink Services Suite (choose All to reuse one user across subaccounts, or select this specific subaccount) so OpenRails can access your CCBill data via DataLink.":
+    "Create a DataLink user and password in CCBill DataLink Services Suite (choose All to reuse one user across subaccounts, or select this specific subaccount) so OpenRails can access your CCBill data via DataLink.",
+  "Account-level DataLink user (All subaccounts)":
+    "Account-level DataLink user (All subaccounts)",
+  "Enable if this DataLink user was created under All subaccounts in CCBill DataLink Services Suite so you can reuse one user across subaccounts.":
+    "Enable if this DataLink user was created under All subaccounts in CCBill DataLink Services Suite so you can reuse one user across subaccounts.",
   "Add the IP address(es) below under Valid IPs (click Enter IP Range for CIDR ranges).":
     "Add the IP address(es) below under Valid IPs (click Enter IP Range for CIDR ranges).",
   "Add this server's outbound IP address under Valid IPs (or configure outbound_ips in Deployment Settings to display it here).":

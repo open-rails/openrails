@@ -1115,11 +1115,16 @@ const DEFAULT_RAIL_SETTING_FIELDS: Record<string, string[]> = {
   stripe: ["publishable_key"],
 }
 
+// Boolean PSP settings have dedicated controls instead of text inputs.
+const BOOLEAN_PSP_SETTING_FIELDS = new Set(["datalink_account_level"])
+
 export function pspSettingFieldKeys(
   rail: string,
   definition?: Pick<RailDefinition, "fields">
 ): string[] {
-  const fromDef = (definition?.fields ?? []).filter(Boolean)
+  const fromDef = (definition?.fields ?? []).filter(
+    (key) => Boolean(key) && !BOOLEAN_PSP_SETTING_FIELDS.has(key)
+  )
   const keys =
     fromDef.length > 0 ? fromDef : (DEFAULT_RAIL_SETTING_FIELDS[rail] ?? [])
   return Array.from(new Set(keys))
@@ -1305,6 +1310,8 @@ export function PSPCredentialInputs({
   disableWebhookActions = false,
   outboundIPs,
   outboundIPsSource,
+  datalinkAccountLevel = false,
+  onDataLinkAccountLevelChange,
   values,
   onChange,
   showNeverShownNote = false,
@@ -1319,6 +1326,8 @@ export function PSPCredentialInputs({
   disableWebhookActions?: boolean
   outboundIPs?: string[]
   outboundIPsSource?: "configured" | "detected"
+  datalinkAccountLevel?: boolean
+  onDataLinkAccountLevelChange?: (next: boolean) => void
   values: Record<string, string>
   onChange: (next: Record<string, string>) => void
   showNeverShownNote?: boolean
@@ -1342,10 +1351,41 @@ export function PSPCredentialInputs({
         return (
           <React.Fragment key={name}>
             {showDataLinkSetup && name === firstDataLinkKey && (
-              <CCBillDataLinkSetup
-                outboundIPs={outboundIPs}
-                outboundIPsSource={outboundIPsSource}
-              />
+              <>
+                <CCBillDataLinkSetup
+                  outboundIPs={outboundIPs}
+                  outboundIPsSource={outboundIPsSource}
+                />
+                {rail === "ccbill" && onDataLinkAccountLevelChange && (
+                  <div
+                    className="flex items-start justify-between gap-4 rounded-lg border bg-background p-3"
+                    data-testid="ccbill-datalink-account-level"
+                  >
+                    <div className="grid gap-1">
+                      <Label
+                        htmlFor={adminId(`${idPrefix}-datalink_account_level`)}
+                      >
+                        <AdminMessage
+                          id={"Account-level DataLink user (All subaccounts)"}
+                        />
+                      </Label>
+                      <p className="text-xs text-muted-foreground">
+                        <AdminMessage
+                          id={
+                            "Enable if this DataLink user was created under All subaccounts in CCBill DataLink Services Suite so you can reuse one user across subaccounts."
+                          }
+                        />
+                      </p>
+                    </div>
+                    <Switch
+                      id={adminId(`${idPrefix}-datalink_account_level`)}
+                      name="datalink_account_level"
+                      checked={datalinkAccountLevel}
+                      onCheckedChange={onDataLinkAccountLevelChange}
+                    />
+                  </div>
+                )}
+              </>
             )}
             <Field
               label={text(credentialLabel(name))}
@@ -1666,6 +1706,7 @@ export function EditPSPDialog({
   const currentSettings: Record<string, string> = Object.fromEntries(
     settingKeys.map((key) => [key, readPSPSettingValue(livePsp, key)])
   )
+  const currentDataLinkAccountLevel = livePsp.datalink_account_level ?? false
   const selectableVaultOptions = editPSPCardVaultOptions(livePsp)
   const storage = livePsp.card_vault ?? ""
   const hasArchivedCurrentVault =
@@ -1673,6 +1714,7 @@ export function EditPSPDialog({
   const currentValues = () => ({
     treasury: currentTreasury,
     settings: { ...currentSettings },
+    datalink_account_level: currentDataLinkAccountLevel,
     storage,
     credentials: {} as Record<string, string>,
   })
@@ -1701,6 +1743,12 @@ export function EditPSPDialog({
           ...settingUpdates,
         }
         if (treasuryChanged) params.treasury = nextTreasury
+        if (
+          isCCBill &&
+          value.datalink_account_level !== currentDataLinkAccountLevel
+        ) {
+          params.datalink_account_level = value.datalink_account_level
+        }
         if (!isCCBill && value.storage !== storage)
           params.card_vault = value.storage
         await updatePSP.mutateAsync({ id: psp.id, psp: params })
@@ -2003,25 +2051,33 @@ export function EditPSPDialog({
             />
           )}
           {inputCredentialKeys.length > 0 && (
-            <form.Field name="credentials">
-              {(field) => (
-                <PSPCredentialInputs
-                  idPrefix={`edit-${livePsp.id}`}
-                  rail={livePsp.rail}
-                  credentialKeys={inputCredentialKeys}
-                  existing={credentials}
-                  webhookSecretRing={livePsp.webhook_secret_ring}
-                  onRevokeWebhookSecret={(secretId) =>
-                    void handleRevokeWebhookSecret(secretId)
-                  }
-                  revokingWebhookSecretId={revokingSecretId}
-                  disableWebhookActions={rotatingToken || updatePSP.isPending}
-                  outboundIPs={outboundIPs}
-                  outboundIPsSource={outboundIPsSource}
-                  values={field.state.value}
-                  onChange={field.handleChange}
-                  showNeverShownNote
-                />
+            <form.Field name="datalink_account_level">
+              {(dlField) => (
+                <form.Field name="credentials">
+                  {(field) => (
+                    <PSPCredentialInputs
+                      idPrefix={`edit-${livePsp.id}`}
+                      rail={livePsp.rail}
+                      credentialKeys={inputCredentialKeys}
+                      existing={credentials}
+                      webhookSecretRing={livePsp.webhook_secret_ring}
+                      onRevokeWebhookSecret={(secretId) =>
+                        void handleRevokeWebhookSecret(secretId)
+                      }
+                      revokingWebhookSecretId={revokingSecretId}
+                      disableWebhookActions={
+                        rotatingToken || updatePSP.isPending
+                      }
+                      outboundIPs={outboundIPs}
+                      outboundIPsSource={outboundIPsSource}
+                      datalinkAccountLevel={dlField.state.value}
+                      onDataLinkAccountLevelChange={dlField.handleChange}
+                      values={field.state.value}
+                      onChange={field.handleChange}
+                      showNeverShownNote
+                    />
+                  )}
+                </form.Field>
               )}
             </form.Field>
           )}
@@ -2031,6 +2087,7 @@ export function EditPSPDialog({
                 state.values.treasury,
                 state.values.credentials,
                 state.values.settings,
+                state.values.datalink_account_level,
                 state.values.storage,
                 state.isSubmitting,
               ] as const
@@ -2040,6 +2097,7 @@ export function EditPSPDialog({
               treasuryValue,
               values,
               settingsValues,
+              datalinkAccountLevelValue,
               storageValue,
               isSubmitting,
             ]) => {
@@ -2052,10 +2110,14 @@ export function EditPSPDialog({
                   (settingsValues[key] ?? "").trim() !==
                   (currentSettings[key] ?? "")
               )
+              const datalinkAccountLevelDirty =
+                isCCBill &&
+                datalinkAccountLevelValue !== currentDataLinkAccountLevel
               const dirty =
                 treasuryDirty ||
                 Object.values(values).some((value) => value.trim()) ||
                 settingsDirty ||
+                datalinkAccountLevelDirty ||
                 (!isCCBill && storageValue !== storage)
               return (
                 <EditPSPDialogFooter
@@ -2138,6 +2200,7 @@ export function buildCreatePSPPayload({
     card_vault: string
     account: Record<string, string>
     settings: Record<string, string>
+    datalink_account_level?: boolean
     credentials: Record<string, string>
   }
   definition?: Pick<
@@ -2178,6 +2241,9 @@ export function buildCreatePSPPayload({
       ])
     ),
     ...settings,
+    ...(value.rail === "ccbill"
+      ? { datalink_account_level: Boolean(value.datalink_account_level) }
+      : {}),
     ...(Object.keys(credentials).length ? { credentials } : {}),
   }
 }
@@ -2433,6 +2499,7 @@ export function AddPSPDialog({
     card_vault: "",
     account: {} as Record<string, string>,
     settings: {} as Record<string, string>,
+    datalink_account_level: false,
     credentials: {} as Record<string, string>,
   })
 
@@ -2819,6 +2886,7 @@ export function AddPSPDialog({
                           // the default.
                           form.setFieldValue("account", {})
                           form.setFieldValue("settings", {})
+                          form.setFieldValue("datalink_account_level", false)
                           form.setFieldValue("credentials", {})
                           form.setFieldValue("card_vault", "")
                           form.setFieldValue(
@@ -3112,17 +3180,25 @@ export function AddPSPDialog({
                       selectedProvider?.credential_keys ?? []
                     )
                     return (
-                      <form.Field name="credentials">
-                        {(field) => (
-                          <PSPCredentialInputs
-                            idPrefix="pv-credential"
-                            rail={rail}
-                            credentialKeys={setupKeys}
-                            outboundIPs={outboundIPs}
-                            outboundIPsSource={outboundIPsSource}
-                            values={field.state.value}
-                            onChange={field.handleChange}
-                          />
+                      <form.Field name="datalink_account_level">
+                        {(dlField) => (
+                          <form.Field name="credentials">
+                            {(field) => (
+                              <PSPCredentialInputs
+                                idPrefix="pv-credential"
+                                rail={rail}
+                                credentialKeys={setupKeys}
+                                outboundIPs={outboundIPs}
+                                outboundIPsSource={outboundIPsSource}
+                                datalinkAccountLevel={dlField.state.value}
+                                onDataLinkAccountLevelChange={
+                                  dlField.handleChange
+                                }
+                                values={field.state.value}
+                                onChange={field.handleChange}
+                              />
+                            )}
+                          </form.Field>
                         )}
                       </form.Field>
                     )
