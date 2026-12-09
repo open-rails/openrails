@@ -16,7 +16,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/gatewaybackoff"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 // NMI rate-limits without publishing its limits: a Payment API answer of
@@ -63,7 +63,7 @@ const (
 // ErrRateLimited marks a request NMI refused for its rate limit, or that its
 // account's backoff kept from being sent: unprocessed, never a decline, and
 // safe to send again later.
-var ErrRateLimited = fmt.Errorf("nmi: rate limit: %w", transient.ErrUnavailable)
+var ErrRateLimited = fmt.Errorf("nmi: rate limit: %w", retry.ErrUnavailable)
 
 // Backoff is a request the account's pacing kept from being sent, unsent: it
 // may be sent at Until (wall clock). It is ErrRateLimited. A job meeting it

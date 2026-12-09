@@ -6,7 +6,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/requestauth"
 )
 
 // unlock is the root operator authority that resolves any trip or hold.
@@ -56,6 +55,6 @@ func (e *Env) holdCan(r *httprequest.Request, row gen.BillingIncident) bool {
 // hostNamedPerson is the in-process host acting for a person it named
 // (Client.ActingFor), whom it authenticated itself.
 func hostNamedPerson(r *httprequest.Request, who billingauth.Identity) bool {
-	host, inProcess := requestauth.HostPrincipalFromContext(r.Request.Context())
+	host, inProcess := billingauth.HostPrincipalFromContext(r.Request.Context())
 	return inProcess && host.Invoker != nil && who.Issuer == billingauth.HostIssuer && who.Invoker == *host.Invoker
 }

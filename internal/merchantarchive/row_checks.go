@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 )
 
@@ -82,7 +82,7 @@ func checkPrice(r row) error {
 	id := r.text("public_id")
 	revision, errRevision := strconv.ParseInt(r.text("revision"), 10, 64)
 	product, errProduct := url.PathUnescape(strings.SplitN(id, ":", 2)[0])
-	if _, err := billing.ParsePriceID(id); err != nil || id == "" || errRevision != nil || errProduct != nil || catalogrev.PriceID(product, r.text("key"), revision) != id {
+	if _, err := billing.ParsePriceID(id); err != nil || id == "" || errRevision != nil || errProduct != nil || catalog.PriceID(product, r.text("key"), revision) != id {
 		return errors.New("prices.public_id disagrees with its key or revision")
 	}
 	return nil

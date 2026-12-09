@@ -7,11 +7,11 @@ import (
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/models"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/shared/cardholdername"
 )
 
 var _ rails.CardVaultAdapter = (*Rail)(nil)
@@ -149,7 +149,7 @@ func (r *Rail) EditVaultedCard(ctx context.Context, target rails.PSPTarget, cust
 		update.CardExp = fmt.Sprintf("%02d%02d", expMonth, expYear%100)
 	}
 	if details != nil {
-		update.FirstName, update.LastName = cardholdername.Parts(trimStr(details.Name), "", "")
+		update.FirstName, update.LastName = cardguard.CardholderNameParts(trimStr(details.Name), "", "")
 		update.Email, update.Phone = trimStr(details.Email), trimStr(details.Phone)
 		if a := details.Address; a != nil {
 			update.Address1, update.Address2, update.City = trimStr(a.Line1), trimStr(a.Line2), trimStr(a.City)

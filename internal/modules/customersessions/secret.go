@@ -1,7 +1,7 @@
-// Package customersession implements short-lived opaque browser customer
+// Token minting, hashing, and route scope rules for short-lived opaque browser customer
 // session tokens (csess_), their constant-shape SHA-256 hashing, and their
 // /v1/me/* route scope rules.
-package customersession
+package customersessions
 
 import (
 	"crypto/rand"

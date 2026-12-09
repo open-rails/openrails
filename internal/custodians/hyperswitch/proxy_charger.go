@@ -1,7 +1,4 @@
-// Package hsproxy charges a merchant-owned persistent HyperSwitch card
-// through the pinned NMI form proxy. The engine sees only opaque card handles;
-// the custodian supplies PAN and expiry from the same vaulted card.
-package hsproxy
+package hyperswitch
 
 import (
 	"context"
@@ -14,6 +11,9 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
 
+// Charger charges a merchant-owned persistent HyperSwitch card through the
+// pinned NMI form proxy. The engine sees only opaque card handles; the
+// custodian supplies PAN and expiry from the same vaulted card.
 type Charger struct {
 	Client      *provider.Client
 	Destination string

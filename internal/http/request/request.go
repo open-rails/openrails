@@ -28,7 +28,6 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/cardguard"
-	"github.com/open-rails/openrails/internal/customerscope"
 	"github.com/open-rails/openrails/internal/http/wireform"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/checkout"
@@ -383,11 +382,11 @@ func (r *Request) GetUser() *checkout.CustomerIdentity {
 
 // CustomerScope is a customer route's acting customer, as the route gate
 // bound it.
-func (r *Request) CustomerScope() (customerscope.Scope, bool) {
+func (r *Request) CustomerScope() (CustomerScope, bool) {
 	if r == nil || r.Request == nil {
-		return customerscope.Scope{}, false
+		return CustomerScope{}, false
 	}
-	return customerscope.From(r.Request.Context())
+	return CustomerScopeFrom(r.Request.Context())
 }
 
 // Staff is the staff identity a merchant route admitted, as the route gate

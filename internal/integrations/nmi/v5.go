@@ -16,8 +16,8 @@ import (
 	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
-	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
 // v5 JSON API transport. The classic endpoints remain where v5 lacks a route
@@ -133,7 +133,7 @@ func (e *V5Error) RequestRejected() bool {
 	if e.Code == "" || e.Code == "E_INVALID_SUBMISSION" || e.Code == "E_ROUTE_NOT_FOUND" {
 		return true
 	}
-	return errors.Is(e.cause, ErrCredentialsRejected) || errors.Is(e.cause, ErrV5NotFound) || errors.Is(e.cause, transient.ErrUnavailable)
+	return errors.Is(e.cause, ErrCredentialsRejected) || errors.Is(e.cause, ErrV5NotFound) || errors.Is(e.cause, retry.ErrUnavailable)
 }
 
 // CardRefused reports a refusal of the card: NMI answers a card it will not
@@ -277,7 +277,7 @@ func (c *NMIClient) v5Once(ctx context.Context, pace *pacer, method, path string
 			return nil, refusal
 		}
 		if resp.StatusCode >= 500 {
-			return nil, classify(fmt.Errorf("nmi v5 request failed: status %d: %w", resp.StatusCode, transient.ErrUnavailable))
+			return nil, classify(fmt.Errorf("nmi v5 request failed: status %d: %w", resp.StatusCode, retry.ErrUnavailable))
 		}
 		refusal := &V5Error{Status: resp.StatusCode}
 		_ = json.Unmarshal(raw, refusal) // a refusal without NMI's envelope keeps only its status

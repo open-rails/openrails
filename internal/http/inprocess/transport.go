@@ -10,7 +10,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/http/middleware"
-	"github.com/open-rails/openrails/internal/requestauth"
 )
 
 type merchantKey struct{}
@@ -52,14 +51,14 @@ func (t *inprocessTransport) RoundTrip(req *http.Request) (*http.Response, error
 		defer stop()
 		defer req.Body.Close()
 	}
-	principal := &requestauth.HostPrincipal{}
+	principal := &billingauth.HostPrincipal{}
 	principal.MerchantID, _ = req.Context().Value(merchantKey{}).(billing.MerchantID)
 	if invoker, ok := req.Context().Value(invokerKey{}).(billingauth.Invoker); ok {
 		principal.Invoker = &invoker
 	}
 	// Only the caller's cancellation and deadline reach the engine; every other
 	// host context value is dropped (engineContext).
-	ctx := requestauth.WithHostPrincipal(engineContext(req.Context()), principal)
+	ctx := billingauth.WithHostPrincipal(engineContext(req.Context()), principal)
 	if stream {
 		return streamInprocessResponse(t.handler, req.Clone(ctx))
 	}

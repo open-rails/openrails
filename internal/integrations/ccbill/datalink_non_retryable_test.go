@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 func TestStreamDataLinkDoesNotRetryNonTransientHTTPStatuses(t *testing.T) {
@@ -51,8 +51,8 @@ func TestStreamDataLinkDoesNotRetryNonTransientHTTPStatuses(t *testing.T) {
 			elapsed := time.Since(start)
 
 			require.Error(t, err)
-			require.False(t, transient.Is(err), "status %d must not be classified transient", status)
-			require.NotErrorIs(t, err, transient.ErrUnavailable)
+			require.False(t, retry.IsTransient(err), "status %d must not be classified transient", status)
+			require.NotErrorIs(t, err, retry.ErrUnavailable)
 			require.Equal(t, int32(1), hits.Load(), "non-transient status %d must not retry 5x", status)
 			require.Less(t, elapsed, time.Second, "non-transient status %d must fail immediately without sleeping", status)
 		})

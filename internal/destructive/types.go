@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/requestauth"
 )
 
 // Kind identifies the admitted command, not its provider's internal effects.
@@ -65,7 +65,7 @@ func ActorFromContext(ctx context.Context) (Actor, error) {
 	if err := actor.validate(); err != nil {
 		return Actor{}, err
 	}
-	if _, host := requestauth.HostPrincipalFromContext(ctx); actor.Issuer == billingauth.HostIssuer && !host {
+	if _, host := billingauth.HostPrincipalFromContext(ctx); actor.Issuer == billingauth.HostIssuer && !host {
 		return Actor{}, errors.New("only the in-process host acts as the host")
 	}
 	return actor, nil

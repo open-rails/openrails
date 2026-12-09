@@ -13,7 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 func TestAdaptHistoryWindow(t *testing.T) {
@@ -77,7 +77,7 @@ func TestShouldSplitHistoryWindow(t *testing.T) {
 	require.False(t, shouldSplitHistoryWindow(ctx, fmt.Errorf("auth: %w", nmiint.ErrCredentialsRejected)))
 	require.False(t, shouldSplitHistoryWindow(ctx, fmt.Errorf("env: %w", nmiint.ErrEnvironmentMismatch)))
 	require.False(t, shouldSplitHistoryWindow(ctx, &nmiint.Backoff{Until: time.Now().Add(time.Minute), Cause: "429"}))
-	require.False(t, shouldSplitHistoryWindow(ctx, fmt.Errorf("503: %w", transient.ErrUnavailable)))
+	require.False(t, shouldSplitHistoryWindow(ctx, fmt.Errorf("503: %w", retry.ErrUnavailable)))
 	require.False(t, shouldSplitHistoryWindow(ctx, errors.New("other error")))
 
 	canceledCtx, cancel := context.WithCancel(ctx)

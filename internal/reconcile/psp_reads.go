@@ -33,7 +33,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -239,7 +239,7 @@ func isPermanentPSPReadError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if transient.Is(err) || isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread) {
+	if retry.IsTransient(err) || isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread) {
 		return false
 	}
 	if _, ok := BackoffUntil(err); ok {
@@ -296,7 +296,7 @@ func shouldAbandonPSPRead(err error, attempts int32) bool {
 	if err == nil {
 		return false
 	}
-	if transient.Is(err) || isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread) {
+	if retry.IsTransient(err) || isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread) {
 		return false
 	}
 	if _, ok := BackoffUntil(err); ok {

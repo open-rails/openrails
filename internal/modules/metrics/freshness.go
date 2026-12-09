@@ -54,7 +54,7 @@ type known struct {
 	// incomplete history never introduces survivorship bias.
 	bookIncomplete map[billing.PSPID]bool
 	// testExcluded marks non-live PSPs of a merchant that has at least one
-	// live PSP, matching livemoney.Test. Excluded from holding back live-money
+	// live PSP, matching moneyutil.ExcludedTestPSP. Excluded from holding back live-money
 	// measures whose SQL leaves out test PSPs.
 	testExcluded map[billing.PSPID]bool
 }
@@ -217,7 +217,7 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) cancel_pending ON true`
 
-// excludedTestPSPs returns the non-live PSPs excluded by livemoney.Test: none
+// excludedTestPSPs returns the non-live PSPs excluded by moneyutil.ExcludedTestPSP: none
 // until the merchant has at least one live PSP (including archived ones), then
 // every non-live PSP.
 func excludedTestPSPs(rows []gen.ListPSPFreshnessRow) map[billing.PSPID]bool {
@@ -366,7 +366,7 @@ func (k *known) through(covers func(billing.PSPKnownThrough) bool) (at *time.Tim
 }
 
 // liveMoneyThrough is like through, skipping non-live PSPs excluded by
-// livemoney.Test once the merchant has a live PSP.
+// moneyutil.ExcludedTestPSP once the merchant has a live PSP.
 func (k *known) liveMoneyThrough(covers func(billing.PSPKnownThrough) bool) (at *time.Time, held bool) {
 	return k.throughFor(covers, throughLiveMoney)
 }

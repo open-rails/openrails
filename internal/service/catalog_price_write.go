@@ -8,8 +8,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -97,7 +97,7 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			return fmt.Errorf("revive price %s: %w", priceID, err)
 		}
 		if revived > 0 {
-			if err := catalogrev.Authored(ctx, gen.New(tx), tid.UUID()); err != nil {
+			if err := catalog.Authored(ctx, gen.New(tx), tid.UUID()); err != nil {
 				return err
 			}
 		}

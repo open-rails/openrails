@@ -9,9 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -88,5 +88,5 @@ func (s *Service) deleteProduct(ctx context.Context, productID uuid.UUID) error 
 	if _, err := q.DeleteProduct(ctx, gen.DeleteProductParams{MerchantID: mid.UUID(), ID: productID}); err != nil {
 		return err
 	}
-	return catalogrev.Authored(ctx, q, mid.UUID())
+	return catalog.Authored(ctx, q, mid.UUID())
 }

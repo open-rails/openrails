@@ -19,7 +19,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 type DataLinkClient struct {
@@ -245,7 +245,7 @@ func (c *DataLinkClient) streamDataLink(ctx context.Context, extra url.Values, p
 			c.log().Log(ctx, retryLevel, "Request failed", "try", tries, logx.Err(err))
 
 			if tries == maxRetries {
-				return fmt.Errorf("failed after %d retries: %w: %w", maxRetries, transient.ErrUnavailable, err)
+				return fmt.Errorf("failed after %d retries: %w: %w", maxRetries, retry.ErrUnavailable, err)
 			}
 			if err := sleepWithContext(ctx, dataLinkRetryDelay(tries, nil, c.now())); err != nil {
 				return err
@@ -263,7 +263,7 @@ func (c *DataLinkClient) streamDataLink(ctx context.Context, extra url.Values, p
 			return c.recordAndWrapAuthFailure(ctx, authErr, false)
 		}
 
-		if resp.StatusCode != http.StatusRequestTimeout && !transient.Status(resp.StatusCode) {
+		if resp.StatusCode != http.StatusRequestTimeout && !retry.IsTransientStatus(resp.StatusCode) {
 			resp.Body.Close()
 			c.log().WarnContext(ctx, "Non-retryable response from CCBill", "status_code", resp.StatusCode, "try", tries)
 			return fmt.Errorf("ccbill datalink: non-retryable status %d", resp.StatusCode)
@@ -273,7 +273,7 @@ func (c *DataLinkClient) streamDataLink(ctx context.Context, extra url.Values, p
 
 		if tries == maxRetries {
 			resp.Body.Close()
-			return fmt.Errorf("failed after %d retries, last status: %d: %w", maxRetries, resp.StatusCode, transient.ErrUnavailable)
+			return fmt.Errorf("failed after %d retries, last status: %d: %w", maxRetries, resp.StatusCode, retry.ErrUnavailable)
 		}
 		delay := dataLinkRetryDelay(tries, resp, c.now())
 		resp.Body.Close()

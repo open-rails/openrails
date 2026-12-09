@@ -15,11 +15,12 @@ import (
 	"github.com/open-rails/openrails/internal/booktag"
 
 	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 // Fetcher pulls Stripe state with raw GETs, always through the stripeapi
@@ -388,7 +389,7 @@ func isStripeBillFatalError(ctx context.Context, err error) bool {
 	var transportErr *billTransportError
 	return errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, transient.ErrUnavailable) ||
+		errors.Is(err, retry.ErrUnavailable) ||
 		errors.Is(err, rails.ErrKeyRefused) ||
 		errors.Is(err, stripeapi.ErrKeyRefused) ||
 		errors.As(err, &transportErr)
@@ -750,11 +751,11 @@ func (e *APIError) Error() string {
 }
 
 // Is makes a busy, timed-out, or failing Stripe (408, 429, 5xx)
-// transient.ErrUnavailable and an auth/permission refusal (401, 403)
+// retry.ErrUnavailable and an auth/permission refusal (401, 403)
 // stripeapi.ErrKeyRefused.
 func (e *APIError) Is(target error) bool {
-	if target == transient.ErrUnavailable {
-		return e.Status == http.StatusRequestTimeout || transient.Status(e.Status)
+	if target == retry.ErrUnavailable {
+		return e.Status == http.StatusRequestTimeout || retry.IsTransientStatus(e.Status)
 	}
 	if target == stripeapi.ErrKeyRefused {
 		return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden

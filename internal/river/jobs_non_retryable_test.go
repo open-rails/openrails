@@ -33,8 +33,8 @@ import (
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/shared/exthttp"
-	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
 func requireJobCanceled(t *testing.T, err error, msgAndArgs ...any) {
@@ -293,7 +293,7 @@ func TestCustomerNoticeOutcomeDoesNotSnoozeForeverOnUnclassifiedErrors(t *testin
 			messages.ErrDirectory,
 			messages.ErrNoContact,
 			merchantdocs.ErrUnavailable,
-			transient.ErrUnavailable,
+			retry.ErrUnavailable,
 		} {
 			got := customerNoticeOutcome(t.Context(), log, job, err)
 			requireJobSnoozed(t, got, time.Minute)

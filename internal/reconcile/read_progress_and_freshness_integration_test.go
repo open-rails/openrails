@@ -27,7 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 func testReconcilePostgres(t *testing.T, prefix string) (*db.DB, string) {
@@ -484,7 +484,7 @@ func TestPSPReadsAbandonsPermanentAndExhaustedRowsWithDedupedIncident(t *testing
 			case subExhausted:
 				out[s.ID] = &PSPRead{Err: errors.New("unclassified deterministic read failure")}
 			case subTransient:
-				out[s.ID] = &PSPRead{Err: fmt.Errorf("503: %w", transient.ErrUnavailable)}
+				out[s.ID] = &PSPRead{Err: fmt.Errorf("503: %w", retry.ErrUnavailable)}
 			}
 		}
 		return out

@@ -10,10 +10,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/cardguard"
-	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
@@ -406,10 +406,10 @@ func TestRowChecksHoldWhatTheEngineReads(t *testing.T) {
 		key, revision, public string
 		ok                    bool
 	}{
-		{"monthly", "0", catalogrev.PriceID("gold", "monthly", 0), true},
-		{"monthly", "2", catalogrev.PriceID("gold", "monthly", 2), true},
-		{"monthly", "2", catalogrev.PriceID("gold", "monthly", 0), false},
-		{"yearly", "0", catalogrev.PriceID("gold", "monthly", 0), false},
+		{"monthly", "0", catalog.PriceID("gold", "monthly", 0), true},
+		{"monthly", "2", catalog.PriceID("gold", "monthly", 2), true},
+		{"monthly", "2", catalog.PriceID("gold", "monthly", 0), false},
+		{"yearly", "0", catalog.PriceID("gold", "monthly", 0), false},
 		{"monthly", "0", "gold:monthly", false},
 	} {
 		if err := inspectRow(prices, map[string]string{"key": c.key, "revision": c.revision, "public_id": c.public}); (err == nil) != c.ok {

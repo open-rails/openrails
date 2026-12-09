@@ -15,7 +15,6 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/customersession"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
@@ -63,11 +62,11 @@ func (s *Service) Create(ctx context.Context, merchantID billing.MerchantID, par
 	if params.CustomerID.IsZero() {
 		return nil, ErrInvalidCustomerID
 	}
-	scopes, err := customersession.ValidateScopes(params.Scopes)
+	scopes, err := ValidateScopes(params.Scopes)
 	if err != nil {
 		return nil, err
 	}
-	ttlSeconds, err := customersession.ValidateTTL(params.ExpiresInSeconds)
+	ttlSeconds, err := ValidateTTL(params.ExpiresInSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -79,14 +78,14 @@ func (s *Service) Create(ctx context.Context, merchantID billing.MerchantID, par
 	if err != nil {
 		return nil, fmt.Errorf("customersessions: generate id: %w", err)
 	}
-	secret, hash, err := customersession.NewSecret()
+	secret, hash, err := NewSecret()
 	if err != nil {
 		return nil, fmt.Errorf("customersessions: generate secret: %w", err)
 	}
 
 	now := s.now()
 	expiresAt := now.Add(time.Duration(ttlSeconds) * time.Second)
-	createdBy := customersession.FormatCreatedBy(history.FromContext(ctx).Actor)
+	createdBy := FormatCreatedBy(history.FromContext(ctx).Actor)
 
 	ctx = merchant.WithID(ctx, merchantID)
 	var row gen.BillingCustomerSession
@@ -122,7 +121,7 @@ func (s *Service) Create(ctx context.Context, merchantID billing.MerchantID, par
 		ID:           billing.CustomerSessionID(row.ID),
 		CustomerID:   billing.CustomerID(row.CustomerID),
 		ClientSecret: secret,
-		Scopes:       customersession.ToWireScopes(row.Scopes),
+		Scopes:       ToWireScopes(row.Scopes),
 		ExpiresAt:    row.ExpiresAt.UTC(),
 		CreatedAt:    row.CreatedAt.UTC(),
 	}, nil

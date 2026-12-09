@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -45,19 +45,19 @@ func TestStripeAPIErrorClassification(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		err := &APIError{Status: status, Code: "invalid_api_key", Message: "Invalid API Key"}
 		require.ErrorIs(t, err, stripeapi.ErrKeyRefused, "status %d must match ErrKeyRefused", status)
-		require.NotErrorIs(t, err, transient.ErrUnavailable, "status %d must not match ErrUnavailable", status)
+		require.NotErrorIs(t, err, retry.ErrUnavailable, "status %d must not match ErrUnavailable", status)
 	}
 
 	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable} {
 		err := &APIError{Status: status, Message: "busy"}
-		require.ErrorIs(t, err, transient.ErrUnavailable, "status %d must match ErrUnavailable", status)
+		require.ErrorIs(t, err, retry.ErrUnavailable, "status %d must match ErrUnavailable", status)
 		require.NotErrorIs(t, err, stripeapi.ErrKeyRefused, "status %d must not match ErrKeyRefused", status)
 	}
 
 	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity} {
 		err := &APIError{Status: status, Code: "invalid_request_error", Message: "bad request"}
 		require.NotErrorIs(t, err, stripeapi.ErrKeyRefused, "status %d must not match ErrKeyRefused", status)
-		require.NotErrorIs(t, err, transient.ErrUnavailable, "status %d must not match ErrUnavailable", status)
+		require.NotErrorIs(t, err, retry.ErrUnavailable, "status %d must not match ErrUnavailable", status)
 	}
 }
 
@@ -80,14 +80,14 @@ func TestHTTPStripeLivenessProberErrorClassification(t *testing.T) {
 		for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 			_, err := probeWith(status, `{"error":{"message":"Invalid key"}}`)
 			require.ErrorIs(t, err, stripeapi.ErrKeyRefused)
-			require.NotErrorIs(t, err, transient.ErrUnavailable)
+			require.NotErrorIs(t, err, retry.ErrUnavailable)
 		}
 	})
 
-	t.Run("429 and 5xx classify as transient.ErrUnavailable", func(t *testing.T) {
+	t.Run("429 and 5xx classify as retry.ErrUnavailable", func(t *testing.T) {
 		for _, status := range []int{http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway} {
 			_, err := probeWith(status, `{"error":{"message":"try later"}}`)
-			require.ErrorIs(t, err, transient.ErrUnavailable)
+			require.ErrorIs(t, err, retry.ErrUnavailable)
 			require.NotErrorIs(t, err, stripeapi.ErrKeyRefused)
 		}
 	})
@@ -96,7 +96,7 @@ func TestHTTPStripeLivenessProberErrorClassification(t *testing.T) {
 		for _, status := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity} {
 			_, err := probeWith(status, `{"error":{"code":"invalid_request","message":"bad param"}}`)
 			require.Error(t, err)
-			require.NotErrorIs(t, err, transient.ErrUnavailable)
+			require.NotErrorIs(t, err, retry.ErrUnavailable)
 			require.NotErrorIs(t, err, stripeapi.ErrKeyRefused)
 			var apiErr *APIError
 			require.True(t, errors.As(err, &apiErr))

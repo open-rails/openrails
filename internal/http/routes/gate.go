@@ -17,8 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/customerscope"
-	"github.com/open-rails/openrails/internal/customersession"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
@@ -28,7 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/requestauth"
+	"github.com/open-rails/openrails/internal/modules/customersessions"
 )
 
 // The route gate builds every gate from the mount's Authenticator, which only
@@ -245,7 +243,7 @@ func hasCustomerSessionToken(r *http.Request) bool {
 	}
 	for _, val := range r.Header.Values("Authorization") {
 		fields := strings.Fields(val)
-		if len(fields) >= 2 && strings.EqualFold(fields[0], "Bearer") && customersession.IsToken(fields[1]) {
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "Bearer") && customersessions.IsToken(fields[1]) {
 			return true
 		}
 	}
@@ -587,7 +585,7 @@ func (e *Env) lookupSession(ctx context.Context, hash []byte) (gen.GetCustomerSe
 }
 
 func (e *Env) authenticateCustomerSession(r *httprequest.Request, route Route, a billingauth.Authenticator, tok string) bool {
-	hash, ok := customersession.Hash(tok)
+	hash, ok := customersessions.Hash(tok)
 	if !ok {
 		refuseCode(r, route, a, billing.CodeAuthenticationRequired, "")
 		return false
@@ -633,7 +631,7 @@ func (e *Env) authenticateCustomerSession(r *httprequest.Request, route Route, a
 		return false
 	}
 
-	if !customersession.AllowsRoute(row.Scopes, route.Method, route.Path) {
+	if !customersessions.AllowsRoute(row.Scopes, route.Method, route.Path) {
 		refuseCode(r, route, a, billing.CodePermissionRequired, "")
 		return false
 	}
@@ -647,10 +645,10 @@ func (e *Env) authenticateCustomerSession(r *httprequest.Request, route Route, a
 	cid := billing.CustomerID(row.CustomerID)
 	sid := billing.CustomerSessionID(row.ID)
 	ident := billingauth.Identity{
-		Issuer:      customersession.Issuer,
+		Issuer:      customersessions.Issuer,
 		Subject:     cid.String(),
 		SubjectKind: billingauth.SubjectUser,
-		Invoker:     billingauth.Invoker{Issuer: customersession.Issuer, ID: cid.String()},
+		Invoker:     billingauth.Invoker{Issuer: customersessions.Issuer, ID: cid.String()},
 		Credential:  billingauth.Credential{Kind: billingauth.CredentialCustomerSession, ID: sid.String()},
 	}
 	bindVerified(r, customerSessionVerified{
@@ -819,7 +817,7 @@ func asserted(v billingauth.Verified) bool {
 func bindCustomer(r *httprequest.Request, c billingauth.Identity, id billing.CustomerID, target billingauth.Target) {
 	pin(r, target)
 	ctx := history.WithRequestID(billingauth.BindIdentity(r.Request.Context(), c), httprequest.EnsureRequestID(r.Request))
-	r.Request = r.Request.WithContext(customerscope.Bind(ctx, target.MerchantID, id, billingauth.InvokerKey(c), billingauth.Interactive(c), r.ClientIP()))
+	r.Request = r.Request.WithContext(httprequest.BindCustomerScope(ctx, target.MerchantID, id, billingauth.InvokerKey(c), billingauth.Interactive(c), r.ClientIP()))
 }
 
 // staffGates gates a merchant-tier route: a person or an application holding
@@ -863,7 +861,7 @@ func (e *Env) rootCheck(route Route, a billingauth.Authenticator, perm billing.P
 			if !ok {
 				return
 			}
-			_, hasHostPrincipal := requestauth.HostPrincipalFromContext(r.Request.Context())
+			_, hasHostPrincipal := billingauth.HostPrincipalFromContext(r.Request.Context())
 			isInProcessHost := hasHostPrincipal && c.Issuer == billingauth.HostIssuer && c.Subject == hostSubject
 			if !isInProcessHost {
 				root, err := rootScope(r.Request.Context(), a)
@@ -1075,7 +1073,7 @@ func recheck(route Route, h router.Handler) router.Handler {
 	switch route.Auth {
 	case AuthCustomer:
 		return func(r *httprequest.Request) {
-			scope, ok := customerscope.From(r.Request.Context())
+			scope, ok := httprequest.CustomerScopeFrom(r.Request.Context())
 			_, admitted := billingauth.IdentityFromContext(r.Request.Context())
 			mid, pinned := merchant.FromContext(r.Request.Context())
 			if !ok || !admitted || !pinned || mid != scope.Merchant() {

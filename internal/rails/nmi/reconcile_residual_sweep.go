@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 const (
@@ -62,7 +62,7 @@ func isWaveAbortTransient(ctx context.Context, err error) bool {
 	if err == nil || ctx.Err() != nil || isCollateralWaveCancel(ctx, err) {
 		return false
 	}
-	return transient.Is(err) || errors.Is(err, context.DeadlineExceeded)
+	return retry.IsTransient(err) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func stepResidualSweepBatch(ctx context.Context, d *db.DB, client *nmiint.NMIClient, req reconcile.ResidualSweepRequest, batchSize, concurrency int) (reconcile.ResidualSweepResult, error) {

@@ -28,8 +28,8 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
-	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
 // nmiPSPReader reads NMI schedules for the queue. NMI batches two reads used
@@ -866,7 +866,7 @@ func isXMLSyntaxError(err error) bool {
 func shouldAbortScheduleRead(ctx context.Context, err error) bool {
 	return shouldAbortRead(ctx, err) ||
 		errors.Is(err, nmiint.ErrCredentialsRejected) ||
-		transient.Is(err)
+		retry.IsTransient(err)
 }
 
 // readRecords resolves each schedule's NMI record. In bootstrap mode it pages

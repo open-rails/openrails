@@ -9,7 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 // probePSPReader reads a rail that looks up subscriptions one at a time.
@@ -66,7 +66,7 @@ func isProviderReadOutage(err error) bool {
 	if status, ok := httpStatusOf(err); ok && isRetryableHTTPStatus(status) {
 		return true
 	}
-	return transient.Is(err) || isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread)
+	return retry.IsTransient(err) || isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread)
 }
 
 // Verify is Read: a probe is already one subscription's decision read. When

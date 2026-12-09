@@ -14,7 +14,7 @@ Who a merchant's customers are: their email, name and username. OpenRails bills 
 - **Layered directory**: `identity.Layered`, a live directory with the merchant's kept copy behind it.
 - **Notifier's recipients**: `identity.Notifier`, where the built-in notifier reaches a customer: `Deps.Contacts` (a `helpers/message.Contacts`, AuthKit's `Client.Contacts()`), asked with `message.Scope{Tenant: merchant id, Issuer: customer's issuer}`, then the kept copy for the customers it does not hold. The standalone server's `Contacts` is `customerContacts`, its live directory (`identity.Live`) as a `message.Contacts`.
 - **Kept only when sent direct**: a customer's contact is kept only while its notices go to the built-in notifier (`notificationinbox.Channels.Publishes` false for the merchant and the customer's issuer). Imports (`landing.published`) and claims (`recordContact`) skip any other. A change of a merchant's `notifications`, once configuration history records it, queues `openrails.customer_contacts_forget` an hour later (`merchants.ContactsForgetArgs`), when every replica serves it: the job reads the configuration fresh, does nothing when no customer has a publishing destination, and deletes the kept contacts of the issuers that now publish (`Kept.Forget`, `ForgetKeptContacts`), those written before its read included; an erasure's mark, which holds none, stays. No load forgets anything: replicas disagree during a deploy, and one still emailing direct needs the copy. A host's own channel (`Deps.Notifications`) is no recorded change: contacts kept before a host starts passing one stay until a `notifications` change. Readers of the kept copy (staff reads, `Holders`, email sharers) then have only the live directory for those customers; erasure finds their import records by the email `Deps.Contacts` holds (`erasure.Eraser.Recipients`).
-- **Customer scope**: `customerscope.Scope`, the customer a `/v1/me` route acts
+- **Customer scope**: `request.CustomerScope`, the customer a `/v1/me` route acts
   as, bound by the route gate only.
 
 ## How it works
@@ -88,7 +88,7 @@ Checks:
 - OR-J07-S17: on a standalone server, a merchant's declared contact names its customer to that merchant alone, never the account's, until the account signs in there.
 - OR-J07-S15: on a standalone server, a customer a merchant made shows no account contact and is not found by its account's username or email; it does once the account signs in there itself; a sign-in at one merchant names it to no other; an id the merchant's backend asserts never shows that account's contact.
 - OR-J07-S03: a revoked directory key of AuthKit's, a merchant's API key and a customer token cannot write the directory.
-- `customerscope.Bind` is called only from `internal/http/routes`.
+- `request.BindCustomerScope` is called only from `internal/http/routes`.
 
 ### 5. Contracts match the code
 The customer and erasure routes are in the route catalog, which generates `api/openapi.json` and `docs/api/routes.md`.

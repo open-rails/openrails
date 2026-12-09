@@ -6,7 +6,6 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	btcust "github.com/open-rails/openrails/internal/custodians/basistheory"
 	hscust "github.com/open-rails/openrails/internal/custodians/hyperswitch"
-	platformcust "github.com/open-rails/openrails/internal/custodians/platform"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
@@ -73,7 +72,7 @@ func (r *Runtime) WireRails() {
 			Log:       r.Log,
 		}),
 		hscust.New(hsDeps),
-		platformcust.New(platformcust.Deps{
+		custodians.NewPlatformCustodian(custodians.PlatformDeps{
 			Updater:      btcust.NewAccountUpdater,
 			Transport:    btcust.NewDetokenizingTransport(r.Log),
 			TokenCapture: btcust.NewTokenCapture(r.Log),

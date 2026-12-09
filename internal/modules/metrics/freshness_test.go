@@ -548,7 +548,7 @@ func TestFromLiveMoneyClassification(t *testing.T) {
 	} {
 		m := measureByName[name]
 		require.NotNil(t, m, "measure %s must exist", name)
-		require.True(t, fromLiveMoney(m), "measure %s excludes livemoney.Test and must be classified as live-money", name)
+		require.True(t, fromLiveMoney(m), "measure %s excludes moneyutil.ExcludedTestPSP and must be classified as live-money", name)
 	}
 
 	for _, name := range []string{

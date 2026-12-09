@@ -18,7 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 type stubBackoffErr struct {
@@ -253,7 +253,7 @@ func TestProbePSPReaderVerifyClassifiesOutageVsPermanentPerSubError(t *testing.T
 
 	t.Run("fails_closed_on_outage_auth_untyped_or_non_permanent_404_errors", func(t *testing.T) {
 		for _, batchErr := range []error{
-			transient.ErrUnavailable,
+			retry.ErrUnavailable,
 			context.DeadlineExceeded,
 			stubCredentialsRefusedErr{},
 			ErrProviderUnread,
@@ -352,8 +352,8 @@ func TestIsPermanentPSPReadErrorAndShouldAbandon(t *testing.T) {
 
 	neverAbandon := []error{
 		nil,
-		transient.ErrUnavailable,
-		fmt.Errorf("503: %w", transient.ErrUnavailable),
+		retry.ErrUnavailable,
+		fmt.Errorf("503: %w", retry.ErrUnavailable),
 		context.DeadlineExceeded,
 		context.Canceled,
 		stubBackoffErr{until: now.Add(time.Minute)},

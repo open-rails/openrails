@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/custodians"
-	"github.com/open-rails/openrails/internal/custodians/hyperswitch/hsproxy"
 	"github.com/open-rails/openrails/internal/db/models"
 	hsint "github.com/open-rails/openrails/internal/integrations/hyperswitch"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
@@ -175,7 +174,7 @@ func (c *Custodian) NewProxyCharger(ctx context.Context, opts custodians.ProxyCh
 			return nil, custodians.ErrTokenOwnershipMismatch
 		}
 	}
-	charger := &hsproxy.Charger{
+	charger := &Charger{
 		Client:      client,
 		Destination: dest,
 		SecurityKey: hsint.Secret(secKey),
@@ -185,7 +184,7 @@ func (c *Custodian) NewProxyCharger(ctx context.Context, opts custodians.ProxyCh
 }
 
 type proxyCharger struct {
-	charger *hsproxy.Charger
+	charger *Charger
 	binding custodians.FrozenBinding
 }
 
