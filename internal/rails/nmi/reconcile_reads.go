@@ -458,6 +458,33 @@ func (n *nmiPSPReader) landRosterGaps(ctx context.Context, psp uuid.UUID, byID m
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	// Batch-read recurring report identity (email) for roster gaps whose v5
+	// payload omits customer_vault_id, so unique contact matches land inline.
+	var vaultless []string
+	for _, ref := range gaps {
+		if strings.TrimSpace(byID[ref].CustomerVaultID) == "" {
+			vaultless = append(vaultless, ref)
+		}
+	}
+	schedRecords := make(map[string]nmiint.ScheduleRecord, len(vaultless))
+	if len(vaultless) > 0 && n.client != nil {
+		for start := 0; start < len(vaultless); start += nmiint.MaxQueryIDs {
+			end := min(start+nmiint.MaxQueryIDs, len(vaultless))
+			got, rErr := n.client.ReadSchedules(nmiint.Bulk(ctx), vaultless[start:end])
+			if rErr != nil {
+				if n.db.Log != nil {
+					n.db.Log.WarnContext(ctx, "psp reads: recurring report email lookup for roster gaps failed; falling back to converge", "count", end-start, logx.Err(rErr))
+				}
+				if shouldAbortRead(ctx, rErr) {
+					break
+				}
+				continue
+			}
+			for id, rec := range got {
+				schedRecords[id] = rec
+			}
+		}
+	}
 	var landed []uuid.UUID
 	var landedCustomers []uuid.UUID
 	var rest []string
@@ -466,6 +493,10 @@ func (n *nmiPSPReader) landRosterGaps(ctx context.Context, psp uuid.UUID, byID m
 		var owners []uuid.UUID
 		if vault := strings.TrimSpace(rec.CustomerVaultID); vault != "" {
 			if owners, err = q.ListVaultOwners(ctx, gen.ListVaultOwnersParams{MerchantID: mid.UUID(), PspID: psp, Vault: vault}); err != nil {
+				return landed, landedCustomers, append(rest, ref), err
+			}
+		} else if email := strings.TrimSpace(schedRecords[ref].Email); email != "" {
+			if owners, err = q.ListCustomersByEmail(ctx, gen.ListCustomersByEmailParams{MerchantID: mid.UUID(), Email: email}); err != nil {
 				return landed, landedCustomers, append(rest, ref), err
 			}
 		}

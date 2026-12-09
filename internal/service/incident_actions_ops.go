@@ -325,6 +325,7 @@ type duplicatePlan struct {
 	// canceling dup.
 	reviveKept       *models.Subscription
 	keptLatestCharge *gen.GetLatestDriftStillBillingChargeRow
+	keptRemote       *reconcile.RemoteSubscription
 	// refunds are the charges re-read settled at their PSPs, or a CCBill
 	// subscription's one charge, which DataLink refunds; atCCBill are the
 	// other CCBill charges, each reported refused with why.
@@ -435,38 +436,39 @@ func (s *Service) checkDuplicate(ctx context.Context, row gen.BillingIncident, i
 }
 
 // checkRevivableKept verifies that a non-live kept subscription is a
-// non-terminal canceled schedule with a confirmed recent provider rail charge
-// after ended_at whose provider schedule is still live, so executeCancelDuplicate
-// can safely revive it to keep the customer's older/lower-priced plan.
+// non-terminal canceled schedule whose provider schedule is still live, so
+// executeCancelDuplicate can safely revive it to keep the customer's
+// older/lower-priced plan — using its latest post-cancel charge when present,
+// or the live probed provider schedule when payment history has not yet landed.
 func (s *Service) checkRevivableKept(ctx context.Context, mid billing.MerchantID, kept *models.Subscription, plan *duplicatePlan) error {
 	if !reconcile.IsNonTerminalCanceled(kept) {
 		return factsMovedf("%s, the subscription kept, has ended: dismiss this record instead", plan.keptID)
 	}
-	end := reconcile.CanceledEndBoundary(kept)
-	if end == nil {
-		return factsMovedf("%s, the subscription kept, has ended: dismiss this record instead", plan.keptID)
+	if strings.TrimSpace(kept.RailSubscriptionID) == "" {
+		return factsMovedf("%s, the subscription kept, has no provider schedule: dismiss this record instead", plan.keptID)
 	}
-	latest, err := s.rt.DB.Gen(ctx).GetLatestDriftStillBillingCharge(ctx, gen.GetLatestDriftStillBillingChargeParams{
-		MerchantID:     mid.UUID(),
-		SubscriptionID: kept.ID,
-		AfterAt:        end.UTC(),
-		Since:          s.now().UTC().Add(-reconcile.StillBillingActiveWindow),
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return factsMovedf("%s, the subscription kept, has ended: dismiss this record instead", plan.keptID)
-	}
-	if err != nil {
-		return fmt.Errorf("read latest charge of kept %s: %w", plan.keptID, err)
-	}
-	live, err := s.scheduleBills(ctx, mid, kept)
+	remote, _, err := s.probeScheduleForAction(ctx, mid, kept.PspID, kept.ID, kept.RailSubscriptionID)
 	if err != nil {
 		return err
 	}
-	if !live {
+	if !remoteScheduleLive(remote) {
 		return factsMovedf("the provider no longer bills kept schedule %s: dismiss this record instead", kept.RailSubscriptionID)
 	}
+	if end := reconcile.CanceledEndBoundary(kept); end != nil {
+		latest, lerr := s.rt.DB.Gen(ctx).GetLatestDriftStillBillingCharge(ctx, gen.GetLatestDriftStillBillingChargeParams{
+			MerchantID:     mid.UUID(),
+			SubscriptionID: kept.ID,
+			AfterAt:        end.UTC(),
+			Since:          s.now().UTC().Add(-reconcile.StillBillingActiveWindow),
+		})
+		if lerr == nil {
+			plan.keptLatestCharge = &latest
+		} else if !errors.Is(lerr, pgx.ErrNoRows) {
+			return fmt.Errorf("read latest charge of kept %s: %w", plan.keptID, lerr)
+		}
+	}
 	plan.reviveKept = kept
-	plan.keptLatestCharge = &latest
+	plan.keptRemote = remote
 	return nil
 }
 
@@ -664,13 +666,22 @@ func (s *Service) executeCancelDuplicate(ctx context.Context, incident gen.Billi
 			result["provider_cancel"] = "queued"
 		}
 	}
-	if plan.reviveKept != nil && plan.keptLatestCharge != nil {
+	if plan.reviveKept != nil && (plan.keptLatestCharge != nil || plan.keptRemote != nil) {
 		lc := subscriptions.NewSubscriptionLifecycleService(s.rt.DB, nil, nil, nil, nil, s.rt.Clock)
 		lc.SetConfig(s.rt.Config)
-		revived, err := reconcile.ReviveStillBillingSubscription(
-			ctx, s.rt.DB, lc, plan.reviveKept.ID,
-			plan.keptLatestCharge.OccurredAt, plan.keptLatestCharge.InvoiceID, nil, s.now(), true,
-		)
+		var revived bool
+		var err error
+		if plan.keptLatestCharge != nil {
+			revived, err = reconcile.ReviveStillBillingSubscription(
+				ctx, s.rt.DB, lc, plan.reviveKept.ID,
+				plan.keptLatestCharge.OccurredAt, plan.keptLatestCharge.InvoiceID, nil, s.now(), true,
+			)
+		} else {
+			revived, err = reconcile.ReviveDriftSubscription(
+				ctx, s.rt.DB, lc, plan.reviveKept.ID,
+				time.Time{}, nil, plan.keptRemote, s.now(),
+			)
+		}
 		if err != nil {
 			return fmt.Errorf("revive kept subscription %s: %w", keptID, err)
 		}

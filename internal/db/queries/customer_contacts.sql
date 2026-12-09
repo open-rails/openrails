@@ -5,6 +5,17 @@
 SELECT * FROM billing.customer_contacts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]);
 
+-- name: ListCustomersByEmail :many
+-- Customers whose recorded contact email matches email (case-insensitive),
+-- capped at 2 so callers distinguish unique (1) from absent (0) or ambiguous (2+).
+SELECT customer_id
+FROM billing.customer_contacts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND email IS NOT NULL
+  AND lower(email) = lower(sqlc.arg(email)::text)
+ORDER BY customer_id
+LIMIT 2;
+
 -- name: SearchCustomerContacts :many
 -- pattern is the query escaped for LIKE and wrapped in %.
 SELECT * FROM billing.customer_contacts c

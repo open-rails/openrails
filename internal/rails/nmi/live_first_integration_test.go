@@ -4,6 +4,7 @@ package nmi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -23,6 +25,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
+	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
@@ -201,6 +205,133 @@ func TestStreamBootstrapInlineGapLandingAndMismatchProbing(t *testing.T) {
 		require.Equal(t, 1, readsAfter["v5:subscriptions"], "warm cache must not re-page /v5/subscriptions")
 		require.Equal(t, 2, readsAfter["v5:subscriptions/{id}"], "only the 2 mismatches must be probed")
 		require.Zero(t, readsAfter["v5:customers"], "mismatch probe after StreamBootstrap must never trigger bulk /v5/customers dump")
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestVaultlessNMIScheduleEmailFallback(t *testing.T) {
+	database, schema := testNMIPostgres(t, "nmi_email_fallback")
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	start := now.Add(26 * 24 * time.Hour).Truncate(24 * time.Hour)
+
+	gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+	gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "23.00", Days: 30})
+
+	mid := billing.MerchantID(uuid.New())
+	pspID := uuid.New()
+	prodID := uuid.New()
+	priceID := uuid.New()
+	custUnique := uuid.New()
+	custDupA := uuid.New()
+	custDupB := uuid.New()
+
+	_, err := database.DataPool().Exec(t.Context(), `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "nmi-e-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+
+	// Three vault-less live schedules: unique email match, unmatched email, ambiguous email.
+	schedUnique := gateway.AddSchedule(nmimock.Schedule{Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: start, Email: "Matched@Example.com", Order: "ord-unique-1"})
+	schedUnmatched := gateway.AddSchedule(nmimock.Schedule{Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: start, Email: "nobody@example.com", Order: "ord-none-1"})
+	schedAmbiguous := gateway.AddSchedule(nmimock.Schedule{Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: start, Email: "shared@example.com", Order: "ord-dup-1"})
+
+	mctx := merchant.WithID(t.Context(), mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		_, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{
+			ID: pspID, MerchantID: mid.UUID(), Key: "nmi-main", Rail: "nmi", Environment: "test", AccountID: "gw-email",
+		})
+		require.NoError(t, err)
+		require.NoError(t, q.EnsurePSPVault(ctx, gen.EnsurePSPVaultParams{MerchantID: mid.UUID(), PspID: pspID}))
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 0, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.prices (merchant_id, id, key, revision, edits, public_id, product_id, kind, archived, provider_owned, provider_psp_id, provider_snapshot, amount, currency, billing_interval_hours, provider_access_default, created_at, updated_at)
+			 VALUES ($1, $2, 'monthly', 1, 0, 'pro_monthly_v1', $3, 'fixed', false, true, $5::uuid, jsonb_build_object('psp_id', ($5::uuid)::text), 23000000, 'USD', 720, true, $4, $4)`,
+			mid.UUID(), priceID, prodID, now, pspID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.price_psp_bindings (merchant_id, price_id, psp_id, rail, plan_id, configuration)
+			 VALUES ($1, $2, $3, 'nmi', 'monthly', '{}'::jsonb)`,
+			mid.UUID(), priceID, pspID)
+		require.NoError(t, err)
+		for _, c := range []struct {
+			id    uuid.UUID
+			email string
+		}{
+			{custUnique, "matched@example.com"},
+			{custDupA, "shared@example.com"},
+			{custDupB, "SHARED@example.com"},
+		} {
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), c.id)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customer_contacts (merchant_id, customer_id, email, reported_at) VALUES ($1, $2, $3, $4)`, mid.UUID(), c.id, c.email, now)
+			require.NoError(t, err)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+
+	client := newMockNMIClient(t, gateway)
+	rosters := &vaultRosters{}
+	reader := NewPSPReader(client, database, rosters, mid.UUID(), pspID, true, func() time.Time { return now }).(*nmiPSPReader)
+
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		// 1. Roster gap landing batches ReadSchedules and lands the unique email match inline.
+		res, err := reader.StreamBootstrap(ctx, reconcile.StreamingBootstrapOptions{LandGaps: true, DeferTransactions: true}, func([]string, reconcile.PSPReader) error {
+			return nil
+		})
+		require.NoError(t, err)
+		require.Len(t, res.LandedGaps, 1, "unique email match on vault-less schedule must land inline")
+		require.Equal(t, []uuid.UUID{custUnique}, res.LandedGapCustomers)
+		require.ElementsMatch(t, []string{schedUnmatched, schedAmbiguous}, res.ConvergeGaps)
+
+		var landedCust uuid.UUID
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT customer_id FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = $2`,
+			mid.UUID(), schedUnique).Scan(&landedCust))
+		require.Equal(t, custUnique, landedCust)
+
+		// 2. Converge on unmatched & ambiguous vault-less schedules records non-PII email_present/email_matches + order_id.
+		svc := &NMIConvergeService{
+			DB:               database,
+			Clock:            clockwork.NewFakeClockAt(now),
+			Rail:             string(models.RailNMI),
+			NMIClient:        client,
+			PriceService:     catalog.NewPriceService(database),
+			SubscriptionRepo: subscriptions.NewSubscriptionRepo(database),
+			Log:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		pctx := db.WithPSPID(ctx, pspID)
+		gotCust, err := svc.Converge(pctx, schedUnmatched)
+		require.NoError(t, err)
+		require.Equal(t, uuid.Nil, gotCust)
+
+		gotCust, err = svc.Converge(pctx, schedAmbiguous)
+		require.NoError(t, err)
+		require.Equal(t, uuid.Nil, gotCust)
+
+		for _, tc := range []struct {
+			ref     string
+			orderID string
+			matches float64
+			email   string
+		}{
+			{schedUnmatched, "ord-none-1", 0, "nobody@example.com"},
+			{schedAmbiguous, "ord-dup-1", 2, "shared@example.com"},
+		} {
+			var raw []byte
+			require.NoError(t, database.DataPool().QueryRow(ctx,
+				`SELECT it.body FROM `+schema+`.incident_items it
+				 JOIN `+schema+`.incidents i ON i.id = it.incident_id
+				 WHERE i.merchant_id = $1 AND i.type = 'orphan.unattributed' AND it.key = $2`,
+				mid.UUID(), "subscription:"+tc.ref).Scan(&raw))
+			require.NotContains(t, string(raw), tc.email, "incident body must never contain raw email PII")
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(raw, &body))
+			require.Equal(t, true, body["email_present"])
+			require.Equal(t, tc.matches, body["email_matches"])
+			require.Equal(t, tc.orderID, body["order_id"])
+		}
 		return nil
 	})
 	require.NoError(t, err)

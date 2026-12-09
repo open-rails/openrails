@@ -98,9 +98,6 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 	blast := reconcile.BuildBlastRadius(inputs, ccbillOne, false)
 	dupID, keptID := billing.SubscriptionID(dup.ID), billing.SubscriptionID(kept.ID)
 	recommendedAction := recommend.ActionCancelAndRefund
-	if blast.RefundableCount == 0 {
-		recommendedAction = recommend.ActionCancelProviderSchedule
-	}
 	ev := map[string]any{
 		"drift_class": string(reconcile.DriftClassDuplicateBilling),
 		"customer_id": dup.CustomerID.String(), "product_key": dup.ProductKey, "match": match,

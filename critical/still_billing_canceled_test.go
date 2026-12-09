@@ -912,7 +912,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		}, reviveItems.Items[0].Actions)
 		reviveLocal := reviveItems.Items[0].Body["local"].(map[string]any)
 		require.Equal(t, "still_billing_canceled_solo", reviveLocal["drift_class"])
-		require.Equal(t, "cancel_and_refund", reviveLocal["recommended_action"])
+		require.Equal(t, "adopt_or_revive", reviveLocal["recommended_action"])
 		psEv := reviveLocal["provider_schedule"].(map[string]any)
 		require.Equal(t, "active", psEv["status"])
 		require.Equal(t, schedRevive, psEv["rail_subscription_id"])

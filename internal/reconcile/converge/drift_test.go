@@ -7,6 +7,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
 
 func TestDriftWinnerSelection(t *testing.T) {
@@ -72,4 +75,22 @@ func TestDriftComponents(t *testing.T) {
 	}
 	slices.Sort(sizes)
 	require.Equal(t, []int{1, 2}, sizes)
+}
+
+func TestSoloStillBillingRecommendedAction(t *testing.T) {
+	require.Equal(t, recommend.ActionAdoptOrRevive,
+		soloStillBillingRecommendedAction(string(models.CancelTypeUnknown), true, 2),
+		"unknown-cancel working schedule with recent settled charge recommends revive")
+	require.Equal(t, recommend.ActionAdoptOrRevive,
+		soloStillBillingRecommendedAction("", true, 0),
+		"empty cancel_type with recent settled charge recommends revive")
+	require.Equal(t, recommend.ActionCancelProviderSchedule,
+		soloStillBillingRecommendedAction(string(models.CancelTypeUnknown), false, 0),
+		"unknown-cancel schedule with no settled charge in 180d recommends deleting dead schedule")
+	require.Equal(t, recommend.ActionCancelAndRefund,
+		soloStillBillingRecommendedAction(string(models.CancelTypeUser), true, 1),
+		"explicit user cancel with post-cancel charge recommends cancel_and_refund")
+	require.Equal(t, recommend.ActionCancelProviderSchedule,
+		soloStillBillingRecommendedAction(string(models.CancelTypeUser), false, 0),
+		"explicit user cancel with zero post-cancel charges recommends delete schedule (no refund)")
 }

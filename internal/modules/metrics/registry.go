@@ -1119,8 +1119,16 @@ const rebillNumberJoin = `LEFT JOIN LATERAL (
 ) rnum ON true`
 
 // incidentGroup sorts open incidents into what they mean for the merchant.
-var incidentGroup = `CASE WHEN f.type IN (` + quoted([]string{incidents.AccessMissing}) + `) THEN 'orphaned'
-	WHEN f.type IN (` + quoted([]string{incidents.AccessUnjustified}) + `) THEN 'freeloader'
+var incidentGroup = `CASE WHEN f.type IN (` + quoted([]string{
+	incidents.AccessMissing,
+	incidents.DriftStillBillingCanceled,
+	incidents.DriftUnlinkedSchedule,
+}) + `) THEN 'orphaned'
+	WHEN f.type IN (` + quoted([]string{
+	incidents.AccessUnjustified,
+	incidents.AccessRefunded,
+	incidents.DriftProviderEnded,
+}) + `) THEN 'freeloader'
 	WHEN f.type IN (` + quoted([]string{incidents.DriftDuplicateBilling}) + `) THEN 'duplicate_coverage'
 	ELSE 'other' END`
 

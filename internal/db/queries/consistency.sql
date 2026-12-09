@@ -196,8 +196,14 @@ WITH scope AS (
     FROM billing.subscriptions s
     LEFT JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
     LEFT JOIN billing.customer_contacts cc ON cc.merchant_id = s.merchant_id AND cc.customer_id = s.customer_id
+    LEFT JOIN billing.provider_schedules ps
+      ON ps.merchant_id = s.merchant_id
+     AND ps.psp_id = s.psp_id
+     AND s.rail_subscription_id IS NOT NULL
+     AND ps.rail_subscription_key = billing.rail_subscription_key(s.rail, s.rail_subscription_id)
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
       AND s.status IN ('active', 'past_due') AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL OR s.current_period_ends_at IS NOT NULL) AND s.canceled_at IS NULL
+      AND (s.collection_policy = 'engine' OR (s.rail_subscription_id IS NOT NULL AND COALESCE(ps.status, '') NOT IN ('paused', 'canceled', 'absent')))
       AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id IN (SELECT customer_id FROM scope))
       AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
                       AND r.reasons && '{import,resolve_schedule,roster,unverified}')

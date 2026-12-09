@@ -207,6 +207,43 @@ func (q *Queries) ListCustomerContacts(ctx context.Context, arg ListCustomerCont
 	return items, nil
 }
 
+const listCustomersByEmail = `-- name: ListCustomersByEmail :many
+SELECT customer_id
+FROM billing.customer_contacts
+WHERE merchant_id = $1::uuid
+  AND email IS NOT NULL
+  AND lower(email) = lower($2::text)
+ORDER BY customer_id
+LIMIT 2
+`
+
+type ListCustomersByEmailParams struct {
+	MerchantID uuid.UUID
+	Email      string
+}
+
+// Customers whose recorded contact email matches email (case-insensitive),
+// capped at 2 so callers distinguish unique (1) from absent (0) or ambiguous (2+).
+func (q *Queries) ListCustomersByEmail(ctx context.Context, arg ListCustomersByEmailParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listCustomersByEmail, arg.MerchantID, arg.Email)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var customer_id uuid.UUID
+		if err := rows.Scan(&customer_id); err != nil {
+			return nil, err
+		}
+		items = append(items, customer_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEmailSharers = `-- name: ListEmailSharers :many
 SELECT DISTINCT o.customer_id
 FROM billing.customer_contacts me

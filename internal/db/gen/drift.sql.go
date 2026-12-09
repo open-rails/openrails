@@ -625,6 +625,15 @@ WHERE s.merchant_id = $2::uuid
   AND s.customer_id = ANY($3::uuid[])
   AND s.deleted_at IS NULL
   AND s.status IN ('active', 'past_due')
+  AND (
+    s.collection_policy = 'engine'
+    OR ps.status IN ('active', 'past_due')
+    OR (
+      s.rail_subscription_id IS NOT NULL
+      AND lc.latest_charged_at IS NOT NULL
+      AND COALESCE(ps.status, '') NOT IN ('paused', 'canceled', 'absent')
+    )
+  )
 ORDER BY s.customer_id, COALESCE(s.started_at, s.created_at), s.id
 `
 

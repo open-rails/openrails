@@ -542,10 +542,9 @@ func (p *conPass) handleSoloStillBillingDrift(
 		recommend.ActionAdoptOrRevive:          recommend.AdoptOrReviveParams(subID, pspID, solo.RailSubscriptionID),
 		recommend.ActionCancelProviderSchedule: recommend.CancelProviderScheduleParams(pspID, solo.RailSubscriptionID, subID),
 	}
-	recommendedAction := recommend.ActionCancelProviderSchedule
+	recommendedAction := soloStillBillingRecommendedAction(solo.CancelType, solo.HasRecentCharge, len(targetedPayments))
 	if len(targetedPayments) > 0 {
 		offersMap[recommend.ActionCancelAndRefund] = recommend.CancelAndRefundScheduleParams(pspID, solo.RailSubscriptionID, subID, targetedPayments)
-		recommendedAction = recommend.ActionCancelAndRefund
 	}
 
 	ev := map[string]any{
@@ -599,6 +598,26 @@ func (p *conPass) handleSoloStillBillingDrift(
 	}, nil
 }
 
+// soloStillBillingRecommendedAction picks the default operator action for a
+// solo drift.still_billing_canceled incident:
+//   - unknown cancel with a confirmed recent settled charge -> adopt_or_revive
+//     (mistaken legacy downgrade still paying; restore access without creating
+//     a duplicate since duplicates are separated into drift.duplicate_billing);
+//   - explicit cancel (user/merchant) with post-cancel refundable charges ->
+//     cancel_and_refund;
+//   - otherwise (dead/declining schedule with no settled charge in 180d, or
+//     explicit cancel with $0 post-cancel charges) -> cancel_provider_schedule.
+func soloStillBillingRecommendedAction(cancelType string, hasRecentCharge bool, targetedPayments int) string {
+	ct := strings.TrimSpace(cancelType)
+	if (ct == "" || ct == string(models.CancelTypeUnknown)) && hasRecentCharge {
+		return recommend.ActionAdoptOrRevive
+	}
+	if targetedPayments > 0 {
+		return recommend.ActionCancelAndRefund
+	}
+	return recommend.ActionCancelProviderSchedule
+}
+
 func driftDuplicateFinding(
 	ctx context.Context,
 	q *gen.Queries,
@@ -643,9 +662,6 @@ func driftDuplicateFinding(
 		dupLocalAmount = &amt
 	}
 	recommendedAction := recommend.ActionCancelAndRefund
-	if blast.RefundableCount == 0 {
-		recommendedAction = recommend.ActionCancelProviderSchedule
-	}
 	ev := map[string]any{
 		"drift_class":               string(reconcile.DriftClassDuplicateBilling),
 		"customer_id":               dup.CustomerID.String(),

@@ -247,6 +247,32 @@ func TestOpenIncidentsExcludesOpsAudience(t *testing.T) {
 	}
 }
 
+func TestOpenIncidentsGroupClassification(t *testing.T) {
+	now := time.Date(2026, time.November, 15, 12, 0, 0, 0, time.UTC)
+	plan, verr := ValidateAt(&Query{Measures: []string{"open_incidents"}, By: []string{"incident_group"}, Range: &QueryRange{Last: "1d"}}, now)
+	if verr != nil {
+		t.Fatal(verr)
+	}
+	stmts, err := Statements(plan, uuid.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := stmts[0].SQL
+	for _, want := range []string{
+		incidents.AccessMissing,
+		incidents.DriftStillBillingCanceled,
+		incidents.DriftUnlinkedSchedule,
+		incidents.AccessUnjustified,
+		incidents.AccessRefunded,
+		incidents.DriftProviderEnded,
+		incidents.DriftDuplicateBilling,
+	} {
+		if !strings.Contains(sql, "'"+want+"'") {
+			t.Errorf("incident_group SQL missing %q:\n%s", want, sql)
+		}
+	}
+}
+
 func TestSchemaForOpsFilteringAndReadsOps(t *testing.T) {
 	now := time.Date(2026, time.November, 15, 12, 0, 0, 0, time.UTC)
 	full := SchemaFor(true)

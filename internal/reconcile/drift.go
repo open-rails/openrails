@@ -494,6 +494,12 @@ func ConvergeProviderEnded(
 			dec.KeepsPaidTime = true
 			dec.PaidThrough = d.ProviderNextBillAt
 			dec.Reason = "provider_stopped_rebilling"
+		} else if paidThrough := nmiFirstMonthPaidThrough(sub, d, now); paidThrough != nil {
+			dec.KeepsPaidTime = true
+			dec.PaidThrough = paidThrough
+			if dec.ProviderKind == "" {
+				dec.ProviderKind = lifecycle.CancelProvider
+			}
 		}
 		applied, aerr := ApplyDecision(ctx, database, lc, sub, dec, now)
 		if aerr != nil {
@@ -506,6 +512,42 @@ func ConvergeProviderEnded(
 		}
 	}
 	return converged, remaining, nil
+}
+
+// nmiFirstMonthPaidThrough preserves a brand-new NMI subscriber's first paid
+// month when they cancel auto-renew before the recurring schedule's first
+// rebill (NMI's initial checkout sale is standalone and not tied to the
+// recurring subscription_id, so CurrentPeriodEndsAt is still nil).
+//
+// Only applies when:
+//   - rail is NMI and cancellation is not a chargeback
+//   - CurrentPeriodEndsAt is nil and StartedAt is set
+//   - StartedAt is either in the future (delayed first renewal = end of first
+//     paid month) or within one billing cadence of now (StartedAt + cadence > now).
+func nmiFirstMonthPaidThrough(sub *models.Subscription, d ProviderEndedDrift, now time.Time) *time.Time {
+	if sub == nil || d.Rail != string(models.RailNMI) || d.ProviderCancelKind == string(lifecycle.CancelChargeback) {
+		return nil
+	}
+	if sub.CurrentPeriodEndsAt != nil || sub.StartedAt == nil {
+		return nil
+	}
+	start := sub.StartedAt.UTC()
+	if start.After(now) {
+		return &start
+	}
+	var end time.Time
+	switch {
+	case sub.ProviderTerms != nil && sub.ProviderTerms.Months > 0:
+		end = start.AddDate(0, sub.ProviderTerms.Months, 0)
+	case sub.ProviderTerms != nil && sub.ProviderTerms.Hours > 0:
+		end = start.Add(time.Duration(sub.ProviderTerms.Hours) * time.Hour)
+	default:
+		end = start.Add(30 * 24 * time.Hour)
+	}
+	if end.After(now) {
+		return &end
+	}
+	return nil
 }
 
 // UnlinkedScheduleDrift describes a live mirrored provider schedule with no

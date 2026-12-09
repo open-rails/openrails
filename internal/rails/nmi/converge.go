@@ -227,16 +227,46 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if vault == "" {
-		return uuid.Nil, u.Unattributed(ctx, s.DB, "customer_missing")
-	}
-	owners, err := s.DB.Gen(ctx).ListVaultOwners(ctx, gen.ListVaultOwnersParams{MerchantID: mid.UUID(), PspID: pspID, Vault: vault})
-	if err != nil {
-		return uuid.Nil, err
-	}
-	if len(owners) != 1 {
-		u.Facts["vault_owners"] = len(owners)
-		return uuid.Nil, u.Keep(ctx, s.DB, blocks.CustomerUnlinked(pspID, vault))
+	var owner uuid.UUID
+	if vault != "" {
+		owners, err := s.DB.Gen(ctx).ListVaultOwners(ctx, gen.ListVaultOwnersParams{MerchantID: mid.UUID(), PspID: pspID, Vault: vault})
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if len(owners) != 1 {
+			u.Facts["vault_owners"] = len(owners)
+			return uuid.Nil, u.Keep(ctx, s.DB, blocks.CustomerUnlinked(pspID, vault))
+		}
+		owner = owners[0]
+	} else {
+		// NMI v5 subscriptions frequently omit customer_vault_id; fall back to
+		// the Query API recurring report (report_type=recurring) for email
+		// attribution without storing raw PII in orphan facts.
+		records, err := s.NMIClient.ReadSchedules(ctx, []string{reference})
+		if err != nil {
+			return uuid.Nil, fmt.Errorf("nmi converge: read recurring schedule %s for owner lookup: %w", reference, err)
+		}
+		rec := records[reference]
+		if rec.OrderID != "" {
+			u.Facts["order_id"] = rec.OrderID
+		}
+		email := strings.TrimSpace(rec.Email)
+		if email == "" {
+			return uuid.Nil, u.Unattributed(ctx, s.DB, "customer_missing")
+		}
+		owners, err := s.DB.Gen(ctx).ListCustomersByEmail(ctx, gen.ListCustomersByEmailParams{
+			MerchantID: mid.UUID(),
+			Email:      email,
+		})
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if len(owners) != 1 {
+			u.Facts["email_present"] = true
+			u.Facts["email_matches"] = len(owners)
+			return uuid.Nil, u.Unattributed(ctx, s.DB, "customer_missing")
+		}
+		owner = owners[0]
 	}
 	if held, err := webhooks.HeldByImport(ctx, s.DB, pspID, rail, reference); err != nil {
 		return uuid.Nil, err
@@ -250,10 +280,10 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 	// It lands on the price converge resolved its plan to: one meaning of
 	// mapped for orphans and adoption. It lands beside any subscription of the
 	// product the customer holds: NMI bills it either way.
-	if err := s.Adopter.AdoptNMISubscription(ctx, pspID, remote, owners[0], price); err != nil {
+	if err := s.Adopter.AdoptNMISubscription(ctx, pspID, remote, owner, price); err != nil {
 		return uuid.Nil, fmt.Errorf("nmi converge: adopt %s: %w", reference, err)
 	}
-	s.Log.InfoContext(ctx, "nmi converge: adopted a live subscription; converging it as held", "rail", rail, "subscription_reference", reference, "customer_id", owners[0])
+	s.Log.InfoContext(ctx, "nmi converge: adopted a live subscription; converging it as held", "rail", rail, "subscription_reference", reference, "customer_id", owner)
 	sub, err := resolveNMISubscriptionByReference(ctx, rail, s.SubscriptionRepo, reference)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("nmi converge: load adopted %s: %w", reference, err)
