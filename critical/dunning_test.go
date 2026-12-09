@@ -63,18 +63,19 @@ func subscriptionSubState(t *testing.T, a *authorityWorld, id billing.Subscripti
 }
 
 // subscriptionReadState returns a subscription's live provider verification
-// posture from billing.subscriptions.provider_read_at and billing.psp_reads:
-//   - "verified": provider_read_at IS NOT NULL and no open 'unverified' read
+// posture from billing.subscriptions and billing.psp_reads:
 //   - "unconfirmed": open 'unverified' read with last_read_at set and no error
-//   - "unverified": unread non-engine subscription or open 'unverified' read
-//     awaiting a conclusive provider answer
+//   - "unverified": open 'unverified' read awaiting a conclusive provider
+//     answer, or a live non-engine subscription whose billing period has not
+//     settled yet (including Phase-1 streaming rows awaiting Phase-2a history)
+//   - "verified": settled with no open 'unverified' read
 func subscriptionReadState(t *testing.T, w *world, id billing.SubscriptionID) string {
 	t.Helper()
 	var state string
 	err := w.pool.QueryRow(t.Context(), `
 		SELECT CASE
 			WHEN pr.subscription_id IS NOT NULL AND pr.last_read_at IS NOT NULL AND pr.last_error IS NULL THEN 'unconfirmed'
-			WHEN pr.subscription_id IS NOT NULL OR (s.collection_policy <> 'engine' AND s.provider_read_at IS NULL AND s.current_period_ends_at IS NULL) THEN 'unverified'
+			WHEN pr.subscription_id IS NOT NULL OR (s.collection_policy <> 'engine' AND s.status <> 'ended' AND s.current_period_ends_at IS NULL) THEN 'unverified'
 			ELSE 'verified'
 		END
 		FROM `+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+` s

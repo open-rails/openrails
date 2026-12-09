@@ -247,7 +247,7 @@ var registry = []Type{
 	{Name: DriftDuplicateBilling, Label: "Customer billed twice", Severity: Critical, Audience: AudienceMerchant, Resolver: ByCondition,
 		Fix:     operator + "cancel the duplicate and refund it (cancel_and_refund), cancel only the duplicate schedule without refunding (cancel_provider_schedule), refund an extra charge (refund_charge), or dismiss the item saying why.",
 		Actions: []Action{ActionCancelAndRefund, ActionCancelProviderSchedule, ActionRefundCharge}},
-	{Name: DriftStillBillingCanceled, Label: "Canceled subscription still billing at provider", Severity: Critical, Audience: AudienceMerchant, Resolver: ByCondition,
+	{Name: DriftStillBillingCanceled, Label: "Canceled subscription still billing at provider", Severity: Medium, Audience: AudienceMerchant, Resolver: ByCondition,
 		Fix:     operator + "revive the local subscription to match the provider (adopt_or_revive), stop the provider schedule without refunding (cancel_provider_schedule), stop and refund recent post-cancel charges (cancel_and_refund), or dismiss the item saying why.",
 		Actions: []Action{ActionAdoptOrRevive, ActionCancelProviderSchedule, ActionCancelAndRefund}},
 	{Name: DriftUnlinkedSchedule, Label: "Provider bills an unlinked subscription", Severity: Critical, Audience: AudienceMerchant, Resolver: ByCondition,
