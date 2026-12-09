@@ -152,6 +152,36 @@ func (q *Queries) ListDunningReplans(ctx context.Context, merchantID uuid.UUID) 
 	return items, nil
 }
 
+const listHeldRenewalCustomers = `-- name: ListHeldRenewalCustomers :many
+SELECT DISTINCT customer_id FROM billing.subscriptions
+WHERE merchant_id = $1::uuid AND status = 'active'
+  AND collection_policy = 'engine' AND deleted_at IS NULL
+ORDER BY customer_id
+`
+
+// Customers with active, undeleted engine-collected subscriptions whose access
+// reads access_while_renewal_held. On subscriptions_status_idx: as many as
+// active engine members.
+func (q *Queries) ListHeldRenewalCustomers(ctx context.Context, merchantID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listHeldRenewalCustomers, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var customer_id uuid.UUID
+		if err := rows.Scan(&customer_id); err != nil {
+			return nil, err
+		}
+		items = append(items, customer_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSubscriptionCases = `-- name: ListSubscriptionCases :many
 SELECT DISTINCT ON (i.subscription_id) i.merchant_id, i.id, i.customer_id, i.origin, i.status, i.currency, i.total, i.number, i.idempotency_key, i.request_digest, i.payment_method_id, i.psp_id, i.collection_id, i.payment_id, i.reopens_payment_id, i.last_payment_error, i.completed_at, i.created_at, i.updated_at, i.payment_status, i.pay_url_secret_hash, i.pay_url_expires_at, i.success_url, i.cancel_url, i.saved_payment_methods, i.subscription_id, i.period_starts_at, i.period_ends_at, i.due_at, i.voided_at, i.amount_paid, i.uncollectible_at, i.collection_method, i.po_number, i.memo, i.tax, i.billing_contacts, i.next_collection_attempt_at, i.dunning_declines, i.dunning_transient_declines, i.dunning_declined_at, i.dunning_advised_at, i.dunning_wait, i.dunning_ends_at, i.dunning_resumed_at, i.collection_owner, i.subscription_bill_kind, i.embedded, i.checkout_session_id, i.source_kind, i.source_key, i.subtotal, i.discount_amount, i.discount_id, i.discount_code_id, i.discount_snapshot, i.finalized_at, i.metadata, i.credited_amount, i.tax_amount, i.tax_inclusive_amount, i.tax_provider, i.tax_calculation_id, i.external_tax_transaction_id, i.external_tax_void_reversal_id, i.tax_address, i.tax_exempt, i.customer_tax_id, i.shipping_address, i.billing_address, i.shipping_option, i.shipping_amount, i.shipping_provider, i.tax_provider_key, i.tax_behavior, i.tax_valuation
 FROM billing.invoices i

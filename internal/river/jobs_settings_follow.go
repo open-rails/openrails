@@ -112,22 +112,31 @@ func (w *SettingsFollowWorker) followMerchant(ctx context.Context, args merchant
 // replanDunning moves open dunning cases onto the merchant's current policy
 // from their next step, when it differs from the policy before the change: in
 // whatever order follow-ups run, and however often, the cases end on the
-// current one. An unknown before re-derives everything.
+// current one. An unknown before re-derives everything. A held-renewal edit
+// then re-derives active engine members' access, each in its own transaction.
 func (w *SettingsFollowWorker) replanDunning(ctx context.Context, args merchants.SettingsFollowArgs, before *merchantconfig.Settings) error {
-	return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	var was *collection.Policy
+	var current collection.Policy
+	if err := w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := w.DB.NewWithPgxTx(tx)
-		current, err := subscriptions.DunningPolicy(ctx, d)
+		var err error
+		current, err = subscriptions.DunningPolicy(ctx, d)
 		if err != nil {
 			return err
 		}
-		var was *collection.Policy
 		if before != nil {
 			if p, err := collection.PolicyOf(before.Config.DunningPolicy); err == nil {
 				was = &p
 			}
 		}
 		return subscriptions.ReplanDunningPolicy(ctx, d, args.MerchantID, was, current, args.ChangedAt)
-	})
+	}); err != nil {
+		return err
+	}
+	if was == nil || was.SuspendWhenHeld != current.SuspendWhenHeld {
+		return subscriptions.ReapplyHeldRenewalAccess(ctx, w.DB, args.MerchantID, args.ChangedAt)
+	}
+	return nil
 }
 
 // settingsOf is a merchant document's settings from its recorded fields,
