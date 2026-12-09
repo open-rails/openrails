@@ -30,8 +30,7 @@ import (
 // background; a document a merchant cannot serve is refused alone. With
 // Vault holding merchant configuration, it is served once Vault answers.
 // Posture is verified in the background.
-func ReconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, application *app.App, cp *controlplane.ControlPlane, path string) error {
-	rt := application.Runtime
+func ReconcileBootMerchantManifest(ctx context.Context, rt *app.Runtime, cp *controlplane.ControlPlane, path string) error {
 	if rt == nil {
 		return fmt.Errorf("merchant startup requires a runtime")
 	}
@@ -39,7 +38,7 @@ func ReconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, app
 		return err
 	}
 	pass := &bootPass{rt: rt}
-	docs, err := reconcileBootMerchantManifest(ctx, cfg, application, cp, path, pass.refuse)
+	docs, err := reconcileBootMerchantManifest(ctx, rt, cp, path, pass.refuse)
 	if err != nil {
 		return err
 	}
@@ -50,7 +49,7 @@ func ReconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, app
 		rt.Go("merchant manifest", func(ctx context.Context) {
 			err := retry.Forever(ctx, func(ctx context.Context) error {
 				next := &bootPass{rt: rt, previous: pass.refused}
-				docs, err := reconcileBootMerchantManifest(ctx, cfg, application, cp, path, next.refuse)
+				docs, err := reconcileBootMerchantManifest(ctx, rt, cp, path, next.refuse)
 				if err != nil {
 					return err
 				}
@@ -63,11 +62,11 @@ func ReconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, app
 				return nil
 			}, func(attempt int, err error) {
 				if attempt == 0 {
-					application.Log.WarnContext(ctx, "merchant startup: retrying in the background", logx.Err(err))
+					rt.Log.WarnContext(ctx, "merchant startup: retrying in the background", logx.Err(err))
 				}
 			})
 			if err == nil {
-				application.Log.InfoContext(ctx, "merchant startup: every merchant the manifest declares is provisioned")
+				rt.Log.InfoContext(ctx, "merchant startup: every merchant the manifest declares is provisioned")
 			}
 		})
 	}
@@ -142,7 +141,7 @@ func (p *bootPass) settle() {
 // reconcileBootMerchantManifest applies the boot manifest, returning the
 // documents it declares by slug. refuse, when set, takes what a serving process serves
 // without (bootstrap.ReconcileOptions.Refuse).
-func reconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, application *app.App, cp *controlplane.ControlPlane, path string, refuse func(string, error)) (map[string]billing.MerchantDocument, error) {
+func reconcileBootMerchantManifest(ctx context.Context, rt *app.Runtime, cp *controlplane.ControlPlane, path string, refuse func(string, error)) (map[string]billing.MerchantDocument, error) {
 	explicit := strings.TrimSpace(path) != ""
 	if !explicit {
 		path = bootstrap.DefaultMerchantConfigManifestPath
@@ -161,7 +160,6 @@ func reconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, app
 	if err != nil {
 		return nil, fmt.Errorf("merchant manifest %s: %w", path, err)
 	}
-	rt := application.Runtime
 	if rt == nil {
 		return nil, fmt.Errorf("merchant startup requires a runtime")
 	}
@@ -169,10 +167,10 @@ func reconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, app
 		return nil, fmt.Errorf("merchant startup requires the merchant configuration")
 	}
 	opts := bootstrap.ReconcileOptions{Insert: true, Merchants: rt.Merchants, Refuse: refuse}
-	if err := bootstrap.ReconcileMerchantManifestData(ctx, application.Log, cfg, cp, manifest, opts); err != nil {
+	if err := bootstrap.ReconcileMerchantManifestData(ctx, rt.Log, rt.Config, cp, manifest, opts); err != nil {
 		return nil, fmt.Errorf("merchant manifest %s: %w", path, err)
 	}
-	application.Log.InfoContext(ctx, "merchant startup: manifest applied", "file", path)
+	rt.Log.InfoContext(ctx, "merchant startup: manifest applied", "file", path)
 	docs := make(map[string]billing.MerchantDocument, len(manifest.Merchants))
 	for slug, merchant := range manifest.Merchants {
 		docs[slug] = merchant.MerchantDocument

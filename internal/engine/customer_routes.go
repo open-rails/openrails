@@ -33,7 +33,7 @@ func (e *Engine) CustomerRoutes(sel config.CustomerRoutes) ([]router.Route, erro
 	if err := config.ValidateMountPath("CustomerRoutes.Prefix", strings.Join(parts, "/")); err != nil {
 		return nil, err
 	}
-	table, err := embedhttp.BuildMappedCustomerRoutes(e.Log, e.App, sel)
+	table, err := embedhttp.BuildMappedCustomerRoutes(e.Log, e.App.Runtime, sel)
 	if err != nil {
 		return nil, err
 	}

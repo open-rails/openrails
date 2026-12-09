@@ -16,34 +16,37 @@ import (
 
 // BuildCustomerRoutes mounts the customer surface, /v1/me, whose customers
 // auth says who they are, each at the merchant its credential is bound to.
-func BuildCustomerRoutes(a *app.App, auth billingauth.Authenticator) (*router.Table, error) {
+func BuildCustomerRoutes(rt *app.Runtime, auth billingauth.Authenticator) (*router.Table, error) {
+	if rt == nil {
+		return nil, fmt.Errorf("openrails HTTP: runtime is not initialized")
+	}
 	if httproutes.IsNilAuth(auth) {
 		return nil, fmt.Errorf("openrails: the customer routes need Routes.Auth")
 	}
-	providers, err := ConfiguredProviderRoutes(context.Background(), a.Runtime)
+	providers, err := ConfiguredProviderRoutes(context.Background(), rt)
 	if err != nil {
 		return nil, err
 	}
-	table := &router.Table{Log: a.Log}
-	httproutes.RegisterCustomerRoutes(router.NewMux(table, CustomerPrefix, a.Runtime), a.Runtime,
+	table := &router.Table{Log: rt.Log}
+	httproutes.RegisterCustomerRoutes(router.NewMux(table, CustomerPrefix, rt), rt,
 		httproutes.CustomerMount{Auth: auth, Providers: providers})
-	return wrapCustomerRoutes(a.Log, a.Runtime, table, auth), nil
+	return wrapCustomerRoutes(rt.Log, rt, table, auth), nil
 }
 
 // BuildMappedCustomerRoutes uses a host-authorized binding without entering
 // the ordinary customer issuer/native-network enrollment path.
-func BuildMappedCustomerRoutes(logger *slog.Logger, a *app.App, selection config.CustomerRoutes) (*router.Table, error) {
-	if a == nil || a.Runtime == nil || httproutes.IsNilAuth(selection.Auth) || selection.Resolve == nil {
+func BuildMappedCustomerRoutes(logger *slog.Logger, rt *app.Runtime, selection config.CustomerRoutes) (*router.Table, error) {
+	if rt == nil || httproutes.IsNilAuth(selection.Auth) || selection.Resolve == nil {
 		return nil, fmt.Errorf("openrails: CustomerRoutes requires an initialized engine, Auth and Resolve")
 	}
-	providers, err := ConfiguredProviderRoutes(context.Background(), a.Runtime)
+	providers, err := ConfiguredProviderRoutes(context.Background(), rt)
 	if err != nil {
 		return nil, err
 	}
 	table := &router.Table{Log: logger}
-	httproutes.RegisterMappedCustomerRoutes(router.NewMux(table, CustomerPrefix, a.Runtime), a.Runtime,
+	httproutes.RegisterMappedCustomerRoutes(router.NewMux(table, CustomerPrefix, rt), rt,
 		httproutes.CustomerMount{Auth: selection.Auth, Providers: providers}, selection.Resolve)
-	return wrapCustomerRoutes(logger, a.Runtime, table, selection.Auth), nil
+	return wrapCustomerRoutes(logger, rt, table, selection.Auth), nil
 }
 
 // CustomerPrefix is the customer surface's path beneath the mount.

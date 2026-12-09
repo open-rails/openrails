@@ -14,7 +14,8 @@ import (
 func TestChainRecoversPanics(t *testing.T) {
 	passthrough := func(h http.Handler) http.Handler { return h }
 	boom := router.Entry{Method: http.MethodGet, Path: "/v1/boom", Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") })}
-	h := (&Assembler{Log: slog.Default()}).chain(boom, passthrough)
+	stack := SurfaceStack{Log: slog.Default(), RateLimit: passthrough}
+	h := stack.WrapEntry(boom)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, boom.Path, nil))
@@ -28,6 +29,6 @@ func TestChainRecoversPanics(t *testing.T) {
 
 	abort := router.Entry{Method: http.MethodGet, Path: boom.Path, Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })}
 	require.PanicsWithValue(t, http.ErrAbortHandler, func() {
-		(&Assembler{Log: slog.Default()}).chain(abort, passthrough).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, boom.Path, nil))
+		stack.WrapEntry(abort).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, boom.Path, nil))
 	}, "a client-abort panic still propagates to the server")
 }

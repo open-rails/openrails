@@ -58,7 +58,7 @@ func (e *Engine) PublicConfig(sel config.Routes) (billing.PublicConfig, error) {
 	if e.App.Standalone {
 		return billing.PublicConfig{}, fmt.Errorf("openrails: this engine is a standalone server's; read the server's GET /v1/config")
 	}
-	return embedhttp.ConfiguredPublicConfig(e.App, sel)
+	return embedhttp.ConfiguredPublicConfig(e.App.Runtime, sel)
 }
 
 // CustomerConfig serves GET /v1/me/config on the mount sel selects to the
@@ -99,13 +99,12 @@ func (e *Engine) buildRoutes(sel config.Routes) (routes []router.Route, err erro
 			routes, err = nil, mount
 		}
 	}()
-	a := e.App
 	if sel.Prefix != "" {
 		if err := config.ValidateMountPath("Routes.Prefix", sel.Prefix); err != nil {
 			return nil, fmt.Errorf("openrails: %w", err)
 		}
 	}
-	table, err := embedhttp.ConfiguredRoutes(e.Log, a, sel)
+	table, err := embedhttp.ConfiguredRoutes(e.Log, e.App.Runtime, sel)
 	if err != nil {
 		return nil, err
 	}

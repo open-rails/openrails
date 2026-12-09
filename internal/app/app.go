@@ -34,17 +34,15 @@ type NetworkOptions struct {
 	Terms network.TermsGate
 }
 
-// App encapsulates the long-lived dependencies shared across transports.
+// App is the bootstrapped application graph shared across transports: its
+// Runtime plus whether a standalone server owns its HTTP surface.
 type App struct {
-	Config      *billing.Config
-	Runtime     *Runtime
-	RedisClient redis.UniversalClient
+	*Runtime
 
 	// Standalone marks the engine of a standalone server (package server),
 	// which owns merchant identity and the HTTP surface: the embedded mount
 	// refuses.
 	Standalone bool
-	Log        *slog.Logger
 }
 
 // BootstrapOptions is what the application graph reaches outside its
@@ -103,7 +101,6 @@ type BootstrapOptions struct {
 	DeploymentConfigPins map[string]config.LockSource
 }
 
-// BootstrapWithOptions initialises core services with optional overrides.
 // BootstrapWithOptions builds the application graph. ctx is the BOOT context:
 // it bounds the wait for the database (xs-007 row 40 — a process asked to
 // stop while its database is failing over stops; nothing else ends the wait).
@@ -145,29 +142,13 @@ func BootstrapWithOptions(ctx context.Context, cfg *billing.Config, opts *Bootst
 	runtime.startEventStoreMonitor()
 	runtime.startBalanceChecks()
 
-	app := &App{
-		Config:      cfg,
-		Runtime:     runtime,
-		RedisClient: runtime.RedisClient,
-		Log:         logger,
-	}
-
-	return app, nil
+	return &App{Runtime: runtime}, nil
 }
 
 // Close releases all resources owned by the application.
 func (a *App) Close(ctx context.Context) error {
-	if a == nil {
+	if a == nil || a.Runtime == nil {
 		return nil
 	}
-	var errs []error
-	if a.Runtime != nil {
-		if err := a.Runtime.Close(ctx); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if len(errs) == 0 {
-		return nil
-	}
-	return fmt.Errorf("shutdown errors: %v", errs)
+	return a.Runtime.Close(ctx)
 }

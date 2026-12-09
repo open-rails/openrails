@@ -147,9 +147,9 @@ func New(ctx context.Context, cfg billing.Config, deps Deps) (*Engine, error) {
 	// Each declared merchant is provisioned before a route or a worker can
 	// see it; the issuer that binds its credentials is recorded with it. One
 	// that cannot be is refused alone and retried in the background.
-	prePairDeclared(ctx, application, declarations)
+	prePairDeclared(ctx, rt, declarations)
 	for _, m := range declarations {
-		id, err := upsertMerchantConfig(ctx, application, m)
+		id, err := upsertMerchantConfig(ctx, rt, m)
 		if err != nil {
 			e.provisionLater(m, err)
 			continue
@@ -234,7 +234,7 @@ func (e *Engine) provisionLater(m billing.MerchantDeclaration, err error) {
 	rt.Refuse(merchantSubject(m.Slug), fmt.Errorf("%w; the merchant is not provisioned, retrying in the background", err))
 	rt.Go("provision merchant "+m.Slug, func(ctx context.Context) {
 		_ = retry.Forever(ctx, func(ctx context.Context) error {
-			id, err := upsertMerchantConfig(ctx, e.App, m)
+			id, err := upsertMerchantConfig(ctx, rt, m)
 			if err != nil {
 				rt.Refuse(merchantSubject(m.Slug), fmt.Errorf("%w; the merchant is not provisioned, retrying in the background", err))
 				return err

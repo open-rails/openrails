@@ -5,18 +5,13 @@ package embedhttp
 
 import (
 	"log/slog"
-	"net/http"
 
-	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/captcha"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/http/router"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
-	"github.com/open-rails/openrails/internal/shared/iputil"
 )
 
 // Options is what the handler mounts beside the public and webhook routes.
@@ -29,11 +24,9 @@ type Options struct {
 	Capabilities *Capabilities
 }
 
-// Assembler builds the embedded billing surface from the application graph.
+// Assembler builds the embedded billing surface from the application runtime.
 type Assembler struct {
-	Cfg          *billing.Config
 	Runtime      *app.Runtime
-	CaptchaStore *captcha.ChallengeStore
 	AdminLimiter *middleware.AdminOperationLimiter
 	// Auth is the mount's Routes.Auth: who a staff, programmatic or
 	// purchase-session request is.
@@ -41,16 +34,14 @@ type Assembler struct {
 	Log  *slog.Logger
 }
 
-// FromApp builds an Assembler from the application graph.
-func FromApp(logger *slog.Logger, a *app.App) *Assembler {
-	if a == nil {
+// FromRuntime builds an Assembler from the application runtime.
+func FromRuntime(logger *slog.Logger, rt *app.Runtime) *Assembler {
+	if rt == nil {
 		return nil
 	}
 	return &Assembler{
-		Cfg:          a.Config,
-		Runtime:      a.Runtime,
-		CaptchaStore: a.Runtime.CaptchaStore,
-		AdminLimiter: middleware.NewAdminOperationLimiter(logger, a.Runtime.AbuseState),
+		Runtime:      rt,
+		AdminLimiter: middleware.NewAdminOperationLimiter(logger, rt.AbuseState),
 		Log:          logger,
 	}
 }
@@ -69,19 +60,18 @@ func (s *Assembler) NewRoutes(opts Options) *router.Table {
 	if opts.Capabilities != nil {
 		capabilities = *opts.Capabilities
 	}
-	// browserTier tracks the configuration and purchase patterns mounted
-	// below: the ONLY routes on this combined handler that belong to
-	// the permissive-CORS browser tier.
-	browserRoutes := make(map[string]bool)
-	recordBrowser := func(pattern string) { browserRoutes[pattern] = true }
-	httproutes.RegisterMetaRoutes(s.Log, router.NewMuxRecorded(mux, "", s.Runtime, recordBrowser), httproutes.Options{Capabilities: &capabilities})
+	// routes tracks the configuration and purchase patterns mounted below:
+	// the ONLY routes on this combined handler that belong to the
+	// permissive-CORS browser tier.
+	var routes RouteRecorder
+	httproutes.RegisterMetaRoutes(s.Log, router.NewMuxRecorded(mux, "", s.Runtime, routes.RecordBrowser), httproutes.Options{Capabilities: &capabilities})
 
-	httproutes.RegisterUserRoutes(router.NewMuxRecorded(mux, "/v1", s.Runtime, recordBrowser), s.Runtime, httproutes.Options{
+	httproutes.RegisterUserRoutes(router.NewMuxRecorded(mux, "/v1", s.Runtime, routes.RecordBrowser), s.Runtime, httproutes.Options{
 		Auth:           s.Auth,
 		ProviderRoutes: &providerRoutes,
 	})
 	if s.Runtime != nil && s.Runtime.NetworkEnabled() {
-		httproutes.RegisterNetworkRoutes(router.NewMuxRecorded(mux, "/v1/network", s.Runtime, recordBrowser), s.Runtime)
+		httproutes.RegisterNetworkRoutes(router.NewMuxRecorded(mux, "/v1/network", s.Runtime, routes.RecordBrowser), s.Runtime)
 	}
 	if httproutes.StaffGroups(opts.Groups) || opts.Groups.Programmatic {
 		httproutes.RegisterStaffRoutes(s.Log, router.NewMux(mux, "/v1", s.Runtime), s.Runtime, httproutes.Options{
@@ -102,49 +92,11 @@ func (s *Assembler) NewRoutes(opts Options) *router.Table {
 		})
 	}
 
+	routes.MarkBrowser(mux)
 	// Nothing here knows a request's merchant: each route's gate binds it
 	// from the credential, and limits ahead of the gate key on the address.
-	var resolver *iputil.TrustedProxies
-	var state *abusestate.Store
-	cfgFn := func() *billing.Config {
-		if s.Runtime != nil {
-			if eff := s.Runtime.EffectiveConfig(); eff != nil {
-				return eff
-			}
-		}
-		return s.Cfg
-	}
-	if s.Runtime != nil {
-		resolver = s.Runtime.TrustedProxies
-		state = s.Runtime.AbuseState
-	}
-	for i := range mux.Entries {
-		entry := &mux.Entries[i]
-		entry.Browser = browserRoutes[entry.Method+" "+entry.Path]
-	}
-	limiter := middleware.RateLimitHTTPDynamic(s.Log, cfgFn, state, s.CaptchaStore, resolver)
-	mux.Wrap(func(entry router.Entry) http.Handler { return s.chain(entry, limiter) })
+	SurfaceStack{Log: s.Log, Runtime: s.Runtime, Auth: s.Auth}.WrapTable(mux)
 	return mux
-}
-
-// chain is every embedded route's security chain. A panic answers OpenRails'
-// error envelope here, as on the other chains, instead of reaching the host's
-// router.
-func (s *Assembler) chain(entry router.Entry, limiter middleware.HTTPMiddleware) http.Handler {
-	return middleware.ChainHTTP(entry.Handler,
-		middleware.WithRoutePath(entry.Path),
-		middleware.RecoverHTTP(s.Log),
-		middleware.SecurityHeadersHTTP(),
-		// Static permissive CORS on exactly the purchase patterns
-		// registered into browserTier above — `*` from any origin, no
-		// credentials, nothing on merchant-admin/catalog/psps/
-		// merchant-API/webhooks.
-		middleware.PermissiveCORSHTTP(func(*http.Request) bool { return entry.Browser }, s.Auth),
-		middleware.RequestLimitsHTTP(middleware.DefaultMaxBodyBytes),
-		middleware.HTTPMiddleware(billingauth.ExplicitCredentials),
-		// OpenRails-native rate-limiting + captcha for embedded hosts.
-		limiter,
-	)
 }
 
 func (s *Assembler) providerRoutes(override *httproutes.ProviderRoutes) httproutes.ProviderRoutes {
