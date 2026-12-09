@@ -3,7 +3,9 @@ import { createRoot } from "react-dom/client"
 import { BrowserRouter } from "react-router-dom"
 import "@openrails/billing-ui/admin/styles.css"
 import "./style.css"
+import { ConsoleErrorBoundary } from "./components/error-boundary"
 import { bootstrapURL } from "./lib/mount"
+import { installPreloadErrorRecovery } from "./lib/recovery"
 import { ConsoleApp, ConsoleBoot } from "./app"
 import type { BootstrapConfig } from "./config"
 
@@ -95,11 +97,15 @@ function renderBootError(error: BootErrorInfo): ReactNode {
   )
 }
 
+installPreloadErrorRecovery()
+
 const root = createRoot(document.getElementById("root")!)
 const render = (page: ReactNode) =>
   root.render(
     <StrictMode>
-      <BrowserRouter basename="/admin">{page}</BrowserRouter>
+      <ConsoleErrorBoundary>
+        <BrowserRouter basename="/admin">{page}</BrowserRouter>
+      </ConsoleErrorBoundary>
     </StrictMode>
   )
 render(<ConsoleBoot />)

@@ -7,9 +7,15 @@ import { DiagnosticCategory } from "typescript"
 import { defineConfig } from "vite"
 import dts from "vite-plugin-dts"
 
+import {
+  isBuyerDistRuntimeFile,
+  pruneStaleDeclarations,
+  pruneStaleOutputsPlugin,
+} from "./tooling/prune-dist.ts"
 import { scopedCssPlugin } from "./tooling/scoped-css/vite-plugin.ts"
 
 const root = path.dirname(fileURLToPath(import.meta.url))
+const distDir = path.resolve(root, "dist")
 const src = (p: string) => path.resolve(root, "src", p)
 
 const LOCALES = ["en", "de", "es", "ja", "ko", "zh"]
@@ -26,8 +32,16 @@ const EXTERNAL = [
   "zod",
 ]
 
+let isWatchBuild = false
+
 export default defineConfig({
   plugins: [
+    {
+      name: "billing-ui-watch-mode",
+      configResolved(config) {
+        isWatchBuild = Boolean(config.build.watch)
+      },
+    },
     react(),
     tailwindcss(),
     dts({
@@ -47,8 +61,17 @@ export default defineConfig({
           throw new Error("Billing UI declaration generation failed")
         }
       },
+      afterBuild(emittedFiles) {
+        if (!isWatchBuild) {
+          pruneStaleDeclarations(distDir, emittedFiles)
+        }
+      },
     }),
     scopedCssPlugin(),
+    pruneStaleOutputsPlugin({
+      owns: isBuyerDistRuntimeFile,
+      fallbackDir: distDir,
+    }),
   ],
   resolve: {
     alias: {
@@ -57,6 +80,9 @@ export default defineConfig({
     },
   },
   build: {
+    // Keep existing dist/admin.js and sibling outputs intact during the buyer
+    // build so web/console's dev server never reloads against a missing entry.
+    emptyOutDir: false,
     lib: {
       entry: {
         index: src("index.ts"),
