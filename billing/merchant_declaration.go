@@ -14,7 +14,7 @@ type MerchantDocument struct {
 	// DisplayName is the merchant's name as its customers see it.
 	DisplayName string `yaml:"display_name"`
 	// PSPs is the operator-declared PSP catalog: the merchant's payment
-	// service providers, keyed by PSP key (e.g. mobius).
+	// service providers, keyed by PSP key (e.g. nmi-primary).
 	PSPs PSPs `yaml:"psps,omitempty"`
 	// CardVaults is the operator-declared card vault catalog, keyed by
 	// card vault key. A card vault holds the card; a PSP charges

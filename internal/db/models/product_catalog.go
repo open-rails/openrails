@@ -244,7 +244,7 @@ const (
 	RailKeyStripePriceID                = "price_id"
 	RailKeyStripeProductID              = "product_id"
 	// RailKeyRail is the rail (gateway) an entry's provider objects live on.
-	// The catalog PSPLinks projection keys on the merchant's PSP key (e.g. "mobius") so
+	// The catalog PSPLinks projection keys on the merchant's PSP key (e.g. "nmi-primary") so
 	// several accounts can share one rail; every entry records its rail here.
 	RailKeyRail = "rail"
 )

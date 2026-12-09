@@ -188,7 +188,7 @@ func targetPSPID(target railTarget) uuid.UUID {
 
 // unresolvedRailTarget is what a candidate knows about itself when resolution
 // failed. A bare rail kind ("stripe") is its own rail, so the trace can still
-// name it; a PSP key ("mobius") that did not resolve has no discoverable rail,
+// name it; a PSP key ("nmi-primary") that did not resolve has no discoverable rail,
 // and an empty one is honest rather than guessed.
 func unresolvedRailTarget(selector string) railTarget {
 	name := strings.ToLower(strings.TrimSpace(selector))

@@ -333,7 +333,7 @@ type MerchantCheckoutSettings struct {
 // For is offered and their combined failed attempts on the payable are below
 // AfterFailures.
 type CheckoutFallback struct {
-	// For names the primary PSP keys this fallback stands in for (e.g. ["mobius"]).
+	// For names the primary PSP keys this fallback stands in for (e.g. ["nmi-primary"]).
 	For []string `json:"for"`
 	// AfterFailures is the combined failed attempts on the payable through For
 	// that reveal this fallback (1 to 100).

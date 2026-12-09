@@ -181,7 +181,7 @@ type MaterializeSubscriptionAction struct {
 	// Required: subscriptions.psp_id is NOT NULL.
 	PspID uuid.UUID
 	// Rail is the LOCAL rail name to stamp on the subscription —
-	// the key under which the price's provider link matched (e.g. "mobius",
+	// the key under which the price's provider link matched (e.g. "nmi-primary",
 	// "stripe"), so the new row joins the same roster future reconciles load.
 	Rail               string
 	RailSubscriptionID string

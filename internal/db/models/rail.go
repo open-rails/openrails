@@ -2,12 +2,12 @@ package models
 
 // Rail is a payment GATEWAY integration OpenRails codes against. There is one
 // adapter per rail under internal/integrations/<rail>. A rail hosts 1..N
-// credentialed PSPs (billing.psps); e.g. "mobius"
-// and "paykings" are PSP NAMES on rail "nmi", not rails themselves.
+// credentialed PSPs (billing.psps); e.g. "nmi-primary"
+// and "nmi-backup" are PSP NAMES on rail "nmi", not rails themselves.
 type Rail string
 
 const (
-	RailNMI    Rail = "nmi"    // Card payments via the NMI gateway (PSPs: mobius, paykings, …)
+	RailNMI    Rail = "nmi"    // Card payments via the NMI gateway (PSPs: nmi-primary, nmi-backup, …)
 	RailCCBill Rail = "ccbill" // CCBill gateway (self-contained)
 	RailSolana Rail = "solana" // Solana crypto payments (self-contained)
 	RailStripe Rail = "stripe" // Stripe gateway (subscriptions + one-time)

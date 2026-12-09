@@ -12,7 +12,7 @@ slug: ""
 environment: ""
 # DisplayName is the merchant's name as its customers see it.
 display_name: ""
-# PSPs is the operator-declared PSP catalog: the merchant's payment service providers, keyed by PSP key (e.g. mobius).
+# PSPs is the operator-declared PSP catalog: the merchant's payment service providers, keyed by PSP key (e.g. nmi-primary).
 psps:
   nmi:
     # The rail this PSP is on.
@@ -336,7 +336,7 @@ psp_routing:
       price: ""
       # one_off | subscription.
       mode: ""
-    # Prefer are purchase selectors in preference order: PSP keys ("mobius"), or a rail kind, which resolves to that rail's one armed PSP.
+    # Prefer are purchase selectors in preference order: PSP keys ("nmi-primary"), or a rail kind, which resolves to that rail's one armed PSP.
     prefer: []
 # DunningPolicy replaces the built-in dunning schedule.
 dunning_policy:
@@ -369,7 +369,7 @@ checkout:
   # Fallbacks keeps a backup PSP out of payment_options until the PSPs it stands in for are not offered or have failed AfterFailures times combined on the payable.
   fallbacks:
     <key>:
-      # For names the primary PSP keys this fallback stands in for (e.g. ["mobius"]).
+      # For names the primary PSP keys this fallback stands in for (e.g. ["nmi-primary"]).
       for: []
       # AfterFailures is the combined failed attempts on the payable through For that reveal this fallback (1 to 100).
       after_failures: 0

@@ -35,7 +35,7 @@ const (
 	EnvironmentTestnet Environment = "testnet"
 )
 
-// PSP is one merchant account on a rail: mobius and paykings are two PSPs on
+// PSP is one merchant account on a rail: nmi-primary and nmi-backup are two PSPs on
 // nmi. Its rail decides its fields (RailDefinition). Credential values are
 // never returned.
 type PSP struct {

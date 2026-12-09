@@ -155,14 +155,33 @@ func (a *Access) Retract(ctx context.Context, id uuid.UUID, at time.Time, reason
 	return servicelog.EndAccess(ctx, a.q, a.merchant, changed)
 }
 
-// Bound keeps a live window only before at: a started window ends there, one
-// not started is removed. It reports whether the window changed.
+// Bound keeps a live window (and any remainder MoveGrantsAfter split off it)
+// only before at: a started window ends there, one not started is removed. It
+// reports whether any window changed.
 func (a *Access) Bound(ctx context.Context, id uuid.UUID, at time.Time) (bool, error) {
-	changed, err := a.q.BoundProductAccessByID(ctx, gen.BoundProductAccessByIDParams{MerchantID: a.merchant, ID: id, AsOf: at})
-	if err != nil {
-		return false, err
+	var allChanged []uuid.UUID
+	for cur := id; ; {
+		changed, err := a.q.BoundProductAccessByID(ctx, gen.BoundProductAccessByIDParams{MerchantID: a.merchant, ID: cur, AsOf: at})
+		if err != nil {
+			return false, err
+		}
+		allChanged = append(allChanged, changed...)
+		next, err := a.q.GetProductAccessByIdempotencyKey(ctx, gen.GetProductAccessByIdempotencyKeyParams{
+			MerchantID:     a.merchant,
+			IdempotencyKey: "moved:" + billing.EntitlementGrantID(cur).String(),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return false, err
+		}
+		if next.ID == cur {
+			break
+		}
+		cur = next.ID
 	}
-	return len(changed) > 0, servicelog.EndAccess(ctx, a.q, a.merchant, changed)
+	return len(allChanged) > 0, servicelog.EndAccess(ctx, a.q, a.merchant, allChanged)
 }
 
 // MoveGrantsAfter moves the free time a paid window [from, to) of a

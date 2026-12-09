@@ -33,9 +33,10 @@ import (
 	"github.com/open-rails/openrails/internal/shared/iputil"
 )
 
-// RateLimitScopeIP / RateLimitScopeUser are the two rate-limit subject scopes. A
-// request is limited independently per IP and per authenticated user, and blocked
-// when EITHER trips (combineRateLimitResults takes the strictest).
+// RateLimitScopeIP / RateLimitScopeUser are the rate-limit subject scopes
+// accepted by EvaluateRateLimit (combineRateLimitResults takes the strictest).
+// RateLimitHTTP runs before authentication and populates RateLimitScopeIP only;
+// authenticated staff actions have their own per-invoker limiter after the gate.
 const (
 	RateLimitScopeIP   = "ip"
 	RateLimitScopeUser = "user"

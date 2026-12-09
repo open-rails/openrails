@@ -2,6 +2,8 @@ package billingimport
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
@@ -16,12 +18,14 @@ import (
 )
 
 // grants lands each comp by its source id, from its start (else the book's
-// as_of) to its end. A later book's window replaces it from now: the earlier
-// window ends now and the new one is granted from now, or, for a window that
-// has ended by now, none is and the comp's record is ended. Naming only a
-// source id and an end ends a comp an earlier book landed. The window a comp
-// holds, declared again, lands nothing, whatever ended its access since; once
-// a book ended the comp, a window declared again is granted from now.
+// as_of, or the held comp's start when re-declared live without one) to its
+// end. A later book's window replaces it from now: the earlier window (and any
+// remainder a paid pass moved) ends now and the new one is granted from now,
+// or, for a window that has ended by now, none is and the comp's record is
+// ended. Naming only a source id and an end ends a comp an earlier book landed.
+// The window a comp holds, declared again, lands nothing, whatever ended its
+// access since; once a book ended the comp, a window declared again is granted
+// from now.
 func (l *landing) grants(ctx context.Context) error {
 	if len(l.book.AdminGrants) == 0 {
 		return nil
@@ -85,8 +89,11 @@ func (l *landing) grants(ctx context.Context) error {
 			continue
 		}
 		window := compWindow{start: l.book.AsOf.UTC().Truncate(time.Microsecond)}
-		if !g.StartsAt.IsZero() {
+		switch {
+		case !g.StartsAt.IsZero():
 			window.start = g.StartsAt.UTC().Truncate(time.Microsecond)
+		case held != nil && !heldEnded:
+			window.start = heldWindow.start
 		}
 		if g.EndsAt != nil {
 			at := g.EndsAt.UTC().Truncate(time.Microsecond)
@@ -161,10 +168,17 @@ func (w compWindow) same(v compWindow) bool {
 	return w.start.Equal(v.start) && w.end.Equal(*v.end)
 }
 
+// sourceDigest hashes an import source id into a fixed-length hex token so
+// product_access.source_id always stays well within its 255-byte limit.
+func sourceDigest(source string) string {
+	sum := sha256.Sum256([]byte(source))
+	return hex.EncodeToString(sum[:])
+}
+
 // key keys grant n of the comp source: its window, and n from the second
 // grant on, so a window declared again after its grant ended is granted again.
 func (w compWindow) key(source string) string {
-	key := fmt.Sprintf("import:comp:%s:%d", source, w.start.UnixMicro())
+	key := fmt.Sprintf("import:comp:%s:%d", sourceDigest(source), w.start.UnixMicro())
 	if w.end != nil {
 		key += fmt.Sprintf(":%d", w.end.UnixMicro())
 	}
@@ -177,7 +191,7 @@ func (w compWindow) key(source string) string {
 // parseCompKey reads back the window and grant number a comp's key names.
 func parseCompKey(source, key string) (compWindow, bool) {
 	var w compWindow
-	rest, ok := strings.CutPrefix(key, "import:comp:"+source+":")
+	rest, ok := strings.CutPrefix(key, "import:comp:"+sourceDigest(source)+":")
 	if !ok {
 		return w, false
 	}
@@ -207,7 +221,7 @@ func parseCompKey(source, key string) (compWindow, bool) {
 
 // grantKey keys a purchase line's grant.
 func grantKey(source string, product uuid.UUID) string {
-	return "import:purchase:" + source + ":" + product.String()
+	return "import:purchase:" + sourceDigest(source) + ":" + product.String()
 }
 
 func derefUUID(id *uuid.UUID) uuid.UUID {

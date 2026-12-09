@@ -219,10 +219,10 @@ var ReservedPSPRails = map[string]models.Rail{
 
 // ResolvedPSP is one configured PSP: the rail (gateway) it
 // is on plus that rail's credentials. The map key in a PSPSet is the
-// operator-chosen account NAME (e.g. "mobius", "paykings" on rail nmi).
+// operator-chosen account NAME (e.g. "nmi-primary", "nmi-backup" on rail nmi).
 //
 // For an account named after a self-contained gateway (ccbill, stripe, solana) the
-// rail is inferred from the name; other names (e.g. "mobius") must set Rail.
+// rail is inferred from the name; other names (e.g. "nmi-primary") must set Rail.
 //
 // PROGRAMMATIC-ONLY: no yaml/env loader parses these structs.
 // Embedded hosts build them in code (a PSP declaration); standalone
@@ -231,7 +231,7 @@ type ResolvedPSP struct {
 	// ID is the immutable psps row id. Resolution OUTPUT only; zero for static sets.
 	ID uuid.UUID
 	// Key is the merchant's PSP key for this account (psps.key / the manifest
-	// `psps.<key>` map name, e.g. "mobius"). Resolution OUTPUT only — set by
+	// `psps.<key>` map name, e.g. "nmi-primary"). Resolution OUTPUT only — set by
 	// railresolve sources, never declared inside the entry itself.
 	Key string
 	// Environment is the PSP's environment, one of its rail's.

@@ -167,7 +167,7 @@ func (c *NMIClient) UpdateSubscriptionPaymentSource(ctx context.Context, subscri
 	}
 	if !isDirectResponseApproved(output) {
 		err := fmt.Errorf("failed to update subscription payment source: %s", responseText(output, response))
-		if UncertainResponseCode(parseMobiusResponseCode(output)) {
+		if UncertainResponseCode(parseNMIResponseCode(output)) {
 			return ambiguous(err)
 		}
 		return err
@@ -231,7 +231,7 @@ func (c *NMIClient) SetRecurringSubscriptionPaused(ctx context.Context, subscrip
 		return err
 	}
 	if !isDirectResponseApproved(output) {
-		code := parseMobiusResponseCode(output)
+		code := parseNMIResponseCode(output)
 		text := responseText(output, response)
 		err := fmt.Errorf("failed to set subscription paused=%t (code %d): %s", paused, code, text)
 		switch {
@@ -346,7 +346,7 @@ func (c *NMIClient) AttemptManualRebill(ctx context.Context, params ManualRebill
 		Declined:      !RequiresVerification(rejection),
 		TransactionID: strings.TrimSpace(output.Get("transactionid")),
 		ErrorMessage:  rejection.Error(),
-		ResponseCode:  parseMobiusResponseCode(output),
+		ResponseCode:  parseNMIResponseCode(output),
 		ResponseText:  strings.TrimSpace(output.Get("responsetext")),
 		AVSResponse:   strings.TrimSpace(output.Get("avsresponse")),
 		CVVResponse:   strings.TrimSpace(output.Get("cvvresponse")),
