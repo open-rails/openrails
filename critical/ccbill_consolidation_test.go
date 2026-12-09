@@ -244,6 +244,10 @@ func TestCCBillAccountConsolidation(t *testing.T) {
 		require.Equal(t, "salt", *psp.StatusReason)
 		require.False(t, psp.Armed)
 		require.False(t, psp.TakesNewPayments)
+		require.True(t, psp.Credentials["webhook_token"].Configured)
+		require.NotNil(t, psp.WebhookSecretRing)
+		require.NotNil(t, psp.WebhookSecretRing.Current)
+		require.Len(t, psp.WebhookSecretRing.Current.Value, 40)
 		require.Equal(t, []billing.CCBillSubaccount{
 			{Subaccount: "0000", Default: true, SaltConfigured: false},
 			{Subaccount: "0001", Default: false, SaltConfigured: false},

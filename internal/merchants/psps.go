@@ -296,6 +296,9 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 	if !probed && claimNeedsProof(rail) {
 		return billing.PSP{}, ErrPSPClaimUnproven
 	}
+	if err := s.ensureCCBillWebhookToken(&doc); err != nil {
+		return billing.PSP{}, err
+	}
 	set, err = s.config.PutPSP(ctx, id, key, doc, 0)
 	if errors.Is(err, merchantdocs.ErrRevisionMismatch) {
 		return billing.PSP{}, ErrPSPKeyTaken
@@ -334,10 +337,62 @@ func pspAccount(psp, rail string, account billing.PSPAccount) (string, error) {
 	return id, nil
 }
 
+// generateCCBillWebhookToken returns a cryptographically random 40-character
+// URL-safe token for CCBill's inbound webhook URL path segment.
+func generateCCBillWebhookToken() (string, error) {
+	return secretset.GenerateToken(30)
+}
+
+// ensureCCBillWebhookToken seeds a newly generated webhook_token into doc's
+// Secrets and WebhookSecretRing when doc is a CCBill PSP without an active
+// webhook_token.
+func (s *Service) ensureCCBillWebhookToken(doc *merchantdocs.PSP) error {
+	if normalizeProviderSecretType(doc.Rail) != string(models.RailCCBill) {
+		return nil
+	}
+	if strings.TrimSpace(doc.Secrets["webhook_token"]) != "" {
+		return nil
+	}
+	tok, err := generateCCBillWebhookToken()
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	ring := resolveWebhookRing(*doc, now)
+	if ring == nil {
+		ring = &secretset.Ring{}
+	}
+	if _, err := ring.Rotate(tok, now, 0); err != nil {
+		return err
+	}
+	if doc.Secrets == nil {
+		doc.Secrets = map[string]string{}
+	}
+	doc.Secrets["webhook_token"] = tok
+	doc.WebhookSecretRing = ring
+	return nil
+}
+
 // samePSP reports whether a create repeats the document already held.
-func samePSP(a, b merchantdocs.PSP) bool {
-	return a.Rail == b.Rail && a.Environment == b.Environment && a.AccountID == b.AccountID && a.Custodian == b.Custodian && !a.Archived &&
-		maps.Equal(a.Secrets, b.Secrets) && fmt.Sprint(a.Settings) == fmt.Sprint(b.Settings)
+// For CCBill, an omitted webhook_token matches an already-held token because
+// CreatePSP auto-generates one when the caller does not supply it.
+func samePSP(existing, incoming merchantdocs.PSP) bool {
+	if existing.Rail != incoming.Rail || existing.Environment != incoming.Environment ||
+		existing.AccountID != incoming.AccountID || existing.Custodian != incoming.Custodian ||
+		existing.Archived || fmt.Sprint(existing.Settings) != fmt.Sprint(incoming.Settings) {
+		return false
+	}
+	if maps.Equal(existing.Secrets, incoming.Secrets) {
+		return true
+	}
+	if existing.Rail == string(models.RailCCBill) &&
+		strings.TrimSpace(incoming.Secrets["webhook_token"]) == "" &&
+		strings.TrimSpace(existing.Secrets["webhook_token"]) != "" {
+		stripped := maps.Clone(existing.Secrets)
+		delete(stripped, "webhook_token")
+		return maps.Equal(stripped, incoming.Secrets)
+	}
+	return false
 }
 
 // UpdatePSP changes a PSP's settings, updates a Solana PSP's treasury wallet
@@ -411,6 +466,9 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 				}
 				next.Archived = false
 				next.TakesNewPayments = false
+				if err := s.ensureCCBillWebhookToken(&next); err != nil {
+					return billing.PSP{}, err
+				}
 				if err := s.checkRestorePSP(ctx, id, j, scope, next); err != nil {
 					return billing.PSP{}, err
 				}
@@ -467,6 +525,11 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 						param = "clear_credentials"
 					}
 					return billing.PSP{}, apperr.Invalidf("ccbill datalink_username and datalink_password must be set or cleared together").WithParam(param)
+				}
+				if !slices.Contains(clearKeys, "webhook_token") {
+					if err := s.ensureCCBillWebhookToken(&next); err != nil {
+						return billing.PSP{}, err
+					}
 				}
 			}
 			next.Settings = mergeSettings(next.Settings, settings)

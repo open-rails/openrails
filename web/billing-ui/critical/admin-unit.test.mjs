@@ -5385,6 +5385,18 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(
       ccbillPersistedStepHtml.includes('data-testid="rotating-secret-copy"')
     )
+    assert.ok(
+      ccbillPersistedStepHtml.includes(
+        'data-testid="ccbill-rotate-webhook-token"'
+      )
+    )
+    assert.equal(
+      ccbillPersistedStepHtml.includes(
+        'data-testid="ccbill-generate-webhook-token"'
+      ),
+      false
+    )
+    assert.ok(ccbillPersistedStepHtml.includes(">Done<"))
 
     const stripeStepHtml = renderWithServices(
       React.createElement(AddPSPWebhookStep, {

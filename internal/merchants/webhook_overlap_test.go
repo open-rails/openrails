@@ -449,3 +449,131 @@ func TestPSPViewHistoryAndErrorsNeverEchoSecrets(t *testing.T) {
 		t.Fatalf("validatePSPSettings echoed secret in error: %v", err)
 	}
 }
+
+func TestCCBillAutoWebhookTokenHelpers(t *testing.T) {
+	t.Run("generateCCBillWebhookToken yields distinct 40-char URL-safe tokens passing validation", func(t *testing.T) {
+		tok1, err := generateCCBillWebhookToken()
+		require.NoError(t, err)
+		tok2, err := generateCCBillWebhookToken()
+		require.NoError(t, err)
+		require.Len(t, tok1, 40)
+		require.Len(t, tok2, 40)
+		require.NotEqual(t, tok1, tok2)
+		require.NoError(t, validateCredentialValue("ccbill", "webhook_token", tok1))
+		require.NoError(t, validateCredentialValue("ccbill", "webhook_token", tok2))
+	})
+
+	t.Run("ensureCCBillWebhookToken seeds Secrets and WebhookSecretRing for tokenless CCBill docs only", func(t *testing.T) {
+		clock := clockwork.NewFakeClockAt(time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC))
+		s := (&Service{}).WithClock(clock)
+
+		doc := merchantdocs.PSP{
+			Rail:        "ccbill",
+			Environment: "sandbox",
+			AccountID:   "945280",
+			Settings:    map[string]any{"subaccounts": []string{"0000"}, "default_subaccount": "0000"},
+		}
+		require.NoError(t, s.ensureCCBillWebhookToken(&doc))
+		tok := doc.Secrets["webhook_token"]
+		require.Len(t, tok, 40)
+		require.NoError(t, validateCredentialValue("ccbill", "webhook_token", tok))
+		require.NotNil(t, doc.WebhookSecretRing)
+		require.NotNil(t, doc.WebhookSecretRing.Current)
+		require.Equal(t, tok, doc.WebhookSecretRing.Current.Value)
+		require.Equal(t, secretset.MaskHint(tok), doc.WebhookSecretRing.Current.Hint)
+		require.Empty(t, doc.WebhookSecretRing.Retiring)
+
+		// Calling again preserves the existing token and ring entry ID unchanged.
+		origID := doc.WebhookSecretRing.Current.ID
+		require.NoError(t, s.ensureCCBillWebhookToken(&doc))
+		require.Equal(t, tok, doc.Secrets["webhook_token"])
+		require.Equal(t, origID, doc.WebhookSecretRing.Current.ID)
+
+		// pspView and ccbillWebhookTokens expose and verify the auto-generated token.
+		scope := PSPScope{
+			Rail:              doc.Rail,
+			Environment:       doc.Environment,
+			AccountID:         doc.AccountID,
+			Key:               "ccbill-auto",
+			Declared:          true,
+			Settings:          doc.Settings,
+			WebhookSecretRing: resolveWebhookRing(doc, clock.Now()),
+			secrets:           doc.Secrets,
+		}
+		view := pspView(scope, 0, clock.Now())
+		require.True(t, view.Credentials["webhook_token"].Configured)
+		require.NotNil(t, view.WebhookSecretRing)
+		require.NotNil(t, view.WebhookSecretRing.Current)
+		require.Equal(t, tok, view.WebhookSecretRing.Current.Value)
+		tokens := s.ccbillWebhookTokens(scope)
+		require.True(t, tokens.HasCurrent())
+		_, ok := tokens.Ring.Verify(tok, tokens.Now)
+		require.True(t, ok)
+		_, ok = tokens.Ring.Verify("wrong-token-0123456789012345678901234567", tokens.Now)
+		require.False(t, ok)
+
+		// Non-CCBill docs are never touched.
+		for _, rail := range []string{"nmi", "stripe", "solana"} {
+			other := merchantdocs.PSP{Rail: rail, Environment: "test", AccountID: "acct_1"}
+			require.NoError(t, s.ensureCCBillWebhookToken(&other))
+			require.Nil(t, other.Secrets)
+			require.Nil(t, other.WebhookSecretRing)
+		}
+	})
+
+	t.Run("samePSP treats omitted CCBill webhook_token as matching an existing auto-generated token", func(t *testing.T) {
+		const (
+			tokA = "ccbill-auto-token-a-0123456789abcdef0123"
+			tokB = "ccbill-auto-token-b-0123456789abcdef0123"
+		)
+		baseSettings := map[string]any{"subaccounts": []string{"0000"}, "default_subaccount": "0000"}
+		existing := merchantdocs.PSP{
+			Rail:        "ccbill",
+			Environment: "sandbox",
+			AccountID:   "945280",
+			Settings:    baseSettings,
+			Secrets:     map[string]string{"salt.0000": "s", "webhook_token": tokA},
+		}
+		incomingOmitted := merchantdocs.PSP{
+			Rail:        "ccbill",
+			Environment: "sandbox",
+			AccountID:   "945280",
+			Settings:    baseSettings,
+			Secrets:     map[string]string{"salt.0000": "s"},
+		}
+		require.True(t, samePSP(existing, incomingOmitted))
+
+		incomingSameExplicit := merchantdocs.PSP{
+			Rail:        "ccbill",
+			Environment: "sandbox",
+			AccountID:   "945280",
+			Settings:    baseSettings,
+			Secrets:     map[string]string{"salt.0000": "s", "webhook_token": tokA},
+		}
+		require.True(t, samePSP(existing, incomingSameExplicit))
+
+		incomingDifferentExplicit := merchantdocs.PSP{
+			Rail:        "ccbill",
+			Environment: "sandbox",
+			AccountID:   "945280",
+			Settings:    baseSettings,
+			Secrets:     map[string]string{"salt.0000": "s", "webhook_token": tokB},
+		}
+		require.False(t, samePSP(existing, incomingDifferentExplicit))
+
+		existingOnlyToken := merchantdocs.PSP{
+			Rail:        "ccbill",
+			Environment: "sandbox",
+			AccountID:   "945280",
+			Settings:    baseSettings,
+			Secrets:     map[string]string{"webhook_token": tokA},
+		}
+		incomingNilSecrets := merchantdocs.PSP{
+			Rail:        "ccbill",
+			Environment: "sandbox",
+			AccountID:   "945280",
+			Settings:    baseSettings,
+		}
+		require.True(t, samePSP(existingOnlyToken, incomingNilSecrets))
+	})
+}
