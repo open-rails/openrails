@@ -911,7 +911,7 @@ func TestSubscriptionAccessBoundary(t *testing.T) {
 		a.clock.advanceTo(bound)
 		service := entitlements.NewEntitlementService(database, a.clock)
 		end := bound.Add(4 * time.Hour)
-		var windows []*models.ProductAccess
+		var windows []*gen.BillingProductAccess
 		for _, start := range []time.Time{bound.Add(-time.Microsecond), bound, bound.Add(time.Microsecond)} {
 			window := subscriptionAccessWindow(t, a, service, sub, start, end)
 			windows = append(windows, window)
@@ -1001,7 +1001,7 @@ func TestSubscriptionAccessRepairPreservesSources(t *testing.T) {
 	})
 }
 
-func subscriptionAccessWindow(t *testing.T, a *authorityWorld, service *entitlements.EntitlementService, sub *billing.Subscription, start, end time.Time) *models.ProductAccess {
+func subscriptionAccessWindow(t *testing.T, a *authorityWorld, service *entitlements.EntitlementService, sub *billing.Subscription, start, end time.Time) *gen.BillingProductAccess {
 	t.Helper()
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	_, err := service.PushAccess(ctx, entitlements.PushAccessParams{

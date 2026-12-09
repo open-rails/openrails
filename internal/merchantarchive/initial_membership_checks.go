@@ -120,11 +120,7 @@ func validateInitialEnrollmentReference(ctx context.Context, q *gen.Queries, op 
 		if err != nil {
 			return err
 		}
-		payment, err := models.PaymentFromGen(row)
-		if err != nil {
-			return err
-		}
-		if err := subscriptions.ValidateInitialMembershipPayment(terms, payment, models.Rail(op.Rail), evidence.TransactionID); err != nil {
+		if err := subscriptions.ValidateInitialMembershipPayment(terms, &row, models.Rail(op.Rail), evidence.TransactionID); err != nil {
 			return err
 		}
 	}

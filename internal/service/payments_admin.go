@@ -74,7 +74,8 @@ func (s *Service) ListPayments(ctx context.Context, params billing.PaymentListPa
 		return empty, err
 	}
 	out := billing.ListPage[billing.Payment]{Items: make([]billing.Payment, 0, len(page.Items)), HasMore: page.HasMore, Next: page.Next}
-	for _, p := range page.Items {
+	for i := range page.Items {
+		p := &page.Items[i]
 		payment, err := PaymentRefunded(p, refunded[p.ID])
 		if err != nil {
 			return empty, err
@@ -126,7 +127,7 @@ func (s *Service) RecordExternalPaymentView(ctx context.Context, params billing.
 		return nil, err
 	}
 	if refunds == nil {
-		refunds = []*models.Payment{}
+		refunds = []gen.BillingPayment{}
 	}
 	out, err := PaymentView(full, refunds)
 	if err != nil {
@@ -150,7 +151,7 @@ func (s *Service) GetPayment(ctx context.Context, id billing.PaymentID) (*billin
 		return nil, api.Coded(billing.CodeResourceNotFound, "payment not found")
 	}
 	if refunds == nil {
-		refunds = []*models.Payment{}
+		refunds = []gen.BillingPayment{}
 	}
 	out, err := PaymentView(payment, refunds)
 	if err != nil {
@@ -182,9 +183,6 @@ func (s *Service) RefundPayment(ctx context.Context, idempotencyKey string, id b
 	if err != nil {
 		s.Log.WarnContext(ctx, "admin refund request failed", logx.Err(err), "payment_id", id.UUID())
 		return nil, false, err
-	}
-	if err := s.rt.PaymentService.AttachRelations(ctx, refund); err != nil {
-		return nil, false, fmt.Errorf("read refund price: %w", err)
 	}
 	out, err := PaymentView(refund, nil)
 	if err != nil {
@@ -222,7 +220,7 @@ func adminRefundLockKey(paymentID string) int64 {
 // destructive-action admission, the reservation and the provider intent:
 // the refund, settled once its provider confirmed it, else pending while
 // its durable intent finishes it.
-func (s *Service) ExecuteRefund(ctx context.Context, paymentID uuid.UUID, req billing.RefundPaymentParams, idempotencyKey string) (*models.Payment, bool, error) {
+func (s *Service) ExecuteRefund(ctx context.Context, paymentID uuid.UUID, req billing.RefundPaymentParams, idempotencyKey string) (*gen.BillingPayment, bool, error) {
 	if s.rt.DB == nil {
 		// The provider-side mutation rides the intent ledger, which lives in
 		// the database; without one there is nothing durable to execute.
@@ -313,24 +311,25 @@ func (s *Service) checkRefundRail(ctx context.Context, paymentID uuid.UUID, idem
 		return api.Coded(billing.CodeResourceNotFound, "payment not found").WithParam("payment")
 	}
 
-	if payment.Rail == models.RailCCBill {
+	rail := payments.RailOf(payment)
+	if rail == models.RailCCBill {
 		// RefundCommand checks what DataLink can refund, then its login.
 		return nil
 	}
-	checker, ok := rails.As[rails.RefundReadinessChecker](s.rt.Rails, payment.Rail)
+	checker, ok := rails.As[rails.RefundReadinessChecker](s.rt.Rails, rail)
 	if !ok {
-		return api.Coded(billing.CodeRefundUnsupported, fmt.Sprintf("refunds not supported for rail: %s", payment.Rail))
+		return api.Coded(billing.CodeRefundUnsupported, fmt.Sprintf("refunds not supported for rail: %s", rail))
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	target := rails.PSPTarget{MerchantID: mid, Rail: payment.Rail}
+	target := rails.PSPTarget{MerchantID: mid, Rail: rail}
 	if payment.PspID != nil {
 		target.ID = *payment.PspID
 	}
 	if err := checker.CheckRefundReady(ctx, target); err != nil {
-		s.Log.WarnContext(ctx, "refund rail unavailable", logx.Err(err), "payment_id", paymentID, "rail", payment.Rail)
+		s.Log.WarnContext(ctx, "refund rail unavailable", logx.Err(err), "payment_id", paymentID, "rail", rail)
 		return api.Coded(billing.CodeRefundRailUnavailable, strings.TrimSuffix(err.Error(), ": "+rails.ErrAccountNotArmed.Error()))
 	}
 	return nil
@@ -441,14 +440,15 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 		return nil, api.Coded(billing.CodeInvalidParam, err.Error()).WithParam("amount")
 	}
 
+	rail := payments.RailOf(payment)
 	var ccbillTarget string
-	if payment.Rail == models.RailCCBill {
+	if rail == models.RailCCBill {
 		if ccbillTarget, err = intents.CCBillRefundTarget(ctx, txDB.Gen(ctx), payment, amount, refunded); err != nil {
 			return nil, ccbillRefundRefusal(err)
 		}
 	}
 	var stripeRefundTargetID string
-	if payment.Rail == models.RailStripe {
+	if rail == models.RailStripe {
 		refundTargetID, err := rails.ResolveStripeRefundTarget(payment)
 		if err != nil {
 			return nil, api.Coded(billing.CodePaymentNotRefundable, "payment cannot be refunded: "+err.Error())
@@ -487,7 +487,7 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 		return nil, api.Coded(billing.CodeRefundUnsupported, "payment carries no PSP; it cannot be refunded on a rail")
 	}
 	providerTarget, providerTransaction := payment.TransactionID, ""
-	switch payment.Rail {
+	switch rail {
 	case models.RailStripe:
 		providerTarget = stripeRefundTargetID
 	case models.RailCCBill:
@@ -536,7 +536,7 @@ func (s *Service) CCBillRefundable(ctx context.Context, paymentID uuid.UUID) err
 
 // ccbillRefundsReady refuses a CCBill refund its PSP cannot send: no armed
 // DataLink login.
-func (s *Service) ccbillRefundsReady(ctx context.Context, payment *models.Payment) error {
+func (s *Service) ccbillRefundsReady(ctx context.Context, payment *gen.BillingPayment) error {
 	checker, ok := rails.As[rails.RefundReadinessChecker](s.rt.Rails, models.RailCCBill)
 	if !ok {
 		return api.Coded(billing.CodeRefundRailUnavailable, "ccbill refunds are unavailable: the payment's PSP has no armed DataLink login")
@@ -567,9 +567,9 @@ func ccbillRefundRefusal(err error) error {
 
 // refundKeyReused refuses a key sent before with other terms, naming the
 // refund it made and what that did: a declined refund moved no money.
-func refundKeyReused(refund *models.Payment) *api.APIError {
+func refundKeyReused(refund *gen.BillingPayment) *api.APIError {
 	state := billing.RefundKeyRefunded
-	if refund.Status == payments.PaymentStatusFailedValue {
+	if payments.StatusOf(refund) == payments.PaymentStatusFailedValue {
 		state = billing.RefundKeyNoEffect
 	}
 	return api.Coded(billing.CodeIdempotencyKeyReused, "idempotency key was already used for another refund").
@@ -603,11 +603,12 @@ func (s *Service) admittedKeyReused(ctx context.Context, paymentID uuid.UUID, id
 		WithMetadata(map[string]any{"state": state})
 }
 
-func adminRefundMatchesRequest(existing *models.Payment, req billing.RefundPaymentParams) bool {
+func adminRefundMatchesRequest(existing *gen.BillingPayment, req billing.RefundPaymentParams) bool {
 	if existing == nil {
 		return false
 	}
-	full, _ := existing.Metadata["admin_refund_full"].(bool)
+	meta := payments.MetadataOf(existing)
+	full, _ := meta["admin_refund_full"].(bool)
 	if full != req.Full {
 		return false
 	}
@@ -620,12 +621,12 @@ func adminRefundMatchesRequest(existing *models.Payment, req billing.RefundPayme
 			return false
 		}
 	}
-	keep, _ := existing.Metadata["admin_refund_keep_access"].(bool)
+	keep, _ := meta["admin_refund_keep_access"].(bool)
 	// A refund booked before reasons were recorded is unknown: a replay that
 	// names no reason is the same request.
 	sameReason := existing.RefundReason != nil && (*existing.RefundReason == string(adminRefundReason(req)) ||
 		req.RefundReason == "" && *existing.RefundReason == string(billing.RefundUnknown))
-	return keep == req.KeepAccess && sameReason && strings.TrimSpace(adminRefundMetadataString(existing.Metadata, "admin_refund_reason")) == strings.TrimSpace(req.Reason)
+	return keep == req.KeepAccess && sameReason && strings.TrimSpace(adminRefundMetadataString(meta, "admin_refund_reason")) == strings.TrimSpace(req.Reason)
 }
 
 // adminRefundReason is a staff refund's reason: requested_by_customer unless
@@ -654,7 +655,7 @@ func adminRefundMetadataString(metadata map[string]any, key string) string {
 
 // The reservation and intent are already committed. Request cancellation cannot
 // discard the work; the scheduled executor can finish the same operation.
-func (s *Service) issuePreparedRefund(ctx context.Context, prepared *adminRefundPrepared) (*models.Payment, bool, error) {
+func (s *Service) issuePreparedRefund(ctx context.Context, prepared *adminRefundPrepared) (*gen.BillingPayment, bool, error) {
 	intent, err := s.rt.IntentRunner().ExecuteFirstByID(ctx, prepared.intentID)
 	if err != nil {
 		return nil, false, fmt.Errorf("execute refund intent: %w", err)
@@ -666,10 +667,7 @@ func (s *Service) issuePreparedRefund(ctx context.Context, prepared *adminRefund
 	if err != nil {
 		return nil, false, err
 	}
-	if err := paymentService.AttachRelations(ctx, refund); err != nil {
-		return nil, false, err
-	}
-	if payments.PaymentStatusSucceeded(refund.Status) {
+	if payments.PaymentStatusSucceeded(payments.StatusOf(refund)) {
 		return refund, true, nil
 	}
 	switch intent.Status {
@@ -788,7 +786,7 @@ func (s *Service) RefundCommand(ctx context.Context, paymentID uuid.UUID, req bi
 		if payment.PspID == nil {
 			return destructive.Command{}, api.Coded(billing.CodeRefundUnsupported, "payment carries no PSP")
 		}
-		if payment.Rail == models.RailCCBill {
+		if payments.RailOf(payment) == models.RailCCBill {
 			refunded, err := svc.GetRefundTotalByPaymentID(ctx, paymentID)
 			if err != nil {
 				return destructive.Command{}, err
@@ -838,11 +836,12 @@ func (s *Service) preparedRefundReplay(ctx context.Context, paymentID uuid.UUID,
 // PaymentView is a payment on the wire; refunds, when not nil, are the
 // reversals of a charge and set its refunded amount: their net, so a won
 // dispute gives back what its chargeback took.
-func PaymentView(p *models.Payment, refunds []*models.Payment) (billing.Payment, error) {
+func PaymentView(p *gen.BillingPayment, refunds []gen.BillingPayment) (billing.Payment, error) {
 	var amountRefunded int64
 	out := make([]billing.Payment, 0, len(refunds))
-	for _, r := range refunds {
-		if r.Status == payments.PaymentStatusSucceededValue {
+	for i := range refunds {
+		r := &refunds[i]
+		if payments.StatusOf(r) == payments.PaymentStatusSucceededValue {
 			amountRefunded -= r.Amount
 		}
 		refund, err := PaymentRefunded(r, 0)
@@ -861,7 +860,7 @@ func PaymentView(p *models.Payment, refunds []*models.Payment) (billing.Payment,
 // PaymentRefunded is a payment on the wire, given the completed refunds against
 // it. A charge reads succeeded, or refunded in full or in part; a reversal
 // its own status.
-func PaymentRefunded(p *models.Payment, amountRefunded int64) (billing.Payment, error) {
+func PaymentRefunded(p *gen.BillingPayment, amountRefunded int64) (billing.Payment, error) {
 	money := moneyutil.Wire{}
 	out := billing.Payment{
 		ID:             billing.PaymentID(p.ID),
@@ -875,8 +874,8 @@ func PaymentRefunded(p *models.Payment, amountRefunded int64) (billing.Payment, 
 		TransactionID:  p.TransactionID,
 		CreatedAt:      p.OccurredAt.UTC(),
 	}
-	if !p.IsCharge() {
-		out.Status = reversalStatus(p.Status)
+	if !payments.IsCharge(p) {
+		out.Status = reversalStatus(payments.StatusOf(p))
 	}
 	if p.SubscriptionID != nil {
 		id := billing.SubscriptionID(*p.SubscriptionID)
@@ -890,10 +889,10 @@ func PaymentRefunded(p *models.Payment, amountRefunded int64) (billing.Payment, 
 		id := billing.CheckoutSessionID(*p.CheckoutSessionID)
 		out.CheckoutSessionID = &id
 	}
-	if p.Channel == models.ChannelManual {
+	if p.Channel == string(models.ChannelManual) {
 		out.Channel = billing.ChannelManual
 	} else {
-		out.Rail = new(billing.Rail(p.Rail))
+		out.Rail = new(billing.Rail(payments.RailOf(p)))
 	}
 	if p.PspID != nil {
 		psp := billing.PSPID(*p.PspID)
@@ -915,14 +914,15 @@ func PaymentRefunded(p *models.Payment, amountRefunded int64) (billing.Payment, 
 		amt := money.Amount(*p.TaxReversedAmount, p.Currency)
 		out.TaxReversedAmount = &amt
 	}
+	meta := payments.MetadataOf(p)
 	if p.RefundedPaymentID != nil {
 		original := billing.PaymentID(*p.RefundedPaymentID)
 		out.RefundedPaymentID = &original
-		if reason := adminRefundMetadataString(p.Metadata, "admin_refund_reason"); reason != "" {
+		if reason := adminRefundMetadataString(meta, "admin_refund_reason"); reason != "" {
 			out.Reason = &reason
 		}
-	} else if adminRefundMetadataString(p.Metadata, "changed_by") == "staff" {
-		if reason := adminRefundMetadataString(p.Metadata, "reason"); reason != "" {
+	} else if adminRefundMetadataString(meta, "changed_by") == "staff" {
+		if reason := adminRefundMetadataString(meta, "reason"); reason != "" {
 			out.Reason = &reason
 		}
 	}
@@ -935,7 +935,7 @@ func PaymentRefunded(p *models.Payment, amountRefunded int64) (billing.Payment, 
 	return out, money.Err
 }
 
-func paymentKind(p *models.Payment) billing.PaymentKind {
+func paymentKind(p *gen.BillingPayment) billing.PaymentKind {
 	if p.ReversalKind != nil {
 		return billing.PaymentKind(*p.ReversalKind)
 	}

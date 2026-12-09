@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
@@ -695,7 +696,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			SourceKind: "ccbill_rebill", SourceKey: "dirty-before-end", Currency: "USD", Total: 23_000_000,
 			PeriodStart: normalAt, PeriodEnd: normalAt.Add(30 * 24 * time.Hour), DueAt: normalAt,
 			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 23_000_000, Amount: 23_000_000, BillingIntervalHours: ptr(720)}},
-			Payment: &models.Payment{CustomerID: customer, SubscriptionID: &subID, Rail: models.RailCCBill, TransactionID: "ccbill-normal-before-end",
+			Payment: &gen.BillingPayment{CustomerID: customer, SubscriptionID: &subID, Rail: new(string(models.RailCCBill)), TransactionID: "ccbill-normal-before-end",
 				Amount: 23_000_000, Currency: "USD", OccurredAt: normalAt},
 			Settled: true, SettlementSource: "cash",
 		}, now)
@@ -708,7 +709,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			SourceKind: "ccbill_rebill", SourceKey: "dirty-after-end", Currency: "USD", Total: 23_000_000,
 			PeriodStart: lateAt, PeriodEnd: lateAt.Add(30 * 24 * time.Hour), DueAt: lateAt,
 			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 23_000_000, Amount: 23_000_000, BillingIntervalHours: ptr(720)}},
-			Payment: &models.Payment{CustomerID: customer, SubscriptionID: &subID, Rail: models.RailCCBill, TransactionID: "ccbill-late-after-end",
+			Payment: &gen.BillingPayment{CustomerID: customer, SubscriptionID: &subID, Rail: new(string(models.RailCCBill)), TransactionID: "ccbill-late-after-end",
 				Amount: 23_000_000, Currency: "USD", OccurredAt: lateAt},
 			Settled: true, SettlementSource: "cash",
 		}, now)
@@ -739,7 +740,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			SourceKind: "ccbill_rebill", SourceKey: "ancient-after-cancel", Currency: "USD", Total: 23_000_000,
 			PeriodStart: oldChargeAt, PeriodEnd: oldChargeAt.Add(30 * 24 * time.Hour), DueAt: oldChargeAt,
 			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 23_000_000, Amount: 23_000_000, BillingIntervalHours: ptr(720)}},
-			Payment: &models.Payment{CustomerID: customer, SubscriptionID: &oldSubID, Rail: models.RailCCBill, TransactionID: "ccbill-ancient-after-cancel",
+			Payment: &gen.BillingPayment{CustomerID: customer, SubscriptionID: &oldSubID, Rail: new(string(models.RailCCBill)), TransactionID: "ccbill-ancient-after-cancel",
 				Amount: 23_000_000, Currency: "USD", OccurredAt: oldChargeAt},
 			Settled: true, SettlementSource: "cash",
 		}, now)

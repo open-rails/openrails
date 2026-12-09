@@ -60,15 +60,16 @@ func (s *Collector) SettleSolanaTransfer(ctx context.Context, collectionID uuid.
 		if w.Kind != solanamodule.ReferencePurchase {
 			return fmt.Errorf("solana collection %s is not a purchase", collectionID)
 		}
-		session, err := models.CollectionFromGen(row)
+		session := &row
+		state, err := collectionRailState(session)
 		if err != nil {
 			return err
 		}
 		now := s.now()
 		receipt := solanamodule.Receipt{
 			Reference: w.Reference, Signature: t.Signature, SessionID: session.ID,
-			Recipient: getStringField(session.RailState, "recipient"), TokenMint: getStringField(session.RailState, "token_mint"),
-			ExpectedAmount: getUint64Field(session.RailState, "token_amount"),
+			Recipient: getStringField(state, "recipient"), TokenMint: getStringField(state, "token_mint"),
+			ExpectedAmount: getUint64Field(state, "token_amount"),
 			ReceivedAmount: t.Amount, Payer: t.Payer, LandedAt: t.LandedAt,
 		}
 		if w.Signature == t.Signature {
@@ -128,7 +129,7 @@ func (s *Collector) SettleSolanaTransfer(ctx context.Context, collectionID uuid.
 // checkoutTakesSolana leaves a qualified transfer from an expired session to
 // checkout settlement. An unresolved different collection must settle before
 // the same session can accept this transfer.
-func checkoutTakesSolana(ctx context.Context, d *db.DB, attempt *models.Collection) (bool, error) {
+func checkoutTakesSolana(ctx context.Context, d *db.DB, attempt *gen.BillingPaymentCollection) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
@@ -153,7 +154,7 @@ func checkoutTakesSolana(ctx context.Context, d *db.DB, attempt *models.Collecti
 // a savepoint: a transfer that already settled another collection, or a
 // purchase that refuses, leaves nothing. Its payment keeps the transfer as
 // the chain states it.
-func (s *Collector) creditSolanaTransfer(ctx context.Context, d *db.DB, session *models.Collection, receipt *solanamodule.Receipt, t solanamodule.ObservedTransfer) error {
+func (s *Collector) creditSolanaTransfer(ctx context.Context, d *db.DB, session *gen.BillingPaymentCollection, receipt *solanamodule.Receipt, t solanamodule.ObservedTransfer) error {
 	return d.RunInTx(ctx, func(ctx context.Context, sp pgx.Tx) error {
 		inner := s.deps.db.NewWithPgxTx(sp)
 		// One landed transfer settles at most one purchase, across merchants

@@ -100,7 +100,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 			return result, fmt.Errorf("record observed payment: %w", err)
 		}
 		if !result.PaymentCreated {
-			stored, err := svc.GetByPSPTransactionID(db.WithPSPID(ctx, bill.PSPID), payment.Rail, payment.TransactionID)
+			stored, err := svc.GetByPSPTransactionID(db.WithPSPID(ctx, bill.PSPID), payments.RailOf(&payment), payment.TransactionID)
 			if err != nil {
 				return result, err
 			}
@@ -238,7 +238,7 @@ func validate(b Bill) error {
 	if b.Owner != OwnerEngine && b.Owner != OwnerProvider && b.Owner != OwnerNMISchedule {
 		return errors.New("provider bill collection owner is invalid")
 	}
-	if b.Payment != nil && b.Payment.Rail == models.RailSolana {
+	if b.Payment != nil && payments.RailOf(b.Payment) == models.RailSolana {
 		if err := moneyutil.ValidateCurrency(b.Currency); err != nil {
 			return err
 		}
@@ -310,7 +310,7 @@ func validate(b Bill) error {
 		return errors.New("provider bill identity is invalid")
 	}
 	if p := b.Payment; p != nil {
-		if p.CustomerID != b.CustomerID || p.PspID != nil && *p.PspID != b.PSPID || p.Currency != b.Currency || p.Amount <= 0 || !p.IsCharge() || p.Status != "" || p.Channel == models.ChannelManual || p.TransactionID == "" || !sameID(p.SubscriptionID, b.SubscriptionID) {
+		if p.CustomerID != b.CustomerID || p.PspID != nil && *p.PspID != b.PSPID || p.Currency != b.Currency || p.Amount <= 0 || !payments.IsCharge(p) || payments.StatusOf(p) != "" || p.Channel == string(models.ChannelManual) || p.TransactionID == "" || !sameID(p.SubscriptionID, b.SubscriptionID) {
 			return errors.New("bill payment must be an actual scoped positive capture")
 		}
 	}
@@ -318,6 +318,6 @@ func validate(b Bill) error {
 }
 
 func sameID(a, b *uuid.UUID) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
-func samePayment(a, b *models.Payment) bool {
-	return sameID(a.InvoiceID, b.InvoiceID) && sameID(a.SubscriptionID, b.SubscriptionID) && sameID(a.PspID, b.PspID) && a.CustomerID == b.CustomerID && a.Amount == b.Amount && a.Currency == b.Currency && a.Rail == b.Rail && a.TransactionID == b.TransactionID && a.IsCharge()
+func samePayment(a, b *gen.BillingPayment) bool {
+	return sameID(a.InvoiceID, b.InvoiceID) && sameID(a.SubscriptionID, b.SubscriptionID) && sameID(a.PspID, b.PspID) && a.CustomerID == b.CustomerID && a.Amount == b.Amount && a.Currency == b.Currency && payments.RailOf(a) == payments.RailOf(b) && a.TransactionID == b.TransactionID && payments.IsCharge(a)
 }

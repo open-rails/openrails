@@ -1,11 +1,13 @@
 package subscriptions
 
 import (
+	"slices"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -73,58 +75,51 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 		out.CancelType = &v
 	}
 	if len(sub.Items) > 0 {
-		out.Items = make([]billing.SubscriptionItem, 0, len(sub.Items))
-		for i := range sub.Items {
-			iv, err := SubscriptionItemView(&sub.Items[i])
-			if err != nil {
-				return out, err
-			}
-			out.Items = append(out.Items, iv)
-		}
+		out.Items = slices.Clone(sub.Items)
 	}
 	return out, nil
 }
 
-// SubscriptionItemView projects one recurring subscription item onto its wire DTO.
-func SubscriptionItemView(item *models.SubscriptionItem) (billing.SubscriptionItem, error) {
+// subscriptionItemView projects one recurring subscription item row onto its wire DTO.
+func subscriptionItemView(item gen.BillingSubscriptionItem, price *models.Price, product *models.Product, scheduledPrice *models.Price, scheduledProduct *models.Product) (billing.SubscriptionItem, error) {
 	var priceID *billing.PriceID
-	if item.Price != nil {
-		id := item.Price.PublicID
+	if price != nil {
+		id := price.PublicID
 		priceID = &id
 	}
-	buyer, err := BuyerPrice(item.Price)
+	buyer, err := BuyerPrice(price)
 	if err != nil {
 		return billing.SubscriptionItem{}, err
 	}
 	out := billing.SubscriptionItem{
 		ID:         billing.SubscriptionItemID(item.ID),
-		Position:   item.Position,
+		Position:   int(item.Position),
 		IsPrimary:  item.IsPrimary,
 		ProductID:  billing.ProductID(item.ProductID),
 		PriceID:    priceID,
-		Quantity:   CloneQuantity(item.Quantity),
+		Quantity:   models.DerefIntPtr(item.Quantity),
 		RailItemID: item.RailItemID,
 		Price:      buyer,
-		Product:    item.Product.Summary(),
+		Product:    product.Summary(),
 		CreatedAt:  item.CreatedAt,
 		UpdatedAt:  item.UpdatedAt,
 	}
 	if item.PendingEffectiveAt != nil && item.PendingAt != nil {
 		sc := &billing.ScheduledItemChange{
-			Quantity:    CloneQuantity(item.PendingQuantity),
+			Quantity:    models.DerefIntPtr(item.PendingQuantity),
 			Remove:      item.PendingRemove,
 			EffectiveAt: *item.PendingEffectiveAt,
 			CreatedAt:   *item.PendingAt,
 		}
-		if item.ScheduledPrice != nil {
-			id := item.ScheduledPrice.PublicID
+		if scheduledPrice != nil {
+			id := scheduledPrice.PublicID
 			sc.PriceID = &id
-			if sc.Price, err = BuyerPrice(item.ScheduledPrice); err != nil {
+			if sc.Price, err = BuyerPrice(scheduledPrice); err != nil {
 				return billing.SubscriptionItem{}, err
 			}
 		}
-		if item.ScheduledProduct != nil {
-			sc.Product = item.ScheduledProduct.Summary()
+		if scheduledProduct != nil {
+			sc.Product = scheduledProduct.Summary()
 		}
 		out.ScheduledChange = sc
 	}

@@ -542,14 +542,14 @@ func (s *PriceService) CurrentByProducts(ctx context.Context, productIDs []uuid.
 
 // ListKeyMovements returns one keyset page of a key's moves from the
 // configuration history, most recent first.
-func (s *PriceService) ListKeyMovements(ctx context.Context, merchantID, productID uuid.UUID, key string, page billing.PageRequest) (billing.ListPage[*models.PriceKeyMovement], error) {
+func (s *PriceService) ListKeyMovements(ctx context.Context, merchantID, productID uuid.UUID, key string, page billing.PageRequest) (billing.ListPage[gen.ListPriceKeyMovesRow], error) {
 	limit, err := pagination.Limit(page)
 	if err != nil {
-		return billing.ListPage[*models.PriceKeyMovement]{}, err
+		return billing.ListPage[gen.ListPriceKeyMovesRow]{}, err
 	}
 	afterAt, afterID, err := pagination.After(page.Cursor)
 	if err != nil {
-		return billing.ListPage[*models.PriceKeyMovement]{}, err
+		return billing.ListPage[gen.ListPriceKeyMovesRow]{}, err
 	}
 	rows, err := s.db.Gen(ctx).ListPriceKeyMoves(ctx, gen.ListPriceKeyMovesParams{
 		MerchantID: merchantID,
@@ -560,13 +560,9 @@ func (s *PriceService) ListKeyMovements(ctx context.Context, merchantID, product
 		FetchLimit: pagination.Fetch(limit),
 	})
 	if err != nil {
-		return billing.ListPage[*models.PriceKeyMovement]{}, err
+		return billing.ListPage[gen.ListPriceKeyMovesRow]{}, err
 	}
-	moves := make([]*models.PriceKeyMovement, 0, len(rows))
-	for _, r := range rows {
-		moves = append(moves, &models.PriceKeyMovement{ID: r.ID, PriceID: r.PriceID, EffectiveAt: r.OccurredAt, Archived: r.Archived})
-	}
-	return pagination.Cut(moves, limit, func(m *models.PriceKeyMovement) any { return pagination.TimeID{At: m.EffectiveAt, ID: m.ID} }), nil
+	return pagination.Cut(rows, limit, func(m gen.ListPriceKeyMovesRow) any { return pagination.TimeID{At: m.OccurredAt, ID: m.ID} }), nil
 }
 
 // FindByTerms is the stored price holding p's terms under p.Key, which keeps

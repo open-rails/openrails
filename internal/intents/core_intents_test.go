@@ -92,7 +92,7 @@ func TestRefundHandlerDispatchAndCapabilities(t *testing.T) {
 func TestRefundIntentForAndIrreversibleCatalog(t *testing.T) {
 	pid := uuid.New()
 	for _, rail := range []models.Rail{models.RailNMI, models.RailStripe, models.RailCCBill} {
-		typ, provider, key, err := RefundIntentFor(&models.Payment{ID: pid, Rail: rail}, "k1")
+		typ, provider, key, err := RefundIntentFor(&gen.BillingPayment{ID: pid, Rail: new(string(rail))}, "k1")
 		if err != nil {
 			t.Fatalf("RefundIntentFor(%s): %v", rail, err)
 		}

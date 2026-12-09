@@ -40,9 +40,9 @@ func VoidTransactionID(transactionID string) string { return voidPrefix + transa
 // however often the settlement is replayed. A chargeback or dispute reversal
 // has none, nor a refund the provider reported (reported) older than
 // RefundReceiptWindow. A refund OpenRails completes always has one.
-func (s *PaymentService) queueRefundReceipt(ctx context.Context, refund *models.Payment, reported bool) error {
+func (s *PaymentService) queueRefundReceipt(ctx context.Context, refund *gen.BillingPayment, reported bool) error {
 	if refund.ReversalKind == nil || *refund.ReversalKind != ReversalRefund || refund.RefundedPaymentID == nil ||
-		refund.Amount >= 0 || !PaymentStatusSucceeded(refund.Status) || reported && !recent(refund.OccurredAt, s.now()) {
+		refund.Amount >= 0 || !PaymentStatusSucceeded(StatusOf(refund)) || reported && !recent(refund.OccurredAt, s.now()) {
 		return nil
 	}
 	mid, err := merchant.Require(ctx)
@@ -52,7 +52,7 @@ func (s *PaymentService) queueRefundReceipt(ctx context.Context, refund *models.
 	q := s.db.Gen(ctx)
 	amount := -refund.Amount
 	data := models.NotificationData{
-		Amount: &amount, Currency: catalog.Currency(refund.Currency), Rail: billing.Rail(refund.Rail),
+		Amount: &amount, Currency: catalog.Currency(refund.Currency), Rail: billing.Rail(RailOf(refund)),
 		PaymentID: billing.PaymentID(refund.ID), RefundedPaymentID: billing.PaymentID(*refund.RefundedPaymentID),
 		Voided: strings.HasPrefix(refund.TransactionID, voidPrefix),
 	}

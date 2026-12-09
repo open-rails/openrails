@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -163,7 +164,7 @@ type RemoteSubscription struct {
 // rail package so core reconciliation does not depend on provider wire formats.
 type ProviderBill interface {
 	BillSubscriptionID() string
-	Observe(ctx context.Context, d *db.DB, sub *models.Subscription) (observed.Bill, []*models.Payment, error)
+	Observe(ctx context.Context, d *db.DB, sub *models.Subscription) (observed.Bill, []*gen.BillingPayment, error)
 	Record(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (observed.Result, error)
 }
 

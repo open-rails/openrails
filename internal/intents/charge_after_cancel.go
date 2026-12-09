@@ -40,7 +40,7 @@ const ChargeAfterCancelRefundWindow = 30 * 24 * time.Hour
 // queues the payment's full refund. It acts once per payment: a record of it,
 // open or not, means the charge was already handled. A charge no refund is
 // queued for (CCBill, or too old) is critical: a person refunds it.
-func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Payment, clock clockwork.Clock) (refundQueued bool, err error) {
+func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *gen.BillingPayment, clock clockwork.Clock) (refundQueued bool, err error) {
 	if d == nil || d.Pool() != nil || payment == nil {
 		return false, errors.New("charge-after-cancel refund requires the recording transaction")
 	}
@@ -72,7 +72,7 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 		}
 	}
 	evidence := map[string]any{
-		"payment_id": payment.ID.String(), "customer_id": payment.CustomerID.String(), "rail": string(payment.Rail),
+		"payment_id": payment.ID.String(), "customer_id": payment.CustomerID.String(), "rail": string(payments.RailOf(payment)),
 		"transaction_id": payment.TransactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
 	}
 	if payment.SubscriptionID != nil {
@@ -100,7 +100,7 @@ func chargeAfterCancelSubject(payment uuid.UUID) string { return "payment:" + pa
 
 // queueChargeAfterCancelRefund reserves and enqueues the refund; it answers the
 // intent key, or "" when the rail cannot refund automatically.
-func queueChargeAfterCancelRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, key string, clock clockwork.Clock) (string, error) {
+func queueChargeAfterCancelRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *gen.BillingPayment, key string, clock clockwork.Clock) (string, error) {
 	queued, _, err := queueFullRefund(ctx, d, merchantID, payment, key, chargeAfterCancelRefundKey, "charged after cancellation", billing.RefundChargedAfterCancel,
 		map[string]any{"charge_after_cancel": true, "refund_reason": "charged after cancellation"}, clock)
 	return queued, err
@@ -112,7 +112,7 @@ const fraudWarningRefundKey = "fraud_warning"
 // charge an issuer reported as fraud. It answers the reservation the refund
 // completes, or nil when the rail cannot refund automatically or nothing
 // remains to refund.
-func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *models.Payment, clock clockwork.Clock) (*uuid.UUID, error) {
+func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *gen.BillingPayment, clock clockwork.Clock) (*uuid.UUID, error) {
 	if d == nil || d.Pool() != nil || payment == nil {
 		return nil, errors.New("fraud warning refund requires the reporting transaction")
 	}
@@ -135,7 +135,7 @@ func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *models.Paym
 	if _, _, _, err := RefundIntentFor(payment, fraudWarningRefundKey); err != nil {
 		return nil, nil
 	}
-	if payment.Rail == models.RailStripe {
+	if payments.RailOf(payment) == models.RailStripe {
 		if _, err := rails.ResolveStripeRefundTarget(payment); err != nil {
 			return nil, nil
 		}
@@ -152,7 +152,7 @@ func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *models.Paym
 // queueFullRefund reserves and enqueues the refund of what remains of
 // payment; it answers the intent key and the reservation, or "" when the rail
 // cannot refund automatically or nothing remains.
-func queueFullRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
+func queueFullRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *gen.BillingPayment, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
 	return queueRefund(ctx, d, merchantID, payment, true, 0, key, kind, reason, why, metadata, clock)
 }
 
@@ -162,11 +162,12 @@ func queueFullRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, paymen
 // is its subscription's one charge (CCBillRefundTarget); Solana refunds
 // nothing automatically, and nothing refunds a part the rail's minor unit
 // cannot express.
-func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, full bool, amount int64, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
+func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *gen.BillingPayment, full bool, amount int64, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
 	if !full && amount <= 0 {
 		return "", uuid.Nil, nil
 	}
-	if payment.Rail == models.RailCCBill && kind != invoiceLatePaymentRefundKey || payment.Rail == models.RailSolana || payment.PspID == nil {
+	rail := payments.RailOf(payment)
+	if rail == models.RailCCBill && kind != invoiceLatePaymentRefundKey || rail == models.RailSolana || payment.PspID == nil {
 		return "", uuid.Nil, nil
 	}
 	svc := payments.NewPaymentService(d, clock)
@@ -189,7 +190,7 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *m
 		return "", uuid.Nil, fmt.Errorf("%s refund amount: %w", kind, err)
 	}
 	target, transaction := payment.TransactionID, ""
-	switch payment.Rail {
+	switch rail {
 	case models.RailStripe:
 		if target, err = rails.ResolveStripeRefundTarget(payment); err != nil {
 			return "", uuid.Nil, err

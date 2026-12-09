@@ -230,7 +230,7 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 			return nil, err
 		}
 	}
-	var payment *models.Payment
+	var payment *gen.BillingPayment
 	if terms.Amount > 0 {
 		token := charge.TokenTypePSPToken
 		if custodian != "" {
@@ -246,11 +246,15 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 			}
 			meta["refund_review"] = LateChargeReview
 		}
-		payment = &models.Payment{
+		rawMeta, err := models.ToJSONB(staff.Metadata(meta))
+		if err != nil {
+			return nil, err
+		}
+		payment = &gen.BillingPayment{
 			ID: terms.PaymentID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
-			Rail: rail, PspID: &terms.PSPID, TransactionID: transaction,
+			Rail: payments.RailPtr(rail), PspID: &terms.PSPID, TransactionID: transaction,
 			Amount: terms.Amount, Currency: terms.Currency, TokenType: &token,
-			Metadata:   staff.Metadata(meta),
+			Metadata:   rawMeta,
 			OccurredAt: terms.AcceptedAt, CreatedAt: now,
 		}
 		if err := payments.SetMethodCard(ctx, txDB.Gen(ctx), sub.MerchantID, terms.PaymentMethodID, payment); err != nil {
@@ -307,7 +311,7 @@ type InPlaceTierChange struct {
 	RailSubscriptionID    string
 	PeriodEnd             time.Time
 	At                    time.Time
-	Payment               *models.Payment
+	Payment               *gen.BillingPayment
 	Downgrade             bool
 }
 

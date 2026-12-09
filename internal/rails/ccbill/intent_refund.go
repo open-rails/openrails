@@ -89,7 +89,7 @@ func (a *ccbillRefundAdapter) preferredSubaccount(ctx context.Context, intent ge
 			if subID == uuid.Nil && orig.SubscriptionID != nil {
 				subID = *orig.SubscriptionID
 			}
-			if subacc, _ := orig.Metadata[ccbillint.SaleSubaccountKey].(string); strings.TrimSpace(subacc) != "" {
+			if subacc, _ := payments.MetadataOf(orig)[ccbillint.SaleSubaccountKey].(string); strings.TrimSpace(subacc) != "" {
 				return strings.TrimSpace(subacc), subID
 			}
 		}
@@ -228,7 +228,7 @@ func (a *ccbillRefundAdapter) refunded(ctx context.Context, p intents.RefundPayl
 // booked reports the reservation completed: CCBill's notice booked the refund.
 func (a *ccbillRefundAdapter) booked(ctx context.Context, p intents.RefundPayload) bool {
 	reservation, err := a.Payments().GetByID(ctx, p.ReservationID)
-	return err == nil && reservation.Status == payments.PaymentStatusSucceededValue
+	return err == nil && payments.StatusOf(reservation) == payments.PaymentStatusSucceededValue
 }
 
 // Verify settles a refund its notice booked; waits for the notice of one
@@ -323,7 +323,7 @@ func (a *ccbillRefundAdapter) refuse(ctx context.Context, intent gen.BillingActi
 // could not refund: the merchant refunds and cancels it in CCBill's admin, and
 // CCBill's Refund notice books it.
 func (a *ccbillRefundAdapter) raiseRepair(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, why string) {
-	a.recordRepair(ctx, intent, p, func(original *models.Payment) incidents.LedgerRepair {
+	a.recordRepair(ctx, intent, p, func(original *gen.BillingPayment) incidents.LedgerRepair {
 		return ccbillRefundRepair(intent.ID, original, p.ProviderTarget, why,
 			fmt.Sprintf("OpenRails could not refund CCBill sale %s (payment %s) through DataLink: %s. Refund transaction %s and cancel subscription %s in CCBill's admin unless CCBill already shows its refund; CCBill's Refund notice books it.",
 				original.TransactionID, billing.PaymentID(original.ID), why, original.TransactionID, p.ProviderTarget))
@@ -334,14 +334,14 @@ func (a *ccbillRefundAdapter) raiseRepair(ctx context.Context, intent gen.Billin
 // booked: CCBill is to send it.
 func (a *ccbillRefundAdapter) raiseUnbooked(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, confirmed time.Time) {
 	why := "no Refund notice has booked it since " + confirmed.UTC().Format(time.RFC3339)
-	a.recordRepair(ctx, intent, p, func(original *models.Payment) incidents.LedgerRepair {
+	a.recordRepair(ctx, intent, p, func(original *gen.BillingPayment) incidents.LedgerRepair {
 		return ccbillRefundRepair(intent.ID, original, p.ProviderTarget, why,
 			fmt.Sprintf("CCBill refunded sale %s (payment %s) of subscription %s, but %s. Check that CCBill's webhook sends Refund events and redeliver this one from CCBill's admin; its notice books the refund.",
 				original.TransactionID, billing.PaymentID(original.ID), p.ProviderTarget, why))
 	})
 }
 
-func (a *ccbillRefundAdapter) recordRepair(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, repair func(*models.Payment) incidents.LedgerRepair) {
+func (a *ccbillRefundAdapter) recordRepair(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, repair func(*gen.BillingPayment) incidents.LedgerRepair) {
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
 	original, err := a.Payments().GetByID(wctx, p.OriginalPaymentID)
@@ -356,7 +356,7 @@ func (a *ccbillRefundAdapter) recordRepair(ctx context.Context, intent gen.Billi
 
 // ccbillRefundRepair is the repair of a CCBill sale OpenRails did not refund
 // or book: one item per sale.
-func ccbillRefundRepair(operation uuid.UUID, original *models.Payment, subscription, why, action string) incidents.LedgerRepair {
+func ccbillRefundRepair(operation uuid.UUID, original *gen.BillingPayment, subscription, why, action string) incidents.LedgerRepair {
 	return incidents.LedgerRepair{
 		Provider: string(models.RailCCBill), Operation: intents.TypeRefund, TransactionID: original.TransactionID,
 		CustomerID: original.CustomerID.String(), IdempotencyKey: ccbillRefundRepairKey(original.TransactionID),
@@ -369,7 +369,7 @@ func ccbillRefundRepairKey(transaction string) string { return "ccbill_refund:" 
 
 // ClearCCBillRefundRepair clears, in d's transaction, the repair of a CCBill
 // sale once a refund of it is booked.
-func ClearCCBillRefundRepair(ctx context.Context, d *db.DB, original *models.Payment) error {
+func ClearCCBillRefundRepair(ctx context.Context, d *db.DB, original *gen.BillingPayment) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -394,7 +394,7 @@ func statusEvidence(p intents.RefundPayload, status ccbillint.SubscriptionStatus
 // the reservation completes under the notice's refund id with the
 // operation's access choice, and the sale's repair clears. false when no such
 // reservation is pending: the notice books as any other refund.
-func BookCCBillRefund(ctx context.Context, d *db.DB, clock clockwork.Clock, original *models.Payment, refundID string, amount int64) (bool, error) {
+func BookCCBillRefund(ctx context.Context, d *db.DB, clock clockwork.Clock, original *gen.BillingPayment, refundID string, amount int64) (bool, error) {
 	if d == nil || d.Pool() != nil {
 		return false, errors.New("a CCBill refund is booked in its notice's transaction")
 	}
@@ -406,8 +406,9 @@ func BookCCBillRefund(ctx context.Context, d *db.DB, clock clockwork.Clock, orig
 	if err != nil {
 		return false, err
 	}
-	for _, r := range refunds {
-		if r.Status != payments.PaymentStatusPendingValue || r.Amount != -amount {
+	for i := range refunds {
+		r := &refunds[i]
+		if payments.StatusOf(r) != payments.PaymentStatusPendingValue || r.Amount != -amount {
 			continue
 		}
 		intent, err := d.Gen(ctx).GetRefundIntentByReservation(ctx, gen.GetRefundIntentByReservationParams{MerchantID: mid.UUID(), PaymentID: original.ID,

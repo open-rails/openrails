@@ -669,7 +669,11 @@ func (h *NMITierChangeAdapter) recordPaidProration(ctx context.Context, in gen.B
 	if err != nil {
 		return err
 	}
-	payment := &models.Payment{ID: p.NewPaymentID, CustomerID: customer, SubscriptionID: &p.OldSubscriptionID, Rail: models.Rail(in.Rail), PspID: in.PspID, TransactionID: receipt.TransactionID(), Amount: p.ProrationAmount, Currency: p.Currency, OccurredAt: p.PeriodStart, Metadata: map[string]any{"upgrade_intent_id": in.ID.String()}}
+	meta, err := models.ToJSONB(map[string]any{"upgrade_intent_id": in.ID.String()})
+	if err != nil {
+		return err
+	}
+	payment := &gen.BillingPayment{ID: p.NewPaymentID, CustomerID: customer, SubscriptionID: &p.OldSubscriptionID, Rail: payments.RailPtr(models.Rail(in.Rail)), PspID: in.PspID, TransactionID: receipt.TransactionID(), Amount: p.ProrationAmount, Currency: p.Currency, OccurredAt: p.PeriodStart, Metadata: meta}
 	if p.PaymentMethodID != uuid.Nil {
 		payment.PaymentMethodID = &p.PaymentMethodID
 	}
@@ -690,7 +694,7 @@ func (h *NMITierChangeAdapter) recordPaidProration(ctx context.Context, in gen.B
 		if err != nil {
 			return err
 		}
-		if stored.CustomerID != customer || stored.SubscriptionID == nil || *stored.SubscriptionID != p.OldSubscriptionID || stored.PspID == nil || *stored.PspID != *in.PspID || stored.Rail != models.RailNMI || stored.TransactionID != receipt.TransactionID() || stored.Amount != p.ProrationAmount || stored.Currency != p.Currency || !stored.IsCharge() || !stored.OccurredAt.Equal(p.PeriodStart) || stored.Metadata["upgrade_intent_id"] != in.ID.String() {
+		if stored.CustomerID != customer || stored.SubscriptionID == nil || *stored.SubscriptionID != p.OldSubscriptionID || stored.PspID == nil || *stored.PspID != *in.PspID || payments.RailOf(stored) != models.RailNMI || stored.TransactionID != receipt.TransactionID() || stored.Amount != p.ProrationAmount || stored.Currency != p.Currency || !payments.IsCharge(stored) || !stored.OccurredAt.Equal(p.PeriodStart) || payments.MetadataOf(stored)["upgrade_intent_id"] != in.ID.String() {
 			return errors.New("recorded proration contradicts the accepted tier change")
 		}
 		if err := recordProrationAttempt(ctx, d, in, p, customer, payments.Attempt{Approved: true, TransactionID: payment.TransactionID, PaymentID: &payment.ID}, h.Collector.now()); err != nil {
@@ -706,7 +710,7 @@ func (h *NMITierChangeAdapter) recordPaidProration(ctx context.Context, in gen.B
 
 // The accepted operation is the adjustment bill identity; the provider sale
 // is its payment. A zero-price downgrade records terms without invented money.
-func acceptedNMIChangeBill(in gen.BillingAction, p subscriptions.NMIUpgradePayload, customer uuid.UUID, payment *models.Payment) observed.Bill {
+func acceptedNMIChangeBill(in gen.BillingAction, p subscriptions.NMIUpgradePayload, customer uuid.UUID, payment *gen.BillingPayment) observed.Bill {
 	var interval *int
 	if p.RecurringIntervalHours > 0 {
 		interval = &p.RecurringIntervalHours

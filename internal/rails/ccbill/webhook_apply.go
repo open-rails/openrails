@@ -864,11 +864,11 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		payment := &models.Payment{
+		payment := &gen.BillingPayment{
 			ID:             uuidutil.NewV7(),
 			CustomerID:     subscription.CustomerID,
 			SubscriptionID: &subscription.ID,
-			Rail:           models.RailCCBill,
+			Rail:           new(string(models.RailCCBill)),
 			TransactionID:  transactionID,
 			Amount:         amount,
 			Currency:       currencyValue,
@@ -1209,7 +1209,7 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 			return fmt.Errorf("load refunded CCBill subscription: %w", err)
 		}
 		existing, err := svc.GetByPSPTransactionID(ctx, models.RailCCBill, reversalID)
-		var original *models.Payment
+		var original *gen.BillingPayment
 		if identified && err == nil && existing.RefundedPaymentID != nil {
 			original, err = svc.GetByID(ctx, *existing.RefundedPaymentID)
 		} else if !identified || db.IsNotFound(err) {
@@ -1293,8 +1293,8 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 }
 
 // saleSubscription is the CCBill subscription a sale's payment names.
-func saleSubscription(p *models.Payment) string {
-	ref, _ := p.Metadata[ccbillint.SaleSubscriptionKey].(string)
+func saleSubscription(p *gen.BillingPayment) string {
+	ref, _ := payments.MetadataOf(p)[ccbillint.SaleSubscriptionKey].(string)
 	return strings.TrimSpace(ref)
 }
 
@@ -1601,7 +1601,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 // recordCCBillChargeback records the chargeback with its reason and card
 // network. CCBill reports no outcome.
 // customer is the subscription's, recorded on a case no charge holds.
-func (s *CCBillWebhookService) recordCCBillChargeback(ctx context.Context, d *db.DB, data CCBillChargebackEvent, customer uuid.UUID, original, reversal *models.Payment, amount int64, currency string) error {
+func (s *CCBillWebhookService) recordCCBillChargeback(ctx context.Context, d *db.DB, data CCBillChargebackEvent, customer uuid.UUID, original, reversal *gen.BillingPayment, amount int64, currency string) error {
 	psp, err := db.RequirePSPID(ctx)
 	if err != nil {
 		return fmt.Errorf("record CCBill chargeback: %w", err)
@@ -1715,7 +1715,7 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 		if err != nil {
 			return err
 		}
-		bill.Payment = &models.Payment{CustomerID: sub.CustomerID, SubscriptionID: &sub.ID, PspID: &sub.PspID, Rail: models.RailCCBill,
+		bill.Payment = &gen.BillingPayment{CustomerID: sub.CustomerID, SubscriptionID: &sub.ID, PspID: &sub.PspID, Rail: new(string(models.RailCCBill)),
 			TransactionID: transactionID, Amount: amount, Currency: currencyValue, OccurredAt: *at, CreatedAt: s.now()}
 		payments.SetCard(bill.Payment, models.ParseCard(data.CardType, data.Last4, ""))
 		bill.Settled, bill.SettlementSource = true, "cash"

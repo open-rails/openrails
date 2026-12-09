@@ -45,7 +45,7 @@ func (s *StripeWebhookService) raiseStripeRefundReturned(ctx context.Context, re
 	if err != nil && !db.IsNotFound(err) {
 		return fmt.Errorf("lookup stripe refund payment: %w", err)
 	}
-	if err != nil || reversal.RefundedPaymentID == nil || reversal.Status != payments.PaymentStatusSucceededValue {
+	if err != nil || reversal.RefundedPaymentID == nil || payments.StatusOf(reversal) != payments.PaymentStatusSucceededValue {
 		s.Log.InfoContext(ctx, "Stripe refund is not succeeded; skipping ledger and entitlement changes", "refund_id", refundID, "status", refund.Status)
 		return nil
 	}
@@ -64,14 +64,14 @@ func (s *StripeWebhookService) raiseStripeRefundReturned(ctx context.Context, re
 	return nil
 }
 
-func (s *StripeWebhookService) recordRefundReturned(ctx context.Context, mid uuid.UUID, key, refundID, status string, reversal *models.Payment) error {
+func (s *StripeWebhookService) recordRefundReturned(ctx context.Context, mid uuid.UUID, key, refundID, status string, reversal *gen.BillingPayment) error {
 	original, err := s.PaymentService.GetByID(ctx, *reversal.RefundedPaymentID)
 	if err != nil {
 		return err
 	}
 	// Set once the payment's refunds, together, revoked its access: not
 	// necessarily by this refund.
-	revoked, _ := original.Metadata["refund_access_revoked"].(bool)
+	revoked, _ := payments.MetadataOf(original)["refund_access_revoked"].(bool)
 	withdrew, err := s.PaymentService.UnitsWithdrawn(ctx, mid, original.ID, reversal.ID)
 	if err != nil {
 		return err

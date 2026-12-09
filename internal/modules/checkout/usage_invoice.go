@@ -150,7 +150,7 @@ type UsageRemittance struct {
 // brings beyond is the payer's, which no rail can refund: a charge.unexpected
 // item for staff to refund it, never credit.
 // created is false when the same remittance was already recorded.
-func (s *Collector) RecordUsageRemittance(ctx context.Context, in UsageRemittance) (payment *models.Payment, created bool, err error) {
+func (s *Collector) RecordUsageRemittance(ctx context.Context, in UsageRemittance) (payment *gen.BillingPayment, created bool, err error) {
 	if s == nil || s.deps == nil || s.deps.db == nil {
 		return nil, false, fmt.Errorf("money service not initialized")
 	}
@@ -176,8 +176,8 @@ func (s *Collector) RecordUsageRemittance(ctx context.Context, in UsageRemittanc
 			if prior.InvoiceID == nil || *prior.InvoiceID != in.InvoiceID || prior.Amount != in.Amount || in.PaidAt != nil && !prior.OccurredAt.Equal(in.PaidAt.UTC().Truncate(time.Microsecond)) {
 				return billing.ErrIdempotencyKeyReused
 			}
-			payment, e = models.PaymentFromGen(prior)
-			return e
+			payment = &prior
+			return nil
 		case !errors.Is(e, pgx.ErrNoRows):
 			return e
 		}
@@ -225,8 +225,8 @@ func (s *Collector) RecordUsageRemittance(ctx context.Context, in UsageRemittanc
 			return e
 		}
 		created = true
-		payment, e = models.PaymentFromGen(row)
-		return e
+		payment = &row
+		return nil
 	})
 	if err != nil {
 		return nil, false, err

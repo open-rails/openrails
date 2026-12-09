@@ -219,7 +219,7 @@ func (a *refundAdapter) Resolve(ctx context.Context, intent gen.BillingAction, p
 		if strings.EqualFold(re.Status, "failed") || strings.EqualFold(re.Status, "canceled") {
 			continue
 		}
-		if _, err := a.Payments().GetByPSPTransactionID(lookup, original.Rail, re.ID); db.IsNotFound(err) {
+		if _, err := a.Payments().GetByPSPTransactionID(lookup, models.Rail(models.DerefStr(original.Rail)), re.ID); db.IsNotFound(err) {
 			return intents.Outcome{}, intents.RejectResolution("Stripe lists refund %s of this charge that OpenRails has not recorded; if it is this refund, resolve with --receipt %s", re.ID, re.ID)
 		} else if err != nil {
 			return intents.Outcome{}, intents.RejectResolution("look up Stripe refund %s: %v", re.ID, err)
@@ -239,7 +239,7 @@ func (a *refundAdapter) unclaimedRefund(ctx context.Context, intent gen.BillingA
 	if original.PspID != nil {
 		lookup = db.WithPSPID(ctx, *original.PspID)
 	}
-	recorded, err := a.Payments().GetByPSPTransactionID(lookup, original.Rail, re.ID)
+	recorded, err := a.Payments().GetByPSPTransactionID(lookup, models.Rail(models.DerefStr(original.Rail)), re.ID)
 	switch {
 	case err == nil:
 		return intents.RejectResolution("OpenRails already recorded Stripe refund %s as payment %s; it is not this operation's receipt", re.ID, billing.PaymentID(recorded.ID))

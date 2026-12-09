@@ -120,7 +120,6 @@ type Price struct {
 	// Relationships
 	Product       *Product       `json:"-"`
 	Subscriptions []Subscription `json:"-"`
-	Payments      []Payment      `json:"-"`
 }
 
 // Kind identifies the terms held by the price.

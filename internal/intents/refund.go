@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
@@ -134,13 +133,14 @@ func (r RefundReservations) checkRelevance(ctx context.Context, intent gen.Billi
 		}
 		return Relevance{}, err
 	}
-	switch strings.ToLower(strings.TrimSpace(reservation.Status)) {
+	status := payments.StatusOf(reservation)
+	switch strings.ToLower(strings.TrimSpace(status)) {
 	case payments.PaymentStatusPendingValue:
 		return StillRelevant(), nil
 	case payments.PaymentStatusSucceededValue, "":
 		return SupersededBy("refund reservation already completed"), nil
 	default:
-		return SupersededBy(fmt.Sprintf("refund reservation released (status=%s)", reservation.Status)), nil
+		return SupersededBy(fmt.Sprintf("refund reservation released (status=%s)", status)), nil
 	}
 }
 
@@ -168,7 +168,7 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingActi
 		if err != nil {
 			return err
 		}
-		if payments.PaymentStatusSucceeded(reservation.Status) {
+		if payments.PaymentStatusSucceeded(payments.StatusOf(reservation)) {
 			return nil
 		}
 		if p.RevokeAccess {
@@ -186,7 +186,7 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingActi
 		if original.PspID != nil {
 			lookup = db.WithPSPID(ctx, *original.PspID)
 		}
-		if existing, err := svc.GetByPSPTransactionID(lookup, original.Rail, providerRefundID); err == nil && existing.ID != reservation.ID {
+		if existing, err := svc.GetByPSPTransactionID(lookup, payments.RailOf(original), providerRefundID); err == nil && existing.ID != reservation.ID {
 			if existing.RefundedPaymentID == nil || *existing.RefundedPaymentID != original.ID {
 				return fmt.Errorf("provider refund %s is recorded against another payment", providerRefundID)
 			}
@@ -194,7 +194,7 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingActi
 		} else if err != nil && !db.IsNotFound(err) {
 			return err
 		}
-		metadata := reservation.Metadata
+		metadata := payments.MetadataOf(reservation)
 		if metadata == nil {
 			metadata = map[string]any{}
 		}
@@ -307,7 +307,7 @@ func (r RefundReservations) KnownReceipt(ctx context.Context, intent gen.Billing
 	if err != nil {
 		return "", err
 	}
-	if ref, _ := reservation.Metadata["provider_refund_id"].(string); ref != "" {
+	if ref, _ := payments.MetadataOf(reservation)["provider_refund_id"].(string); ref != "" {
 		return ref, nil
 	}
 	return EvidenceString(intent, "provider_refund_id"), nil
@@ -370,8 +370,8 @@ func (r RefundReservations) fenceSend(ctx context.Context, intent gen.BillingAct
 		if err != nil {
 			return err
 		}
-		if !strings.EqualFold(strings.TrimSpace(reservation.Status), payments.PaymentStatusPendingValue) {
-			return fmt.Errorf("%w (reservation %s)", errReservationReleased, reservation.Status)
+		if status := payments.StatusOf(reservation); !strings.EqualFold(strings.TrimSpace(status), payments.PaymentStatusPendingValue) {
+			return fmt.Errorf("%w (reservation %s)", errReservationReleased, status)
 		}
 		store := NewStore(txDB)
 		current, err := store.Get(ctx, intent.ID)
@@ -568,9 +568,9 @@ func (h *RefundHandler) Resolve(ctx context.Context, intent gen.BillingAction, r
 }
 
 // RefundIntentFor selects the rail while keeping one caller operation identity.
-func RefundIntentFor(payment *models.Payment, clientKey string) (intentType, provider, idempotencyKey string, err error) {
+func RefundIntentFor(payment *gen.BillingPayment, clientKey string) (intentType, provider, idempotencyKey string, err error) {
 	if payment == nil {
 		return "", "", "", errors.New("payment is required")
 	}
-	return TypeRefund, strings.ToLower(string(payment.Rail)), RefundIdempotencyKey(payment.ID, clientKey), nil
+	return TypeRefund, strings.ToLower(string(payments.RailOf(payment))), RefundIdempotencyKey(payment.ID, clientKey), nil
 }

@@ -79,7 +79,7 @@ func (s *Service) ListPriceHistory(ctx context.Context, id billing.PriceID, page
 		if err != nil {
 			return billing.ListPage[billing.PriceKeyMovement]{}, err
 		}
-		out.Items = append(out.Items, billing.PriceKeyMovement{EffectiveAt: m.EffectiveAt, Archived: m.Archived, Price: view})
+		out.Items = append(out.Items, billing.PriceKeyMovement{EffectiveAt: m.OccurredAt, Archived: m.Archived, Price: view})
 	}
 	return out, nil
 }

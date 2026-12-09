@@ -73,12 +73,12 @@ type Grant struct {
 // GrantProduct records one free grant once per idempotency key, with its
 // customer's convergence. A replay with the same terms returns the recorded
 // window and created=false; a removed window is a conflict.
-func (s *Service) GrantProduct(ctx context.Context, g Grant) (*models.ProductAccess, bool, error) {
+func (s *Service) GrantProduct(ctx context.Context, g Grant) (*gen.BillingProductAccess, bool, error) {
 	if s == nil || s.db == nil {
 		return nil, false, fmt.Errorf("product access service not initialized")
 	}
 	if s.db.Tx() == nil {
-		var window *models.ProductAccess
+		var window *gen.BillingProductAccess
 		var created bool
 		err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -107,7 +107,7 @@ func (s *Service) GrantProduct(ctx context.Context, g Grant) (*models.ProductAcc
 		if recorded.DeletedAt != nil {
 			return nil, false, ErrGrantedWindowRemoved
 		}
-		return models.ProductAccessFromGen(recorded), false, nil
+		return &recorded, false, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, err
@@ -253,8 +253,8 @@ func subscriptionAccessRefusal(sub billing.SubscriptionID) error {
 
 // refuseLiveSubscriptionWindow refuses a subscription period's or its renewal
 // grace's window while the subscription is live and not canceled.
-func (s *Service) refuseLiveSubscriptionWindow(ctx context.Context, window *models.ProductAccess) error {
-	if window.SourceType != models.AccessSourceSubscription && window.SourceType != models.AccessSourceGrace {
+func (s *Service) refuseLiveSubscriptionWindow(ctx context.Context, window *gen.BillingProductAccess) error {
+	if window.SourceType != string(models.AccessSourceSubscription) && window.SourceType != string(models.AccessSourceGrace) {
 		return nil
 	}
 	id, err := uuid.Parse(window.SourceID)
@@ -296,14 +296,14 @@ func tellAccessEnded(ctx context.Context, txDB *db.DB, ents *entitlements.Entitl
 		return err
 	}
 	var subscriptionID billing.SubscriptionID
-	if window.SourceType == models.AccessSourceSubscription || window.SourceType == models.AccessSourceGrace {
+	if window.SourceType == string(models.AccessSourceSubscription) || window.SourceType == string(models.AccessSourceGrace) {
 		if id, err := uuid.Parse(window.SourceID); err == nil {
 			subscriptionID = billing.SubscriptionID(id)
 		}
 	}
 	var revokeReason models.AccessRevokeReason
 	if window.RevokeReason != nil {
-		revokeReason = *window.RevokeReason
+		revokeReason = models.AccessRevokeReason(*window.RevokeReason)
 	}
 	return subscriptions.RecordAccessEnded(ctx, txDB, window.CustomerID, billing.ProductID(window.ProductID), subscriptionID, window.RevokedAt.UTC(), now, "admin_manual", subscriptions.EndReasonForAccessRevoke(revokeReason))
 }

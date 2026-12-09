@@ -94,28 +94,29 @@ func (w *PGLocalWriter) RecordRefund(ctx context.Context, a RecordRefundAction) 
 	if err != nil {
 		return false, err
 	}
-	if original.InvoiceID == nil || original.CustomerID != a.CustomerID || string(original.Rail) != a.Rail || !strings.EqualFold(original.Currency, a.Currency) || original.PspID == nil || a.PspID == nil || *original.PspID != *a.PspID {
+	originalRail := payments.RailOf(original)
+	if original.InvoiceID == nil || original.CustomerID != a.CustomerID || string(originalRail) != a.Rail || !strings.EqualFold(original.Currency, a.Currency) || original.PspID == nil || a.PspID == nil || *original.PspID != *a.PspID {
 		return false, observed.ErrConflict
 	}
 	if a.SubscriptionID != nil && (original.SubscriptionID == nil || *a.SubscriptionID != *original.SubscriptionID) {
 		return false, observed.ErrConflict
 	}
 	// Reject actions prepared before ambiguous NMI refunds required review.
-	if original.Rail == models.RailNMI && a.TransactionID == original.TransactionID {
+	if originalRail == models.RailNMI && a.TransactionID == original.TransactionID {
 		return false, observed.ErrConflict
 	}
 	key := a.TransactionID
 	if key == original.TransactionID {
 		key = "refund:" + key
 	}
-	_, lookupErr := svc.GetByPSPTransactionID(db.WithPSPID(ctx, *original.PspID), original.Rail, key)
+	_, lookupErr := svc.GetByPSPTransactionID(db.WithPSPID(ctx, *original.PspID), originalRail, key)
 	if lookupErr != nil && !db.IsNotFound(lookupErr) {
 		return false, lookupErr
 	}
-	if original.Rail == models.RailStripe {
+	if originalRail == models.RailStripe {
 		return w.recordStripeRefund(ctx, original, key, amount, a)
 	}
-	if original.Rail == models.RailNMI {
+	if originalRail == models.RailNMI {
 		err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			scoped := payments.NewPaymentService(w.DB.NewWithPgxTx(tx), clockwork.NewFakeClockAt(w.now()))
 			receipt, err := scoped.RecordObservedRefund(ctx, original.ID, key, amount, payments.ReversalRefund, a.PurchasedAt, a.Metadata)
@@ -139,7 +140,7 @@ func (w *PGLocalWriter) RecordRefund(ctx context.Context, a RecordRefundAction) 
 // RDR resolution's refund a prevented case of the charge took or takes now:
 // that case's reversal returned the money already. It decides under the
 // locks the case's and the refund's notices take.
-func (w *PGLocalWriter) recordStripeRefund(ctx context.Context, original *models.Payment, ref string, amount int64, a RecordRefundAction) (bool, error) {
+func (w *PGLocalWriter) recordStripeRefund(ctx context.Context, original *gen.BillingPayment, ref string, amount int64, a RecordRefundAction) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
@@ -159,7 +160,7 @@ func (w *PGLocalWriter) recordStripeRefund(ctx context.Context, original *models
 		}
 		scoped := payments.NewPaymentService(d, clockwork.NewFakeClockAt(w.now()))
 		lookup := db.WithPSPID(ctx, *original.PspID)
-		if _, err := scoped.GetByPSPTransactionID(lookup, original.Rail, ref); err == nil {
+		if _, err := scoped.GetByPSPTransactionID(lookup, payments.RailOf(original), ref); err == nil {
 			// Recorded: a replay checks it states the same facts.
 			_, err := scoped.RecordObservedRefund(ctx, original.ID, ref, amount, payments.ReversalRefund, a.PurchasedAt, a.Metadata)
 			return err
@@ -176,8 +177,9 @@ func (w *PGLocalWriter) recordStripeRefund(ctx context.Context, original *models
 			return err
 		}
 		pending := false
-		for _, r := range refunds {
-			pending = pending || r.Amount < 0 && strings.EqualFold(strings.TrimSpace(r.Status), payments.PaymentStatusPendingValue)
+		for i := range refunds {
+			r := &refunds[i]
+			pending = pending || r.Amount < 0 && strings.EqualFold(strings.TrimSpace(payments.StatusOf(r)), payments.PaymentStatusPendingValue)
 		}
 		if !pending {
 			prevention, err := q.GetAbsorbingPrevention(ctx, gen.GetAbsorbingPreventionParams{MerchantID: mid.UUID(), PaymentID: original.ID,

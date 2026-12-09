@@ -115,11 +115,15 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 	if row.CustomerID == nil {
 		return "", fmt.Errorf("checkout %s has no customer bound for late payment", row.ID)
 	}
-	p := &models.Payment{
+	meta, err := models.ToJSONB(charge.Metadata)
+	if err != nil {
+		return "", err
+	}
+	p := &gen.BillingPayment{
 		ID: charge.PaymentID, CustomerID: *row.CustomerID, CheckoutSessionID: &row.ID,
-		Channel: models.ChannelRail, Rail: models.Rail(charge.Rail), PspID: &charge.PSPID,
+		Channel: string(models.ChannelRail), Rail: payments.RailPtr(models.Rail(charge.Rail)), PspID: &charge.PSPID,
 		TransactionID: charge.TransactionID, Amount: charge.Amount, Currency: models.DerefStr(row.Currency),
-		Metadata: charge.Metadata, OccurredAt: charge.PurchasedAt, CreatedAt: now,
+		Metadata: meta, OccurredAt: charge.PurchasedAt, CreatedAt: now,
 	}
 	if charge.PaymentMethodID == uuid.Nil {
 		payments.SetCard(p, charge.Card)

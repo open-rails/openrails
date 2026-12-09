@@ -384,12 +384,12 @@ func (s *Collector) buildPayableSolanaTransaction(ctx context.Context, account s
 	if err != nil {
 		return nil, err
 	}
-	session, err := models.CollectionFromGen(attempt)
+	state, err := collectionRailState(&attempt)
 	if err != nil {
 		return nil, err
 	}
-	if quote, ok := solanaQuoteExpiresAt(session); ok && s.now().After(quote) && solanaSubscribes(session) {
-		if err := s.reofferSolanaSubscribe(ctx, target, session); err != nil {
+	if quote, ok := solanaQuoteExpiresAt(state); ok && s.now().After(quote) && solanaSubscribes(state) {
+		if err := s.reofferSolanaSubscribe(ctx, target, &attempt, state); err != nil {
 			return nil, err
 		}
 		if _, attempt, err = load(); err != nil {
@@ -409,8 +409,8 @@ func (s *Collector) buildPayableSolanaTransaction(ctx context.Context, account s
 					Message: solanamodule.PaymentInstructions(attempt.Amount, attempt.Currency, railStateText(attempt.RailState, "token_symbol"))}, nil
 			}
 		}
-		if session.Reference != nil {
-			landed, err := s.deps.solanaTransactions.ReferenceHasOurTransfer(ctx, *session.Reference, railStateText(attempt.RailState, "recipient"), railStateText(attempt.RailState, "token_mint"), session.ID)
+		if attempt.Reference != nil {
+			landed, err := s.deps.solanaTransactions.ReferenceHasOurTransfer(ctx, *attempt.Reference, railStateText(attempt.RailState, "recipient"), railStateText(attempt.RailState, "token_mint"), attempt.ID)
 			if errors.Is(err, solanamodule.ErrReferenceUndetermined) {
 				return nil, fmt.Errorf("%w: a transfer for this invoice may be in flight; try again shortly", ErrCollectionConflict)
 			}
@@ -425,8 +425,8 @@ func (s *Collector) buildPayableSolanaTransaction(ctx context.Context, account s
 		if err != nil {
 			return nil, err
 		}
-		next := CollectionID(mid.UUID(), target.id, "requote:"+session.ID.String())
-		if err := s.startSolana(ctx, target, next, session.PspID, railStateText(attempt.RailState, "token_symbol"), session.ID); err != nil && !errors.Is(err, invoices.ErrInProgress) {
+		next := CollectionID(mid.UUID(), target.id, "requote:"+attempt.ID.String())
+		if err := s.startSolana(ctx, target, next, attempt.PspID, railStateText(attempt.RailState, "token_symbol"), attempt.ID); err != nil && !errors.Is(err, invoices.ErrInProgress) {
 			return nil, err
 		}
 		if _, attempt, err = load(); err != nil {
@@ -471,7 +471,7 @@ func (s *Collector) solanaCollection(ctx context.Context, invoiceID uuid.UUID) (
 
 // solanaInvoiceLive reports whether a transfer on session still pays its
 // invoice: the invoice takes payment and session is its current collection.
-func solanaInvoiceLive(ctx context.Context, d *db.DB, session *models.Collection) (bool, error) {
+func solanaInvoiceLive(ctx context.Context, d *db.DB, session *gen.BillingPaymentCollection) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
@@ -485,14 +485,14 @@ func solanaInvoiceLive(ctx context.Context, d *db.DB, session *models.Collection
 
 // creditSolanaPayable records a verified transfer in the receipt transaction,
 // its payment keeping the transfer's evidence.
-func (s *Collector) creditSolanaPayable(ctx context.Context, d *db.DB, attempt *models.Collection, t solanamodule.ObservedTransfer, evidence map[string]any) (uuid.UUID, invoices.Outcome, error) {
+func (s *Collector) creditSolanaPayable(ctx context.Context, d *db.DB, attempt *gen.BillingPaymentCollection, t solanamodule.ObservedTransfer, evidence map[string]any) (uuid.UUID, invoices.Outcome, error) {
 	landed := s.now()
 	if t.LandedAt != nil {
 		landed = *t.LandedAt
 	}
 	payment := uuidutil.NewV7()
 	charge := invoices.Charge{PaymentID: payment, OperationID: attempt.ID, PSPID: attempt.PspID, Rail: string(models.RailSolana),
-		TransactionID: t.Signature, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: landed, Metadata: evidence}
+		TransactionID: t.Signature, Amount: attempt.Amount, Currency: attempt.Currency, PurchasedAt: landed, Metadata: evidence}
 	ctx = db.WithPSPID(ctx, attempt.PspID)
 	if attempt.CheckoutSessionID != nil {
 		outcome, err := s.sessions.Settle(ctx, d, *attempt.CheckoutSessionID, &charge)

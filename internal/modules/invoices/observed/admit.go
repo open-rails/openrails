@@ -267,7 +267,7 @@ func platformRenewalAttempt(ctx context.Context, q *gen.Queries, merchantID uuid
 	if err != nil {
 		return err
 	}
-	if in.InvoiceID == nil || *in.InvoiceID != invoice.ID || in.CustomerID != b.CustomerID || in.Amount != b.Total || in.Currency != b.Currency || in.Rail != string(b.Payment.Rail) || in.ActionID == nil {
+	if in.InvoiceID == nil || *in.InvoiceID != invoice.ID || in.CustomerID != b.CustomerID || in.Amount != b.Total || in.Currency != b.Currency || in.Rail != models.DerefStr(b.Payment.Rail) || in.ActionID == nil {
 		return ErrConflict
 	}
 	act, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: merchantID, ID: *in.ActionID})

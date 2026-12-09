@@ -61,9 +61,13 @@ func (s *Collector) holdMismatchedPage(ctx context.Context, attempt gen.BillingP
 			return err
 		}
 		now := s.now()
-		payment := &models.Payment{ID: paymentID, CustomerID: customer, InvoiceID: attempt.InvoiceID, CheckoutSessionID: attempt.CheckoutSessionID,
-			Channel: models.ChannelRail, Rail: models.RailStripe, PspID: &psp, TransactionID: transaction, Amount: amount, Currency: paid,
-			OccurredAt: now, CreatedAt: now, Metadata: map[string]any{"stripe_payment_intent_id": paymentIntent, "stripe_checkout_session_id": sessionID}}
+		meta, err := models.ToJSONB(map[string]any{"stripe_payment_intent_id": paymentIntent, "stripe_checkout_session_id": sessionID})
+		if err != nil {
+			return err
+		}
+		payment := &gen.BillingPayment{ID: paymentID, CustomerID: customer, InvoiceID: attempt.InvoiceID, CheckoutSessionID: attempt.CheckoutSessionID,
+			Channel: string(models.ChannelRail), Rail: new(string(models.RailStripe)), PspID: &psp, TransactionID: transaction, Amount: amount, Currency: paid,
+			OccurredAt: now, CreatedAt: now, Metadata: meta}
 		if err := payments.NewPaymentService(d, s.deps.clock).Create(ctx, payment); err != nil {
 			return err
 		}
@@ -112,7 +116,7 @@ func (s *Collector) reopenPayable(ctx context.Context, d *db.DB, attempt gen.Bil
 
 // raisePageMismatch is the payment's item under PageMismatch, whose approval
 // refunds it.
-func raisePageMismatch(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, attempt gen.BillingPaymentCollection, payment *models.Payment, sessionID string) error {
+func raisePageMismatch(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, attempt gen.BillingPaymentCollection, payment *gen.BillingPayment, sessionID string) error {
 	pay := billing.PaymentID(payment.ID)
 	kind, key, id := "invoice", "invoice_id", ""
 	if attempt.CheckoutSessionID != nil {

@@ -15,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
-func initialBill(ctx context.Context, d *db.DB, params *CreateMembershipParams, sub *models.Subscription, p *models.Payment, now time.Time) (observed.Result, error) {
+func initialBill(ctx context.Context, d *db.DB, params *CreateMembershipParams, sub *models.Subscription, p *gen.BillingPayment, now time.Time) (observed.Result, error) {
 	// An accepted engine charge names the saved card it charged.
 	if p != nil && params.Prepared != nil && params.Prepared.PaymentMethodID != uuid.Nil {
 		mid, err := merchant.Require(ctx)
@@ -64,7 +64,7 @@ func initialBill(ctx context.Context, d *db.DB, params *CreateMembershipParams, 
 	return recorded, nil
 }
 
-func renewalBill(ctx context.Context, d *db.DB, params *RenewMembershipParams, sub *models.Subscription, p *models.Payment, now time.Time) (observed.Result, error) {
+func renewalBill(ctx context.Context, d *db.DB, params *RenewMembershipParams, sub *models.Subscription, p *gen.BillingPayment, now time.Time) (observed.Result, error) {
 	if p != nil && params.PaymentMethodID != uuid.Nil {
 		if err := payments.SetMethodCard(ctx, d.Gen(ctx), sub.MerchantID, params.PaymentMethodID, p); err != nil {
 			return observed.Result{}, err
@@ -193,7 +193,7 @@ func renewalBill(ctx context.Context, d *db.DB, params *RenewMembershipParams, s
 	return observed.Record(ctx, d, b, now)
 }
 
-func paymentHasPrice(ctx context.Context, d *db.DB, p *models.Payment, price uuid.UUID) error {
+func paymentHasPrice(ctx context.Context, d *db.DB, p *gen.BillingPayment, price uuid.UUID) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err

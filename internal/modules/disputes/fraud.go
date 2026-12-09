@@ -27,7 +27,7 @@ type FraudWarning struct {
 	PSPID       uuid.UUID
 	Rail        models.Rail
 	ProviderRef string
-	Payment     *models.Payment
+	Payment     *gen.BillingPayment
 	// FraudType is the rail's fraud type, verbatim.
 	FraudType  string
 	Actionable bool

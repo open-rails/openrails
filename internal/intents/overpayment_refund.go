@@ -77,11 +77,12 @@ func RefundOverpayment(ctx context.Context, d *db.DB, paymentID, source uuid.UUI
 	if payment.InvoiceID != nil {
 		evidence["invoice_id"] = payment.InvoiceID.String()
 	}
-	if payment.Rail != "" {
-		evidence["rail"] = string(payment.Rail)
+	rail := payments.RailOf(payment)
+	if rail != "" {
+		evidence["rail"] = string(rail)
 	}
 	action := "A payment brought more than its usage invoice had due and no refund can reach it automatically: refund refund_amount to the payer"
-	switch payment.Rail {
+	switch rail {
 	case models.RailSolana:
 		action += " from the merchant wallet."
 	case "":

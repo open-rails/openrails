@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
@@ -126,7 +126,8 @@ func writePaymentPage(r *httprequest.Request, params billing.PaymentListParams, 
 		return
 	}
 	out := billing.ListPage[billing.Payment]{Items: make([]billing.Payment, 0, len(page.Items)), HasMore: page.HasMore, Next: page.Next}
-	for _, p := range page.Items {
+	for i := range page.Items {
+		p := &page.Items[i]
 		payment, err := billingservice.PaymentRefunded(p, refunded[p.ID])
 		if err != nil {
 			r.InternalError("failed to show a payment", err)
@@ -222,7 +223,7 @@ func writeRecordedPayment(r *httprequest.Request, status int, id uuid.UUID) {
 		return
 	}
 	if refunds == nil {
-		refunds = []*models.Payment{}
+		refunds = []gen.BillingPayment{}
 	}
 	view, err := billingservice.PaymentView(payment, refunds)
 	if err != nil {

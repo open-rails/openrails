@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/railresolve"
 )
 
@@ -42,13 +43,13 @@ const ccbillSaleSubscriptionKey = "rail_subscription_id"
 // held for refund opened. amount is the refund asked for and refunded what
 // payment's refunds already hold. Any other refund wraps
 // ErrCCBillRefundUnsupported, saying why.
-func CCBillRefundTarget(ctx context.Context, q *gen.Queries, payment *models.Payment, amount, refunded int64) (string, error) {
+func CCBillRefundTarget(ctx context.Context, q *gen.Queries, payment *gen.BillingPayment, amount, refunded int64) (string, error) {
 	id := billing.PaymentID(payment.ID)
 	refuse := func(format string, args ...any) (string, error) {
 		return "", fmt.Errorf("%w; %s: refund it in CCBill's admin", ErrCCBillRefundUnsupported, fmt.Sprintf(format, args...))
 	}
 	switch {
-	case payment.Rail != models.RailCCBill || payment.PspID == nil:
+	case payments.RailOf(payment) != models.RailCCBill || payment.PspID == nil:
 		return refuse("payment %s is not a CCBill charge", id)
 	case refunded > 0:
 		return refuse("payment %s is already partly refunded", id)
@@ -56,7 +57,7 @@ func CCBillRefundTarget(ctx context.Context, q *gen.Queries, payment *models.Pay
 		return refuse("this refunds part of payment %s", id)
 	}
 	if payment.SubscriptionID == nil {
-		if ref, _ := payment.Metadata[ccbillSaleSubscriptionKey].(string); strings.TrimSpace(ref) != "" {
+		if ref, _ := payments.MetadataOf(payment)[ccbillSaleSubscriptionKey].(string); strings.TrimSpace(ref) != "" {
 			return strings.TrimSpace(ref), nil
 		}
 		return refuse("payment %s names no CCBill subscription", id)

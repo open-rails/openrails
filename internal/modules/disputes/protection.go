@@ -124,7 +124,7 @@ func (s *Service) stageHeldProtection(ctx context.Context, dispute gen.BillingDi
 	return nil
 }
 
-func (s *Service) stageProviderCancels(ctx context.Context, payment *models.Payment, cause, chargeback string, now time.Time) error {
+func (s *Service) stageProviderCancels(ctx context.Context, payment *gen.BillingPayment, cause, chargeback string, now time.Time) error {
 	if payment == nil {
 		return nil
 	}
@@ -334,7 +334,7 @@ func (s *Service) protectChargeback(ctx context.Context, dispute gen.BillingDisp
 
 // finishProtectionIfAlone completes protection when no other provider-billed
 // subscription on the card needs cancellation.
-func (s *Service) finishProtectionIfAlone(ctx context.Context, d *db.DB, payment *models.Payment, finish func() error) error {
+func (s *Service) finishProtectionIfAlone(ctx context.Context, d *db.DB, payment *gen.BillingPayment, finish func() error) error {
 	others, err := providerBilledOnCard(ctx, d, payment)
 	if err != nil || len(others) > 0 {
 		return err
@@ -346,7 +346,7 @@ func (s *Service) finishProtectionIfAlone(ctx context.Context, d *db.DB, payment
 // card from renewing. Their own payments stand, so each is a merchant cancel
 // that keeps its paid period; cause names the case. A chargeback cancel would
 // end their access now.
-func (s *Service) cancelOthers(ctx context.Context, d *db.DB, payment *models.Payment, cause string, finish func() error) error {
+func (s *Service) cancelOthers(ctx context.Context, d *db.DB, payment *gen.BillingPayment, cause string, finish func() error) error {
 	others, err := providerBilledOnCard(ctx, d, payment)
 	if err != nil {
 		return err

@@ -860,7 +860,7 @@ func (s *StripeWebhookService) recordStripeRefund(ctx context.Context, refund st
 	if refundID == "" || refund.Amount <= 0 {
 		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("stripe refund missing id or amount"))
 	}
-	var original *models.Payment
+	var original *gen.BillingPayment
 	if existing, err := s.PaymentService.GetByPSPTransactionID(ctx, models.RailStripe, refundID); err == nil && existing != nil {
 		if existing.RefundedPaymentID == nil || webhooks.RefundDecidedByOpenRails(existing) {
 			return nil
@@ -1055,7 +1055,7 @@ const rdrRefundLead = disputerules.RDRRefundLead
 // original books under, in their order: its customer, its subscriptions,
 // the charge. A refund and an RDR case of one charge decide under them which
 // books the money's return.
-func lockChargeReversals(ctx context.Context, d *db.DB, original *models.Payment) error {
+func lockChargeReversals(ctx context.Context, d *db.DB, original *gen.BillingPayment) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -1075,7 +1075,7 @@ func lockChargeReversals(ctx context.Context, d *db.DB, original *models.Payment
 // the whole charge made no earlier than a few minutes before the case, which
 // OpenRails did not ask for and no case took yet, is the resolution's: the
 // case absorbs it rather than booking another.
-func (s *StripeWebhookService) preventionRefund(ctx context.Context, original *models.Payment, rec disputes.Case, amount int64, currency string) error {
+func (s *StripeWebhookService) preventionRefund(ctx context.Context, original *gen.BillingPayment, rec disputes.Case, amount int64, currency string) error {
 	// The refund's notice decides under the same locks, so one of the two
 	// books the return.
 	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -1087,7 +1087,7 @@ func (s *StripeWebhookService) preventionRefund(ctx context.Context, original *m
 	})
 }
 
-func (s *StripeWebhookService) preventionRefundLocked(ctx context.Context, d *db.DB, svc *payments.PaymentService, original *models.Payment, rec disputes.Case, amount int64, currency string) error {
+func (s *StripeWebhookService) preventionRefundLocked(ctx context.Context, d *db.DB, svc *payments.PaymentService, original *gen.BillingPayment, rec disputes.Case, amount int64, currency string) error {
 	if existing, err := svc.GetByPSPTransactionID(ctx, models.RailStripe, rec.ProviderRef); err == nil && existing != nil {
 		return s.disputes().Link(ctx, d, rec, &existing.ID, nil)
 	} else if err != nil && !db.IsNotFound(err) {
@@ -1097,8 +1097,9 @@ func (s *StripeWebhookService) preventionRefundLocked(ctx context.Context, d *db
 	if err != nil {
 		return err
 	}
-	for _, r := range refunds {
-		if r.ReversalKind == nil || *r.ReversalKind != payments.ReversalRefund || r.Status != payments.PaymentStatusSucceededValue ||
+	for i := range refunds {
+		r := &refunds[i]
+		if r.ReversalKind == nil || *r.ReversalKind != payments.ReversalRefund || payments.StatusOf(r) != payments.PaymentStatusSucceededValue ||
 			-r.Amount != amount || !strings.EqualFold(r.Currency, currency) || r.OccurredAt.Before(rec.DisputedAt.Add(-rdrRefundLead)) ||
 			!strings.HasPrefix(r.TransactionID, "re_") || webhooks.RefundInitiatedByOpenRails(r) {
 			continue
@@ -1188,7 +1189,7 @@ func (s *StripeWebhookService) keepForCharge(ctx context.Context, psp uuid.UUID,
 // endDisputedCharge ends what a charged-back charge paid for: its
 // subscriptions at once with their access and a one-off's access. Its card is
 // blocked by the chargeback's response, under its gates.
-func (s *StripeWebhookService) endDisputedCharge(ctx context.Context, original *models.Payment, why func(*models.Subscription) string) error {
+func (s *StripeWebhookService) endDisputedCharge(ctx context.Context, original *gen.BillingPayment, why func(*models.Subscription) string) error {
 	if s.SubscriptionLifecycleService != nil && s.DB != nil {
 		subscriptionIDs, err := webhooks.PaymentSubscriptionIDs(ctx, s.DB, original.ID)
 		if err != nil {
@@ -1229,7 +1230,7 @@ func (s *StripeWebhookService) handleStripeDisputeWon(ctx context.Context, dispu
 	}
 
 	recoveryID := "dispute_won:" + disputeID
-	var existingRecovery *models.Payment
+	var existingRecovery *gen.BillingPayment
 	if existing, err := s.PaymentService.GetByPSPTransactionID(ctx, models.RailStripe, recoveryID); err == nil && existing != nil {
 		existingRecovery = existing
 	} else if err != nil && !db.IsNotFound(err) {
@@ -1251,7 +1252,11 @@ func (s *StripeWebhookService) handleStripeDisputeWon(ctx context.Context, dispu
 			return fmt.Errorf("stripe won dispute recovery payment is linked to a different original payment")
 		}
 	} else {
-		recovery := &models.Payment{
+		meta, err := models.ToJSONB(map[string]any{"reverses_payment_id": disputeReversal.ID.String()})
+		if err != nil {
+			return err
+		}
+		recovery := &gen.BillingPayment{
 			ID:                uuidutil.NewV7(),
 			CustomerID:        original.CustomerID,
 			SubscriptionID:    original.SubscriptionID,
@@ -1259,11 +1264,11 @@ func (s *StripeWebhookService) handleStripeDisputeWon(ctx context.Context, dispu
 			RefundedPaymentID: &original.ID,
 			Rail:              original.Rail,
 			TransactionID:     recoveryID,
-			Metadata:          map[string]any{"reverses_payment_id": disputeReversal.ID.String()},
+			Metadata:          meta,
 			Amount:            -disputeReversal.Amount,
 			Currency:          original.Currency,
 			ReversalKind:      func() *string { k := payments.ReversalDisputeReversal; return &k }(),
-			Status:            payments.PaymentStatusSucceededValue,
+			Status:            new(payments.PaymentStatusSucceededValue),
 			OccurredAt:        s.now(),
 			CreatedAt:         s.now(),
 		}
@@ -1291,7 +1296,7 @@ func (s *StripeWebhookService) handleStripeDisputeWon(ctx context.Context, dispu
 	return nil
 }
 
-func (s *StripeWebhookService) reactivateStripeSubscriptionAfterWonDispute(ctx context.Context, subscriptionID uuid.UUID, original *models.Payment, disputeID string) error {
+func (s *StripeWebhookService) reactivateStripeSubscriptionAfterWonDispute(ctx context.Context, subscriptionID uuid.UUID, original *gen.BillingPayment, disputeID string) error {
 	if s.SubscriptionRepo == nil || s.SubscriptionLifecycleService == nil || original == nil {
 		return nil
 	}
@@ -1377,7 +1382,7 @@ func stripeRefundSucceeded(status string) bool {
 
 var errStripeOriginalUnknown = errors.New("stripe original payment not found for charge/payment_intent")
 
-func (s *StripeWebhookService) lookupStripeOriginalPayment(ctx context.Context, chargeID, paymentIntentID string) (*models.Payment, error) {
+func (s *StripeWebhookService) lookupStripeOriginalPayment(ctx context.Context, chargeID, paymentIntentID string) (*gen.BillingPayment, error) {
 	for _, candidate := range []string{strings.TrimSpace(chargeID), strings.TrimSpace(paymentIntentID)} {
 		if candidate == "" {
 			continue

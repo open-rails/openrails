@@ -209,7 +209,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 		}
 		return OutcomePaid, nil
 	}
-	var payment *models.Payment
+	var payment *gen.BillingPayment
 	if charge != nil {
 		if invoice.PaymentID != nil {
 			// It is void holding an earlier late payment: this one is held
@@ -322,7 +322,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 // closeOwned closes a bill its payment settled after the customer came to own
 // every line: void, holding the payment, which is refunded. A checkout holds
 // such a payment before it issues an invoice.
-func (s *Service) closeOwned(ctx context.Context, d *db.DB, invoice *Invoice, payment *models.Payment, charge *Charge, now time.Time) (Outcome, error) {
+func (s *Service) closeOwned(ctx context.Context, d *db.DB, invoice *Invoice, payment *gen.BillingPayment, charge *Charge, now time.Time) (Outcome, error) {
 	if invoice.Origin != string(billing.InvoiceOriginMerchant) {
 		return "", fmt.Errorf("invoice %s: its customer owns every line it sells", invoice.ID)
 	}
@@ -378,15 +378,19 @@ func (s *Service) stillBuyable(ctx context.Context, q *gen.Queries, merchantID, 
 }
 
 // recordPayment writes the charge as the invoice's payment.
-func (s *Service) recordPayment(ctx context.Context, d *db.DB, invoice *Invoice, charge *Charge) (*models.Payment, error) {
-	payment := &models.Payment{
+func (s *Service) recordPayment(ctx context.Context, d *db.DB, invoice *Invoice, charge *Charge) (*gen.BillingPayment, error) {
+	meta, err := models.ToJSONB(charge.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	payment := &gen.BillingPayment{
 		ID: charge.PaymentID, CustomerID: invoice.CustomerID, InvoiceID: &invoice.ID, TransactionID: charge.TransactionID,
-		Amount: charge.Amount, Currency: invoice.Currency, OccurredAt: charge.PurchasedAt, CreatedAt: s.now(), Metadata: charge.Metadata,
-		Channel: models.ChannelManual,
+		Amount: charge.Amount, Currency: invoice.Currency, OccurredAt: charge.PurchasedAt, CreatedAt: s.now(), Metadata: meta,
+		Channel: string(models.ChannelManual),
 	}
 	if !charge.Manual {
 		psp := charge.PSPID
-		payment.Channel, payment.Rail, payment.PspID = models.ChannelRail, models.Rail(charge.Rail), &psp
+		payment.Channel, payment.Rail, payment.PspID = string(models.ChannelRail), payments.RailPtr(models.Rail(charge.Rail)), &psp
 	}
 	if charge.TokenType != "" {
 		payment.TokenType = &charge.TokenType
@@ -669,7 +673,7 @@ type Remittance struct {
 // a manual payment, then what Paid does. An invoice with a recurring line is
 // refused, since its renewals need the customer's card. created is false
 // when the same remittance was already recorded.
-func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment *models.Payment, created bool, err error) {
+func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment *gen.BillingPayment, created bool, err error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, false, err
@@ -704,8 +708,8 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 			if prior.InvoiceID == nil || *prior.InvoiceID != in.InvoiceID || prior.Amount != in.Amount || in.PaidAt != nil && !prior.OccurredAt.Equal(in.PaidAt.UTC().Truncate(time.Microsecond)) {
 				return billing.ErrIdempotencyKeyReused
 			}
-			payment, err = models.PaymentFromGen(prior)
-			return err
+			payment = &prior
+			return nil
 		case !db.IsNotFound(err):
 			return err
 		}
@@ -741,8 +745,8 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 			return err
 		}
 		created = true
-		payment, err = models.PaymentFromGen(row)
-		return err
+		payment = &row
+		return nil
 	})
 	if err != nil {
 		return nil, false, err

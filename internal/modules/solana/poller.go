@@ -327,12 +327,12 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentColle
 	if err != nil {
 		return 0, false, err
 	}
-	session, err := models.CollectionFromGen(row)
-	if err != nil {
+	var railState map[string]any
+	if err := models.FromJSONB(row.RailState, &railState, "payment_collections.rail_state"); err != nil {
 		return 0, false, err
 	}
 	if w.Kind == ReferenceSubscribe {
-		ctx = db.WithPSPID(ctx, session.PspID)
+		ctx = db.WithPSPID(ctx, row.PspID)
 	}
 	// A read proves the history only up to when it began: one begun before
 	// the watch's end neither ends it nor gives it up.
@@ -346,7 +346,7 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentColle
 			return errRPCNotArmed
 		}
 		if w.Kind == ReferencePurchase {
-			return p.settlePurchase(ctx, rpc, w, session, lease)
+			return p.settlePurchase(ctx, rpc, w, row, railState, lease)
 		}
 		if w.Paid() {
 			return nil
@@ -382,7 +382,7 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentColle
 		return 0, true, nil
 	}
 	if why := unreadable(w, began, readErr); why != "" {
-		if err := p.abandon(ctx, mid, w, session.PspID, lease, why, now); err != nil {
+		if err := p.abandon(ctx, mid, w, row.PspID, lease, why, now); err != nil {
 			return 0, false, errors.Join(readErr, err)
 		}
 		return 0, true, nil
@@ -504,7 +504,7 @@ var errHistoryGap = errors.New("solana: node does not hold the reference's histo
 // otherwise newer signatures arrived and the walk goes down again. A short
 // answer is trusted only from a node that holds both its cursor and the
 // newest signature already processed.
-func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPCClient, w Watch, session *models.Collection, lease time.Time) error {
+func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPCClient, w Watch, session gen.BillingPaymentCollection, railState map[string]any, lease time.Time) error {
 	seen, below, stack := w.SeenUntil, w.ScanBelow, append([]string{}, w.ScanStack...)
 	if len(stack) == 0 {
 		stack, below = []string{""}, ""
@@ -542,7 +542,7 @@ func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPC
 			if page[i].HasError {
 				continue
 			}
-			if err := p.settleSignature(ctx, rpc, w, session, page[i].Signature); err != nil {
+			if err := p.settleSignature(ctx, rpc, w, session, railState, page[i].Signature); err != nil {
 				return errors.Join(err, save())
 			}
 		}
@@ -584,12 +584,12 @@ func nonEmptyAll(values ...string) []string {
 // settleSignature reads one transaction and records it through the purchase.
 // Only an error worth retrying is returned: a transaction that is foreign,
 // failed or unreadable is recorded as such.
-func (p *SolanaPayPoller) settleSignature(ctx context.Context, rpc *solanarpc.RPCClient, w Watch, session *models.Collection, signature string) error {
+func (p *SolanaPayPoller) settleSignature(ctx context.Context, rpc *solanarpc.RPCClient, w Watch, session gen.BillingPaymentCollection, railState map[string]any, signature string) error {
 	// OpenRails built the transaction and stamped its memo.
 	policy := solanarpc.MemoRequired
 	octx, cancel := context.WithTimeout(ctx, observeTimeout)
 	obs, err := rpc.ObserveTransfer(octx, solanarpc.ObserveTransferRequest{
-		Signature: signature, Recipient: stateString(session.RailState, "recipient"), TokenMint: stateString(session.RailState, "token_mint"),
+		Signature: signature, Recipient: stateString(railState, "recipient"), TokenMint: stateString(railState, "token_mint"),
 		Reference: w.Reference, MemoLocalID: session.ID, MemoPolicy: policy,
 	})
 	cancel()

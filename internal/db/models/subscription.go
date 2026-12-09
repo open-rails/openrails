@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
 )
 
 type SubscriptionStatus string
@@ -148,7 +150,7 @@ type Subscription struct {
 	ScheduledChange *ScheduledChange `json:"-"`
 	// Items are the subscription's live recurring items (primary + add-ons),
 	// batch-loaded by view readers.
-	Items []SubscriptionItem `json:"-"`
+	Items []billing.SubscriptionItem `json:"-"`
 
 	// Quantity is the seats each period bills: set only for a per-seat price,
 	// on an engine NMI or Stripe subscription.

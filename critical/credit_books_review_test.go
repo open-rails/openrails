@@ -95,10 +95,12 @@ func (s *creditShop) recover(t *testing.T, payment billing.PaymentID, chargeback
 	id[0], id[1] = 0, 0
 	require.Less(t, id.String(), chargeback.String())
 	kind := payments.ReversalDisputeReversal
-	require.NoError(t, service.Create(ctx, &models.Payment{
+	meta, err := models.ToJSONB(map[string]any{"reverses_payment_id": chargeback.String()})
+	require.NoError(t, err)
+	require.NoError(t, service.Create(ctx, &gen.BillingPayment{
 		ID: id, CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Channel: original.Channel, Rail: original.Rail,
-		PspID: original.PspID, TransactionID: key, Metadata: map[string]any{"reverses_payment_id": chargeback.String()}, Amount: amount,
-		Currency: original.Currency, ReversalKind: &kind, Status: payments.PaymentStatusSucceededValue,
+		PspID: original.PspID, TransactionID: key, Metadata: meta, Amount: amount,
+		Currency: original.Currency, ReversalKind: &kind, Status: new(payments.PaymentStatusSucceededValue),
 		OccurredAt: reversal.OccurredAt, CreatedAt: reversal.CreatedAt,
 	}))
 }
@@ -268,8 +270,8 @@ func (s *creditShop) cardPayment(t *testing.T, amount int64, key string) uuid.UU
 	require.NoError(t, err)
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 	id := uuid.New()
-	require.NoError(t, payments.NewPaymentService(database, w.clock).Create(ctx, &models.Payment{
-		ID: id, CustomerID: s.customer.UUID(), InvoiceID: &invoice, Channel: models.ChannelRail, Rail: models.RailStripe, PspID: &psp, TransactionID: key,
+	require.NoError(t, payments.NewPaymentService(database, w.clock).Create(ctx, &gen.BillingPayment{
+		ID: id, CustomerID: s.customer.UUID(), InvoiceID: &invoice, Channel: string(models.ChannelRail), Rail: new(string(models.RailStripe)), PspID: &psp, TransactionID: key,
 		Amount: amount, Currency: "USD", OccurredAt: w.clock.Now(), CreatedAt: w.clock.Now(),
 	}))
 	return id

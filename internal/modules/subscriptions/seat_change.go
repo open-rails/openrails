@@ -95,17 +95,21 @@ func (s *SubscriptionLifecycleService) AddSeatsTx(ctx context.Context, txDB *db.
 	if err := keepPendingPrice(ctx, txDB, sub, terms.AcceptedAt); err != nil {
 		return err
 	}
-	var payment *models.Payment
+	var payment *gen.BillingPayment
 	if terms.Amount > 0 {
 		token := charge.TokenTypePSPToken
 		if custodian != "" {
 			token = payments.DefaultTokenType(string(rail), custodian)
 		}
-		payment = &models.Payment{
+		meta, err := models.ToJSONB(staff.Metadata(nil))
+		if err != nil {
+			return err
+		}
+		payment = &gen.BillingPayment{
 			ID: terms.PaymentID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
-			Rail: rail, PspID: &terms.PSPID, TransactionID: transaction,
+			Rail: payments.RailPtr(rail), PspID: &terms.PSPID, TransactionID: transaction,
 			Amount: terms.Amount, Currency: terms.Currency, TokenType: &token,
-			Metadata:   staff.Metadata(nil),
+			Metadata:   meta,
 			OccurredAt: terms.AcceptedAt, CreatedAt: s.now(),
 		}
 		if err := payments.SetMethodCard(ctx, txDB.Gen(ctx), sub.MerchantID, terms.PaymentMethodID, payment); err != nil {

@@ -25,7 +25,7 @@ import (
 func (b *StripeBill) BillSubscriptionID() string { return b.SubscriptionID }
 
 // Observe implements reconcile.ProviderBill.
-func (b *StripeBill) Observe(ctx context.Context, d *db.DB, sub *models.Subscription) (observed.Bill, []*models.Payment, error) {
+func (b *StripeBill) Observe(ctx context.Context, d *db.DB, sub *models.Subscription) (observed.Bill, []*gen.BillingPayment, error) {
 	return StripeBillObservation(ctx, d, sub, *b)
 }
 
@@ -39,7 +39,7 @@ var _ reconcile.ProviderBill = (*StripeBill)(nil)
 // StripeBillObservation translates an invoice's immutable lines and verified
 // settlements. Catalog entries supply identities only: amounts, quantities and
 // service periods always come from the invoice itself.
-func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscription, invoice StripeBill) (observed.Bill, []*models.Payment, error) {
+func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscription, invoice StripeBill) (observed.Bill, []*gen.BillingPayment, error) {
 	bill := observed.Bill{}
 	if sub == nil || sub.Rail != models.RailStripe || sub.CollectionPolicy != models.CollectionPolicyProvider || invoice.SubscriptionID != sub.RailSubscriptionID {
 		return bill, nil, errors.New("Stripe invoice does not belong to the provider-owned subscription")
@@ -164,7 +164,7 @@ func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscripti
 	if bill.Kind != "adjustment" && (bill.PeriodStart.IsZero() || !bill.PeriodEnd.After(bill.PeriodStart)) {
 		return bill, nil, errors.New("Stripe subscription invoice has no verified service period")
 	}
-	var receipts []*models.Payment
+	var receipts []*gen.BillingPayment
 	var cash int64
 	seen := map[string]bool{}
 	for _, receipt := range invoice.Payments {
@@ -184,9 +184,13 @@ func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscripti
 		if at.IsZero() {
 			return bill, nil, errors.New("Stripe invoice payment has no verified payment time")
 		}
-		paid := &models.Payment{ID: uuidutil.NewV7(), CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
-			PspID: &sub.PspID, Rail: models.RailStripe, TransactionID: receipt.ChargeID, Amount: amount,
-			Currency: invoice.Currency, OccurredAt: at, CreatedAt: at, Metadata: map[string]any{"stripe_payment_intent_id": receipt.PaymentIntentID}}
+		meta, err := models.ToJSONB(map[string]any{"stripe_payment_intent_id": receipt.PaymentIntentID})
+		if err != nil {
+			return bill, nil, err
+		}
+		paid := &gen.BillingPayment{ID: uuidutil.NewV7(), CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
+			PspID: &sub.PspID, Rail: new(string(models.RailStripe)), TransactionID: receipt.ChargeID, Amount: amount,
+			Currency: invoice.Currency, OccurredAt: at, CreatedAt: at, Metadata: meta}
 		// The card the Charge was taken from, when the customer saved it here.
 		if ref := receipt.PaymentMethodRef; ref != "" {
 			method, err := d.Gen(ctx).GetPaymentMethodByRailMethodRefForPSP(ctx, gen.GetPaymentMethodByRailMethodRefForPSPParams{
