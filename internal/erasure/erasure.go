@@ -33,7 +33,6 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
-	"github.com/open-rails/openrails/internal/usageerasure"
 )
 
 // ErrDirectory is a customer directory that did not answer an erasure. Its
@@ -157,7 +156,7 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 		if err := q.DeleteCustomerDiscountsForCustomer(ctx, gen.DeleteCustomerDiscountsForCustomerParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
 			return err
 		}
-		inline, err := eraseUsage(ctx, q, action.MerchantID, customer, customerKey)
+		inline, err := queueUsageErasure(ctx, q, action.MerchantID, customer, customerKey)
 		if err != nil {
 			return err
 		}
@@ -190,7 +189,7 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 	if !eraseNow {
 		return nil
 	}
-	return usageerasure.EraseWithKey(ctx, d.EventStore(), customer, customerKey)
+	return EraseUsage(ctx, d.EventStore(), customer, customerKey)
 }
 
 // emails are the addresses the notifier's lookup holds for customer, read
@@ -257,15 +256,15 @@ func (e Eraser) drained(ctx context.Context, action destructive.Action) (held bo
 	return true, incidents.RecordErasureHeld(ctx, e.DB, now, incidents.ErasureHeld{ErasureID: action.ID, CustomerID: customer, StartedAt: *action.StartedAt})
 }
 
-// eraseUsage queues the erasure of the customer's usage from the event
+// queueUsageErasure queues the erasure of the customer's usage from the event
 // store with the rest: its events keep their quantities and money, and lose
 // who invoked them and what they carried. Without a River producer it runs
 // once the erasure committed (inline).
-func eraseUsage(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID, customerKey string) (inline bool, err error) {
+func queueUsageErasure(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID, customerKey string) (inline bool, err error) {
 	if db.EventStoreOf(q) == nil {
 		return false, nil
 	}
-	_, err = db.InsertRiverJobWith(ctx, q, usageerasure.Args{MerchantID: mid, CustomerID: customer, CustomerKey: customerKey}, nil)
+	_, err = db.InsertRiverJobWith(ctx, q, UsageArgs{MerchantID: mid, CustomerID: customer, CustomerKey: customerKey}, nil)
 	if errors.Is(err, db.ErrNoRiverProducer) {
 		return true, nil
 	}

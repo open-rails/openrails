@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/erasure"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -20,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/reconcile"
-	"github.com/open-rails/openrails/internal/usageerasure"
 )
 
 // DefaultTimeout is an OpenRails job's budget: River cancels the job past it,
@@ -37,7 +37,7 @@ const RescueAfter = 10 * time.Minute
 // uses its scan budgets.
 var kinds = map[string]time.Duration{
 	jobargs.KindBalanceDeadline:          DefaultTimeout,
-	usageerasure.Kind:                    DefaultTimeout,
+	erasure.KindUsage:                    DefaultTimeout,
 	ledger.KindUsageInvoices:             DefaultTimeout,
 	ledger.KindUsageBalances:             DefaultTimeout,
 	KindSubscriptionConverge:             DefaultTimeout,
