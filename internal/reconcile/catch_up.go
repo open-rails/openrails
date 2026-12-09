@@ -94,9 +94,11 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 			}
 			return v.catchUpFetcher(ctx, mid, psp, provider, armed, fetcher, rows[0], now)
 		}
-		// Reads the PSP's queue holds due are its gap's first: they are read
-		// now, and their job (a rail with a batch reader) queues the catch-up
-		// again once they are.
+		// Live preparatory reads the PSP's queue holds due are its gap's first:
+		// they are read now, and their job (a rail with a batch reader) queues
+		// history and catch-up once live preparatory reads drain; historical
+		// ended rows drain in the background without blocking Phase 2a history
+		// or catch-up.
 		{
 			at, err := v.DB.Gen(ctx).NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
 			if err == nil && !at.After(now) {

@@ -66,10 +66,18 @@ ORDER BY due_at
 LIMIT 1;
 
 -- name: NextPreparatoryPSPReadDue :one
--- Imports and requested reads must finish before the PSP's history starts.
-SELECT due_at FROM billing.psp_reads
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND reasons <> '{unverified}'
-ORDER BY due_at
+-- Live imports and requested reads must finish before the PSP's history and
+-- catch-up start; historical ended rows drain in the background without
+-- blocking Phase 2a history or hot-window catch-up completion.
+SELECT r.due_at
+FROM billing.psp_reads r
+JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND r.psp_id = sqlc.arg(psp_id)::uuid
+  AND r.reasons <> '{unverified}'
+  AND s.status IN ('active', 'past_due')
+  AND s.deleted_at IS NULL
+ORDER BY r.due_at
 LIMIT 1;
 
 -- name: HasPendingImportPSPReads :one

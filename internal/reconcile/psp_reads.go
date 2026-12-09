@@ -478,8 +478,17 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			// nothing, until their release wakes this job.
 			return v.blockReads(ctx, holds.PSPCredentials(mid.UUID(), psp, "its credentials are missing"))
 		}
-		// The drain that ends an import's reads walks the PSP's roster.
+		// The drain that ends an import's live reads walks the PSP's roster
+		// and starts Phase 2a history without waiting on historical ended rows.
 		hadFull := len(full) > 0
+		hadLiveFull := false
+		if hadFull {
+			if _, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); err == nil {
+				hadLiveFull = true
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
 		imported := slices.ContainsFunc(full, func(r gen.ListDuePSPReadsRow) bool { return r.Imported })
 		// A run of many full reads is a bootstrap's: its reader may read the
 		// provider's rosters whole, once, rather than a record at a time.
@@ -792,22 +801,33 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		if _, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		// Its full reads done, an import's roster gaps land and are read
+		// Its live full reads done, an import's roster gaps land and are read
 		// before the PSP's history, which then places their charges; the
 		// history is read next, and a stale PSP's catch-up ends its episode
-		// with what they found. Verifications keep their own pace. Any other
-		// drain walks nothing: the daily read walks the roster once a day.
+		// with what they found while historical ended rows drain in the
+		// background. Verifications keep their own pace. Any other drain walks
+		// nothing: the daily read walks the roster once a day.
 		var landed []uuid.UUID
 		var gaps []string
 		if imported && !rosterWalkedInStream {
-			landed, gaps = v.walkRoster(ctx, reader, mid, psp, now)
+			walk := hadLiveFull
+			if !walk {
+				var dueErr error
+				walk, dueErr = v.rosterWalkDue(ctx, mid.UUID(), psp, now)
+				if dueErr != nil {
+					return dueErr
+				}
+			}
+			if walk {
+				landed, gaps = v.walkRoster(ctx, reader, mid, psp, now)
+			}
 		}
 		return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := v.DB.NewWithPgxTx(tx)
 			if err := queueRosterGaps(ctx, txdb, mid.UUID(), psp, provider, landed, gaps, now); err != nil {
 				return err
 			}
-			// A read queued while the drain walked (the walk's gaps, a
+			// A live read queued while the drain walked (the walk's gaps, a
 			// person's Read now) is read before the drain ends.
 			if at, err := txdb.Gen(ctx).NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); err == nil {
 				if next == nil || at.Before(*next) {
@@ -817,8 +837,24 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			if err := queuePSPHistory(ctx, txdb, mid.UUID(), psp); err != nil {
-				return err
+			// Background batches draining only historical ended rows start
+			// history once if it has never begun (an ended-only import),
+			// without waking a rate-limited history job or re-queueing a
+			// completed one.
+			if hadLiveFull {
+				if err := queuePSPHistory(ctx, txdb, mid.UUID(), psp); err != nil {
+					return err
+				}
+			} else {
+				_, started, err := HistoryMark(ctx, txdb.Gen(ctx), mid.UUID(), psp, HistoryCursor)
+				if err != nil {
+					return err
+				}
+				if !started {
+					if _, err := txdb.InsertRiverJobTx(ctx, tx, PSPHistoryArgs{MerchantID: mid.UUID(), PSPID: psp}, nil); err != nil {
+						return err
+					}
+				}
 			}
 			// When Phase 1 streaming deferred transactions during an initial
 			// import whose hot-window history has not yet landed, Phase 2a's
@@ -826,12 +862,15 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			// catch-up without firing thousands of per-subscription Verify calls.
 			// On an already-live PSP or once hot-window history has already
 			// crossed, always queue CatchUpArgs so stale_since cannot strand.
-			if hasHistoryProvider {
+			if hasHistoryProvider || !hadLiveFull {
 				_, syncRows, err := PSPFreshness(ctx, txdb.Gen(ctx), mid.UUID(), &psp, now)
 				if err != nil {
 					return err
 				}
-				if len(syncRows) == 1 && isInitialImportStaleEpisode(syncRows[0]) && !historyCrossedHotWindow(syncRows[0], now) {
+				if !hadLiveFull && (len(syncRows) != 1 || syncRows[0].StaleSince == nil) {
+					return nil
+				}
+				if hasHistoryProvider && len(syncRows) == 1 && isInitialImportStaleEpisode(syncRows[0]) && !historyCrossedHotWindow(syncRows[0], now) {
 					deferCatchUp := streamDeferredTxns
 					if !deferCatchUp {
 						if deferCatchUp, err = txdb.Gen(ctx).HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp}); err != nil {
@@ -842,6 +881,10 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 						return nil
 					}
 				}
+			}
+			if !hadLiveFull {
+				_, err := txdb.InsertRiverJobTx(ctx, tx, CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
+				return err
 			}
 			return txdb.QueueRiverJobNowTx(ctx, tx, CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
 		})

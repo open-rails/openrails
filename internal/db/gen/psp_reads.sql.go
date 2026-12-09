@@ -491,9 +491,15 @@ func (q *Queries) NextPSPReadDue(ctx context.Context, arg NextPSPReadDueParams) 
 }
 
 const nextPreparatoryPSPReadDue = `-- name: NextPreparatoryPSPReadDue :one
-SELECT due_at FROM billing.psp_reads
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND reasons <> '{unverified}'
-ORDER BY due_at
+SELECT r.due_at
+FROM billing.psp_reads r
+JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
+WHERE r.merchant_id = $1::uuid
+  AND r.psp_id = $2::uuid
+  AND r.reasons <> '{unverified}'
+  AND s.status IN ('active', 'past_due')
+  AND s.deleted_at IS NULL
+ORDER BY r.due_at
 LIMIT 1
 `
 
@@ -502,7 +508,9 @@ type NextPreparatoryPSPReadDueParams struct {
 	PspID      uuid.UUID
 }
 
-// Imports and requested reads must finish before the PSP's history starts.
+// Live imports and requested reads must finish before the PSP's history and
+// catch-up start; historical ended rows drain in the background without
+// blocking Phase 2a history or hot-window catch-up completion.
 func (q *Queries) NextPreparatoryPSPReadDue(ctx context.Context, arg NextPreparatoryPSPReadDueParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, nextPreparatoryPSPReadDue, arg.MerchantID, arg.PspID)
 	var due_at time.Time
