@@ -109,7 +109,7 @@ SELECT s.id, s.current_period_ends_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid
   AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
-  AND (s.provider_read_at IS NULL
+  AND ((s.status <> 'ended' AND s.provider_read_at IS NULL AND s.current_period_ends_at IS NULL)
        OR EXISTS (SELECT 1 FROM billing.psp_reads r
                   WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id AND 'unverified' = ANY(r.reasons))
        OR s.status = 'past_due'

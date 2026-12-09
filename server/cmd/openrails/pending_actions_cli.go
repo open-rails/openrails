@@ -19,6 +19,8 @@ import (
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/checkout"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/service"
 )
 
@@ -59,6 +61,7 @@ func newMerchantPendingActionsCmd() *cobra.Command {
 			ctx := history.WithSource(merchant.WithID(cmd.Context(), mid), billing.LogSourceCLI)
 			if actor := strings.TrimSpace(by); actor != "" {
 				ctx = billingauth.BindStaff(ctx, billingauth.Staff{
+					Merchant: mid,
 					Identity: billingauth.Identity{
 						Subject: actor,
 						Invoker: billingauth.Invoker{ID: actor},
@@ -75,6 +78,8 @@ func newMerchantPendingActionsCmd() *cobra.Command {
 			svc, err := service.New(slog.Default(), &app.Runtime{
 				DB:                    database,
 				Clock:                 clk,
+				Collector:             checkout.NewCollector(checkout.Deps{DB: database}),
+				EntitlementService:    entitlements.NewEntitlementService(database, clk),
 				DestructiveAdmissions: destructive.NewAdmissions(database, clk, intents.BreakerOperations()),
 			})
 			if err != nil {
