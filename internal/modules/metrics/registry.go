@@ -1524,7 +1524,7 @@ var declared = []Measure{
 	{Name: "cohort_size", Class: ClassAdditive, Family: FamCohort, Unit: "count", Internal: true,
 		Dims: []string{"currency", "cohort", "months_since_start", "basis", "product_id", "product_group"}},
 	{Name: "cohort_retention", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Untimed: true, Num: "cohort_value", Den: "cohort_size",
-		Description: "each cohort (the customers who first had MRR in a month) at the end of each month since, by cohort and months_since_start; basis subscribers (default): its members with MRR / the members it acquired, at most 100%; basis mrr: their MRR / their MRR at the end of month 0, above 100% with expansion. No time grouping: the range picks the cohorts. By product_id or product_group, each product's own cohorts: a customer's first MRR on it",
+		Description: "Groups customers by the month they first started paying and shows what percentage remain active 1, 2, 3+ months later. Customers measures the share of original subscribers still paying; MRR measures the share of their original monthly recurring revenue still retained (which can exceed 100% when customers upgrade to higher tiers).",
 		Formula:     "subscribers: cohort members with MRR at the end of month k / members acquired; mrr: cohort MRR at the end of month k / at the end of month 0",
 		Dims:        []string{"currency", "cohort", "months_since_start", "basis", "product_id", "product_group"}, PerProduct: true},
 	{Name: "mrr_at_risk", Class: ClassSnapshot, Family: FamRisk, Money: true, Unit: UnitMoney, Direction: DownIsGood, Change: "net_new_mrr_at_risk",

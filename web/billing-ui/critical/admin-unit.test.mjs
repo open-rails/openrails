@@ -73,6 +73,7 @@ let KpiChange
 let kpiBetter
 let CohortViz
 let knownThroughMonthIndex
+let tileInfo
 let AREA_FILL_OPACITY
 let firstStaleBucketIndex
 let pivotTimeSeries
@@ -178,6 +179,9 @@ before(async () => {
   ))
   ;({ CohortViz, knownThroughMonthIndex } = await ssr.ssrLoadModule(
     "/src/admin/pages/dashboard/viz/cohort.tsx"
+  ))
+  ;({ tileInfo } = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/info.ts"
   ))
   ;({ AREA_FILL_OPACITY, firstStaleBucketIndex } = await ssr.ssrLoadModule(
     "/src/admin/pages/dashboard/viz/time-series.tsx"
@@ -985,6 +989,90 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(undatedHtml.includes("Awaiting provider history"))
     assert.equal(undatedHtml.includes("<table"), false)
     assert.equal(/Incomplete/.test(undatedHtml), false)
+
+    // Live current PSP + undated unpriced PSP with book.as_of known_through: completed months render cleanly, partial current month gates.
+    const bookAsOfWithUndatedHtml = renderToStaticMarkup(
+      React.createElement(CohortViz, {
+        result: {
+          timezone: "UTC",
+          range: { from: "2026-09-01T00:00:00Z", to: "2026-12-08T12:00:00Z" },
+          known_through: "2026-12-05T20:34:33Z",
+          freshness: [
+            {
+              psp_id: "psp_mobius",
+              key: "mobius",
+              rail: "nmi",
+              current: true,
+              has_data: true,
+              known_through: "2026-12-08T12:00:00Z",
+              source: "now",
+              cause: "",
+              severity: "info",
+              awaiting: [],
+            },
+            {
+              psp_id: "psp_ccbill",
+              key: "ccbill",
+              rail: "ccbill",
+              current: false,
+              has_data: true,
+              known_through: null,
+              source: "none",
+              cause: "not_configured",
+              severity: "info",
+              awaiting: [],
+            },
+          ],
+          columns,
+          rows: [
+            ["2026-09", "0", "subscribers", "USD", 1.0],
+            ["2026-09", "1", "subscribers", "USD", 0.88],
+            ["2026-09", "2", "subscribers", "USD", 0.81],
+            ["2026-12", "0", "subscribers", "USD", 1.0],
+          ],
+        },
+      })
+    )
+    assert.ok(bookAsOfWithUndatedHtml.includes("88%"))
+    assert.ok(bookAsOfWithUndatedHtml.includes("81%"))
+    assert.ok(bookAsOfWithUndatedHtml.includes('data-cohort-gated="true"'))
+    assert.equal(
+      bookAsOfWithUndatedHtml.includes("Awaiting provider history"),
+      false
+    )
+
+    // Plain-English Retention by cohort popover copy explains both Customers and MRR without semicolon truncation.
+    const cohortInfo = tileInfo(
+      {
+        id: "cohort",
+        title: "Retention by cohort",
+        viz: "cohort",
+        query: {
+          measures: ["cohort_retention"],
+          by: ["cohort", "months_since_start", "basis"],
+        },
+      },
+      undefined,
+      {
+        measure: () => ({
+          name: "cohort_retention",
+          class: "ratio",
+          unit: "ratio",
+          description: "fallback should not be truncated",
+        }),
+        values: () => undefined,
+        perProduct: () => true,
+      },
+      (s) => s
+    )
+    assert.ok(
+      cohortInfo.what.startsWith(
+        "Groups customers by the month they first started paying"
+      )
+    )
+    assert.ok(cohortInfo.what.includes("Customers measures"))
+    assert.ok(cohortInfo.what.includes("MRR measures"))
+    assert.ok(cohortInfo.what.includes("exceed 100%"))
   })
 
   it("pivots stale MRR nulls without fake zeros, keeps projected Members across known_through, and dates stale charts/tiles", () => {

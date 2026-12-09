@@ -64,13 +64,18 @@ type throughMode int
 const (
 	throughProvider throughMode = iota
 	throughLiveMoney
+	throughLiveRisk
 	throughBookMRR
 	throughBookCohort
 	throughMembers
 )
 
 func (m throughMode) excludesTest() bool {
-	return m == throughLiveMoney || m == throughBookMRR || m == throughBookCohort
+	return m == throughLiveMoney || m == throughLiveRisk || m == throughBookMRR || m == throughBookCohort
+}
+
+func (m throughMode) usesOtherMRR() bool {
+	return m == throughLiveRisk || m == throughBookMRR || m == throughBookCohort
 }
 
 // heldSQL is the PSPs among $2 holding a subscription live in [$3, $4) or a
@@ -366,6 +371,14 @@ func (k *known) liveMoneyThrough(covers func(billing.PSPKnownThrough) bool) (at 
 	return k.throughFor(covers, throughLiveMoney)
 }
 
+// liveRiskThrough is like liveMoneyThrough, skipping unpriced zero-MRR book
+// PSPs (bookUnpriced) when another covered live-money PSP has MRR data so an
+// unconfigured unpriced PSP neither blanks nor rewinds live at-risk MRR while
+// stale priced PSPs still gate risk measures by provider freshness.
+func (k *known) liveRiskThrough(covers func(billing.PSPKnownThrough) bool) (at *time.Time, held bool) {
+	return k.throughFor(covers, throughLiveRisk)
+}
+
 // bookMRRThrough is like liveMoneyThrough, falling back to bookThrough (and
 // bookUnpriced when another covered live-money PSP has MRR data) for held PSPs
 // with no provider evidence yet. Used strictly for non-cohort fromBookMRR
@@ -375,8 +388,10 @@ func (k *known) bookMRRThrough(covers func(billing.PSPKnownThrough) bool) (at *t
 }
 
 // bookCohortThrough is like bookMRRThrough but requires complete windows
-// (!bookIncomplete) so incomplete historical cancellations never introduce
-// survivorship bias into cohort_retention.
+// (!bookIncomplete) for bookThrough so incomplete historical cancellations on a
+// priced PSP never introduce survivorship bias into cohort_retention. Unpriced
+// zero-MRR PSPs still fall back to bookUnpriced when another covered live-money
+// PSP has MRR data.
 func (k *known) bookCohortThrough(covers func(billing.PSPKnownThrough) bool) (at *time.Time, held bool) {
 	return k.throughFor(covers, throughBookCohort)
 }
@@ -397,6 +412,14 @@ func (k *known) hasOtherMRR(covers func(billing.PSPKnownThrough) bool) bool {
 		}
 	}
 	return false
+}
+
+func (k *known) skipsUnpriced(f billing.PSPKnownThrough, mode throughMode, hasOtherMRR bool) bool {
+	if mode != throughLiveRisk || !hasOtherMRR || f.KnownThrough != nil {
+		return false
+	}
+	_, ok := k.bookUnpriced[f.PSPID]
+	return ok
 }
 
 func (k *known) pspThrough(f billing.PSPKnownThrough, mode throughMode, hasOtherMRR bool) *time.Time {
@@ -422,6 +445,12 @@ func (k *known) pspThrough(f billing.PSPKnownThrough, mode throughMode, hasOther
 				return &v
 			}
 		}
+		if hasOtherMRR {
+			if b, ok := k.bookUnpriced[f.PSPID]; ok {
+				v := b
+				return &v
+			}
+		}
 	case throughMembers:
 		if b, ok := k.bookThrough[f.PSPID]; ok {
 			v := b
@@ -436,12 +465,15 @@ func (k *known) pspThrough(f billing.PSPKnownThrough, mode throughMode, hasOther
 }
 
 func (k *known) throughFor(covers func(billing.PSPKnownThrough) bool, mode throughMode) (at *time.Time, held bool) {
-	otherMRR := mode == throughBookMRR && k.hasOtherMRR(covers)
+	otherMRR := mode.usesOtherMRR() && k.hasOtherMRR(covers)
 	for _, f := range k.held {
 		if mode.excludesTest() && k.testExcluded[f.PSPID] {
 			continue
 		}
 		if !covers(f) {
+			continue
+		}
+		if k.skipsUnpriced(f, mode, otherMRR) {
 			continue
 		}
 		kt := k.pspThrough(f, mode, otherMRR)
@@ -479,36 +511,71 @@ func (p *Plan) covers(row []any, offset int) func(billing.PSPKnownThrough) bool 
 // knownThrough is the instant the result is incomplete from: the earliest
 // known-through of the held PSPs the plan admits, when before its end.
 // Book-reconstructed MRR measures fall back to bookThrough (requiring complete
-// windows for cohort_retention); member measures fall back to bookAsOf so
-// charts shade the projected window grey without nulling projected counts.
+// windows for cohort_retention); live risk measures skip unpriced zero-MRR book
+// PSPs when another live-money PSP has MRR; member measures fall back to
+// bookAsOf so charts shade the projected window grey without nulling projected
+// counts.
 func (k *known) knownThrough(plan *Plan) *time.Time {
-	pspCols, liveMoneyCols, mrrCols, cohortCols := plan.splitPSPColumns(0)
-	var mode throughMode
-	switch {
-	case len(pspCols) > 0:
-		mode = throughProvider
-	case len(liveMoneyCols) > 0:
-		mode = throughLiveMoney
-	case len(cohortCols) > 0:
-		mode = throughBookCohort
-	case len(mrrCols) > 0:
-		mode = throughBookMRR
-	case plan.hasMemberMeasure():
-		mode = throughMembers
-	default:
+	cols := plan.splitPSPColumns(0)
+	var modes []throughMode
+	if len(cols.provider) > 0 {
+		modes = append(modes, throughProvider)
+	}
+	if len(cols.liveMoney) > 0 {
+		modes = append(modes, throughLiveMoney)
+	}
+	if len(cols.liveRisk) > 0 {
+		modes = append(modes, throughLiveRisk)
+	}
+	if len(cols.bookCohort) > 0 {
+		modes = append(modes, throughBookCohort)
+	}
+	if len(cols.bookMRR) > 0 {
+		modes = append(modes, throughBookMRR)
+	}
+	if len(modes) == 0 && plan.hasMemberMeasure() {
+		modes = append(modes, throughMembers)
+	}
+	if len(modes) == 0 {
 		return nil
 	}
-	if at, held := k.throughFor(plan.admits, mode); held && at != nil && at.Before(plan.To) {
-		return at
+	var earliest *time.Time
+	for _, mode := range modes {
+		at, held := k.throughFor(plan.admits, mode)
+		if !held {
+			continue
+		}
+		if at == nil {
+			return nil
+		}
+		if earliest == nil || at.Before(*earliest) {
+			earliest = at
+		}
+	}
+	if earliest != nil && earliest.Before(plan.To) {
+		return earliest
 	}
 	return nil
 }
 
+type pspColumns struct {
+	provider   []int
+	liveMoney  []int
+	liveRisk   []int
+	bookMRR    []int
+	bookCohort []int
+}
+
+func (c pspColumns) empty() bool {
+	return len(c.provider) == 0 && len(c.liveMoney) == 0 && len(c.liveRisk) == 0 && len(c.bookMRR) == 0 && len(c.bookCohort) == 0
+}
+
 // splitPSPColumns partitions the row positions of the plan's PSP-gated
 // measures into non-live-money PSP columns, provider-evidence live-money
-// columns, book-reconstructed MRR columns, and book-reconstructed cohort
-// columns, the row's measures starting at offset.
-func (p *Plan) splitPSPColumns(offset int) (pspCols, liveMoneyCols, mrrCols, cohortCols []int) {
+// columns, live risk columns, book-reconstructed MRR columns, and
+// book-reconstructed cohort columns, the row's measures starting at offset.
+func (p *Plan) splitPSPColumns(offset int) pspColumns {
+	var cols pspColumns
 	for i, m := range p.Measures {
 		if !fromPSPs(m) {
 			continue
@@ -516,16 +583,18 @@ func (p *Plan) splitPSPColumns(offset int) (pspCols, liveMoneyCols, mrrCols, coh
 		col := offset + len(p.Dims) + i
 		switch {
 		case fromBookCohort(m):
-			cohortCols = append(cohortCols, col)
+			cols.bookCohort = append(cols.bookCohort, col)
 		case fromBookMRR(m):
-			mrrCols = append(mrrCols, col)
+			cols.bookMRR = append(cols.bookMRR, col)
+		case fromLiveRisk(m):
+			cols.liveRisk = append(cols.liveRisk, col)
 		case fromLiveMoney(m):
-			liveMoneyCols = append(liveMoneyCols, col)
+			cols.liveMoney = append(cols.liveMoney, col)
 		default:
-			pspCols = append(pspCols, col)
+			cols.provider = append(cols.provider, col)
 		}
 	}
-	return pspCols, liveMoneyCols, mrrCols, cohortCols
+	return cols
 }
 
 func (p *Plan) hasMemberMeasure() bool {
@@ -540,8 +609,8 @@ func (p *Plan) hasMemberMeasure() bool {
 // markSeries nulls each series point at or after the known-through of the
 // held PSPs its row sums, or every one when one of them is undated.
 func (k *known) markSeries(plan *Plan, rows [][]any) {
-	pspCols, liveMoneyCols, mrrCols, cohortCols := plan.splitPSPColumns(1)
-	if (len(pspCols) == 0 && len(liveMoneyCols) == 0 && len(mrrCols) == 0 && len(cohortCols) == 0) || len(k.held) == 0 {
+	cols := plan.splitPSPColumns(1)
+	if cols.empty() || len(k.held) == 0 {
 		return
 	}
 	for _, row := range rows {
@@ -550,30 +619,37 @@ func (k *known) markSeries(plan *Plan, rows [][]any) {
 			continue
 		}
 		covers := plan.covers(row, 1)
-		if len(pspCols) > 0 {
+		if len(cols.provider) > 0 {
 			if at, held := k.through(covers); held && (at == nil || !bucket.Before(*at)) {
-				for _, c := range pspCols {
+				for _, c := range cols.provider {
 					row[c] = nil
 				}
 			}
 		}
-		if len(liveMoneyCols) > 0 {
+		if len(cols.liveMoney) > 0 {
 			if at, held := k.liveMoneyThrough(covers); held && (at == nil || !bucket.Before(*at)) {
-				for _, c := range liveMoneyCols {
+				for _, c := range cols.liveMoney {
 					row[c] = nil
 				}
 			}
 		}
-		if len(mrrCols) > 0 {
+		if len(cols.liveRisk) > 0 {
+			if at, held := k.liveRiskThrough(covers); held && (at == nil || !bucket.Before(*at)) {
+				for _, c := range cols.liveRisk {
+					row[c] = nil
+				}
+			}
+		}
+		if len(cols.bookMRR) > 0 {
 			if at, held := k.bookMRRThrough(covers); held && (at == nil || !bucket.Before(*at)) {
-				for _, c := range mrrCols {
+				for _, c := range cols.bookMRR {
 					row[c] = nil
 				}
 			}
 		}
-		if len(cohortCols) > 0 {
+		if len(cols.bookCohort) > 0 {
 			if at, held := k.bookCohortThrough(covers); held && (at == nil || !bucket.Before(*at)) {
-				for _, c := range cohortCols {
+				for _, c := range cols.bookCohort {
 					row[c] = nil
 				}
 			}
@@ -591,8 +667,8 @@ func (s *Service) heldBuckets(ctx context.Context, plan *Plan, k *known, rows []
 }
 
 func (s *Service) heldBucketsWith(ctx context.Context, plan *Plan, k *known, rows [][]any, figures func(context.Context, *Plan) (*Result, error)) error {
-	pspCols, liveMoneyCols, mrrCols, cohortCols := plan.splitPSPColumns(1)
-	if (len(pspCols) == 0 && len(liveMoneyCols) == 0 && len(mrrCols) == 0 && len(cohortCols) == 0) || len(k.held) == 0 {
+	cols := plan.splitPSPColumns(1)
+	if cols.empty() || len(k.held) == 0 {
 		return nil
 	}
 	ends := map[int64]time.Time{}
@@ -646,27 +722,33 @@ func (s *Service) heldBucketsWith(ctx context.Context, plan *Plan, k *known, row
 			continue
 		}
 		covers := plan.covers(row, 1)
-		if len(pspCols) > 0 {
+		if len(cols.provider) > 0 {
 			at, held := k.through(covers)
-			if err := applyCols(row, bucket, pspCols, at, held); err != nil {
+			if err := applyCols(row, bucket, cols.provider, at, held); err != nil {
 				return err
 			}
 		}
-		if len(liveMoneyCols) > 0 {
+		if len(cols.liveMoney) > 0 {
 			at, held := k.liveMoneyThrough(covers)
-			if err := applyCols(row, bucket, liveMoneyCols, at, held); err != nil {
+			if err := applyCols(row, bucket, cols.liveMoney, at, held); err != nil {
 				return err
 			}
 		}
-		if len(mrrCols) > 0 {
+		if len(cols.liveRisk) > 0 {
+			at, held := k.liveRiskThrough(covers)
+			if err := applyCols(row, bucket, cols.liveRisk, at, held); err != nil {
+				return err
+			}
+		}
+		if len(cols.bookMRR) > 0 {
 			at, held := k.bookMRRThrough(covers)
-			if err := applyCols(row, bucket, mrrCols, at, held); err != nil {
+			if err := applyCols(row, bucket, cols.bookMRR, at, held); err != nil {
 				return err
 			}
 		}
-		if len(cohortCols) > 0 {
+		if len(cols.bookCohort) > 0 {
 			at, held := k.bookCohortThrough(covers)
-			if err := applyCols(row, bucket, cohortCols, at, held); err != nil {
+			if err := applyCols(row, bucket, cols.bookCohort, at, held); err != nil {
 				return err
 			}
 		}
@@ -682,8 +764,8 @@ func (s *Service) lastKnown(ctx context.Context, plan *Plan, k *known, res *Resu
 }
 
 func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *Result, figures func(context.Context, *Plan) (*Result, error)) (*Result, error) {
-	pspCols, liveMoneyCols, mrrCols, cohortCols := plan.splitPSPColumns(0)
-	if (len(pspCols) == 0 && len(liveMoneyCols) == 0 && len(mrrCols) == 0 && len(cohortCols) == 0) || len(k.held) == 0 {
+	cols := plan.splitPSPColumns(0)
+	if cols.empty() || len(k.held) == 0 {
 		return res, nil
 	}
 	// Measures not held back keep the read's values.
@@ -694,7 +776,7 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 		}
 	}
 	// A range starting after the instant holds none of its flows.
-	var pspFlows, liveMoneyFlows, mrrFlows, cohortFlows []int
+	var flows pspColumns
 	for i, m := range plan.Measures {
 		if !fromPSPs(m) || snapshot(m) {
 			continue
@@ -702,13 +784,15 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 		c := len(plan.Dims) + i
 		switch {
 		case fromBookCohort(m):
-			cohortFlows = append(cohortFlows, c)
+			flows.bookCohort = append(flows.bookCohort, c)
 		case fromBookMRR(m):
-			mrrFlows = append(mrrFlows, c)
+			flows.bookMRR = append(flows.bookMRR, c)
+		case fromLiveRisk(m):
+			flows.liveRisk = append(flows.liveRisk, c)
 		case fromLiveMoney(m):
-			liveMoneyFlows = append(liveMoneyFlows, c)
+			flows.liveMoney = append(flows.liveMoney, c)
 		default:
-			pspFlows = append(pspFlows, c)
+			flows.provider = append(flows.provider, c)
 		}
 	}
 	type colGroup struct {
@@ -716,17 +800,20 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 		mode        throughMode
 	}
 	var groups []colGroup
-	if len(pspCols) > 0 {
-		groups = append(groups, colGroup{cols: pspCols, flows: pspFlows, mode: throughProvider})
+	if len(cols.provider) > 0 {
+		groups = append(groups, colGroup{cols: cols.provider, flows: flows.provider, mode: throughProvider})
 	}
-	if len(liveMoneyCols) > 0 {
-		groups = append(groups, colGroup{cols: liveMoneyCols, flows: liveMoneyFlows, mode: throughLiveMoney})
+	if len(cols.liveMoney) > 0 {
+		groups = append(groups, colGroup{cols: cols.liveMoney, flows: flows.liveMoney, mode: throughLiveMoney})
 	}
-	if len(mrrCols) > 0 {
-		groups = append(groups, colGroup{cols: mrrCols, flows: mrrFlows, mode: throughBookMRR})
+	if len(cols.liveRisk) > 0 {
+		groups = append(groups, colGroup{cols: cols.liveRisk, flows: flows.liveRisk, mode: throughLiveRisk})
 	}
-	if len(cohortCols) > 0 {
-		groups = append(groups, colGroup{cols: cohortCols, flows: cohortFlows, mode: throughBookCohort})
+	if len(cols.bookMRR) > 0 {
+		groups = append(groups, colGroup{cols: cols.bookMRR, flows: flows.bookMRR, mode: throughBookMRR})
+	}
+	if len(cols.bookCohort) > 0 {
+		groups = append(groups, colGroup{cols: cols.bookCohort, flows: flows.bookCohort, mode: throughBookCohort})
 	}
 	cuts := map[time.Time]*Result{}
 	read := func(at time.Time) (*Result, error) {
@@ -845,6 +932,25 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 		// ended since, is still the last known value. Skip cut reads at or
 		// before plan.From for pure-flow groups (e.g. cohort_retention) so we
 		// never shift From backwards and emit out-of-range rows.
+		splitsPSP := slices.Contains(plan.Dims, "psp") || slices.Contains(plan.Dims, "rail")
+		if !splitsPSP {
+			for _, g := range groups {
+				gkt, held := k.throughFor(plan.admits, g.mode)
+				if !held || gkt == nil || !gkt.Before(plan.To) || (!gkt.After(plan.From) && len(g.cols) == len(g.flows)) {
+					continue
+				}
+				cut, err := read(*gkt)
+				if err != nil {
+					return nil, err
+				}
+				for _, r := range rows(cut) {
+					if err := take(r); err != nil {
+						return nil, err
+					}
+				}
+			}
+			return out, nil
+		}
 		otherMRR := k.hasOtherMRR(plan.admits)
 		for _, f := range k.held {
 			if !plan.admits(f) {
@@ -854,7 +960,11 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 				if g.mode.excludesTest() && k.testExcluded[f.PSPID] {
 					continue
 				}
-				gkt := k.pspThrough(f, g.mode, g.mode == throughBookMRR && otherMRR)
+				modeOtherMRR := g.mode.usesOtherMRR() && otherMRR
+				if k.skipsUnpriced(f, g.mode, modeOtherMRR) {
+					continue
+				}
+				gkt := k.pspThrough(f, g.mode, modeOtherMRR)
 				if gkt != nil && gkt.Before(plan.To) &&
 					(gkt.After(plan.From) || len(g.cols) != len(g.flows)) {
 					cut, err := read(*gkt)
@@ -906,17 +1016,24 @@ func needsFreshnessCut(plan *Plan, k *known) bool {
 	if k == nil || len(k.held) == 0 {
 		return false
 	}
-	pspCols, liveMoneyCols, mrrCols, cohortCols := plan.splitPSPColumns(0)
-	if len(pspCols) > 0 {
+	cols := plan.splitPSPColumns(0)
+	if len(cols.provider) > 0 {
 		return true
 	}
-	if len(liveMoneyCols) == 0 && len(mrrCols) == 0 && len(cohortCols) == 0 {
+	if cols.empty() {
 		return false
 	}
+	riskOnly := len(cols.liveMoney) == 0 && len(cols.bookMRR) == 0 && len(cols.bookCohort) == 0 &&
+		!slices.Contains(plan.Dims, "psp") && !slices.Contains(plan.Dims, "rail")
+	otherMRR := riskOnly && k.hasOtherMRR(plan.admits)
 	for _, f := range k.held {
-		if !k.testExcluded[f.PSPID] {
-			return true
+		if k.testExcluded[f.PSPID] {
+			continue
 		}
+		if riskOnly && k.skipsUnpriced(f, throughLiveRisk, otherMRR) {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -932,7 +1049,7 @@ func plannedCutPlans(plan *Plan, k *known) []*Plan {
 	if slices.Contains(plan.Dims, "psp") || slices.Contains(plan.Dims, "rail") {
 		return nil
 	}
-	pspCols, liveMoneyCols, mrrCols, cohortCols := plan.splitPSPColumns(0)
+	cols := plan.splitPSPColumns(0)
 	var ats []time.Time
 	addAt := func(at *time.Time) {
 		if at == nil {
@@ -945,22 +1062,27 @@ func plannedCutPlans(plan *Plan, k *known) []*Plan {
 		}
 		ats = append(ats, *at)
 	}
-	if len(pspCols) > 0 {
+	if len(cols.provider) > 0 {
 		if at, held := k.through(plan.admits); held {
 			addAt(at)
 		}
 	}
-	if len(liveMoneyCols) > 0 {
+	if len(cols.liveMoney) > 0 {
 		if at, held := k.liveMoneyThrough(plan.admits); held {
 			addAt(at)
 		}
 	}
-	if len(mrrCols) > 0 {
+	if len(cols.liveRisk) > 0 {
+		if at, held := k.liveRiskThrough(plan.admits); held {
+			addAt(at)
+		}
+	}
+	if len(cols.bookMRR) > 0 {
 		if at, held := k.bookMRRThrough(plan.admits); held {
 			addAt(at)
 		}
 	}
-	if len(cohortCols) > 0 {
+	if len(cols.bookCohort) > 0 {
 		if at, held := k.bookCohortThrough(plan.admits); held {
 			addAt(at)
 		}
@@ -971,33 +1093,6 @@ func plannedCutPlans(plan *Plan, k *known) []*Plan {
 			if fromPSPs(m) && snapshot(m) {
 				hasSnapshot = true
 				break
-			}
-		}
-		otherMRR := k.hasOtherMRR(plan.admits)
-		for _, f := range k.held {
-			if !plan.admits(f) {
-				continue
-			}
-			excluded := k.testExcluded[f.PSPID]
-			if len(pspCols) > 0 {
-				if kt := k.pspThrough(f, throughProvider, false); kt != nil && kt.Before(plan.To) {
-					addAt(kt)
-				}
-			}
-			if len(liveMoneyCols) > 0 && !excluded {
-				if kt := k.pspThrough(f, throughLiveMoney, false); kt != nil && kt.Before(plan.To) {
-					addAt(kt)
-				}
-			}
-			if len(mrrCols) > 0 && !excluded {
-				if kt := k.pspThrough(f, throughBookMRR, otherMRR); kt != nil && kt.Before(plan.To) {
-					addAt(kt)
-				}
-			}
-			if len(cohortCols) > 0 && !excluded {
-				if kt := k.pspThrough(f, throughBookCohort, false); kt != nil && kt.Before(plan.To) {
-					addAt(kt)
-				}
 			}
 		}
 		var out []*Plan
@@ -1079,6 +1174,28 @@ func fromLiveMoney(m *Measure) bool {
 		case FamMRR, FamMRRFlows, FamMRRBase, FamMRRTrailing, FamExpansion, FamPlanMoves, FamEntries,
 			FamCommitted, FamCancellations, FamCohort, FamRisk, FamRiskMoves,
 			FamPayments, FamDisputes, FamRevenue, FamBalances, FamCreditsSold:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// fromLiveRisk reports a live-money PSP-gated risk measure (mrr_at_risk,
+// net_new_mrr_at_risk). Like throughLiveMoney it requires provider freshness
+// from priced PSPs, but skips unpriced zero-MRR book PSPs (bookUnpriced) when
+// another covered live-money PSP has MRR so an unconfigured unpriced PSP
+// neither blanks nor rewinds live at-risk MRR back to book.as_of.
+func fromLiveRisk(m *Measure) bool {
+	if !fromLiveMoney(m) {
+		return false
+	}
+	for _, leaf := range m.components() {
+		if leaf.Prior {
+			continue
+		}
+		switch leaf.Family {
+		case FamRisk, FamRiskMoves:
 		default:
 			return false
 		}
