@@ -324,6 +324,11 @@ func TestPSPViewHistoryAndErrorsNeverEchoSecrets(t *testing.T) {
 		return scope, doc
 	}
 
+	const (
+		ccbillCurToken  = "super-secret-ccbill-webhook-token-current-0123"
+		ccbillPrevToken = "super-secret-ccbill-webhook-token-previous-012"
+	)
+
 	nmiScope, nmiDoc := makeScope("nmi", "gw_999", "nmi-main",
 		map[string]string{"security_key": "super-secret-nmi-api-key", "webhook_signing_secret": "super-secret-nmi-webhook-current"},
 		"super-secret-nmi-webhook-current", "super-secret-nmi-webhook-previous")
@@ -331,14 +336,15 @@ func TestPSPViewHistoryAndErrorsNeverEchoSecrets(t *testing.T) {
 		map[string]string{"secret_key": "sk_live_super_secret_stripe_key", "webhook_signing_secret": "whsec_super_secret_stripe_current"},
 		"whsec_super_secret_stripe_current", "whsec_super_secret_stripe_previous")
 	ccbillScope, ccbillDoc := makeScope("ccbill", "945280-0000", "ccbill-main",
-		map[string]string{"salt": "super-secret-ccbill-salt", "datalink_password": "super-secret-datalink-password", "webhook_token": "super-secret-ccbill-webhook-token-current-0123"},
-		"super-secret-ccbill-webhook-token-current-0123", "super-secret-ccbill-webhook-token-previous-012")
+		map[string]string{"salt": "super-secret-ccbill-salt", "datalink_password": "super-secret-datalink-password", "webhook_token": ccbillCurToken},
+		ccbillCurToken, ccbillPrevToken)
 
-	rawSecrets := []string{
+	writeOnlySecrets := []string{
 		"super-secret-nmi-api-key", "super-secret-nmi-webhook-current", "super-secret-nmi-webhook-previous",
 		"sk_live_super_secret_stripe_key", "whsec_super_secret_stripe_current", "whsec_super_secret_stripe_previous",
-		"super-secret-ccbill-salt", "super-secret-datalink-password", "super-secret-ccbill-webhook-token-current-0123", "super-secret-ccbill-webhook-token-previous-012",
+		"super-secret-ccbill-salt", "super-secret-datalink-password",
 	}
+	allSecrets := append(slices.Clone(writeOnlySecrets), ccbillCurToken, ccbillPrevToken)
 
 	for _, pair := range []struct {
 		scope PSPScope
@@ -352,9 +358,6 @@ func TestPSPViewHistoryAndErrorsNeverEchoSecrets(t *testing.T) {
 		encoded, err := json.Marshal(view)
 		require.NoError(t, err)
 		body := string(encoded)
-		for _, secret := range rawSecrets {
-			require.NotContains(t, body, secret, "%s: pspView leaked secret", pair.scope.Rail)
-		}
 		require.NotNil(t, view.WebhookSecretRing)
 		require.NotNil(t, view.WebhookSecretRing.Current)
 		require.Equal(t, "sec_cur", view.WebhookSecretRing.Current.ID)
@@ -362,14 +365,55 @@ func TestPSPViewHistoryAndErrorsNeverEchoSecrets(t *testing.T) {
 		require.Equal(t, "sec_prev", view.WebhookSecretRing.Retiring[0].ID)
 		require.True(t, view.WebhookSecretRing.Retiring[0].ExpiresAt.Equal(expiry))
 
-		// Config history document fields must never contain any raw secret value.
+		if pair.scope.Rail == "ccbill" {
+			// CCBill pspView still never leaks salt or datalink_password, while
+			// exposing current and retiring inbound webhook URL tokens.
+			for _, secret := range writeOnlySecrets {
+				require.NotContains(t, body, secret, "ccbill: pspView leaked write-only secret")
+			}
+			require.Equal(t, ccbillCurToken, view.WebhookSecretRing.Current.Value)
+			require.Equal(t, ccbillPrevToken, view.WebhookSecretRing.Retiring[0].Value)
+		} else {
+			// NMI and Stripe pspView must never return ANY raw secret value.
+			for _, secret := range allSecrets {
+				require.NotContains(t, body, secret, "%s: pspView leaked secret", pair.scope.Rail)
+			}
+			require.Empty(t, view.WebhookSecretRing.Current.Value)
+			require.Empty(t, view.WebhookSecretRing.Retiring[0].Value)
+		}
+
+		// Config history document fields must NEVER contain any raw secret value,
+		// including CCBill webhook tokens.
 		hist := merchantdocs.DocumentOf(merchantdocs.PSPDoc(pair.scope.Key), pair.doc, 1)
 		histBytes, err := json.Marshal(hist.Fields)
 		require.NoError(t, err)
-		for _, secret := range rawSecrets {
+		for _, secret := range allSecrets {
 			require.NotContains(t, string(histBytes), secret, "%s: history fields leaked secret", pair.scope.Rail)
 		}
 	}
+
+	// CCBill fallback: when webhook_token is stored in secrets without a ring yet,
+	// pspView synthesizes WebhookSecretRing.Current so the active URL is always visible.
+	ccbillLegacyScope := PSPScope{
+		Rail:        "ccbill",
+		Environment: "live",
+		AccountID:   "945280-0001",
+		Key:         "ccbill-legacy",
+		CreatedAt:   now.Add(-2 * time.Hour),
+		UpdatedAt:   now.Add(-time.Hour),
+		secrets:     map[string]string{"salt": "super-secret-ccbill-salt", "webhook_token": ccbillCurToken},
+	}
+	legacyView := pspView(ccbillLegacyScope, 0, now)
+	require.NotNil(t, legacyView.WebhookSecretRing)
+	require.NotNil(t, legacyView.WebhookSecretRing.Current)
+	require.Equal(t, ccbillCurToken, legacyView.WebhookSecretRing.Current.Value)
+	require.Equal(t, secretset.MaskHint(ccbillCurToken), legacyView.WebhookSecretRing.Current.Hint)
+	require.True(t, legacyView.WebhookSecretRing.Current.CreatedAt.Equal(ccbillLegacyScope.UpdatedAt))
+	require.Empty(t, legacyView.WebhookSecretRing.Retiring)
+
+	// DuplicateAccount CCBill scope must not expose webhook_token.
+	ccbillLegacyScope.DuplicateAccount = true
+	require.Nil(t, pspView(ccbillLegacyScope, 0, now).WebhookSecretRing)
 
 	// UpdatePSP validation and refusal errors must never echo supplied secret values.
 	s := &Service{}

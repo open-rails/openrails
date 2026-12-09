@@ -263,6 +263,7 @@ export function PSPWebhookSetup({
   account,
   ccbillToken,
   ccbillTokenConfigured = false,
+  ccbillTokenJustRotated = false,
 }: {
   rail: string
   publicUrl?: string
@@ -270,11 +271,12 @@ export function PSPWebhookSetup({
   account: PSPWebhookAccount
   ccbillToken?: string
   ccbillTokenConfigured?: boolean
+  ccbillTokenJustRotated?: boolean
 }) {
   const { text } = useAdminUI()
   const url = buildPSPWebhookUrl(rail, publicUrl, account, ccbillToken)
-  const hasRevealedCCBillToken =
-    rail === "ccbill" && Boolean(ccbillToken?.trim())
+  const hasCCBillToken = rail === "ccbill" && Boolean(ccbillToken?.trim())
+  const showCCBillRotatedAlert = hasCCBillToken && ccbillTokenJustRotated
   const [copiedUrl, setCopiedUrl] = React.useState<string | null>(null)
   const [copyFailedUrl, setCopyFailedUrl] = React.useState<string | null>(null)
   const resetTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -403,7 +405,7 @@ export function PSPWebhookSetup({
         </div>
       )}
       {rail === "ccbill" &&
-        (hasRevealedCCBillToken ? (
+        (showCCBillRotatedAlert ? (
           <p
             role="alert"
             className="bg-held-surface text-held rounded-md px-2.5 py-1.5 text-xs"
@@ -411,7 +413,7 @@ export function PSPWebhookSetup({
           >
             <AdminMessage
               id={
-                "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL (format: JSON, then click Update) within 24 hours, or webhooks will stop being accepted once the previous token expires. For security, the full token will not be shown again after you close this dialog."
+                "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL (format: JSON, then click Update) within 24 hours, or webhooks will stop being accepted once the previous token expires."
               }
             />
           </p>
@@ -419,9 +421,9 @@ export function PSPWebhookSetup({
           <p className="text-xs text-muted-foreground">
             <AdminMessage
               id={
-                ccbillTokenConfigured
-                  ? "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), configure this URL with your active webhook token. Rotate the token below to generate a new complete Webhook URL."
-                  : "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin. Saved tokens are write-only and never shown again."
+                hasCCBillToken || ccbillTokenConfigured
+                  ? "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), paste this Webhook URL and click Update."
+                  : "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin."
               }
             />
           </p>

@@ -240,6 +240,7 @@ func TestCCBillWebhookToken(t *testing.T) {
 		require.NotNil(t, psp.WebhookSecretRing)
 		require.NotNil(t, psp.WebhookSecretRing.Current)
 		require.Equal(t, "…6789", psp.WebhookSecretRing.Current.Hint)
+		require.Equal(t, ccbillToken, psp.WebhookSecretRing.Current.Value)
 
 		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"webhook_token_previous": ccbillPreviousToken}})
 		status, _ := refusalCode(t, err)
@@ -252,7 +253,9 @@ func TestCCBillWebhookToken(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.NotNil(t, rotated1.WebhookSecretRing)
+		require.Equal(t, second, rotated1.WebhookSecretRing.Current.Value)
 		require.Len(t, rotated1.WebhookSecretRing.Retiring, 1)
+		require.Equal(t, ccbillToken, rotated1.WebhookSecretRing.Retiring[0].Value)
 
 		// Second rotation within 24h: second -> third; ALL THREE tokens stay valid!
 		a.clock.Advance(time.Hour)
@@ -263,7 +266,10 @@ func TestCCBillWebhookToken(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, rotated2.WebhookSecretRing)
 		require.Equal(t, "…89ab", rotated2.WebhookSecretRing.Current.Hint)
+		require.Equal(t, third, rotated2.WebhookSecretRing.Current.Value)
 		require.Len(t, rotated2.WebhookSecretRing.Retiring, 2)
+		require.Equal(t, second, rotated2.WebhookSecretRing.Retiring[0].Value)
+		require.Equal(t, ccbillToken, rotated2.WebhookSecretRing.Retiring[1].Value)
 		secondRetiringID := rotated2.WebhookSecretRing.Retiring[0].ID
 
 		for _, token := range []string{ccbillToken, second, third} {

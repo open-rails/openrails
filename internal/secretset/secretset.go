@@ -75,7 +75,7 @@ func (e Entry) clone() Entry {
 	return out
 }
 
-func (e Entry) summary() billing.SecretEntry {
+func (e Entry) summary(includeValue bool) billing.SecretEntry {
 	hint := e.Hint
 	if hint == "" && e.Value != "" {
 		hint = MaskHint(e.Value)
@@ -84,6 +84,9 @@ func (e Entry) summary() billing.SecretEntry {
 		ID:        e.ID,
 		Hint:      hint,
 		CreatedAt: e.CreatedAt.UTC(),
+	}
+	if includeValue {
+		out.Value = strings.TrimSpace(e.Value)
 	}
 	if e.ExpiresAt != nil {
 		t := e.ExpiresAt.UTC()
@@ -375,22 +378,33 @@ func (r *Ring) ActiveValues(now time.Time) []string {
 	return out
 }
 
-// Summary returns secret-free metadata for Current and all unexpired Retiring
-// entries.
-func (r *Ring) Summary(now time.Time) billing.SecretRing {
+func (r *Ring) summary(now time.Time, includeValues bool) billing.SecretRing {
 	if r == nil {
 		return billing.SecretRing{}
 	}
 	var out billing.SecretRing
 	if r.Current != nil && strings.TrimSpace(r.Current.Value) != "" {
-		s := r.Current.summary()
+		s := r.Current.summary(includeValues)
 		s.ExpiresAt = nil
 		out.Current = &s
 	}
 	for _, e := range r.Retiring {
 		if strings.TrimSpace(e.Value) != "" && e.isUnexpired(now) {
-			out.Retiring = append(out.Retiring, e.summary())
+			out.Retiring = append(out.Retiring, e.summary(includeValues))
 		}
 	}
 	return out
+}
+
+// Summary returns secret-free metadata for Current and all unexpired Retiring
+// entries.
+func (r *Ring) Summary(now time.Time) billing.SecretRing {
+	return r.summary(now, false)
+}
+
+// SummaryWithValues returns metadata with raw Value populated on Current and
+// each unexpired Retiring entry. Use only for inbound URL tokens that merchants
+// must view and paste into their provider dashboard (CCBill webhook_token).
+func (r *Ring) SummaryWithValues(now time.Time) billing.SecretRing {
+	return r.summary(now, true)
 }

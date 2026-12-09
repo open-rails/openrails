@@ -1806,11 +1806,7 @@ export function EditPSPDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (
-          !next &&
-          (rotatingRef.current || revokingRef.current)
-        )
-          return
+        if (!next && (rotatingRef.current || revokingRef.current)) return
         close(next)
       }}
     >
@@ -1957,8 +1953,13 @@ export function EditPSPDialog({
             publicUrl={publicUrl}
             publicUrlLoading={publicUrlLoading}
             account={pspWebhookAccount(livePsp)}
-            ccbillToken={revealedCCBillToken ?? undefined}
+            ccbillToken={
+              revealedCCBillToken ||
+              livePsp.webhook_secret_ring?.current?.value ||
+              undefined
+            }
             ccbillTokenConfigured={ccbillTokenConfigured}
+            ccbillTokenJustRotated={Boolean(revealedCCBillToken)}
           />
           {isCCBill && editableCredentialKeys.includes("webhook_token") && (
             <CCBillWebhookTokenControl
@@ -2265,8 +2266,13 @@ export function AddPSPWebhookStep({
           publicUrl={publicUrl}
           publicUrlLoading={publicUrlLoading}
           account={account}
-          ccbillToken={revealedCCBillToken ?? undefined}
+          ccbillToken={
+            revealedCCBillToken ||
+            psp.webhook_secret_ring?.current?.value ||
+            undefined
+          }
           ccbillTokenConfigured={ccbillTokenConfigured}
+          ccbillTokenJustRotated={Boolean(revealedCCBillToken)}
         />
         {isCCBill && hasWebhookCredentialInputs ? (
           <CCBillWebhookTokenControl

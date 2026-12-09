@@ -1991,7 +1991,8 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       `https://billing.example.com/v1/webhooks/ccbill/945280-0000/${generated1}`
     )
 
-    const revealedSetupHtml = renderToStaticMarkup(
+    // 2a. Persisted active CCBill token (not just rotated): embeds full URL with calm CCBill Admin instructions (no amber rotated alert).
+    const activeSetupHtml = renderToStaticMarkup(
       React.createElement(PSPWebhookSetup, {
         rail: "ccbill",
         publicUrl: "https://billing.example.com",
@@ -2001,35 +2002,81 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       })
     )
     assert.ok(
-      revealedSetupHtml.includes(
+      activeSetupHtml.includes(
         `https://billing.example.com/v1/webhooks/ccbill/945280-0000/${generated1}`
       )
     )
     assert.ok(
-      revealedSetupHtml.includes('data-testid="ccbill-subaccount-admin-link"')
+      activeSetupHtml.includes('data-testid="ccbill-subaccount-admin-link"')
     )
     assert.ok(
-      revealedSetupHtml.includes(
+      activeSetupHtml.includes(
         "https://admin.ccbill.com/megamenus/ccbillHome.html#AccountInfo/SubAccountAdmin(subAccountAdmin)"
       )
     )
-    assert.ok(
-      revealedSetupHtml.includes('data-testid="ccbill-webhook-token-revealed"')
+    assert.equal(
+      activeSetupHtml.includes('data-testid="ccbill-webhook-token-revealed"'),
+      false,
+      "persisted CCBill token must not show the just-rotated action-required alert"
     )
     assert.ok(
-      revealedSetupHtml.includes(
+      activeSetupHtml.includes(
+        "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), paste this Webhook URL and click Update."
+      )
+    )
+
+    // 2b. Just-rotated CCBill token: embeds full URL and shows 24h action-required banner without obsolete "not shown again" copy.
+    const rotatedSetupHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "ccbill",
+        publicUrl: "https://billing.example.com",
+        account: { client_accnum: "945280", client_subacc: "0000" },
+        ccbillToken: generated2,
+        ccbillTokenConfigured: true,
+        ccbillTokenJustRotated: true,
+      })
+    )
+    assert.ok(
+      rotatedSetupHtml.includes(
+        `https://billing.example.com/v1/webhooks/ccbill/945280-0000/${generated2}`
+      )
+    )
+    assert.ok(
+      rotatedSetupHtml.includes('data-testid="ccbill-webhook-token-revealed"')
+    )
+    assert.ok(
+      rotatedSetupHtml.includes(
         "Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL"
       )
     )
     assert.ok(
-      revealedSetupHtml.includes(
-        "within 24 hours, or webhooks will stop being accepted once the previous token expires"
+      rotatedSetupHtml.includes(
+        "within 24 hours, or webhooks will stop being accepted once the previous token expires."
       )
     )
+    assert.equal(
+      rotatedSetupHtml.includes("not be shown again"),
+      false,
+      "rotated CCBill banner must drop obsolete not-shown-again sentence"
+    )
+
+    // 2c. Unconfigured CCBill token: prompts to generate without obsolete write-only copy.
+    const unconfiguredCCBillHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "ccbill",
+        publicUrl: "https://billing.example.com",
+        account: { client_accnum: "945280", client_subacc: "0000" },
+      })
+    )
     assert.ok(
-      revealedSetupHtml.includes(
-        "the full token will not be shown again after you close this dialog"
+      unconfiguredCCBillHtml.includes(
+        "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin."
       )
+    )
+    assert.equal(
+      unconfiguredCCBillHtml.includes("never shown again"),
+      false,
+      "unconfigured CCBill hint must not claim tokens are never shown again"
     )
 
     // 3. RotatingSecretList renders Current + unexpired Retiring entries with Revoke buttons, filtering expired ones.
@@ -2093,6 +2140,99 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       (ringHtml.match(/data-testid="rotating-secret-revoke"/g) ?? []).length,
       2,
       "each unexpired retiring entry must render a Revoke button"
+    )
+    assert.equal(
+      ringHtml.includes('data-testid="rotating-secret-toggle"'),
+      false,
+      "entries without value (NMI/Stripe) must not render reveal toggle"
+    )
+    assert.equal(
+      ringHtml.includes('data-testid="rotating-secret-copy"'),
+      false,
+      "entries without value (NMI/Stripe) must not render Copy button"
+    )
+
+    // 3b. RotatingSecretList with entry values (CCBill) renders eye reveal toggle and Copy on BOTH Active and Retiring rows.
+    const ccbillTokenRing = {
+      current: {
+        id: "sec_ccb_cur",
+        value: generated1,
+        hint: `…${generated1.slice(-4)}`,
+        created_at: nowIso,
+      },
+      retiring: [
+        {
+          id: "sec_ccb_ret_1",
+          value: generated2,
+          hint: `…${generated2.slice(-4)}`,
+          created_at: nowIso,
+          expires_at: futureExpiry1,
+        },
+        {
+          id: "sec_ccb_expired",
+          value: "expired_token_value_should_not_appear_0000",
+          hint: "…0000",
+          created_at: nowIso,
+          expires_at: pastExpiry,
+        },
+      ],
+    }
+    const ccbillRingHtml = renderToStaticMarkup(
+      React.createElement(RotatingSecretList, {
+        ring: ccbillTokenRing,
+        kind: "token",
+        onRevoke: () => {},
+      })
+    )
+    assert.equal(
+      (ccbillRingHtml.match(/data-testid="rotating-secret-toggle"/g) ?? [])
+        .length,
+      2,
+      "both active and unexpired retiring CCBill tokens must render reveal toggle"
+    )
+    assert.equal(
+      (ccbillRingHtml.match(/data-testid="rotating-secret-copy"/g) ?? []).length,
+      2,
+      "both active and unexpired retiring CCBill tokens must render Copy button"
+    )
+    assert.equal(
+      (ccbillRingHtml.match(/aria-pressed="false"/g) ?? []).length,
+      2,
+      "reveal toggles must default to masked (aria-pressed=false)"
+    )
+    assert.ok(ccbillRingHtml.includes('aria-label="Show value"'))
+    assert.equal(
+      ccbillRingHtml.includes("expired_token_value_should_not_appear_0000"),
+      false,
+      "expired retiring token value must not be rendered"
+    )
+
+    const ccbillReadOnlyRingHtml = renderToStaticMarkup(
+      React.createElement(RotatingSecretList, {
+        ring: ccbillTokenRing,
+        kind: "token",
+      })
+    )
+    assert.equal(
+      (
+        ccbillReadOnlyRingHtml.match(/data-testid="rotating-secret-toggle"/g) ??
+        []
+      ).length,
+      2,
+      "read-only CCBill RotatingSecretList still renders reveal toggles"
+    )
+    assert.equal(
+      (
+        ccbillReadOnlyRingHtml.match(/data-testid="rotating-secret-copy"/g) ??
+        []
+      ).length,
+      2,
+      "read-only CCBill RotatingSecretList still renders Copy buttons"
+    )
+    assert.equal(
+      ccbillReadOnlyRingHtml.includes('data-testid="rotating-secret-revoke"'),
+      false,
+      "read-only CCBill RotatingSecretList must not render Revoke buttons"
     )
 
     const readOnlyRingHtml = renderToStaticMarkup(
@@ -4889,6 +5029,70 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       )
     )
     assert.ok(ccbillGeneratedStepHtml.includes(">Done<"))
+    assert.ok(
+      ccbillGeneratedStepHtml.includes(
+        'data-testid="ccbill-webhook-token-revealed"'
+      ),
+      "just-generated token in onboarding step shows the rotated alert"
+    )
+
+    // Persisted CCBill token in webhook_secret_ring.current.value populates Webhook URL even without local revealedCCBillToken.
+    const ccbillPersistedStepHtml = renderWithServices(
+      React.createElement(AddPSPWebhookStep, {
+        psp: {
+          id: "psp_ccb_1",
+          key: "ccbill-main",
+          rail: "ccbill",
+          client_accnum: "945280",
+          client_subacc: "0000",
+          credentials: {
+            webhook_token: {
+              configured: true,
+              required: false,
+              validated_at: null,
+            },
+          },
+          webhook_secret_ring: {
+            current: {
+              id: "sec_ccb_1",
+              value: revealedToken,
+              hint: "…ABCD",
+              created_at: new Date().toISOString(),
+            },
+          },
+        },
+        account: pspWebhookAccount({
+          client_accnum: "945280",
+          client_subacc: "0000",
+        }),
+        webhookCredentialKeys: ["webhook_token"],
+        credentials: {},
+        onCredentialsChange: () => {},
+        onGenerateOrRotateCCBillToken: () => {},
+        publicUrl: "https://billing.example.com",
+        saving: false,
+        onSave: () => {},
+        onSkip: () => {},
+      })
+    )
+    assert.ok(
+      ccbillPersistedStepHtml.includes(
+        `https://billing.example.com/v1/webhooks/ccbill/945280-0000/${revealedToken}`
+      )
+    )
+    assert.equal(
+      ccbillPersistedStepHtml.includes(
+        'data-testid="ccbill-webhook-token-revealed"'
+      ),
+      false,
+      "persisted CCBill token from ring must not show the just-rotated alert"
+    )
+    assert.ok(
+      ccbillPersistedStepHtml.includes('data-testid="rotating-secret-toggle"')
+    )
+    assert.ok(
+      ccbillPersistedStepHtml.includes('data-testid="rotating-secret-copy"')
+    )
 
     const stripeStepHtml = renderWithServices(
       React.createElement(AddPSPWebhookStep, {

@@ -3382,6 +3382,7 @@ export type ScheduledMRR = {
 
 export type SecretEntry = {
   id: string
+  value?: string
   hint: string
   created_at: string
   expires_at?: string

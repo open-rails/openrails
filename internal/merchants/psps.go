@@ -1172,8 +1172,8 @@ func (s *Service) pspOpenObligations(ctx context.Context, id billing.MerchantID,
 	return out, err
 }
 
-// pspView is the API view of a PSP: credential slots by state, never by
-// value.
+// pspView is the API view of a PSP: credential slots by state, never by value,
+// except for CCBill inbound webhook URL tokens in WebhookSecretRing.
 func pspView(scope PSPScope, openObligations int64, now time.Time) billing.PSP {
 	configured := map[string]struct{}{}
 	for _, key := range pspCredentialKeys(scope.Rail) {
@@ -1196,7 +1196,29 @@ func pspView(scope PSPScope, openObligations int64, now time.Time) billing.PSP {
 		credentials[key] = credential
 	}
 	var webhookRing *billing.SecretRing
-	if ring := scope.WebhookRing(); ring != nil {
+	if models.Rail(scope.Rail) == models.RailCCBill {
+		var summary billing.SecretRing
+		if ring := scope.WebhookRing(); ring != nil {
+			summary = ring.SummaryWithValues(now)
+		}
+		if summary.Current == nil {
+			if tok := scope.Secret("webhook_token"); tok != "" {
+				createdAt := scope.UpdatedAt
+				if createdAt.IsZero() {
+					createdAt = scope.CreatedAt
+				}
+				summary.Current = &billing.SecretEntry{
+					ID:        secretset.DeterministicEntryID(scope.Rail+":"+scope.AccountID+":current", tok),
+					Value:     tok,
+					Hint:      secretset.MaskHint(tok),
+					CreatedAt: createdAt.UTC(),
+				}
+			}
+		}
+		if summary.Current != nil || len(summary.Retiring) > 0 {
+			webhookRing = &summary
+		}
+	} else if ring := scope.WebhookRing(); ring != nil {
 		summary := ring.Summary(now)
 		if summary.Current != nil || len(summary.Retiring) > 0 {
 			webhookRing = &summary
