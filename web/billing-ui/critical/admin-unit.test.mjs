@@ -85,6 +85,7 @@ let ChartLegendContent
 let PSPWebhookSetup
 let CCBillDataLinkSetup
 let CCBILL_DATALINK_SUITE_URL
+let formatCCBillDataLinkIP
 let NMI_WEBHOOK_EVENTS
 let buildPSPWebhookUrl
 let generateWebhookToken
@@ -201,6 +202,7 @@ before(async () => {
     PSPWebhookSetup,
     CCBillDataLinkSetup,
     CCBILL_DATALINK_SUITE_URL,
+    formatCCBillDataLinkIP,
     NMI_WEBHOOK_EVENTS,
     buildPSPWebhookUrl,
     generateWebhookToken,
@@ -2224,10 +2226,23 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       2,
       "must render one monospace code block per configured outbound IP"
     )
+    assert.ok(
+      ccbillAddWithIPs.includes(
+        'data-testid="ccbill-datalink-start-ip">198.51.100.0</code>'
+      ) &&
+        ccbillAddWithIPs.includes(
+          'data-testid="ccbill-datalink-end-ip">198.51.100.255</code>'
+        ),
+      "must expand IPv4 CIDR into explicit Start IP and End IP values for CCBill DataLink"
+    )
+    assert.ok(
+      ccbillAddWithIPs.includes("Enter for both Start IP and End IP in CCBill."),
+      "must guide single IPv4 entries into both Start IP and End IP fields"
+    )
     assert.equal(
       (ccbillAddWithIPs.match(/>Copy<\/button>/g) ?? []).length,
-      2,
-      "must render one Copy button per configured outbound IP"
+      3,
+      "must render one Copy button for single IPv4 and two Copy buttons (Start IP / End IP) for IPv4 CIDR"
     )
     assert.ok(
       ccbillAddWithIPs.includes(
@@ -2311,6 +2326,48 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.equal(
       (directHtml.match(/data-testid="ccbill-datalink-outbound-ip"/g) ?? []).length,
       1
+    )
+
+    // formatCCBillDataLinkIP covers single IPv4, /32 normalization, CIDR ranges, and IPv6 fallback
+    assert.deepEqual(formatCCBillDataLinkIP("203.0.113.10"), {
+      kind: "single",
+      raw: "203.0.113.10",
+      ip: "203.0.113.10",
+    })
+    assert.deepEqual(formatCCBillDataLinkIP("198.51.100.42/32"), {
+      kind: "single",
+      raw: "198.51.100.42/32",
+      ip: "198.51.100.42",
+    })
+    assert.deepEqual(formatCCBillDataLinkIP("203.0.113.0/24"), {
+      kind: "range",
+      raw: "203.0.113.0/24",
+      start: "203.0.113.0",
+      end: "203.0.113.255",
+    })
+    assert.deepEqual(formatCCBillDataLinkIP("198.51.100.17/28"), {
+      kind: "range",
+      raw: "198.51.100.17/28",
+      start: "198.51.100.16",
+      end: "198.51.100.31",
+    })
+    assert.deepEqual(formatCCBillDataLinkIP("2001:db8::1"), {
+      kind: "other",
+      raw: "2001:db8::1",
+    })
+    assert.deepEqual(formatCCBillDataLinkIP("0.0.0.0/0"), {
+      kind: "other",
+      raw: "0.0.0.0/0",
+    })
+
+    const ipv6Html = renderToStaticMarkup(
+      React.createElement(CCBillDataLinkSetup, {
+        outboundIPs: ["2001:db8::1"],
+      })
+    )
+    assert.ok(
+      ipv6Html.includes("CCBill DataLink requires IPv4 addresses or ranges."),
+      "IPv6 outbound entries must explain CCBill DataLink requires IPv4"
     )
   })
 
