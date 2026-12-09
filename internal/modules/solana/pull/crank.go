@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -33,6 +32,7 @@ import (
 	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/tax"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 )
 
 // resolvedPlan is the per-subscription billing terms crankOne acts on: the
@@ -529,7 +529,7 @@ func isPermanentPullTaxError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, errPermanentPullTax) || taxhttp.IsNonRetryable(err) {
+	if errors.Is(err, errPermanentPullTax) || exthttp.IsNonRetryable(err) {
 		return true
 	}
 	return false

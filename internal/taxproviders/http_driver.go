@@ -12,7 +12,7 @@ import (
 
 	"github.com/ccoveille/go-safecast/v2"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
@@ -32,7 +32,7 @@ func init() {
 // HTTPDriver is the built-in vendor-neutral external HTTPS tax provider driver.
 // It posts billing.TaxCalculationRequest, TaxCommitRequest, and TaxReversalRequest
 // JSON payloads to <endpoint_url>/calculate, /commit, and /reverse over a
-// hardened taxhttp.Client.
+// hardened exthttp.Client.
 type HTTPDriver struct{}
 
 func (HTTPDriver) Descriptor() Descriptor {
@@ -55,7 +55,7 @@ func validateHTTPSettings(settings map[string]any) error {
 	rawURL, _ := settings[SettingEndpointURL].(string)
 	// Require HTTPS and a public host under httpx.Policy (plain http:// loopback
 	// is never accepted in persisted settings).
-	if _, err := taxhttp.ValidateBaseURL(rawURL, httpx.Policy{}, false); err != nil {
+	if _, err := exthttp.ValidateBaseURL(rawURL, httpx.Policy{}, false); err != nil {
 		return fmt.Errorf("%s: %w", SettingEndpointURL, err)
 	}
 	if rawTimeout, ok := settings[SettingTimeoutSeconds]; ok && rawTimeout != nil {
@@ -116,19 +116,20 @@ func (HTTPDriver) New(creds Credentials) (billing.TaxCalculator, error) {
 	if apiKey == "" {
 		return nil, errors.New("taxproviders/http: api_key secret is required")
 	}
-	timeout := taxhttp.DefaultTimeout
+	timeout := exthttp.DefaultTimeout
 	if raw, ok := creds.Settings[SettingTimeoutSeconds]; ok && raw != nil {
 		if sec, ok := intFromSetting(raw); ok && sec >= 1 && sec <= 30 {
 			timeout = time.Duration(sec) * time.Second
 		}
 	}
-	client, err := taxhttp.NewClient(taxhttp.Config{
+	client, err := exthttp.NewClient(exthttp.Config{
 		Provider:              string(billing.TaxProviderHTTP),
 		BaseURL:               endpoint,
 		Timeout:               timeout,
 		Policy:                creds.Policy,
 		Transport:             creds.Transport,
 		AllowInsecureLoopback: creds.AllowInsecureLoopback,
+		UserAgent:             "openrails-tax/1",
 	})
 	if err != nil {
 		return nil, err
@@ -142,7 +143,7 @@ func (HTTPDriver) New(creds Credentials) (billing.TaxCalculator, error) {
 
 type httpCalculator struct {
 	providerKey string
-	client      *taxhttp.Client
+	client      *exthttp.Client
 	apiKey      string
 }
 
@@ -154,7 +155,7 @@ func (c *httpCalculator) authHeaders() map[string]string {
 
 func (c *httpCalculator) Calculate(ctx context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
 	var res billing.TaxCalculationResult
-	err := c.client.DoJSON(ctx, taxhttp.Request{
+	err := c.client.DoJSON(ctx, exthttp.Request{
 		Operation: "calculate",
 		Method:    http.MethodPost,
 		Path:      "/calculate",
@@ -172,7 +173,7 @@ func (c *httpCalculator) Calculate(ctx context.Context, req billing.TaxCalculati
 
 func (c *httpCalculator) Commit(ctx context.Context, req billing.TaxCommitRequest) (billing.TaxCommitResult, error) {
 	var res billing.TaxCommitResult
-	err := c.client.DoJSON(ctx, taxhttp.Request{
+	err := c.client.DoJSON(ctx, exthttp.Request{
 		Operation:      "commit",
 		Method:         http.MethodPost,
 		Path:           "/commit",
@@ -185,7 +186,7 @@ func (c *httpCalculator) Commit(ctx context.Context, req billing.TaxCommitReques
 
 func (c *httpCalculator) Reverse(ctx context.Context, req billing.TaxReversalRequest) (billing.TaxReversalResult, error) {
 	var res billing.TaxReversalResult
-	err := c.client.DoJSON(ctx, taxhttp.Request{
+	err := c.client.DoJSON(ctx, exthttp.Request{
 		Operation:      "reverse",
 		Method:         http.MethodPost,
 		Path:           "/reverse",

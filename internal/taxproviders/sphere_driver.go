@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/tax/sphere"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
 const (
@@ -53,10 +53,8 @@ func validateSphereSettings(settings map[string]any) error {
 	if len(trimmed) > 255 {
 		return fmt.Errorf("%s must be at most 255 characters", SettingDefaultProductID)
 	}
-	for _, r := range trimmed {
-		if unicode.IsControl(r) {
-			return fmt.Errorf("%s must not contain control characters", SettingDefaultProductID)
-		}
+	if normalize.ContainsControlChar(trimmed) {
+		return fmt.Errorf("%s must not contain control characters", SettingDefaultProductID)
 	}
 	return nil
 }

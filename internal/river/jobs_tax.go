@@ -21,12 +21,12 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/tax"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -50,7 +50,7 @@ const (
 // (401/403, recoverable via Vault credential rotation) and 2xx invalid_response
 // (transient proxy truncation/HTML error pages) remain retryable.
 func isTaxExternalPermanentRefusal(err error) bool {
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	if !errors.As(err, &te) || te.Retryable {
 		return false
 	}
@@ -78,7 +78,7 @@ func taxExternalJobErrorOutcome(op string, now, createdAt time.Time, err error) 
 	if isTaxExternalPermanentRefusal(err) {
 		return river.JobCancel(fmt.Errorf("tax %s: external calculator: %w", op, err))
 	}
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	if errors.As(err, &te) && te.RetryAfter > 0 {
 		if createdAt.IsZero() || now.Sub(createdAt) < taxRateLimitSnoozeMaxAge {
 			return river.JobSnooze(min(te.RetryAfter, taxRateLimitSnoozeCap))
@@ -1026,7 +1026,7 @@ func raiseTaxCommitRefusedIncident(
 		"invoice_id": args.InvoiceID.String(),
 		"reason":     cause.Error(),
 	}
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	if errors.As(cause, &te) {
 		payload["provider"] = te.Provider
 		payload["status_code"] = te.StatusCode
@@ -1078,7 +1078,7 @@ func raiseTaxReversalRefusedIncident(
 		"invoice_void":   args.InvoiceVoid,
 		"reason":         cause.Error(),
 	}
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	if errors.As(cause, &te) {
 		payload["provider"] = te.Provider
 		payload["status_code"] = te.StatusCode

@@ -1,6 +1,6 @@
 // Package shipengine implements a standalone billing.ShippingCalculator adapter
 // for ShipEngine's REST v1 rate estimation API (POST /v1/rates/estimate) over
-// OpenRails' hardened shiphttp client.
+// OpenRails' hardened exthttp client.
 //
 // Verified ShipEngine REST v1 endpoint (https://www.shipengine.com/docs/rates/estimate/):
 //   - Default Base URL: https://api.shipengine.com
@@ -27,14 +27,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/integrations/shipping/shiphttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
 const (
@@ -42,7 +41,7 @@ const (
 	// sandbox; sandbox mode is selected by a TEST_-prefixed API key).
 	DefaultBaseURL = "https://api.shipengine.com"
 
-	// ProviderName identifies this adapter in shiphttp diagnostics.
+	// ProviderName identifies this adapter in exthttp diagnostics.
 	ProviderName = "shipengine"
 
 	// SandboxKeyPrefix is the required prefix for ShipEngine sandbox API keys.
@@ -72,7 +71,7 @@ const (
 // ValidateAPIKey enforces ShipEngine's environment-to-key alignment without
 // ever echoing the secret key in error messages.
 func ValidateAPIKey(environment, apiKey string) error {
-	if containsControlChar(apiKey) {
+	if normalize.ContainsControlChar(apiKey) {
 		return errors.New("shipengine: api_key contains invalid characters")
 	}
 	key := strings.TrimSpace(apiKey)
@@ -102,7 +101,7 @@ func ValidateAPIKey(environment, apiKey string) error {
 // ParseCarrierIDs parses and validates a comma-separated list of ShipEngine
 // carrier IDs (such as "se-123456,se-789012").
 func ParseCarrierIDs(raw string) ([]string, error) {
-	if containsControlChar(raw) {
+	if normalize.ContainsControlChar(raw) {
 		return nil, errors.New("carrier_ids must not contain control characters")
 	}
 	trimmed := strings.TrimSpace(raw)
@@ -122,7 +121,7 @@ func NormalizeCarrierIDs(ids []string) ([]string, error) {
 	seen := make(map[string]struct{}, len(ids))
 	out := make([]string, 0, len(ids))
 	for _, raw := range ids {
-		if containsControlChar(raw) {
+		if normalize.ContainsControlChar(raw) {
 			return nil, errors.New("carrier_ids must not contain control characters")
 		}
 		id := strings.TrimSpace(raw)
@@ -161,11 +160,11 @@ type Config struct {
 	APIKey string
 	// CarrierIDs lists the ShipEngine carrier IDs queried on rate estimates.
 	CarrierIDs []string
-	// Timeout caps outbound requests; defaults to shiphttp.DefaultTimeout.
+	// Timeout caps outbound requests; defaults to exthttp.DefaultTimeout.
 	Timeout time.Duration
 	// MaxRetries controls bounded retries on 429/5xx/transport failures.
 	MaxRetries int
-	// RetryBaseDelay overrides shiphttp.DefaultRetryBaseDelay when > 0 (tests).
+	// RetryBaseDelay overrides exthttp.DefaultRetryBaseDelay when > 0 (tests).
 	RetryBaseDelay time.Duration
 	// Policy enforces outbound SSRF safety; zero value is strict public-unicast.
 	Policy httpx.Policy
@@ -178,9 +177,9 @@ type Config struct {
 }
 
 // Client implements billing.ShippingCalculator against ShipEngine REST v1 over
-// a hardened shiphttp.Client. Client is safe for concurrent use.
+// a hardened exthttp.Client. Client is safe for concurrent use.
 type Client struct {
-	httpClient  *shiphttp.Client
+	httpClient  *exthttp.Client
 	apiKey      string
 	environment string
 	carrierIDs  []string
@@ -205,11 +204,12 @@ func NewClient(cfg Config) (*Client, error) {
 	if ua == "" {
 		ua = "openrails-shipengine/1"
 	}
-	httpClient, err := shiphttp.NewClient(shiphttp.Config{
+	httpClient, err := exthttp.NewClient(exthttp.Config{
 		Provider:              ProviderName,
 		BaseURL:               baseURL,
-		Timeout:               cfg.Timeout,
-		MaxRetries:            cfg.MaxRetries,
+		Timeout:               exthttp.ClampTimeout(cfg.Timeout, exthttp.ShippingDefaultTimeout, exthttp.ShippingMaxTimeout),
+		MaxTimeout:            exthttp.ShippingMaxTimeout,
+		MaxRetries:            exthttp.ResolveRetries(cfg.MaxRetries, exthttp.ShippingDefaultMaxRetries),
 		RetryBaseDelay:        cfg.RetryBaseDelay,
 		Policy:                cfg.Policy,
 		Transport:             cfg.Transport,
@@ -237,16 +237,16 @@ func (c *Client) authHeaders() map[string]string {
 	}
 }
 
-// doJSON wraps shiphttp.Client.DoJSON, scrubs any exact occurrence of c.apiKey
-// from returned *shiphttp.Error fields, and fills canonical fallback codes for
+// doJSON wraps exthttp.Client.DoJSON, scrubs any exact occurrence of c.apiKey
+// from returned *exthttp.Error fields, and fills canonical fallback codes for
 // auth/429/5xx statuses when the upstream error body omits one.
-func (c *Client) doJSON(ctx context.Context, req shiphttp.Request, out any) error {
+func (c *Client) doJSON(ctx context.Context, req exthttp.Request, out any) error {
 	req.Headers = c.authHeaders()
 	err := c.httpClient.DoJSON(ctx, req, out)
 	if err == nil {
 		return nil
 	}
-	var se *shiphttp.Error
+	var se *exthttp.Error
 	if errors.As(err, &se) {
 		if c.apiKey != "" {
 			if strings.Contains(se.Code, c.apiKey) {
@@ -276,7 +276,7 @@ func (c *Client) doJSON(ctx context.Context, req shiphttp.Request, out any) erro
 // POST /v1/rates/estimate endpoint.
 func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (billing.ShippingQuoteResult, error) {
 	if c == nil || c.httpClient == nil {
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  ProviderName,
 			Operation: "quote",
 			Message:   "client not initialized",
@@ -286,7 +286,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 	reqCurrency := moneyutil.NormalizeCurrency(string(req.Currency))
 	curInfo, ok := moneyutil.LookupCurrency(reqCurrency)
 	if !ok {
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  ProviderName,
 			Operation: "quote",
 			Code:      "invalid_currency",
@@ -295,7 +295,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 		}
 	}
 	if req.Origin == nil || strings.TrimSpace(req.Origin.Country) == "" || strings.TrimSpace(req.Origin.PostalCode) == "" {
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  ProviderName,
 			Operation: "quote",
 			Code:      "missing_origin_address",
@@ -305,7 +305,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 	}
 	fromCountry := strings.ToUpper(strings.TrimSpace(req.Origin.Country))
 	if len(fromCountry) != 2 {
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  ProviderName,
 			Operation: "quote",
 			Code:      "invalid_origin_address",
@@ -315,7 +315,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 	}
 	toCountry := strings.ToUpper(strings.TrimSpace(req.Destination.Country))
 	if len(toCountry) != 2 {
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  ProviderName,
 			Operation: "quote",
 			Code:      "invalid_destination_address",
@@ -326,7 +326,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 
 	parcel, err := aggregateParcel(req.Lines)
 	if err != nil {
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  ProviderName,
 			Operation: "quote",
 			Code:      "invalid_package",
@@ -363,7 +363,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 	}
 
 	var rawRates []shipEngineRate
-	if err := c.doJSON(ctx, shiphttp.Request{
+	if err := c.doJSON(ctx, exthttp.Request{
 		Operation: "quote",
 		Method:    http.MethodPost,
 		Path:      "/v1/rates/estimate",
@@ -539,7 +539,7 @@ func mapRates(rawRates []shipEngineRate, reqCurrency string, curInfo moneyutil.C
 		}
 		totalMinor, matchedCurrency, err := sumRateMinor(r, reqCurrency, curInfo)
 		if err != nil {
-			return nil, &shiphttp.Error{
+			return nil, &exthttp.Error{
 				Provider:  ProviderName,
 				Operation: "quote",
 				Code:      "invalid_response",
@@ -552,7 +552,7 @@ func mapRates(rawRates []shipEngineRate, reqCurrency string, curInfo moneyutil.C
 		}
 		native, err := moneyutil.RailMinorToNative(reqCurrency, moneyutil.Cents(totalMinor))
 		if err != nil {
-			return nil, &shiphttp.Error{
+			return nil, &exthttp.Error{
 				Provider:  ProviderName,
 				Operation: "quote",
 				Code:      "invalid_response",
@@ -562,7 +562,7 @@ func mapRates(rawRates []shipEngineRate, reqCurrency string, curInfo moneyutil.C
 		}
 		amountDec, err := moneyutil.FormatMoney(native, reqCurrency)
 		if err != nil {
-			return nil, &shiphttp.Error{
+			return nil, &exthttp.Error{
 				Provider:  ProviderName,
 				Operation: "quote",
 				Code:      "invalid_response",
@@ -571,35 +571,35 @@ func mapRates(rawRates []shipEngineRate, reqCurrency string, curInfo moneyutil.C
 			}
 		}
 
-		rateID := cleanText(r.RateID, maxOptionIDBytes)
-		carrierCode := cleanText(r.CarrierCode, maxCarrierBytes)
-		carrier := cleanText(r.CarrierFriendlyName, maxCarrierBytes)
+		rateID := normalize.CleanText(r.RateID, maxOptionIDBytes)
+		carrierCode := normalize.CleanText(r.CarrierCode, maxCarrierBytes)
+		carrier := normalize.CleanText(r.CarrierFriendlyName, maxCarrierBytes)
 		if carrier == "" {
 			carrier = carrierCode
 		}
-		serviceCode := cleanText(r.ServiceCode, maxCodeBytes)
-		service := cleanText(r.ServiceType, maxServiceBytes)
+		serviceCode := normalize.CleanText(r.ServiceCode, maxCodeBytes)
+		service := normalize.CleanText(r.ServiceType, maxServiceBytes)
 		if service == "" {
 			service = serviceCode
 		}
 
 		code := serviceCode
 		if code == "" {
-			code = cleanText(r.ServiceType, maxCodeBytes)
+			code = normalize.CleanText(r.ServiceType, maxCodeBytes)
 		}
 		if code == "" {
-			code = cleanText(carrierCode, maxCodeBytes)
+			code = normalize.CleanText(carrierCode, maxCodeBytes)
 		}
 		if code == "" {
-			code = cleanText(rateID, maxCodeBytes)
+			code = normalize.CleanText(rateID, maxCodeBytes)
 		}
 		if code == "" {
 			continue
 		}
 
 		displayName := buildDisplayName(carrier, service, code)
-		optionID := buildOptionID(rateID, carrierCode, cleanText(r.CarrierID, maxCarrierBytes), code)
-		providerRef := buildProviderRef(cleanText(r.RateID, maxProviderRefBytes), cleanText(r.CarrierID, maxCarrierBytes), carrierCode, code)
+		optionID := buildOptionID(rateID, carrierCode, normalize.CleanText(r.CarrierID, maxCarrierBytes), code)
+		providerRef := buildProviderRef(normalize.CleanText(r.RateID, maxProviderRefBytes), normalize.CleanText(r.CarrierID, maxCarrierBytes), carrierCode, code)
 
 		est, hasDays, days := buildDeliveryEstimate(r.DeliveryDays, r.EstimatedDeliveryDate, r.GuaranteedService)
 
@@ -724,35 +724,35 @@ func buildDisplayName(carrier, service, code string) string {
 	default:
 		raw = code
 	}
-	return truncateUTF8Bytes(raw, maxDisplayNameBytes)
+	return normalize.TruncateUTF8Bytes(raw, maxDisplayNameBytes)
 }
 
 func buildOptionID(rateID, carrierCode, carrierID, code string) string {
 	if rateID != "" {
-		return truncateUTF8Bytes(rateID, maxOptionIDBytes)
+		return normalize.TruncateUTF8Bytes(rateID, maxOptionIDBytes)
 	}
 	prefix := carrierCode
 	if prefix == "" {
 		prefix = carrierID
 	}
 	if prefix == "" {
-		return truncateUTF8Bytes("shipengine:"+code, maxOptionIDBytes)
+		return normalize.TruncateUTF8Bytes("shipengine:"+code, maxOptionIDBytes)
 	}
-	return truncateUTF8Bytes("shipengine:"+prefix+":"+code, maxOptionIDBytes)
+	return normalize.TruncateUTF8Bytes("shipengine:"+prefix+":"+code, maxOptionIDBytes)
 }
 
 func buildProviderRef(rateID, carrierID, carrierCode, code string) string {
 	if rateID != "" {
-		return truncateUTF8Bytes(rateID, maxProviderRefBytes)
+		return normalize.TruncateUTF8Bytes(rateID, maxProviderRefBytes)
 	}
 	prefix := carrierID
 	if prefix == "" {
 		prefix = carrierCode
 	}
 	if prefix == "" {
-		return truncateUTF8Bytes(code, maxProviderRefBytes)
+		return normalize.TruncateUTF8Bytes(code, maxProviderRefBytes)
 	}
-	return truncateUTF8Bytes(prefix+":"+code, maxProviderRefBytes)
+	return normalize.TruncateUTF8Bytes(prefix+":"+code, maxProviderRefBytes)
 }
 
 func deduplicateOptionID(base string, seen map[string]int) string {
@@ -764,7 +764,7 @@ func deduplicateOptionID(base string, seen map[string]int) string {
 	for {
 		n++
 		suffix := ":" + strconv.Itoa(n)
-		cand := truncateUTF8Bytes(base, maxOptionIDBytes-len(suffix)) + suffix
+		cand := normalize.TruncateUTF8Bytes(base, maxOptionIDBytes-len(suffix)) + suffix
 		if seen[cand] == 0 {
 			seen[base] = n
 			seen[cand] = 1
@@ -856,47 +856,4 @@ func compareSortableOptions(a, b sortableOption) int {
 		return c
 	}
 	return strings.Compare(a.option.OptionID, b.option.OptionID)
-}
-
-func containsControlChar(s string) bool {
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return true
-		}
-	}
-	return false
-}
-
-func cleanText(s string, maxBytes int) string {
-	if !utf8.ValidString(s) {
-		s = strings.ToValidUTF8(s, "")
-	}
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s)
-	s = strings.TrimSpace(s)
-	return truncateUTF8Bytes(s, maxBytes)
-}
-
-func truncateUTF8Bytes(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	n := 0
-	for i := range s {
-		if i > maxBytes {
-			break
-		}
-		n = i
-	}
-	for n > 0 && !utf8.ValidString(s[:n]) {
-		n--
-	}
-	return s[:n]
 }

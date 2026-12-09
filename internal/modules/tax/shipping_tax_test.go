@@ -10,7 +10,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 )
 
 // Owner decision (2026-12-06): Built-in manual tax rates were retired; shipping
@@ -79,7 +79,7 @@ func TestExternalTaxPassesShippingAndInputFingerprintIncludesShipping(t *testing
 }
 
 func TestExternalCalculateTimeoutMatchesTaxHTTPDefault(t *testing.T) {
-	require.Equal(t, taxhttp.DefaultTimeout, ExternalCalculateTimeout)
+	require.Equal(t, exthttp.DefaultTimeout, ExternalCalculateTimeout)
 	require.Equal(t, 10*time.Second, ExternalCalculateTimeout)
 
 	in := Input{

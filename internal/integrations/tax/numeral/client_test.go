@@ -15,7 +15,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
@@ -537,8 +537,8 @@ func TestCommitEmptyCalculationIDRecalculatesOrRefusesWhenEmpty(t *testing.T) {
 		Currency:  "USD",
 	})
 	require.Error(t, err)
-	require.True(t, taxhttp.IsNonRetryable(err))
-	var te *taxhttp.Error
+	require.True(t, exthttp.IsNonRetryable(err))
+	var te *exthttp.Error
 	require.ErrorAs(t, err, &te)
 	require.Equal(t, "missing_calculation_id", te.Code)
 }
@@ -625,7 +625,7 @@ func TestCommitRecalcRetryUsesDistinctIdempotencyKeysAnd409DuplicateRecovery(t *
 	// River attempt 1: fails on 503 after recalculating calc_fresh_1.
 	_, err := client.Commit(context.Background(), commitReq)
 	require.Error(t, err)
-	require.True(t, taxhttp.IsRetryable(err))
+	require.True(t, exthttp.IsRetryable(err))
 
 	// River attempt 2: recalculates calc_fresh_2 (distinct idempotency key!), gets 409, recovers via GET lookup.
 	res, err := client.Commit(context.Background(), commitReq)
@@ -643,7 +643,7 @@ func TestCommitRecalcRetryUsesDistinctIdempotencyKeysAnd409DuplicateRecovery(t *
 	lookupReturnMatch = false
 	_, err = client.Commit(context.Background(), commitReq)
 	require.Error(t, err)
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	require.ErrorAs(t, err, &te)
 	require.Equal(t, http.StatusConflict, te.StatusCode)
 }
@@ -671,7 +671,7 @@ func TestCommitDoesNotRecalcOn404CustomerNotFound(t *testing.T) {
 		Lines:         []billing.TaxCommitLine{{Position: 0, Description: "Plan", Quantity: 1, TaxableAmount: "10.00"}},
 	})
 	require.Error(t, err)
-	require.True(t, taxhttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 	require.Equal(t, int32(0), calcCalls.Load(), "404 customer not found must not trigger recalculation")
 }
 
@@ -697,7 +697,7 @@ func TestCommitDoesNotRecalcOnUnrelated400(t *testing.T) {
 		Currency:      "USD",
 	})
 	require.Error(t, err)
-	require.True(t, taxhttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 	require.Equal(t, int32(0), calcCalls.Load())
 }
 
@@ -727,7 +727,7 @@ func TestReverseVoidFullAndPartialCreditNote(t *testing.T) {
 		Currency:  "USD",
 	})
 	require.Error(t, err)
-	require.True(t, taxhttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 
 	// 1. Invoice void with synthetic shipping line -> type=full, line_items omitted, exclusive amount = subtotal.
 	res1, err := client.Reverse(context.Background(), billing.TaxReversalRequest{
@@ -989,10 +989,10 @@ func TestErrorClassificationAndZeroSecretLeakage(t *testing.T) {
 
 			_, err := client.Calculate(context.Background(), req)
 			require.Error(t, err)
-			require.Equal(t, tc.retryable, taxhttp.IsRetryable(err))
-			require.Equal(t, !tc.retryable, taxhttp.IsNonRetryable(err))
+			require.Equal(t, tc.retryable, exthttp.IsRetryable(err))
+			require.Equal(t, !tc.retryable, exthttp.IsNonRetryable(err))
 			require.NotContains(t, err.Error(), secret)
-			var te *taxhttp.Error
+			var te *exthttp.Error
 			require.ErrorAs(t, err, &te)
 			require.NotContains(t, te.Message, secret)
 			require.NotContains(t, te.Code, secret)

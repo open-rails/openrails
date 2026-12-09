@@ -1,4 +1,4 @@
-package shiphttp
+package exthttp
 
 import (
 	"context"
@@ -25,23 +25,24 @@ func TestValidateBaseURLRefusesSSRFAndHTTP(t *testing.T) {
 	strict := httpx.Policy{}
 	for _, bad := range []string{
 		"",
-		"http://shipping.example.com",
+		"http://provider.example.com",
 		"https://127.0.0.1/api",
 		"https://169.254.169.254/latest/meta-data",
-		"https://10.0.0.1/rates",
-		"https://localhost/rates",
-		"https://user:secret@shipping.example.com",
-		"https://shipping.example.com?api_key=leak",
-		"ftp://shipping.example.com",
+		"https://10.0.0.1/api",
+		"https://localhost/api",
+		"https://user:secret@provider.example.com",
+		"https://provider.example.com?api_key=leak",
+		"ftp://provider.example.com",
 	} {
 		_, err := ValidateBaseURL(bad, strict, false)
 		require.Error(t, err, "expected URL %q to be refused", bad)
 	}
 
-	u, err := ValidateBaseURL("https://shipping.example.com/v1/", strict, false)
+	u, err := ValidateBaseURL("https://provider.example.com/v1/", strict, false)
 	require.NoError(t, err)
-	require.Equal(t, "https://shipping.example.com/v1", u.String())
+	require.Equal(t, "https://provider.example.com/v1", u.String())
 
+	// Any literal loopback IP (e.g. 127.0.0.2, ::1) is accepted when loopback is permitted.
 	for _, loop := range []string{"http://127.0.0.1:8080", "http://127.0.0.2:8080", "http://[::1]:8080"} {
 		lu, err := ValidateBaseURL(loop, allowLoopbackPolicy(), true)
 		require.NoError(t, err, loop)
@@ -49,12 +50,17 @@ func TestValidateBaseURLRefusesSSRFAndHTTP(t *testing.T) {
 	}
 }
 
-func TestTimeoutClamping(t *testing.T) {
-	require.Equal(t, DefaultTimeout, ClampTimeout(0))
-	require.Equal(t, DefaultTimeout, ClampTimeout(-time.Second))
-	require.Equal(t, 5*time.Second, DefaultTimeout)
-	require.Equal(t, 2*time.Second, ClampTimeout(2*time.Second))
-	require.Equal(t, MaxTimeout, ClampTimeout(60*time.Second))
+func TestTimeoutClampingAndRetryResolution(t *testing.T) {
+	require.Equal(t, DefaultTimeout, ClampTimeout(0, 0, 0))
+	require.Equal(t, ShippingDefaultTimeout, ClampTimeout(0, ShippingDefaultTimeout, ShippingMaxTimeout))
+	require.Equal(t, ShippingDefaultTimeout, ClampTimeout(-time.Second, ShippingDefaultTimeout, ShippingMaxTimeout))
+	require.Equal(t, 2*time.Second, ClampTimeout(2*time.Second, ShippingDefaultTimeout, ShippingMaxTimeout))
+	require.Equal(t, ShippingMaxTimeout, ClampTimeout(60*time.Second, ShippingDefaultTimeout, ShippingMaxTimeout))
+
+	require.Equal(t, ShippingDefaultMaxRetries, ResolveRetries(0, ShippingDefaultMaxRetries))
+	require.Equal(t, 0, ResolveRetries(-1, ShippingDefaultMaxRetries))
+	require.Equal(t, 1, ResolveRetries(1, ShippingDefaultMaxRetries))
+	require.Equal(t, MaxAllowedRetries, ResolveRetries(99, ShippingDefaultMaxRetries))
 
 	cDefault, err := NewClient(Config{
 		Provider:              "test",
@@ -63,7 +69,7 @@ func TestTimeoutClamping(t *testing.T) {
 		AllowInsecureLoopback: true,
 	})
 	require.NoError(t, err)
-	require.Equal(t, 5*time.Second, cDefault.Timeout())
+	require.Equal(t, DefaultTimeout, cDefault.Timeout())
 
 	cClamped, err := NewClient(Config{
 		Provider:              "test",
@@ -71,13 +77,14 @@ func TestTimeoutClamping(t *testing.T) {
 		Policy:                allowLoopbackPolicy(),
 		AllowInsecureLoopback: true,
 		Timeout:               90 * time.Second,
+		MaxTimeout:            ShippingMaxTimeout,
 	})
 	require.NoError(t, err)
-	require.Equal(t, MaxTimeout, cClamped.Timeout())
+	require.Equal(t, ShippingMaxTimeout, cClamped.Timeout())
 }
 
 func TestClientRetryableAndNonRetryableClassificationAndNoSecretLeak(t *testing.T) {
-	const secretToken = "shippo_live_super_secret_token_99999"
+	const secretToken = "sk_live_super_secret_token_99999"
 
 	var statusToReturn atomic.Int32
 	var bodyToReturn atomic.Value
@@ -89,7 +96,7 @@ func TestClientRetryableAndNonRetryableClassificationAndNoSecretLeak(t *testing.
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		require.Equal(t, "ShippoToken "+secretToken, r.Header.Get("Authorization"))
+		require.Equal(t, "Bearer "+secretToken, r.Header.Get("Authorization"))
 		if ra, _ := retryAfterHeader.Load().(string); ra != "" {
 			w.Header().Set("Retry-After", ra)
 		}
@@ -106,7 +113,69 @@ func TestClientRetryableAndNonRetryableClassificationAndNoSecretLeak(t *testing.
 	}))
 	defer srv.Close()
 
+	// Single-attempt client (MaxRetries == 0)
 	client, err := NewClient(Config{
+		Provider:              "http",
+		BaseURL:               srv.URL,
+		Policy:                allowLoopbackPolicy(),
+		AllowInsecureLoopback: true,
+		Timeout:               2 * time.Second,
+	})
+	require.NoError(t, err)
+
+	// 200 OK
+	statusToReturn.Store(http.StatusOK)
+	bodyToReturn.Store(`{"ok":true}`)
+	var out map[string]bool
+	err = client.DoJSON(context.Background(), Request{
+		Operation: "calculate",
+		Method:    http.MethodPost,
+		Path:      "/calculate",
+		Body:      map[string]string{"currency": "USD"},
+		Headers:   map[string]string{"Authorization": "Bearer " + secretToken},
+	}, &out)
+	require.NoError(t, err)
+	require.True(t, out["ok"])
+	require.Equal(t, int32(1), hits.Load())
+
+	// 429 Too Many Requests -> retryable with Retry-After, zero secret leak
+	hits.Store(0)
+	statusToReturn.Store(http.StatusTooManyRequests)
+	retryAfterHeader.Store("12")
+	bodyToReturn.Store(`{"code":"rate_limited","message":"Bearer ` + secretToken + ` exceeded"}`)
+	err = client.DoJSON(context.Background(), Request{
+		Operation: "commit",
+		Method:    http.MethodPost,
+		Path:      "/commit",
+		Headers:   map[string]string{"Authorization": "Bearer " + secretToken},
+	}, nil)
+	require.Error(t, err)
+	require.Equal(t, int32(1), hits.Load())
+	require.True(t, IsRetryable(err))
+	require.False(t, IsNonRetryable(err))
+	require.NotContains(t, err.Error(), secretToken)
+	var ee *Error
+	require.ErrorAs(t, err, &ee)
+	require.Equal(t, 12*time.Second, ee.RetryAfter)
+	require.NotContains(t, ee.Message, secretToken)
+
+	// 503 -> retryable (single attempt when MaxRetries == 0)
+	hits.Store(0)
+	statusToReturn.Store(http.StatusServiceUnavailable)
+	retryAfterHeader.Store("")
+	bodyToReturn.Store(`{"code":"upstream_down"}`)
+	err = client.DoJSON(context.Background(), Request{
+		Operation: "calculate",
+		Method:    http.MethodPost,
+		Path:      "/calculate",
+		Headers:   map[string]string{"Authorization": "Bearer " + secretToken},
+	}, nil)
+	require.Error(t, err)
+	require.Equal(t, int32(1), hits.Load())
+	require.True(t, IsRetryable(err))
+
+	// Retrying client (MaxRetries == 2): 503 attempts 1 + 2 = 3 times; 429 with large Retry-After fails fast.
+	retryClient, err := NewClient(Config{
 		Provider:              "carrier",
 		BaseURL:               srv.URL,
 		Policy:                allowLoopbackPolicy(),
@@ -117,66 +186,39 @@ func TestClientRetryableAndNonRetryableClassificationAndNoSecretLeak(t *testing.
 	})
 	require.NoError(t, err)
 
-	// 200 OK
-	statusToReturn.Store(http.StatusOK)
-	bodyToReturn.Store(`{"ok":true}`)
-	var out map[string]bool
-	err = client.DoJSON(context.Background(), Request{
-		Operation: "quote",
-		Method:    http.MethodPost,
-		Path:      "/rates",
-		Body:      map[string]string{"currency": "USD"},
-		Headers:   map[string]string{"Authorization": "ShippoToken " + secretToken},
-	}, &out)
-	require.NoError(t, err)
-	require.True(t, out["ok"])
-	require.Equal(t, int32(1), hits.Load())
-
-	// 429 Too Many Requests with Retry-After > MaxRetryWait -> fails fast, zero leak, RetryAfter preserved
 	hits.Store(0)
-	statusToReturn.Store(http.StatusTooManyRequests)
-	retryAfterHeader.Store("12")
-	bodyToReturn.Store(`{"code":"rate_limited","message":"ShippoToken ` + secretToken + ` exceeded"}`)
-	err = client.DoJSON(context.Background(), Request{
+	err = retryClient.DoJSON(context.Background(), Request{
 		Operation: "quote",
 		Method:    http.MethodPost,
 		Path:      "/rates",
-		Headers:   map[string]string{"Authorization": "ShippoToken " + secretToken},
-	}, nil)
-	require.Error(t, err)
-	require.Equal(t, int32(1), hits.Load())
-	require.True(t, IsRetryable(err))
-	require.False(t, IsNonRetryable(err))
-	require.NotContains(t, err.Error(), secretToken)
-	var se *Error
-	require.ErrorAs(t, err, &se)
-	require.Equal(t, 12*time.Second, se.RetryAfter)
-	require.NotContains(t, se.Message, secretToken)
-
-	// 503 -> bounded retries (1 initial + 2 retries = 3 attempts), retryable
-	hits.Store(0)
-	statusToReturn.Store(http.StatusServiceUnavailable)
-	retryAfterHeader.Store("")
-	bodyToReturn.Store(`{"code":"upstream_down"}`)
-	err = client.DoJSON(context.Background(), Request{
-		Operation: "quote",
-		Method:    http.MethodPost,
-		Path:      "/rates",
-		Headers:   map[string]string{"Authorization": "ShippoToken " + secretToken},
+		Headers:   map[string]string{"Authorization": "Bearer " + secretToken},
 	}, nil)
 	require.Error(t, err)
 	require.Equal(t, int32(3), hits.Load())
 	require.True(t, IsRetryable(err))
 
-	// 401 -> non-retryable (1 attempt only), zero secret leak
 	hits.Store(0)
-	statusToReturn.Store(http.StatusUnauthorized)
-	bodyToReturn.Store(`{"code":"unauthorized","message":"invalid api_key ` + secretToken + `"}`)
-	err = client.DoJSON(context.Background(), Request{
+	statusToReturn.Store(http.StatusTooManyRequests)
+	retryAfterHeader.Store("12")
+	err = retryClient.DoJSON(context.Background(), Request{
 		Operation: "quote",
 		Method:    http.MethodPost,
 		Path:      "/rates",
-		Headers:   map[string]string{"Authorization": "ShippoToken " + secretToken},
+		Headers:   map[string]string{"Authorization": "Bearer " + secretToken},
+	}, nil)
+	require.Error(t, err)
+	require.Equal(t, int32(1), hits.Load())
+
+	// 401 -> non-retryable (1 attempt even with retries enabled), zero secret leak
+	hits.Store(0)
+	statusToReturn.Store(http.StatusUnauthorized)
+	retryAfterHeader.Store("")
+	bodyToReturn.Store(`{"code":"unauthorized","message":"invalid api_key ` + secretToken + `"}`)
+	err = retryClient.DoJSON(context.Background(), Request{
+		Operation: "calculate",
+		Method:    http.MethodPost,
+		Path:      "/calculate",
+		Headers:   map[string]string{"Authorization": "Bearer " + secretToken},
 	}, nil)
 	require.Error(t, err)
 	require.Equal(t, int32(1), hits.Load())
@@ -188,11 +230,11 @@ func TestClientRetryableAndNonRetryableClassificationAndNoSecretLeak(t *testing.
 	hits.Store(0)
 	statusToReturn.Store(http.StatusFound)
 	bodyToReturn.Store("")
-	err = client.DoJSON(context.Background(), Request{
-		Operation: "quote",
+	err = retryClient.DoJSON(context.Background(), Request{
+		Operation: "calculate",
 		Method:    http.MethodPost,
-		Path:      "/rates",
-		Headers:   map[string]string{"Authorization": "ShippoToken " + secretToken},
+		Path:      "/calculate",
+		Headers:   map[string]string{"Authorization": "Bearer " + secretToken},
 	}, nil)
 	require.Error(t, err)
 	require.Equal(t, int32(1), hits.Load())
@@ -262,7 +304,6 @@ func TestClientTimeoutClassificationAndResponseSizeCap(t *testing.T) {
 		Policy:                allowLoopbackPolicy(),
 		AllowInsecureLoopback: true,
 		Timeout:               50 * time.Millisecond,
-		MaxRetries:            -1, // disable retries for crisp timeout check
 	})
 	require.NoError(t, err)
 
@@ -286,7 +327,6 @@ func TestClientTimeoutClassificationAndResponseSizeCap(t *testing.T) {
 		BaseURL:               bigSrv.URL,
 		Policy:                allowLoopbackPolicy(),
 		AllowInsecureLoopback: true,
-		MaxRetries:            -1,
 	})
 	require.NoError(t, err)
 
@@ -298,27 +338,30 @@ func TestClientTimeoutClassificationAndResponseSizeCap(t *testing.T) {
 	}, &decoded)
 	require.Error(t, err)
 	require.True(t, IsNonRetryable(err))
-	var se *Error
-	require.ErrorAs(t, err, &se)
-	require.Equal(t, "invalid_response", se.Code)
+	var ee *Error
+	require.ErrorAs(t, err, &ee)
+	require.Equal(t, "invalid_response", ee.Code)
 }
 
-func TestSanitizeTokenSecretRedactionAndNegativeCases(t *testing.T) {
+func TestSanitizeTokenRedactionNegativeCasesEnvelopesAndHostHijack(t *testing.T) {
 	require.Equal(t, "bad_input", sanitizeToken("bad_\r\n\tinput\x00", 64))
 	require.Equal(t, "", sanitizeToken("Bearer \x07sk_secret", 64))
 	require.Equal(t, "", sanitizeToken("Basic dXNlcjpwYXNz", 64))
 	require.Equal(t, "", sanitizeToken("ShippoToken shippo_live_abc123", 64))
 	require.Equal(t, "", sanitizeToken("missing X-API-KEY header", 64))
 	require.Equal(t, "", sanitizeToken("invalid api-key provided", 64))
+	require.Equal(t, "", sanitizeToken("invalid account_id value", 64))
+	require.Equal(t, "", sanitizeToken("invalid license_key value", 64))
 	require.Equal(t, "", sanitizeToken("rejected key EZAK1234567890abcdef", 64))
 	require.Equal(t, "", sanitizeToken("rejected key EZTK1234567890abcdef", 64))
 	require.Equal(t, "", sanitizeToken("token shippo_test_abcdef123456 invalid", 64))
 
 	// Secret check must run BEFORE truncation so trailing credentials are scrubbed.
 	require.Equal(t, "", sanitizeToken("error prefix "+strings.Repeat("a", 100)+" x-api-key leaked", 32))
+	require.Equal(t, "", sanitizeToken(strings.Repeat("a", 80)+" Basic dXNlcjpwYXNz", 32))
 	require.Equal(t, "", sanitizeToken(strings.Repeat("a", 80)+" EZAK1234567890abcdef", 32))
 
-	// Negative cases: innocent words containing partial prefixes or shipping terms must NOT be redacted.
+	// Negative cases: innocent words containing partial prefixes must NOT be redacted.
 	require.Equal(t, "invalid postal_code for destination", sanitizeToken("invalid postal_code for destination", 64))
 	require.Equal(t, "campus_plan weight exceeds carrier limit", sanitizeToken("campus_plan weight exceeds carrier limit", 64))
 	require.Equal(t, "ezakaria warehouse closed", sanitizeToken("ezakaria warehouse closed", 64))
@@ -331,8 +374,36 @@ func TestSanitizeTokenSecretRedactionAndNegativeCases(t *testing.T) {
 	require.True(t, utf8.ValidString(utf8Out))
 	require.Equal(t, "éé", utf8Out)
 
-	// Provider-shaped error envelopes (EasyPost, ShipEngine, Shippo).
+	// Tax provider-shaped envelopes (AvaTax details[0], string error, detail).
 	code, msg := readSanitizedError(strings.NewReader(`{
+		"error": {
+			"code": "DocumentStatusError",
+			"message": "Document cannot be modified",
+			"details": [{
+				"code": "CannotModifyLockedTransaction",
+				"message": "Document cannot be modified",
+				"description": "This document is locked because it has been filed."
+			}]
+		}
+	}`))
+	require.Equal(t, "DocumentStatusError", code)
+	require.Contains(t, msg, "CannotModifyLockedTransaction")
+	require.Contains(t, msg, "locked")
+
+	code, msg = readSanitizedError(strings.NewReader(`{"error":"calculation expired"}`))
+	require.Equal(t, "", code)
+	require.Equal(t, "calculation expired", msg)
+
+	code, msg = readSanitizedError(strings.NewReader(`{"code":"not_found","detail":"calculation not found"}`))
+	require.Equal(t, "not_found", code)
+	require.Equal(t, "calculation not found", msg)
+
+	code, msg = readSanitizedError(strings.NewReader(`{"error":{"code":"bad","detail":"Bearer secret_token"}}`))
+	require.Equal(t, "bad", code)
+	require.Equal(t, "", msg)
+
+	// Shipping provider-shaped envelopes (EasyPost, ShipEngine, Shippo).
+	code, msg = readSanitizedError(strings.NewReader(`{
 		"error": {
 			"code": "ADDRESS.VERIFY.FAILURE",
 			"message": "Unable to verify address.",
@@ -353,7 +424,7 @@ func TestSanitizeTokenSecretRedactionAndNegativeCases(t *testing.T) {
 	require.Equal(t, "", code)
 	require.Equal(t, "No rates returned for destination", msg)
 
-	// Malformed path that would alter host/authority must be refused before sending.
+	// Malformed paths that would alter host/authority must be refused before sending.
 	client, err := NewClient(Config{
 		Provider:              "carrier",
 		BaseURL:               "http://127.0.0.1:9999",

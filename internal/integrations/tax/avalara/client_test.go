@@ -18,7 +18,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
@@ -770,10 +770,10 @@ func TestErrorClassificationAndZeroSecretLeakage(t *testing.T) {
 				Lines:    []billing.TaxCalculationLine{{Position: 0, Description: "Test", Quantity: 1, Amount: "10"}},
 			})
 			require.Error(t, err)
-			require.Equal(t, tc.retryable, taxhttp.IsRetryable(err))
-			require.Equal(t, !tc.retryable, taxhttp.IsNonRetryable(err))
+			require.Equal(t, tc.retryable, exthttp.IsRetryable(err))
+			require.Equal(t, !tc.retryable, exthttp.IsNonRetryable(err))
 
-			var te *taxhttp.Error
+			var te *exthttp.Error
 			require.ErrorAs(t, err, &te)
 			require.Equal(t, tc.status, te.StatusCode)
 			require.Equal(t, tc.wantCode, te.Code)
@@ -1021,7 +1021,7 @@ func TestReverseVoidClassificationAndIdempotentRefundRetry(t *testing.T) {
 			})
 			srv.Close()
 			require.Error(t, err)
-			require.True(t, taxhttp.IsNonRetryable(err))
+			require.True(t, exthttp.IsNonRetryable(err))
 			require.Equal(t, int32(1), calls.Load(), "must not fall back to /refund on generic DocumentStatusError")
 		}
 	})

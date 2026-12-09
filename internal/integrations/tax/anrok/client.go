@@ -1,5 +1,5 @@
 // Package anrok implements a standalone billing.TaxCalculator client for
-// Anrok's Seller Transactions API over a hardened taxhttp.Client.
+// Anrok's Seller Transactions API over a hardened exthttp.Client.
 //
 // It maps OpenRails tax calculations, invoice commits, and voids/credit-notes/
 // refunds onto Anrok's createEphemeral, createOrUpdate, and createNegation
@@ -19,14 +19,14 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
 const (
 	// DefaultBaseURL is Anrok's production Seller API base URL.
 	DefaultBaseURL = "https://api.anrok.com"
-	// ProviderName identifies this adapter in classified taxhttp errors.
+	// ProviderName identifies this adapter in classified exthttp errors.
 	ProviderName = "anrok"
 
 	pathCreateEphemeral = "/v1/seller/transactions/createEphemeral"
@@ -49,7 +49,7 @@ type Config struct {
 	DefaultProductID string
 	// ProviderKey is optionally stamped on TaxCalculationResult.ProviderKey.
 	ProviderKey string
-	// Timeout caps outbound requests (defaults to taxhttp.DefaultTimeout).
+	// Timeout caps outbound requests (defaults to exthttp.DefaultTimeout).
 	Timeout time.Duration
 	// Policy enforces SSRF-safe outbound dialing.
 	Policy httpx.Policy
@@ -64,7 +64,7 @@ type Config struct {
 
 // Client implements billing.TaxCalculator against Anrok's Seller Transactions API.
 type Client struct {
-	client           *taxhttp.Client
+	client           *exthttp.Client
 	apiKey           string
 	defaultProductID string
 	providerKey      string
@@ -83,7 +83,7 @@ func New(cfg Config) (*Client, error) {
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
-	httpClient, err := taxhttp.NewClient(taxhttp.Config{
+	httpClient, err := exthttp.NewClient(exthttp.Config{
 		Provider:              ProviderName,
 		BaseURL:               baseURL,
 		Timeout:               cfg.Timeout,
@@ -315,7 +315,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 	}
 
 	var resp transactionResponse
-	if err := c.client.DoJSON(ctx, taxhttp.Request{
+	if err := c.client.DoJSON(ctx, exthttp.Request{
 		Operation: "calculate",
 		Method:    http.MethodPost,
 		Path:      pathCreateEphemeral,
@@ -416,7 +416,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 	}
 
 	var resp transactionResponse
-	if err := c.client.DoJSON(ctx, taxhttp.Request{
+	if err := c.client.DoJSON(ctx, exthttp.Request{
 		Operation:      "commit",
 		Method:         http.MethodPost,
 		Path:           pathCreateOrUpdate,
@@ -458,7 +458,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 			NewTransactionID:      revID,
 		}
 		var resp negationResponse
-		err := c.client.DoJSON(ctx, taxhttp.Request{
+		err := c.client.DoJSON(ctx, exthttp.Request{
 			Operation:      "reverse",
 			Method:         http.MethodPost,
 			Path:           pathCreateNegation,
@@ -467,7 +467,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 			IdempotencyKey: revID,
 		}, &resp)
 		if err != nil {
-			var te *taxhttp.Error
+			var te *exthttp.Error
 			if errors.As(err, &te) && isAlreadyNegatedConflict(te) {
 				return billing.TaxReversalResult{ReversalID: revID}, nil
 			}
@@ -540,7 +540,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 	}
 
 	var resp transactionResponse
-	if err := c.client.DoJSON(ctx, taxhttp.Request{
+	if err := c.client.DoJSON(ctx, exthttp.Request{
 		Operation:      "reverse",
 		Method:         http.MethodPost,
 		Path:           pathCreateOrUpdate,
@@ -660,7 +660,7 @@ func sanitizeIDToken(raw string) string {
 	return cleaned[:maxTransactionIDTokenSize-len(suffix)] + suffix
 }
 
-func isAlreadyNegatedConflict(te *taxhttp.Error) bool {
+func isAlreadyNegatedConflict(te *exthttp.Error) bool {
 	if te == nil || te.StatusCode != http.StatusConflict {
 		return false
 	}
@@ -681,7 +681,7 @@ func isAlreadyNegatedConflict(te *taxhttp.Error) bool {
 }
 
 func nonRetryableError(op, msg string) error {
-	return &taxhttp.Error{
+	return &exthttp.Error{
 		Provider:  ProviderName,
 		Operation: op,
 		Message:   msg,

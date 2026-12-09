@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/integrations/tax/sphere"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
@@ -705,11 +705,11 @@ func TestErrorClassificationAndZeroSecretLeakage(t *testing.T) {
 				Lines:    []billing.TaxCalculationLine{{Position: 0, ProductKey: "pro", Amount: "10.00"}},
 			})
 			require.Error(t, err)
-			require.Equal(t, tc.retryable, taxhttp.IsRetryable(err))
-			require.Equal(t, !tc.retryable, taxhttp.IsNonRetryable(err))
+			require.Equal(t, tc.retryable, exthttp.IsRetryable(err))
+			require.Equal(t, !tc.retryable, exthttp.IsNonRetryable(err))
 			require.NotContains(t, err.Error(), secretKey)
 
-			var te *taxhttp.Error
+			var te *exthttp.Error
 			require.True(t, errors.As(err, &te))
 			require.Equal(t, tc.status, te.StatusCode)
 			require.NotContains(t, te.Code, secretKey)
@@ -731,7 +731,7 @@ func TestErrorClassificationAndZeroSecretLeakage(t *testing.T) {
 		Lines:    []billing.TaxCalculationLine{{Position: 0, ProductKey: "pro", Amount: "10.00"}},
 	})
 	require.Error(t, err)
-	require.True(t, taxhttp.IsRetryable(err))
+	require.True(t, exthttp.IsRetryable(err))
 	require.NotContains(t, err.Error(), secretKey)
 }
 
@@ -923,7 +923,7 @@ func TestConflict409RecoveryAndMismatchPropagation(t *testing.T) {
 				require.Equal(t, ccase.expectResult, got)
 			} else {
 				require.Error(t, err)
-				var te *taxhttp.Error
+				var te *exthttp.Error
 				require.True(t, errors.As(err, &te))
 				require.Equal(t, http.StatusConflict, te.StatusCode)
 			}
@@ -1008,8 +1008,8 @@ func TestReverseRejectsDotSegmentAndControlChars(t *testing.T) {
 			Currency:              "USD",
 		})
 		require.Error(t, err, "expected %q to be rejected", bad)
-		require.True(t, taxhttp.IsNonRetryable(err))
-		var te *taxhttp.Error
+		require.True(t, exthttp.IsNonRetryable(err))
+		var te *exthttp.Error
 		require.True(t, errors.As(err, &te))
 		require.Equal(t, "invalid_external_transaction_id", te.Code)
 	}
@@ -1030,8 +1030,8 @@ func TestCalculateFailClosedOnUnrecognizedResponseAndStrictLineMapping(t *testin
 		Lines:    []billing.TaxCalculationLine{{Position: 0, ProductKey: "pro", Amount: "10.00"}},
 	})
 	require.Error(t, err)
-	require.True(t, taxhttp.IsNonRetryable(err))
-	var te *taxhttp.Error
+	require.True(t, exthttp.IsNonRetryable(err))
+	var te *exthttp.Error
 	require.True(t, errors.As(err, &te))
 	require.Equal(t, "invalid_response", te.Code)
 
@@ -1068,7 +1068,7 @@ func TestCalculateFailClosedOnUnrecognizedResponseAndStrictLineMapping(t *testin
 		},
 	})
 	require.Error(t, err)
-	require.True(t, taxhttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 	require.True(t, errors.As(err, &te))
 	require.Equal(t, "invalid_response", te.Code)
 }
@@ -1094,7 +1094,7 @@ func TestCommitShippingInclusiveAndMalformedAmountsAndTotalFallback(t *testing.T
 			ShippingAmount: badShip,
 		})
 		require.Error(t, err)
-		require.True(t, taxhttp.IsNonRetryable(err))
+		require.True(t, exthttp.IsNonRetryable(err))
 	}
 
 	// Commit refuses negative/malformed DiscountAmount and ShippingAmount.
@@ -1107,7 +1107,7 @@ func TestCommitShippingInclusiveAndMalformedAmountsAndTotalFallback(t *testing.T
 			},
 		})
 		require.Error(t, err)
-		require.True(t, taxhttp.IsNonRetryable(err))
+		require.True(t, exthttp.IsNonRetryable(err))
 
 		_, err = client.Commit(context.Background(), billing.TaxCommitRequest{
 			InvoiceID:      invID,
@@ -1116,7 +1116,7 @@ func TestCommitShippingInclusiveAndMalformedAmountsAndTotalFallback(t *testing.T
 			ShippingAmount: badVal,
 		})
 		require.Error(t, err)
-		require.True(t, taxhttp.IsNonRetryable(err))
+		require.True(t, exthttp.IsNonRetryable(err))
 	}
 
 	// Commit with TaxInclusiveAmount > 0 marks shipping line tax_inclusive=true even if Behavior is empty.
@@ -1182,7 +1182,7 @@ func TestScrubErrorCatchesXAPIKeyAndTruncatedKeyPrefix(t *testing.T) {
 				Lines:    []billing.TaxCalculationLine{{Position: 0, ProductKey: "pro", Amount: "10.00"}},
 			})
 			require.Error(t, err)
-			var te *taxhttp.Error
+			var te *exthttp.Error
 			require.True(t, errors.As(err, &te))
 			require.Empty(t, te.Message)
 			require.NotContains(t, err.Error(), "sph_live")
@@ -1236,7 +1236,7 @@ func TestRejectNonFiatCryptoAndJPYKWDPrecision(t *testing.T) {
 			Lines:    []billing.TaxCalculationLine{{Position: 0, ProductKey: "p", Amount: "1"}},
 		})
 		require.Error(t, err)
-		require.True(t, taxhttp.IsNonRetryable(err))
+		require.True(t, exthttp.IsNonRetryable(err))
 
 		_, err = client.Commit(context.Background(), billing.TaxCommitRequest{
 			InvoiceID: invID,

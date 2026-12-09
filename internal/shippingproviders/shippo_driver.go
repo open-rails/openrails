@@ -4,12 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"unicode"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/integrations/shipping/shiphttp"
 	"github.com/open-rails/openrails/internal/integrations/shipping/shippo"
-	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
 const (
@@ -64,29 +61,7 @@ func validateShippoSettings(settings map[string]any) error {
 			return fmt.Errorf("%s: %w", SettingCarrierAccounts, err)
 		}
 	}
-	if raw, ok := settings[SettingBaseURL]; ok && raw != nil {
-		s, ok := raw.(string)
-		if !ok {
-			return fmt.Errorf("%s must be a string", SettingBaseURL)
-		}
-		for _, r := range s {
-			if unicode.IsControl(r) {
-				return fmt.Errorf("%s must not contain control characters", SettingBaseURL)
-			}
-		}
-		trimmed := strings.TrimSpace(s)
-		if trimmed != "" {
-			if len(trimmed) > 2048 {
-				return fmt.Errorf("%s must be at most 2048 bytes", SettingBaseURL)
-			}
-			// Require HTTPS and a public host in persisted settings (plain http://
-			// loopback is never accepted in persisted Vault/document settings).
-			if _, err := shiphttp.ValidateBaseURL(trimmed, httpx.Policy{}, false); err != nil {
-				return fmt.Errorf("%s: %w", SettingBaseURL, err)
-			}
-		}
-	}
-	return nil
+	return validateOptionalBaseURL(settings, SettingBaseURL, 2048)
 }
 
 func validateShippoSecrets(environment string, secrets map[string]string) error {
@@ -107,15 +82,9 @@ func (ShippoDriver) New(_ context.Context, opts BuildOptions) (billing.ShippingC
 		carrierAccounts = parsed
 	}
 
-	baseURL := strings.TrimSpace(opts.EndpointOverride)
-	if baseURL == "" {
-		if raw, ok := opts.Settings[SettingBaseURL]; ok && raw != nil {
-			s, ok := raw.(string)
-			if !ok {
-				return nil, fmt.Errorf("shippingproviders/shippo: %s must be a string", SettingBaseURL)
-			}
-			baseURL = strings.TrimSpace(s)
-		}
+	baseURL, err := resolveBaseURL(opts, SettingBaseURL, "shippingproviders/shippo")
+	if err != nil {
+		return nil, err
 	}
 
 	return shippo.NewClient(shippo.Config{

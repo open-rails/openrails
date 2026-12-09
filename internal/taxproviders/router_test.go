@@ -240,11 +240,9 @@ func TestHTTPDriverRejectsSpoofedProviderKeyAndReusesSharedTransport(t *testing.
 
 	// M7: Shared transport is non-nil and reused across Revision == 0 (FileSource) calls,
 	// and removing a key from docs prunes it from router.cache.
-	require.NotNil(t, router.transport)
-	sharedTransport := router.transport
-	router.mu.RLock()
-	require.Len(t, router.cache, 1)
-	router.mu.RUnlock()
+	require.NotNil(t, router.inner.Transport())
+	sharedTransport := router.inner.Transport()
+	require.Equal(t, 1, router.inner.CacheLen())
 
 	docsMu.Lock()
 	delete(docs, "primary")
@@ -265,10 +263,8 @@ func TestHTTPDriverRejectsSpoofedProviderKeyAndReusesSharedTransport(t *testing.
 	})
 	require.NoError(t, err)
 	require.Equal(t, "filekey", calcRes.ProviderKey)
-	require.Same(t, sharedTransport, router.transport)
-	router.mu.RLock()
-	require.Empty(t, router.cache, "deleted Vault key must be pruned from router cache")
-	router.mu.RUnlock()
+	require.Same(t, sharedTransport, router.inner.Transport())
+	require.Equal(t, 0, router.inner.CacheLen(), "deleted Vault key must be pruned from router cache")
 }
 
 func TestHTTPDriverRoundTrip(t *testing.T) {

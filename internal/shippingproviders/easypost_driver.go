@@ -3,13 +3,9 @@ package shippingproviders
 import (
 	"context"
 	"fmt"
-	"strings"
-	"unicode"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/shipping/easypost"
-	"github.com/open-rails/openrails/internal/integrations/shipping/shiphttp"
-	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
 func init() {
@@ -50,26 +46,7 @@ func validateEasyPostSettings(settings map[string]any) error {
 			return err
 		}
 	}
-	if rawURL, ok := settings[SettingBaseURL]; ok && rawURL != nil {
-		s, ok := rawURL.(string)
-		if !ok {
-			return fmt.Errorf("%s must be a string", SettingBaseURL)
-		}
-		for _, r := range s {
-			if unicode.IsControl(r) {
-				return fmt.Errorf("%s must not contain control characters", SettingBaseURL)
-			}
-		}
-		trimmed := strings.TrimSpace(s)
-		if trimmed != "" {
-			// Persisted settings require HTTPS and a public host under httpx.Policy;
-			// loopback HTTP overrides are only supplied via ProviderEndpoints/RouterOptions.
-			if _, err := shiphttp.ValidateBaseURL(trimmed, httpx.Policy{}, false); err != nil {
-				return fmt.Errorf("%s: %w", SettingBaseURL, err)
-			}
-		}
-	}
-	return nil
+	return validateOptionalBaseURL(settings, SettingBaseURL, 0)
 }
 
 func validateEasyPostSecrets(environment string, secrets map[string]string) error {
@@ -90,15 +67,9 @@ func (EasyPostDriver) New(_ context.Context, opts BuildOptions) (billing.Shippin
 		carrierAccounts = parsed
 	}
 
-	baseURL := strings.TrimSpace(opts.EndpointOverride)
-	if baseURL == "" {
-		if rawURL, ok := opts.Settings[SettingBaseURL]; ok && rawURL != nil {
-			s, ok := rawURL.(string)
-			if !ok {
-				return nil, fmt.Errorf("shippingproviders/easypost: %s must be a string", SettingBaseURL)
-			}
-			baseURL = strings.TrimSpace(s)
-		}
+	baseURL, err := resolveBaseURL(opts, SettingBaseURL, "shippingproviders/easypost")
+	if err != nil {
+		return nil, err
 	}
 
 	return easypost.New(easypost.Config{

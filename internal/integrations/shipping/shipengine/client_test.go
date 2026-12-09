@@ -17,8 +17,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/integrations/shipping/shipengine"
-	"github.com/open-rails/openrails/internal/integrations/shipping/shiphttp"
 	"github.com/open-rails/openrails/internal/modules/shipping"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
@@ -251,19 +251,19 @@ func TestQuoteRequestPayloadMappingAndFallbacks(t *testing.T) {
 	noOrigin.Origin = nil
 	_, err = client.Quote(context.Background(), noOrigin)
 	require.Error(t, err)
-	require.True(t, shiphttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 
 	badDest := baseQuoteRequest()
 	badDest.Destination.Country = "USA"
 	_, err = client.Quote(context.Background(), badDest)
 	require.Error(t, err)
-	require.True(t, shiphttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 
 	badCur := baseQuoteRequest()
 	badCur.Currency = "INVALID"
 	_, err = client.Quote(context.Background(), badCur)
 	require.Error(t, err)
-	require.True(t, shiphttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 }
 
 func TestQuoteResponseMappingFeeSummationFilteringAndSorting(t *testing.T) {
@@ -524,10 +524,10 @@ func TestQuoteErrorClassificationAndZeroSecretLeak(t *testing.T) {
 	_, err = client.Quote(context.Background(), baseQuoteRequest())
 	require.Error(t, err)
 	require.Equal(t, int32(1), attempts.Load())
-	require.True(t, shiphttp.IsNonRetryable(err))
-	require.False(t, shiphttp.IsRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
+	require.False(t, exthttp.IsRetryable(err))
 	require.NotContains(t, err.Error(), secretKey)
-	var se *shiphttp.Error
+	var se *exthttp.Error
 	require.ErrorAs(t, err, &se)
 	require.Equal(t, http.StatusUnauthorized, se.StatusCode)
 	require.Equal(t, "unauthorized", se.Code)
@@ -540,7 +540,7 @@ func TestQuoteErrorClassificationAndZeroSecretLeak(t *testing.T) {
 	_, err = client.Quote(context.Background(), baseQuoteRequest())
 	require.Error(t, err)
 	require.Equal(t, int32(1), attempts.Load())
-	require.True(t, shiphttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 	require.ErrorAs(t, err, &se)
 	require.Equal(t, "forbidden", se.Code)
 
@@ -552,7 +552,7 @@ func TestQuoteErrorClassificationAndZeroSecretLeak(t *testing.T) {
 	_, err = client.Quote(context.Background(), baseQuoteRequest())
 	require.Error(t, err)
 	require.Equal(t, int32(1), attempts.Load())
-	require.True(t, shiphttp.IsRetryable(err))
+	require.True(t, exthttp.IsRetryable(err))
 	require.ErrorAs(t, err, &se)
 	require.Equal(t, http.StatusTooManyRequests, se.StatusCode)
 	require.Equal(t, "rate_limited", se.Code)
@@ -567,7 +567,7 @@ func TestQuoteErrorClassificationAndZeroSecretLeak(t *testing.T) {
 	_, err = client.Quote(context.Background(), baseQuoteRequest())
 	require.Error(t, err)
 	require.Equal(t, int32(3), attempts.Load())
-	require.True(t, shiphttp.IsRetryable(err))
+	require.True(t, exthttp.IsRetryable(err))
 	require.ErrorAs(t, err, &se)
 	require.Equal(t, "upstream_error", se.Code)
 
@@ -577,7 +577,7 @@ func TestQuoteErrorClassificationAndZeroSecretLeak(t *testing.T) {
 	respBody.Store(`[{"rate_id":"se-neg","service_code":"ground","shipping_amount":{"currency":"usd","amount":-5.00},"validation_status":"valid"}]`)
 	_, err = client.Quote(context.Background(), baseQuoteRequest())
 	require.Error(t, err)
-	require.True(t, shiphttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 	require.ErrorAs(t, err, &se)
 	require.Equal(t, "invalid_response", se.Code)
 	require.True(t, strings.Contains(se.Message, "negative"))

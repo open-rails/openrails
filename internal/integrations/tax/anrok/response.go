@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
 const (
@@ -148,7 +148,7 @@ func parseCalculateResponse(
 		}
 		return billing.TaxCalculationResult{
 			ProviderKey:        providerKey,
-			CalculationID:      sanitizeText(resp.ID, 128),
+			CalculationID:      normalize.CleanText(resp.ID, 128),
 			TaxAmount:          "0",
 			TaxInclusiveAmount: "0",
 		}, nil
@@ -210,7 +210,7 @@ func parseCalculateResponse(
 			outLines = append(outLines, billing.TaxCalculatedLine{
 				LinePosition:     meta.linePos,
 				DisplayName:      displayName,
-				Jurisdiction:     sanitizeText(firstJuris, maxJurisLen),
+				Jurisdiction:     normalize.CleanText(firstJuris, maxJurisLen),
 				TaxType:          taxType,
 				RatePPM:          0,
 				Inclusive:        inclusive,
@@ -233,7 +233,7 @@ func parseCalculateResponse(
 			outLines = append(outLines, billing.TaxCalculatedLine{
 				LinePosition:     meta.linePos,
 				DisplayName:      name,
-				Jurisdiction:     sanitizeText(firstJuris, maxJurisLen),
+				Jurisdiction:     normalize.CleanText(firstJuris, maxJurisLen),
 				TaxType:          taxType,
 				RatePPM:          ratePPM,
 				Inclusive:        inclusive,
@@ -279,14 +279,14 @@ func parseCalculateResponse(
 			outLines = append(outLines, billing.TaxCalculatedLine{
 				LinePosition:     meta.linePos,
 				DisplayName:      displayName,
-				Jurisdiction:     sanitizeText(comp.jurisdiction, maxJurisLen),
+				Jurisdiction:     normalize.CleanText(comp.jurisdiction, maxJurisLen),
 				TaxType:          taxType,
 				RatePPM:          ratePPM,
 				Inclusive:        inclusive,
 				TaxableAmount:    catalog.FormatDecimal(taxableMinor, scale),
 				TaxAmount:        catalog.FormatDecimal(allocated[idx], scale),
 				TaxabilityReason: billing.TaxabilityStandard,
-				ProviderRef:      sanitizeText(comp.providerRef, 128),
+				ProviderRef:      normalize.CleanText(comp.providerRef, 128),
 			})
 		}
 	}
@@ -300,7 +300,7 @@ func parseCalculateResponse(
 
 	res := billing.TaxCalculationResult{
 		ProviderKey:   providerKey,
-		CalculationID: sanitizeText(resp.ID, 128),
+		CalculationID: normalize.CleanText(resp.ID, 128),
 		Lines:         outLines,
 	}
 	if inclusive {
@@ -332,22 +332,22 @@ func extractLineComponents(rl anrokResponseLine, jurs []anrokJurisdiction) ([]ra
 		}
 		if len(j.Taxes) > 0 {
 			for _, t := range j.Taxes {
-				rateStr := firstNonEmpty(string(t.TaxRate), string(t.Rate))
-				taxableStr := firstNonEmpty(string(t.TaxableAmount), string(rl.PreTaxAmount), string(rl.TaxableAmount))
+				rateStr := normalize.FirstNonEmpty(string(t.TaxRate), string(t.Rate))
+				taxableStr := normalize.FirstNonEmpty(string(t.TaxableAmount), string(rl.PreTaxAmount), string(rl.TaxableAmount))
 				components = append(components, rawTaxComponent{
 					displayName:  strings.TrimSpace(t.TaxName),
 					jurisdiction: jName,
-					taxTypeHint:  strings.TrimSpace(firstNonEmpty(t.TaxType, j.TaxType)),
+					taxTypeHint:  strings.TrimSpace(normalize.FirstNonEmpty(t.TaxType, j.TaxType)),
 					rateStr:      rateStr,
 					taxableStr:   taxableStr,
 					taxAmountStr: string(t.TaxAmount),
-					providerRef:  strings.TrimSpace(firstNonEmpty(t.ID, j.ID)),
+					providerRef:  strings.TrimSpace(normalize.FirstNonEmpty(t.ID, j.ID)),
 				})
 			}
 			continue
 		}
 		// Flat jurisdiction object without nested taxes[].
-		rateStr := firstNonEmpty(string(j.TaxRate), string(j.Rate))
+		rateStr := normalize.FirstNonEmpty(string(j.TaxRate), string(j.Rate))
 		taxAmtStr := string(j.TaxAmount)
 		if taxAmtStr == "" && j.TaxAmountToCollect != nil {
 			taxAmtStr = fmt.Sprintf("%d", *j.TaxAmountToCollect)
@@ -355,11 +355,11 @@ func extractLineComponents(rl anrokResponseLine, jurs []anrokJurisdiction) ([]ra
 		if rateStr == "" && taxAmtStr == "" {
 			continue
 		}
-		taxableStr := firstNonEmpty(string(j.TaxableAmount), string(rl.PreTaxAmount), string(rl.TaxableAmount))
+		taxableStr := normalize.FirstNonEmpty(string(j.TaxableAmount), string(rl.PreTaxAmount), string(rl.TaxableAmount))
 		components = append(components, rawTaxComponent{
-			displayName:  strings.TrimSpace(firstNonEmpty(j.TaxName, jName)),
+			displayName:  strings.TrimSpace(normalize.FirstNonEmpty(j.TaxName, jName)),
 			jurisdiction: jName,
-			taxTypeHint:  strings.TrimSpace(firstNonEmpty(j.TaxType, j.Type)),
+			taxTypeHint:  strings.TrimSpace(normalize.FirstNonEmpty(j.TaxType, j.Type)),
 			rateStr:      rateStr,
 			taxableStr:   taxableStr,
 			taxAmountStr: taxAmtStr,
@@ -537,7 +537,7 @@ func allocateMinorUnits(target int64, rawAmounts []*big.Rat, rawRates []*big.Rat
 }
 
 func defaultTaxableMinor(rl anrokResponseLine, sentMinor, taxMinor int64, inclusive bool) int64 {
-	raw := firstNonEmpty(string(rl.PreTaxAmount), string(rl.TaxableAmount))
+	raw := normalize.FirstNonEmpty(string(rl.PreTaxAmount), string(rl.TaxableAmount))
 	if raw != "" {
 		if r, err := parseNonNegativeRat(raw, "preTaxAmount"); err == nil {
 			if rounded, err := roundRatHalfEvenInt64(r); err == nil {
@@ -723,8 +723,8 @@ func inferTaxType(hint, country string) billing.TaxType {
 }
 
 func formatComponentDisplayName(taxName, jurisdiction string, isShipping bool, taxType billing.TaxType) string {
-	tn := sanitizeText(taxName, maxDisplayNameLen)
-	jur := sanitizeText(jurisdiction, maxDisplayNameLen)
+	tn := normalize.CleanText(taxName, maxDisplayNameLen)
+	jur := normalize.CleanText(jurisdiction, maxDisplayNameLen)
 
 	var base string
 	switch {
@@ -744,7 +744,7 @@ func formatComponentDisplayName(taxName, jurisdiction string, isShipping bool, t
 	if isShipping && !strings.Contains(strings.ToLower(base), "shipping") {
 		base = "Shipping - " + base
 	}
-	return sanitizeText(base, maxDisplayNameLen)
+	return normalize.CleanText(base, maxDisplayNameLen)
 }
 
 func defaultTaxDisplayName(jurisdiction string, isShipping bool, taxType billing.TaxType) string {
@@ -761,7 +761,7 @@ func zeroTaxDisplayName(reason billing.TaxabilityReason, jurisdiction string, is
 	case billing.TaxabilityZeroRated:
 		base = "Zero-Rated " + taxTypeLabel(taxType)
 	default:
-		if jur := sanitizeText(jurisdiction, maxDisplayNameLen); jur != "" {
+		if jur := normalize.CleanText(jurisdiction, maxDisplayNameLen); jur != "" {
 			base = jur + " Non-Taxable"
 		} else {
 			base = "Non-Taxable"
@@ -770,7 +770,7 @@ func zeroTaxDisplayName(reason billing.TaxabilityReason, jurisdiction string, is
 	if isShipping && !strings.Contains(strings.ToLower(base), "shipping") {
 		base = "Shipping - " + base
 	}
-	return sanitizeText(base, maxDisplayNameLen)
+	return normalize.CleanText(base, maxDisplayNameLen)
 }
 
 func taxTypeLabel(t billing.TaxType) string {
@@ -790,34 +790,4 @@ func taxTypeLabel(t billing.TaxType) string {
 	default:
 		return "Tax"
 	}
-}
-
-func sanitizeText(s string, maxBytes int) string {
-	s = strings.ReplaceAll(s, "\x00", "")
-	s = strings.ToValidUTF8(s, "")
-	s = strings.TrimSpace(s)
-	if len(s) <= maxBytes {
-		return s
-	}
-	n := 0
-	for i := range s {
-		if i > maxBytes {
-			break
-		}
-		n = i
-	}
-	out := strings.TrimSpace(s[:n])
-	if !utf8.ValidString(out) {
-		return ""
-	}
-	return out
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if s := strings.TrimSpace(v); s != "" {
-			return s
-		}
-	}
-	return ""
 }

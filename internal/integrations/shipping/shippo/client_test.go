@@ -17,7 +17,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/integrations/shipping/shiphttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
@@ -399,7 +399,7 @@ func TestQuoteDefaultParcelDimensionsAndMissingFieldsValidation(t *testing.T) {
 		Destination: sampleDestination(),
 	})
 	require.Error(t, err)
-	require.True(t, shiphttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 
 	_, err = client.Quote(context.Background(), billing.ShippingQuoteRequest{
 		Currency:    "USD",
@@ -407,7 +407,7 @@ func TestQuoteDefaultParcelDimensionsAndMissingFieldsValidation(t *testing.T) {
 		Destination: billing.ShippingAddress{},
 	})
 	require.Error(t, err)
-	require.True(t, shiphttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 
 	_, err = client.Quote(context.Background(), billing.ShippingQuoteRequest{
 		Currency:    "",
@@ -415,7 +415,7 @@ func TestQuoteDefaultParcelDimensionsAndMissingFieldsValidation(t *testing.T) {
 		Destination: sampleDestination(),
 	})
 	require.Error(t, err)
-	require.True(t, shiphttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 
 	var nilClient *Client
 	_, err = nilClient.Quote(context.Background(), billing.ShippingQuoteRequest{
@@ -424,7 +424,7 @@ func TestQuoteDefaultParcelDimensionsAndMissingFieldsValidation(t *testing.T) {
 		Destination: sampleDestination(),
 	})
 	require.Error(t, err)
-	require.True(t, shiphttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 }
 
 func TestQuoteErrorClassificationRetryRecoveryAndZeroSecretLeak(t *testing.T) {
@@ -474,10 +474,10 @@ func TestQuoteErrorClassificationRetryRecoveryAndZeroSecretLeak(t *testing.T) {
 	_, err = client.Quote(context.Background(), req)
 	require.Error(t, err)
 	require.Equal(t, int32(1), attempts.Load())
-	require.True(t, shiphttp.IsNonRetryable(err))
-	require.False(t, shiphttp.IsRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
+	require.False(t, exthttp.IsRetryable(err))
 	require.NotContains(t, err.Error(), secretKey)
-	var se *shiphttp.Error
+	var se *exthttp.Error
 	require.ErrorAs(t, err, &se)
 	require.Equal(t, http.StatusUnauthorized, se.StatusCode)
 	require.NotContains(t, se.Message, secretKey)
@@ -490,7 +490,7 @@ func TestQuoteErrorClassificationRetryRecoveryAndZeroSecretLeak(t *testing.T) {
 	_, err = client.Quote(context.Background(), req)
 	require.Error(t, err)
 	require.Equal(t, int32(1), attempts.Load())
-	require.True(t, shiphttp.IsRetryable(err))
+	require.True(t, exthttp.IsRetryable(err))
 	require.NotContains(t, err.Error(), secretKey)
 	require.ErrorAs(t, err, &se)
 	require.Equal(t, http.StatusTooManyRequests, se.StatusCode)
@@ -505,7 +505,7 @@ func TestQuoteErrorClassificationRetryRecoveryAndZeroSecretLeak(t *testing.T) {
 	_, err = client.Quote(context.Background(), req)
 	require.Error(t, err)
 	require.Equal(t, int32(3), attempts.Load())
-	require.True(t, shiphttp.IsRetryable(err))
+	require.True(t, exthttp.IsRetryable(err))
 	require.ErrorAs(t, err, &se)
 	require.Equal(t, http.StatusServiceUnavailable, se.StatusCode)
 
@@ -515,7 +515,7 @@ func TestQuoteErrorClassificationRetryRecoveryAndZeroSecretLeak(t *testing.T) {
 	respBody.Store(`{"object_id":"ship_err_1","status":"ERROR","rates":[],"messages":[{"source":"USPS","text":"Token ` + secretKey + ` rejected"},{"source":"USPS","text":"Invalid destination postal code"}]}`)
 	_, err = client.Quote(context.Background(), req)
 	require.Error(t, err)
-	require.True(t, shiphttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 	require.NotContains(t, err.Error(), secretKey)
 	require.ErrorAs(t, err, &se)
 	require.Equal(t, "shipment_error", se.Code)
