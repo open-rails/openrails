@@ -533,7 +533,7 @@ const subscriptionHasGrant = `-- name: SubscriptionHasGrant :one
 SELECT EXISTS(
   SELECT 1 FROM billing.product_access
   WHERE merchant_id = $1::uuid
-    AND source_type = 'subscription'
+    AND source_type IN ('subscription', 'grace')
     AND source_id = $2::uuid::text
 ) AS has_grant
 `
@@ -543,8 +543,9 @@ type SubscriptionHasGrantParams struct {
 	SubscriptionID uuid.UUID
 }
 
-// A subscription that granted access is retracted through convergence, never
-// row-deleted, which would orphan its access: prune only surfaces it.
+// A subscription that granted access (including renewal or import grace) is
+// retracted through convergence, never row-deleted, which would orphan its
+// access: prune only surfaces it.
 func (q *Queries) SubscriptionHasGrant(ctx context.Context, arg SubscriptionHasGrantParams) (bool, error) {
 	row := q.db.QueryRow(ctx, subscriptionHasGrant, arg.MerchantID, arg.SubscriptionID)
 	var has_grant bool

@@ -56,12 +56,13 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(until)::timestamptz IS NULL OR occurred_at <= sqlc.narg(until)::timestamptz);
 
 -- name: SubscriptionHasGrant :one
--- A subscription that granted access is retracted through convergence, never
--- row-deleted, which would orphan its access: prune only surfaces it.
+-- A subscription that granted access (including renewal or import grace) is
+-- retracted through convergence, never row-deleted, which would orphan its
+-- access: prune only surfaces it.
 SELECT EXISTS(
   SELECT 1 FROM billing.product_access
   WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-    AND source_type = 'subscription'
+    AND source_type IN ('subscription', 'grace')
     AND source_id = sqlc.arg(subscription_id)::uuid::text
 ) AS has_grant;
 

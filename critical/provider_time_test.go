@@ -32,6 +32,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/pspimport"
+	ccbillrail "github.com/open-rails/openrails/internal/rails/ccbill"
 	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
@@ -408,6 +409,71 @@ func TestProviderTime(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, pendingBefore.AmountRefunded, pendingAfter.AmountRefunded)
 		same(t, pendingBefore.Refunds, pendingAfter.Refunds)
+	})
+
+	t.Run("OR-J15-S322/prune-skips-a-grace-only-subscription", func(t *testing.T) {
+		dataLink := ccbillmock.New()
+		t.Cleanup(dataLink.Close)
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
+		now := w.clock.Now().Truncate(time.Second)
+		price := ccbillMemberPrice(t, w.alpha)
+		kept, graceOnly := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		book := billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"}}
+		ccbillMemberOn(&book, dataLink, price, kept, "0223344556600000901", now.Add(-240*time.Hour), now.Add(480*time.Hour))
+		// graceOnly lands through the book with provisional grace access only
+		// and is absent from CCBill's roster.
+		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: graceOnly})
+		book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{
+			SourceID: "ccbill-grace-only", Customer: graceOnly, Price: price, Rail: "ccbill", RailSubscriptionID: "0223344556600000902",
+		})
+		landBook(t, w.alpha, book)
+		graceSub := onlySubscription(t, w.alpha, graceOnly)
+		require.True(t, entitledTo(t, w.alpha, graceOnly, "ccbill:member"), "imported subscription holds grace access")
+
+		var graceRows, subRows int
+		require.NoError(t, w.pool.QueryRow(t.Context(),
+			"SELECT count(*) FILTER (WHERE source_type = 'grace'), count(*) FILTER (WHERE source_type = 'subscription') FROM "+
+				pgx.Identifier{w.schema, "product_access"}.Sanitize()+" WHERE merchant_id = $1 AND source_id = $2",
+			w.alpha.MerchantID().UUID(), graceSub.ID.UUID().String()).Scan(&graceRows, &subRows))
+		require.Equal(t, 1, graceRows, "subscription holds a grace window")
+		require.Zero(t, subRows, "subscription has no subscription-sourced window yet")
+
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		dl := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{ClientAccNum: "945280", ClientSubAcc: "0001", Sandbox: true,
+			DataLinkUsername: "critical-datalink", DataLinkPassword: "critical-datalink-password"})
+		dl.BaseURL = dataLink.URL()
+		binding := reconcile.PSPBinding{ID: psps.Items[0].ID.UUID(), Rail: "ccbill", AccountID: "945280-0001"}
+
+		runPrune := func(expect *int) reconcile.PruneResult {
+			t.Helper()
+			w.clock.Advance(time.Second)
+			var res reconcile.PruneResult
+			require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
+				var perr error
+				res, perr = reconcile.PrunePSPExcess(ctx, database, completeRoster{ccbillrail.NewFetcher(dl)}, reconcile.ProviderCCBill, binding,
+					reconcile.PruneParams{Since: now.Add(-24 * time.Hour), Until: w.clock.Now(), Apply: expect != nil, ExpectedRows: expect, Actor: "critical", Clock: w.clock})
+				return perr
+			}))
+			return res
+		}
+
+		plan := runPrune(nil)
+		require.Empty(t, plan.SubscriptionSkipReason, "CCBill's roster read is complete")
+		require.Zero(t, plan.Subscriptions, "grace-only subscription must not be eligible for prune")
+		require.Empty(t, plan.SubscriptionIDs)
+		require.Equal(t, 1, plan.SubscriptionsSkipped)
+		require.Equal(t, []uuid.UUID{graceSub.ID.UUID()}, plan.SkippedSubscriptionIDs)
+
+		zero := 0
+		applied := runPrune(&zero)
+		require.Zero(t, applied.Subscriptions)
+		require.Equal(t, []uuid.UUID{graceSub.ID.UUID()}, applied.SkippedSubscriptionIDs)
+		require.Equal(t, graceSub.ID, onlySubscription(t, w.alpha, graceOnly).ID)
+		require.True(t, entitledTo(t, w.alpha, graceOnly, "ccbill:member"), "grace access survives prune")
 	})
 
 	t.Run("OR-J15-S74/an-nmi-refresh-backlog-is-read-a-link-at-a-time-by-last-change", func(t *testing.T) {
