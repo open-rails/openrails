@@ -2,6 +2,7 @@ package subscriptions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,9 +11,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -367,6 +371,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 					return nil
 				}
 			}
+			acceptedPayment = recorded.Payment
 		}
 
 		var periodStartsAt, periodEndsAt time.Time
@@ -430,6 +435,11 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 		if err != nil {
 			return err
 		}
+		if !preserveLifecycle && acceptedPayment != nil && acceptedPayment.Amount > 0 {
+			if err := raiseRenewalAfterRefund(ctx, db.Gen(ctx), subscription, acceptedPayment); err != nil {
+				return err
+			}
+		}
 		renewalApplied = true
 		if notification != nil {
 			notifications = append(notifications, notification)
@@ -446,4 +456,29 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 	}
 
 	return nil
+}
+
+func raiseRenewalAfterRefund(ctx context.Context, q *gen.Queries, sub *models.Subscription, payment *models.Payment) error {
+	previous, err := q.GetFullyRefundedPreviousCharge(ctx, gen.GetFullyRefundedPreviousChargeParams{
+		MerchantID: sub.MerchantID, RenewalPaymentID: payment.ID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check the renewal's previous charge for a full refund: %w", err)
+	}
+	key := billing.PaymentID(payment.ID).String()
+	evidence, _ := json.Marshal(map[string]any{
+		"subscription_id":     billing.SubscriptionID(sub.ID).String(),
+		"customer_id":         billing.CustomerID(sub.CustomerID).String(),
+		"payment_id":          key,
+		"amount":              payment.Amount,
+		"currency":            payment.Currency,
+		"refunded_payment_id": billing.PaymentID(previous).String(),
+	})
+	_, err = incidents.Raise(ctx, q, incidents.Incident{
+		Merchant: sub.MerchantID, PSP: payment.PspID, Type: incidents.RenewalAfterRefund, Subject: key, Evidence: evidence,
+	})
+	return err
 }
