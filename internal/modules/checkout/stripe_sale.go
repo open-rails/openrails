@@ -61,14 +61,17 @@ func (h *CardSaleIntentHandler) submitStripeSale(ctx context.Context, in gen.Bil
 	if err != nil {
 		return intents.Ambiguous("read Stripe sale submission fence: " + err.Error())
 	}
-	history, err := intents.LoadSubmissionHistory(current)
-	if err != nil {
+	if _, err := intents.LoadSubmissionHistory(current); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	if err := store.RequireClaim(ctx, in.ID); err != nil {
 		return intents.Ambiguous("nothing sent: " + err.Error())
 	}
-	if !history.StripeReplaySafe(h.Collector.now()) {
+	safe, err := store.StripeReplaySafe(ctx, current)
+	if err != nil {
+		return intents.Ambiguous("check Stripe idempotency retention window: " + err.Error())
+	}
+	if !safe {
 		return h.unresolvedStripeSale(ctx, current, "Stripe idempotency retention window elapsed; provider receipt or operator resolution required")
 	}
 	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeProvider, Kind: in.IntentType, Operation: in.ID}); err != nil {
@@ -173,8 +176,10 @@ func (h *CardSaleIntentHandler) resendLostStripeSale(ctx context.Context, in gen
 	if attempt == 0 {
 		return h.verifyStripeSale(ctx, in)
 	}
-	history, err := intents.LoadSubmissionHistory(in)
-	if err != nil || !history.StripeReplaySafe(h.Collector.now()) {
+	if _, err := intents.LoadSubmissionHistory(in); err != nil {
+		return h.verifyStripeSale(ctx, in)
+	}
+	if safe, err := intents.NewStore(h.database()).StripeReplaySafe(ctx, in); err != nil || !safe {
 		return h.verifyStripeSale(ctx, in)
 	}
 	if intents.EvidenceString(in, invoiceClosedKey) == "true" {
@@ -276,12 +281,17 @@ func (h *CardSaleIntentHandler) lostStripeSale(ctx context.Context, in gen.Billi
 	if history.Resends >= intents.MaxLostSubmissionResends {
 		return h.unresolvedStripeSale(ctx, in, fmt.Sprintf("Stripe has no PaymentIntent after %d resends", history.Resends))
 	}
-	if !history.StripeReplaySafe(now) {
+	store := intents.NewStore(h.database())
+	safe, err := store.StripeReplaySafe(ctx, in)
+	if err != nil {
+		return intents.Ambiguous("check Stripe idempotency retention window: " + err.Error())
+	}
+	if !safe {
 		return h.unresolvedStripeSale(ctx, in, "Stripe idempotency retention window elapsed; provider receipt or operator resolution required")
 	}
 	next := history.Resends + 1
 	if history.Armed < next {
-		if err := intents.NewStore(h.database()).ArmLostSubmissionResend(ctx, in, next); err != nil {
+		if err := store.ArmLostSubmissionResend(ctx, in, next); err != nil {
 			return intents.Ambiguous("arm Stripe sale resend: " + err.Error())
 		}
 	}
@@ -330,7 +340,9 @@ func (h *CardSaleIntentHandler) resolveStripeSaleNotExecuted(ctx context.Context
 	if intents.EvidenceString(in, stripeSaleIntentKey) != "" {
 		return intents.Outcome{}, intents.RejectResolution("sale already has a Stripe payment; wait for readback or resolve with its receipt")
 	}
-	if history, err := intents.LoadSubmissionHistory(in); err == nil && history.StripeReplaySafe(h.Collector.now()) {
+	if safe, err := intents.NewStore(h.database()).StripeReplaySafe(ctx, in); err != nil {
+		return intents.Outcome{}, intents.RejectResolution("cannot check Stripe idempotency retention window: %v", err)
+	} else if safe {
 		return intents.Outcome{}, intents.RejectResolution("Stripe idempotency retention window has not elapsed; automatic resend resolves it")
 	}
 	engine, target, err := h.stripeEngine(in)

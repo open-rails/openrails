@@ -39,7 +39,7 @@ const (
 // isStripeEngineCollection reports whether a submitted Stripe invoice_collection
 // belongs to the Engine PaymentIntent path (vs a legacy in_... Stripe Invoice).
 func isStripeEngineCollection(in gen.BillingAction) bool {
-	if intents.EvidenceString(in, stripeInvoiceEngineKey) == "true" {
+	if intents.EvidenceBool(in, stripeInvoiceEngineKey) {
 		return true
 	}
 	if strings.HasPrefix(intents.EvidenceString(in, "stripe_payment_intent_id"), "pi_") {
@@ -227,18 +227,22 @@ func (h *InvoiceCollectionHandler) dispatchStripeEngine(
 	params rails.EnginePaymentParams,
 	proof intents.CollectionNonexecutionProof,
 ) intents.Outcome {
-	current, err := intents.NewStore(h.DB).Get(ctx, in.ID)
+	store := intents.NewStore(h.DB)
+	current, err := store.Get(ctx, in.ID)
 	if err != nil {
 		return intents.Ambiguous("read Stripe submission fence: " + err.Error())
 	}
-	history, err := intents.LoadSubmissionHistory(current)
-	if err != nil {
+	if _, err := intents.LoadSubmissionHistory(current); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	if err := intents.NewStore(h.DB).RequireClaim(ctx, in.ID); err != nil {
+	if err := store.RequireClaim(ctx, in.ID); err != nil {
 		return intents.Ambiguous("nothing sent: " + err.Error())
 	}
-	if !history.StripeReplaySafe(h.now()) {
+	safe, err := store.StripeReplaySafe(ctx, current)
+	if err != nil {
+		return intents.Ambiguous("check Stripe idempotency retention window: " + err.Error())
+	}
+	if !safe {
 		return intents.Ambiguous("Stripe idempotency retention window elapsed; provider receipt required")
 	}
 	if err := h.hit(ctx, in, failpoint.BeforeProvider); err != nil {
@@ -426,12 +430,17 @@ func (h *InvoiceCollectionHandler) lostStripeEngineSubmission(ctx context.Contex
 	if history.Resends >= intents.MaxLostSubmissionResends {
 		return intents.Ambiguous(fmt.Sprintf("the provider has no transaction after %d resends", history.Resends))
 	}
-	if !history.StripeReplaySafe(now) {
+	store := intents.NewStore(h.DB)
+	safe, err := store.StripeReplaySafe(ctx, in)
+	if err != nil {
+		return intents.Ambiguous("check Stripe idempotency retention window: " + err.Error())
+	}
+	if !safe {
 		return intents.Ambiguous("Stripe idempotency retention window elapsed; provider receipt required")
 	}
 	next := history.Resends + 1
 	if history.Armed < next {
-		if err := intents.NewStore(h.DB).ArmLostSubmissionResend(ctx, in, next); err != nil {
+		if err := store.ArmLostSubmissionResend(ctx, in, next); err != nil {
 			return intents.Ambiguous("arm resend: " + err.Error())
 		}
 	}

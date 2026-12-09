@@ -34,6 +34,9 @@ func StripeEngineParams(in gen.BillingAction) (rails.EnginePaymentParams, error)
 		if p.Terms.CollectionPolicy != models.CollectionPolicyEngine {
 			return params, errors.New("native membership cannot use engine payment")
 		}
+		if in.ID != InitialMembershipOperationID(in.MerchantID, *in.PspID, p.Terms.CustomerID, in.IdempotencyKey) {
+			return params, errors.New("initial membership operation id does not name its obligation")
+		}
 		minor, err := moneyutil.NativeToRailMinorExact(p.Terms.Currency, p.Terms.Amount)
 		if err != nil {
 			return params, err
@@ -87,6 +90,9 @@ func StripeEngineParams(in gen.BillingAction) (rails.EnginePaymentParams, error)
 		p, err := DecodeInvoiceCollectionPayload(in)
 		if err != nil {
 			return params, err
+		}
+		if in.ID != InvoiceCollectionOperationID(in.MerchantID, *in.PspID, p.InvoiceID, in.IdempotencyKey) {
+			return params, errors.New("invoice collection operation id does not name its obligation")
 		}
 		inst := toEngineInstrument(p.Instrument)
 		if !inst.Proxied() {

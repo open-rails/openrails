@@ -405,7 +405,9 @@ func (h *InvoiceCollectionHandler) Resolve(ctx context.Context, intent gen.Billi
 			} else if ref != "" {
 				return intents.Outcome{}, intents.RejectResolution("collection already has Stripe payment %s; wait for readback or resolve with its receipt", ref)
 			}
-			if history, err := intents.LoadSubmissionHistory(intent); err == nil && history.StripeReplaySafe(h.now()) {
+			if safe, err := intents.NewStore(h.DB).StripeReplaySafe(ctx, intent); err != nil {
+				return intents.Outcome{}, intents.RejectResolution("cannot check Stripe idempotency retention window: %v", err)
+			} else if safe {
 				return intents.Outcome{}, intents.RejectResolution("Stripe idempotency retention window has not elapsed; automatic resend resolves it")
 			}
 		}

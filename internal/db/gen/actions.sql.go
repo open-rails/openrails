@@ -94,6 +94,8 @@ WHERE id = $2::uuid AND merchant_id = $3::uuid
   AND status IN ('in_flight', 'unknown_needs_verify')
   AND claim_token = $4::int
   AND COALESCE(result_evidence, '{}'::jsonb) ? 'submitted_at'
+  AND NULLIF(result_evidence->>'submitted_db_at', '')::timestamptz <= now()
+  AND now() < NULLIF(result_evidence->>'submitted_db_at', '')::timestamptz + make_interval(secs => $5::float8)
   AND NOT (COALESCE(result_evidence, '{}'::jsonb) ?| ARRAY[
       'qualified_receipt',
       'rebill_decline',
@@ -110,20 +112,23 @@ WHERE id = $2::uuid AND merchant_id = $3::uuid
 `
 
 type ArmActionResendParams struct {
-	Attempt    int32
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-	ClaimToken int32
+	Attempt       int32
+	ID            uuid.UUID
+	MerchantID    uuid.UUID
+	ClaimToken    int32
+	WindowSeconds float64
 }
 
 // A submitted Stripe engine payment whose provider read shows no transaction
-// after the settle delay is armed for one gated resend of the same operation.
+// after the settle delay is armed for one gated resend of the same operation,
+// bounded on the database's clock inside Stripe's idempotency retention window.
 func (q *Queries) ArmActionResend(ctx context.Context, arg ArmActionResendParams) (int64, error) {
 	result, err := q.db.Exec(ctx, armActionResend,
 		arg.Attempt,
 		arg.ID,
 		arg.MerchantID,
 		arg.ClaimToken,
+		arg.WindowSeconds,
 	)
 	if err != nil {
 		return 0, err
@@ -1909,6 +1914,32 @@ func (q *Queries) HasUnattributedPaymentAfterRebillBoundary(ctx context.Context,
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const isActionStripeReplaySafe = `-- name: IsActionStripeReplaySafe :one
+SELECT COALESCE(
+    NULLIF(result_evidence->>'submitted_db_at', '')::timestamptz <= now()
+    AND now() < NULLIF(result_evidence->>'submitted_db_at', '')::timestamptz + make_interval(secs => $1::float8),
+    false
+)::boolean AS replay_safe
+FROM billing.actions
+WHERE id = $2::uuid AND merchant_id = $3::uuid
+`
+
+type IsActionStripeReplaySafeParams struct {
+	WindowSeconds float64
+	ID            uuid.UUID
+	MerchantID    uuid.UUID
+}
+
+// Evaluates Stripe's idempotency retention window on the database's clock
+// against the DB-stamped submission fence so replica application clock skew
+// cannot extend replay past key expiry.
+func (q *Queries) IsActionStripeReplaySafe(ctx context.Context, arg IsActionStripeReplaySafeParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isActionStripeReplaySafe, arg.WindowSeconds, arg.ID, arg.MerchantID)
+	var replay_safe bool
+	err := row.Scan(&replay_safe)
+	return replay_safe, err
 }
 
 const latestSubscriptionIntent = `-- name: LatestSubscriptionIntent :one
@@ -3755,7 +3786,13 @@ WITH target AS (
 ),
 updated AS (
     UPDATE billing.actions a
-    SET result_evidence = COALESCE(a.result_evidence, '{}'::jsonb) || jsonb_build_object($5::text, $6::jsonb),
+    SET result_evidence = COALESCE(a.result_evidence, '{}'::jsonb)
+            || jsonb_build_object($5::text, $6::jsonb)
+            || CASE
+                WHEN $5::text = 'submitted_at'
+                THEN jsonb_build_object('submitted_db_at', to_jsonb(to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))
+                ELSE '{}'::jsonb
+               END,
         updated_at = now()
     FROM target t
     WHERE a.id = t.id

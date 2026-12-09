@@ -457,3 +457,54 @@ func TestClaimFenceUnclaimedLifecycleAnnotations(t *testing.T) {
 	require.NoError(t, f.store.MarkInvoiceClosed(f.ctx, saleID))
 	require.Equal(t, "true", f.evidenceMap(t, saleID)["invoice_closed"])
 }
+
+func TestStripeReplayWindowUsesDatabaseClock(t *testing.T) {
+	f := newClaimFencePG(t)
+	now := time.Now().UTC()
+
+	// Seed a Stripe invoice_collection and fence it with a wildly skewed
+	// writer application clock (+2h ahead of real time).
+	collID := f.seedAction(t, "stripe", f.pspStr, TypeInvoiceCollection, []byte(`{}`))
+	claim, ok, err := f.store.ClaimNowByID(f.ctx, collID, now, DefaultLease)
+	require.NoError(t, err)
+	require.True(t, ok)
+	claimCtx, _ := withClaim(f.ctx, claim)
+
+	skewedWriterTime := now.Add(2 * time.Hour)
+	written, err := f.store.RecordProgressIfAbsent(claimCtx, collID, "submitted_at", skewedWriterTime.Format(time.RFC3339Nano))
+	require.NoError(t, err)
+	require.True(t, written)
+
+	// submitted_db_at must be stamped by PostgreSQL now(), ignoring the writer's
+	// +2h skewed clock, and generic progress writes cannot overwrite it.
+	ev := f.evidenceMap(t, collID)
+	rawDBAt, ok := ev[SubmittedDBAtKey].(string)
+	require.True(t, ok, "submitted_db_at must be stamped when submitted_at is fenced")
+	dbAt, err := time.Parse(time.RFC3339Nano, rawDBAt)
+	require.NoError(t, err)
+	require.WithinDuration(t, now, dbAt, 30*time.Second, "submitted_db_at must track database time, not skewed app clock")
+	require.Error(t, f.store.RecordProgress(claimCtx, collID, map[string]any{SubmittedDBAtKey: skewedWriterTime.Format(time.RFC3339Nano)}))
+
+	// Inside Stripe's 24h retention window on DB clock: StripeReplaySafe is true.
+	safe, err := f.store.StripeReplaySafe(f.ctx, claim)
+	require.NoError(t, err)
+	require.True(t, safe)
+
+	// Age submitted_db_at past Stripe's 24h retention while leaving submitted_at
+	// at +2h ahead (simulating a skewed writer + skewed replayer >2h behind).
+	_, err = f.pool.Exec(f.ctx, fmt.Sprintf(
+		"UPDATE %s SET result_evidence = jsonb_set(result_evidence, '{submitted_db_at}', to_jsonb(to_char((now() - interval '24 hours 5 minutes') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'))) WHERE merchant_id = $1 AND id = $2",
+		pgx.Identifier{f.schema, "actions"}.Sanitize(),
+	), f.mid, collID)
+	require.NoError(t, err)
+
+	// DB-clock check refuses replay and SQL ArmLostSubmissionResend refuses to arm.
+	safe, err = f.store.StripeReplaySafe(f.ctx, claim)
+	require.NoError(t, err)
+	require.False(t, safe, "DB-clock replay window must reject replay past 24h regardless of skewed submitted_at")
+
+	err = f.store.ArmLostSubmissionResend(claimCtx, claim, 1)
+	require.ErrorIs(t, err, ErrClaimLost, "ArmActionResend SQL must refuse arming past DB-clock retention window")
+	_, hasArmed := f.evidenceMap(t, collID)["resend_armed"]
+	require.False(t, hasArmed)
+}

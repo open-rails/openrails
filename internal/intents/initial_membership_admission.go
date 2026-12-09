@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,6 +19,16 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
+
+// InitialMembershipOperationID computes the deterministic UUIDv5 operation
+// identity for one initial-membership or engine-change charge across copies of
+// the same billing book. A restored copy replaying the same request derives the
+// same operation ID and Stripe idempotency key, while a new attempt after a
+// terminal decline uses a new key and derives a distinct ID.
+func InitialMembershipOperationID(merchantID, pspID, customerID uuid.UUID, idempotencyKey string) uuid.UUID {
+	key := fmt.Sprintf("openrails:initial-membership:v1:%s:%s:%s:%s", merchantID, pspID, customerID, strings.TrimSpace(idempotencyKey))
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(key))
+}
 
 func (s *Store) enqueueInitialMembership(ctx context.Context, p EnqueueParams) (gen.BillingAction, error) {
 	var row gen.BillingAction
@@ -160,6 +172,7 @@ func (s *Store) enqueueInitialMembership(ctx context.Context, p EnqueueParams) (
 				return err
 			}
 		}
+		p.operationID = InitialMembershipOperationID(p.MerchantID, target, customer, p.IdempotencyKey)
 		row, err = store.enqueue(ctx, p)
 		if err != nil {
 			return err

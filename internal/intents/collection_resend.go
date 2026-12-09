@@ -26,9 +26,13 @@ const (
 	ClockMargin              = 2 * time.Minute
 	resendArmedKey           = "resend_armed"
 	duplicateRefusedKey      = "duplicate_refused_at"
+	// SubmittedDBAtKey is stamped on the database's clock when the submission
+	// fence commits; Stripe replay retention compares only against DB now().
+	SubmittedDBAtKey = "submitted_db_at"
 	// Stripe may prune idempotency keys after 24 hours. Include the existing
 	// clock margin and provider-call hold rather than start a resend at expiry.
 	stripeIdempotencyRetention = 24 * time.Hour
+	stripeReplayWindow         = stripeIdempotencyRetention - ClockMargin - ProviderCallHold
 )
 
 func resentKey(attempt int) string { return fmt.Sprintf("resent_%d_at", attempt) }
@@ -76,7 +80,20 @@ func (h SubmissionHistory) Settled(now time.Time) bool {
 // original key may have expired remains unresolved instead of creating another
 // PaymentIntent from an empty provider lookup.
 func (h SubmissionHistory) StripeReplaySafe(now time.Time) bool {
-	return !h.First.IsZero() && !now.Before(h.First) && now.Before(h.First.Add(stripeIdempotencyRetention-ClockMargin-ProviderCallHold))
+	return !h.First.IsZero() && !now.Before(h.First) && now.Before(h.First.Add(stripeReplayWindow))
+}
+
+// StripeReplaySafe reports whether the submitted Stripe operation is still
+// inside Stripe's 24h idempotency key retention window on the database's clock.
+// Comparing the DB-stamped submission fence against PostgreSQL now() prevents a
+// replica with a skewed application clock from replaying a pruned key or
+// releasing an operation before retention elapses.
+func (s *Store) StripeReplaySafe(ctx context.Context, in gen.BillingAction) (bool, error) {
+	return s.db.Gen(ctx).IsActionStripeReplaySafe(ctx, gen.IsActionStripeReplaySafeParams{
+		ID:            in.ID,
+		MerchantID:    in.MerchantID,
+		WindowSeconds: stripeReplayWindow.Seconds(),
+	})
 }
 
 // RecordDuplicateRefusal marks that NMI refused the charge as a duplicate of
@@ -109,7 +126,13 @@ func (s *Store) ArmLostSubmissionResend(ctx context.Context, in gen.BillingActio
 	if err != nil {
 		return err
 	}
-	n, err := s.db.Gen(ctx).ArmActionResend(ctx, gen.ArmActionResendParams{ID: in.ID, MerchantID: in.MerchantID, Attempt: int32(attempt), ClaimToken: token})
+	n, err := s.db.Gen(ctx).ArmActionResend(ctx, gen.ArmActionResendParams{
+		ID:            in.ID,
+		MerchantID:    in.MerchantID,
+		Attempt:       int32(attempt),
+		ClaimToken:    token,
+		WindowSeconds: stripeReplayWindow.Seconds(),
+	})
 	if err != nil {
 		return err
 	}

@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,14 +94,20 @@ func TestStripeInvoiceCollectionEnginePI(t *testing.T) {
 			require.Empty(t, p.core.Submitted("/v1/invoiceitems"), "Stripe InvoiceItems must not be called")
 			require.Empty(t, p.core.Unexpected())
 
-			// Verify qualified_receipt uses stripe_engine (not legacy stripe).
+			// Verify qualified_receipt uses stripe_engine (not legacy stripe) and
+			// operation ID / Stripe Idempotency-Key are obligation-derived.
 			var actionID uuid.UUID
+			var pspID uuid.UUID
+			var idempKey string
 			var evidence []byte
 			require.NoError(t, a.pool.QueryRow(t.Context(),
-				"SELECT id, result_evidence FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+				"SELECT id, psp_id, idempotency_key, result_evidence FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 					" WHERE merchant_id=$1 AND intent_type=$2 ORDER BY created_at DESC LIMIT 1",
-				a.alpha.MerchantID().UUID(), intents.TypeInvoiceCollection).Scan(&actionID, &evidence))
+				a.alpha.MerchantID().UUID(), intents.TypeInvoiceCollection).Scan(&actionID, &pspID, &idempKey, &evidence))
+			expectedOpID := intents.InvoiceCollectionOperationID(a.alpha.MerchantID().UUID(), pspID, inv.ID.UUID(), idempKey)
+			require.Equal(t, expectedOpID, actionID, "invoice_collection action ID must be obligation-derived")
 			require.Equal(t, actionID.String(), pis[0].Form.Get("metadata[openrails_engine_operation]"))
+			require.Equal(t, "engine:"+expectedOpID.String(), pis[0].IdempotencyKey)
 			var ev struct {
 				QualifiedReceipt struct {
 					StripeEngine *struct {
@@ -171,6 +179,8 @@ func TestStripeInvoiceCollectionEnginePI(t *testing.T) {
 				return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid
 			}, 20*time.Second, 20*time.Millisecond, "scheduled retry must succeed")
 			require.Len(t, p.core.Submitted("/v1/payment_intents"), 2)
+			retryPIs := p.core.Submitted("/v1/payment_intents")
+			require.NotEqual(t, retryPIs[0].IdempotencyKey, retryPIs[1].IdempotencyKey, "retry after terminal decline must derive a distinct Stripe idempotency key")
 			require.Empty(t, p.core.Submitted("/v1/invoices"))
 			require.Empty(t, p.core.Unexpected())
 			require.Len(t, p.effects(t), 1)
@@ -354,6 +364,120 @@ func TestStripeInvoiceCollectionEnginePI(t *testing.T) {
 			require.Equal(t, intents.StatusSucceeded, settled.Status)
 			require.Equal(t, billing.InvoicePaid, oneUsageInvoice(t, a, customer).Status)
 			require.Empty(t, p.core.Submitted("/v1/payment_intents"), "draining a legacy in_... candidate must not create a duplicate PaymentIntent")
+		})
+	})
+
+	t.Run("OR-J26-S89", func(t *testing.T) {
+		t.Run("lost-post-resends-under-obligation-key-and-refuses-early-release-on-skewed-ahead-clock", func(t *testing.T) {
+			a, p, customer, _ := stripeUsageBillingWorld(t)
+			runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
+			ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+
+			var keysMu sync.Mutex
+			var seenKeys []string
+			var drops atomic.Int32
+			p.core.Intercept(stripePaymentIntentPosts, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+				keysMu.Lock()
+				seenKeys = append(seenKeys, r.Header.Get("Idempotency-Key"))
+				keysMu.Unlock()
+				if drops.Add(1) == 1 {
+					return &http.Response{
+						StatusCode: http.StatusServiceUnavailable,
+						Header:     http.Header{"Content-Type": {"application/json"}},
+						Request:    r,
+						Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"api_error","message":"lost usage POST"}}`)),
+					}, nil
+				}
+				return serve(), nil
+			})
+
+			oneUsage(t, a.alpha, usageInput(customer, "stripe-p6-resend", 3))
+			a.clock.Advance(time.Second)
+			fleet := startFleet(t, a.world)
+			runUsageDue(t, fleet)
+
+			var opID, pspID uuid.UUID
+			var idempKey string
+			eventually(t, func() bool {
+				var status string
+				err := a.pool.QueryRow(t.Context(),
+					"SELECT id, psp_id, idempotency_key, status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+						" WHERE merchant_id=$1 AND intent_type=$2 ORDER BY created_at DESC LIMIT 1",
+					a.alpha.MerchantID().UUID(), intents.TypeInvoiceCollection).Scan(&opID, &pspID, &idempKey, &status)
+				return err == nil && status == intents.StatusUnknownNeedsVerify
+			}, 20*time.Second, 20*time.Millisecond, "lost usage POST must land in unknown_needs_verify")
+			require.NoError(t, fleet.StopAndCancel(t.Context()))
+
+			inv := oneUsageInvoice(t, a, customer)
+			expectedOpID := intents.InvoiceCollectionOperationID(a.alpha.MerchantID().UUID(), pspID, inv.ID.UUID(), idempKey)
+			require.Equal(t, expectedOpID, opID)
+
+			// Skewed replayer clock +25h ahead while DB clock is still inside 24h:
+			// operator --not-executed must still be refused until DB clock passes 24h.
+			a.clock.Advance(25 * time.Hour)
+			_, err := runner.Resolve(ctx, opID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Skewed app clock claims 25h elapsed"})
+			require.ErrorIs(t, err, intents.ErrResolutionRejected, "skewed app clock ahead of DB time must not allow premature --not-executed release")
+
+			// Verify arms resend and Execute resends with the exact same obligation key.
+			armed, err := runner.VerifyByID(ctx, opID)
+			require.NoError(t, err)
+			require.Equal(t, intents.StatusFailedRetryable, armed.Status)
+			settled, err := runner.ExecuteNowByID(ctx, opID)
+			require.NoError(t, err)
+			require.Equal(t, intents.StatusSucceeded, settled.Status)
+
+			keysMu.Lock()
+			keys := append([]string(nil), seenKeys...)
+			keysMu.Unlock()
+			require.Len(t, keys, 2)
+			require.Equal(t, "engine:"+expectedOpID.String(), keys[0])
+			require.Equal(t, keys[0], keys[1], "resend must reuse the exact obligation-derived Stripe idempotency key")
+			require.Equal(t, billing.InvoicePaid, oneUsageInvoice(t, a, customer).Status)
+		})
+
+		t.Run("skewed-behind-replayer-clock-cannot-replay-past-db-24h-retention", func(t *testing.T) {
+			a, p, customer, _ := stripeUsageBillingWorld(t)
+			runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
+			ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+
+			p.core.Intercept(stripePaymentIntentPosts, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Request:    r,
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"api_error","message":"lost usage POST 2"}}`)),
+				}, nil
+			})
+			oneUsage(t, a.alpha, usageInput(customer, "stripe-p6-expired", 3))
+			a.clock.Advance(time.Second)
+			fleet := startFleet(t, a.world)
+			runUsageDue(t, fleet)
+
+			var opID uuid.UUID
+			eventually(t, func() bool {
+				var status string
+				err := a.pool.QueryRow(t.Context(),
+					"SELECT id, status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+						" WHERE merchant_id=$1 AND intent_type=$2 ORDER BY created_at DESC LIMIT 1",
+					a.alpha.MerchantID().UUID(), intents.TypeInvoiceCollection).Scan(&opID, &status)
+				return err == nil && status == intents.StatusUnknownNeedsVerify
+			}, 20*time.Second, 20*time.Millisecond, "lost usage POST must land in unknown_needs_verify")
+			require.NoError(t, fleet.StopAndCancel(t.Context()))
+
+			// Clear intercept so any illegal resend would create a PaymentIntent.
+			p.core.ClearIntercepts()
+
+			// Advance app clock by 22h (past 5m settle delay, well inside 24h on the
+			// skewed replayer's app clock — simulating a replayer clock >2h behind)
+			// while DB clock has passed 24h05m.
+			a.clock.Advance(22 * time.Hour)
+			ageSubmission(t, a.world, opID, 24*time.Hour+5*time.Minute)
+
+			pastWindow, err := runner.VerifyByID(ctx, opID)
+			require.NoError(t, err)
+			require.Equal(t, intents.StatusUnknownNeedsVerify, pastWindow.Status, "skewed replayer clock behind DB time must never arm resend past Stripe's 24h DB retention")
+			require.Empty(t, intents.EvidenceString(pastWindow, "resend_armed"))
+			require.Empty(t, p.effects(t), "no PaymentIntent may be created past DB-clock 24h retention")
 		})
 	})
 }

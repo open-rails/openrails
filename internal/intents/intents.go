@@ -239,6 +239,16 @@ func EvidenceString(intent gen.BillingAction, key string) string {
 	return value
 }
 
+func EvidenceBool(intent gen.BillingAction, key string) bool {
+	var evidence map[string]json.RawMessage
+	if json.Unmarshal(intent.ResultEvidence, &evidence) != nil {
+		return false
+	}
+	var value bool
+	_ = json.Unmarshal(evidence[key], &value)
+	return value
+}
+
 // hasSubmissionEvidence is shared by parking and recovery redispatch. A
 // durable marker is evidence of possible provider acceptance, never permission
 // to infer non-execution from an empty read or to issue another POST.
