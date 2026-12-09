@@ -61,6 +61,7 @@ var (
 	KindIntentAbandoned           = Kind{"provider_intent.abandoned", incidents.OperationUnsettled, incidents.OperationAbandoned}
 	// Repairs only.
 	KindSubscriptionGrant = Kind{Name: "subscription.missing"}
+	KindBookAccessSettle  = Kind{Name: "book_access.provisional"}
 	KindAccessEndedNotice = Kind{Name: "access_ended.missing"}
 )
 

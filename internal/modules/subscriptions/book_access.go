@@ -24,15 +24,19 @@ const DecisionProviderPaidThrough = "provider_paid_through"
 // SettleBookAccess settles the access a book supplied a provider-owned
 // subscription (provisional grace) once a read of its provider dates its
 // paid-through: the latest end of what it paid for, from its latest paid bill,
-// its latest charge (charged) and a cycle of its price, and what the provider
-// states (stated: CCBill's expiry). A canceled subscription's book access ends
-// there, never before now, and so does the subscription itself (never before
-// its cancel decision), its MRR history and churn written again from the new
-// end; a live one's access keeps the renewal grace pushRenewalGrace gives on
-// top, open-ended for a subscription its provider bills. Never before what the
-// provider shows paid. A subscription the read cannot date keeps what the
-// book gave. It settles provisional imported data with provider evidence, so
-// it is no destructive action. The caller owns the transaction and the
+// its latest charge (charged) and a cycle of its price, what the provider
+// states (stated: CCBill's expiry), and (once read) its verified period end. A
+// canceled subscription's book access ends there, never before now, and so does
+// the subscription itself (never before its cancel decision), its MRR history
+// and churn written again from the new end. A past_due subscription follows
+// dunningAccess (access_during_dunning): under suspend (or when access is not
+// tied to the billing period) book access ends at paid-through, never before
+// now; under keep its window settles non-provisional without cutting. An active
+// subscription follows pushRenewalGrace (open-ended for a subscription its
+// provider bills, settling non-provisional without cutting). Never before what
+// the provider shows paid. A subscription the read cannot date keeps what the
+// book gave. It settles provisional imported data with provider evidence, so it
+// is no destructive action. The caller owns the transaction and the
 // subscription's lock. It answers the windows it shortened and the
 // paid-through, nil when undated.
 func SettleBookAccess(ctx context.Context, d *db.DB, sub *models.Subscription, charged, stated *time.Time, now time.Time) ([]entitlements.ShortenedAccess, *time.Time, error) {
@@ -57,29 +61,58 @@ func SettleBookAccess(ctx context.Context, d *db.DB, sub *models.Subscription, c
 		later(chargePaysThrough(sub, *charged))
 	}
 	later(stated)
+	if sub.ProviderReadAt != nil {
+		later(sub.CurrentPeriodEndsAt)
+	}
 	if through == nil {
 		return nil, nil, nil
 	}
 	later(sub.CurrentPeriodEndsAt)
-	cut := *through
-	if sub.Status != models.StatusEnded {
+	var cut *time.Time
+	switch sub.Status {
+	case models.StatusEnded:
+		at := *through
+		cut = &at
+	case models.StatusPastDue:
 		policy, err := DunningPolicy(ctx, d)
 		if err != nil {
 			return nil, through, err
 		}
-		if !policy.SuspendWhenHeld || sub.CollectionPolicy != models.CollectionPolicyEngine {
-			return nil, through, nil
+		keepsGrace, err := subscriptionKeepsGrace(ctx, d, sub)
+		if err != nil {
+			return nil, through, err
 		}
-		if span <= 0 {
-			span = periodSpan(sub, nil, cut)
+		if policy.SuspendAccess || !keepsGrace {
+			at := *through
+			cut = &at
 		}
-		if !sub.ProviderAccessDefaultSnapshot && sub.AccessDurationHoursSnapshot != nil {
-			span = time.Duration(*sub.AccessDurationHoursSnapshot) * time.Hour
+	default:
+		policy, err := DunningPolicy(ctx, d)
+		if err != nil {
+			return nil, through, err
 		}
-		cut = cut.Add(renewalAllowance(span))
+		keepsGrace, err := subscriptionKeepsGrace(ctx, d, sub)
+		if err != nil {
+			return nil, through, err
+		}
+		switch {
+		case !keepsGrace:
+			at := *through
+			cut = &at
+		case policy.SuspendWhenHeld && sub.CollectionPolicy == models.CollectionPolicyEngine:
+			if span <= 0 {
+				span = periodSpan(sub, nil, *through)
+			}
+			if !sub.ProviderAccessDefaultSnapshot && sub.AccessDurationHoursSnapshot != nil {
+				span = time.Duration(*sub.AccessDurationHoursSnapshot) * time.Hour
+			}
+			at := through.Add(renewalAllowance(span))
+			cut = &at
+		}
 	}
-	if cut.Before(now) {
-		cut = now.UTC()
+	if cut != nil && cut.Before(now) {
+		at := now.UTC()
+		cut = &at
 	}
 	shortened, err := entitlements.NewEntitlementService(d).SettleBookAccess(ctx, sub.ID, sub.CustomerID, cut, now)
 	if err != nil {
@@ -96,6 +129,31 @@ func SettleBookAccess(ctx context.Context, d *db.DB, sub *models.Subscription, c
 		return shortened, through, nil
 	}
 	return shortened, through, settleBookEnd(ctx, q, sub, *through, now)
+}
+
+// subscriptionKeepsGrace reports whether sub's product access is tied to its
+// billing period (matching pushRenewalGrace and dunningAccess). When false, no
+// grace runs past paid-through.
+func subscriptionKeepsGrace(ctx context.Context, d *db.DB, sub *models.Subscription) (bool, error) {
+	if sub.CurrentPeriodEndsAt == nil {
+		return true, nil
+	}
+	liveItems, err := d.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+	})
+	if err != nil {
+		return false, err
+	}
+	if len(liveItems) > 0 {
+		for _, item := range liveItems {
+			if itemAccessMatchesBillingPeriod(sub, item, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	return accessMatchesBillingPeriod(sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt), nil
 }
 
 // settleBookEnd ends a canceled subscription whose book ran past its
