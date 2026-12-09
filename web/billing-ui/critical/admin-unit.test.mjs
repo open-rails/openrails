@@ -8473,6 +8473,7 @@ describe("PSP status labels and Takes new payments gate", () => {
     const wordsMod = await ssr.ssrLoadModule("/src/admin/lib/psp-words.ts")
     const {
       emptyCCBillSubaccounts,
+      ccbillDraftSaltConfigured,
       ccbillSubaccountDraftsFromPSP,
       ccbillSubaccountsValid,
       ccbillSubaccountsDirty,
@@ -8570,6 +8571,41 @@ describe("PSP status labels and Takes new payments gate", () => {
       (editorHtml.match(/data-testid="ccbill-subaccount-clear-salt"/g) ?? []).length,
       1,
       "only the subaccount with configured salt must show Clear salt button"
+    )
+
+    // 4. Renaming an existing subaccount in-place clears its effective saltConfigured state.
+    assert.equal(ccbillDraftSaltConfigured(drafts[0]), true)
+    const renamed = [
+      { ...drafts[0], subaccount: "0002", clearSalt: true },
+      drafts[1],
+    ]
+    assert.equal(ccbillDraftSaltConfigured(renamed[0]), false)
+    assert.deepEqual(buildCCBillSubaccountParams(renamed), [
+      { subaccount: "0002", default: true },
+      { subaccount: "0001" },
+    ])
+    const renamedHtml = renderToStaticMarkup(
+      React.createElement(CCBillSubaccountsEditor, {
+        idPrefix: "edit-ccbill-renamed",
+        mode: "edit",
+        rows: renamed,
+        onChange: () => {},
+      })
+    )
+    assert.equal(
+      (renamedHtml.match(/data-testid="ccbill-subaccount-clear-salt"/g) ?? []).length,
+      0,
+      "renamed subaccount must not show Clear salt button"
+    )
+    assert.equal(
+      renamedHtml.includes("Leave blank to keep"),
+      false,
+      "renamed subaccount must not show Leave blank to keep placeholder"
+    )
+    assert.equal(
+      (renamedHtml.match(/>Not set</g) ?? []).length,
+      2,
+      "renamed subaccount must immediately reflect Not set"
     )
   })
 })

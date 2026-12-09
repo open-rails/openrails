@@ -105,7 +105,54 @@ BEGIN
         WHERE pr.merchant_id = m.merchant_id
           AND pr.provider_psp_id = m.loser_id;
 
-        -- Reparent price_psp_bindings.
+        -- Deduplicate and reparent price_psp_bindings.
+        DELETE FROM billing.price_psp_bindings b
+        USING _ccbill_psp_merge m
+        WHERE b.merchant_id = m.merchant_id
+          AND b.psp_id = m.loser_id
+          AND EXISTS (
+              SELECT 1 FROM billing.price_psp_bindings w
+              WHERE w.merchant_id = m.merchant_id
+                AND w.psp_id = m.winner_id
+                AND (
+                    w.price_id = b.price_id
+                    OR (
+                        b.recurring_billing_option_id IS NOT NULL
+                        AND w.recurring_billing_option_id = b.recurring_billing_option_id
+                    )
+                )
+          );
+        WITH loser_by_price AS (
+            SELECT b.merchant_id, b.price_id, b.psp_id,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY b.merchant_id, m.winner_id, b.price_id
+                       ORDER BY m.loser_subacc, b.psp_id
+                   ) AS rn
+            FROM billing.price_psp_bindings b
+            JOIN _ccbill_psp_merge m ON m.merchant_id = b.merchant_id AND m.loser_id = b.psp_id
+        )
+        DELETE FROM billing.price_psp_bindings b
+        USING loser_by_price r
+        WHERE b.merchant_id = r.merchant_id
+          AND b.price_id = r.price_id
+          AND b.psp_id = r.psp_id
+          AND r.rn > 1;
+        WITH loser_by_rbo AS (
+            SELECT b.merchant_id, b.price_id, b.psp_id,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY b.merchant_id, m.winner_id, b.recurring_billing_option_id
+                       ORDER BY m.loser_subacc, b.psp_id, b.price_id
+                   ) AS rn
+            FROM billing.price_psp_bindings b
+            JOIN _ccbill_psp_merge m ON m.merchant_id = b.merchant_id AND m.loser_id = b.psp_id
+            WHERE b.recurring_billing_option_id IS NOT NULL
+        )
+        DELETE FROM billing.price_psp_bindings b
+        USING loser_by_rbo r
+        WHERE b.merchant_id = r.merchant_id
+          AND b.price_id = r.price_id
+          AND b.psp_id = r.psp_id
+          AND r.rn > 1;
         UPDATE billing.price_psp_bindings b
         SET psp_id = m.winner_id
         FROM _ccbill_psp_merge m
@@ -278,27 +325,22 @@ BEGIN
           AND w.psp_id = m.loser_id;
 
         -- Deduplicate and reparent provider_schedules (keep latest observation per rail_subscription_key).
-        DELETE FROM billing.provider_schedules ps
-        USING _ccbill_psp_merge m
-        WHERE ps.merchant_id = m.merchant_id
-          AND ps.psp_id = m.loser_id
-          AND EXISTS (
-              SELECT 1 FROM billing.provider_schedules w
-              WHERE w.merchant_id = m.merchant_id
-                AND w.psp_id = m.winner_id
-                AND w.rail_subscription_key = ps.rail_subscription_key
-          );
-        WITH loser_ps AS (
+        WITH ranked_ps AS (
             SELECT ps.merchant_id, ps.psp_id, ps.rail_subscription_key,
                    ROW_NUMBER() OVER (
-                       PARTITION BY ps.merchant_id, m.winner_id, ps.rail_subscription_key
-                       ORDER BY ps.observed_at DESC, ps.updated_at DESC
+                       PARTITION BY ps.merchant_id, COALESCE(m.winner_id, ps.psp_id), ps.rail_subscription_key
+                       ORDER BY ps.observed_at DESC, ps.updated_at DESC, (m.loser_id IS NOT NULL), ps.psp_id
                    ) AS rn
             FROM billing.provider_schedules ps
-            JOIN _ccbill_psp_merge m ON m.merchant_id = ps.merchant_id AND m.loser_id = ps.psp_id
+            LEFT JOIN _ccbill_psp_merge m ON m.merchant_id = ps.merchant_id AND m.loser_id = ps.psp_id
+            WHERE m.loser_id IS NOT NULL
+               OR EXISTS (
+                   SELECT 1 FROM _ccbill_psp_merge mw
+                   WHERE mw.merchant_id = ps.merchant_id AND mw.winner_id = ps.psp_id
+               )
         )
         DELETE FROM billing.provider_schedules ps
-        USING loser_ps r
+        USING ranked_ps r
         WHERE ps.merchant_id = r.merchant_id
           AND ps.psp_id = r.psp_id
           AND ps.rail_subscription_key = r.rail_subscription_key

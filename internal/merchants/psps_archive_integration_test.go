@@ -943,3 +943,72 @@ func TestUpdatePSPUnarchiveMissingVaultDocument(t *testing.T) {
 	})
 	require.ErrorIs(t, err, ErrPSPNotFound)
 }
+
+func TestUpdatePSPUnarchiveMissingCCBillVaultDoc(t *testing.T) {
+	svc, database, src, alpha, _ := testSolanaPostgres(t)
+	ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")
+
+	// Flip alpha to live since CCBill is live-only.
+	_, err := database.DataPool().Exec(ctx, `UPDATE billing.merchants SET environment = 'live' WHERE id = $1`, alpha.UUID())
+	require.NoError(t, err)
+
+	customerID := uuid.New()
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)`, alpha.UUID(), customerID)
+	require.NoError(t, err)
+	productID := uuid.New()
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.products (id, merchant_id, key, display_name, tier_rank, archived, revision) VALUES ($1, $2, 'pro', 'Pro', 1, false, 1)`, productID, alpha.UUID())
+	require.NoError(t, err)
+
+	// 1. CCBill row with revision == 0 and recorded subscription subaccounts in rail_state.
+	pspWithSubs := uuid.New()
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.psps (id, merchant_id, key, rail, environment, account_id)
+		 VALUES ($1, $2, 'ccbill-subs', 'ccbill', 'live', '945281')`,
+		pspWithSubs, alpha.UUID())
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.subscriptions (id, merchant_id, customer_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id, rail_state)
+		 VALUES ($1, $3, $4, $5, 'active', 'ccbill', 'provider', false, 'sub-a', $6, '{"client_subacc":"0002"}'::jsonb),
+		        ($2, $3, $4, $5, 'active', 'ccbill', 'provider', false, 'sub-b', $6, '{"client_subacc":"0001"}'::jsonb)`,
+		uuid.New(), uuid.New(), alpha.UUID(), customerID, productID, pspWithSubs)
+	require.NoError(t, err)
+
+	zeroRev := int64(0)
+	restoredWithSubs, err := svc.UpdatePSP(ctx, alpha, billing.PSPID(pspWithSubs), billing.UpdatePSPParams{
+		ExpectedRevision: &zeroRev,
+		Archived:         boolPtr(false),
+	})
+	require.NoError(t, err)
+	require.False(t, restoredWithSubs.Archived)
+	require.False(t, restoredWithSubs.TakesNewPayments)
+	require.Equal(t, int64(1), restoredWithSubs.Revision)
+	require.Equal(t, []billing.CCBillSubaccount{
+		{Subaccount: "0001", Default: true, SaltConfigured: false},
+		{Subaccount: "0002", Default: false, SaltConfigured: false},
+	}, restoredWithSubs.Subaccounts)
+
+	// 2. CCBill row with revision == 0 and no recorded subscriptions defaults to ["0000"].
+	pspNoSubs := uuid.New()
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.psps (id, merchant_id, key, rail, environment, account_id)
+		 VALUES ($1, $2, 'ccbill-empty', 'ccbill', 'live', '945282')`,
+		pspNoSubs, alpha.UUID())
+	require.NoError(t, err)
+
+	restoredDefault, err := svc.UpdatePSP(ctx, alpha, billing.PSPID(pspNoSubs), billing.UpdatePSPParams{
+		ExpectedRevision: &zeroRev,
+		Archived:         boolPtr(false),
+	})
+	require.NoError(t, err)
+	require.False(t, restoredDefault.Archived)
+	require.False(t, restoredDefault.TakesNewPayments)
+	require.Equal(t, int64(1), restoredDefault.Revision)
+	require.Equal(t, []billing.CCBillSubaccount{
+		{Subaccount: "0000", Default: true, SaltConfigured: false},
+	}, restoredDefault.Subaccounts)
+
+	loaded, err := src.Load(ctx, alpha)
+	require.NoError(t, err)
+	require.Contains(t, loaded.PSPs, "ccbill-subs")
+	require.Contains(t, loaded.PSPs, "ccbill-empty")
+}

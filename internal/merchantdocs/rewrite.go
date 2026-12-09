@@ -217,15 +217,38 @@ func diffTrees(beforeTree, afterTree map[string]any) []string {
 	var changes []string
 	for _, path := range slices.Sorted(maps.Keys(before)) {
 		if after[path] != before[path] {
-			changes = append(changes, fmt.Sprintf("%s: %s -> %s", path, before[path], or(after[path], "(none)")))
+			changes = append(changes, fmt.Sprintf("%s: %s -> %s", path, formatDiffValue(path, before[path]), formatDiffValue(path, after[path])))
 		}
 	}
 	for _, path := range slices.Sorted(maps.Keys(after)) {
 		if _, had := before[path]; !had {
-			changes = append(changes, fmt.Sprintf("%s: (none) -> %s", path, after[path]))
+			changes = append(changes, fmt.Sprintf("%s: (none) -> %s", path, formatDiffValue(path, after[path])))
 		}
 	}
 	return changes
+}
+
+func formatDiffValue(path, val string) string {
+	if val == "" {
+		return "(none)"
+	}
+	if isSecretDiffPath(path) {
+		return "(redacted)"
+	}
+	return val
+}
+
+func isSecretDiffPath(path string) bool {
+	for _, seg := range strings.Split(path, ".") {
+		if idx := strings.IndexByte(seg, '['); idx >= 0 {
+			seg = seg[:idx]
+		}
+		switch seg {
+		case "secrets", "webhook_secret_ring", "retiring_webhook_secrets":
+			return true
+		}
+	}
+	return false
 }
 
 // MerchantRewrite is one merchant document a rewrite plan reads: what it
@@ -564,11 +587,4 @@ func flatten(node any, at string, out map[string]string) {
 		raw, _ := json.Marshal(v)
 		out[at] = string(raw)
 	}
-}
-
-func or(s, fallback string) string {
-	if s == "" {
-		return fallback
-	}
-	return s
 }

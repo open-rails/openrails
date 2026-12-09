@@ -260,6 +260,133 @@ func TestMigration0002CCBillAccountConsolidation(t *testing.T) {
 		require.Contains(t, err.Error(), "945280")
 	})
 
+	t.Run("deduplicates_price_psp_bindings_and_keeps_latest_provider_schedule", func(t *testing.T) {
+		ctx := t.Context()
+		pool := newDB(t, "openrails_mig0002_dedup")
+
+		_, err := pool.Exec(ctx, string(raw0001))
+		require.NoError(t, err)
+
+		merchantID := uuid.New()
+		_, err = pool.Exec(ctx,
+			"INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')",
+			merchantID, "m0002-dedup-"+merchantID.String()[:8],
+		)
+		require.NoError(t, err)
+
+		productID := uuid.New()
+		_, err = pool.Exec(ctx,
+			"INSERT INTO billing.products (id, merchant_id, key, display_name, tier_rank, archived, revision) VALUES ($1, $2, 'pro', 'Pro', 1, false, 1)",
+			productID, merchantID,
+		)
+		require.NoError(t, err)
+
+		psp0, psp1, psp2 := uuid.New(), uuid.New(), uuid.New()
+		t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		t1 := t0.Add(time.Hour)
+		t2 := t0.Add(2 * time.Hour)
+		_, err = pool.Exec(ctx,
+			`INSERT INTO billing.psps (id, merchant_id, key, rail, environment, account_id, created_at)
+			 VALUES ($1, $4, 'ccbill-0000', 'ccbill', 'live', '945280-0000', $5),
+			        ($2, $4, 'ccbill-0001', 'ccbill', 'live', '945280-0001', $6),
+			        ($3, $4, 'ccbill-0002', 'ccbill', 'live', '945280-0002', $7)`,
+			psp0, psp1, psp2, merchantID, t0, t1, t2,
+		)
+		require.NoError(t, err)
+
+		priceSame := uuid.New()
+		priceWinRBO := uuid.New()
+		priceLoserRBO := uuid.New()
+		priceLoserOnlyA := uuid.New()
+		priceLoserOnlyB := uuid.New()
+		_, err = pool.Exec(ctx,
+			`INSERT INTO billing.prices (id, merchant_id, product_id, kind, amount, currency, archived, key, revision, public_id, provider_owned, edits)
+			 VALUES ($1, $6, $7, 'fixed', 9990000, 'USD', false, 'same', 1, 'pro:same:v1', false, 0),
+			        ($2, $6, $7, 'fixed', 19990000, 'USD', false, 'win-rbo', 1, 'pro:win-rbo:v1', false, 0),
+			        ($3, $6, $7, 'fixed', 29990000, 'USD', false, 'loser-rbo', 1, 'pro:loser-rbo:v1', false, 0),
+			        ($4, $6, $7, 'fixed', 39990000, 'USD', false, 'loser-a', 1, 'pro:loser-a:v1', false, 0),
+			        ($5, $6, $7, 'fixed', 49990000, 'USD', false, 'loser-b', 1, 'pro:loser-b:v1', false, 0)`,
+			priceSame, priceWinRBO, priceLoserRBO, priceLoserOnlyA, priceLoserOnlyB, merchantID, productID,
+		)
+		require.NoError(t, err)
+
+		// Drop provider_price_one_binding_key so we can also exercise the (merchant_id, price_id, psp_id) PK collision path.
+		_, err = pool.Exec(ctx, "DROP INDEX billing.provider_price_one_binding_key")
+		require.NoError(t, err)
+
+		// 1. Same price_id bound to both 945280-0000 (winner) and 945280-0001 (loser).
+		// 2. Shared recurring_billing_option_id across winner (0000) and loser (0001).
+		// 3. Shared recurring_billing_option_id across two losers (0001 and 0002) with no winner row.
+		_, err = pool.Exec(ctx,
+			`INSERT INTO billing.price_psp_bindings (merchant_id, price_id, psp_id, rail, flex_id, recurring_billing_option_id, configuration)
+			 VALUES ($1, $2, $7, 'ccbill', 'flex-win', NULL, '{}'::jsonb),
+			        ($1, $2, $8, 'ccbill', 'flex-loser', NULL, '{}'::jsonb),
+			        ($1, $3, $7, 'ccbill', 'flex-rbo-win', 'rbo-shared', '{}'::jsonb),
+			        ($1, $4, $8, 'ccbill', 'flex-rbo-loser', 'rbo-shared', '{}'::jsonb),
+			        ($1, $5, $8, 'ccbill', 'flex-losers-a', 'rbo-losers', '{}'::jsonb),
+			        ($1, $6, $9, 'ccbill', 'flex-losers-b', 'rbo-losers', '{}'::jsonb)`,
+			merchantID, priceSame, priceWinRBO, priceLoserRBO, priceLoserOnlyA, priceLoserOnlyB, psp0, psp1, psp2,
+		)
+		require.NoError(t, err)
+
+		// Provider schedule where loser has a NEWER observed_at than winner, plus an even older second loser.
+		_, err = pool.Exec(ctx,
+			`INSERT INTO billing.provider_schedules (merchant_id, psp_id, rail, rail_subscription_id, status, observed_at, observation_source, updated_at)
+			 VALUES ($1, $2, 'ccbill', 'sub-sched-1', 'active', $5, 'roster', $5),
+			        ($1, $3, 'ccbill', 'sub-sched-1', 'canceled', $6, 'webhook', $6),
+			        ($1, $4, 'ccbill', 'sub-sched-1', 'past_due', $5, 'probe', $5)`,
+			merchantID, psp0, psp1, psp2, t0, t2,
+		)
+		require.NoError(t, err)
+
+		_, err = pool.Exec(ctx, string(raw0002))
+		require.NoError(t, err)
+
+		// Same price_id kept winner's binding (flex-win, subaccount 0000).
+		var sameFlex, sameSubacc string
+		require.NoError(t, pool.QueryRow(ctx,
+			"SELECT flex_id, configuration ->> 'client_subacc' FROM billing.price_psp_bindings WHERE merchant_id = $1 AND price_id = $2",
+			merchantID, priceSame,
+		).Scan(&sameFlex, &sameSubacc))
+		require.Equal(t, "flex-win", sameFlex)
+		require.Equal(t, "0000", sameSubacc)
+
+		// Shared rbo-shared kept winner's binding (priceWinRBO), loser binding deleted.
+		var rboWinCount int
+		var rboWinPrice uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx,
+			"SELECT count(*), min(price_id::text)::uuid FROM billing.price_psp_bindings WHERE merchant_id = $1 AND recurring_billing_option_id = 'rbo-shared'",
+			merchantID,
+		).Scan(&rboWinCount, &rboWinPrice))
+		require.Equal(t, 1, rboWinCount)
+		require.Equal(t, priceWinRBO, rboWinPrice)
+
+		// Shared rbo-losers kept lowest-subaccount loser (0001 -> priceLoserOnlyA) reparented onto psp0.
+		var rboLoserCount int
+		var rboLoserPrice, rboLoserPSP uuid.UUID
+		var rboLoserSubacc string
+		require.NoError(t, pool.QueryRow(ctx,
+			"SELECT count(*), min(price_id::text)::uuid, min(psp_id::text)::uuid, min(configuration ->> 'client_subacc') FROM billing.price_psp_bindings WHERE merchant_id = $1 AND recurring_billing_option_id = 'rbo-losers'",
+			merchantID,
+		).Scan(&rboLoserCount, &rboLoserPrice, &rboLoserPSP, &rboLoserSubacc))
+		require.Equal(t, 1, rboLoserCount)
+		require.Equal(t, priceLoserOnlyA, rboLoserPrice)
+		require.Equal(t, psp0, rboLoserPSP)
+		require.Equal(t, "0001", rboLoserSubacc)
+
+		// Provider schedule kept the newer loser observation (status='canceled', observed_at=t2) reparented onto psp0.
+		var schedPSP uuid.UUID
+		var schedStatus string
+		var schedObserved time.Time
+		require.NoError(t, pool.QueryRow(ctx,
+			"SELECT psp_id, status, observed_at FROM billing.provider_schedules WHERE merchant_id = $1 AND rail_subscription_id = 'sub-sched-1'",
+			merchantID,
+		).Scan(&schedPSP, &schedStatus, &schedObserved))
+		require.Equal(t, psp0, schedPSP)
+		require.Equal(t, "canceled", schedStatus)
+		require.True(t, schedObserved.Equal(t2))
+	})
+
 	t.Run("applies_cleanly_on_fresh_database", func(t *testing.T) {
 		ctx := t.Context()
 		pool := newDB(t, "openrails_mig0002_fresh")

@@ -353,6 +353,8 @@ var (
 		Removed: map[string]string{
 			"custodian":                  "renamed card_vault",
 			"card_entry":                 config.RemovedMerchantKeys["psps.*.card_entry"],
+			"client_subacc":              config.RemovedMerchantKeys["psps.*.client_subacc"],
+			"datalink_account_level":     config.RemovedMerchantKeys["psps.*.datalink_account_level"],
 			"webhook_overlap_expires_at": config.RemovedMerchantKeys["psps.*.webhook_overlap_expires_at"],
 		},
 		Flat: flatDocument,

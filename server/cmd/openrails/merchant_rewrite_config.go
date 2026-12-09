@@ -11,14 +11,14 @@ import (
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 )
 
-// newMerchantsRewriteConfigCmd rewrites, once, the merchant documents in
-// Vault an earlier build stored with native amounts. The server reads only
-// the written form and refuses the native one.
+// newMerchantsRewriteConfigCmd rewrites, once, the merchant and PSP documents
+// in Vault an earlier build stored (native amounts, retired domain noun keys,
+// or legacy CCBill client_subacc / datalink_account_level / secrets.salt).
 func newMerchantsRewriteConfigCmd() *cobra.Command {
 	var apply bool
 	cmd := &cobra.Command{
 		Use:   "rewrite-config",
-		Short: "Rewrite merchant documents in Vault an earlier build stored, with native amounts (\"5000000\" beside a currency), to this build's form (\"5 USD\"); without --apply, print what would change",
+		Short: "Rewrite legacy merchant and PSP documents in Vault (native amounts, retired keys, and legacy CCBill client_subacc / datalink_account_level / secrets.salt) to this build's form; without --apply, print what would change",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()

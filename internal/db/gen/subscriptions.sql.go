@@ -1929,6 +1929,44 @@ func (q *Queries) ListStripeSubscriptionIDsOnPaymentMethod(ctx context.Context, 
 	return items, nil
 }
 
+const listSubscriptionCCBillSubaccsForPSP = `-- name: ListSubscriptionCCBillSubaccsForPSP :many
+SELECT DISTINCT (rail_state ->> 'client_subacc')::text AS client_subacc
+FROM billing.subscriptions
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+  AND rail = 'ccbill'
+  AND COALESCE(rail_state ->> 'client_subacc', '') <> ''
+ORDER BY 1
+`
+
+type ListSubscriptionCCBillSubaccsForPSPParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Distinct CCBill subaccounts recorded on subscriptions for a PSP, ordered
+// deterministically so restoring a PSP whose Vault document is missing recovers
+// its known subaccounts.
+func (q *Queries) ListSubscriptionCCBillSubaccsForPSP(ctx context.Context, arg ListSubscriptionCCBillSubaccsForPSPParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listSubscriptionCCBillSubaccsForPSP, arg.MerchantID, arg.PspID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var client_subacc string
+		if err := rows.Scan(&client_subacc); err != nil {
+			return nil, err
+		}
+		items = append(items, client_subacc)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSubscriptionsByIDs = `-- name: ListSubscriptionsByIDs :many
 SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, sub_status FROM billing.subscriptions WHERE subscriptions.merchant_id = $1::uuid AND id = ANY($2::uuid[])
   AND deleted_at IS NULL

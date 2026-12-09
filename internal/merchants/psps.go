@@ -379,7 +379,9 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 			return billing.PSP{}, ErrPSPNotFound
 		}
 		key := strings.ToLower(scope.Key)
-		next, held, cas, hasHeldDoc, err := resolvePSPUpdateDoc(scope, j.set.PSPs, req)
+		next, held, cas, hasHeldDoc, err := resolvePSPUpdateDoc(scope, j.set.PSPs, req, func() ([]string, error) {
+			return s.observedCCBillSubaccounts(ctx, id, scope.ID)
+		})
 		if err != nil {
 			return billing.PSP{}, err
 		}
@@ -676,7 +678,7 @@ func (s *Service) rollbackDeletedPSP(ctx context.Context, id billing.MerchantID,
 // When a non-superseded PSP row has no Vault document yet (e.g. imported
 // history or after a secret-store reset), unarchiving synthesizes its document
 // at CAS 0 so restore can recreate it in Vault for credential entry.
-func resolvePSPUpdateDoc(scope PSPScope, psps map[string]merchantdocs.Doc[merchantdocs.PSP], req billing.UpdatePSPParams) (next merchantdocs.PSP, held merchantdocs.Doc[merchantdocs.PSP], cas int64, hasHeldDoc bool, err error) {
+func resolvePSPUpdateDoc(scope PSPScope, psps map[string]merchantdocs.Doc[merchantdocs.PSP], req billing.UpdatePSPParams, lookupCCBillSubaccounts func() ([]string, error)) (next merchantdocs.PSP, held merchantdocs.Doc[merchantdocs.PSP], cas int64, hasHeldDoc bool, err error) {
 	key := strings.ToLower(scope.Key)
 	doc, hasDoc := psps[key]
 	if hasDoc && scope.Revision > 0 && doc.Revision == scope.Revision {
@@ -698,13 +700,56 @@ func resolvePSPUpdateDoc(scope PSPScope, psps map[string]merchantdocs.Doc[mercha
 	if req.ExpectedRevision != nil && *req.ExpectedRevision != 0 {
 		return merchantdocs.PSP{}, merchantdocs.Doc[merchantdocs.PSP]{}, 0, false, ErrRevisionMismatch
 	}
-	return merchantdocs.PSP{
+	synthesized := merchantdocs.PSP{
 		Rail:             scope.Rail,
 		Environment:      scope.Environment,
 		AccountID:        scope.AccountID,
 		Archived:         true,
 		TakesNewPayments: false,
-	}, merchantdocs.Doc[merchantdocs.PSP]{}, 0, false, nil
+	}
+	if normalizeProviderSecretType(scope.Rail) == string(models.RailCCBill) {
+		var observed []string
+		if lookupCCBillSubaccounts != nil {
+			observed, err = lookupCCBillSubaccounts()
+			if err != nil {
+				return merchantdocs.PSP{}, merchantdocs.Doc[merchantdocs.PSP]{}, 0, false, err
+			}
+		}
+		subaccounts := synthesizedCCBillSubaccounts(observed)
+		synthesized.Settings = map[string]any{
+			config.CCBillSubaccountsKey:       subaccounts,
+			config.CCBillDefaultSubaccountKey: subaccounts[0],
+		}
+	}
+	return synthesized, merchantdocs.Doc[merchantdocs.PSP]{}, 0, false, nil
+}
+
+func (s *Service) observedCCBillSubaccounts(ctx context.Context, id billing.MerchantID, pspID uuid.UUID) ([]string, error) {
+	var subaccounts []string
+	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		subaccounts, err = gen.New(tx).ListSubscriptionCCBillSubaccsForPSP(ctx, gen.ListSubscriptionCCBillSubaccsForPSPParams{
+			MerchantID: id.UUID(),
+			PspID:      pspID,
+		})
+		return err
+	})
+	return subaccounts, err
+}
+
+func synthesizedCCBillSubaccounts(observed []string) []string {
+	seen := map[string]struct{}{}
+	for _, raw := range observed {
+		s := strings.TrimSpace(raw)
+		if s == "" || config.ValidateCCBillSubaccount(s) != nil {
+			continue
+		}
+		seen[s] = struct{}{}
+	}
+	if len(seen) == 0 {
+		return []string{"0000"}
+	}
+	return slices.Sorted(maps.Keys(seen))
 }
 
 // checkRestorePSP verifies every active-PSP uniqueness and safety invariant

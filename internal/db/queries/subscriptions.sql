@@ -54,6 +54,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND deleted_at IS NULL
   AND COALESCE(rail_state ->> 'client_subacc', '') <> sqlc.arg(subacc)::text;
 
+-- name: ListSubscriptionCCBillSubaccsForPSP :many
+-- Distinct CCBill subaccounts recorded on subscriptions for a PSP, ordered
+-- deterministically so restoring a PSP whose Vault document is missing recovers
+-- its known subaccounts.
+SELECT DISTINCT (rail_state ->> 'client_subacc')::text AS client_subacc
+FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND rail = 'ccbill'
+  AND COALESCE(rail_state ->> 'client_subacc', '') <> ''
+ORDER BY 1;
+
 -- name: UpdateSubscriptionAt :many
 -- Full-column update (nil pointers CLEAR fields like canceled_at) against the
 -- row version it was read at: a stale image never reverts a change. A

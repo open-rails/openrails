@@ -1378,10 +1378,19 @@ export function CCBillWebhookTokenControl({
 export type CCBillSubaccountDraft = {
   id: string
   subaccount: string
+  originalSubaccount?: string
   isDefault: boolean
   saltConfigured: boolean
   salt: string
   clearSalt: boolean
+}
+
+export function ccbillDraftSaltConfigured(row: CCBillSubaccountDraft): boolean {
+  return Boolean(
+    row.saltConfigured &&
+    row.originalSubaccount !== undefined &&
+    row.subaccount.trim() === row.originalSubaccount
+  )
 }
 
 let ccbillDraftSeq = 0
@@ -1412,6 +1421,7 @@ export function ccbillSubaccountDraftsFromPSP(
   return subaccounts.map((item, idx) => ({
     id: `existing-${item.subaccount}-${idx}`,
     subaccount: item.subaccount,
+    originalSubaccount: item.subaccount,
     isDefault: Boolean(item.default),
     saltConfigured: Boolean(item.salt_configured),
     salt: "",
@@ -1454,12 +1464,13 @@ export function buildCCBillSubaccountParams(
 ): CCBillSubaccountParams[] {
   return rows.map((row) => {
     const trimmedSalt = row.salt.trim()
+    const clearSalt = row.clearSalt && ccbillDraftSaltConfigured(row)
     return {
       subaccount: row.subaccount.trim(),
       ...(row.isDefault ? { default: true } : {}),
       ...(trimmedSalt
         ? { salt: trimmedSalt }
-        : row.clearSalt
+        : clearSalt
           ? { clear_salt: true }
           : {}),
     }
@@ -1547,6 +1558,8 @@ export function CCBillSubaccountsEditor({
           const rowPrefix = `${idPrefix}-sub-${idx}`
           const num = row.subaccount.trim()
           const invalidNum = num !== "" && !/^\d+$/.test(num)
+          const effectiveSaltConfigured = ccbillDraftSaltConfigured(row)
+          const effectiveClearSalt = row.clearSalt && effectiveSaltConfigured
           return (
             <div
               key={row.id}
@@ -1569,9 +1582,16 @@ export function CCBillSubaccountsEditor({
                     autoComplete="off"
                     value={row.subaccount}
                     aria-invalid={invalidNum}
-                    onChange={(event) =>
-                      updateRow(row.id, { subaccount: event.target.value })
-                    }
+                    onChange={(event) => {
+                      const nextValue = event.target.value
+                      updateRow(row.id, {
+                        subaccount: nextValue,
+                        ...(row.originalSubaccount !== undefined &&
+                        nextValue.trim() !== row.originalSubaccount
+                          ? { clearSalt: false }
+                          : {}),
+                      })
+                    }}
                   />
                 </div>
                 <Button
@@ -1610,13 +1630,13 @@ export function CCBillSubaccountsEditor({
                   {mode === "edit" && (
                     <div className="flex items-center gap-2">
                       <span className="text-xs text-muted-foreground">
-                        {row.clearSalt
+                        {effectiveClearSalt
                           ? text("Will be cleared")
-                          : row.saltConfigured
+                          : effectiveSaltConfigured
                             ? text("Set")
                             : text("Not set")}
                       </span>
-                      {row.saltConfigured && !row.salt.trim() && (
+                      {effectiveSaltConfigured && !row.salt.trim() && (
                         <Button
                           type="button"
                           size="sm"
@@ -1627,7 +1647,7 @@ export function CCBillSubaccountsEditor({
                             updateRow(row.id, { clearSalt: !row.clearSalt })
                           }
                         >
-                          {row.clearSalt
+                          {effectiveClearSalt
                             ? text("Keep salt")
                             : text("Clear salt")}
                         </Button>
@@ -1639,7 +1659,9 @@ export function CCBillSubaccountsEditor({
                   id={adminId(`${rowPrefix}-salt`)}
                   name={`salt.${num || idx}`}
                   placeholder={
-                    mode === "edit" && row.saltConfigured && !row.clearSalt
+                    mode === "edit" &&
+                    effectiveSaltConfigured &&
+                    !effectiveClearSalt
                       ? text("Leave blank to keep")
                       : text("Optional — only needed for new checkouts")
                   }
