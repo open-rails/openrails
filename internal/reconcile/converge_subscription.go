@@ -45,12 +45,16 @@ func SubscriptionStateOf(sub *models.Subscription) SubscriptionState {
 		subStatus = string(*sub.SubStatus)
 	}
 	return SubscriptionState{
-		CycleHours:         hours,
-		CycleMonths:        months,
-		CollectionPolicy:   sub.CollectionPolicy,
-		Status:             string(sub.Status),
-		SubStatus:          subStatus,
-		Unread:             sub.CollectionPolicy != models.CollectionPolicyEngine && sub.ProviderReadAt == nil,
+		CycleHours:       hours,
+		CycleMonths:      months,
+		CollectionPolicy: sub.CollectionPolicy,
+		Status:           string(sub.Status),
+		SubStatus:        subStatus,
+		Unread: sub.CollectionPolicy != models.CollectionPolicyEngine &&
+			sub.Status != models.StatusEnded &&
+			!sub.CancelAtPeriodEnd &&
+			sub.ProviderReadAt == nil &&
+			sub.CurrentPeriodEndsAt == nil,
 		CancelAtPeriodEnd:  sub.CancelAtPeriodEnd,
 		Rail:               string(sub.Rail),
 		RailSubscriptionID: sub.RailSubscriptionID,

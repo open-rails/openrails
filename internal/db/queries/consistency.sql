@@ -197,10 +197,10 @@ WITH scope AS (
     LEFT JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
     LEFT JOIN billing.customer_contacts cc ON cc.merchant_id = s.merchant_id AND cc.customer_id = s.customer_id
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
-      AND s.status IN ('active', 'past_due') AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL) AND s.canceled_at IS NULL
+      AND s.status IN ('active', 'past_due') AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL OR s.current_period_ends_at IS NOT NULL) AND s.canceled_at IS NULL
       AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id IN (SELECT customer_id FROM scope))
       AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
-                      AND r.reasons && '{import,resolve_schedule,roster}')
+                      AND r.reasons && '{import,resolve_schedule,roster,unverified}')
 ), multi_cust AS MATERIALIZED (
     SELECT x.id, x.customer_id, x.product_id, x.tier_group, x.entitlements
     FROM (SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.entitlements,

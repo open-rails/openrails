@@ -63,9 +63,15 @@ type LocalSubscription struct {
 	AcceptedScheduleSource string
 }
 
-// IsUnread reports whether a non-engine subscription has not yet been read from its provider.
+// IsUnread reports whether a live non-engine subscription has neither been read
+// from its provider nor established a paid billing period yet (an imported row
+// awaiting its first provider read or live provider event).
 func (s *LocalSubscription) IsUnread() bool {
-	return s.CollectionPolicy != models.CollectionPolicyEngine && s.ProviderReadAt == nil
+	return s.CollectionPolicy != models.CollectionPolicyEngine &&
+		s.Status != string(models.StatusEnded) &&
+		!s.CancelAtPeriodEnd &&
+		s.ProviderReadAt == nil &&
+		s.CurrentPeriodEndsAt == nil
 }
 
 // IsLive reports whether the subscription occupies a verified "billing relationship
